@@ -31,8 +31,6 @@ const (
 	preparedAttempts = 3
 	// preparedAudioBitrate is the stereo AAC a re-encode converts sound to (playback's convertedAudioBitrate).
 	preparedAudioBitrate = 192_000
-	// PreparedHDRCodec is the 10-bit HDR codec background preparation encodes to, matching automatic Play's preference.
-	PreparedHDRCodec = "av1"
 )
 
 // PreparedSpec is the rendition a version's copy is prepared as for its default sound: its picture fitted into
@@ -461,13 +459,13 @@ func (w *Worker) prepare(ctx context.Context) error {
 		found      collection.KeptCopy
 		hash       string
 		audioIndex int
-		hdrCodec   string // "" for 1080p SDR, "av1" or "hevc" for 10-bit HDR
+		hdrCodec   string // "" for 1080p SDR, or a codec from spec.HDRCodecs()
 	}
 	var candidates []candidate
 	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
 	// validHashes includes every current-file prepared spec kind so switching prepare modes or promoting an on-demand
 	// rendition never prematurely marks a valid rendition stale, while a changed file's old hashes drop out at once.
-	dueHashes, validHashes, sources := []string{}, []string{}, []string{}
+	dueHashes, dueBulk, validHashes, sources := []string{}, []bool{}, []string{}, []string{}
 	for _, found := range copies {
 		sources = append(sources, compact(found.ID))
 		wantSDR := slices.Contains(w.Prepare, found.Location)
@@ -480,15 +478,17 @@ func (w *Worker) prepare(ctx context.Context) error {
 				if wantSDR {
 					candidates = append(candidates, candidate{found, h, audioIndex, ""})
 					dueHashes = append(dueHashes, h)
+					dueBulk = append(dueBulk, true)
 				}
 			}
-			for _, codec := range []string{"av1", "hevc"} {
+			for _, codec := range playback.HDRCodecs() {
 				if made, ok := PreparedHDRSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex, codec); ok {
 					h := made.Hash()
 					validHashes = append(validHashes, h)
-					if wantHDR && codec == PreparedHDRCodec {
+					if wantHDR {
 						candidates = append(candidates, candidate{found, h, audioIndex, codec})
 						dueHashes = append(dueHashes, h)
+						dueBulk = append(dueBulk, false)
 					}
 				}
 			}
@@ -511,14 +511,19 @@ func (w *Worker) prepare(ctx context.Context) error {
 		w.Log.Warn("prepared rendition generation is paused: made.budget is not set", "locations", locations)
 		return nil
 	}
-	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[]) WITH ORDINALITY AS h(hash, at)
+	// Bulk targets ("1080p") proactively queue unwatched copies (p.spec_hash IS NULL) alongside interrupted or
+	// stale-generation rows. Demand-driven targets ("4k-hdr") never queue speculative copies with no viewer
+	// demand; they complete or refresh only renditions that already have a prepared_renditions row from real
+	// Play demand (interrupted, preempted, re-demanded after eviction, or generation-rolled) in whichever HDR
+	// codec the shared playback planner selected.
+	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[], $2::boolean[]) WITH ORDINALITY AS h(hash, bulk, at)
 		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
-		WHERE (p.spec_hash IS NULL
-				OR (p.evicted_at IS NULL AND (p.generation <> `+currentGeneration("h.hash")+`
-					OR (p.ready_at IS NULL AND p.attempts < $2))))
+		WHERE ((h.bulk AND p.spec_hash IS NULL)
+				OR (p.spec_hash IS NOT NULL AND p.evicted_at IS NULL AND (p.generation <> `+currentGeneration("h.hash")+`
+					OR (p.ready_at IS NULL AND p.attempts < $3))))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
-		ORDER BY h.at`, dueHashes, preparedAttempts)
+		ORDER BY h.at`, dueHashes, dueBulk, preparedAttempts)
 	if err != nil {
 		return err
 	}

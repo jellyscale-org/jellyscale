@@ -186,16 +186,16 @@ func containsRun(args, run []string) bool {
 // 18 prepared 10-bit HDR re-encodes with per-encoder prepared preset and CRF settings: a worker of
 // 17 rejected prepared HDR specs in Price() and Command().
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 17 {
-		t.Errorf("OutputVersion is %d, want 17", playback.OutputVersion)
+	if playback.OutputVersion != 18 {
+		t.Errorf("OutputVersion is %d, want 18", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "d3d7ec7aa438c31fdbeed443945924f3"; got != want {
+	if got, want := plain.Hash(), "20794be78fb01b73ad9297a6119d6719"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "4f3892fae400e8c6a685932c048997c5"; got != want {
+	if got, want := rich.Hash(), "b3fef8a6ecfd10bf595816ac4251d579"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

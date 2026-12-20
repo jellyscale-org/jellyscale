@@ -1174,11 +1174,14 @@ func TestStalledOnDemandPreparedJobDoesNotCountAsAFailure(t *testing.T) {
 	}
 }
 
-// Opting a films location in via PrepareHDR prepares only PQ and HLG sources
-// as 10-bit HDR renditions (capped at source resolution and <=3840x2160,
-// Prepared=true), never 4K SDR or 1080p SDR, and enforces RoomForPrepared
-// strictly against made.budget.
+// Opting a films location in via PrepareHDR is demand-driven: unwatched HDR
+// films create zero speculative background jobs (in AV1 or HEVC), 4K SDR is
+// never prepared as HDR, and once real Play demand records an unready
+// prepared_renditions row (for either AV1 or HEVC), the background preparer
+// enforces RoomForPrepared against made.budget and completes both codecs on
+// idle workers.
 func TestPrepareHDROptInPreparesOnlyPQAndHLGAndRespectsBudget(t *testing.T) {
+	ctx := context.Background()
 	r := newRig(t, nil)
 	r.preparingNode(t)
 	uhdPQ := r.spec.Source
@@ -1193,74 +1196,128 @@ func TestPrepareHDROptInPreparesOnlyPQAndHLGAndRespectsBudget(t *testing.T) {
 	r.readAs(t, hdHLGSrc, media.Picture{Codec: "hevc", Width: 1920, Height: 1080, BitDepth: 10, Transfer: playback.HLG})
 
 	location := r.location(t)
-	// Budget below the 4K HDR rendition ceiling prepares nothing and writes no row.
+	w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{location}, Budget: 1 << 40}
+
+	// 1. Zero viewer demand -> zero speculative HDR prepare jobs (neither AV1 nor HEVC).
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("PrepareHDR speculatively queued jobs with zero viewer demand: %v", jobs)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared rows written with zero viewer demand", n)
+	}
+
+	// 2. Real Play demand (TrackPrepared) records interrupted 4K PQ AV1 and 1080p HLG HEVC rows.
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{location})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantPQAV1, wantHLGHEVC playback.Spec
+	for _, c := range copies {
+		switch db.CompactID(c.ID) {
+		case db.CompactID(uhdPQ):
+			var ok bool
+			wantPQAV1, ok = PreparedHDRSpec(c.VersionID, c.Copy, 90_000*10_000, true, "av1")
+			if !ok {
+				t.Fatal("PreparedHDRSpec(uhdPQ, av1) returned false")
+			}
+		case db.CompactID(hdHLGSrc):
+			var ok bool
+			wantHLGHEVC, ok = PreparedHDRSpec(c.VersionID, c.Copy, 90_000*10_000, true, "hevc")
+			if !ok {
+				t.Fatal("PreparedHDRSpec(hdHLGSrc, hevc) returned false")
+			}
+		case db.CompactID(uhdSDRSrc):
+			for _, codec := range playback.HDRCodecs() {
+				if _, ok := PreparedHDRSpec(c.VersionID, c.Copy, 90_000*10_000, true, codec); ok {
+					t.Fatalf("PreparedHDRSpec unexpectedly accepted 4K SDR for %s", codec)
+				}
+			}
+		}
+	}
+	if err := TrackPrepared(ctx, r.pool, wantPQAV1.Hash(), wantPQAV1.Source, playback.EncodedLayout(90_000*10_000).Count()); err != nil {
+		t.Fatal(err)
+	}
+	if err := TrackPrepared(ctx, r.pool, wantHLGHEVC.Hash(), wantHLGHEVC.Source, playback.EncodedLayout(90_000*10_000).Count()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Budget below the 4K HDR rendition ceiling prepares nothing.
 	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', 1000000)
 		ON CONFLICT (name) DO UPDATE SET store_bytes = EXCLUDED.store_bytes`)
-	w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{location}, Budget: 2_000_000}
+	w.Budget = 2_000_000
 	r.pass(t, w)
 	if jobs := r.prepareJobs(t); len(jobs) != 0 {
 		t.Fatalf("4K HDR prepare job queued over budget: %v", jobs)
 	}
-	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
-		t.Fatalf("%d prepared rows committed over budget", n)
-	}
 
-	// With enough budget, the 4K PQ film queues first, then the 1080p HLG film,
-	// while the 4K SDR film is never prepared.
+	// 4. With enough budget, both demanded HDR codecs (4K PQ AV1 and 1080p HLG HEVC) queue and complete.
 	w.Budget = 1 << 40
 	r.pass(t, w)
 	jobs := r.prepareJobs(t)
 	if len(jobs) != 1 {
-		t.Fatalf("prepare jobs after first HDR pass = %v, want 1", jobs)
+		t.Fatalf("prepare jobs after first demanded HDR pass = %v, want 1", jobs)
 	}
 	var raw []byte
-	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare`).Scan(&raw); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var first playback.Spec
 	if err := json.Unmarshal(raw, &first); err != nil {
 		t.Fatal(err)
 	}
-	if !first.Prepared || !first.HDRReencode() || first.VideoCodec != PreparedHDRCodec ||
+	if !first.Prepared || !first.HDRReencode() || first.VideoCodec != "av1" ||
 		first.HDR != playback.PQ || first.Width != 3840 || first.Height != 2160 || first.Source != db.CompactID(uhdPQ) {
-		t.Errorf("first prepared HDR spec = %+v, want 4K PQ %s", first, PreparedHDRCodec)
+		t.Errorf("first prepared HDR spec = %+v, want 4K PQ av1", first)
 	}
 	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
-	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1", first.Hash())
 
 	r.pass(t, w)
 	next := r.prepareJobs(t)
 	if len(next) != 1 {
-		t.Fatalf("prepare jobs after second HDR pass = %v, want 1", next)
+		t.Fatalf("prepare jobs after second demanded HDR pass = %v, want 1", next)
 	}
-	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var second playback.Spec
 	if err := json.Unmarshal(raw, &second); err != nil {
 		t.Fatal(err)
 	}
-	if !second.Prepared || !second.HDRReencode() || second.HDR != playback.HLG ||
+	if !second.Prepared || !second.HDRReencode() || second.VideoCodec != "hevc" || second.HDR != playback.HLG ||
 		second.Width != 1920 || second.Height != 1080 || second.Source != db.CompactID(hdHLGSrc) {
-		t.Errorf("second prepared HDR spec = %+v, want 1080p HLG %s", second, PreparedHDRCodec)
+		t.Errorf("second prepared HDR spec = %+v, want 1080p HLG hevc", second)
 	}
 	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
-	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1", second.Hash())
 
-	// 4K SDR source produces no prepared HDR job.
+	// No other undemanded codec or 4K SDR copy is queued.
 	r.pass(t, w)
 	if left := r.prepareJobs(t); len(left) != 0 {
-		t.Errorf("4K SDR version was queued for PrepareHDR: %v", left)
+		t.Errorf("undemanded HDR codec or 4K SDR version was queued: %v", left)
 	}
 }
 
-// Idle-only admission and active-playback yield for 4K HDR prepared renditions
-// using fakeKernel and an explicit deterministic clock, plus Prometheus
-// scrape verification of store budget and prepared rendition states.
+// Idle-only admission and active-playback yield for demanded 4K HDR prepared
+// renditions using fakeKernel and an explicit deterministic clock, plus
+// Prometheus scrape verification of store budget and prepared rendition states.
 func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil)
 	r.readAs(t, r.spec.Source, uhdHDR)
+
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{r.location(t)})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
+	}
+	demanded, ok := PreparedHDRSpec(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true, "av1")
+	if !ok {
+		t.Fatal("PreparedHDRSpec returned false")
+	}
+	if err := TrackPrepared(ctx, r.pool, demanded.Hash(), demanded.Source, playback.EncodedLayout(90_000*10_000).Count()); err != nil {
+		t.Fatal(err)
+	}
 
 	clock := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	kernel := &fakeKernel{cpus: 8, bound: boundCPUSet, probe: 1.0}
@@ -1285,7 +1342,7 @@ func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.
 		t.Fatalf("prepare queued 4K HDR job on busy worker: %v", jobs)
 	}
 
-	// 2. Active playback finishes -> idle worker admits and claims the 4K HDR prepare job;
+	// 2. Active playback finishes -> idle worker admits and claims the demanded 4K HDR prepare job;
 	// running the prepare job is provisional so capacity learning leaves the worker's cores untouched.
 	clock = clock.Add(time.Minute)
 	r.exec(t, "DELETE FROM transcode_jobs WHERE spec_hash = 'active-play'")
@@ -1363,74 +1420,85 @@ func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.
 
 // A preempted partial rendition whose already-stored bytes live in
 // sweeps.store_bytes must resume instead of stalling budget_full forever when
-// held + remainingCeiling <= budget, while still refusing when the rendition's
-// full ceiling exceeds budget or held + remainingCeiling > budget.
+// held + remainingCeiling <= budget, for both AV1 and HEVC HDR codecs, while
+// still refusing when the rendition's full ceiling exceeds budget or
+// held + remainingCeiling > budget.
 func TestRoomForPreparedResumesPartialRenditionInsteadOfStalling(t *testing.T) {
 	ctx := context.Background()
-	r := newRig(t, nil)
-	r.preparingNode(t)
-	r.readAs(t, r.spec.Source, uhdHDR)
-	// Give the 4K PQ film a 2-hour length (~30 GB ceiling at 4 bpp/s + 192 kbps).
-	const twoHoursMs = int64(2 * 60 * 60 * 1000)
-	r.exec(t, `UPDATE readings SET length_ms = $2, video_end = $3
-		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`,
-		r.spec.Source, twoHoursMs, twoHoursMs*10_000)
+	for _, codec := range playback.HDRCodecs() {
+		t.Run(codec, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.preparingNode(t)
+			r.readAs(t, r.spec.Source, uhdHDR)
+			// Give the 4K PQ film a 2-hour length (~30 GB ceiling at 4 bpp/s + 192 kbps).
+			const twoHoursMs = int64(2 * 60 * 60 * 1000)
+			r.exec(t, `UPDATE readings SET length_ms = $2, video_end = $3
+				WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`,
+				r.spec.Source, twoHoursMs, twoHoursMs*10_000)
 
-	copies, err := collection.CopiesIn(ctx, r.pool, []string{r.location(t)})
-	if err != nil || len(copies) != 1 {
-		t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
-	}
-	made, ok := PreparedHDRSpec(copies[0].VersionID, copies[0].Copy, twoHoursMs*10_000, true, PreparedHDRCodec)
-	if !ok {
-		t.Fatal("PreparedHDRSpec returned false")
-	}
-	ceiling := preparedCeiling(made) // ~30.03 GB
-	budget := 50 * playback.GiB      // ~53.69 GB
-	totalSegs := playback.EncodedLayout(twoHoursMs * 10_000).Count()
-	madeSegs := totalSegs * 70 / 100 // 70% completed before preemption
+			copies, err := collection.CopiesIn(ctx, r.pool, []string{r.location(t)})
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
+			}
+			made, ok := PreparedHDRSpec(copies[0].VersionID, copies[0].Copy, twoHoursMs*10_000, true, codec)
+			if !ok {
+				t.Fatalf("PreparedHDRSpec(%s) returned false", codec)
+			}
+			ceiling := preparedCeiling(made) // ~30.03 GB
+			budget := 50 * playback.GiB      // ~53.69 GB
+			totalSegs := playback.EncodedLayout(twoHoursMs * 10_000).Count()
+			madeSegs := totalSegs * 70 / 100 // 70% completed before preemption
 
-	// Store holds 25 GiB (~26.8 GB). Naive 26.8 + 30.0 > 53.7 would stall budget_full,
-	// whereas accounting for the 70% already stored leaves ~9.0 GB remaining (35.8 <= 53.7).
-	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)
-		ON CONFLICT (name) DO UPDATE SET store_bytes = EXCLUDED.store_bytes`, 25*playback.GiB)
-	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
-		VALUES ($1, $2, 0, $3, $4, now())`, made.Hash(), made.Source, totalSegs, madeSegs)
+			// Store holds 25 GiB (~26.8 GB). Naive 26.8 + 30.0 > 53.7 would stall budget_full,
+			// whereas accounting for the 70% already stored leaves ~9.0 GB remaining (35.8 <= 53.7).
+			r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)
+				ON CONFLICT (name) DO UPDATE SET store_bytes = EXCLUDED.store_bytes`, 25*playback.GiB)
+			r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
+				VALUES ($1, $2, 0, $3, $4, now())`, made.Hash(), made.Source, totalSegs, madeSegs)
 
-	fits, held, err := RoomForPrepared(ctx, r.pool, budget, made)
-	if err != nil || !fits || held != 25*playback.GiB {
-		t.Fatalf("RoomForPrepared(70%% partial, 25 GiB held, 50 GiB budget) = (%v, %d, %v), want (true, %d, nil)",
-			fits, held, err, 25*playback.GiB)
-	}
+			fits, held, err := RoomForPrepared(ctx, r.pool, budget, made)
+			if err != nil || !fits || held != 25*playback.GiB {
+				t.Fatalf("RoomForPrepared(%s 70%% partial, 25 GiB held, 50 GiB budget) = (%v, %d, %v), want (true, %d, nil)",
+					codec, fits, held, err, 25*playback.GiB)
+			}
 
-	// Still refuses when held + remaining exceeds budget (46 GiB + ~9 GB > 50 GiB).
-	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 46*playback.GiB)
-	if fits, _, err := RoomForPrepared(ctx, r.pool, budget, made); err != nil || fits {
-		t.Errorf("RoomForPrepared(70%% partial, 46 GiB held, 50 GiB budget) = (%v, %v), want false", fits, err)
-	}
+			// Still refuses when held + remaining exceeds budget (46 GiB + ~9 GB > 50 GiB).
+			r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 46*playback.GiB)
+			if fits, _, err := RoomForPrepared(ctx, r.pool, budget, made); err != nil || fits {
+				t.Errorf("RoomForPrepared(%s 70%% partial, 46 GiB held, 50 GiB budget) = (%v, %v), want false", codec, fits, err)
+			}
 
-	// Still refuses when the rendition's full ceiling itself exceeds budget.
-	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 5*playback.GiB)
-	if fits, _, err := RoomForPrepared(ctx, r.pool, ceiling-1, made); err != nil || fits {
-		t.Errorf("RoomForPrepared(budget < ceiling) = (%v, %v), want false", fits, err)
-	}
+			// Still refuses when the rendition's full ceiling itself exceeds budget.
+			r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 5*playback.GiB)
+			if fits, _, err := RoomForPrepared(ctx, r.pool, ceiling-1, made); err != nil || fits {
+				t.Errorf("RoomForPrepared(%s budget < ceiling) = (%v, %v), want false", codec, fits, err)
+			}
 
-	// End-to-end through w.prepare(): resumes from madeSegs instead of stalling budget_full.
-	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 25*playback.GiB)
-	w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: budget}
-	r.pass(t, w)
-	var startSeg int
-	if err := r.pool.QueryRow(ctx, `SELECT start_segment FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&startSeg); err != nil {
-		t.Fatalf("expected resumed prepare job, got error: %v", err)
-	}
-	if startSeg != madeSegs {
-		t.Errorf("resumed prepare job start_segment = %d, want %d", startSeg, madeSegs)
+			// End-to-end through w.prepare(): resumes from madeSegs instead of stalling budget_full.
+			r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 25*playback.GiB)
+			w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: budget}
+			r.pass(t, w)
+			var startSeg int
+			var raw []byte
+			if err := r.pool.QueryRow(ctx, `SELECT start_segment, spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&startSeg, &raw); err != nil {
+				t.Fatalf("expected resumed %s prepare job, got error: %v", codec, err)
+			}
+			var got playback.Spec
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if startSeg != madeSegs || got.VideoCodec != codec {
+				t.Errorf("resumed prepare job = (start=%d, codec=%q), want (%d, %q)", startSeg, got.VideoCodec, madeSegs, codec)
+			}
+		})
 	}
 }
 
 // Combining Prepare and PrepareHDR on the same location (location.<name>.prepare
-// = 1080p,4k-hdr) queues and keeps both 1080p SDR and 4K HDR AV1 renditions for
-// HDR films, prepares only 1080p SDR for 4K SDR films (never 4K SDR), and keeps
-// all completed renditions intact on subsequent passes.
+// = 1080p,4k-hdr) prepares 1080p SDR proactively for 4K/HDR copies with zero
+// speculative 4k-hdr jobs and zero 4K SDR jobs, completes demanded 4k-hdr rows
+// (e.g. HEVC or AV1 recorded by Play) on idle capacity, and keeps all completed
+// renditions intact on subsequent passes.
 func TestPrepareCombined1080pAnd4KHDRQueuesAndKeepsBoth(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil)
@@ -1445,53 +1513,79 @@ func TestPrepareCombined1080pAnd4KHDRQueuesAndKeepsBoth(t *testing.T) {
 	location := r.location(t)
 	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, PrepareHDR: []string{location}, Budget: 1 << 40}
 
-	var specs []playback.Spec
-	for range 5 {
-		r.pass(t, w)
-		jobs := r.prepareJobs(t)
-		if len(jobs) == 0 {
-			break
+	drain := func() []playback.Spec {
+		var specs []playback.Spec
+		for range 5 {
+			r.pass(t, w)
+			jobs := r.prepareJobs(t)
+			if len(jobs) == 0 {
+				break
+			}
+			if len(jobs) != 1 {
+				t.Fatalf("queued %d prepare jobs in one pass, want 1", len(jobs))
+			}
+			var raw []byte
+			if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var got playback.Spec
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			specs = append(specs, got)
+			r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+			r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1", got.Hash())
 		}
-		if len(jobs) != 1 {
-			t.Fatalf("queued %d prepare jobs in one pass, want 1", len(jobs))
-		}
-		var raw []byte
-		if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var got playback.Spec
-		if err := json.Unmarshal(raw, &got); err != nil {
-			t.Fatal(err)
-		}
-		specs = append(specs, got)
-		r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
-		r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+		return specs
 	}
 
-	if len(specs) != 3 {
-		t.Fatalf("combined 1080p,4k-hdr prepared %d renditions, want 3 (PQ 1080p SDR, PQ 4K HDR AV1, SDR 1080p SDR)", len(specs))
+	// 1. With no viewer demand yet, only the two 1080p SDR baseline renditions are prepared proactively.
+	proactive := drain()
+	if len(proactive) != 2 {
+		t.Fatalf("combined 1080p,4k-hdr proactively prepared %d renditions, want 2 (1080p SDR only, no speculative HDR)", len(proactive))
 	}
-	var gotPQSDR, gotPQHDR, gotSDR1080 bool
-	for _, s := range specs {
+	var gotPQSDR, gotSDR1080 bool
+	for _, s := range proactive {
 		switch {
 		case s.Source == db.CompactID(uhdPQ) && !s.HDRReencode() && s.Width == 1920 && s.Height == 1080:
 			gotPQSDR = true
-		case s.Source == db.CompactID(uhdPQ) && s.HDRReencode() && s.VideoCodec == PreparedHDRCodec && s.Width == 3840 && s.Height == 2160:
-			gotPQHDR = true
 		case s.Source == db.CompactID(uhdSDRSrc) && !s.HDRReencode() && s.Width == 1920 && s.Height == 1080:
 			gotSDR1080 = true
 		default:
-			t.Errorf("unexpected prepared spec in combined mode: %+v", s)
+			t.Errorf("unexpected proactive spec in combined mode: %+v", s)
 		}
 	}
-	if !gotPQSDR || !gotPQHDR || !gotSDR1080 {
-		t.Errorf("missing expected combined renditions: PQ-SDR=%v PQ-HDR=%v SDR-1080=%v", gotPQSDR, gotPQHDR, gotSDR1080)
+	if !gotPQSDR || !gotSDR1080 {
+		t.Errorf("missing expected proactive SDR renditions: PQ-SDR=%v SDR-1080=%v", gotPQSDR, gotSDR1080)
 	}
 
-	// A follow-up pass keeps all 3 renditions valid (none marked stale) and queues nothing new.
+	// 2. Real Play demand records an interrupted 4K HDR HEVC row -> idle preparer completes it too.
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{location})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pqHEVC playback.Spec
+	for _, c := range copies {
+		if db.CompactID(c.ID) == db.CompactID(uhdPQ) {
+			var ok bool
+			pqHEVC, ok = PreparedHDRSpec(c.VersionID, c.Copy, 90_000*10_000, true, "hevc")
+			if !ok {
+				t.Fatal("PreparedHDRSpec(uhdPQ, hevc) returned false")
+			}
+		}
+	}
+	if err := TrackPrepared(ctx, r.pool, pqHEVC.Hash(), pqHEVC.Source, playback.EncodedLayout(90_000*10_000).Count()); err != nil {
+		t.Fatal(err)
+	}
+	demanded := drain()
+	if len(demanded) != 1 || !demanded[0].HDRReencode() || demanded[0].VideoCodec != "hevc" || demanded[0].Width != 3840 || demanded[0].Height != 2160 {
+		t.Fatalf("demanded HDR completion = %+v, want single 4K HEVC HDR rendition", demanded)
+	}
+
+	// 3. A follow-up pass keeps all 3 ready renditions non-stale and queues nothing new.
 	r.pass(t, w)
-	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL AND kept_at > '-infinity'`); n != 3 {
-		t.Errorf("%d ready non-stale renditions after follow-up pass, want 3", n)
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL AND kept_at > now() - interval '1 day'`); n != 3 {
+		t.Errorf("%d fresh ready renditions after follow-up pass, want 3", n)
 	}
 	if left := r.prepareJobs(t); len(left) != 0 {
 		t.Errorf("unexpected queued jobs after all combined renditions ready: %v", left)

@@ -152,7 +152,7 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 	hasHDR := device.hasHDRReencode(picture)
 	var options []reencodeOption
 	if shown, transfer, ok := hdrReencodeTarget(picture); ok {
-		for _, codec := range []string{"av1", "hevc"} {
+		for _, codec := range spec.HDRCodecs() {
 			if failures.withholds(codec, shown, hasHDR) {
 				continue
 			}
@@ -244,6 +244,29 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 		options[0].boxWidth, options[0].boxHeight, maxBitrate, false, options[0].target, failures, false)
 	if err != nil || converted == nil {
 		return nil, nil, err
+	}
+	// When the top automatic HDR option has no ready whole prepared rendition
+	// yet, check equal-pixel-area HDR codec peers (e.g. ready 4K HEVC when AV1
+	// ties at 4K) and reuse an already-ready compatible prepared rendition
+	// rather than launching a fresh encode to duplicate the same resolution.
+	if options[0].target.hdr() && !converted.prepared {
+		topArea := options[0].width * options[0].height
+		for i := 1; i < len(options); i++ {
+			if !options[i].target.hdr() || options[i].width*options[i].height != topArea {
+				break
+			}
+			alt, err := service.reencodesWithFailures(ctx, device, version, found, picks,
+				options[i].boxWidth, options[i].boxHeight, maxBitrate, false, options[i].target, failures, false)
+			if err != nil {
+				return nil, nil, err
+			}
+			if alt != nil && alt.prepared {
+				rest := make([]reencodeOption, 0, len(options)-1)
+				rest = append(rest, options[:i]...)
+				rest = append(rest, options[i+1:]...)
+				return alt, rest, nil
+			}
+		}
 	}
 	return converted, options[1:], nil
 }
@@ -730,7 +753,7 @@ func (device Device) hasHDRReencode(picture media.Picture) bool {
 	if !ok {
 		return false
 	}
-	for _, codec := range []string{"hevc", "av1"} {
+	for _, codec := range spec.HDRCodecs() {
 		if device.fitsAnyReencodeBox(picture, codec, shown) {
 			return true
 		}

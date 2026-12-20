@@ -37,6 +37,18 @@ var hdrOutputBoxes = []Box{
 	{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}, {960, 540}, {640, 360}, {426, 240},
 }
 
+// hdrCodecs is the canonical list of 10-bit HDR re-encode codecs, in
+// deterministic tie-break order (preferring AV1 before HEVC at equal pixel area).
+var hdrCodecs = []string{"av1", "hevc"}
+
+// HDRCodecs returns the supported 10-bit HDR re-encode codecs in canonical
+// tie-break order.
+func HDRCodecs() []string {
+	out := make([]string, len(hdrCodecs))
+	copy(out, hdrCodecs)
+	return out
+}
+
 func boxesFor(codec string) []Box {
 	if codec == "hevc" || codec == "av1" {
 		return hdrOutputBoxes

@@ -490,6 +490,14 @@ func TestPrepared4KHDRMediaPropertiesLevelsSpliceAndCeiling(t *testing.T) {
 	if err := testenv.MakeHDRFilm(hdr10Plus, testenv.HDRFilm{Base: "pq", HDR10Plus: true, Seconds: 4}); err != nil {
 		t.Fatalf("MakeHDRFilm(hdr10+): %v", err)
 	}
+	noiseSrc := filepath.Join(t.TempDir(), "prepared_noise_pq.mp4")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=12,noise=alls=45:allf=t+u",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-crf", "12", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084",
+		"-c:a", "aac", noiseSrc)
 
 	for _, codec := range []string{"av1", "hevc"} {
 		t.Run("4k-pq/"+codec, func(t *testing.T) {
@@ -609,15 +617,6 @@ func TestPrepared4KHDRMediaPropertiesLevelsSpliceAndCeiling(t *testing.T) {
 		// container/init allowance), while removing the rate-ceiling flags at the
 		// exact same prepared preset/CRF exceeds that bound (proving fail-first).
 		t.Run("vbv-ceiling-stress/"+codec, func(t *testing.T) {
-			noiseSrc := filepath.Join(t.TempDir(), "prepared_noise_pq.mp4")
-			run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
-				"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=12,noise=alls=45:allf=t+u",
-				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
-				"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
-				"-c:v", "libx265", "-preset", "ultrafast", "-crf", "12", "-tag:v", "hvc1",
-				"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084",
-				"-c:a", "aac", noiseSrc)
-
 			s := hdrLiveSpec(640, 360, 24, "hevc", codec, playback.PQ)
 			s.Prepared = true
 			s.LengthMs = 12_000

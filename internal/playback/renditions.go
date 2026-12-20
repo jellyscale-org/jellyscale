@@ -82,13 +82,13 @@ func renditionsForWithFailures(device Device, version collection.Version, found 
 	original := len(renditions) > 0
 	displayed := displayedArea(*picture)
 	hasHDR := device.hasHDRReencode(*picture)
-	targets := []reencodeTarget{sdrTarget}
+	targets := make([]reencodeTarget, 0, 1+len(spec.HDRCodecs()))
 	if shown, transfer, ok := hdrReencodeTarget(*picture); ok {
-		targets = append([]reencodeTarget{
-			{codec: "hevc", shown: shown, transfer: transfer},
-			{codec: "av1", shown: shown, transfer: transfer},
-		}, targets...)
+		for _, codec := range spec.HDRCodecs() {
+			targets = append(targets, reencodeTarget{codec: codec, shown: shown, transfer: transfer})
+		}
 	}
+	targets = append(targets, sdrTarget)
 	seen := map[string]bool{}
 	var reencoded []Rendition
 	for _, target := range targets {

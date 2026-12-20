@@ -67,11 +67,24 @@ func TestHDRLiveReencodeIsHashDistinctAndNonRecode(t *testing.T) {
 	}
 }
 
-// OutputVersion is at least 17 so workers from earlier releases never claim
+// OutputVersion is at least 18 so workers from earlier releases never claim
 // prepared 10-bit HDR re-encode jobs without per-encoder prepared settings.
 func TestOutputVersionIsRaisedForHDRReencode(t *testing.T) {
-	if OutputVersion < 17 {
-		t.Errorf("OutputVersion = %d, want >= 17", OutputVersion)
+	if OutputVersion < 18 {
+		t.Errorf("OutputVersion = %d, want >= 18", OutputVersion)
+	}
+}
+
+// HDRCodecs returns the canonical live-grid HDR codec list in deterministic
+// tie-break order without exposing internal slice storage.
+func TestHDRCodecsReturnsCanonicalOrderCopy(t *testing.T) {
+	got := HDRCodecs()
+	if len(got) != 2 || got[0] != "av1" || got[1] != "hevc" {
+		t.Fatalf("HDRCodecs() = %v, want [av1 hevc]", got)
+	}
+	got[0] = "mutated"
+	if again := HDRCodecs(); again[0] != "av1" {
+		t.Fatalf("mutating HDRCodecs() result corrupted package state: %v", again)
 	}
 }
 
