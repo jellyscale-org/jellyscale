@@ -270,7 +270,10 @@ func reportOnce(ctx context.Context, pool *pgxpool.Pool, service *Service, devic
 // a counted ask is not set again for the same stall, and a report that ends the
 // playback flags nothing. The report that first finds the film ahead spent does
 // not end the playback, so it warns and flags as any other. Any film still ahead
-// of the viewer, 12 s of it as well as a minute, is warned and flagged alike.
+// of the viewer, 12 s of it as well as a minute, is warned and flagged alike. A
+// report that finds under two pieces lost warns of nothing; once warned, a stall
+// is held while a piece or more is lost and forgotten under a piece, and by the
+// first report of a span begun afresh, whose loss is not judged yet.
 func TestAStallIsFlaggedByItsWarningAndForgottenWithItsRecovery(t *testing.T) {
 	ctx := context.Background()
 	pool := ownPlaybackPool(t)
@@ -301,6 +304,10 @@ func TestAStallIsFlaggedByItsWarningAndForgottenWithItsRecovery(t *testing.T) {
 		{"a report after the warning with 12 s ahead, which warns no more", tenSecondsAgo, judged(12_000, behind), false, true, "kept"},
 		{"a report after an ask was counted", `behind_warned_at = now() - interval '10 seconds', behind_flagged_at = NULL`, judged(26_000, behind), false, true, ""},
 		{"a report that finds the viewer recovered", tenSecondsAgo, judged(30_000, 0), false, false, ""},
+		{"a report that finds a piece and a half lost, too little to warn", `behind_warned_at = NULL, behind_flagged_at = NULL`, judged(30_000, 6_000), false, false, ""},
+		{"a report after the warning that still finds a piece and a half lost", tenSecondsAgo, judged(30_000, 6_000), false, true, "kept"},
+		{"a report after the warning that finds under a piece lost", tenSecondsAgo, judged(30_000, 3_000), false, false, ""},
+		{"the first report of a span begun afresh", tenSecondsAgo, madeSample{valid: true, hash: "spec", at: at, aheadMs: 30_000}, false, false, ""},
 		{"the report that finds the film spent, which does not end the playback yet", `behind_warned_at = NULL, behind_flagged_at = NULL`, judged(2_000, behind), true, true, "now"},
 		{"the report that ends the playback", `behind_warned_at = NULL, behind_flagged_at = NULL`, ending(2_000, behind), true, false, ""},
 	} {
@@ -343,8 +350,9 @@ func TestAStallIsFlaggedByItsWarningAndForgottenWithItsRecovery(t *testing.T) {
 	}
 }
 
-// A report that judged nothing leaves the flag of the stall as it was: only a
-// judged recovery ends the stall.
+// A report that read nothing of the film leaves the flag of the stall as it was:
+// only a report that read it ends the stall, by finding the viewer recovered or
+// its span begun afresh.
 func TestAReportThatJudgedNothingLeavesTheFlagOfTheStall(t *testing.T) {
 	ctx := context.Background()
 	pool := ownPlaybackPool(t)

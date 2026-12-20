@@ -27,9 +27,9 @@ var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 // ended: the same statement records its end, so no later report revives it. A
 // position no film reaches is refused and changes nothing.
 //
-// endsSoon is the reason a live playback is forecast to end with
-// (ConversionStopped while a conversion is heading to fall behind within a
-// report interval), or "" when none. It never holds back an end.
+// endsSoon is the reason a live playback may end with (ConversionStopped while
+// its conversion is falling behind real time, which ends the playback if it
+// stays behind), or "" when none. It never holds back an end.
 func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) (endsSoon Refusal, err error) {
 	if !idShape.MatchString(playbackID) {
 		return "", Ended
@@ -204,7 +204,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			sample.restart() // The final made frontier goes on the ended row.
 		}
 		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
-		nearing = sample.endsSoon()
+		nearing = sample.warns(behindWarned != nil)
 		out.sample = sample
 	}
 

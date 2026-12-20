@@ -215,38 +215,64 @@ func (j *Jobs) MadeRun(ctx context.Context, hash string, from int) (end int, ok 
 }
 
 // MadeRunIn is MadeRun in the caller's transaction so Report never opens a
-// second pool connection while holding a row lock.
+// second pool connection while holding a row lock. stepped says some job's film
+// is stored just past the run's end, starting within a chunk of it: another
+// worker's chunk of a shared pair, or another viewer's job. The run steps over it
+// once the job making its own film reaches it, so until then the run reads short
+// of the film stored.
 func (j *Jobs) MadeRunIn(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, hash string, from int) (end int, ok bool, err error) {
-	return madeRun(ctx, q, hash, from)
+}, hash string, from int) (end int, ok, stepped bool, err error) {
+	pieces, err := madePieces(ctx, q, hash)
+	if err != nil {
+		return 0, false, false, err
+	}
+	end, ok, stepped = runFrom(pieces, from)
+	return end, ok, stepped, nil
 }
 
 func madeRun(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, hash string, from int) (end int, ok bool, err error) {
+	pieces, err := madePieces(ctx, q, hash)
+	if err != nil {
+		return 0, false, err
+	}
+	end, ok, _ = runFrom(pieces, from)
+	return end, ok, nil
+}
+
+// madePiece is the film one job's row recorded: segments start up to next.
+type madePiece struct{ start, next int }
+
+// madePieces are the pieces the spec's rows record as stored.
+func madePieces(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, hash string) ([]madePiece, error) {
 	// stored_to lengthens a row whose job made a segment and gives none to a row that made nothing:
 	// a removal of the spec's pieces resets next_segment alone to make a row cover nothing, and a
 	// release from before stored_to resets no more.
 	rows, err := q.Query(ctx, `SELECT start_segment, GREATEST(next_segment, stored_to) FROM transcode_jobs
 		WHERE spec_hash = $1 AND next_segment > start_segment`, hash)
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
 	defer rows.Close()
-	type piece struct{ start, next int }
-	var pieces []piece
+	var pieces []madePiece
 	for rows.Next() {
-		var at piece
+		var at madePiece
 		if err := rows.Scan(&at.start, &at.next); err != nil {
-			return 0, false, err
+			return nil, err
 		}
 		pieces = append(pieces, at)
 	}
-	if err := rows.Err(); err != nil {
-		return 0, false, err
-	}
-	end, covered := from, false
+	return pieces, rows.Err()
+}
+
+// runFrom is MadeRun over the pieces the rows record, and whether MadeRunIn's
+// stepped holds of the run it finds.
+func runFrom(pieces []madePiece, from int) (end int, covered, stepped bool) {
+	end = from
 	for {
 		extended := false
 		for _, at := range pieces {
@@ -255,9 +281,13 @@ func madeRun(ctx context.Context, q interface {
 			}
 		}
 		if !extended {
-			return end, covered, nil
+			break
 		}
 	}
+	for _, at := range pieces {
+		stepped = stepped || at.start > end && at.start <= end+defaultChunkSegments
+	}
+	return end, covered, stepped
 }
 
 // StoreCaused says whether this playback's own non-helper job for any of hashes

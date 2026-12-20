@@ -51,6 +51,7 @@ type madeSample struct {
 
 	aheadMs, acrossMs, shortfallMs int64
 	spanned                        bool  // The span reached the window, so across and shortfall were judged.
+	stepped                        bool  // Film is stored just past the made frontier, which steps over it where its own film reaches it.
 	lostMs                         int64 // Film lost against real time since an earlier report found the film spent; 0 while none did.
 	held                           bool  // A segment ask of the playback was held since the report before.
 }
@@ -76,7 +77,7 @@ const (
 // It never ends a playback when:
 //   - the rest of the film is already made to its end;
 //   - the viewer is paused;
-//   - the viewer sought by more than the window (starts a new span);
+//   - the viewer sought by more than the window, or back to film not made (starts a new span);
 //   - the span is shorter than the 20 s window;
 //   - a piece or more of film is made ahead of the viewer, however slowly it is made;
 //   - no earlier report found the film spent, or less than a piece was lost since
@@ -108,7 +109,7 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	if layout.Count() > 0 {
 		from = layout.At(position * ticksPerMs)
 	}
-	end, covered, err := service.Making.MadeRunIn(ctx, tx, stream.Hash, from)
+	end, covered, stepped, err := service.Making.MadeRunIn(ctx, tx, stream.Hash, from)
 	if err != nil {
 		slog.Warn("reading a film's made pieces failed; the playback is not judged this report", "error", err)
 		return madeSample{}, false
@@ -126,19 +127,29 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		}
 		return int64(segment) * spec.SegmentSeconds * 1000
 	}
-	sample := madeSample{valid: true, hash: stream.Hash, version: stream.OutputVersion, item: stream.Spec.Item, madeMs: atMs(end), at: now}
+	sample := madeSample{valid: true, hash: stream.Hash, version: stream.OutputVersion, item: stream.Spec.Item, madeMs: atMs(end), at: now, stepped: stepped}
 	sample.aheadMs = max(sample.madeMs-position, 0)
 	// A film already made to its last segment can never fall behind.
 	if layout.Count() > 0 && end >= layout.Count() {
 		return sample, false
 	}
-	if row == nil || paused || distance(positionMs, lastPosition) > fallBehindWindow.Milliseconds() {
+	if sample.starts(row, paused, distance(positionMs, lastPosition)) {
 		sample.restart()
 		return sample, false
 	}
 	// A fallen sample keeps its span: report decides whether this one ends the
 	// playback, and only an end writes the final made frontier to the row.
 	return sample, sample.judge(*row)
+}
+
+// starts says this report begins the span afresh instead of judging the row's:
+// there is none yet, the viewer paused or moved by more than the window, or the
+// made frontier is below the one the span began at. That is a viewer who sought
+// back into film that was never made, or film made that is gone: what was made
+// since the span began reads as less than none, and nothing says a conversion fell
+// behind.
+func (sample madeSample) starts(row *span, paused bool, movedMs int64) bool {
+	return row == nil || paused || movedMs > fallBehindWindow.Milliseconds() || sample.madeMs < row.since.madeMs
 }
 
 // here is the made frontier this report read, with its clock.
@@ -235,9 +246,8 @@ func (sample madeSample) fell() bool {
 // decision measures and with the viewer playing on, its film ahead is spent and
 // production is more than the slack behind. It is a forecast, not a precondition:
 // a report that meets the end's conditions ends the playback whether or not one
-// came before, and a dip that recovers leaves a forecast that stands until the
-// span is forgiven. The rate is clamped to [0, 1], so a fast span never projects
-// an improvement, and a film keeping up projects onto itself.
+// came before. The rate is clamped to [0, 1], so a fast span never projects an
+// improvement, and a film keeping up projects onto itself.
 func (sample madeSample) endsSoon() bool {
 	elapsedMs := float64(sample.acrossMs + sample.shortfallMs)
 	if elapsedMs <= 0 {
@@ -246,6 +256,37 @@ func (sample madeSample) endsSoon() bool {
 	rate := min(max(float64(sample.acrossMs)/elapsedMs, 0), 1)
 	lostMs := float64(ReportEvery.Milliseconds()) * (1 - rate)
 	return float64(sample.aheadMs)-lostMs < filmSpentMs && float64(sample.shortfallMs)+lostMs > madeSlackMs
+}
+
+// warns says a judged sample shows production falling behind real time, which
+// the playback's client and the operator are told while the film made ahead may
+// still last. It takes two pieces lost over the span: one for a conversion's
+// start, as its first piece takes its time, and the one a conversion at real time
+// never loses. warned is whether a warning stood at the report before; it then
+// holds until under a piece is lost, so a dip that recovers clears it and a loss
+// hovering at the threshold does not raise it again and again. A span not judged
+// yet warns of nothing, and so clears the warning an earlier span raised. It is
+// position-free, as the shortfall is, so a seek or a pause cannot raise it.
+//
+// Film stored just past the made frontier makes it step: two workers that each
+// make under real time and together over it leave the frontier short of real time
+// between two steps, by two pieces at two thirds of real time each and more as each
+// makes less. A stepped report warns only past the slack an end takes, and an end
+// still warns, as it is over the slack. It also warns where the end is forecast, so
+// a pair that falls behind with little film made ahead is warned the report before
+// its end. A pair making about 0.6x each or less can be warned though together it
+// holds real time.
+func (sample madeSample) warns(warned bool) bool {
+	if !sample.spanned {
+		return false
+	}
+	switch {
+	case warned:
+		return sample.shortfallMs >= pieceMs
+	case sample.stepped:
+		return sample.shortfallMs > madeSlackMs || sample.endsSoon()
+	}
+	return sample.shortfallMs >= 2*pieceMs
 }
 
 type fallBehindNotice struct {
