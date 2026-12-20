@@ -1467,10 +1467,14 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 		"titleId": titleID, "maxBitrate": 20_000_000, "device": fourKDevice,
 	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 
-	// 4. Expired / evicted 4K HDR prepared rendition: with no worker, explicit pick refuses
-	// truthfully rather than silently swapping; with a capable worker back, explicit pick
-	// regenerates the rendition and clears its evicted_at tombstone.
+	// 4. Expired / evicted 4K HDR prepared rendition: with no worker, both automatic Play
+	// and explicit pick refuse truthfully rather than silently swapping to evicted segments
+	// or unheld live encodes; with a capable worker back, explicit pick regenerates the
+	// rendition and clears its evicted_at tombstone.
 	deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, made = 0, evicted_at = now(), kept_at = now() - interval '31 days'`)
+	wantRefused(t, "expired automatic 4K HDR Play refuses truthfully offline", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "device": fourKDevice,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 	wantRefused(t, "expired explicit 4K AV1 pick refuses truthfully offline", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-av1-hdr10-3840x2160", "device": fourKDevice,
 	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")

@@ -49,7 +49,7 @@ var (
 		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine or store)."}, []string{"cause"})
 	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_prepared_outcomes_total",
-		Help: "Prepared rendition pass and job outcomes on this worker: queued, ready, budget_full, no_idle_worker, failed or preempted."}, []string{"outcome"})
+		Help: "Prepared rendition outcomes on this worker: queued, ready, failed or preempted (once per job or completion), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.

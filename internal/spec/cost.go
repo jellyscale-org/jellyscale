@@ -19,9 +19,11 @@ const (
 	x265Extra = 2.4
 )
 
-// preparedCostFactor is what PreparedPreset at PreparedCRF costs over a live re-encode's veryfast at CRF 23 from the same
-// source: 1.23 from a 4K 10-bit HEVC source and up to 1.5 from 1080p (spikes/picture-quality, cost-crf20.csv), rounded
-// up for a 4K source, which is the only one prepared. A worker never needs more than all its cores for one (capacity.go).
+// preparedCostFactor is what a prepared preset/CRF costs over a live re-encode
+// of the same shape: 1.23 for x264 faster/CRF 20 from a 4K source (up to 1.5
+// from 1080p) and ~1.10–1.28 for SVT-AV1 preset 8/CRF 28 at 4K (4.18–4.86
+// CPU-s/s steady state vs 3.81 live at lp=2). A worker never needs more than
+// all its cores for one (capacity.go).
 const preparedCostFactor = 1.25
 
 // What an AV1 fallback costs, with headroom above the CPU its single-process SVT-AV1 4.3.0 run used per second
@@ -266,16 +268,18 @@ const (
 	hdrAV1QHDMemory     = 23 * GiB / 10
 	hdrAV14KMemory      = 37 * GiB / 10
 	// Prepared 10-bit HDR memory classes (x265 faster CRF 23, SVT-AV1 preset 8
-	// CRF 28 with lp=2), holding >=22% headroom above measured 16-thread peak
-	// RSS on pinned FFmpeg 9.1:
-	// HEVC 1080p src->1080p: 855 MiB -> 1.1 GiB (+32%); 4K->1080p: 1420 MiB -> 1.9 GiB (+37%);
-	// 4K->1440p: 1914 MiB -> 2.3 GiB (+23%); 4K->4K: 3002 MiB -> 3.6 GiB (+23%).
-	// AV1 1080p src->1080p: 953 MiB -> 1.2 GiB (+29%); 4K->1080p: 1514 MiB -> 1.9 GiB (+29%);
-	// 4K->1440p: 1975 MiB -> 2.4 GiB (+24%); 4K->4K: 3331 MiB -> 4.0 GiB (+23%).
-	preparedHDRHEVCHDMemory = 11 * GiB / 10
-	preparedHDRAV1HDMemory  = 12 * GiB / 10
-	preparedHDRAV1QHDMemory = 24 * GiB / 10
-	preparedHDRAV14KMemory  = 4 * GiB
+	// CRF 28 with lp=2), holding >=22% headroom above steady-state (>=60s to
+	// 300s) 16-thread peak RSS on pinned FFmpeg 9.1 (SVT-AV1 lookahead/TPL RSS
+	// grows past short clips until ~60s):
+	// HEVC 1080p src->1080p: 868 MiB -> 1.1 GiB (+30%); 4K->1080p: 1420 MiB -> 1.9 GiB (+37%);
+	// 4K->1440p: 1914 MiB -> 2.3 GiB (+23%); 4K->4K: 3032 MiB -> 3.6 GiB (+22%).
+	// AV1 1080p src->1080p: 1467 MiB -> 1.8 GiB (+26%); 4K->1080p: 2160 MiB -> 2.6 GiB (+23%);
+	// 4K->1440p: 2669 MiB -> 3.2 GiB (+23%); 4K->4K: 4190 MiB -> 5.0 GiB (+22%).
+	preparedHDRHEVCHDMemory    = 11 * GiB / 10
+	preparedHDRAV1HDMemory     = 18 * GiB / 10
+	preparedHDRAV14KToHDMemory = 26 * GiB / 10
+	preparedHDRAV1QHDMemory    = 32 * GiB / 10
+	preparedHDRAV14KMemory     = 5 * GiB
 	// sdTo is the tallest source priced as SD: PAL's 576 lines. Anything taller, 720p included, is priced as 1080p.
 	sdTo = 576
 	// scratchSeconds is the film a job holds on disk at most: a job pauses at its 60 s lead, and a fragment or
@@ -343,6 +347,9 @@ func (s Spec) Price() (memory, scratch int64, err error) {
 				return hdrAV1QHDMemory, scratch, nil
 			default:
 				if fourKSource {
+					if s.Prepared {
+						return preparedHDRAV14KToHDMemory, scratch, nil
+					}
 					return hdrAV14KToHDMemory, scratch, nil
 				}
 				if s.Prepared {

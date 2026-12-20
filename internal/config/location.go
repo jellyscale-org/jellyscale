@@ -71,7 +71,7 @@ func validPrefix(value string) bool { return value != "." && fs.ValidPath(value)
 // spaces and no duplicates.
 func validPrepare(value string) bool {
 	parts := strings.Split(value, ",")
-	if len(parts) == 0 || len(parts) > 2 {
+	if len(parts) > 2 {
 		return false
 	}
 	seen := map[string]bool{}

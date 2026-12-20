@@ -79,32 +79,36 @@ func TestOutputVersionIsRaisedForHDRReencode(t *testing.T) {
 // 1080p24/30 at 4 bpp/s in Level 4.0 and 4K24/30/60 at 4 bpp/s in Level 5.1.
 func TestHEVCAndAV1MainTierLevelTables(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		w, h      int
-		fps       float64
-		bitrate   int64
-		wantHEVC  int
-		wantAV1   int
-		hevcCodec string
-		av1Codec  string
-		hevcFlag  string
-		av1Flag   string
+		name       string
+		w, h       int
+		fps        float64
+		bitrate    int64
+		wantHEVC   int
+		wantAV1    int
+		wantMaxCPB int64
+		hevcCodec  string
+		av1Codec   string
+		hevcFlag   string
+		av1Flag    string
 	}{
-		{"240p24", 426, 238, 24, 426 * 238 * 4, 60, 0, "hvc1.2.4.L60.B0", "av01.0.00M.10", "20", "2.0"},
-		{"360p24", 640, 360, 24, 640 * 360 * 4, 63, 1, "hvc1.2.4.L63.B0", "av01.0.01M.10", "21", "2.1"},
-		{"720p30", 1280, 720, 30, 1280 * 720 * 4, 93, 5, "hvc1.2.4.L93.B0", "av01.0.05M.10", "31", "3.1"},
-		{"1080p24", 1920, 1080, 24, 1920 * 1080 * 4, 120, 8, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
-		{"1080p30", 1920, 1080, 30, 1920 * 1080 * 4, 120, 8, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
-		{"1080p60", 1920, 1080, 60, 1920 * 1080 * 4, 123, 9, "hvc1.2.4.L123.B0", "av01.0.09M.10", "41", "4.1"},
-		{"4K24 at 4 bpp", 3840, 2160, 24, 3840 * 2160 * 4, 153, 13, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
-		{"4K60 at 4 bpp", 3840, 2160, 60, 3840 * 2160 * 4, 153, 13, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
-		{"4K24 at 25 Mbps", 3840, 2160, 24, 25_000_000, 150, 12, "hvc1.2.4.L150.B0", "av01.0.12M.10", "50", "5.0"},
-		{"4K60 at 49.77 Mbps", 3840, 2160, 60, 49_766_400, 156, 14, "hvc1.2.4.L156.B0", "av01.0.14M.10", "52", "5.2"},
+		{"240p24", 426, 238, 24, 426 * 238 * 4, 60, 0, 1_500, "hvc1.2.4.L60.B0", "av01.0.00M.10", "20", "2.0"},
+		{"360p24", 640, 360, 24, 640 * 360 * 4, 63, 1, 3_000, "hvc1.2.4.L63.B0", "av01.0.01M.10", "21", "2.1"},
+		{"720p30", 1280, 720, 30, 1280 * 720 * 4, 93, 5, 10_000, "hvc1.2.4.L93.B0", "av01.0.05M.10", "31", "3.1"},
+		{"1080p24", 1920, 1080, 24, 1920 * 1080 * 4, 120, 8, 12_000, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
+		{"1080p30", 1920, 1080, 30, 1920 * 1080 * 4, 120, 8, 12_000, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
+		{"1080p60", 1920, 1080, 60, 1920 * 1080 * 4, 123, 9, 20_000, "hvc1.2.4.L123.B0", "av01.0.09M.10", "41", "4.1"},
+		{"4K24 at 4 bpp", 3840, 2160, 24, 3840 * 2160 * 4, 153, 13, 40_000, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
+		{"4K60 at 4 bpp", 3840, 2160, 60, 3840 * 2160 * 4, 153, 13, 40_000, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
+		{"4K24 at 25 Mbps", 3840, 2160, 24, 25_000_000, 150, 12, 25_000, "hvc1.2.4.L150.B0", "av01.0.12M.10", "50", "5.0"},
+		{"4K60 at 49.77 Mbps", 3840, 2160, 60, 49_766_400, 156, 14, 60_000, "hvc1.2.4.L156.B0", "av01.0.14M.10", "52", "5.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hevc, ok := HEVCLevelFor(tc.w, tc.h, tc.fps, tc.bitrate)
 			if !ok || hevc != tc.wantHEVC {
 				t.Errorf("HEVCLevelFor = %d (%v), want %d", hevc, ok, tc.wantHEVC)
+			}
+			if got := HEVCMaxCPBKbit(hevc); got != tc.wantMaxCPB {
+				t.Errorf("HEVCMaxCPBKbit(%d) = %d, want %d", hevc, got, tc.wantMaxCPB)
 			}
 			if got := HEVCLevelCodec(hevc); got != tc.hevcCodec {
 				t.Errorf("HEVCLevelCodec = %q, want %q", got, tc.hevcCodec)
@@ -251,9 +255,9 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		})
 	}
 
-	// Prepared 10-bit HDR re-encodes apply preparedCostFactor, carry measured
-	// >=20%-margin memory classes, stay hash-distinct from live HDR and prepared
-	// SDR, and survive JSON round-trip.
+	// Prepared 10-bit HDR re-encodes apply the 1.25 prepared cost factor, carry
+	// steady-state >=22%-margin memory classes, stay hash-distinct from live HDR
+	// and prepared SDR, and survive JSON round-trip.
 	for _, tc := range []struct {
 		name       string
 		codec      string
@@ -264,16 +268,16 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		wantCost   float64
 		wantMemory int64
 	}{
-		{"prepared hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1920, 1080, 4.2 * preparedCostFactor, 11 * GiB / 10},
-		{"prepared hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 4.5 * preparedCostFactor, 19 * GiB / 10},
-		{"prepared hevc PQ 4K->1440p", "hevc", PQ, 2160, 2560, 1440, 8.2 * preparedCostFactor, 23 * GiB / 10},
-		{"prepared hevc PQ 4K->4K", "hevc", PQ, 2160, 3840, 2160, 16.0 * preparedCostFactor, 36 * GiB / 10},
-		{"prepared hevc HLG 4K->4K", "hevc", HLG, 2160, 3840, 2160, 16.0 * preparedCostFactor, 36 * GiB / 10},
-		{"prepared av1 PQ 1080p->1080p", "av1", PQ, 1080, 1920, 1080, 1.8 * preparedCostFactor, 12 * GiB / 10},
-		{"prepared av1 PQ 4K->1080p", "av1", PQ, 2160, 1920, 1080, 2.6 * preparedCostFactor, 19 * GiB / 10},
-		{"prepared av1 PQ 4K->1440p", "av1", PQ, 2160, 2560, 1440, 4.4 * preparedCostFactor, 24 * GiB / 10},
-		{"prepared av1 PQ 4K->4K", "av1", PQ, 2160, 3840, 2160, 6.0 * preparedCostFactor, 4 * GiB},
-		{"prepared av1 HLG 4K->4K", "av1", HLG, 2160, 3840, 2160, 6.0 * preparedCostFactor, 4 * GiB},
+		{"prepared hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1920, 1080, 5.25, 11 * GiB / 10},
+		{"prepared hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 5.625, 19 * GiB / 10},
+		{"prepared hevc PQ 4K->1440p", "hevc", PQ, 2160, 2560, 1440, 10.25, 23 * GiB / 10},
+		{"prepared hevc PQ 4K->4K", "hevc", PQ, 2160, 3840, 2160, 20.0, 36 * GiB / 10},
+		{"prepared hevc HLG 4K->4K", "hevc", HLG, 2160, 3840, 2160, 20.0, 36 * GiB / 10},
+		{"prepared av1 PQ 1080p->1080p", "av1", PQ, 1080, 1920, 1080, 2.25, 18 * GiB / 10},
+		{"prepared av1 PQ 4K->1080p", "av1", PQ, 2160, 1920, 1080, 3.25, 26 * GiB / 10},
+		{"prepared av1 PQ 4K->1440p", "av1", PQ, 2160, 2560, 1440, 5.5, 32 * GiB / 10},
+		{"prepared av1 PQ 4K->4K", "av1", PQ, 2160, 3840, 2160, 7.5, 5 * GiB},
+		{"prepared av1 HLG 4K->4K", "av1", HLG, 2160, 3840, 2160, 7.5, 5 * GiB},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			live := Spec{SourceHeight: tc.srcHeight, AudioBitrate: 192_000}.

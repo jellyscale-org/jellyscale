@@ -28,10 +28,10 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 		wantVBVMaxKbps int64
 		wantVBVBufKbps int64
 	}{
-		{"hevc PQ 1080p", "hevc", playback.PQ, 1920, 1080, 120, "40", 4, "", "", 8294, 16588},
-		{"hevc HLG 1080p", "hevc", playback.HLG, 1920, 1080, 120, "40", 4, "", "", 8294, 16588},
-		{"hevc PQ 1440p", "hevc", playback.PQ, 2560, 1440, 150, "50", 8, "", "", 14745, 29490},
-		{"hevc PQ 4K", "hevc", playback.PQ, 3840, 2160, 153, "51", 8, "", "", 33177, 66354},
+		{"hevc PQ 1080p", "hevc", playback.PQ, 1920, 1080, 120, "40", 4, "", "", 8294, 12000},
+		{"hevc HLG 1080p", "hevc", playback.HLG, 1920, 1080, 120, "40", 4, "", "", 8294, 12000},
+		{"hevc PQ 1440p", "hevc", playback.PQ, 2560, 1440, 150, "50", 8, "", "", 14745, 25000},
+		{"hevc PQ 4K", "hevc", playback.PQ, 3840, 2160, 153, "51", 8, "", "", 33177, 40000},
 		{"hevc PQ 4K scope 1440p box", "hevc", playback.PQ, 2560, 1070, 150, "50", 8, "", "", 10956, 21912},
 		{"av1 PQ 1080p", "av1", playback.PQ, 1920, 1080, 8, "4.0", 0, "8294400", "16588800", 0, 0},
 		{"av1 HLG 1080p", "av1", playback.HLG, 1920, 1080, 8, "4.0", 0, "8294400", "16588800", 0, 0},

@@ -1896,7 +1896,7 @@ arg 1
 arg -dolbyvision
 arg 0
 arg -x265-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:vbv-maxrate=33177:vbv-bufsize=66354:level-idc=51:high-tier=0:pools=8:log-level=error
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:vbv-maxrate=33177:vbv-bufsize=40000:level-idc=51:high-tier=0:pools=8:log-level=error
 arg -force_key_frames
 arg expr:gte(t,n_forced*4)
 arg -c:a

@@ -1360,3 +1360,140 @@ func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.
 		}
 	}
 }
+
+// A preempted partial rendition whose already-stored bytes live in
+// sweeps.store_bytes must resume instead of stalling budget_full forever when
+// held + remainingCeiling <= budget, while still refusing when the rendition's
+// full ceiling exceeds budget or held + remainingCeiling > budget.
+func TestRoomForPreparedResumesPartialRenditionInsteadOfStalling(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	// Give the 4K PQ film a 2-hour length (~30 GB ceiling at 4 bpp/s + 192 kbps).
+	const twoHoursMs = int64(2 * 60 * 60 * 1000)
+	r.exec(t, `UPDATE readings SET length_ms = $2, video_end = $3
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`,
+		r.spec.Source, twoHoursMs, twoHoursMs*10_000)
+
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{r.location(t)})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
+	}
+	made, ok := PreparedHDRSpec(copies[0].VersionID, copies[0].Copy, twoHoursMs*10_000, true, PreparedHDRCodec)
+	if !ok {
+		t.Fatal("PreparedHDRSpec returned false")
+	}
+	ceiling := preparedCeiling(made) // ~30.03 GB
+	budget := 50 * playback.GiB      // ~53.69 GB
+	totalSegs := playback.EncodedLayout(twoHoursMs * 10_000).Count()
+	madeSegs := totalSegs * 70 / 100 // 70% completed before preemption
+
+	// Store holds 25 GiB (~26.8 GB). Naive 26.8 + 30.0 > 53.7 would stall budget_full,
+	// whereas accounting for the 70% already stored leaves ~9.0 GB remaining (35.8 <= 53.7).
+	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)
+		ON CONFLICT (name) DO UPDATE SET store_bytes = EXCLUDED.store_bytes`, 25*playback.GiB)
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
+		VALUES ($1, $2, 0, $3, $4, now())`, made.Hash(), made.Source, totalSegs, madeSegs)
+
+	fits, held, err := RoomForPrepared(ctx, r.pool, budget, made)
+	if err != nil || !fits || held != 25*playback.GiB {
+		t.Fatalf("RoomForPrepared(70%% partial, 25 GiB held, 50 GiB budget) = (%v, %d, %v), want (true, %d, nil)",
+			fits, held, err, 25*playback.GiB)
+	}
+
+	// Still refuses when held + remaining exceeds budget (46 GiB + ~9 GB > 50 GiB).
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 46*playback.GiB)
+	if fits, _, err := RoomForPrepared(ctx, r.pool, budget, made); err != nil || fits {
+		t.Errorf("RoomForPrepared(70%% partial, 46 GiB held, 50 GiB budget) = (%v, %v), want false", fits, err)
+	}
+
+	// Still refuses when the rendition's full ceiling itself exceeds budget.
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 5*playback.GiB)
+	if fits, _, err := RoomForPrepared(ctx, r.pool, ceiling-1, made); err != nil || fits {
+		t.Errorf("RoomForPrepared(budget < ceiling) = (%v, %v), want false", fits, err)
+	}
+
+	// End-to-end through w.prepare(): resumes from madeSegs instead of stalling budget_full.
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 25*playback.GiB)
+	w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: budget}
+	r.pass(t, w)
+	var startSeg int
+	if err := r.pool.QueryRow(ctx, `SELECT start_segment FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&startSeg); err != nil {
+		t.Fatalf("expected resumed prepare job, got error: %v", err)
+	}
+	if startSeg != madeSegs {
+		t.Errorf("resumed prepare job start_segment = %d, want %d", startSeg, madeSegs)
+	}
+}
+
+// Combining Prepare and PrepareHDR on the same location (location.<name>.prepare
+// = 1080p,4k-hdr) queues and keeps both 1080p SDR and 4K HDR AV1 renditions for
+// HDR films, prepares only 1080p SDR for 4K SDR films (never 4K SDR), and keeps
+// all completed renditions intact on subsequent passes.
+func TestPrepareCombined1080pAnd4KHDRQueuesAndKeepsBoth(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	uhdPQ := r.spec.Source
+	r.readAs(t, uhdPQ, uhdHDR)
+
+	uhdSDRSrc := uuid.NewString()
+	r.addFilm(t, uhdSDRSrc, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, uhdSDRSrc, uhdSDR)
+
+	location := r.location(t)
+	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, PrepareHDR: []string{location}, Budget: 1 << 40}
+
+	var specs []playback.Spec
+	for range 5 {
+		r.pass(t, w)
+		jobs := r.prepareJobs(t)
+		if len(jobs) == 0 {
+			break
+		}
+		if len(jobs) != 1 {
+			t.Fatalf("queued %d prepare jobs in one pass, want 1", len(jobs))
+		}
+		var raw []byte
+		if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var got playback.Spec
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		specs = append(specs, got)
+		r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+		r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+	}
+
+	if len(specs) != 3 {
+		t.Fatalf("combined 1080p,4k-hdr prepared %d renditions, want 3 (PQ 1080p SDR, PQ 4K HDR AV1, SDR 1080p SDR)", len(specs))
+	}
+	var gotPQSDR, gotPQHDR, gotSDR1080 bool
+	for _, s := range specs {
+		switch {
+		case s.Source == db.CompactID(uhdPQ) && !s.HDRReencode() && s.Width == 1920 && s.Height == 1080:
+			gotPQSDR = true
+		case s.Source == db.CompactID(uhdPQ) && s.HDRReencode() && s.VideoCodec == PreparedHDRCodec && s.Width == 3840 && s.Height == 2160:
+			gotPQHDR = true
+		case s.Source == db.CompactID(uhdSDRSrc) && !s.HDRReencode() && s.Width == 1920 && s.Height == 1080:
+			gotSDR1080 = true
+		default:
+			t.Errorf("unexpected prepared spec in combined mode: %+v", s)
+		}
+	}
+	if !gotPQSDR || !gotPQHDR || !gotSDR1080 {
+		t.Errorf("missing expected combined renditions: PQ-SDR=%v PQ-HDR=%v SDR-1080=%v", gotPQSDR, gotPQHDR, gotSDR1080)
+	}
+
+	// A follow-up pass keeps all 3 renditions valid (none marked stale) and queues nothing new.
+	r.pass(t, w)
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL AND kept_at > '-infinity'`); n != 3 {
+		t.Errorf("%d ready non-stale renditions after follow-up pass, want 3", n)
+	}
+	if left := r.prepareJobs(t); len(left) != 0 {
+		t.Errorf("unexpected queued jobs after all combined renditions ready: %v", left)
+	}
+}

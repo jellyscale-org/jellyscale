@@ -72,10 +72,10 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | Re-encode or helper chunk of a source of 576 lines or fewer | 160 MiB |
 | Re-encode or helper chunk of a source up to 1088 lines (720p is priced here, unmeasured) | 850 MiB |
 | Re-encode or helper chunk of a taller source, fallbacks of a copy included | 1.9 GiB |
-| Live-grid 10-bit HDR HEVC (`pools=4`), 1080p / 4K source to ≤1080p | 1.0 GiB (1.1 GiB prepared) / 1.9 GiB (peaked at 855 MiB prepared 1080p, 1585 MiB live / 1420 MiB prepared 4K→1080p) |
-| Live-grid 10-bit HDR HEVC (`pools=8`), to 1440p / 4K | 2.3 GiB / 3.6 GiB (peaked at 1933 / 3019 MiB live, 1914 / 3002 MiB prepared) |
-| Live-grid 10-bit HDR AV1 (`lp=2`), 1080p / 4K source to ≤1080p | 1.1 GiB (1.2 GiB prepared) / 1.9 GiB (peaked at 953 MiB prepared 1080p, 1599 MiB live / 1514 MiB prepared 4K→1080p) |
-| Live-grid 10-bit HDR AV1 (`lp=2`), to 1440p / 4K | 2.3 GiB (2.4 GiB prepared) / 3.7 GiB (4.0 GiB prepared; peaked at 1975 / 3331 MiB prepared) |
+| Live-grid 10-bit HDR HEVC (`pools=4`), 1080p / 4K source to ≤1080p | 1.0 GiB (1.1 GiB prepared) / 1.9 GiB (peaked at 868 MiB prepared 1080p, 1585 MiB live / 1420 MiB prepared 4K→1080p) |
+| Live-grid 10-bit HDR HEVC (`pools=8`), to 1440p / 4K | 2.3 GiB / 3.6 GiB (peaked at 1933 / 3019 MiB live, 1914 / 3032 MiB prepared) |
+| Live-grid 10-bit HDR AV1 (`lp=2`), 1080p / 4K source to ≤1080p | 1.1 GiB (1.8 GiB prepared) / 1.9 GiB (2.6 GiB prepared; steady-state 60s+ peaks 1467 MiB prepared 1080p, 1599 MiB live / 2160 MiB prepared 4K→1080p) |
+| Live-grid 10-bit HDR AV1 (`lp=2`), to 1440p / 4K | 2.3 GiB (3.2 GiB prepared) / 3.7 GiB (5.0 GiB prepared; steady-state 60s–300s peaks 2669 / 4190 MiB prepared) |
 | A copy, its audio copied or converted; a subtitle extraction | 100 MiB |
 
 - **A helper holds its whole re-encode's memory.** Its ffmpeg holds the full frame and filter state, so it is charged the full figure, never the 0.65 share it takes of cores.

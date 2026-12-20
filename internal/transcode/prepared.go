@@ -243,18 +243,37 @@ func preparedCeiling(made playback.Spec) int64 {
 }
 
 // RoomForPrepared says whether the made store can hold one more rendition of made at its bitrate ceiling beside what
-// it holds now. The preparer asks before queueing one, at the same ceiling budget eviction uses. held is the bytes the
-// last sweep listed, for the operator's log.
+// it holds now. When a partial rendition of made already has segments recorded in the current generation, its own
+// already-made fraction is subtracted from the remaining ceiling so a preempted partial rendition can resume instead of
+// stalling budget_full against bytes it already occupies in sweeps.store_bytes, while a rendition whose full ceiling
+// exceeds budget never fits. held is the bytes the last sweep listed, for the operator's log.
 func RoomForPrepared(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, budget int64, made playback.Spec) (fits bool, held int64, err error) {
 	if budget <= 0 {
 		return false, 0, nil
 	}
-	if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held); err != nil {
+	var madeSegs, totalSegs int
+	if err := q.QueryRow(ctx, `SELECT
+		COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0),
+		COALESCE((SELECT made FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND ready_at IS NULL AND generation = `+currentGeneration("$1")+`), 0),
+		COALESCE((SELECT segments FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND ready_at IS NULL AND generation = `+currentGeneration("$1")+`), 0)`,
+		made.Hash()).Scan(&held, &madeSegs, &totalSegs); err != nil {
 		return false, 0, err
 	}
-	return held+preparedCeiling(made) <= budget, held, nil
+	ceiling := preparedCeiling(made)
+	if ceiling > budget {
+		return false, held, nil
+	}
+	remaining := ceiling
+	if madeSegs > 0 && totalSegs > 0 {
+		if madeSegs >= totalSegs {
+			remaining = 0
+		} else {
+			remaining = ceiling * int64(totalSegs-madeSegs) / int64(totalSegs)
+		}
+	}
+	return held+remaining <= budget, held, nil
 }
 
 // TrackPrepared records that Play is making this rendition on demand. It starts or refreshes an unready row's keep so
@@ -287,7 +306,8 @@ func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segme
 	if !job.Spec.Prepared {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	promoted := false
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
 			return err
 		}
@@ -346,10 +366,14 @@ func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segme
 				attempts = 0,
 				error = NULL`, job.Hash, job.Spec.Source, generation, segments)
 		if err == nil {
-			preparedOutcomes.WithLabelValues("ready").Inc()
+			promoted = true
 		}
 		return err
 	})
+	if err == nil && promoted {
+		preparedOutcomes.WithLabelValues("ready").Inc()
+	}
+	return err
 }
 
 // recordPrepared moves the rendition on past segment n, which the job has stored and recorded, and marks it made
@@ -572,6 +596,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 	queue, reserve := orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout)
 	var job int64
 	var start int
+	becameReady := false
 	outcome := prepareWait
 	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
@@ -605,7 +630,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 				WHERE spec_hash = $1 AND generation = $3 AND evicted_at IS NULL`, hash, segments, gen); err != nil {
 				return err
 			}
-			preparedOutcomes.WithLabelValues("ready").Inc()
+			becameReady = true
 			outcome = prepareSkipped
 			return nil
 		default:
@@ -650,8 +675,15 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 	if err != nil {
 		return outcome, err
 	}
+	if becameReady {
+		preparedOutcomes.WithLabelValues("ready").Inc()
+	}
 	if outcome == prepareWait {
 		preparedOutcomes.WithLabelValues("no_idle_worker").Inc()
+		w.Log.Info("a rendition is waiting to be prepared: no idle worker currently holds its memory, scratch, and idle slot",
+			"kind", preparedKind(made), "width", made.Width, "height", made.Height, "codec", made.VideoCodec,
+			"spec", hash, "item", made.Item, "memory_bytes", priced.Memory, "scratch_bytes", priced.Scratch,
+			"due_waiting_behind", waitingBehind)
 		return outcome, nil
 	}
 	if outcome != prepareQueued {

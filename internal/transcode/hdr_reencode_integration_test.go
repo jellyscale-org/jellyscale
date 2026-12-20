@@ -603,6 +603,71 @@ func TestPrepared4KHDRMediaPropertiesLevelsSpliceAndCeiling(t *testing.T) {
 				}
 			})
 		}
+
+		// High-entropy VBV-saturating stress fixture: prepared rate-ceiling flags
+		// must hold total stored bytes <= preparedCeiling + one VBV buffer (+64 KiB
+		// container/init allowance), while removing the rate-ceiling flags at the
+		// exact same prepared preset/CRF exceeds that bound (proving fail-first).
+		t.Run("vbv-ceiling-stress/"+codec, func(t *testing.T) {
+			noiseSrc := filepath.Join(t.TempDir(), "prepared_noise_pq.mp4")
+			run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+				"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=12,noise=alls=45:allf=t+u",
+				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+				"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+				"-c:v", "libx265", "-preset", "ultrafast", "-crf", "12", "-tag:v", "hvc1",
+				"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084",
+				"-c:a", "aac", noiseSrc)
+
+			s := hdrLiveSpec(640, 360, 24, "hevc", codec, playback.PQ)
+			s.Prepared = true
+			s.LengthMs = 12_000
+			dir := runLiveHDR(t, noiseSrc, s, 0)
+
+			var storedBytes int64
+			for _, name := range []string{"init.mp4", "0.m4s", "1.m4s", "2.m4s"} {
+				info, err := os.Stat(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatalf("missing %s: %v", name, err)
+				}
+				storedBytes += info.Size()
+			}
+			bufBits := 2 * s.VideoBitrate
+			if codec == "hevc" {
+				if maxCPB := playback.HEVCMaxCPBKbit(s.Level); maxCPB > 0 && bufBits > maxCPB*1000 {
+					bufBits = maxCPB * 1000
+				}
+			}
+			bound := preparedCeiling(s) + bufBits/8 + 64*1024
+			if storedBytes > bound {
+				t.Errorf("prepared %s VBV-saturated stored bytes %d > preparedCeiling+VBV bound %d (ceiling %d)",
+					codec, storedBytes, bound, preparedCeiling(s))
+			}
+
+			uncapped := filepath.Join(t.TempDir(), "uncapped.mp4")
+			var args []string
+			if codec == "hevc" {
+				args = []string{"-nostdin", "-v", "error", "-y", "-i", noiseSrc,
+					"-vf", "format=yuv420p10le", "-c:v", "libx265",
+					"-preset", playback.PreparedHEVCPreset, "-crf", playback.PreparedHEVCCRF,
+					"-x265-params", "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:pools=4:log-level=error",
+					"-c:a", "aac", "-b:a", "192000", "-f", "mp4", uncapped}
+			} else {
+				args = []string{"-nostdin", "-v", "error", "-y", "-i", noiseSrc,
+					"-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
+					"-preset", playback.PreparedAV1Preset, "-crf", playback.PreparedAV1CRF, "-g", "100000",
+					"-svtav1-params", "scd=0:lp=2",
+					"-c:a", "aac", "-b:a", "192000", "-f", "mp4", uncapped}
+			}
+			run(t, "ffmpeg", args...)
+			info, err := os.Stat(uncapped)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Size() <= bound {
+				t.Errorf("prepared %s uncapped noise bytes %d <= bound %d; stress fixture did not saturate VBV",
+					codec, info.Size(), bound)
+			}
+		})
 	}
 }
 

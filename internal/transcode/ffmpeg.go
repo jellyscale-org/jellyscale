@@ -297,8 +297,15 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	switch enc.codec {
 	case "hevc":
 		vbKbps := spec.VideoBitrate / 1000
+		bufKbps := 2 * vbKbps
+		// Clamp vbv-bufsize to the Main-tier level's MaxCPB so the command line
+		// matches what x265 actually enforces instead of letting x265 clamp it
+		// silently under log-level=error.
+		if maxCPB := playback.HEVCMaxCPBKbit(spec.Level); maxCPB > 0 && bufKbps > maxCPB {
+			bufKbps = maxCPB
+		}
 		params := fmt.Sprintf("%s:vbv-maxrate=%d:vbv-bufsize=%d:level-idc=%s:high-tier=0:pools=%d:log-level=error",
-			enc.params, vbKbps, 2*vbKbps, playback.HEVCLevelFlag(spec.Level), x265PoolsFor(spec))
+			enc.params, vbKbps, bufKbps, playback.HEVCLevelFlag(spec.Level), x265PoolsFor(spec))
 		videoArgs := enc.videoArgs
 		if spec.Prepared {
 			videoArgs = withFlag(withFlag(videoArgs, "-preset", enc.preparedPreset), "-crf", enc.preparedCRF)
