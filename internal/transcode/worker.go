@@ -453,10 +453,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// one who has goes before any helper. A job of another output version is not
 	// here, as if it were not there; one that does not fit is left for a worker
 	// that has the cores, and a later one that fits goes first.
-	// A prepared rendition waits behind the helpers too: no viewer waits on it.
-	sort.SliceStable(jobs, func(i, j int) bool {
-		return !jobs[i].Helper && jobs[j].Helper || jobs[i].Helper == jobs[j].Helper && !jobs[i].Prepare && jobs[j].Prepare
-	})
+	// A prepared rendition waits behind the helpers too: no viewer waits on it. Of the helpers, the one whose
+	// viewers have the least film ahead goes first.
+	sort.SliceStable(jobs, func(i, j int) bool { return claimsBefore(jobs[i], jobs[j]) })
 	for _, queued := range jobs {
 		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue

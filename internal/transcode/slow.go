@@ -174,7 +174,7 @@ func recordSlow(ctx context.Context, q interface {
 				WHERE j.spec_hash = $1 AND j.worker IS NOT NULL
 					AND (j.state = 'running' OR (j.state = 'done' AND j.ended_at >= span.since))
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = j.worker AND o.spec_hash <> $1 AND o.state = 'running' AND o.lease_expires_at > now())
-					AND NOT EXISTS (SELECT 1 FROM transcode_jobs c WHERE c.spec_hash = $1 AND c.worker = j.worker AND c.helper AND c.state = 'cancelled' AND c.error = 'a new viewer needed its slot' AND c.ended_at >= span.since)
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs c WHERE c.spec_hash = $1 AND c.worker = j.worker AND c.helper AND c.state = 'cancelled' AND c.error = ANY($5) AND c.ended_at >= span.since)
 			),
 			CASE WHEN $2 <> '' THEN $2
 				WHEN EXISTS (SELECT 1 FROM transcode_jobs, span WHERE spec_hash = $1 AND slow_cause = 'store' AND (state = 'running' OR ended_at >= span.since)) THEN 'store'
@@ -182,7 +182,7 @@ func recordSlow(ctx context.Context, q interface {
 			now())
 		ON CONFLICT (spec_hash) DO UPDATE SET slow_workers = EXCLUDED.slow_workers,
 			slow_cause = EXCLUDED.slow_cause, slow_at = now()
-		RETURNING slow_cause, slow_workers`, hash, cause, since, fallbackWindow.Milliseconds()).Scan(&written, &workers)
+		RETURNING slow_cause, slow_workers`, hash, cause, since, fallbackWindow.Milliseconds(), []string{stoppedForNewViewer, stoppedForNeedier}).Scan(&written, &workers)
 	return written, workers, err
 }
 
