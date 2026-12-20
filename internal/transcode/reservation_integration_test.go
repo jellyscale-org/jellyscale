@@ -615,7 +615,7 @@ func TestMixedVersionRunningReservedRowIsClearedAndJoinedWithoutPhantomQueue(t *
 		t.Fatal(err)
 	}
 
-	id, created, preempted, err := j.ensureVersion(ctx, first, first.Hash(), playback.OutputVersion, psid(1), 0, 0)
+	id, created, preempted, err := j.ensureVersion(ctx, first, first.Hash(), playback.OutputVersion, psid(1), 0, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
