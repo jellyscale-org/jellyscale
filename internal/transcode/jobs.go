@@ -1050,8 +1050,9 @@ func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner strin
 }
 
 // ensureVersion is ensure for a job of the output version. An early start, one no ask is waiting on (KeepAhead's),
-// replaces no job of the viewer's and is queued only where Play would admit it: the job a viewer's own live job is
-// making the piece for is the one to leave running, and a job no worker can take is not worth queueing for nobody.
+// joins no job, replaces none of the viewer's and is queued only where Play would admit it: the job that makes the
+// piece, the viewer's own or another's, is the one to leave running, and a job no worker can take is not worth
+// queueing for nobody.
 func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early bool) (int64, bool, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
@@ -1097,6 +1098,12 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		if early && found {
+			// A job came to cover the piece after KeepAhead looked. The viewer's ask for the piece joins it; a start ahead that
+			// joined it would stop the viewer's own job, which makes what the viewer waits on, and promote another play's
+			// reservation.
+			return errNothingToStart
+		}
 		// A reserved row is promotable only while still queued. If an older
 		// worker during a mixed-version rollout already claimed it and left
 		// reserved = true on a running row, clear the stale flag and join it
@@ -1141,7 +1148,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 				return err
 			}
 		}
-		if early && !found {
+		if early {
 			// The viewer's live job is making what the viewer waits on, which the cancel below would stop and the ask for it
 			// would start again, stopping this start in its turn.
 			var live bool
@@ -1151,7 +1158,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 				return err
 			}
 			if live {
-				return errOwnJobLive
+				return errNothingToStart
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND id <> $3

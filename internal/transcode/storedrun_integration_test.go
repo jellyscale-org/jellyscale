@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -456,6 +457,60 @@ func TestKeepAheadLeavesTheJobAViewerJoinedBe(t *testing.T) {
 	}
 	if state := r.state(t, joined); state != "running" {
 		t.Errorf("the running job another viewer owns and the viewer joined is %s after the ask for segment 16: the start ahead stopped it (rows %+v)", state, r.rowsOf(t, r.hash))
+	}
+}
+
+// A start ahead is made after KeepAhead looked and found no job covering the piece, and a job can come to cover it
+// before the start's own transaction: a helper another replica queued, or the job of another play. The viewer's ask for
+// the piece joins such a job and stops the viewer's other jobs; a start ahead, which no ask waits on, joins none. It
+// would stop the viewer's own job, which makes what the viewer waits on, make the viewer's row name the job of another
+// play, and promote the reservation of another play.
+//
+// Mutants the checks must fail: a start ahead that joins the job it finds, as the ask for a piece does.
+func TestAStartAheadLeavesBeAJobThatCameToCoverThePieceSinceKeepAheadLooked(t *testing.T) {
+	for _, c := range []struct {
+		name, state      string
+		helper, reserved bool
+	}{
+		{"a helper", "queued", true, false},
+		{"the running job of another play", "running", false, false},
+		{"the reservation of another play", "queued", false, true},
+	} {
+		for _, viewer := range []struct {
+			name   string
+			hasJob bool
+		}{{"the viewer has a job of its own", true}, {"the viewer has none", false}} {
+			t.Run(c.name+", "+viewer.name, func(t *testing.T) {
+				r := newRig(t, nil)
+				r.addNode(t, "a", 2*r.spec.Cost(), playback.OutputVersion)
+				var named int64 // The job the viewer's row names: none (0), or the viewer's own.
+				if viewer.hasJob {
+					own := r.addJob(t, r.spec, "running", "a", false, 0)
+					r.exec(t, "UPDATE transcode_jobs SET owner = $2, start_segment = 15, next_segment = 15 WHERE id = $1", own, psid(0))
+					named = own
+				}
+				r.exec(t, "INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, job_id) VALUES ($1, $2, $3, 'device', $4)", psid(0), r.hash, r.user, named)
+				worker := ""
+				if c.state == "running" {
+					worker = "a"
+				}
+				came := r.addJob(t, r.spec, c.state, worker, c.helper, 0)
+				r.exec(t, "UPDATE transcode_jobs SET start_segment = 18, next_segment = 18, reserved = $2 WHERE id = $1", came, c.reserved)
+				before := r.rowsOf(t, r.hash)
+				if err := r.jobs(t).startAhead(context.Background(), r.spec, r.hash, playback.OutputVersion, r.viewer(psid(0)), 20); err != nil {
+					t.Fatalf("the start ahead returned %v: KeepAhead is told nothing of what it finds", err)
+				}
+				if after := r.rowsOf(t, r.hash); !slices.Equal(before, after) {
+					t.Errorf("a start ahead that found %s covering segment 20 changed the jobs from %+v to %+v", c.name, before, after)
+				}
+				if got := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE id = $1 AND reserved = $2", came, c.reserved); got != 1 {
+					t.Errorf("a start ahead that found %s changed whether it is reserved", c.name)
+				}
+				if got := r.count(t, "SELECT count(*) FROM transcode_viewers WHERE play_session_id = $1 AND job_id = $2", psid(0), named); got != 1 {
+					t.Errorf("a start ahead that found %s changed the job the viewer's row names: a stop of the viewer would take it along", c.name)
+				}
+			})
+		}
 	}
 }
 

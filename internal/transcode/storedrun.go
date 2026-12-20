@@ -92,19 +92,22 @@ func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, g
 	return j.startAhead(ctx, spec, hash, version, viewer, first)
 }
 
-// errOwnJobLive is what an early start is told where the viewer's own job is live: it starts nothing.
-var errOwnJobLive = errors.New("the viewer's own job is live")
+// errNothingToStart is what an early start is told where a live job makes the piece, or the viewer's own job is live: it
+// starts nothing and stops nothing.
+var errNothingToStart = errors.New("a live job makes the piece, or the viewer's own job is live")
 
 // startAhead queues the viewer's own job at segment first, which ensure joins if a job
 // covers it, so that the asks of one viewer queue one. What refuses the job (a viewer who
 // stopped, a failure the film remembers, no worker to be had) refuses the viewer's own
-// ask for the piece too, which says so and is judged by its playback. A viewer whose own
-// job is live starts nothing: that job makes what the viewer asks for.
+// ask for the piece too, which says so and is judged by its playback. A viewer starts
+// nothing where a job makes the piece, even one that came to since KeepAhead looked, which
+// the viewer's ask for the piece joins, or where the viewer's own job is live: that job
+// makes what the viewer asks for.
 func (j *Jobs) startAhead(ctx context.Context, spec playback.Spec, hash string, version int, viewer Viewer, first int) error {
 	id, created, _, err := j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, first, first, true)
 	var failed FailedError
 	switch {
-	case errors.Is(err, ErrStopped), errors.Is(err, ErrNoWorker), errors.Is(err, ErrBusy), errors.Is(err, ErrOtherVersion), errors.Is(err, errOwnJobLive), errors.As(err, &failed):
+	case errors.Is(err, ErrStopped), errors.Is(err, ErrNoWorker), errors.Is(err, ErrBusy), errors.Is(err, ErrOtherVersion), errors.Is(err, errNothingToStart), errors.As(err, &failed):
 		return nil
 	case err != nil:
 		return err
