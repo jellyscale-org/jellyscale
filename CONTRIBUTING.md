@@ -6,7 +6,7 @@ Read [DOMAINS.md](DOMAINS.md) for the rules a change must keep, and [AGENTS.md](
 
 ## Setup
 
-Run `mise install` to install the pinned Go, Node.js, and `govulncheck` versions declared in [mise.toml](mise.toml), or provide Go matching `go.mod`. Docker, and ffmpeg with libx264, libx265, libsvtav1 and libass, and a font, are for the integration tier (or run under the pinned container via `test/ffmpeg.sh`).
+Run `mise install go` ([mise](https://mise.jdx.dev)) and activate mise (or prefix commands with `mise exec --`) to use the Go version in `go.mod` — `mise install` also installs Node.js and `govulncheck` from [mise.toml](mise.toml) — or provide Go matching `go.mod`. Docker, and ffmpeg with libx264, libx265, libsvtav1 and libass, and a font, are for the integration tier (or run under the pinned container via `test/ffmpeg.sh`).
 
 ```sh
 go test ./...        # Tests that need nothing outside Go

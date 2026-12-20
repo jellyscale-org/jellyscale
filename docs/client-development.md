@@ -7,7 +7,7 @@ It is for development only. It is not part of the server, and it is not how an o
 ## What you need
 
 - Linux. macOS may work and has not been tried.
-- Git, and [Go](https://go.dev/dl/) (or `mise install` from [mise.toml](../mise.toml); Go also fetches the version `go.mod` names by itself).
+- Git, and [Go](https://go.dev/dl/) (or `mise install go` using [mise.toml](../mise.toml) and `go.mod`; Go also fetches the version `go.mod` names by itself).
 - Docker, running.
 - `ffmpeg` and `ffprobe` 9.1 on `PATH`, with libx264, libx265 and libsvtav1.
 - Ports 8420 and 1411 free, and about 500 MB of disk for the films and the server while it runs.

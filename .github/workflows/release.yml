@@ -24,6 +24,8 @@ on:
       - .github/actions/release-image/**
       - tools/release/**
       - Dockerfile
+      - mise.toml
+      - go.mod
   workflow_dispatch:
 
 permissions:
@@ -54,6 +56,7 @@ jobs:
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
+          cache: false
           install_args: go
 
       - name: Plan
@@ -148,6 +151,7 @@ jobs:
 
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
+          cache: false
           install_args: go
 
       # The commit built is the one checked out, whatever the event calls it.
