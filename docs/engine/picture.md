@@ -10,7 +10,7 @@ Facts about the re-encode path in `internal/transcode` and the chapter code in `
 - **The 1080 cap exists because** software re-encodes at 4K are not yet priced or enabled on the live path. Size is in the spec, so segments of different sizes never mix.
 - **The bitrate ceiling is 6 × width × height bits per second for H.264 SDR** (12.4 Mbps at 1920×1080) **and 4 × width × height bits per second for 10-bit HEVC/AV1 HDR** (8.29 Mbps at 1920×1080, keeping 1080p24/30 in Main-tier Level 4.0). Both ignore frame rate and hold inside `CapHolds`'s 25% headroom across segments and rolling 4 s windows (`x265` via two-second VBV, `libsvtav1` via capped CRF with `mbr-overshoot-pct=10`).
 - **Interlaced video is deinterlaced**, one frame out per frame in.
-- **A worker that falls behind makes the player stall.** There is no lighter step to fall back to yet.
+- **A worker that falls behind ends the playback; it never steps the picture down.** A playback's picture is fixed by its stored plan, so once the film made ahead is spent and the conversion is still behind, the playback ends `conversion-stopped` with `play-again` ([workers.md](workers.md)). Playing again, the viewer may choose a lighter rendition ([playback domain](../domains/playback.md)).
 
 ## Picture quality of the preset
 
@@ -43,7 +43,7 @@ An HDR picture that is re-encoded is mapped to SDR, so it doesn't look washed ou
 - **It keeps no state between frames**, so a restart on any worker makes the same frames, with no step in brightness at the join.
 - **`libplacebo` is not used:** it needs a GPU device a plain worker doesn't have.
 - **A copy is never tone mapped.**
-- **Cost:** 2.7 times a plain re-encode from a 1080p source and 2.0 times from 4K, about 3.2 cores to keep one 4K HDR stream at real time. The output is 11 to 38% bigger than an unmapped one at the same settings.
+- **Cost:** 2.7 times a plain re-encode from a 1080p source and 2.0 times from 4K, about 3.6 reference cores to keep one 4K HDR stream at real time ([what a job costs](workers.md#what-a-job-costs)). The output is 11 to 38% bigger than an unmapped one at the same settings.
 - **Dolby Vision profile 5 is refused, never re-encoded:** it has no base layer of its own, only a picture in Dolby Vision's IPTPQc2, which these filters can't map, so a re-encode would come out in the wrong colours.
 
 ## Hardware, measured once

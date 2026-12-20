@@ -230,22 +230,21 @@ func (sample madeSample) fell() bool {
 	return sample.aheadMs < filmSpentMs && sample.lostMs >= pieceMs && sample.shortfallMs > madeSlackMs
 }
 
-// endsSoon says a judged sample is heading for a fall-behind end: projected one
-// report interval ahead, at the rate the film was made over the span the end
-// decision measures and with the viewer playing on, its film ahead is spent and
-// production is more than the slack behind. It is a forecast, not a precondition:
-// a report that meets the end's conditions ends the playback whether or not one
-// came before, and a dip that recovers leaves a forecast that stands until the
-// span is forgiven. The rate is clamped to [0, 1], so a fast span never projects
-// an improvement, and a film keeping up projects onto itself.
-func (sample madeSample) endsSoon() bool {
-	elapsedMs := float64(sample.acrossMs + sample.shortfallMs)
-	if elapsedMs <= 0 {
-		return false // Not judged this report.
+// warns says a judged sample shows production falling behind real time, which
+// the playback's client and the operator are told while the film made ahead may
+// still last. It takes two pieces lost over the span: one for a conversion's
+// start, as its first piece takes its time, and the one a conversion at real time
+// never loses. warned is whether a warning stood at the report before; it then
+// holds until under a piece is lost, so a dip that recovers clears it and a loss
+// hovering at the threshold does not raise it again and again. A span not judged
+// yet warns of nothing, and so clears the warning an earlier span raised. It is
+// position-free, as the shortfall is, so a seek or a pause cannot raise it.
+func (sample madeSample) warns(warned bool) bool {
+	lostMs := int64(2 * pieceMs)
+	if warned {
+		lostMs = pieceMs
 	}
-	rate := min(max(float64(sample.acrossMs)/elapsedMs, 0), 1)
-	lostMs := float64(ReportEvery.Milliseconds()) * (1 - rate)
-	return float64(sample.aheadMs)-lostMs < filmSpentMs && float64(sample.shortfallMs)+lostMs > madeSlackMs
+	return sample.spanned && sample.shortfallMs >= lostMs
 }
 
 type fallBehindNotice struct {
