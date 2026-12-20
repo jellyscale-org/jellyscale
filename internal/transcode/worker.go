@@ -994,6 +994,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 	next := job.Start // The next segment to store.
+	// stalledAt is the segment the job's first run stood still at. A GPU run that did is run again on the CPU, and a run that
+	// stands still at the same segment has failed there twice: a fresh job would make a third.
+	stalledAt := -1
 
 	// run is the job's ffmpeg, from segment begin, with the decode chosen for it.
 	run := func(begin int, decode gpuDecode) (err error) {
@@ -1448,7 +1451,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					case job.Spec.Recode != "":
 						kind = "an encode"
 					}
-					repeated := w.stalledBefore(ctx, job, next, log)
+					repeated := stalledAt == next || w.stalledBefore(ctx, job, next, log)
+					stalledAt = next
 					log.Warn(kind+" made no progress and was stopped",
 						"seconds", since.Round(time.Second), "segment", next, "worker", w.ID,
 						"last_progress_s", job.progress.filmSeconds(), "input_waiting", waiting,
