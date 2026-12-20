@@ -94,6 +94,23 @@ func audioEncodeArgs(found playback.Spec) []string {
 // the run opens early enough to read that packet (cueStart), and drops the
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
 func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode) (*exec.Cmd, error) {
+	if spec.HDRReencode() {
+		if spec.Prepared {
+			return nil, errors.New("prepared 10-bit HDR re-encode is not supported")
+		}
+		if spec.Subtitle != nil {
+			return nil, errors.New("burning subtitles into a 10-bit HDR re-encode is not supported")
+		}
+		if spec.VideoCodec != "hevc" && spec.VideoCodec != "av1" {
+			return nil, fmt.Errorf("unsupported HDR video codec %q", spec.VideoCodec)
+		}
+		if spec.HDR != playback.PQ && spec.HDR != playback.HLG {
+			return nil, fmt.Errorf("unsupported HDR transfer %q", spec.HDR)
+		}
+		if enc.codec != spec.VideoCodec {
+			return nil, fmt.Errorf("HDR spec wants %s encoder, got %q", spec.VideoCodec, enc.codec)
+		}
+	}
 	seek := float64(start * playback.SegmentSeconds)
 	hasAudio := spec.AudioIndex >= 0
 	copied := spec.AudioCopy != ""
@@ -106,7 +123,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	// A re-encode made for a device reads only the film it was given, as a
 	// reading does; a fallback of a copy keeps its burn of a file beside it.
 	var confined []string
-	if spec.Level > 0 {
+	if spec.Level > 0 || spec.HDRReencode() {
 		confined = mediatool.Confined(input, mediatool.FilmFormats)
 	}
 	var base, frameDuration float64
@@ -242,7 +259,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	// is progressive; the rest pass through untouched. The captured profile
 	// asks for progressive H.264.
 	picture := fmt.Sprintf("yadif=mode=send_frame:parity=auto:deint=interlaced,scale=%d:%d:flags=bicubic", spec.Width, spec.Height)
-	if spec.Level > 0 {
+	if spec.Level > 0 || spec.HDRReencode() {
 		// A picture fitted for a device has the displayed shape's sides, so its
 		// pixels are square; a fallback of a copy keeps the film's own pixels.
 		picture += ",setsar=1"
@@ -253,11 +270,18 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	if spec.ToneMap != "" {
 		picture += "," + playback.ToneMapFilter(spec.ToneMap)
 	}
+	pixelFormat := "format=yuv420p"
+	if spec.HDRReencode() {
+		// Strip dynamic HDR10+ SEI and Dolby Vision RPUs while keeping static
+		// HDR10 mastering display and content light level metadata intact.
+		picture += ",sidedata=mode=delete:type=DYNAMIC_HDR_PLUS,sidedata=mode=delete:type=DOVI_RPU_BUFFER,sidedata=mode=delete:type=DOVI_METADATA"
+		pixelFormat = "format=yuv420p10le"
+	}
 	// A GPU-decoded frame arrives in device memory: bring it back and put it in
 	// the format the unchanged filter chain expects before trim or yadif sees it.
 	videoPrefix := decode.filters() + trim
 	if image == nil {
-		args = append(args, "-vf", videoPrefix+picture+subtitles+",format=yuv420p")
+		args = append(args, "-vf", videoPrefix+picture+subtitles+","+pixelFormat)
 	} else {
 		// eof_action=pass lets the video go on when the track's packets end,
 		// as they do before the film does. fast_bilinear avoids libswscale's
@@ -267,20 +291,40 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		if external || stored {
 			track = fmt.Sprintf("%d:0", inputs)
 		}
-		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]",
-			videoPrefix, picture, track, spec.Width, spec.Height), "-map", "[o]")
+		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,%s[o]",
+			videoPrefix, picture, track, spec.Width, spec.Height, pixelFormat), "-map", "[o]")
 	}
-	videoArgs, crf := videoArgsAtLevel(enc.videoArgs, spec.Level), "23"
-	if spec.Prepared {
-		// No viewer waits on a prepared rendition, so it takes the slower preset and lower CRF its picture was measured at.
-		videoArgs, crf = withPreset(videoArgs, playback.PreparedPreset), playback.PreparedCRF
+	switch enc.codec {
+	case "hevc":
+		vbKbps := spec.VideoBitrate / 1000
+		params := fmt.Sprintf("%s:vbv-maxrate=%d:vbv-bufsize=%d:level-idc=%s:high-tier=0:pools=%d:log-level=error",
+			enc.params, vbKbps, 2*vbKbps, playback.HEVCLevelFlag(spec.Level), x265Pools)
+		args = append(args, enc.videoArgs...)
+		args = append(args,
+			"-x265-params", params,
+			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
+		)
+	case "av1":
+		args = append(args, enc.videoArgs...)
+		args = append(args,
+			"-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
+			"-svtav1-params", enc.params,
+			"-level", playback.AV1LevelFlag(spec.Level),
+			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
+		)
+	default:
+		videoArgs, crf := videoArgsAtLevel(enc.videoArgs, spec.Level), "23"
+		if spec.Prepared {
+			// No viewer waits on a prepared rendition, so it takes the slower preset and lower CRF its picture was measured at.
+			videoArgs, crf = withPreset(videoArgs, playback.PreparedPreset), playback.PreparedCRF
+		}
+		args = append(args, videoArgs...)
+		args = append(args,
+			"-crf", crf, "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
+			"-x264-params", enc.params, "-forced-idr", "1",
+			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
+		)
 	}
-	args = append(args, videoArgs...)
-	args = append(args,
-		"-crf", crf, "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
-		"-x264-params", enc.params, "-forced-idr", "1",
-		"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
-	)
 	if spec.ToneMap != "" {
 		// The stream says what the picture now is; a player would otherwise guess
 		// from its size.
@@ -410,10 +454,15 @@ func audioGrid(ctx context.Context, input string, spec playback.Spec, before ...
 // encoder is what belongs to the video encoder: its ffmpeg arguments, and how
 // many frames it holds back before a keyframe, which is tied to its B-frames.
 type encoder struct {
-	videoArgs     []string // From -c:v to the level
-	params        string   // The value of -x264-params: fixed B-frames and a closed GOP, so a restart makes the same frames
+	codec         string   // "" for x264, "hevc" for x265, "av1" for SVT-AV1
+	videoArgs     []string // From -c:v through the fixed encoder flags
+	params        string   // Encoder-specific parameter string (-x264-params, -x265-params base, or -svtav1-params)
 	reorderFrames int
 }
+
+// Bounded encoder parallelism for <=1080p 10-bit HDR re-encodes, keeping peak
+// RSS inside the priced memory classes on multi-core workers.
+const x265Pools = 4
 
 // x264's keyint is far off: every keyframe is a cut (Command), so x264 must add none of its own, as it would after 250
 // frames in a segment of a film over 62.5 fps.
@@ -421,6 +470,39 @@ var x264 = encoder{
 	videoArgs:     []string{"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "51"},
 	params:        "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
 	reorderFrames: 2,
+}
+
+// x265 is the 10-bit HEVC live-grid encoder. high-tier=0 and level-idc are
+// appended per spec in Command because x265 otherwise defaults to High tier.
+var x265 = encoder{
+	codec:         "hevc",
+	videoArgs:     []string{"-c:v", "libx265", "-preset", "veryfast", "-tag:v", "hvc1", "-crf", "26", "-forced-idr", "1", "-dolbyvision", "0"},
+	params:        "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
+	reorderFrames: 2,
+}
+
+// svtAV1 is the 10-bit AV1 live-grid encoder. Preset 9 keeps TPL active so
+// capped CRF (-maxrate/-bufsize) takes effect without Non-RTC M10+ artifact
+// warnings, and mbr-overshoot-pct=10 bounds calm-then-burst overshoot under
+// CapHolds (+25%) while keeping 1080p realistic PSNR/SSIM identical to default.
+var svtAV1 = encoder{
+	codec:         "av1",
+	videoArgs:     []string{"-c:v", "libsvtav1", "-preset", "9", "-crf", "32", "-g", "100000", "-dolbyvision", "0"},
+	params:        "scd=0:lp=2:mbr-overshoot-pct=10",
+	reorderFrames: 0,
+}
+
+// encoderFor selects the live-grid encoder matching spec.
+func encoderFor(spec playback.Spec) encoder {
+	if spec.HDRReencode() {
+		switch spec.VideoCodec {
+		case "hevc":
+			return x265
+		case "av1":
+			return svtAV1
+		}
+	}
+	return x264
 }
 
 // seamPlan is where a run for segment N seeks the video and the audio, and

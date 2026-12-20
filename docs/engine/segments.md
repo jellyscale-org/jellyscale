@@ -31,7 +31,7 @@ From `spikes/seam/README.md`, and enforced by a test that fails if a restart dri
 
 ## The spec and the output version
 
-- **The spec hash names one output:** the film's file and its revision, the audio track, video and audio bitrate and size as ffmpeg will use them, the segment length, the encoder family, whether video or audio is copied, the codec and channels converted sound is encoded to beside a copied picture, a burnt-in subtitle track (and, for a file beside the film, that file's fingerprint), the transfer function of an HDR picture that is tone mapped, and the output version.
+- **The spec hash names one output:** the film's file and its revision, the audio track, video and audio bitrate and size as ffmpeg will use them, the segment length, the encoder family (`x264`, or `x265`/`svtav1` for live-grid 10-bit HDR), whether video or audio is copied, the codec and channels converted sound is encoded to beside a copied picture, a burnt-in subtitle track (and, for a file beside the film, that file's fingerprint), the transfer function of an HDR picture that is tone mapped or kept at 10 bits, the delivered video codec and level, and the output version (15).
 - **A field is added to the hash only when set**, so adding one orphans no stored segment.
 - **Every job and every worker records an output version**, and a worker claims only jobs of the version it makes. Without it, a worker from before a release stored segments made the old way under the new hash, where viewers got them for the whole retention with nothing in any log.
 - **A release that makes any output differently must raise the output version.** That changes every hash; old segments are swept after retention.

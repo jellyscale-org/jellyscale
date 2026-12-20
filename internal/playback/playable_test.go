@@ -409,7 +409,7 @@ func TestDevicePlayableReencodeRequiresPositivePictureLength(t *testing.T) {
 }
 
 func TestPlayableHereWithNoPoolAnswersNothing(t *testing.T) {
-	answers, err := (&Service{}).PlayableHere(context.Background(), "title", []collection.Version{readyVersion("v1")}, Device{})
+	answers, err := (&Service{}).PlayableHere(context.Background(), "", "title", []collection.Version{readyVersion("v1")}, Device{})
 	if err != nil || len(answers) != 0 {
 		t.Fatalf("PlayableHere without a pool = %v, %v; want empty, nil", answers, err)
 	}
@@ -439,7 +439,7 @@ func TestPlayableHereReturnsBeforeQueryingWhenNoVersionIsRead(t *testing.T) {
 		{ID: "failed", State: "failed", Reason: "unreadable"},
 		{ID: "unsupported", State: "unsupported"},
 	}
-	answers, err := service.PlayableHere(context.Background(), "title", versions, Device{Delivery: []string{"hls"}})
+	answers, err := service.PlayableHere(context.Background(), "", "title", versions, Device{Delivery: []string{"hls"}})
 	if err != nil || len(answers) != 0 {
 		t.Fatalf("PlayableHere with no read version = %v, %v; want empty, nil", answers, err)
 	}

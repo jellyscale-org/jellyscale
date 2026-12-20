@@ -2,11 +2,8 @@ package playback
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
-
-	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
@@ -14,19 +11,133 @@ import (
 	"jellyscale/internal/transcode"
 )
 
+// reencodeTarget names the delivered picture kind a re-encode targets: H.264
+// SDR by default, or a 10-bit HEVC/AV1 HDR keep for an explicit rendition pick.
+type reencodeTarget struct {
+	codec    string // "h264", "hevc", or "av1"
+	shown    string // "sdr", "hdr10", or "hlg"
+	transfer string // "" for SDR, spec.PQ or spec.HLG for HDR
+}
+
+var sdrTarget = reencodeTarget{codec: "h264", shown: "sdr"}
+
+func (t reencodeTarget) hdr() bool { return t.shown != "sdr" && t.transfer != "" }
+
+// hdrReencodeTarget returns the delivered HDR range ("hdr10" or "hlg") and
+// transfer function for a film eligible for a 10-bit HDR live-grid re-encode.
+// SDR, 10-bit BT.709 SDR, Dolby Vision with compat 0 (profile 5 / 10.0), and
+// Dolby Vision with an SDR base layer return false.
+func hdrReencodeTarget(picture media.Picture) (shown, transfer string, ok bool) {
+	if compatibility(&picture) == 0 {
+		return "", "", false
+	}
+	switch (spec.Source{Streams: []spec.Stream{picture.Stream()}}).ToneMap() {
+	case spec.PQ:
+		return "hdr10", spec.PQ, true
+	case spec.HLG:
+		return "hlg", spec.HLG, true
+	}
+	return "", "", false
+}
+
+// targetForRendition builds the reencodeTarget matching a chosen re-encoded
+// rendition, returning false when the film does not support that HDR range.
+func targetForRendition(chosen Rendition, picture media.Picture) (reencodeTarget, bool) {
+	if chosen.Picture.Codec == "h264" && chosen.Picture.Shown == "sdr" {
+		return sdrTarget, true
+	}
+	shown, transfer, ok := hdrReencodeTarget(picture)
+	if !ok || chosen.Picture.Shown != shown || (chosen.Picture.Codec != "hevc" && chosen.Picture.Codec != "av1") {
+		return reencodeTarget{}, false
+	}
+	return reencodeTarget{codec: chosen.Picture.Codec, shown: shown, transfer: transfer}, true
+}
+
+func reencodeProfileFor(codec string) string {
+	switch codec {
+	case "hevc":
+		return "main-10"
+	case "av1":
+		return "main"
+	default:
+		return "high"
+	}
+}
+
+func reencodeLevelFor(codec string, width, height int, frameRate float64) (int, bool) {
+	bitrate := int64(width) * int64(height) * spec.BitsPerPixel(codec)
+	switch codec {
+	case "hevc":
+		return spec.HEVCLevelFor(width, height, frameRate, bitrate)
+	case "av1":
+		return spec.AV1LevelFor(width, height, frameRate, bitrate)
+	default:
+		return spec.LevelFor(width, height, frameRate, bitrate)
+	}
+}
+
+func reencodeKind(codec, shown string) string {
+	if codec == "" || codec == "h264" || shown == "sdr" {
+		return "h264:sdr"
+	}
+	return codec + ":" + shown
+}
+
+func reencodeKindFromSpec(videoCodec, hdr string) string {
+	if videoCodec == "" {
+		return "h264:sdr"
+	}
+	switch hdr {
+	case spec.PQ:
+		return videoCodec + ":hdr10"
+	case spec.HLG:
+		return videoCodec + ":hlg"
+	}
+	return "h264:sdr"
+}
+
+// reencodeFailures records which re-encode picture kinds are withheld for one
+// device and version.
+type reencodeFailures struct {
+	failed      map[string]bool
+	withholdHDR bool
+}
+
+// withholds reports whether a re-encode of (codec, shown) is withheld. When
+// >7 days have passed and no playback record exists for a bare "re-encoded"
+// report, HDR keeps are withheld while permitting one bounded compatible SDR
+// fallback on HDR-capable devices; on SDR-only devices or SDR films (no HDR
+// keeps), SDR is withheld as before.
+func (f reencodeFailures) withholds(codec, shown string, hasHDR bool) bool {
+	if f.failed[reencodeKind(codec, shown)] {
+		return true
+	}
+	if f.withholdHDR {
+		return shown != "sdr" || !hasHDR
+	}
+	return false
+}
+
+func defaultReencodeFailures(device Device, versionID string) reencodeFailures {
+	if device.failedOnReencode(versionID) {
+		return reencodeFailures{withholdHDR: true}
+	}
+	return reencodeFailures{}
+}
+
 // reencodes decides whether a version plays with its picture re-encoded to one
 // this device shows, and how. It is the third step, tried when neither the file
 // as it is nor its picture as it is plays. It is offered only to a device that
-// takes HLS, on a film whose range can be mapped to standard range, whose
-// re-encode has not failed for the film's own reason at this revision, and
-// which this device has not already failed on.
+// takes HLS, on a film whose range can be mapped or kept, whose re-encode has
+// not failed for the film's own reason at this revision, and which this device
+// has not already failed on for target's picture kind.
 //
 // boxWidth×boxHeight is the box the picture fits in: 0×0 for the device's own
 // largest box, a chosen rendition's box when one was picked, or the cap's box.
 // maxBitrate is the viewer's cap, 0 when none is set: its sound is converted to
 // a known rate, and a prepared rendition is selected only where the cap holds
 // it. chosen says the viewer asked for an explicit re-encoded rendition.
-func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool) (*conversion, error) {
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool, target reencodeTarget) (*conversion, error) {
 	capped := maxBitrate > 0
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
@@ -37,17 +148,12 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		// carried-over filters can't map: never re-encoded in the wrong colours.
 		return nil, nil
 	}
-	if device.failedOnReencode(version.ID) {
-		// The app said the re-encoded picture failed it.
-		return nil, nil
+	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, device, version.ID)
+	if err != nil {
+		return nil, err
 	}
-	if device.cannot(version.ID, "") {
-		// The app named the version without saying which picture. A re-encode
-		// that didn't play on would be sent again and fail again.
-		progressed, err := service.reencodeHistory(ctx, who.DeviceID, version.ID)
-		if err != nil || !progressed {
-			return nil, err
-		}
+	if failures.withholds(target.codec, target.shown, device.hasHDRReencode(*picture)) {
+		return nil, nil
 	}
 	if why, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token); err != nil || why != "" {
 		if why != "" {
@@ -63,10 +169,10 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		}
 		return nil, err
 	}
-	width, height, level := device.reencodeFrame(*picture, boxWidth, boxHeight)
-	if level == 0 {
-		// No H.264 entry of this device takes the output, so the third step is
-		// not offered; the as-it-is fact says why the picture can't be sent.
+	width, height, level, ok := device.reencodeFrameFor(*picture, boxWidth, boxHeight, target.codec, target.shown)
+	if !ok {
+		// No entry of this device takes the output, so the third step is not
+		// offered; the as-it-is fact says why the picture can't be sent.
 		return nil, nil
 	}
 	start, lengthTicks, measured, overLimit, err := collection.PictureLength(ctx, service.Pool, version.ID, picture, version.LengthMs)
@@ -97,14 +203,18 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	if err != nil {
 		return nil, err
 	}
-	made = made.Framed(width, height, level, picture.Codec)
+	if target.hdr() {
+		made = made.FramedHDR(width, height, level, picture.Codec, target.codec, target.transfer)
+	} else {
+		made = made.Framed(width, height, level, picture.Codec)
+	}
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
 	option, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, maxBitrate)
 	if err != nil {
 		return nil, err
 	}
-	if !option.whole && !option.offered && capped && !chosen {
+	if !option.whole && !option.offered && capped && !chosen && !target.hdr() {
 		// The cap gives one of a few boxes, but a rendition holds a cap by its own
 		// rate, which prepared checks. The rendition of a film wider than it is tall
 		// is smaller than the box it fills the width of, so a ready one is looked
@@ -112,7 +222,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		// the box's. Only a ready one is taken: it needs no worker, where making it,
 		// or the live picture that stands in for it, would cost more than the cap's
 		// box does.
-		if ownWidth, ownHeight, ownLevel := device.reencodeFrame(*picture, 0, 0); ownLevel != 0 && (ownWidth != width || ownHeight != height) {
+		if ownWidth, ownHeight, ownLevel, ok := device.reencodeFrameFor(*picture, 0, 0, "h264", "sdr"); ok && (ownWidth != width || ownHeight != height) {
 			own := made
 			own.VideoBitrate = spec.Unlimited - convertedAudioBitrate
 			own = own.Framed(ownWidth, ownHeight, ownLevel, picture.Codec)
@@ -134,9 +244,11 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		sound, hasSound = picks.sound(version)
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
-		streamStartMs: start / ticksPerMs, reencoded: true, lengthMs: made.LengthMs, estimated: estimated,
+		streamStartMs: start / ticksPerMs, reencoded: true,
+		boundedFallback: !target.hdr() && failures.withholdHDR && device.hasHDRReencode(*picture),
+		lengthMs:        made.LengthMs, estimated: estimated,
 		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID, prepared: prepared,
-		picture: PictureSent{Codec: "h264", Width: width, Height: height, HDR: picture.HDR(), Shown: "sdr",
+		picture: PictureSent{Codec: target.codec, Width: width, Height: height, HDR: picture.HDR(), Shown: target.shown,
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
 	case overLimit:
@@ -300,35 +412,113 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	return option, nil
 }
 
-// reencodeHistory says whether this device may be sent a re-encode of the
-// version: false when its most recent playback of the version was a re-encode
-// that never reported a position more than 10 s past where it started, as a
-// device whose decoder failed at once does. The rule holds for the seven days
-// a playback's record is kept.
-func (service *Service) reencodeHistory(ctx context.Context, deviceID, versionID string) (bool, error) {
-	var reencoded, progressed bool
-	err := service.Pool.QueryRow(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
-			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000
-		FROM playbacks WHERE device_id = $1::uuid AND version_id = $2::uuid
+// reencodeFailuresFor attributes bare "re-encoded" reports and version-level
+// cannotPlay history rules per picture kind from this device's 7-day playbacks
+// of versionID. It queries Postgres only when the device statement reports a
+// version-level failure for versionID.
+func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string, device Device, versionID string) (reencodeFailures, error) {
+	failedReencode := device.failedOnReencode(versionID)
+	versionCannot := device.cannot(versionID, "")
+	if !failedReencode && !versionCannot {
+		return reencodeFailures{}, nil
+	}
+	if service.Pool == nil || deviceID == "" {
+		return defaultReencodeFailures(device, versionID), nil
+	}
+	rows, err := service.Pool.Query(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
+			COALESCE(plan->'streams'->'p'->'spec'->>'VideoCodec', ''),
+			COALESCE(plan->'streams'->'p'->'spec'->>'HDR', ''),
+			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000,
+			COALESCE(plan->>'boundedFallback', 'false') = 'true'
+		FROM playbacks
+		WHERE device_id = $1::uuid AND version_id = $2::uuid
 			AND started_at > now() - interval '7 days'
-		ORDER BY started_at DESC, id DESC LIMIT 1`, deviceID, versionID).Scan(&reencoded, &progressed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
-	}
+		ORDER BY started_at DESC, id DESC`, deviceID, versionID)
 	if err != nil {
-		return false, err
+		return reencodeFailures{}, err
 	}
-	return !reencoded || progressed, nil
+	defer rows.Close()
+
+	latestProgressed := map[string]bool{}
+	anyReencodeRow := false
+	anyUnprogressed := false
+	latestBoundedFallback := false
+	for rows.Next() {
+		var reencoded, progressed, boundedFallback bool
+		var videoCodec, hdr string
+		if err := rows.Scan(&reencoded, &videoCodec, &hdr, &progressed, &boundedFallback); err != nil {
+			return reencodeFailures{}, err
+		}
+		if !reencoded {
+			// Under a bare version-level cannotPlay (no picture="re-encoded"),
+			// a newer non-re-encode playback supersedes older unprogressed
+			// re-encode rows, matching main's latest-playback rule.
+			if !failedReencode {
+				break
+			}
+			continue
+		}
+		if !anyReencodeRow {
+			latestBoundedFallback = boundedFallback
+		}
+		anyReencodeRow = true
+		kind := reencodeKindFromSpec(videoCodec, hdr)
+		if _, seen := latestProgressed[kind]; !seen {
+			latestProgressed[kind] = progressed
+			if !progressed {
+				anyUnprogressed = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return reencodeFailures{}, err
+	}
+	if failedReencode && !anyReencodeRow {
+		return reencodeFailures{withholdHDR: true}, nil
+	}
+	var failures reencodeFailures
+	if failedReencode && latestBoundedFallback {
+		// Once the one bounded SDR fallback was tried under an expired bare
+		// "re-encoded" report, withhold both HDR and SDR so failing the
+		// fallback never re-offers HDR or retries SDR. Reading only the newest
+		// re-encode row keeps the marker from sticking after a later normal
+		// playback succeeds.
+		failures.withholdHDR = true
+		failures.failed = map[string]bool{reencodeKind("h264", "sdr"): true}
+	}
+	for kind, progressed := range latestProgressed {
+		// A kind whose latest playback never progressed past 10 s is withheld.
+		// When the app explicitly sent picture="re-encoded" and every recorded
+		// kind progressed past 10 s, attribute the report to every sent kind so
+		// failed kinds never alternate.
+		if !progressed || (failedReencode && !anyUnprogressed) {
+			if failures.failed == nil {
+				failures.failed = map[string]bool{}
+			}
+			failures.failed[kind] = true
+		}
+	}
+	return failures, nil
 }
 
-// reencodeFrame is the picture a re-encode makes for this device and its H.264
-// level: the largest output any of its H.264 entries takes High in standard
-// range at, with the device's own box and frame rate, inside capWidth×capHeight
-// when they are not 0. level 0 means no entry takes one.
+// reencodeFrame is the H.264 SDR picture a re-encode makes for this device.
 func (device Device) reencodeFrame(picture media.Picture, capWidth, capHeight int) (width, height, level int) {
+	width, height, level, ok := device.reencodeFrameFor(picture, capWidth, capHeight, "h264", "sdr")
+	if !ok {
+		return 0, 0, 0
+	}
+	return width, height, level
+}
+
+// reencodeFrameFor is the largest output any of the device's HLS entries for
+// (codec, shown) takes inside capWidth×capHeight (0 means no extra cap). ok is
+// false when no entry takes one (using ok avoids conflating AV1 level 2.0's
+// seq_level_idx 0 with "none").
+func (device Device) reencodeFrameFor(picture media.Picture, capWidth, capHeight int, codec, shown string) (width, height, level int, ok bool) {
+	profile := reencodeProfileFor(codec)
 	frameRate := spec.FrameRateOf(picture.Stream())
 	for _, video := range device.videoOverHLS() {
-		if video.Codec != "h264" || !slices.Contains(video.Profiles, "high") || !slices.Contains(video.Ranges, "sdr") {
+		if video.Codec != codec || !slices.Contains(video.Profiles, profile) || !slices.Contains(video.Ranges, shown) {
 			continue
 		}
 		if video.MaxFrameRate > 0 && frameRate > video.MaxFrameRate+frameRateSlack {
@@ -339,15 +529,39 @@ func (device Device) reencodeFrame(picture media.Picture, capWidth, capHeight in
 		if fitWidth < 2 || fitHeight < 2 {
 			continue
 		}
-		foundLevel, ok := spec.LevelFor(fitWidth, fitHeight, frameRate, int64(fitWidth)*int64(fitHeight)*6)
-		if !ok || (video.MaxLevel > 0 && foundLevel > video.MaxLevel) {
+		foundLevel, fits := reencodeLevelFor(codec, fitWidth, fitHeight, frameRate)
+		if !fits || (video.MaxLevel > 0 && foundLevel > video.MaxLevel) {
 			continue
 		}
-		if width == 0 || fitWidth*fitHeight > width*height {
-			width, height, level = fitWidth, fitHeight, foundLevel
+		if !ok || fitWidth*fitHeight > width*height {
+			width, height, level, ok = fitWidth, fitHeight, foundLevel, true
 		}
 	}
-	return width, height, level
+	return width, height, level, ok
+}
+
+// hasHDRReencode reports whether this device declares any 10-bit HDR re-encode
+// entry (HEVC Main 10 or AV1 Main) that fits picture in at least one box.
+func (device Device) hasHDRReencode(picture media.Picture) bool {
+	shown, _, ok := hdrReencodeTarget(picture)
+	if !ok {
+		return false
+	}
+	for _, codec := range []string{"hevc", "av1"} {
+		if device.fitsAnyReencodeBox(picture, codec, shown) {
+			return true
+		}
+	}
+	return false
+}
+
+func (device Device) fitsAnyReencodeBox(picture media.Picture, codec, shown string) bool {
+	for _, box := range device.reencodeBoxesFor(codec, shown) {
+		if _, _, _, fits := device.reencodeFrameInBoxFor(picture, box, codec, shown); fits {
+			return true
+		}
+	}
+	return false
 }
 
 // videoOverHLS is the kinds of picture the device shows over HLS: its own HLS

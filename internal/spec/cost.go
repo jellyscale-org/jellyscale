@@ -28,6 +28,16 @@ const preparedCostFactor = 1.25
 // of film on ffmpeg 9.1 (0.66, 0.99, 1.00 and 1.63 cores for 1080p/4K SDR and 1080p/4K HDR on 16 threads).
 var av1Cost = struct{ sdr, sdr4K, toneMap, toneMap4K float64 }{1.2, 1.6, 1.8, 2.6}
 
+// Provisional reference-core prices for 10-bit HDR live-grid re-encodes up to
+// 1080p (PQ and HLG share identical rows), calibrated on ffmpeg 9.1 with a
+// real-film margin over saturated SMT measurements.
+const (
+	hdrHEVCCostHD = 4.2
+	hdrHEVCCost4K = 4.5
+	hdrAV1CostHD  = 1.8
+	hdrAV1Cost4K  = 2.6
+)
+
 // Cost is the cores the job takes from a worker, fixed by the spec alone, so
 // every replica and worker reads the same number from a stored row. A re-encode
 // costs what it does to its source, not to its output, which is at most
@@ -37,6 +47,21 @@ func (s Spec) Cost() float64 {
 	extra := s.audioEncodeCost()
 	if s.Copy {
 		return CopyCost + extra
+	}
+	if s.HDRReencode() {
+		fourK := max(s.SourceHeight, s.Height) > fourKFrom
+		switch s.VideoCodec {
+		case "hevc":
+			if fourK {
+				return hdrHEVCCost4K + extra
+			}
+			return hdrHEVCCostHD + extra
+		case "av1":
+			if fourK {
+				return hdrAV1Cost4K + extra
+			}
+			return hdrAV1CostHD + extra
+		}
 	}
 	if s.Recode == "av1" {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
@@ -101,9 +126,9 @@ func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
 		factor = preparedCostFactor
 	}
 	switch {
-	case profile == DecodeH264 && s.Recode == "" && !s.Copy && s.SourceCodec == "h264" && !fourK && s.ToneMap == "":
+	case profile == DecodeH264 && s.Recode == "" && s.VideoCodec == "" && !s.Copy && s.SourceCodec == "h264" && !fourK && s.ToneMap == "":
 		return s.encodeCost()*factor*h264 + s.audioEncodeCost()
-	case profile == DecodeHEVC10 && s.Recode == "" && !s.Copy && s.SourceCodec == "hevc" && fourK && s.ToneMap != "":
+	case profile == DecodeHEVC10 && s.Recode == "" && s.VideoCodec == "" && !s.Copy && s.SourceCodec == "hevc" && fourK && s.ToneMap != "":
 		return s.encodeCost()*factor*hevc10 + s.audioEncodeCost()
 	}
 	return s.Cost()
@@ -168,6 +193,14 @@ const (
 	sdMemory    = 160 * MiB
 	hdMemory    = 850 * MiB
 	fourKMemory = 19 * GiB / 10
+	// Memory classes for 10-bit HDR live-grid re-encodes up to 1080p with bounded
+	// encoder parallelism (x265 pools=4, SVT-AV1 lp=2). On a 16-thread worker
+	// with realistic 4K PQ sources, pinned FFmpeg 9.1 peaked at 1585 MiB (HEVC)
+	// and 1599 MiB (AV1), so 4K-to-1080p uses fourKMemory (1.9 GiB, ~22% margin).
+	hdrHEVCHDMemory     = 1 * GiB
+	hdrHEVC4KToHDMemory = fourKMemory
+	hdrAV1HDMemory      = 11 * GiB / 10
+	hdrAV14KToHDMemory  = fourKMemory
 	// sdTo is the tallest source priced as SD: PAL's 576 lines. Anything taller, 720p included, is priced as 1080p.
 	sdTo = 576
 	// scratchSeconds is the film a job holds on disk at most: a job pauses at its 60 s lead, and a fragment or
@@ -193,6 +226,32 @@ func (s Spec) Price() (memory, scratch int64, err error) {
 		return 0, 0, errors.New("the stream's bitrate is unknown, so the scratch space its job needs cannot be priced")
 	}
 	scratch = (s.VideoBitrate + s.AudioBitrate) / 8 * scratchSeconds
+	if s.VideoCodec != "" {
+		if !s.HDRReencode() || s.Prepared || (s.HDR != PQ && s.HDR != HLG) {
+			return 0, 0, errors.New("this HDR re-encode shape is not priced")
+		}
+		if s.Height <= 0 {
+			return 0, 0, errors.New("the picture's height is unknown, so the memory its job needs cannot be priced")
+		}
+		if s.Height > fourKFrom {
+			return 0, 0, errors.New("HDR re-encodes above 1080p are not priced")
+		}
+		fourKSource := s.SourceHeight > fourKFrom
+		switch s.VideoCodec {
+		case "hevc":
+			if fourKSource {
+				return hdrHEVC4KToHDMemory, scratch, nil
+			}
+			return hdrHEVCHDMemory, scratch, nil
+		case "av1":
+			if fourKSource {
+				return hdrAV14KToHDMemory, scratch, nil
+			}
+			return hdrAV1HDMemory, scratch, nil
+		default:
+			return 0, 0, errors.New("this HDR re-encode codec is not priced")
+		}
+	}
 	switch height := max(s.SourceHeight, s.Height); {
 	case height <= 0:
 		return 0, 0, errors.New("the picture's height is unknown, so the memory its job needs cannot be priced")

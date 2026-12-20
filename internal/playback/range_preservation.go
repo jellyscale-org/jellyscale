@@ -23,12 +23,12 @@ const (
 )
 
 // rangePreservation says what sending the film's picture keeps of its own
-// range, given the range the player shows it in (an encode's is SDR) and
-// whether it was re-encoded. It reads the film's own picture, not the range a
-// stripped Dolby Vision file is named in, which is only its base layer.
+// range, given the range the player shows it in and whether it was re-encoded.
+// It reads the film's own picture, not the range a stripped Dolby Vision file
+// is named in, which is only its base layer.
 func rangePreservation(picture media.Picture, shown string, reencoded bool) string {
 	switch {
-	case reencoded && (spec.Source{Streams: []spec.Stream{picture.Stream()}}).ToneMap() != "":
+	case reencoded && shown == "sdr" && (spec.Source{Streams: []spec.Stream{picture.Stream()}}).ToneMap() != "":
 		return rangeConversion
 	case shown == "":
 		return unknownPreservation

@@ -92,7 +92,7 @@ func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
 	}
 	// An SDR spec's hash has no tone map part, so it only changes with OutputVersion.
 	plain := Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_000_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "8d6ffade9192e53345c535dc2473fefe"; got != want {
+	if got, want := plain.Hash(), "9749970287253ed041c38a7a704e41dd"; got != want {
 		t.Errorf("the hash of an SDR spec changed: %s, was %s", got, want)
 	}
 	hashes := map[string]bool{}

@@ -1,0 +1,251 @@
+package playback
+
+import (
+	"context"
+	"testing"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
+)
+
+// 10-bit HDR re-encode renditions are listed only for HDR10/HLG films (and
+// HDR10+/DV compatible base layers) when the device declares HEVC Main 10 or
+// AV1 Main showing that range at the required size, level, and frame rate.
+// Never offered for SDR, 10-bit BT.709 SDR, DV profile 5/10.0, or DV 8.2.
+func TestHDRRenditionListingRules(t *testing.T) {
+	hevcHDR10 := renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10")
+	hevcHLG := renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hlg")
+	hevc8Bit := renditionVideo("hevc", []string{"main"}, 153, 3840, 2160, "sdr", "hdr10")
+	av1HDR10 := renditionVideo("av1", []string{"main"}, 13, 3840, 2160, "sdr", "hdr10")
+	h264SDR := renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr")
+
+	hdrIDs := func(renditions []Rendition) []string {
+		var ids []string
+		for _, r := range renditions {
+			if r.Picture.Sent == "re-encoded" && r.Picture.Shown != "sdr" {
+				ids = append(ids, r.ID)
+			}
+		}
+		return ids
+	}
+
+	// 10-bit BT.709 SDR film gets zero HDR renditions even on an HEVC Main 10 + AV1 HDR10 device.
+	sdr10Version, sdr10Found := renditionFilm(3840, 2160, "hevc", "Main 10", 153, "bt709")
+	sdr10Found.Reading.Picture.BitDepth = 10
+	if got := hdrIDs(renditionsFor(renditionDevice(hevcHDR10, av1HDR10, h264SDR), sdr10Version, sdr10Found)); len(got) != 0 {
+		t.Errorf("10-bit BT.709 SDR offered HDR renditions: %v", got)
+	}
+
+	// DV profile 5 (compat 0) gets zero re-encodes at all.
+	dv5Version, dv5Found := ranged(spec.PQ, false, &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0})
+	if got := hdrIDs(renditionsFor(renditionDevice(hevcHDR10, av1HDR10, h264SDR), dv5Version, dv5Found)); len(got) != 0 {
+		t.Errorf("DV profile 5 offered HDR renditions: %v", got)
+	}
+
+	// DV 8.2 (SDR base layer) gets zero HDR renditions.
+	dv82Version, dv82Found := ranged("bt709", false, &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 2})
+	if got := hdrIDs(renditionsFor(renditionDevice(hevcHDR10, av1HDR10, h264SDR), dv82Version, dv82Found)); len(got) != 0 {
+		t.Errorf("DV 8.2 offered HDR renditions: %v", got)
+	}
+
+	// HEVC 8-bit Main (without main-10) gets zero HEVC HDR renditions.
+	pqVersion, pqFound := ranged(spec.PQ, false, nil)
+	if got := hdrIDs(renditionsFor(renditionDevice(hevc8Bit, h264SDR), pqVersion, pqFound)); len(got) != 0 {
+		t.Errorf("HEVC 8-bit main offered HDR renditions: %v", got)
+	}
+
+	// HLG film on HDR10-only device gets zero HDR renditions; on HLG device gets HLG renditions.
+	hlgVersion, hlgFound := ranged(spec.HLG, false, nil)
+	if got := hdrIDs(renditionsFor(renditionDevice(hevcHDR10, h264SDR), hlgVersion, hlgFound)); len(got) != 0 {
+		t.Errorf("HLG film on HDR10-only device offered HDR renditions: %v", got)
+	}
+	if got := hdrIDs(renditionsFor(renditionDevice(hevcHLG, h264SDR), hlgVersion, hlgFound)); len(got) != 5 || got[0] != "re-encoded-hevc-hlg-1920x1080" {
+		t.Errorf("HLG film on HLG device = %v, want 5 hevc-hlg renditions starting at 1080p", got)
+	}
+
+	// Device declaring both HEVC Main 10 and AV1 Main HDR10 lists both distinct codecs,
+	// including AV1 level 2.0 (seq_level_idx 0) at 426x238.
+	both := renditionsFor(renditionDevice(hevcHDR10, av1HDR10, h264SDR), pqVersion, pqFound)
+	for _, wantID := range []string{
+		"re-encoded-av1-hdr10-1920x1080",
+		"re-encoded-av1-hdr10-426x238",
+		"re-encoded-hevc-hdr10-1920x1080",
+		"re-encoded-1920x1080",
+	} {
+		if findRendition(both, wantID) == nil {
+			t.Errorf("missing expected rendition %q in %+v", wantID, hdrIDs(both))
+		}
+	}
+
+	// Level gate: HEVC MaxLevel 93 (3.1) admits 720p but refuses 1080p (needs 120).
+	hevcL31 := renditionVideo("hevc", []string{"main-10"}, 93, 1920, 1080, "hdr10")
+	lowLevel := renditionsFor(renditionDevice(hevcL31), pqVersion, pqFound)
+	if findRendition(lowLevel, "re-encoded-hevc-hdr10-1920x1080") != nil {
+		t.Error("HEVC MaxLevel 93 offered 1080p HDR rendition")
+	}
+	if findRendition(lowLevel, "re-encoded-hevc-hdr10-1280x720") == nil {
+		t.Error("HEVC MaxLevel 93 did not offer 720p HDR rendition")
+	}
+
+	// Frame-rate gate: 60 fps film on a 30 fps HDR entry gets zero HDR renditions.
+	pq60Version, pq60Found := ranged(spec.PQ, false, nil)
+	pq60Found.Reading.Picture.FrameRate = 60
+	hevc30fps := VideoCapability{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153,
+		MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 30, Ranges: []string{"hdr10"}}
+	if got := hdrIDs(renditionsFor(renditionDevice(hevc30fps, h264SDR), pq60Version, pq60Found)); len(got) != 0 {
+		t.Errorf("60 fps film on 30 fps HDR entry offered HDR renditions: %v", got)
+	}
+}
+
+// HDR re-encode rangePreservation reports full-preservation for HDR10/HLG,
+// base-layer-preservation for HDR10+ and DV compatible base layers, and
+// range-conversion only when tone-mapped to SDR.
+func TestHDRReencodeRangePreservation(t *testing.T) {
+	hdr10 := media.Picture{Transfer: spec.PQ}
+	hlg := media.Picture{Transfer: spec.HLG}
+	hdr10Plus := media.Picture{Transfer: spec.PQ, HDR10Plus: true}
+	for _, tc := range []struct {
+		name    string
+		picture media.Picture
+		shown   string
+		want    string
+	}{
+		{"HDR10 re-encoded as HDR10", hdr10, "hdr10", fullPreservation},
+		{"HLG re-encoded as HLG", hlg, "hlg", fullPreservation},
+		{"HDR10+ re-encoded as HDR10", hdr10Plus, "hdr10", baseLayerPreservation},
+		{"DV 8.1 re-encoded as HDR10", dolbyVisionOf(spec.PQ, 8, 1), "hdr10", baseLayerPreservation},
+		{"DV 7 re-encoded as HDR10", dolbyVisionOf(spec.PQ, 7, 6), "hdr10", baseLayerPreservation},
+		{"DV 10.1 re-encoded as HDR10", dolbyVisionOf(spec.PQ, 10, 1), "hdr10", baseLayerPreservation},
+		{"DV 8.4 re-encoded as HLG", dolbyVisionOf(spec.HLG, 8, 4), "hlg", baseLayerPreservation},
+		{"DV 10.4 re-encoded as HLG", dolbyVisionOf(spec.HLG, 10, 4), "hlg", baseLayerPreservation},
+		{"HDR10 tone-mapped to SDR", hdr10, "sdr", rangeConversion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rangePreservation(tc.picture, tc.shown, true); got != tc.want {
+				t.Errorf("rangePreservation = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// renditionFitsCap uses 4 bits/pixel/sec + 25% headroom for 10-bit HDR
+// re-encodes and keeps 6 bits/pixel/sec for H.264 SDR.
+func TestHDRRenditionCapUsesFourBitsPerPixel(t *testing.T) {
+	// (1920*1080*4 + 192000) * 1.25 = 10,608,000.
+	hdr1080 := Rendition{Picture: RenditionPicture{Sent: "re-encoded", Codec: "hevc", Width: 1920, Height: 1080, Shown: "hdr10"}}
+	if !renditionFitsCap(hdr1080, 10_608_000) {
+		t.Error("1080p HDR did not fit 10,608,000 cap")
+	}
+	if renditionFitsCap(hdr1080, 10_607_999) {
+		t.Error("1080p HDR fit 10,607,999 cap")
+	}
+	sdr1080 := Rendition{Picture: RenditionPicture{Sent: "re-encoded", Codec: "h264", Width: 1920, Height: 1080, Shown: "sdr"}}
+	if renditionFitsCap(sdr1080, 10_608_000) {
+		t.Error("1080p SDR fit 10,608,000 cap (needs 15,792,000)")
+	}
+}
+
+// Explicit HDR pick answers its own distinct rendition id with matching codec,
+// hdr, shown, and rangePreservation, and refuses unavailable picks without
+// substituting SDR or another codec.
+func TestExplicitHDRRenditionAnswerAndStrictRefusal(t *testing.T) {
+	version, found := ranged(spec.PQ, true, nil)
+	device := renditionDevice(
+		renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "hdr10"),
+		renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+
+	// Confirm answer + renditionOfStarted for an HDR10+ film re-encoded as HEVC HDR10.
+	chosen := candidate{version: version, copy: found, conversion: &conversion{
+		reencoded: true,
+		made:      spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", spec.PQ),
+		picture: PictureSent{Codec: "hevc", Width: 1920, Height: 1080, HDR: "hdr10-plus", Shown: "hdr10",
+			FilmCodec: "hevc", FilmWidth: 3840, FilmHeight: 2160},
+		sound: SoundSent{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2},
+	}}
+	started := answer(Request{TitleID: "title", Device: device}, chosen, nil, 0)
+	if started.Rendition.ID != "re-encoded-hevc-hdr10-1920x1080" ||
+		started.Rendition.Picture.Codec != "hevc" ||
+		started.Rendition.Picture.Shown != "hdr10" ||
+		started.Rendition.Picture.HDR != "hdr10-plus" ||
+		started.Rendition.Picture.RangePreservation != baseLayerPreservation ||
+		started.Picture.RangePreservation != baseLayerPreservation {
+		t.Errorf("HDR started answer = %+v", started)
+	}
+
+	// Picking AV1 HDR10 on an HEVC-only device refuses rendition-unavailable, never substitutes HEVC or SDR.
+	av1ID := "re-encoded-av1-hdr10-1920x1080"
+	req := Request{TitleID: "title", Versions: []collection.Version{version}, Device: device, VersionID: version.ID, RenditionID: &av1ID}
+	each := assess(req, version, []collection.Copy{found})
+	if err := (&Service{}).withRendition(context.Background(), Who{}, req, &each); err != nil {
+		t.Fatal(err)
+	}
+	if each.refusal != RenditionUnavailable || each.conversion != nil {
+		t.Errorf("unavailable AV1 HDR pick = (%s, %v), want rendition-unavailable and nil conversion", each.refusal, each.conversion)
+	}
+}
+
+// planOf writes plan revision 4 only for live-grid 10-bit HDR re-encode plans,
+// leaving all other plans at revision 2 (or 3 with WebVTT).
+func TestPlanRevisionIsFourOnlyForHDRReencodePlans(t *testing.T) {
+	version, found := ranged(spec.PQ, false, nil)
+	sdrSpec := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000, ToneMap: spec.PQ}.Framed(1920, 1080, 40, "hevc")
+	hdrSpec := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", spec.PQ)
+	subIdx := 2
+
+	filePlan := planOf(candidate{version: version, copy: found}, Started{Delivery: "file"})
+	if filePlan.Revision != 2 {
+		t.Errorf("file plan revision = %d, want 2", filePlan.Revision)
+	}
+	webVTTPlan := planOf(candidate{version: version, copy: found, webVTT: &subIdx}, Started{Delivery: "file"})
+	if webVTTPlan.Revision != 3 {
+		t.Errorf("webvtt plan revision = %d, want 3", webVTTPlan.Revision)
+	}
+	sdrPlan := planOf(candidate{version: version, copy: found, conversion: &conversion{made: sdrSpec, reencoded: true}}, Started{Delivery: "hls"})
+	if sdrPlan.Revision != 2 {
+		t.Errorf("SDR re-encode plan revision = %d, want 2", sdrPlan.Revision)
+	}
+	hdrPlan := planOf(candidate{version: version, copy: found, conversion: &conversion{made: hdrSpec, reencoded: true}}, Started{Delivery: "hls"})
+	if hdrPlan.Revision != 4 {
+		t.Errorf("HDR re-encode plan revision = %d, want 4", hdrPlan.Revision)
+	}
+	hdrWithVTT := planOf(candidate{version: version, copy: found, webVTT: &subIdx, conversion: &conversion{made: hdrSpec, reencoded: true}}, Started{Delivery: "hls"})
+	if hdrWithVTT.Revision != 4 {
+		t.Errorf("HDR re-encode + webvtt plan revision = %d, want 4", hdrWithVTT.Revision)
+	}
+}
+
+// inputsOf records VideoCodec in specSummary for machines-too-slow refusals.
+func TestInputsOfRecordsHDRVideoCodec(t *testing.T) {
+	hdrSpec := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", spec.PQ)
+	inputs := inputsOf(MachinesTooSlow, transcode.Admission{Cost: hdrSpec.Cost()}, hdrSpec)
+	if inputs == nil || inputs.Spec.VideoCodec != "hevc" || inputs.Spec.HDR != spec.PQ {
+		t.Errorf("inputsOf = %+v, want VideoCodec=hevc HDR=%s", inputs, spec.PQ)
+	}
+}
+
+// reencodeFailures.withholds keeps HDR and SDR failures isolated and, when no
+// 7-day record exists for a bare "re-encoded" report, withholds HDR keeps while
+// permitting one compatible SDR fallback on HDR-capable devices.
+func TestReencodeFailurePolicyByPictureKind(t *testing.T) {
+	hdrFailed := reencodeFailures{failed: map[string]bool{"hevc:hdr10": true}}
+	if !hdrFailed.withholds("hevc", "hdr10", true) || hdrFailed.withholds("h264", "sdr", true) || hdrFailed.withholds("av1", "hdr10", true) {
+		t.Error("hevc:hdr10 failure must withhold only hevc:hdr10")
+	}
+	sdrFailed := reencodeFailures{failed: map[string]bool{"h264:sdr": true}}
+	if !sdrFailed.withholds("h264", "sdr", true) || sdrFailed.withholds("hevc", "hdr10", true) {
+		t.Error("h264:sdr failure must withhold only h264:sdr")
+	}
+	expiredBare := reencodeFailures{withholdHDR: true}
+	if !expiredBare.withholds("hevc", "hdr10", true) || !expiredBare.withholds("av1", "hdr10", true) {
+		t.Error("expired bare re-encoded report must withhold HDR keeps")
+	}
+	if expiredBare.withholds("h264", "sdr", true) {
+		t.Error("expired bare re-encoded report must allow compatible SDR fallback on HDR-capable device")
+	}
+	if !expiredBare.withholds("h264", "sdr", false) {
+		t.Error("expired bare re-encoded report on SDR-only device/film must withhold SDR")
+	}
+}

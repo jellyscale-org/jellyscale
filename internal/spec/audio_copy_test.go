@@ -134,8 +134,8 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 	// (the 10-bit fallback of an HDR copy) before it, 5
 	// changed it for copy fallback re-encodes (DOMAINS 45), 4 for one encoder
 	// thread and chunks (DOMAINS 58), and 3 for the restart cut (DOMAINS 24).
-	// 14 (prepared renditions) changed it last.
-	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "9cfdfbd087ee3bb34416392d76d5f720"; got != want {
+	// 15 (10-bit HDR live-grid re-encodes) changed it last.
+	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "32a8a1e369641e5dddbc3ee7ab962e6e"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

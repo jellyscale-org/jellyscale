@@ -67,7 +67,7 @@ func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *h
 		server.refuse(writer, "unavailable", "")
 		return
 	}
-	results, err := server.deps.Playback.PlayableHere(request.Context(), titleID, versions, device)
+	results, err := server.deps.Playback.PlayableHere(request.Context(), viewerOf(request).DeviceID, titleID, versions, device)
 	if err != nil {
 		server.refusePlayback(writer, "getTitlePlayability", err)
 		return
