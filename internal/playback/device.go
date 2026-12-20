@@ -86,36 +86,8 @@ const frameRateSlack = 0.01
 // playsAsItIs says whether the device plays the copy as it is, and the range it
 // shows the picture in. It must play the chosen sound (or the default).
 func (device Device) playsAsItIs(version collection.Version, found collection.Copy, sound collection.Track) (string, bool) {
-	if !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container) {
-		return "", false
-	}
-	if device.cannot(version.ID, "") || found.Reading.Picture == nil {
-		return "", false
-	}
-	if device.misreads(found) {
-		return "", false
-	}
-	if sound.ID == "" {
-		sound, _ = defaultAudio(version)
-	}
-	if sound.ID != "" && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
-		return "", false
-	}
-	for _, video := range device.Video {
-		shown, ok := video.shows(*found.Reading.Picture)
-		if !ok {
-			continue
-		}
-		// A profile 7 file carries Dolby Vision markers, and a client that
-		// cannot show profile 7 may pick a Dolby Vision decoder from them and
-		// show wrong colours. It is sent as a copy with the Dolby Vision layers
-		// removed instead (stripsDolbyVision).
-		if stripsDolbyVision(*found.Reading.Picture, shown) {
-			continue
-		}
-		return shown, true
-	}
-	return "", false
+	shown, why := device.fileFact(version, found, sound)
+	return shown, why == ""
 }
 
 // widerKinds are the containers that cover another: a player of Matroska plays

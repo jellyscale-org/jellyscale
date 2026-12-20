@@ -54,6 +54,8 @@ func renditionsFor(device Device, version collection.Version, found collection.C
 	return renditionsForWithFailures(device, version, found, defaultReencodeFailures(device, version.ID))
 }
 
+// renditionsForWithFailures asks the gates the plan lists (gates.go), so what it
+// offers and what Play may take are the same ways of reaching the device.
 func renditionsForWithFailures(device Device, version collection.Version, found collection.Copy, failures reencodeFailures) []Rendition {
 	picture := found.Reading.Picture
 	if picture == nil {
@@ -61,13 +63,14 @@ func renditionsForWithFailures(device Device, version collection.Version, found 
 	}
 	var renditions []Rendition
 	shownFile, playsFile := device.playsAsItIs(version, found, collection.Track{})
-	playsHLS := device.playsConverted(version, found)
+	cut, notCopied := device.copyFact(version, found)
+	playsHLS := notCopied == ""
 	if playsFile {
 		renditions = append(renditions, Rendition{ID: originalRenditionID, Delivery: "file",
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
 				HDR: picture.HDR(), Shown: shownFile, RangePreservation: rangePreservation(*picture, shownFile, false)}})
 	} else if playsHLS {
-		shown := shownOverHLS(device, *picture)
+		shown := cut.shown
 		hdr := picture.HDR()
 		if stripsDolbyVision(*picture, shown) {
 			hdr = shown
@@ -76,23 +79,16 @@ func renditionsForWithFailures(device Device, version collection.Version, found 
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
 				HDR: hdr, Shown: shown, RangePreservation: rangePreservation(*picture, shown, false)}})
 	}
-	if !device.reencodesPictureWithFailures(version, found, failures) {
+	if device.reencodeFact(version, found) != "" {
 		return renditions
 	}
 	original := len(renditions) > 0
 	displayed := displayedArea(*picture)
 	hasHDR := device.hasHDRReencode(*picture)
-	targets := make([]reencodeTarget, 0, 1+len(spec.HDRCodecs()))
-	if shown, transfer, ok := hdrReencodeTarget(*picture); ok {
-		for _, codec := range spec.HDRCodecs() {
-			targets = append(targets, reencodeTarget{codec: codec, shown: shown, transfer: transfer})
-		}
-	}
-	targets = append(targets, sdrTarget)
 	seen := map[string]bool{}
 	var reencoded []Rendition
-	for _, target := range targets {
-		if failures.withholds(target.codec, target.shown, hasHDR) {
+	for _, target := range reencodeTargets(*picture) {
+		if device.targetFact(*picture, target, failures, hasHDR) != "" {
 			continue
 		}
 		kept := rangePreservation(*picture, target.shown, true)

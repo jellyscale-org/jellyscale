@@ -229,6 +229,13 @@ func (s Source) copyAudio(p Params) (Stream, bool) {
 	return stream, true
 }
 
+// CopiesAudio says whether NewSpec copies the audio p selects, without making
+// the spec.
+func (s Source) CopiesAudio(p Params) bool {
+	_, ok := s.copyAudio(p)
+	return ok
+}
+
 // CanCopyAudio says whether the engine can copy the stream into fMP4 under p:
 // the codec and profile the master playlist can name, the client's codec and
 // channel limits, and the bitrate ceiling and quarter of the client's cap that
