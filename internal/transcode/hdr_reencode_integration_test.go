@@ -313,21 +313,27 @@ func findMP4BoxPayload(data []byte, fourcc string) ([]byte, bool) {
 }
 
 // Both x265 (high-tier=0 + level-idc) and SVT-AV1 (-level) write Main-tier
-// levels in init.mp4 (hvcC / av1C) matching StreamInf's CODECS at 1080p 24/60.
+// levels in init.mp4 (hvcC / av1C) matching StreamInf's CODECS across 1080p
+// (L4.0/L4.1), 1440p (L5.0), and 4K (L5.1 at 4 bpp/s and L5.2 at 49.77 Mbps).
 func TestHDRLiveReencodeLevelSignalingMatchesCodecString(t *testing.T) {
 	testenv.FFmpeg(t)
 	for _, tc := range []struct {
 		name     string
+		w, h     int
 		fps      int
-		wantHEVC byte // general_level_idc
-		wantAV1  byte // seq_level_idx_0
+		bitrate  int64 // 0 for default 4 bpp/s
+		wantHEVC byte  // general_level_idc
+		wantAV1  byte  // seq_level_idx_0
 	}{
-		{"1080p24", 24, 120, 8},
-		{"1080p60", 60, 123, 9},
+		{"1080p24", 1920, 1080, 24, 0, 120, 8},
+		{"1080p60", 1920, 1080, 60, 0, 123, 9},
+		{"1440p24", 2560, 1440, 24, 0, 150, 12},
+		{"4K24", 3840, 2160, 24, 0, 153, 13},
+		{"4K24-L52", 3840, 2160, 24, 49_766_400, 156, 14},
 	} {
 		src := filepath.Join(t.TempDir(), tc.name+".mp4")
 		run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
-			"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1920x1080:rate=%d:duration=1", tc.fps),
+			"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=%d:duration=1", tc.w, tc.h, tc.fps),
 			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
 			"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
 			"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
@@ -335,7 +341,11 @@ func TestHDRLiveReencodeLevelSignalingMatchesCodecString(t *testing.T) {
 			"-c:a", "aac", src)
 
 		t.Run(tc.name+"/hevc", func(t *testing.T) {
-			s := hdrLiveSpec(1920, 1080, float64(tc.fps), "hevc", "hevc", playback.PQ)
+			s := hdrLiveSpec(tc.w, tc.h, float64(tc.fps), "hevc", "hevc", playback.PQ)
+			if tc.bitrate > 0 {
+				lvl, _ := playback.HEVCLevelFor(tc.w, tc.h, float64(tc.fps), tc.bitrate)
+				s.VideoBitrate, s.Level = tc.bitrate, lvl
+			}
 			dir := runLiveHDR(t, src, s, 0)
 			init := readFile(t, filepath.Join(dir, "init.mp4"))
 			hvcc, ok := findMP4BoxPayload(init, "hvcC")
@@ -355,7 +365,11 @@ func TestHDRLiveReencodeLevelSignalingMatchesCodecString(t *testing.T) {
 		})
 
 		t.Run(tc.name+"/av1", func(t *testing.T) {
-			s := hdrLiveSpec(1920, 1080, float64(tc.fps), "hevc", "av1", playback.PQ)
+			s := hdrLiveSpec(tc.w, tc.h, float64(tc.fps), "hevc", "av1", playback.PQ)
+			if tc.bitrate > 0 {
+				lvl, _ := playback.AV1LevelFor(tc.w, tc.h, float64(tc.fps), tc.bitrate)
+				s.VideoBitrate, s.Level = tc.bitrate, lvl
+			}
 			dir := runLiveHDR(t, src, s, 0)
 			init := readFile(t, filepath.Join(dir, "init.mp4"))
 			av1c, ok := findMP4BoxPayload(init, "av1C")
@@ -373,6 +387,72 @@ func TestHDRLiveReencodeLevelSignalingMatchesCodecString(t *testing.T) {
 			wantCodec := fmt.Sprintf("av01.0.%02dM.10", levelIdx)
 			if got := playback.HDRLevelCodec("av1", s.Level); got != wantCodec {
 				t.Errorf("HDRLevelCodec = %q, want %q", got, wantCodec)
+			}
+		})
+	}
+}
+
+// A 4K 10-bit PQ live-grid re-encode (SVT-AV1 and x265) splices cleanly across
+// a restart at segment 1 with byte-identical init.mp4 and zero PTS drift, and
+// bounds high-entropy 4K noise inside VBV and CapHolds (+25%) at 4 bpp/s.
+func TestHDRLiveReencode4KRestartSpliceAndRateCeiling(t *testing.T) {
+	testenv.FFmpeg(t)
+	spliceSrc := filepath.Join(t.TempDir(), "4k_splice.mp4")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=8",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084",
+		"-c:a", "aac", spliceSrc)
+
+	for _, codec := range []string{"av1", "hevc"} {
+		t.Run("splice/"+codec, func(t *testing.T) {
+			s := hdrLiveSpec(3840, 2160, 24, "hevc", codec, playback.PQ)
+			whole := runLiveHDR(t, spliceSrc, s, 0)
+			resumed := runLiveHDR(t, spliceSrc, s, 1)
+			if !bytes.Equal(readFile(t, filepath.Join(whole, "init.mp4")), readFile(t, filepath.Join(resumed, "init.mp4"))) {
+				t.Errorf("4K %s restart init.mp4 differs from run-from-start", codec)
+			}
+			want := join(t, filepath.Join(whole, "init.mp4"), filepath.Join(whole, "1.m4s"))
+			got := join(t, filepath.Join(resumed, "init.mp4"), filepath.Join(resumed, "1.m4s"))
+			compare(t, "4K restart seg 1 video",
+				times(t, want, "v:0", "frame=pts_time"), times(t, got, "v:0", "frame=pts_time"), 0.001)
+			if meta := probeHDRFile(t, got); len(meta.Frames) == 0 || meta.Frames[0].KeyFrame != 1 {
+				t.Errorf("4K %s restart seg 1 does not start with a keyframe", codec)
+			}
+			spliced := join(t, filepath.Join(whole, "init.mp4"), filepath.Join(whole, "0.m4s"), filepath.Join(resumed, "1.m4s"))
+			if warnings := bytes.TrimSpace([]byte(run(t, "ffmpeg", "-nostdin", "-v", "warning", "-i", spliced, "-f", "null", "-"))); len(warnings) > 0 {
+				t.Errorf("4K %s spliced decoder warnings:\n%s", codec, warnings)
+			}
+		})
+	}
+
+	noiseSrc := filepath.Join(t.TempDir(), "4k_noise.mp4")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=4,noise=alls=45:allf=t+u",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-crf", "16", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084",
+		"-c:a", "aac", noiseSrc)
+
+	const vb = int64(3840 * 2160 * playback.HDRBitsPerPixel) // 33,177,600 bps
+	const ab = int64(192_000)
+	const containerAllowance = int64(256 * 1024)
+	vbvBound := (4*vb+2*vb+4*ab)/8 + containerAllowance
+	capBound := (4*(vb+ab)/8)*125/100 + containerAllowance
+	for _, codec := range []string{"av1", "hevc"} {
+		t.Run("cap/"+codec, func(t *testing.T) {
+			s := hdrLiveSpec(3840, 2160, 24, "hevc", codec, playback.PQ)
+			dir := runLiveHDR(t, noiseSrc, s, 0)
+			info, err := os.Stat(filepath.Join(dir, "0.m4s"))
+			if err != nil {
+				t.Fatalf("segment 0 missing: %v", err)
+			}
+			if info.Size() > vbvBound || info.Size() > capBound {
+				t.Errorf("4K %s capped segment 0 = %d B, exceeds bounds (VBV %d B, CapHolds+25%% %d B)",
+					codec, info.Size(), vbvBound, capBound)
 			}
 		})
 	}
@@ -535,30 +615,33 @@ func TestHDRLiveReencodeMixedMotionStaysUnderSmallestAdmittedCap(t *testing.T) {
 	}
 }
 
-// Reserve refuses >1088-line HDR live specs with JobNotPriced and refuses
-// jobs when no worker runs at OutputVersion 15 (NoWorkerOfThisOutputVersion).
+// Reserve refuses >2176-line HDR live specs with JobNotPriced, refuses jobs
+// when no worker runs at the current OutputVersion, and admits/shares 1440p
+// and 4K HDR live specs strictly by worker cores and memory budgets, including
+// helper chunking and seek-into-helper joining.
 func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
+	ctx := context.Background()
 	r := newRig(t, nil)
 	j := r.jobs(t)
 
-	over1080 := hdrLiveSpec(3840, 2160, 24, "hevc", "hevc", playback.PQ)
-	admit, err := j.Reserve(context.Background(), Reservation{
-		Spec: over1080, Start: 0, Segments: 3, Viewer: Viewer{PlaySessionID: psid(0), UserID: "u1", DeviceID: "d1", Item: over1080.Item}, UserID: "u1",
+	over4K := hdrLiveSpec(7680, 4320, 24, "hevc", "hevc", playback.PQ)
+	admit, err := j.Reserve(ctx, Reservation{
+		Spec: over4K, Start: 0, Segments: 3, Viewer: Viewer{PlaySessionID: psid(0), UserID: "u1", DeviceID: "d1", Item: over4K.Item}, UserID: "u1",
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if admit.Reason != playback.JobNotPriced {
-		t.Errorf("4K HDR live Reserve reason = %q, want %q", admit.Reason, playback.JobNotPriced)
+		t.Errorf("8K HDR live Reserve reason = %q, want %q", admit.Reason, playback.JobNotPriced)
 	}
 
-	// Register a worker from an older output version (14): a 10-bit HDR live job must be refused NoWorkerOfThisOutputVersion.
-	if _, err := r.pool.Exec(context.Background(), `INSERT INTO transcode_nodes (id, roles, store, cores, slots, memory_budget, scratch_budget, output_version, seen_at)
+	// Register a worker from an older output version (OutputVersion-1): a 10-bit HDR live job must be refused NoWorkerOfThisOutputVersion.
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, cores, slots, memory_budget, scratch_budget, output_version, seen_at)
 		VALUES ('old-worker', 'worker', '', 8, 8, $1, $2, $3, now())`, int64(8)<<30, int64(8)<<30, playback.OutputVersion-1); err != nil {
 		t.Fatal(err)
 	}
 	hd := hdrLiveSpec(1920, 1080, 24, "hevc", "av1", playback.PQ)
-	admit, err = j.Reserve(context.Background(), Reservation{
+	admit, err = j.Reserve(ctx, Reservation{
 		Spec: hd, Start: 0, Segments: 3, Viewer: Viewer{PlaySessionID: psid(0), UserID: "u1", DeviceID: "d1", Item: hd.Item}, UserID: "u1",
 	}, nil)
 	if err != nil {
@@ -566,6 +649,82 @@ func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
 	}
 	if admit.Reason != playback.NoWorkerOfThisOutputVersion {
 		t.Errorf("HDR live Reserve with only v%d worker = %q, want %q", playback.OutputVersion-1, admit.Reason, playback.NoWorkerOfThisOutputVersion)
+	}
+
+	// Default-sized 4-core / 3.2 GiB-budget worker cannot hold 4K AV1 HDR (3.7 GiB, 6.0 cores).
+	fourKAV1 := hdrLiveSpec(3840, 2160, 24, "hevc", "av1", playback.PQ)
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, cores, slots, memory_budget, scratch_budget, output_version, seen_at)
+		VALUES ('w-4g', 'worker', '', 4, 4, $1, $2, $3, now())`, int64(3296)*playback.MiB, int64(4)<<30, playback.OutputVersion); err != nil {
+		t.Fatal(err)
+	}
+	admit, err = j.AdmitAt(ctx, fourKAV1, 0, "u1", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admit.Reason != playback.NoWorkerHasTheMemory {
+		t.Errorf("4K AV1 HDR on 3.2 GiB worker = %q, want %q", admit.Reason, playback.NoWorkerHasTheMemory)
+	}
+
+	// Raising memory to 6 GiB on a single 4-core worker still refuses 4K AV1 HDR (6.0 > 4.0) with NoWorkerHoldsIt.
+	r.exec(t, `UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w-4g'`, int64(6)<<30)
+	admit, err = j.AdmitAt(ctx, fourKAV1, 0, "u1", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admit.Reason != playback.NoWorkerHoldsIt {
+		t.Errorf("4K AV1 HDR on single 4-core 6 GiB worker = %q, want %q", admit.Reason, playback.NoWorkerHoldsIt)
+	}
+
+	// Adding a second 4-core 6 GiB worker admits 4K AV1 HDR shared (0.65 * 6.0 = 3.9 <= 4.0)
+	// while 4K HEVC HDR (16.0 cores -> 10.4 shared) still refuses NoWorkerHoldsIt.
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, cores, slots, memory_budget, scratch_budget, output_version, seen_at)
+		VALUES ('w-4g-2', 'worker', '', 4, 4, $1, $2, $3, now())`, int64(6)<<30, int64(4)<<30, playback.OutputVersion); err != nil {
+		t.Fatal(err)
+	}
+	admit, err = j.AdmitAt(ctx, fourKAV1, 0, "u1", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admit.Reason != "" || admit.How != "shared" {
+		t.Errorf("4K AV1 HDR on pair of 4-core 6 GiB workers = (%q, %q), want shared admission", admit.Reason, admit.How)
+	}
+	fourKHEVC := hdrLiveSpec(3840, 2160, 24, "hevc", "hevc", playback.PQ)
+	admit, err = j.AdmitAt(ctx, fourKHEVC, 0, "u1", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admit.Reason != playback.NoWorkerHoldsIt {
+		t.Errorf("4K HEVC HDR on pair of 4-core 6 GiB workers = %q, want %q", admit.Reason, playback.NoWorkerHoldsIt)
+	}
+
+	// Helper chunking & seek-into-helper on 4K AV1 HDR: worker A runs chunk 0,
+	// queues helper for chunk 1 [4..8), worker B claims it, and a viewer seeking
+	// to segment 6 joins the running helper without starting a duplicate job.
+	wa := &Worker{Pool: r.pool, ID: "w-4g", Cores: 4}
+	wb := &Worker{Pool: r.pool, ID: "w-4g-2", Cores: 4}
+	if !wa.chunked(claimed{Spec: fourKAV1}) {
+		t.Fatal("4K AV1 HDR live re-encode must be chunked (!Copy && Recode == \"\")")
+	}
+	r.watchedBy(t, fourKAV1, "d1")
+	own := r.addJob(t, fourKAV1, "running", "w-4g", false, 0)
+	if done, err := wa.insertHelper(ctx, claimed{ID: own, Hash: fourKAV1.Hash(), Spec: fourKAV1, OutputVersion: playback.OutputVersion}, 1, 4); err != nil || !done {
+		t.Fatalf("4K AV1 HDR insertHelper: done=%v err=%v", done, err)
+	}
+	helperID, ok := r.claimAs(t, wb)
+	if !ok {
+		t.Fatal("partner worker did not claim 4K AV1 HDR helper")
+	}
+	r.exec(t, `UPDATE transcode_jobs SET next_segment = 5 WHERE id = $1`, helperID)
+	before := r.count(t, `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, fourKAV1.Hash())
+	gotID, _, err := j.ensure(ctx, fourKAV1, fourKAV1.Hash(), psid(1), 6, 0)
+	if err != nil {
+		t.Fatalf("seek into 4K AV1 HDR helper chunk: %v", err)
+	}
+	if gotID != helperID {
+		t.Errorf("seek into helper chunk returned job %d, want helper %d", gotID, helperID)
+	}
+	if after := r.count(t, `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, fourKAV1.Hash()); after != before {
+		t.Errorf("seek into helper chunk created %d extra job(s)", after-before)
 	}
 }
 

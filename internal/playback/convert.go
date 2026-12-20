@@ -442,13 +442,26 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		}
 		return admission.Delivery, "", cause{}, nil, nil
 	}
-	if admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && hasFallback {
-		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "cost", admission.Cost)
+	if canStepDownAdmission(admission) && hasFallback {
+		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "reason", admission.Reason, "cost", admission.Cost, "memory", admission.Memory, "scratch", admission.Scratch)
 	} else {
 		logAdmission(admission, service.Making.SegmentsURI)
 	}
 	refusal := admissionRefusal(admission)
 	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), nil
+}
+
+// canStepDownAdmission says whether an admission refusal means no current
+// worker (or pair) can hold the job even empty, with no capacity joining.
+func canStepDownAdmission(admission transcode.Admission) bool {
+	if admission.Joining {
+		return false
+	}
+	switch admission.Reason {
+	case spec.NoWorkerHoldsIt, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		return true
+	}
+	return false
 }
 
 // fallsBackToLive says whether a refused prepared on-demand job should stream the ordinary 1080p conversion instead.

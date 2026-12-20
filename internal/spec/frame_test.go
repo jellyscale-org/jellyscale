@@ -249,8 +249,8 @@ func TestACapsCeilingIsItsBoxsCeiling(t *testing.T) {
 	}
 }
 
-// CapBoxFor uses 4 bits/pixel/sec for 10-bit HEVC and AV1 HDR re-encodes and
-// 6 bits/pixel/sec for H.264 SDR, so HDR fits larger boxes under the same cap.
+// CapBoxFor uses 4 bits/pixel/sec and boxes up to 3840×2160 for 10-bit HEVC and
+// AV1 HDR re-encodes, while H.264 SDR stays at 6 bits/pixel/sec up to 1920×1080.
 func TestCapBoxForUsesCodecBitsPerPixel(t *testing.T) {
 	const aac = 192_000
 	for _, codec := range []string{"hevc", "av1"} {
@@ -260,6 +260,12 @@ func TestCapBoxForUsesCodecBitsPerPixel(t *testing.T) {
 			wantWidth, wantHeight int
 			wantOK                bool
 		}{
+			// (3840×2160×4 + 192000) × 1.25 = 41 712 000.
+			{"4K HDR threshold", 41_712_000, 3840, 2160, true},
+			{"under 4K HDR threshold", 41_711_999, 2560, 1440, true},
+			// (2560×1440×4 + 192000) × 1.25 = 18 672 000.
+			{"1440p HDR threshold", 18_672_000, 2560, 1440, true},
+			{"under 1440p HDR threshold", 18_671_999, 1920, 1080, true},
 			// (1920×1080×4 + 192000) × 1.25 = 10 608 000.
 			{"1080p HDR threshold", 10_608_000, 1920, 1080, true},
 			{"under 1080p HDR threshold", 10_607_999, 1280, 720, true},
@@ -283,5 +289,39 @@ func TestCapBoxForUsesCodecBitsPerPixel(t *testing.T) {
 				}
 			})
 		}
+	}
+	if w, h, ok := CapBoxFor("h264", 100_000_000, aac); !ok || w != 1920 || h != 1080 {
+		t.Errorf("CapBoxFor(h264, 100M) = %dx%d %v, want 1920x1080 true", w, h, ok)
+	}
+}
+
+// FittedFor allows 1440p and 4K boxes (up to 3840×2160) for 10-bit HEVC and AV1
+// HDR while never enlarging a smaller source and keeping H.264 SDR at <=1080p.
+func TestFittedForAllowsAbove1080pForHDROnly(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		codec                 string
+		width, height         int
+		sar                   float64
+		maxWidth, maxHeight   int
+		wantWidth, wantHeight int
+	}{
+		{"4K HDR on 4K device", "av1", 3840, 2160, 1, 3840, 2160, 3840, 2160},
+		{"4K scope HDR keeps exact shape without letterboxing", "hevc", 3840, 1600, 1, 3840, 2160, 3840, 1600},
+		{"4K scope HDR in 1440p box", "av1", 3840, 1606, 1, 2560, 1440, 2560, 1070},
+		{"4K HDR on 1440p device", "hevc", 3840, 2160, 1, 2560, 1440, 2560, 1440},
+		{"4K HDR on intermediate 3000x2000 device snaps to 1440p", "av1", 3840, 2160, 1, 3000, 2000, 2560, 1440},
+		{"1080p HDR never upscaled on 4K device", "av1", 1920, 1080, 1, 3840, 2160, 1920, 1080},
+		{"1440p HDR never upscaled on 4K device", "hevc", 2560, 1440, 1, 3840, 2160, 2560, 1440},
+		{"8K HDR capped at 3840x2160", "av1", 7680, 4320, 1, 7680, 4320, 3840, 2160},
+		{"4K H.264 SDR stays capped at 1080p", "h264", 3840, 2160, 1, 3840, 2160, 1920, 1080},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, h := FittedFor(c.codec, c.width, c.height, c.sar, c.maxWidth, c.maxHeight)
+			if w != c.wantWidth || h != c.wantHeight {
+				t.Errorf("FittedFor(%q, %dx%d in %dx%d) = %dx%d, want %dx%d",
+					c.codec, c.width, c.height, c.maxWidth, c.maxHeight, w, h, c.wantWidth, c.wantHeight)
+			}
+		})
 	}
 }

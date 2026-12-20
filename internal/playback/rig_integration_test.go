@@ -277,6 +277,7 @@ func (deploy *rig) scan() {
 		if deploy.opts.hasWorker() {
 			deploy.worker = deploy.startWorkerInProcess(workerOptions{
 				cores:      deploy.opts.workerCores,
+				memory:     deploy.opts.workerMemory,
 				maxProcs:   deploy.opts.maxProcs,
 				ffmpegRate: deploy.opts.ffmpegRate,
 				sweepEvery: deploy.opts.sweepEvery,

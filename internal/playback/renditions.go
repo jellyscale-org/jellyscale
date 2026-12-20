@@ -167,15 +167,16 @@ func renditionFitsCap(chosen Rendition, maxBitrate int64) bool {
 }
 
 // reencodeBoxesFor are the boxes this device's HLS entries for (codec, shown)
-// can be asked for: the engine's boxes and each matching entry's own box.
+// can be asked for: the engine's boxes for codec and each matching entry's own box.
 func (device Device) reencodeBoxesFor(codec, shown string) []spec.Box {
 	profile := reencodeProfileFor(codec)
-	boxes := spec.Boxes()
+	maxW, maxH := spec.MaxBoxFor(codec)
+	boxes := spec.BoxesFor(codec)
 	for _, video := range device.videoOverHLS() {
 		if video.Codec != codec || !slices.Contains(video.Profiles, profile) || !slices.Contains(video.Ranges, shown) {
 			continue
 		}
-		width, height := spec.MaxWidth, spec.MaxHeight
+		width, height := maxW, maxH
 		if video.MaxWidth > 0 && video.MaxWidth < width {
 			width = video.MaxWidth
 		}
@@ -205,7 +206,7 @@ func (device Device) reencodeFrameInBoxFor(picture media.Picture, box spec.Box, 
 		if video.MaxWidth > 0 && box.Width > video.MaxWidth || video.MaxHeight > 0 && box.Height > video.MaxHeight {
 			continue
 		}
-		fitWidth, fitHeight := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio,
+		fitWidth, fitHeight := spec.FittedFor(codec, picture.Width, picture.Height, picture.SampleAspectRatio,
 			tighter(video.MaxWidth, box.Width), tighter(video.MaxHeight, box.Height))
 		if fitWidth < 2 || fitHeight < 2 {
 			continue

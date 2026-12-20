@@ -17,14 +17,17 @@ import (
 // hash includes them: bump OutputVersion with any change to the ffmpeg
 // settings, and old segments simply stop being found.
 const (
-	OutputVersion  = 15
+	OutputVersion  = 16
 	SegmentSeconds = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
 
-	// MaxHeight and MaxWidth cap the picture a re-encode produces.
+	// MaxHeight and MaxWidth cap the picture an H.264 SDR re-encode produces.
 	MaxHeight = 1080
 	MaxWidth  = 1920
+	// MaxHDRHeight and MaxHDRWidth cap the picture a 10-bit HDR re-encode produces.
+	MaxHDRHeight = 2160
+	MaxHDRWidth  = 3840
 
 	MinVideoBitrate = 50_000
 	MinAudioBitrate = 32_000
@@ -362,6 +365,11 @@ func (s Spec) FramedHDR(width, height, level int, sourceCodec, videoCodec, trans
 // (non-Copy, non-Recode, with a delivered HDR codec and transfer function).
 func (s Spec) HDRReencode() bool {
 	return !s.Copy && s.Recode == "" && s.VideoCodec != "" && s.HDR != ""
+}
+
+// AboveHD reports whether the spec's output dimensions exceed the 1920x1080 box.
+func (s Spec) AboveHD() bool {
+	return s.Width > MaxWidth || s.Height > MaxHeight
 }
 
 // encoderFamily is the encoder family segment of the spec hash. Existing specs

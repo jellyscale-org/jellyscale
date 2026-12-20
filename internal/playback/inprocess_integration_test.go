@@ -72,6 +72,7 @@ type rigOptions struct {
 	sendProgress time.Duration
 	maxConns     int
 	workerCores  float64
+	workerMemory int64
 	maxProcs     int
 	ffmpegRate   string
 	workerAlive  func(context.Context) (bool, error)
@@ -89,7 +90,7 @@ func (o rigOptions) hasStream() bool {
 }
 
 func (o rigOptions) hasWorker() bool {
-	return o.workerCores > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0
+	return o.workerCores > 0 || o.workerMemory > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0
 }
 
 // withOptions configures a rig with Go-level role options instead of test
@@ -104,6 +105,7 @@ func withOptions(opts rigOptions) rigOption {
 // anotherWorker.
 type workerOptions struct {
 	cores      float64
+	memory     int64
 	maxProcs   int
 	ffmpegRate string
 	sweepEvery time.Duration
@@ -430,6 +432,10 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 	scratch := t.TempDir()
 	log := deploy.inProcessLogger()
 	hub := &transcode.Hub{Pool: pool, Log: log}
+	memBudget := int64(64 << 30)
+	if opts.memory > 0 {
+		memBudget = opts.memory
+	}
 	w := &transcode.Worker{
 		ID:          node.ID,
 		Pool:        pool,
@@ -442,7 +448,7 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		Cores:       opts.cores,
 		Kernel:      referenceCPU{transcode.SystemKernel()},
 		// Budgets of their own, so that what a check admits is the same on any host.
-		MemoryBudget:  64 << 30,
+		MemoryBudget:  memBudget,
 		ScratchBudget: 1 << 40,
 		Locations:     node.Films,
 		NoAssetSweep:  true,

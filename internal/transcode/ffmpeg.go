@@ -298,7 +298,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	case "hevc":
 		vbKbps := spec.VideoBitrate / 1000
 		params := fmt.Sprintf("%s:vbv-maxrate=%d:vbv-bufsize=%d:level-idc=%s:high-tier=0:pools=%d:log-level=error",
-			enc.params, vbKbps, 2*vbKbps, playback.HEVCLevelFlag(spec.Level), x265Pools)
+			enc.params, vbKbps, 2*vbKbps, playback.HEVCLevelFlag(spec.Level), x265PoolsFor(spec))
 		args = append(args, enc.videoArgs...)
 		args = append(args,
 			"-x265-params", params,
@@ -460,9 +460,20 @@ type encoder struct {
 	reorderFrames int
 }
 
-// Bounded encoder parallelism for <=1080p 10-bit HDR re-encodes, keeping peak
-// RSS inside the priced memory classes on multi-core workers.
-const x265Pools = 4
+// Bounded encoder parallelism for 10-bit HDR re-encodes, fixed by spec geometry
+// alone (never host CPU count) so helper chunks and restart splices match across
+// workers while keeping peak RSS inside the priced memory classes.
+const (
+	x265Pools        = 4
+	x265PoolsAboveHD = 8
+)
+
+func x265PoolsFor(spec playback.Spec) int {
+	if spec.AboveHD() {
+		return x265PoolsAboveHD
+	}
+	return x265Pools
+}
 
 // x264's keyint is far off: every keyframe is a cut (Command), so x264 must add none of its own, as it would after 250
 // frames in a segment of a film over 62.5 fps.

@@ -67,11 +67,11 @@ func TestHDRLiveReencodeIsHashDistinctAndNonRecode(t *testing.T) {
 	}
 }
 
-// OutputVersion is at least 15 so workers from earlier releases never claim
-// live-grid 10-bit HDR re-encode jobs.
+// OutputVersion is at least 16 so workers from earlier releases never claim
+// above-1080p 10-bit HDR re-encode jobs with 1080p memory and pool assumptions.
 func TestOutputVersionIsRaisedForHDRReencode(t *testing.T) {
-	if OutputVersion < 15 {
-		t.Errorf("OutputVersion = %d, want >= 15", OutputVersion)
+	if OutputVersion < 16 {
+		t.Errorf("OutputVersion = %d, want >= 16", OutputVersion)
 	}
 }
 
@@ -166,30 +166,43 @@ func TestStreamInfEmitsHDRCodecAndRangeWithoutSupplemental(t *testing.T) {
 }
 
 // Live-grid 10-bit HDR re-encodes carry calibrated provisional costs, bounded
-// memory classes up to 1088 lines, and refuse pricing above 1088 lines or for
-// unpriced shapes.
+// memory classes up to 2176 lines (including 1440p and 4K scope geometries),
+// and refuse pricing above 3840x2176 or for unpriced shapes.
 func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		codec      string
 		transfer   string
 		srcHeight  int
+		outWidth   int
 		outHeight  int
 		wantCost   float64
 		wantMemory int64
 	}{
-		{"hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1080, 4.2, 1 * GiB},
-		{"hevc HLG 1080p->1080p", "hevc", HLG, 1080, 1080, 4.2, 1 * GiB},
-		{"hevc PQ 4K->1080p", "hevc", PQ, 2160, 1080, 4.5, 19 * GiB / 10},
-		{"hevc HLG 4K->1080p", "hevc", HLG, 2160, 1080, 4.5, 19 * GiB / 10},
-		{"av1 PQ 1080p->1080p", "av1", PQ, 1080, 1080, 1.8, 11 * GiB / 10},
-		{"av1 HLG 1080p->1080p", "av1", HLG, 1080, 1080, 1.8, 11 * GiB / 10},
-		{"av1 PQ 4K->1080p", "av1", PQ, 2160, 1080, 2.6, 19 * GiB / 10},
-		{"av1 HLG 4K->1080p", "av1", HLG, 2160, 1080, 2.6, 19 * GiB / 10},
+		{"hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1920, 1080, 4.2, 1 * GiB},
+		{"hevc HLG 1080p->1080p", "hevc", HLG, 1080, 1920, 1080, 4.2, 1 * GiB},
+		{"hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 4.5, 19 * GiB / 10},
+		{"hevc HLG 4K->1080p", "hevc", HLG, 2160, 1920, 1080, 4.5, 19 * GiB / 10},
+		{"hevc PQ 4K->1440p", "hevc", PQ, 2160, 2560, 1440, 8.2, 23 * GiB / 10},
+		{"hevc HLG 4K->1440p", "hevc", HLG, 2160, 2560, 1440, 8.2, 23 * GiB / 10},
+		{"hevc PQ 4K scope->1440p box", "hevc", PQ, 1606, 2560, 1070, 8.2, 23 * GiB / 10},
+		{"hevc PQ 4K->4K", "hevc", PQ, 2160, 3840, 2160, 16.0, 36 * GiB / 10},
+		{"hevc HLG 4K->4K", "hevc", HLG, 2160, 3840, 2160, 16.0, 36 * GiB / 10},
+		{"hevc PQ 4K scope->4K", "hevc", PQ, 1606, 3840, 1606, 16.0, 36 * GiB / 10},
+		{"av1 PQ 1080p->1080p", "av1", PQ, 1080, 1920, 1080, 1.8, 11 * GiB / 10},
+		{"av1 HLG 1080p->1080p", "av1", HLG, 1080, 1920, 1080, 1.8, 11 * GiB / 10},
+		{"av1 PQ 4K->1080p", "av1", PQ, 2160, 1920, 1080, 2.6, 19 * GiB / 10},
+		{"av1 HLG 4K->1080p", "av1", HLG, 2160, 1920, 1080, 2.6, 19 * GiB / 10},
+		{"av1 PQ 4K->1440p", "av1", PQ, 2160, 2560, 1440, 4.4, 23 * GiB / 10},
+		{"av1 HLG 4K->1440p", "av1", HLG, 2160, 2560, 1440, 4.4, 23 * GiB / 10},
+		{"av1 PQ 4K scope->1440p box", "av1", PQ, 1606, 2560, 1070, 4.4, 23 * GiB / 10},
+		{"av1 PQ 4K->4K", "av1", PQ, 2160, 3840, 2160, 6.0, 37 * GiB / 10},
+		{"av1 HLG 4K->4K", "av1", HLG, 2160, 3840, 2160, 6.0, 37 * GiB / 10},
+		{"av1 PQ 4K scope->4K", "av1", PQ, 1606, 3840, 1606, 6.0, 37 * GiB / 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := Spec{SourceHeight: tc.srcHeight, AudioBitrate: 192_000}.
-				FramedHDR(1920, tc.outHeight, 120, "hevc", tc.codec, tc.transfer)
+				FramedHDR(tc.outWidth, tc.outHeight, 120, "hevc", tc.codec, tc.transfer)
 			if !near(s.Cost(), tc.wantCost) {
 				t.Errorf("Cost() = %v, want %v", s.Cost(), tc.wantCost)
 			}
@@ -229,14 +242,16 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		})
 	}
 
-	// Outputs above 1088 lines and unpriced shapes fail Price() so Reserve refuses JobNotPriced.
+	// Outputs above 3840x2176 and unpriced shapes fail Price() so Reserve refuses JobNotPriced.
 	for _, tc := range []struct {
 		name string
 		spec Spec
 	}{
-		{"hevc 1440p", Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(2560, 1440, 150, "hevc", "hevc", PQ)},
-		{"hevc 4K", Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(3840, 2160, 153, "hevc", "hevc", PQ)},
-		{"av1 4K", Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(3840, 2160, 13, "hevc", "av1", PQ)},
+		{"hevc 8K", Spec{SourceHeight: 4320, AudioBitrate: 192_000}.FramedHDR(7680, 4320, 156, "hevc", "hevc", PQ)},
+		{"av1 8K", Spec{SourceHeight: 4320, AudioBitrate: 192_000}.FramedHDR(7680, 4320, 14, "hevc", "av1", PQ)},
+		{"hevc above 2176 lines", Spec{SourceHeight: 2200, AudioBitrate: 192_000}.FramedHDR(3840, 2178, 153, "hevc", "hevc", PQ)},
+		{"av1 above 3840 width", Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(4096, 2160, 13, "hevc", "av1", PQ)},
+		{"zero height", Spec{SourceHeight: 2160, AudioBitrate: 192_000, VideoBitrate: 8_000_000, VideoCodec: "hevc", HDR: PQ}},
 		{"prepared HDR", func() Spec {
 			s := Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", PQ)
 			s.Prepared = true
