@@ -433,7 +433,7 @@ func TestLiveViewerDelayedByStoreFailureKeepsReservationPastQueueTimeout(t *test
 func TestExpiredReservationReAdmitsAndNeverQueuesUnclaimableJob(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"First Tide (2004).mp4":  sdr360(t, "navy", 40),
-		"Second Tide (2004).mp4": sdr360(t, "olive", 40),
+		"Second Tide (2004).mp4": sdr360(t, "olive", 120),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, ffmpegRate: "1", segmentHold: time.Second}))
 
 	firstTitle := deploy.filmID("First Tide")
