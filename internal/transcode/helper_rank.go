@@ -28,15 +28,16 @@ const (
 // viewer a helper serves has a margin more film ahead than it.
 const helperMargin = defaultChunkSegments
 
-// aheadUnknown is the film ahead of what no row shows made film for: a prepared rendition, which no
-// viewer waits on, or viewers whose place no job's row covers. Film made before its rows were swept
-// looks the same, so nothing says such a viewer is short of film, and its helper is the first to give way.
+// aheadUnknown is the film ahead of what the rows say nothing of: a prepared rendition, which no viewer
+// waits on, or a viewer whose place no row covers, ends a run at or starts a job at. Film made before its
+// rows were swept looks the same, so nothing says such a viewer is short of film, and its helper is the
+// first to give way.
 const aheadUnknown = math.MaxInt
 
 // viewerNeed is where a live viewer of a spec is, and how far the film made from there runs.
 type viewerNeed struct {
 	at, end int
-	covered bool // A job's row shows film made at at.
+	covered bool // The rows show the film from at: made, or at its end, with none made there yet.
 }
 
 // viewerNeeds reads the live viewers of the spec (one asks within defaultIdle) and the made run from each.
@@ -55,6 +56,9 @@ func viewerNeeds(ctx context.Context, q interface {
 	needs := make([]viewerNeed, 0, len(asked))
 	for _, at := range asked {
 		end, covered, err := madeRun(ctx, q, spec, at)
+		if err == nil && !covered {
+			covered, err = atFrontier(ctx, q, spec, at)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -63,8 +67,24 @@ func viewerNeeds(ctx context.Context, q interface {
 	return needs, nil
 }
 
+// atFrontier says whether the segment a viewer asked for is known unmade: the made run before it ends there,
+// or a job that has yet to make it starts there. This viewer waits on film, the neediest there is. Film
+// made whose rows are swept or gone shows neither, and stays unknown.
+func atFrontier(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, spec string, at int) (bool, error) {
+	// next_segment > start_segment as madeRun has it: a row that made nothing ends no run, whatever stored_to says.
+	rows, err := q.Query(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1
+		AND ((j.next_segment > j.start_segment AND GREATEST(j.next_segment, j.stored_to) = $2)
+			OR (j.start_segment = $2 AND NOT j.prepare AND `+live("j")+`)))`, spec, at)
+	if err != nil {
+		return false, err
+	}
+	return pgx.CollectOneRow(rows, pgx.RowTo[bool])
+}
+
 // aheadOf is the film made ahead, in segments, of the viewer who has the least of it among those whose
-// place a row covers: the viewer a helper is for. aheadUnknown where none is covered.
+// film the rows show: the viewer a helper is for. aheadUnknown where there is none.
 func aheadOf(needs []viewerNeed) int {
 	ahead := aheadUnknown
 	for _, n := range needs {

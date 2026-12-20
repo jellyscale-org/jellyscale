@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// A viewer's film ahead is that of the viewer a helper is for: the one with the least of it among those whose place a
-// row covers. Viewers no row covers are no one's measure: their film may have been made before its rows were swept.
-func TestAheadOfIsTheLeastFilmMadeAmongViewersARowCovers(t *testing.T) {
+// A viewer's film ahead is that of the viewer a helper is for: the one with the least of it among those whose film the
+// rows show. Viewers the rows say nothing of are no one's measure: their film may have been made before its rows were swept.
+func TestAheadOfIsTheLeastFilmMadeAmongViewersTheRowsShow(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		needs []viewerNeed
@@ -16,8 +16,8 @@ func TestAheadOfIsTheLeastFilmMadeAmongViewersARowCovers(t *testing.T) {
 		{"no viewer", nil, aheadUnknown},
 		{"one viewer", []viewerNeed{{at: 10, end: 17, covered: true}}, 7},
 		{"the viewer with less of it of two", []viewerNeed{{at: 0, end: 9, covered: true}, {at: 20, end: 22, covered: true}}, 2},
-		{"a viewer no row covers is not counted", []viewerNeed{{at: 0, end: 9, covered: true}, {at: 40, end: 40}}, 9},
-		{"viewers no row covers only", []viewerNeed{{at: 40, end: 40}}, aheadUnknown},
+		{"a viewer the rows say nothing of is not counted", []viewerNeed{{at: 0, end: 9, covered: true}, {at: 40, end: 40}}, 9},
+		{"viewers the rows say nothing of only", []viewerNeed{{at: 40, end: 40}}, aheadUnknown},
 		{"a viewer at the end of its made film has none ahead", []viewerNeed{{at: 5, end: 5, covered: true}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

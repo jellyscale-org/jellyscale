@@ -760,10 +760,9 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		}
 		return least
 	}
+	cheaper := func(a, b []int64) bool { return len(a) < len(b) || len(a) == len(b) && neediest(a) > neediest(b) }
 	var cancel []int64
-	better := func(stop []int64) bool {
-		return len(stop) > 0 && (cancel == nil || len(stop) < len(cancel) || len(stop) == len(cancel) && neediest(stop) > neediest(cancel))
-	}
+	better := func(stop []int64) bool { return len(stop) > 0 && (cancel == nil || cheaper(stop, cancel)) }
 	for _, n := range nodes {
 		if stop, ok := plan(n, job); ok && better(stop) {
 			cancel = stop
@@ -778,8 +777,8 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 			id   string
 			stop []int64
 		}
-		// One linear pass finds the two partners needing fewest stops, so every
-		// valid host pairs with the best distinct partner in O(N).
+		// One linear pass finds the two partners that are cheapest to make room on (fewest stops, then the
+		// viewers with the most film ahead), so every valid host pairs with the best distinct partner in O(N).
 		var best1, best2 *partnerPlan
 		for _, p := range nodes {
 			stop, ok := plan(p, helper)
@@ -788,9 +787,9 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 			}
 			cand := &partnerPlan{id: p.ID, stop: stop}
 			switch {
-			case best1 == nil || len(cand.stop) < len(best1.stop):
+			case best1 == nil || cheaper(cand.stop, best1.stop):
 				best2, best1 = best1, cand
-			case best2 == nil || len(cand.stop) < len(best2.stop):
+			case best2 == nil || cheaper(cand.stop, best2.stop):
 				best2 = cand
 			}
 		}

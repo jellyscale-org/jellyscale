@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -18,16 +19,19 @@ import (
 // to a viewer only while that viewer has a chunk (4 segments, 16 s) less film ahead than the viewer it serves, and
 // never where a viewer near the end of its made film depends on it; and a new viewer's job stops the helper of the
 // viewer with the most film ahead first. A viewer's film ahead is what the rows say: from the segment it asked for
-// last to the end of the made run from there.
+// last to the end of the made run from there, or none where that segment is the one a run ends at or a live job
+// begins at, that is, where the viewer waits on film.
 //
 // Mutants each must fail: the first asker keeps the room (no stop at all); a stop with no margin, or with a
 // margin of one, two or three segments, or one that takes a margin of exactly four to be too little (the margin and
 // handover checks); a helper that has made a segment held back (the hot-helper check); a helper a near-end viewer
 // depends on stopped; a gap, a viewer who stopped asking, a second viewer's film or a lost worker's film mis-counted
 // (the film-ahead checks); a viewer whose film is not in the rows counted as having none (the cached-film checks); a
-// play slowed by its store taking a helper; the stopped helper's worker named slow; a stop of more helpers than the
-// asker needs, or of the shallowest first; a new viewer's job stopping the furthest-started helper, or one a
-// near-end viewer depends on.
+// viewer who waits on the next segment counted as unknown or as having a segment ahead, a stopped job, a swept run or
+// a prepared rendition's job taken to show it (the frontier checks); a play slowed by its store taking a helper; the
+// stopped helper's worker named slow; a stop of more helpers than the asker needs, or of the shallowest first; a new
+// viewer's job stopping the furthest-started helper, or one a near-end viewer depends on, or, where two workers share
+// the job, the helper of the viewer with the least film ahead.
 
 // play is a viewer's play: its job, on the worker that asks for its helpers, and the viewer.
 type play struct {
@@ -397,6 +401,18 @@ func TestFilmAheadIsTheMadeRunOfTheLiveViewersWhoseFilmTheRowsShow(t *testing.T)
 			t.Errorf("the helper is %s, want cancelled for the viewer who seeked back to made film", got)
 		}
 	})
+	t.Run("an asker at a place only a stopped job, a swept run and a prepared rendition's job reach takes nothing: none will make that segment next", func(t *testing.T) {
+		if stoppedBy(t, func(r *rig, _, shallow play) {
+			r.standAt(t, shallow, 30)
+			r.helperAt(t, shallow.spec, "cancelled", "", 30, 30, 0) // Begun at the place and stopped with nothing made.
+			swept := r.helperAt(t, shallow.spec, "cancelled", "", 20, 20, 0)
+			r.exec(t, "UPDATE transcode_jobs SET stored_to = 30 WHERE id = $1", swept) // Made to 30 once, and swept since.
+			prepared := r.helperAt(t, shallow.spec, "queued", "", 30, 30, 0)
+			r.exec(t, "UPDATE transcode_jobs SET prepare = true WHERE id = $1", prepared)
+		}) {
+			t.Error("the helper stopped for a viewer whose film the rows do not show")
+		}
+	})
 	t.Run("a play whose own job the store slows takes nothing: more conversion does not help it", func(t *testing.T) {
 		if stoppedBy(t, func(r *rig, _, shallow play) {
 			r.exec(t, "UPDATE transcode_jobs SET slow_cause = 'store' WHERE id = $1", shallow.job)
@@ -424,6 +440,64 @@ func TestFilmMadeByALostWorkersHelperStillCountsAsFilmAhead(t *testing.T) {
 	}
 	if n := r.helpersOfPlay(t, shallow); n != 1 {
 		t.Errorf("the shallower viewer has %d helpers, want 1", n)
+	}
+}
+
+// A viewer who waits on the segment that is made next has none ahead and is the neediest there is, not a viewer the
+// rows say nothing of: the segment it asked for is where its job's or a helper's made run ends, or where a job that
+// has made nothing yet begins. Its helper is claimed before one of a viewer with film ahead, it takes the helper of a
+// viewer with a chunk more, and a viewer with more takes none of its own.
+func TestAViewerWaitingOnTheNextSegmentHasNoneAheadAndHelpGoesToItFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		waits func(t *testing.T, r *rig, p play) // Puts the play's viewer where the rows show it waiting.
+	}{
+		{"at the end of its job's made film", func(t *testing.T, r *rig, p play) { r.moveTo(t, p, 3, 0) }},
+		{"at the end of a run a helper's chunk made after its job's", func(t *testing.T, r *rig, p play) {
+			r.madeAt(t, p.spec, 3, 6)
+			r.standAt(t, p, 6)
+		}},
+		{"at the end of a run that stored_to lengthens", func(t *testing.T, r *rig, p play) {
+			r.exec(t, "UPDATE transcode_jobs SET stored_to = 6 WHERE id = $1", r.helperAt(t, p.spec, "done", "", 3, 5, 0))
+			r.standAt(t, p, 6)
+		}},
+		{"at the start of a job that has made nothing", func(t *testing.T, r *rig, p play) { r.moveTo(t, p, 0, 0) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("it takes the helper of a viewer with a chunk of film ahead", func(t *testing.T) {
+				r, deep, waiting := scarce(t)
+				tc.waits(t, r, waiting)
+				// A segment short of the margin, as a viewer with one segment ahead would find it.
+				r.moveTo(t, deep, 0, helperMargin)
+				held := r.helperAt(t, deep.spec, "running", "c", 12, 12, 0)
+				waiting.asks(t)
+				if got := r.state(t, held); got != "cancelled" {
+					t.Errorf("the helper of the viewer with %d segments ahead is %s, want cancelled for the viewer with none", helperMargin, got)
+				}
+				r.wantHelperOf(t, waiting, deep)
+			})
+			t.Run("its queued helper is claimed before one of a viewer with film ahead", func(t *testing.T) {
+				r, deep, waiting := scarce(t)
+				tc.waits(t, r, waiting)
+				r.helperAt(t, deep.spec, "queued", "", 12, 12, 4*time.Second)
+				wanted := r.helperAt(t, waiting.spec, "queued", "", 12, 12, time.Second)
+				if id, ok := r.claimBy(t, "c", costFree); !ok || id != wanted {
+					t.Fatalf("claimed %d, %v; want the helper %d of the viewer with none ahead", id, ok, wanted)
+				}
+			})
+			t.Run("a viewer with film ahead takes none of its running helpers", func(t *testing.T) {
+				r, deep, waiting := scarce(t)
+				tc.waits(t, r, waiting)
+				held := r.helperAt(t, waiting.spec, "running", "c", 12, 12, 0)
+				deep.asks(t)
+				if got := r.state(t, held); got != "running" {
+					t.Errorf("the helper of the viewer with none ahead is %s, want it left", got)
+				}
+				if n := r.helpersOfPlay(t, deep); n != 0 {
+					t.Errorf("the viewer with film ahead has %d helpers where the room is held", n)
+				}
+			})
+		})
 	}
 }
 
@@ -503,10 +577,10 @@ func TestAWorkerWithRoomForOneClaimsTheHelperOfTheViewerWithTheLeastFilmAheadFir
 // A new viewer's job stops the helper of the viewer with the most film ahead first, and never one a viewer near the
 // end of its made film depends on. Today the one that starts furthest into the film.
 func TestANewViewerStopsTheHelperOfTheViewerWithTheMostFilmAheadFirst(t *testing.T) {
-	// newViewer asks for a job of its own where the cluster is full but for helpers.
-	newViewer := func(t *testing.T, r *rig) {
+	// newViewer asks for a job of its own, of the kind, where the cluster is full but for helpers.
+	newViewer := func(t *testing.T, r *rig, kind string) {
 		t.Helper()
-		newcomer := r.costSpec(t, "sdr1080")
+		newcomer := r.costSpec(t, kind)
 		r.wantOffered(t, newcomer)
 		if _, _, err := r.jobs(t).ensure(context.Background(), newcomer, newcomer.Hash(), psid(10), 0, 0); err != nil {
 			t.Fatal(err)
@@ -520,7 +594,7 @@ func TestANewViewerStopsTheHelperOfTheViewerWithTheMostFilmAheadFirst(t *testing
 		// The shallower viewer's helper starts further into the film.
 		spared := r.helperAt(t, shallow.spec, "running", "w", 20, 20, 0)
 		stopped := r.helperAt(t, deep.spec, "running", "w", 12, 12, 0)
-		newViewer(t, r)
+		newViewer(t, r, "sdr1080")
 		if got := r.state(t, stopped); got != "cancelled" {
 			t.Errorf("the helper of the viewer with 8 segments ahead is %s, want cancelled", got)
 		}
@@ -536,7 +610,7 @@ func TestANewViewerStopsTheHelperOfTheViewerWithTheMostFilmAheadFirst(t *testing
 		deep, shallow := r.playing(t, "v", 0, 8), r.playing(t, "v", 0, 3)
 		spared := r.helperAt(t, shallow.spec, "running", "w1", 12, 12, 0)
 		stopped := r.helperAt(t, deep.spec, "running", "w2", 12, 12, 0)
-		newViewer(t, r)
+		newViewer(t, r, "sdr1080")
 		if got := r.state(t, stopped); got != "cancelled" {
 			t.Errorf("the helper of the viewer with 8 segments ahead is %s, want cancelled", got)
 		}
@@ -552,12 +626,67 @@ func TestANewViewerStopsTheHelperOfTheViewerWithTheMostFilmAheadFirst(t *testing
 		near, far := r.playing(t, "v", 0, 4), r.playing(t, "v", 0, 2)
 		depended := r.helperAt(t, near.spec, "running", "w", 4, 4, 0)
 		stopped := r.helperAt(t, far.spec, "running", "w", 20, 20, 0)
-		newViewer(t, r)
+		newViewer(t, r, "sdr1080")
 		if got := r.state(t, depended); got != "running" {
 			t.Errorf("the helper the viewer's next window depends on is %s, want it running", got)
 		}
 		if got := r.state(t, stopped); got != "cancelled" {
 			t.Errorf("the other helper is %s, want cancelled", got)
+		}
+	})
+	// A 4K play that no worker holds alone is shared by two, each with 0.65 of its cost free. Here every worker that could
+	// take a share has a helper to give up first, so two helpers stop: those of the viewers with the most film ahead.
+	t.Run("on a pair of workers that each give up a helper, the two of the viewers with the most film ahead", func(t *testing.T) {
+		// The viewers' own jobs are on v. The film ahead of the helper on each of p0, p1 and p2 is as listed, in both orders
+		// of workers, so that no order the workers are looked at in answers.
+		for _, ahead := range [][]int{{5, 15, 20}, {20, 15, 5}} {
+			t.Run(fmt.Sprint(ahead), func(t *testing.T) {
+				r := newRig(t, nil)
+				r.addNode(t, "v", 3*costFree, playback.OutputVersion)
+				var helpers []int64
+				for i, film := range ahead {
+					worker := "p" + strconv.Itoa(i)
+					r.addNode(t, worker, sharedCapacity, playback.OutputVersion)
+					helpers = append(helpers, r.helperAt(t, r.playing(t, "v", 0, film).spec, "running", worker, 12, 12, 0))
+				}
+				newViewer(t, r, "hdr4k")
+				for i, film := range ahead {
+					want := "cancelled"
+					if film == 5 {
+						want = "running"
+					}
+					if got := r.state(t, helpers[i]); got != want {
+						t.Errorf("the helper of the viewer with %d segments ahead is %s, want %s", film, got, want)
+					}
+				}
+			})
+		}
+	})
+	// Only worker a can host the play (the others ask for no helpers, so cannot host a shared play), and it has a share
+	// free: the partner is one of the other two, each with a helper to give up, and the one with the most film ahead goes.
+	t.Run("a worker with a share free and two that must each give up a helper, the one of the viewer with more film ahead", func(t *testing.T) {
+		for _, ahead := range [][2]int{{15, 20}, {20, 15}} {
+			t.Run(fmt.Sprint(ahead), func(t *testing.T) {
+				r := newRig(t, nil)
+				r.addNode(t, "v", 2*costFree, playback.OutputVersion)
+				r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
+				var helpers []int64
+				for i, film := range ahead {
+					worker := "q" + strconv.Itoa(i)
+					r.addHelperlessNode(t, worker, sharedCapacity)
+					helpers = append(helpers, r.helperAt(t, r.playing(t, "v", 0, film).spec, "running", worker, 12, 12, 0))
+				}
+				newViewer(t, r, "hdr4k")
+				for i, film := range ahead {
+					want := "running"
+					if film == 20 {
+						want = "cancelled"
+					}
+					if got := r.state(t, helpers[i]); got != want {
+						t.Errorf("the helper of the viewer with %d segments ahead is %s, want %s", film, got, want)
+					}
+				}
+			})
 		}
 	})
 }
