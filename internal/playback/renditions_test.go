@@ -69,6 +69,7 @@ func TestRenditionsAreTruthfulQualityOptions(t *testing.T) {
 		shown    string
 	}{
 		{"original", "file", "as-it-is", "hevc", 3840, 2160, "hdr10"},
+		{"re-encoded-hevc-hdr10-2560x1440", "hls", "re-encoded", "hevc", 2560, 1440, "hdr10"},
 		{"re-encoded-hevc-hdr10-1920x1080", "hls", "re-encoded", "hevc", 1920, 1080, "hdr10"},
 		{"re-encoded-hevc-hdr10-1280x720", "hls", "re-encoded", "hevc", 1280, 720, "hdr10"},
 		{"re-encoded-hevc-hdr10-960x540", "hls", "re-encoded", "hevc", 960, 540, "hdr10"},

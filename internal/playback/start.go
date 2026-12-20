@@ -124,7 +124,8 @@ type TrackSent struct {
 const (
 	avPlanRevision     = 2
 	webVTTPlanRevision = 3 // Adds a separately served WebVTT track.
-	planRevision       = 4 // Adds 10-bit HDR live-grid re-encode specs.
+	hdrPlanRevision    = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
+	planRevision       = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -657,7 +658,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		if ctx.Err() != nil && each.refusal == MachinesBusy {
 			return candidate{}, Started{}, "", MachinesBusy
 		}
-		if each.refusal == MachinesTooSlow && len(each.fallbacks) > 0 {
+		if each.canStepDown() && len(each.fallbacks) > 0 {
 			if _, err := service.advanceFallback(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
@@ -695,7 +696,7 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 			return Started{}, "", false, nil
 		}
 		var advanced bool
-		if asked.refusal == MachinesTooSlow {
+		if asked.canStepDown() {
 			advanced, err = service.advanceFallback(ctx, *who, request, asked)
 		} else {
 			advanced, err = service.advancePreparedSDR(ctx, *who, request, asked)
@@ -741,11 +742,19 @@ func (service *Service) advancePreparedSDR(ctx context.Context, who Who, request
 	return true, nil
 }
 
+// canStepDown reports whether a candidate's admission refusal means no current
+// worker (or pair) can hold this option even empty, with no capacity joining,
+// so automatic Play should step down to a smaller or lighter fallback option.
+func (each candidate) canStepDown() bool {
+	return each.refusal == MachinesTooSlow ||
+		(each.refusal == CannotConvertNow && (each.cause.code == "no_worker_has_memory" || each.cause.code == "no_worker_has_scratch"))
+}
+
 // advanceFallback builds the next automatic re-encode option for each after
-// admission refused with MachinesTooSlow (NoWorkerHoldsIt && !Joining),
-// clearing each.refusal so ranking can re-weigh it.
+// admission refused because no current worker (or pair) can hold it even empty
+// with no capacity joining, clearing each.refusal so ranking can re-weigh it.
 func (service *Service) advanceFallback(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
-	if each.conversion != nil && each.conversion.made.HDRReencode() {
+	if each.refusal == MachinesTooSlow && each.conversion != nil && each.conversion.made.HDRReencode() {
 		each.hdrTooSlow = true
 	}
 	for len(each.fallbacks) > 0 {
@@ -1009,7 +1018,11 @@ func planOf(chosen candidate, started Started) Plan {
 		return plan
 	}
 	if converted.made.HDRReencode() {
-		plan.Revision = planRevision
+		if converted.made.AboveHD() {
+			plan.Revision = planRevision
+		} else {
+			plan.Revision = hdrPlanRevision
+		}
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
 	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,

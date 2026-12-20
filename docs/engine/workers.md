@@ -58,7 +58,9 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | AV1 fallback of a copy, SDR, 1080p / 4K | 1.2 / 1.6 |
 | AV1 fallback of a copy, HDR, 1080p / 4K | 1.8 / 2.6 |
 | Live-grid 10-bit HDR HEVC (`x265 veryfast`), 1080p / 4K source to ≤1080p | 4.2 / 4.5, provisional |
+| Live-grid 10-bit HDR HEVC (`x265 veryfast`), to 1440p / 4K | 8.2 / 16.0, provisional |
 | Live-grid 10-bit HDR AV1 (`SVT-AV1 -preset 9`), 1080p / 4K source to ≤1080p | 1.8 / 2.6, provisional |
+| Live-grid 10-bit HDR AV1 (`SVT-AV1 -preset 9`), to 1440p / 4K | 4.4 / 6.0, provisional |
 | A copy, its audio copied or re-encoded | 0.05, plus 0.02 when its sound is encoded to AAC 5.1 |
 
 - A provisional price is a guess for a source nobody measured. It is high on purpose, and a sample from its job teaches a worker nothing (below).
@@ -70,7 +72,9 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | Re-encode or helper chunk of a source up to 1088 lines (720p is priced here, unmeasured) | 850 MiB |
 | Re-encode or helper chunk of a taller source, fallbacks of a copy included | 1.9 GiB |
 | Live-grid 10-bit HDR HEVC (`pools=4`), 1080p / 4K source to ≤1080p | 1.0 GiB / 1.9 GiB (peaked at 1585 MiB on 16-thread realistic 4K PQ) |
+| Live-grid 10-bit HDR HEVC (`pools=8`), to 1440p / 4K | 2.3 GiB / 3.6 GiB (peaked at 1933 / 3019 MiB on 16-thread realistic 4K PQ) |
 | Live-grid 10-bit HDR AV1 (`lp=2`), 1080p / 4K source to ≤1080p | 1.1 GiB / 1.9 GiB (peaked at 1599 MiB on 16-thread realistic 4K PQ) |
+| Live-grid 10-bit HDR AV1 (`lp=2`), to 1440p / 4K | 2.3 GiB / 3.7 GiB (peaked at 1922 / 3128 MiB on 16-thread realistic 4K PQ) |
 | A copy, its audio copied or converted; a subtitle extraction | 100 MiB |
 
 - **A helper holds its whole re-encode's memory.** Its ffmpeg holds the full frame and filter state, so it is charged the full figure, never the 0.65 share it takes of cores.

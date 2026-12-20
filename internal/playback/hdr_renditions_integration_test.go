@@ -248,10 +248,10 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	if cappedHDR.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
 		t.Errorf("capped HDR rendition = %v", cappedHDR.Rendition)
 	}
-	// A stored plan at revision 5 (> planRevision 4) answers 503 WaitAgain on OpenLink.
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '5'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
+	// A stored plan at revision 6 (> planRevision 5) answers 503 WaitAgain on OpenLink.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '6'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
 	if got := fetch(t, deploy.base, cappedHDR.Link, nil); got.status != http.StatusServiceUnavailable {
-		t.Errorf("fetching revision 5 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+		t.Errorf("fetching revision 6 plan = %d %s, want 503 WaitAgain", got.status, got.body)
 	}
 	deploy.end(deploy.credential, cappedHDR.ID)
 }
@@ -1144,4 +1144,217 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 		t.Errorf("%d prepared SDR rendition(s) had kept_at refreshed even though live 1080p HDR won", refreshed)
 	}
 	multi.end(multi.credential, got.ID)
+}
+
+// Above-1080p 10-bit HDR re-encodes pick worker-sustainable sizes automatically
+// (4K -> 1440p -> 1080p HDR -> H.264 SDR) strictly by worker cores and memory
+// budgets without hardcoded CPU cutoffs, keep explicit >1080p picks strict,
+// honour 4 bpp/s caps at 4K (41,712,000) and 1440p (18,672,000), stay truthful
+// machines-busy when a capable worker is occupied, and write plan revision 5
+// only for >1080p HDR plans (rejecting revision 6 with 503 WaitAgain).
+func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
+	fourKDevice := hlsHDRDevice(
+		capVideo("av1", []string{"main"}, 13, 3840, 2160, "hdr10"),
+		capVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	hevcOnly4K := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	type playAnswer struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+
+	// 1. 8-core / 8 GiB worker: automatic Play selects 4K AV1 HDR (revision 5),
+	// strict explicit 4K HEVC pick (16.0 > 8.0) refuses machines-too-slow,
+	// capped explicit 4K/1440p picks honour 4 bpp/s thresholds, and busy worker
+	// stays truthful 503 machines-busy instead of downgrading 4K.
+	big := started(t, map[string][]byte{
+		"UHD Auto (2020).mp4": hdr4k(t, "pq", 2),
+		"UHD Busy (2020).mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 8, workerMemory: 8 << 30, maxProcs: 16}))
+	big.sql("UPDATE readings SET keyframes = NULL")
+	bigTitle := big.filmID("UHD Auto")
+	bigVersion := big.onlyVersion(bigTitle).ID
+
+	var auto4K playAnswer
+	big.decode(big.play(big.credential, map[string]any{
+		"titleId": bigTitle, "device": fourKDevice,
+	}), http.StatusCreated, &auto4K)
+	if auto4K.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" ||
+		auto4K.How.Picture["codec"] != "av1" || auto4K.How.Picture["shown"] != "hdr10" ||
+		auto4K.How.Picture["width"] != float64(3840) || auto4K.How.Picture["height"] != float64(2160) {
+		t.Errorf("8c/8G automatic Play = %v %v, want av1 hdr10 3840x2160", auto4K.Rendition, auto4K.How.Picture)
+	}
+	if slices.Contains(auto4K.How.Why, "fewer-lines") || slices.Contains(auto4K.How.Why, "machines-too-slow") {
+		t.Errorf("4K automatic Play unexpected why: %v", auto4K.How.Why)
+	}
+	if rev := big.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto4K.ID); rev != 5 {
+		t.Errorf("4K HDR plan revision = %d, want 5", rev)
+	}
+	master := fetch(t, big.base, auto4K.Link, nil)
+	if master.status != http.StatusOK || !strings.Contains(string(master.body), `CODECS="av01.0.13M.10,mp4a.40.2"`) ||
+		!strings.Contains(string(master.body), "VIDEO-RANGE=PQ") || !strings.Contains(string(master.body), "RESOLUTION=3840x2160") {
+		t.Errorf("4K master playlist = %d %s", master.status, master.body)
+	}
+	big.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '6'::jsonb) WHERE id = $1::uuid`, auto4K.ID)
+	if got := fetch(t, big.base, auto4K.Link, nil); got.status != http.StatusServiceUnavailable {
+		t.Errorf("fetching revision 6 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+	}
+	big.end(big.credential, auto4K.ID)
+
+	wantRefused(t, "explicit 4K HEVC pick on 8c worker", big.play(big.credential, map[string]any{
+		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-hevc-hdr10-3840x2160", "device": fourKDevice,
+	}), http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+
+	wantRefused(t, "explicit 4K AV1 pick under 41,711,999 cap", big.play(big.credential, map[string]any{
+		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-av1-hdr10-3840x2160",
+		"maxBitrate": 41_711_999, "device": fourKDevice,
+	}), http.StatusUnprocessableEntity, "data-cap-not-met", "choose-another")
+	var cap4K playAnswer
+	big.decode(big.play(big.credential, map[string]any{
+		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-av1-hdr10-3840x2160",
+		"maxBitrate": 41_712_000, "device": fourKDevice,
+	}), http.StatusCreated, &cap4K)
+	if cap4K.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" {
+		t.Errorf("capped 4K pick = %v", cap4K.Rendition)
+	}
+	big.end(big.credential, cap4K.ID)
+
+	wantRefused(t, "explicit 1440p AV1 pick under 18,671,999 cap", big.play(big.credential, map[string]any{
+		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-av1-hdr10-2560x1440",
+		"maxBitrate": 18_671_999, "device": fourKDevice,
+	}), http.StatusUnprocessableEntity, "data-cap-not-met", "choose-another")
+	var cap1440 playAnswer
+	big.decode(big.play(big.credential, map[string]any{
+		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-av1-hdr10-2560x1440",
+		"maxBitrate": 18_672_000, "device": fourKDevice,
+	}), http.StatusCreated, &cap1440)
+	if cap1440.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" {
+		t.Errorf("capped 1440p pick = %v", cap1440.Rendition)
+	}
+	big.end(big.credential, cap1440.ID)
+
+	// Occupy 3.6 cores on the 8-core worker (leaving 4.4 free: enough for 1440p AV1,
+	// not 6.0 for 4K AV1): automatic Play must stay truthful 503 machines-busy.
+	sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+	var busyFill converted
+	big.decode(big.play(big.credential, map[string]any{
+		"titleId": big.filmID("UHD Busy"), "device": sdrOnly,
+	}), http.StatusCreated, &busyFill)
+	big.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+	wantRefused(t, "busy 8c worker stays truthful machines-busy", big.play(big.signIn(), map[string]any{
+		"titleId": bigTitle, "device": fourKDevice,
+	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+	big.end(big.credential, busyFill.ID)
+
+	// 2. 8-core / 3.2 GiB-budget worker (default 4 GiB pod): 4K AV1 (3.7 GiB)
+	// steps down on memory budget to 1440p AV1 HDR (2.3 GiB, plan revision 5),
+	// while explicit 4K pick refuses strictly cannot-convert-now.
+	memBound := started(t, map[string][]byte{
+		"UHD Mem (2020).mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 8, workerMemory: 3296 * spec.MiB, maxProcs: 16}))
+	memBound.sql("UPDATE readings SET keyframes = NULL")
+	memTitle := memBound.filmID("UHD Mem")
+	memVersion := memBound.onlyVersion(memTitle).ID
+
+	var step1440 playAnswer
+	memBound.decode(memBound.play(memBound.credential, map[string]any{
+		"titleId": memTitle, "device": fourKDevice,
+	}), http.StatusCreated, &step1440)
+	if step1440.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" ||
+		step1440.How.Picture["codec"] != "av1" || step1440.How.Picture["shown"] != "hdr10" {
+		t.Errorf("8c/3.2G step-down = %v %v, want av1 hdr10 2560x1440", step1440.Rendition, step1440.How.Picture)
+	}
+	if !slices.Contains(step1440.How.Why, "fewer-lines") || slices.Contains(step1440.How.Why, "machines-too-slow") {
+		t.Errorf("1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", step1440.How.Why)
+	}
+	if rev := memBound.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1440.ID); rev != 5 {
+		t.Errorf("1440p HDR plan revision = %d, want 5", rev)
+	}
+	memBound.end(memBound.credential, step1440.ID)
+
+	wantRefused(t, "explicit 4K AV1 pick on 3.2 GiB worker", memBound.play(memBound.credential, map[string]any{
+		"titleId": memTitle, "versionId": memVersion, "renditionId": "re-encoded-av1-hdr10-3840x2160", "device": fourKDevice,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	// 3. 4-core / 3.2 GiB-budget worker (single default pod): 4K -> 1440p -> 1080p AV1 HDR (revision 4).
+	defaultPod := started(t, map[string][]byte{
+		"UHD Default (2020).mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 4, workerMemory: 3296 * spec.MiB, maxProcs: 8}))
+	defaultPod.sql("UPDATE readings SET keyframes = NULL")
+
+	var step1080 playAnswer
+	defaultPod.decode(defaultPod.play(defaultPod.credential, map[string]any{
+		"titleId": defaultPod.filmID("UHD Default"), "device": fourKDevice,
+	}), http.StatusCreated, &step1080)
+	if step1080.Rendition["id"] != "re-encoded-av1-hdr10-1920x1080" ||
+		step1080.How.Picture["codec"] != "av1" || step1080.How.Picture["shown"] != "hdr10" {
+		t.Errorf("4c/3.2G step-down = %v %v, want av1 hdr10 1920x1080", step1080.Rendition, step1080.How.Picture)
+	}
+	if !slices.Contains(step1080.How.Why, "fewer-lines") || slices.Contains(step1080.How.Why, "machines-too-slow") {
+		t.Errorf("1080p HDR step-down why = %v, want fewer-lines without machines-too-slow", step1080.How.Why)
+	}
+	if rev := defaultPod.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1080.ID); rev != 4 {
+		t.Errorf("1080p HDR plan revision = %d, want 4", rev)
+	}
+	defaultPod.end(defaultPod.credential, step1080.ID)
+
+	// 4. 3.6-core / 8 GiB worker on HEVC-only 4K device: 4K HEVC (16.0) -> 1440p HEVC (8.2)
+	// -> 1080p HEVC (4.5) -> H.264 SDR 1080p (3.6, revision 2) with standard-range + machines-too-slow.
+	sdrFall := started(t, map[string][]byte{
+		"UHD SDRFall (2020).mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 3.6, workerMemory: 8 << 30, maxProcs: 8}))
+	sdrFall.sql("UPDATE readings SET keyframes = NULL")
+
+	var stepSDR playAnswer
+	sdrFall.decode(sdrFall.play(sdrFall.credential, map[string]any{
+		"titleId": sdrFall.filmID("UHD SDRFall"), "device": hevcOnly4K,
+	}), http.StatusCreated, &stepSDR)
+	if stepSDR.Rendition["id"] != "re-encoded-1920x1080" ||
+		stepSDR.How.Picture["codec"] != "h264" || stepSDR.How.Picture["shown"] != "sdr" {
+		t.Errorf("3.6c HEVC-only step-down = %v %v, want h264 sdr 1920x1080", stepSDR.Rendition, stepSDR.How.Picture)
+	}
+	for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-too-slow"} {
+		if !slices.Contains(stepSDR.How.Why, wantWhy) {
+			t.Errorf("SDR fallback why = %v, missing %q", stepSDR.How.Why, wantWhy)
+		}
+	}
+	if rev := sdrFall.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, stepSDR.ID); rev != 2 {
+		t.Errorf("SDR fallback plan revision = %d, want 2", rev)
+	}
+	sdrFall.end(sdrFall.credential, stepSDR.ID)
+
+	// 5. Mixed-capacity cluster: Worker A (16 cores, 4 GiB limit -> 3296 MiB budget)
+	// + Worker B (2 cores, 9 GiB limit -> ~8.2 GiB budget). Neither holds 4K AV1
+	// HDR (6.0c, 3.7 GiB) even empty and they cannot pair (2c < 3.9c share);
+	// admission returns permanent NoWorkerHasTheMemory so automatic Play steps
+	// down to 1440p AV1 HDR on Worker A instead of returning 503 machines-busy.
+	mixed := started(t, map[string][]byte{
+		"UHD Mixed (2020).mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 16, workerMemory: 4 << 30, maxProcs: 16}))
+	mixed.anotherWorker(workerOptions{cores: 2, memory: 9 << 30, maxProcs: 16})
+	mixed.sql("UPDATE readings SET keyframes = NULL")
+
+	var mixedGot playAnswer
+	mixed.decode(mixed.play(mixed.credential, map[string]any{
+		"titleId": mixed.filmID("UHD Mixed"), "device": fourKDevice,
+	}), http.StatusCreated, &mixedGot)
+	if mixedGot.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" ||
+		mixedGot.How.Picture["codec"] != "av1" || mixedGot.How.Picture["shown"] != "hdr10" {
+		t.Errorf("mixed cluster (16c/4G + 2c/9G) = %v %v, want av1 hdr10 2560x1440", mixedGot.Rendition, mixedGot.How.Picture)
+	}
+	if !slices.Contains(mixedGot.How.Why, "fewer-lines") || slices.Contains(mixedGot.How.Why, "machines-too-slow") {
+		t.Errorf("mixed cluster 1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", mixedGot.How.Why)
+	}
+	if rev := mixed.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, mixedGot.ID); rev != 5 {
+		t.Errorf("mixed cluster 1440p HDR plan revision = %d, want 5", rev)
+	}
+	mixed.end(mixed.credential, mixedGot.ID)
 }

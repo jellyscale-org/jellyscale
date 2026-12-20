@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,20 +16,32 @@ import (
 // pools/lp, and rate ceilings on both encoders.
 func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		codec    string
-		transfer string
-		level    int
+		name           string
+		codec          string
+		transfer       string
+		width, height  int
+		level          int
+		wantLevelFlag  string
+		wantPools      int
+		wantMaxrate    string
+		wantBufsize    string
+		wantVBVMaxKbps int64
+		wantVBVBufKbps int64
 	}{
-		{"hevc PQ 1080p", "hevc", playback.PQ, 120},
-		{"hevc HLG 1080p", "hevc", playback.HLG, 120},
-		{"av1 PQ 1080p", "av1", playback.PQ, 8},
-		{"av1 HLG 1080p", "av1", playback.HLG, 8},
+		{"hevc PQ 1080p", "hevc", playback.PQ, 1920, 1080, 120, "40", 4, "", "", 8294, 16588},
+		{"hevc HLG 1080p", "hevc", playback.HLG, 1920, 1080, 120, "40", 4, "", "", 8294, 16588},
+		{"hevc PQ 1440p", "hevc", playback.PQ, 2560, 1440, 150, "50", 8, "", "", 14745, 29490},
+		{"hevc PQ 4K", "hevc", playback.PQ, 3840, 2160, 153, "51", 8, "", "", 33177, 66354},
+		{"hevc PQ 4K scope 1440p box", "hevc", playback.PQ, 2560, 1070, 150, "50", 8, "", "", 10956, 21912},
+		{"av1 PQ 1080p", "av1", playback.PQ, 1920, 1080, 8, "4.0", 0, "8294400", "16588800", 0, 0},
+		{"av1 HLG 1080p", "av1", playback.HLG, 1920, 1080, 8, "4.0", 0, "8294400", "16588800", 0, 0},
+		{"av1 PQ 1440p", "av1", playback.PQ, 2560, 1440, 12, "5.0", 0, "14745600", "29491200", 0, 0},
+		{"av1 PQ 4K", "av1", playback.PQ, 3840, 2160, 13, "5.1", 0, "33177600", "66355200", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			atZero.shim(t)
 			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
-				FramedHDR(1920, 1080, tc.level, "hevc", tc.codec, tc.transfer)
+				FramedHDR(tc.width, tc.height, tc.level, "hevc", tc.codec, tc.transfer)
 			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, encoderFor(s), gpuDecode{})
 			if err != nil {
 				t.Fatalf("Command() error = %v", err)
@@ -63,7 +76,9 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 					t.Errorf("x265 args missing %v in %v", wantRun, cmd.Args)
 				}
 				params := after(cmd.Args, "-x265-params", 0)
-				wantParams := "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:vbv-maxrate=8294:vbv-bufsize=16588:level-idc=40:high-tier=0:pools=4:log-level=error"
+				wantParams := "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:vbv-maxrate=" +
+					strconv.FormatInt(tc.wantVBVMaxKbps, 10) + ":vbv-bufsize=" + strconv.FormatInt(tc.wantVBVBufKbps, 10) +
+					":level-idc=" + tc.wantLevelFlag + ":high-tier=0:pools=" + strconv.Itoa(tc.wantPools) + ":log-level=error"
 				if params != wantParams {
 					t.Errorf("-x265-params = %q, want %q", params, wantParams)
 				}
@@ -72,17 +87,17 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 				if !containsRun(cmd.Args, wantRun) {
 					t.Errorf("SVT-AV1 args missing %v in %v", wantRun, cmd.Args)
 				}
-				if got := after(cmd.Args, "-maxrate", 0); got != "8294400" {
-					t.Errorf("-maxrate = %q, want 8294400", got)
+				if got := after(cmd.Args, "-maxrate", 0); got != tc.wantMaxrate {
+					t.Errorf("-maxrate = %q, want %s", got, tc.wantMaxrate)
 				}
-				if got := after(cmd.Args, "-bufsize", 0); got != "16588800" {
-					t.Errorf("-bufsize = %q, want 16588800", got)
+				if got := after(cmd.Args, "-bufsize", 0); got != tc.wantBufsize {
+					t.Errorf("-bufsize = %q, want %s", got, tc.wantBufsize)
 				}
 				if got := after(cmd.Args, "-svtav1-params", 0); got != "scd=0:lp=2:mbr-overshoot-pct=10" {
 					t.Errorf("-svtav1-params = %q, want scd=0:lp=2:mbr-overshoot-pct=10", got)
 				}
-				if got := after(cmd.Args, "-level", 0); got != "4.0" {
-					t.Errorf("-level = %q, want 4.0", got)
+				if got := after(cmd.Args, "-level", 0); got != tc.wantLevelFlag {
+					t.Errorf("-level = %q, want %s", got, tc.wantLevelFlag)
 				}
 			}
 		})

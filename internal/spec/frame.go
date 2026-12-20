@@ -25,31 +25,64 @@ func BitsPerPixel(codec string) int64 {
 // Box is one of the sizes a re-encode snaps to.
 type Box struct{ Width, Height int }
 
-// The sizes a re-encode picks from. Snapping to them keeps the number of specs,
-// and so of stored copies, small across devices: a phone and a television ask
-// for the same few sizes. The largest is the most a software x264 re-encode
-// makes for now.
+// The sizes an H.264 SDR re-encode picks from. Snapping to them keeps the
+// number of specs, and so of stored copies, small across devices: a phone and
+// a television ask for the same few sizes.
 var outputBoxes = []Box{
 	{1920, 1080}, {1280, 720}, {960, 540}, {640, 360}, {426, 240},
 }
 
-// Boxes are the engine's re-encode boxes, largest first.
+// The sizes a 10-bit HDR re-encode (HEVC or AV1) picks from, largest first.
+var hdrOutputBoxes = []Box{
+	{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}, {960, 540}, {640, 360}, {426, 240},
+}
+
+func boxesFor(codec string) []Box {
+	if codec == "hevc" || codec == "av1" {
+		return hdrOutputBoxes
+	}
+	return outputBoxes
+}
+
+// Boxes are the engine's H.264 SDR re-encode boxes, largest first.
 func Boxes() []Box {
-	boxes := make([]Box, len(outputBoxes))
-	copy(boxes, outputBoxes)
+	return BoxesFor("h264")
+}
+
+// BoxesFor are the engine's re-encode boxes for codec, largest first: up to
+// 3840×2160 for 10-bit HEVC and AV1 HDR, and up to 1920×1080 for H.264 SDR.
+func BoxesFor(codec string) []Box {
+	src := boxesFor(codec)
+	boxes := make([]Box, len(src))
+	copy(boxes, src)
 	return boxes
 }
 
-// Fitted is the picture a re-encode makes for a device whose H.264 entry takes
-// maxWidth×maxHeight: the largest of the engine's boxes that fits inside that
-// and 1920×1080, with the film's displayed shape (width × sample aspect ratio
-// by height) fitted inside it, never larger than the film itself. Sides are
-// even and pixels square, since x264 with yuv420p needs even sides.
+// MaxBoxFor is the largest re-encode box dimensions allowed for codec.
+func MaxBoxFor(codec string) (int, int) {
+	if codec == "hevc" || codec == "av1" {
+		return MaxHDRWidth, MaxHDRHeight
+	}
+	return MaxWidth, MaxHeight
+}
+
+// Fitted is the picture an H.264 SDR re-encode makes for a device whose H.264
+// entry takes maxWidth×maxHeight: the largest of the engine's SDR boxes that
+// fits inside that and 1920×1080, with the film's displayed shape (width ×
+// sample aspect ratio by height) fitted inside it, never larger than the film
+// itself. Sides are even and pixels square, since x264 with yuv420p needs even
+// sides.
 func Fitted(width, height int, sampleAspectRatio float64, maxWidth, maxHeight int) (int, int) {
+	return FittedFor("h264", width, height, sampleAspectRatio, maxWidth, maxHeight)
+}
+
+// FittedFor is Fitted using the re-encode ceiling and box ladder for codec: up
+// to 3840×2160 for 10-bit HEVC and AV1 HDR, and up to 1920×1080 for H.264 SDR.
+func FittedFor(codec string, width, height int, sampleAspectRatio float64, maxWidth, maxHeight int) (int, int) {
 	if width < 2 || height < 2 {
 		return 0, 0
 	}
-	boxWidth, boxHeight := MaxWidth, MaxHeight
+	boxWidth, boxHeight := MaxBoxFor(codec)
 	if maxWidth > 0 {
 		boxWidth = min(boxWidth, maxWidth)
 	}
@@ -58,7 +91,7 @@ func Fitted(width, height int, sampleAspectRatio float64, maxWidth, maxHeight in
 	}
 	boxWidth, boxHeight = even(boxWidth), even(boxHeight)
 	chosenWidth, chosenHeight := boxWidth, boxHeight
-	for _, box := range outputBoxes {
+	for _, box := range boxesFor(codec) {
 		if box.Width <= boxWidth && box.Height <= boxHeight {
 			chosenWidth, chosenHeight = box.Width, box.Height
 			break
@@ -293,13 +326,13 @@ func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 	return CapBoxFor("h264", maxBitrate, audioBitrate)
 }
 
-// CapBoxFor is the largest of the engine's boxes whose bitrate ceiling for
-// codec (BitsPerPixel), with audioBitrate beside it and the headroom above
-// both, fits under maxBitrate, in bits per second.
+// CapBoxFor is the largest of the engine's boxes for codec whose bitrate ceiling
+// (BitsPerPixel), with audioBitrate beside it and the headroom above both, fits
+// under maxBitrate, in bits per second.
 func CapBoxFor(codec string, maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 	bpp := BitsPerPixel(codec)
 	maxBitrate = min(maxBitrate, Unlimited) // Keeps the sum below from overflowing.
-	for _, box := range outputBoxes {
+	for _, box := range boxesFor(codec) {
 		ceiling := int64(box.Width) * int64(box.Height) * bpp
 		if (ceiling+audioBitrate)*(100+capHeadroomPercent) <= maxBitrate*100 {
 			return box.Width, box.Height, true

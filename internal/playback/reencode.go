@@ -136,11 +136,15 @@ func defaultReencodeFailures(device Device, versionID string) reencodeFailures {
 	return reencodeFailures{}
 }
 
+// hdrStepBoxes are the sustainable HDR step-down boxes below 4K, tried in
+// automatic Play when no worker can hold the larger HDR size even empty.
+var hdrStepBoxes = []spec.Box{{Width: 2560, Height: 1440}, {Width: 1920, Height: 1080}}
+
 // automaticReencodeOptions orders the automatic re-encode choices for picture
 // on device under maxBitrate (0 for uncapped) and failures: 10-bit HDR keeps
-// before H.264 SDR (larger pixel area first, preferring AV1 before HEVC on
-// equal area), then H.264 SDR. Under a data cap, HDR uses its 4 bits/pixel/sec
-// ceiling and SDR uses 6 bits/pixel/sec.
+// from largest sustainable box down (4K -> 1440p -> 1080p, preferring AV1
+// before HEVC on equal pixel area), then H.264 SDR. Under a data cap, HDR uses
+// its 4 bits/pixel/sec ceiling and SDR uses 6 bits/pixel/sec.
 func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate int64, failures reencodeFailures) []reencodeOption {
 	if compatibility(&picture) == 0 {
 		return nil
@@ -160,20 +164,39 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 					continue
 				}
 			}
-			width, height, _, fits := device.reencodeFrameFor(picture, capW, capH, codec, shown)
-			if !fits {
+			target := reencodeTarget{codec: codec, shown: shown, transfer: transfer}
+			seen := map[[2]int]bool{}
+			add := func(limW, limH int) (int, int, bool) {
+				width, height, _, fits := device.reencodeFrameFor(picture, limW, limH, codec, shown)
+				if !fits {
+					return 0, 0, false
+				}
+				if maxBitrate > 0 && !spec.CapHolds(maxBitrate, int64(width)*int64(height)*spec.BitsPerPixel(codec)+convertedAudioBitrate) {
+					return 0, 0, false
+				}
+				key := [2]int{width, height}
+				if seen[key] {
+					return width, height, true
+				}
+				seen[key] = true
+				options = append(options, reencodeOption{
+					target:    target,
+					boxWidth:  limW,
+					boxHeight: limH,
+					width:     width,
+					height:    height,
+				})
+				return width, height, true
+			}
+			topW, topH, ok := add(capW, capH)
+			if !ok {
 				continue
 			}
-			if maxBitrate > 0 && !spec.CapHolds(maxBitrate, int64(width)*int64(height)*spec.BitsPerPixel(codec)+convertedAudioBitrate) {
-				continue
+			if topW > spec.MaxWidth || topH > spec.MaxHeight {
+				for _, step := range hdrStepBoxes {
+					add(tighter(capW, step.Width), tighter(capH, step.Height))
+				}
 			}
-			options = append(options, reencodeOption{
-				target:    reencodeTarget{codec: codec, shown: shown, transfer: transfer},
-				boxWidth:  capW,
-				boxHeight: capH,
-				width:     width,
-				height:    height,
-			})
 		}
 		slices.SortStableFunc(options, func(left, right reencodeOption) int {
 			return cmp.Compare(right.width*right.height, left.width*left.height)
@@ -655,11 +678,11 @@ func (device Device) reencodeFrameFor(picture media.Picture, capWidth, capHeight
 
 // fitReencodeLevel fits picture into maxWidth×maxHeight at a level at most
 // maxLevel (0 for none). When maxLevel rejects the largest box, it steps down
-// through smaller engine boxes so automatic selection matches playability's
-// level-gated renditions.
+// through smaller engine boxes for codec so automatic selection matches
+// playability's level-gated renditions.
 func fitReencodeLevel(picture media.Picture, codec string, frameRate float64, maxWidth, maxHeight, maxLevel int) (width, height, level int, ok bool) {
 	try := func(limW, limH int) (int, int, int, bool) {
-		w, h := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, limW, limH)
+		w, h := spec.FittedFor(codec, picture.Width, picture.Height, picture.SampleAspectRatio, limW, limH)
 		if w < 2 || h < 2 {
 			return 0, 0, 0, false
 		}
@@ -675,7 +698,7 @@ func fitReencodeLevel(picture media.Picture, codec string, frameRate float64, ma
 	if maxLevel <= 0 {
 		return 0, 0, 0, false
 	}
-	for _, box := range spec.Boxes() {
+	for _, box := range spec.BoxesFor(codec) {
 		if (maxWidth > 0 && box.Width > maxWidth) || (maxHeight > 0 && box.Height > maxHeight) {
 			continue
 		}
