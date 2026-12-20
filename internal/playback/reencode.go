@@ -442,7 +442,7 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	latestProgressed := map[string]bool{}
 	anyReencodeRow := false
 	anyUnprogressed := false
-	sawBoundedFallback := false
+	latestBoundedFallback := false
 	for rows.Next() {
 		var reencoded, progressed, boundedFallback bool
 		var videoCodec, hdr string
@@ -458,10 +458,10 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 			}
 			continue
 		}
-		anyReencodeRow = true
-		if boundedFallback {
-			sawBoundedFallback = true
+		if !anyReencodeRow {
+			latestBoundedFallback = boundedFallback
 		}
+		anyReencodeRow = true
 		kind := reencodeKindFromSpec(videoCodec, hdr)
 		if _, seen := latestProgressed[kind]; !seen {
 			latestProgressed[kind] = progressed
@@ -477,10 +477,12 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 		return reencodeFailures{withholdHDR: true}, nil
 	}
 	var failures reencodeFailures
-	if failedReencode && sawBoundedFallback {
+	if failedReencode && latestBoundedFallback {
 		// Once the one bounded SDR fallback was tried under an expired bare
 		// "re-encoded" report, withhold both HDR and SDR so failing the
-		// fallback never re-offers HDR or retries SDR.
+		// fallback never re-offers HDR or retries SDR. Reading only the newest
+		// re-encode row keeps the marker from sticking after a later normal
+		// playback succeeds.
 		failures.withholdHDR = true
 		failures.failed = map[string]bool{reencodeKind("h264", "sdr"): true}
 	}

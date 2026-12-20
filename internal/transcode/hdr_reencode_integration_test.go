@@ -552,7 +552,7 @@ func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
 		t.Errorf("4K HDR live Reserve reason = %q, want %q", admit.Reason, playback.JobNotPriced)
 	}
 
-	// Register a worker from an older output version (14): an S1 HDR live job must be refused NoWorkerOfThisOutputVersion.
+	// Register a worker from an older output version (14): a 10-bit HDR live job must be refused NoWorkerOfThisOutputVersion.
 	if _, err := r.pool.Exec(context.Background(), `INSERT INTO transcode_nodes (id, roles, store, cores, slots, memory_budget, scratch_budget, output_version, seen_at)
 		VALUES ('old-worker', 'worker', '', 8, 8, $1, $2, $3, now())`, int64(8)<<30, int64(8)<<30, playback.OutputVersion-1); err != nil {
 		t.Fatal(err)

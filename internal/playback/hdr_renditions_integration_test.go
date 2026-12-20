@@ -92,7 +92,7 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
 
-	// D1: 10-bit BT.709 SDR and DV profile 5 never offer HDR renditions.
+	// 10-bit BT.709 SDR and Dolby Vision profile 5 never offer HDR renditions.
 	for _, title := range []string{"SDR10 Tide", "DV5 Tide"} {
 		titleID := deploy.filmID(title)
 		versionID := deploy.onlyVersion(titleID).ID
@@ -107,7 +107,8 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 		}
 	}
 
-	// D2 & D5: Play explicit HEVC PQ, AV1 PQ, HEVC HLG, HDR10+, DV 8.1, DV 8.4 and check rangePreservation & real media.
+	// Play explicit HEVC PQ, AV1 PQ, HEVC HLG, HDR10+, DV 8.1, and DV 8.4 picks
+	// and check rangePreservation and real encoded media properties.
 	for _, tc := range []struct {
 		title            string
 		renditionID      string
@@ -154,7 +155,7 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 			if !slices.Contains(got.How.Why, "rendition-chosen") {
 				t.Errorf("HDR re-encode missing rendition-chosen in why: %v", got.How.Why)
 			}
-			// D6: HDR re-encode plan carries revision 4.
+			// HDR re-encode plans carry revision 4.
 			if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, got.ID); rev != 4 {
 				t.Errorf("HDR plan revision = %d, want 4", rev)
 			}
@@ -198,12 +199,12 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	}
 	deploy.end(deploy.credential, auto.ID)
 
-	// D3: Explicit AV1 HDR pick on HEVC-only device refuses rendition-unavailable without substituting HEVC or SDR.
+	// Explicit AV1 HDR pick on an HEVC-only device refuses rendition-unavailable without substituting HEVC or SDR.
 	wantRefused(t, "AV1 HDR on HEVC-only device", deploy.play(deploy.credential, map[string]any{
 		"titleId": pqTitle, "versionId": pqVersion, "renditionId": "re-encoded-av1-hdr10-640x360", "device": hevcOnly,
 	}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
 
-	// D4: 640x360 HDR ceiling = (640*360*4 + 192000)*1.25 = 1,392,000 bps (vs SDR 1,968,000).
+	// 640x360 HDR ceiling = (640*360*4 + 192000)*1.25 = 1,392,000 bps (vs SDR 1,968,000).
 	wantRefused(t, "640x360 HDR under 1,391,999 cap", deploy.play(deploy.credential, map[string]any{
 		"titleId": pqTitle, "versionId": pqVersion, "renditionId": "re-encoded-hevc-hdr10-640x360",
 		"maxBitrate": 1_391_999, "device": fullDevice,
@@ -220,7 +221,7 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	if cappedHDR.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
 		t.Errorf("capped HDR rendition = %v", cappedHDR.Rendition)
 	}
-	// D6: Stored plan at revision 5 (> planRevision 4) answers 503 WaitAgain on OpenLink.
+	// A stored plan at revision 5 (> planRevision 4) answers 503 WaitAgain on OpenLink.
 	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '5'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
 	if got := fetch(t, deploy.base, cappedHDR.Link, nil); got.status != http.StatusServiceUnavailable {
 		t.Errorf("fetching revision 5 plan = %d %s, want 503 WaitAgain", got.status, got.body)
@@ -228,7 +229,7 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	deploy.end(deploy.credential, cappedHDR.ID)
 }
 
-// D8: With prepare = 1080p enabled (both ready and on-demand), an explicit HDR
+// With prepare = 1080p enabled (both ready and on-demand), an explicit HDR
 // pick delivers HDR or an admission refusal, never swaps to the prepared SDR
 // rendition, and never calls SelectPrepared for it.
 func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
@@ -304,7 +305,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	}
 }
 
-// D9: Failure memory is attributed per re-encode picture kind across both
+// Failure memory is attributed per re-encode picture kind across both
 // Play and getTitlePlayability, including bare "re-encoded" reports, expired
 // (>7 days) bare reports, and per-kind 10-second progress history rules.
 func TestHDRAndSDRFailureMemoryAreIsolatedPerPictureKind(t *testing.T) {
@@ -432,6 +433,35 @@ func TestHDRAndSDRFailureMemoryAreIsolatedPerPictureKind(t *testing.T) {
 		"titleId": titleID, "versionId": versionID, "device": bareFailed,
 	}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 
+	// After the app clears its old failure entry and a later normal playback
+	// succeeds (boundedFallback = false), the older boundedFallback marker must
+	// not stick: a fresh failure on SDR leaves HDR listed and playable.
+	var hdr3ok converted
+	deploy.decode(deploy.play(dev3, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": baseDevice,
+	}), http.StatusCreated, &hdr3ok)
+	deploy.report(dev3, hdr3ok.ID, hdr3ok.StartMs+15_000)
+	deploy.end(dev3, hdr3ok.ID)
+
+	var sdr3fail converted
+	deploy.decode(deploy.play(dev3, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-640x360", "device": baseDevice,
+	}), http.StatusCreated, &sdr3fail)
+	deploy.report(dev3, sdr3fail.ID, sdr3fail.StartMs)
+	deploy.end(dev3, sdr3fail.ID)
+
+	if hasID(dev3, bareFailed, "re-encoded-640x360") {
+		t.Error("SDR still offered after fresh normal SDR failure")
+	}
+	if !hasID(dev3, bareFailed, "re-encoded-hevc-hdr10-640x360") {
+		t.Error("older boundedFallback marker stuck and withheld HDR after a later normal playback succeeded")
+	}
+	var hdr3retry converted
+	deploy.decode(deploy.play(dev3, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": bareFailed,
+	}), http.StatusCreated, &hdr3retry)
+	deploy.end(dev3, hdr3retry.ID)
+
 	// (e) Device 4 tests the per-kind 10 s progress history rule (cannotPlay without picture).
 	dev4 := deploy.signIn()
 	var hdr4 converted
@@ -465,9 +495,9 @@ func TestHDRAndSDRFailureMemoryAreIsolatedPerPictureKind(t *testing.T) {
 	defer conn.Close(context.Background())
 }
 
-// B2 & N6: A newer non-re-encode playback supersedes an older unprogressed
-// re-encode under a bare version-level cannotPlay (matching main), and
-// picture="as-it-is" on clean history leaves re-encodes untouched.
+// A newer non-re-encode playback supersedes an older unprogressed re-encode
+// under a bare version-level cannotPlay, and picture="as-it-is" on clean
+// history leaves re-encodes untouched.
 func TestNewerNonReencodeSupersedesStaleReencodeAndAsIsReportKeepsReencodes(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Supersede Tide (2020).mp4": clip(t, ".mp4", "navy", 720),
@@ -498,9 +528,9 @@ func TestNewerNonReencodeSupersedesStaleReencodeAndAsIsReportKeepsReencodes(t *t
 	}
 	deploy.end(deploy.credential, orig.ID)
 
-	// Step 3 (B2): Report version-level cannotPlay with picture omitted on the same
+	// Step 3: Report version-level cannotPlay with picture omitted on the same
 	// SDR-only device; the newer non-re-encode supersedes the stale unprogressed
-	// re-encode so automatic Play succeeds with a re-encode (201, matching main).
+	// re-encode so automatic Play succeeds with a re-encode (201).
 	named := with(browser, "cannotPlay", []map[string]any{{"versionId": versionID, "trackId": nil}})
 	var retried converted
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -508,7 +538,7 @@ func TestNewerNonReencodeSupersedesStaleReencodeAndAsIsReportKeepsReencodes(t *t
 	}), http.StatusCreated, &retried)
 	deploy.end(deploy.credential, retried.ID)
 
-	// N6: Fresh device with clean history reporting picture="as-it-is" keeps re-encodes untouched.
+	// A fresh device with clean history reporting picture="as-it-is" keeps re-encodes untouched.
 	dev2 := deploy.signIn()
 	asIsFailed := with(browser, "cannotPlay", []map[string]any{{"versionId": versionID, "trackId": nil, "picture": "as-it-is"}})
 	req, err := http.NewRequest(http.MethodPost, deploy.base+"/api/v1/titles/"+titleID+"/playability",

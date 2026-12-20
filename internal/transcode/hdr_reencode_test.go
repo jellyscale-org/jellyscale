@@ -89,36 +89,50 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 	}
 }
 
-// Prepared HDR live-grid re-encodes fail closed in Command instead of silently
-// rewriting presets or CRFs.
+// Prepared HDR live-grid re-encodes, subtitle burn-ins, and mismatched encoders
+// fail closed in Command instead of silently rewriting presets, CRFs, or filters.
 func TestPreparedHDRReencodeFailsClosedInCommand(t *testing.T) {
+	// Install the probe shim so Command can build a full command if a guard is
+	// missing, ensuring every fail-closed check can genuinely fail.
+	atZero.shim(t)
+	hdrLevels := map[string]int{"hevc": 120, "av1": 8}
 	for _, codec := range []string{"hevc", "av1"} {
 		t.Run(codec, func(t *testing.T) {
 			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
-				FramedHDR(1920, 1080, 120, "hevc", codec, playback.PQ)
+				FramedHDR(1920, 1080, hdrLevels[codec], "hevc", codec, playback.PQ)
 			s.Prepared = true
 			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, encoderFor(s), gpuDecode{})
-			if err == nil || cmd != nil {
-				t.Errorf("prepared %s HDR Command = (%v, %v), want error and nil cmd", codec, cmd, err)
+			if err == nil || cmd != nil || !strings.Contains(err.Error(), "prepared 10-bit HDR re-encode is not supported") {
+				t.Errorf("prepared %s HDR Command = (%v, %v), want prepared HDR error and nil cmd", codec, cmd, err)
 			}
 		})
 	}
-	// Burning subtitles into a 10-bit HDR re-encode fails closed until 10-bit overlay is implemented.
+	// Burning subtitles (text ASS or image overlay) into a 10-bit HDR re-encode
+	// fails closed until 10-bit overlay is implemented.
 	subIdx := 2
 	for _, codec := range []string{"hevc", "av1"} {
-		t.Run("subtitle/"+codec, func(t *testing.T) {
+		t.Run("subtitle-text/"+codec, func(t *testing.T) {
 			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160, Subtitle: &subIdx}.
-				FramedHDR(1920, 1080, 120, "hevc", codec, playback.PQ)
-			if cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), sampleASS, nil, encoderFor(s), gpuDecode{}); err == nil || cmd != nil {
-				t.Errorf("subtitled %s HDR Command = (%v, %v), want error and nil cmd", codec, cmd, err)
+				FramedHDR(1920, 1080, hdrLevels[codec], "hevc", codec, playback.PQ)
+			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), sampleASS, nil, encoderFor(s), gpuDecode{})
+			if err == nil || cmd != nil || !strings.Contains(err.Error(), "burning subtitles into a 10-bit HDR re-encode is not supported") {
+				t.Errorf("text-subtitled %s HDR Command = (%v, %v), want HDR subtitle error and nil cmd", codec, cmd, err)
+			}
+		})
+		t.Run("subtitle-image/"+codec, func(t *testing.T) {
+			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160, Subtitle: &subIdx}.
+				FramedHDR(1920, 1080, hdrLevels[codec], "hevc", codec, playback.PQ)
+			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", &playback.Stream{Index: subIdx}, encoderFor(s), gpuDecode{})
+			if err == nil || cmd != nil || !strings.Contains(err.Error(), "burning subtitles into a 10-bit HDR re-encode is not supported") {
+				t.Errorf("image-subtitled %s HDR Command = (%v, %v), want HDR subtitle error and nil cmd", codec, cmd, err)
 			}
 		})
 	}
 	// Passing x264 for an HDR spec also fails closed.
 	s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
 		FramedHDR(1920, 1080, 120, "hevc", "hevc", playback.PQ)
-	if cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, x264, gpuDecode{}); err == nil || cmd != nil {
-		t.Errorf("HDR spec with x264 encoder = (%v, %v), want error and nil cmd", cmd, err)
+	if cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, x264, gpuDecode{}); err == nil || cmd != nil || !strings.Contains(err.Error(), "HDR spec wants hevc encoder") {
+		t.Errorf("HDR spec with x264 encoder = (%v, %v), want encoder mismatch error and nil cmd", cmd, err)
 	}
 }
 
