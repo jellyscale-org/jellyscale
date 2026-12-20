@@ -218,15 +218,18 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		nearing = sample.warns(behindWarned != nil)
 		out.sample = sample
 
-		spent := incidentNow.used
-		var forgiven bool
-		incidentNow, forgiven = incidentNow.reported(clock, positionMs, reportInterval{
-			elapsed: clock.Sub(reportedAt),
-			advance: time.Duration(positionMs-lastReported) * time.Millisecond,
-			paused:  wasPaused || paused,
-		})
-		if forgiven {
-			out.forgiven = &spent
+		// A playback this report ends has nothing forgiven: its incident stays as it was.
+		if !fellBehind {
+			spent := incidentNow.used
+			var forgiven bool
+			incidentNow, forgiven = incidentNow.reported(clock, positionMs, reportInterval{
+				elapsed: clock.Sub(reportedAt),
+				advance: time.Duration(positionMs-lastReported) * time.Millisecond,
+				paused:  wasPaused || paused,
+			})
+			if forgiven {
+				out.forgiven = &spent
+			}
 		}
 	}
 

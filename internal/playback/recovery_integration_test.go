@@ -221,6 +221,36 @@ func TestAReEncodeFallingBehindWhileItsPlaybackWaitsOutAnIncidentIsNotEnded(t *t
 	}
 }
 
+// A playback that a report ends as fallen behind is over, and that report forgives
+// nothing: the incident stays on its row as it was and no recovery is logged as
+// forgiven, though the same report found a whole window played on at real time.
+func TestAReEncodeFallingBehindEndsItsPlaybackWithoutForgivingItsIncident(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Waiting Tide (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Waiting Tide"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 3_000)
+
+	// The report that finds the film spent warns and arms the end, which the next report carries out.
+	deploy.stillLive(playing.ID, position)
+	deploy.ageSpan(playing.ID)
+	// The incident is over and the viewer played on at real time for a window and a second since it, so
+	// a report that did not end the playback would forgive it.
+	deploy.sql(`UPDATE playbacks SET reported_at = clock_timestamp() - interval '10 seconds', reported_position_ms = $2::bigint - 10000,
+		incident_used_ms = 8000, incident_at = clock_timestamp() - interval '45 seconds',
+		healthy_since = clock_timestamp() - interval '41 seconds', healthy_from_ms = $2::bigint - 41000
+		WHERE id = $1::uuid`, playing.ID, position)
+
+	wantRefused(t, "the report that ends a conversion fallen behind", deploy.report(deploy.credential, playing.ID, position), http.StatusGone, "conversion-stopped", "play-again")
+	if kept := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_because = 'conversion-stopped' AND incident_used_ms = 8000
+		AND incident_at IS NOT NULL AND healthy_since IS NOT NULL AND healthy_from_ms IS NOT NULL`, playing.ID); kept != 1 {
+		t.Error("the playback that fell behind was not ended with its incident left as it was")
+	}
+	if strings.Contains(deploy.logs(), `"event":"reset"`) {
+		t.Error("the incident of a playback the report ended was logged as forgiven")
+	}
+}
+
 // A job whose ffmpeg stands still for its worker's stall limit is ended for no fault of the film's, and the viewer who
 // waited is given a fresh job that makes the piece: the player is told to ask again while it waits, its reports are
 // taken, and the playback lives at its place. The film is copied, so nothing says the stall is the film's, and no
