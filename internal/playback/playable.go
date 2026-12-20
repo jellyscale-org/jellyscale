@@ -6,7 +6,6 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
-	"jellyscale/internal/spec"
 )
 
 // DevicePlayable says whether a version plays on device from its ready facts
@@ -37,54 +36,6 @@ func deviceRenditions(device Device, version collection.Version, copies []collec
 		return nil, false
 	}
 	return renditionsFor(device, version, copies[at]), true
-}
-
-func (device Device) playsConverted(version collection.Version, found collection.Copy) bool {
-	picture := found.Reading.Picture
-	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil {
-		return false
-	}
-	if shownOverHLS(device, *picture) == "" {
-		return false
-	}
-	if !(spec.Source{Streams: found.Reading.Streams()}).CanCopyPicture() || len(found.Keyframes) == 0 {
-		return false
-	}
-	_, cut := spec.CopyLayout(found.Keyframes, found.VideoEndTicks-found.Keyframes[0])
-	return cut
-}
-
-func (device Device) reencodesPicture(version collection.Version, found collection.Copy) bool {
-	return device.reencodesPictureWithFailures(version, found, defaultReencodeFailures(device, version.ID))
-}
-
-func (device Device) reencodesPictureWithFailures(version collection.Version, found collection.Copy, failures reencodeFailures) bool {
-	picture := found.Reading.Picture
-	if picture == nil || !slices.Contains(device.Delivery, "hls") {
-		return false
-	}
-	if compatibility(picture) == 0 {
-		return false
-	}
-	if !reencodeLengthKnown(picture, version, found) {
-		return false
-	}
-	hasHDR := device.hasHDRReencode(*picture)
-	if !failures.withholds("h264", "sdr", hasHDR) {
-		if device.fitsAnyReencodeBox(*picture, "h264", "sdr") {
-			return true
-		}
-	}
-	if shown, _, ok := hdrReencodeTarget(*picture); ok {
-		for _, codec := range spec.HDRCodecs() {
-			if !failures.withholds(codec, shown, hasHDR) {
-				if device.fitsAnyReencodeBox(*picture, codec, shown) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // reencodeLengthKnown mirrors collection.PictureLength: a measured picture end

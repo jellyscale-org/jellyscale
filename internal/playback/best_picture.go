@@ -24,16 +24,42 @@ func deliveredBy(device Device, each candidate) delivered {
 	}
 }
 
+// criteria weigh two delivered pictures, in the order they are weighed: the
+// first on which they differ decides. Bitrate and bit depth are not weighed.
+var criteria = []struct {
+	name    string
+	compare func(left, right delivered) int
+}{
+	{"kept-picture", func(left, right delivered) int { return firstTrue(left.kept, right.kept) }},
+	{"hdr-before-sdr", func(left, right delivered) int { return firstTrue(left.hdr, right.hdr) }},
+	{"larger-picture", func(left, right delivered) int { return cmp.Compare(right.pixels, left.pixels) }},
+	{"file-as-it-is", func(left, right delivered) int { return firstTrue(left.asStored, right.asStored) }},
+}
+
 // compare is negative when left delivers the better original picture: kept
 // before re-encoded, then HDR before SDR, then the larger picture, then the file
-// as it is before a conversion. Bitrate and bit depth are not weighed.
+// as it is before a conversion.
 func (left delivered) compare(right delivered) int {
-	return cmp.Or(
-		firstTrue(left.kept, right.kept),
-		firstTrue(left.hdr, right.hdr),
-		cmp.Compare(right.pixels, left.pixels),
-		firstTrue(left.asStored, right.asStored),
-	)
+	for _, each := range criteria {
+		if order := each.compare(left, right); order != 0 {
+			return order
+		}
+	}
+	return 0
+}
+
+// decidedBy names the criterion that puts left ahead of right, "" when they
+// tie or right is ahead.
+func (left delivered) decidedBy(right delivered) string {
+	for _, each := range criteria {
+		if order := each.compare(left, right); order != 0 {
+			if order < 0 {
+				return each.name
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 func firstTrue(left, right bool) int {

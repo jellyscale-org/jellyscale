@@ -458,12 +458,12 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	device := request.Device
-	played, _ := defaultAudio(version)
-	shown, plays := device.playsAsItIs(version, each.copy, each.picks.audio)
-	if !plays || (picks.audio.ID != "" && unavailableBecause(device, version.ID, picks.audio, played.ID) != "") {
+	shown, why := device.fileFor(version, each.copy, each.picks)
+	if why != "" {
 		each.refusal = DeviceCannotPlay
 		return each
 	}
+	played, _ := defaultAudio(version)
 	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, picks.subtitle, played.ID) != "" {
 		each.offerWebVTT()
 	}

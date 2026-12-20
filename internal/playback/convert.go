@@ -148,6 +148,17 @@ type soundChoice struct {
 	silent         bool
 }
 
+// copyParams are the parameters of the copy that sends the choice's sound: the
+// track as it is when the device plays it, else encoded at the choice's rate.
+func (choice soundChoice) copyParams(sourceID string) spec.Params {
+	params := spec.Params{SourceID: sourceID, AudioIndex: choice.index, Copy: true,
+		VideoBitrate: spec.Unlimited - choice.encodeBitrate, AudioBitrate: choice.encodeBitrate}
+	if choice.copied {
+		params.AudioCodecs, params.MaxAudioChannels = []string{choice.track.Codec}, choice.track.Channels
+	}
+	return params
+}
+
 // soundSentOf names the sound actually sent: a copied track as it is, or the
 // codec and channels it was encoded to.
 func soundSentOf(sound collection.Track, copied, encodeCodec string, encodeChannels int) SoundSent {
@@ -239,23 +250,20 @@ type copySource struct {
 // copyOf says whether the version's picture can be copied over HLS to the
 // device, and from what; nil when it can't. A version the player failed on, a
 // copy whose own file failed, and a picture the engine can't copy never can.
+// The gates are the ones the plan lists (copyGate, copySourceOf); Play adds what
+// only it reads: the keyframe index as it is now, and whether converting the film
+// failed for the film's own reason.
 func (service *Service) copyOf(ctx context.Context, device Device, version collection.Version, found collection.Copy) (*copySource, error) {
-	picture := found.Reading.Picture
-	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil {
-		return nil, nil
-	}
-	shown := shownOverHLS(device, *picture)
-	if shown == "" {
+	shown, why := device.copyGate(version, found)
+	if why != "" {
 		return nil, nil
 	}
 	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, version.ID)
-	if err != nil || len(keyframes) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
-		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams(), Keyframes: keyframes, VideoEnd: end}
-	layout, cut := spec.CopyLayout(keyframes, end-keyframes[0])
-	if !cut || !source.CanCopy() {
+	cut, why := copySourceOf(version, found, shown, keyframes, end)
+	if why != "" {
 		return nil, nil
 	}
 	failure, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token)
@@ -267,7 +275,7 @@ func (service *Service) copyOf(ctx context.Context, device Device, version colle
 			"version", version.ID, "why", failure)
 		return nil, nil
 	}
-	return &copySource{source: source, keyframes: keyframes, end: end, layout: layout, picture: *picture, shown: shown}, nil
+	return cut, nil
 }
 
 // converts says whether the version plays on the device with its picture as it
@@ -285,12 +293,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 // the device can't play it.
 func (cut *copySource) conversion(device Device, version collection.Version, found collection.Copy, choice soundChoice, capWidth int) (*conversion, error) {
 	sound, hasSound := choice.track, choice.track.ID != ""
-	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: true,
-		VideoBitrate: spec.Unlimited - choice.encodeBitrate, AudioBitrate: choice.encodeBitrate}
-	if choice.copied {
-		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
-	}
-	made, err := spec.NewSpec(compact(version.ID), params, cut.source)
+	made, err := spec.NewSpec(compact(version.ID), choice.copyParams(compact(found.ID)), cut.source)
 	if err != nil {
 		return nil, err
 	}

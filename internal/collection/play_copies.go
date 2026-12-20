@@ -37,8 +37,9 @@ type Copy struct {
 	// reading does not say.
 	PictureStartMs int64
 	// Keyframes is the version's keyframe index on its clock when the reading
-	// kept one; nil otherwise. Playability uses it to tell whether the picture
-	// can be copied unchanged over HLS.
+	// kept one and stored where its picture ends, as KeyframeIndex has it; nil
+	// otherwise. Playability uses it to tell whether the picture can be copied
+	// unchanged over HLS.
 	Keyframes []int64
 	// Peak is how heavy the film's heaviest four seconds are. A reading that
 	// has none, as until it is read again or when its file has no index to
@@ -72,7 +73,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
 			`+peakSQL+`,
 			tracks,
-			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read'
+			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read' AND video_end IS NOT NULL
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END,
 			state = 'held'
 		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
@@ -118,7 +119,7 @@ func PresentCopies(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]C
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
 			`+peakSQL+`,
 			tracks,
-			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read'
+			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read' AND video_end IS NOT NULL
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END
 		FROM checked_sources WHERE item_id = $1::uuid AND state = 'present' AND reading_state = 'read'
 		ORDER BY added_at, id`, titleID, lateBy.Milliseconds())

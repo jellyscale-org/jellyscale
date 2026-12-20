@@ -228,15 +228,15 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 // with MachinesTooSlow (NoWorkerHoldsIt && !Joining). Building only the primary
 // option keeps HDR wins from touching prepared SDR state.
 func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, maxBitrate int64) (*conversion, []reencodeOption, error) {
-	picture := found.Reading.Picture
-	if picture == nil || !slices.Contains(device.Delivery, "hls") || compatibility(picture) == 0 {
+	// The gate the plan lists, asked before the failures are read from the database.
+	if device.reencodeFact(version, found) != "" {
 		return nil, nil, nil
 	}
 	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, device, version.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	options := automaticReencodeOptions(device, *picture, maxBitrate, failures)
+	options := automaticReencodeOptions(device, *found.Reading.Picture, maxBitrate, failures)
 	if len(options) == 0 {
 		return nil, nil, nil
 	}
@@ -714,9 +714,10 @@ func (device Device) reencodeFrameFor(picture media.Picture, capWidth, capHeight
 }
 
 // fitReencodeLevel fits picture into maxWidth×maxHeight at a level at most
-// maxLevel (0 for none). When maxLevel rejects the largest box, it steps down
-// through smaller engine boxes for codec so automatic selection matches
-// playability's level-gated renditions.
+// maxLevel (0 for none). When the largest box does not fit, whether maxLevel
+// rejects it or no engine level holds it at this frame rate, it steps down
+// through smaller engine boxes for codec so automatic selection matches the
+// sizes the menu lists.
 func fitReencodeLevel(picture media.Picture, codec string, frameRate float64, maxWidth, maxHeight, maxLevel int) (width, height, level int, ok bool) {
 	try := func(limW, limH int) (int, int, int, bool) {
 		w, h := spec.FittedFor(codec, picture.Width, picture.Height, picture.SampleAspectRatio, limW, limH)
@@ -731,9 +732,6 @@ func fitReencodeLevel(picture media.Picture, codec string, frameRate float64, ma
 	}
 	if w, h, lvl, fits := try(maxWidth, maxHeight); fits {
 		return w, h, lvl, true
-	}
-	if maxLevel <= 0 {
-		return 0, 0, 0, false
 	}
 	for _, box := range spec.BoxesFor(codec) {
 		if (maxWidth > 0 && box.Width > maxWidth) || (maxHeight > 0 && box.Height > maxHeight) {
