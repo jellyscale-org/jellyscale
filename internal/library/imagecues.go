@@ -29,6 +29,8 @@ import (
 const (
 	mkvCluster           = 0x1F43B675
 	mkvClusterTimestamp  = 0xE7
+	mkvCRC32             = 0xBF // Which ffmpeg writes first in every cluster.
+	mkvVoid              = 0xEC
 	mkvBlockGroup        = 0xA0
 	mkvBlock             = 0xA1
 	mkvSimpleBlock       = 0xA3

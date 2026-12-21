@@ -35,6 +35,7 @@ type mkvSpec struct {
 	dangling   bool // or names Cues beyond the file.
 	encoding   []byte
 	unknown    bool // The Segment's size is not declared.
+	leading    bool // Each cluster opens with a CRC-32 and a Void, before its Timestamp.
 }
 
 // sparse is a video block too big for the reads that find a subtitle block to run
@@ -96,6 +97,9 @@ func walkFile(t *testing.T, spec mkvSpec) walkLayout {
 	for first := 0; first < len(spec.events); first += perCluster {
 		group := spec.events[first:min(first+perCluster, len(spec.events))]
 		body := mkvEl(mkvClusterTimestamp, mkvUint4(group[0].ms))
+		if spec.leading {
+			body = append(append(mkvEl(mkvCRC32, make([]byte, 4)), mkvEl(mkvVoid)...), body...)
+		}
 		for _, event := range group {
 			rel := int16(event.ms - group[0].ms)
 			payload := event.payload
@@ -187,6 +191,25 @@ func TestWalkImagePacketsReadsTheTrackInOrder(t *testing.T) {
 				t.Errorf("read %d bytes of a file of %d: the walk is not by ranges", stats.Bytes, len(file))
 			}
 		})
+	}
+}
+
+// ffmpeg writes a CRC-32 in front of the Timestamp of every cluster it muxes.
+func TestWalkImagePacketsReadsClustersThatOpenWithACRC(t *testing.T) {
+	events := walkEvents(10)
+	file := walkFile(t, mkvSpec{events: events, perCluster: 3, leading: true, videoBytes: sparse}).file
+	var got []int64
+	_, err := walkOf(t.Context(), walkTrack(t, file), &countingRangeStore{data: file, etag: "v1"}, len(file), func(packet ImagePacket) error {
+		got = append(got, packet.PtsMs)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, event := range events {
+		if i >= len(got) || got[i] != int64(event.ms) {
+			t.Fatalf("walked packets at %v ms, want those of %d events from %d ms", got, len(events), events[0].ms)
+		}
 	}
 }
 

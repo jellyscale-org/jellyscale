@@ -454,18 +454,30 @@ func (t ImageTrack) readPoints(ctx context.Context, s store.Store, object store.
 	return out, nil
 }
 
-// clusterSteps reads the Timestamp a cluster opens with from the bytes at its
-// start, header bytes long before its first child: -1 if they hold none.
+// clusterSteps reads the Timestamp of a cluster from the bytes at its start,
+// header bytes long before its first child. A muxer may put a CRC-32 or a Void
+// before the Timestamp, and ffmpeg puts the CRC-32 there in every cluster: -1 if
+// the bytes hold no Timestamp after those.
 func clusterSteps(cluster []byte, header int64) int64 {
-	if header >= int64(len(cluster)) {
-		return -1
+	for header < int64(len(cluster)) {
+		id, idHeader, size, ok := ebml(cluster[header:])
+		end := header + idHeader + size
+		if !ok || size < 0 || end > int64(len(cluster)) {
+			return -1
+		}
+		switch id {
+		case mkvCRC32, mkvVoid:
+			header = end
+		case mkvClusterTimestamp:
+			if size < 1 || size > 7 {
+				return -1
+			}
+			return int64(ebmlUint(cluster[header+idHeader : end]))
+		default:
+			return -1
+		}
 	}
-	id, idHeader, size, ok := ebml(cluster[header:])
-	end := header + idHeader + size
-	if !ok || id != mkvClusterTimestamp || size < 1 || size > 7 || end > int64(len(cluster)) {
-		return -1
-	}
-	return int64(ebmlUint(cluster[header+idHeader : end]))
+	return -1
 }
 
 // Both range passes and every lookback batch share these allowances.

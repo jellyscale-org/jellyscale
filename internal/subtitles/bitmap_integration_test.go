@@ -32,6 +32,9 @@ func TestMain(m *testing.M) {
 	if cachedMultiWindowDir != "" {
 		_ = os.RemoveAll(cachedMultiWindowDir)
 	}
+	if filmCacheDir != "" {
+		_ = os.RemoveAll(filmCacheDir)
+	}
 	os.Exit(code)
 }
 
