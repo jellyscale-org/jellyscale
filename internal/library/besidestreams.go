@@ -1,6 +1,11 @@
 package library
 
-import "jellyscale/internal/media"
+import (
+	"strconv"
+	"strings"
+
+	"jellyscale/internal/media"
+)
 
 // BesideReadError is a read of a file beside a film, asked for at one version,
 // that failed. If the file changed it is that file which is checked again, and
@@ -21,15 +26,41 @@ func BesideColumn(copies string) string {
 	return `(SELECT jsonb_agg(jsonb_build_object(
 			'usable', s.checked_token IS NOT NULL AND r.state IS NOT DISTINCT FROM 'read'
 				AND EXISTS (SELECT 1 FROM checked_sources checked WHERE checked.id = s.media_source_id),
-			'numbers', s.numbers, 'reading', r.tracks) ORDER BY s.key)
+			'trackList', r.track_list_id, 'numbers', s.numbers, 'reading', r.tracks) ORDER BY s.key)
 		FROM side_files s LEFT JOIN readings r ON r.id = s.reading_id WHERE s.media_source_id = ` + copies + `.id)`
 }
 
 // Besides are the files beside one copy, as BesideColumn gives them.
 type Besides []struct {
-	Usable  bool           `json:"usable"`
-	Numbers []int          `json:"numbers"`
-	Reading *media.Reading `json:"reading"`
+	Usable    bool           `json:"usable"`
+	TrackList string         `json:"trackList"`
+	Numbers   []int          `json:"numbers"`
+	Reading   *media.Reading `json:"reading"`
+}
+
+// TextTrack is the text subtitle beside the copy that a track identity names,
+// under the number the engine knows it by. A track of another kind, one in a
+// file that can't be used now, and one the identity doesn't name are none: they
+// are listed, and never delivered. A text subtitle that can't be read is found,
+// marked so.
+func (files Besides) TextTrack(id string) (media.Track, bool) {
+	list, at, found := strings.Cut(id, ".")
+	position, err := strconv.Atoi(at)
+	if !found || err != nil || position < 0 {
+		return media.Track{}, false
+	}
+	for _, file := range files {
+		if !file.Usable || file.Reading == nil || file.TrackList != list || position >= min(len(file.Reading.Tracks), len(file.Numbers)) {
+			continue
+		}
+		track := file.Reading.Tracks[position]
+		if track.Kind != "subtitle" || !track.Text {
+			return media.Track{}, false
+		}
+		track.Index = file.Numbers[position]
+		return track, true
+	}
+	return media.Track{}, false
 }
 
 // Streams are the tracks beside the copy that the engine is given, under the

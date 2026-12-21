@@ -126,7 +126,8 @@ const (
 	webVTTPlanRevision     = 3 // Adds a separately served WebVTT track.
 	hdrPlanRevision        = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
 	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
-	planRevision           = 6 // Adds prepared 10-bit HDR re-encode specs.
+	preparedPlanRevision   = 6 // Adds prepared 10-bit HDR re-encode specs.
+	planRevision           = 7 // Adds a WebVTT track read from a subtitle file beside the film.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -145,7 +146,7 @@ type Plan struct {
 	CopyID  string                `json:"copyId,omitempty"`
 	StartMs int64                 `json:"startMs,omitempty"`
 	Streams map[string]PlanStream `json:"streams,omitempty"`
-	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy.
+	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
 	// Reencoded says the picture is an encode, not the film's own. The history
 	// rule of a device that failed on a re-encode reads it.
 	Reencoded bool `json:"reencoded,omitempty"`
@@ -444,6 +445,9 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 	if at < 0 {
 		each.refusal = NotReady
 		return each
+	}
+	if holding := copyHolding(copies, version.ID, picks); holding >= 0 {
+		at = holding
 	}
 	if copies[at].Held {
 		each.refusal = FilmGone
@@ -1019,6 +1023,10 @@ func planOf(chosen candidate, started Started) Plan {
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
 	if chosen.webVTT != nil {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
+		if chosen.picks.subtitle.Beside {
+			// An older build reads the number as a track of the film's own file.
+			plan.Revision = planRevision
+		}
 	}
 	converted := chosen.conversion
 	if converted == nil {
@@ -1027,11 +1035,11 @@ func planOf(chosen candidate, started Started) Plan {
 	if converted.made.HDRReencode() {
 		switch {
 		case converted.made.Prepared:
-			plan.Revision = planRevision
+			plan.Revision = max(plan.Revision, preparedPlanRevision)
 		case converted.made.AboveHD():
-			plan.Revision = hdrAboveHDPlanRevision
+			plan.Revision = max(plan.Revision, hdrAboveHDPlanRevision)
 		default:
-			plan.Revision = hdrPlanRevision
+			plan.Revision = max(plan.Revision, hdrPlanRevision)
 		}
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs

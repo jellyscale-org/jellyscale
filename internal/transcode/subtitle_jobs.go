@@ -131,38 +131,82 @@ func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets sto
 }
 
 // OpenWebVTT opens the pinned copy's text track, using the existing shared
-// extraction pass on a cache miss. The send can outlive the wait for the job.
+// extraction pass on a cache miss. A text subtitle file beside the film is
+// opened from the job of its own, which reads that file and never the film. The
+// send can outlive the wait for the job.
 func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, token string, index int) (io.ReadCloser, error) {
 	sources := library.Sources{Pool: jobs.Pool, Made: jobs.SegmentsURI}
 	source, found, err := sources.Source(waiting, titleID, copyID)
 	if err != nil {
 		return nil, err
 	}
-	if !found || source.ETag != token || !slices.Contains(subtitles.TextTracks(source), index) {
+	if !found || source.ETag != token {
 		return nil, ErrUnreadable
 	}
-	key := subtitles.WebVTTKey(source, index)
-	body, _, err := jobs.Segments.Open(sending, key, 0, "")
+	if file, beside := subtitles.External(source, index); beside {
+		if !file.IsTextSubtitleStream {
+			return nil, ErrUnreadable
+		}
+		return jobs.openBesideWebVTT(waiting, sending, titleID, source, index)
+	}
+	if !slices.Contains(subtitles.TextTracks(source), index) {
+		return nil, ErrUnreadable
+	}
+	body, err := jobs.openStoredWebVTT(waiting, sending, source, index)
 	if !errors.Is(err, store.ErrNotFound) {
 		return body, err
-	}
-	// A bundle stored without its WebVTT, or whose WebVTT was removed, still holds the text: no film read.
-	track, found, err := subtitles.Read(waiting, jobs.Segments, subtitles.Key(source, index))
-	if err != nil {
-		return nil, err
-	}
-	if found {
-		return io.NopCloser(strings.NewReader(track.VTT)), nil
 	}
 	job := subtitleJob{Key: subtitles.PassKey(source), Kind: "track", Item: titleID, Source: source.ID, Index: index}
 	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
 		return nil, err
 	}
-	body, _, err = jobs.Segments.Open(sending, key, 0, "")
+	body, _, err = jobs.Segments.Open(sending, subtitles.WebVTTKey(source, index), 0, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, ErrUnreadable
 	}
 	return body, err
+}
+
+// openBesideWebVTT opens the WebVTT of the text subtitle file beside the film that
+// stream index of source is. The file has a job of its own, which stores the result
+// or fails: a result that is missing once the job is done was lost since, which is
+// no fault of the file, and the job runs again once it is old enough (enqueueJob).
+func (jobs *Jobs) openBesideWebVTT(waiting, sending context.Context, titleID string, source media.Source, index int) (io.ReadCloser, error) {
+	body, err := jobs.openStoredWebVTT(waiting, sending, source, index)
+	if !errors.Is(err, store.ErrNotFound) {
+		return body, err
+	}
+	if subtitles.Unreadable(source, index) {
+		return nil, fmt.Errorf("%w: ffmpeg could not extract it", ErrUnreadable)
+	}
+	job := subtitleJob{Key: subtitles.Key(source, index), Kind: "track", Item: titleID, Source: source.ID, Index: index}
+	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
+		return nil, err
+	}
+	body, err = jobs.openStoredWebVTT(waiting, sending, source, index)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("%w: its result is missing", ErrJobFailed)
+	}
+	return body, err
+}
+
+// openStoredWebVTT opens the WebVTT that a job stored for text track index of
+// source, with the send's context. A bundle stored without its WebVTT, or whose
+// WebVTT was removed (a worker from before it was stored left only the bundle),
+// still holds the text: no film read. A track with neither is store.ErrNotFound.
+func (jobs *Jobs) openStoredWebVTT(waiting, sending context.Context, source media.Source, index int) (io.ReadCloser, error) {
+	body, _, err := jobs.Segments.Open(sending, subtitles.WebVTTKey(source, index), 0, "")
+	if !errors.Is(err, store.ErrNotFound) {
+		return body, err
+	}
+	track, found, err := subtitles.Read(waiting, jobs.Segments, subtitles.Key(source, index))
+	switch {
+	case err != nil:
+		return nil, err
+	case !found:
+		return nil, store.ErrNotFound
+	}
+	return io.NopCloser(strings.NewReader(track.VTT)), nil
 }
 
 // FetchSup makes sure PGS track index of src is in the asset store as a .sup

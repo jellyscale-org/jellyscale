@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 )
 
@@ -48,6 +49,8 @@ type Copy struct {
 	Reading media.Reading
 	// Held is a copy that is missing but still listed: it can't be played.
 	Held bool
+	// Besides are the files beside the copy, and whether each may be used now.
+	Besides library.Besides
 }
 
 // lateBy is how much later than its file's clock a picture must start to be late.
@@ -75,21 +78,33 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 			tracks,
 			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read' AND video_end IS NOT NULL
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END,
-			state = 'held'
+			state = 'held',
+			`+library.BesideColumn("checked_sources")+`
 		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
 		ORDER BY state = 'held', added_at, id`, titleID, lateBy.Milliseconds())
 	if err != nil {
 		return nil, nil, err
 	}
 	var found Copy
-	var tracks []byte
+	var tracks, besides []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
 		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs,
-		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes, &found.Held}, func() error {
+		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes, &found.Held, &besides}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
 			return nil
+		}
+		// A copy with no file beside it has none, and one whose files do not decode
+		// is played without them: the film does not depend on them, and what part of
+		// them decoded is not to be trusted.
+		if besides != nil {
+			var files library.Besides
+			if err := json.Unmarshal(besides, &files); err != nil {
+				slog.Warn("the files beside a film do not decode", "reading", each.VersionID, "error", err)
+			} else {
+				each.Besides = files
+			}
 		}
 		copies = append(copies, each)
 		return nil
