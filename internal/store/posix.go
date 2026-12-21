@@ -300,6 +300,7 @@ func (location *Posix) Stat(ctx context.Context, key string) (object Object, err
 type openFile struct {
 	file   *os.File
 	object Object
+	info   fs.FileInfo
 }
 
 // Open reads key from an offset to the end the file has when it is opened.
@@ -348,7 +349,7 @@ func (location *Posix) openAt(root *os.Root, key string, from int64, version str
 		file.Close()
 		return openFile{}, err
 	}
-	return openFile{file, diskObject(key, opened)}, nil
+	return openFile{file, diskObject(key, opened), opened}, nil
 }
 
 // diskBody reads an open file, each read bounded.
@@ -464,7 +465,7 @@ func createInDir(ctx context.Context, root *os.Root, dir string) (openFile, erro
 			name := path.Join(dir, tempPrefix+rand.Text())
 			var file *os.File
 			if file, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
-				return openFile{file, Object{Key: name}}, nil
+				return openFile{file: file, object: Object{Key: name}}, nil
 			}
 		}
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrExist) {

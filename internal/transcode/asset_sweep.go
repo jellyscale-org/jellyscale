@@ -41,12 +41,12 @@ type listing struct {
 }
 
 // sweepAssets removes from the made location what no version of any file needs:
-// the subtitle text, .sup copies, stored image tracks, fonts manifest and
-// chapter pictures of a file that was removed (its item deleted) or
-// of the previous version of a changed file, and the fonts that no remaining
-// manifest names. The location is listed once, then Postgres is read (a handful
-// of queries, however many films), and only then is anything removed: a sweep
-// that cannot do both removes nothing.
+// the subtitle text, .sup copies, stored image tracks, bitmap cue manifests and
+// window packs, fonts manifest and chapter pictures of a file that was removed
+// (its item deleted) or of the previous version of a changed file, and the fonts
+// that no remaining manifest names. The location is listed once, then Postgres is
+// read (a handful of queries, however many films), and only then is anything
+// removed: a sweep that cannot do both removes nothing.
 func (w *Worker) sweepAssets(ctx context.Context) {
 	made := w.Sources.Made
 	locks := &assetLocks{pool: w.Pool}
@@ -122,6 +122,8 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 			state.keep[subtitles.WebVTTKey(src, stream.Index)] = true
 			state.keep[subtitles.SupKey(src, stream.Index)] = true
 			state.keep[subtitles.ImageKey(src, stream.Index)] = true
+			state.keep[subtitles.BitmapManifestKey(src, stream.Index)] = true
+			state.keep[subtitles.BitmapWindowPrefix(src, stream.Index)] = true
 		}
 		state.keep[subtitles.FontsKey(src.ID, src.ETag)] = true
 		state.keep[library.ChapterDir(src.ID, src.ETag)] = true
@@ -206,7 +208,40 @@ func jobPrefix(kind, source string) string {
 }
 
 func hasStemExt(name, ext string) bool {
-	return len(name) > len(ext) && strings.HasSuffix(name, ext)
+	return len(name) > len(ext) && !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ext)
+}
+
+func isBitmapManifestName(name string) bool {
+	return hasStemExt(name, ".bitmap.json")
+}
+
+func isBitmapPackName(name string) bool {
+	stem, ok := strings.CutSuffix(name, ".pack")
+	if !ok || strings.HasPrefix(stem, ".") {
+		return false
+	}
+	prefix, winStr, ok := strings.Cut(stem, ".win.")
+	if !ok || prefix == "" || winStr == "" {
+		return false
+	}
+	if len(winStr) > 1 && winStr[0] == '0' {
+		return false
+	}
+	for i := range len(winStr) {
+		if winStr[i] < '0' || winStr[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func bitmapPackPrefix(key string) string {
+	dir, name := path.Split(key)
+	if !isBitmapPackName(name) {
+		return ""
+	}
+	prefix, _, _ := strings.Cut(name, ".win.")
+	return dir + prefix + ".win."
 }
 
 // canonicalID says whether s is an id spelled as the server writes one: lower
@@ -224,6 +259,8 @@ func canonicalID(s string) bool {
 func assetKind(key string) string {
 	parts := strings.Split(key, "/")
 	switch {
+	case len(parts) == 4 && parts[0] == "subtitles" && canonicalID(parts[1]) && parts[2] != "" && (isBitmapManifestName(parts[3]) || isBitmapPackName(parts[3])):
+		return "bitmap"
 	case len(parts) == 4 && parts[0] == "subtitles" && canonicalID(parts[1]) && parts[2] != "" && (hasStemExt(parts[3], ".json") || hasStemExt(parts[3], ".vtt")):
 		return "subtitles"
 	case len(parts) == 4 && parts[0] == "subtitles" && canonicalID(parts[1]) && parts[2] != "" && hasStemExt(parts[3], ".sup"):
@@ -272,6 +309,10 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 			if !current[path.Dir(object.Key)] {
 				remove = append(remove, object)
 			}
+		case "bitmap":
+			if !current[object.Key] && !current[bitmapPackPrefix(object.Key)] {
+				remove = append(remove, object)
+			}
 		default:
 			if current[object.Key] {
 				if kind == "manifests" {
@@ -292,8 +333,8 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 	}
 	if w.Log != nil {
 		w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
-			"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"], "stills", removed["stills"],
-			"pictures", removed["pictures"], "unknown", unknown)
+			"bitmap", removed["bitmap"], "fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"],
+			"stills", removed["stills"], "pictures", removed["pictures"], "unknown", unknown)
 	}
 	return failure
 }
@@ -389,7 +430,7 @@ func assetOwner(key, kind string) string {
 		return parts[2]
 	case "fonts":
 		return "fonts"
-	case "subtitles", "sup", "tracks", "manifests", "chapters":
+	case "subtitles", "sup", "tracks", "bitmap", "manifests", "chapters":
 		if len(parts) < 2 {
 			return ""
 		}
@@ -572,8 +613,13 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	}
 	src.Streams = append(reading.Streams(), besideStreams...)
 	for _, stream := range src.Streams {
-		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.WebVTTKey(src, stream.Index) ||
-			key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
+		if stream.Type != "Subtitle" {
+			continue
+		}
+		if key == subtitles.Key(src, stream.Index) || key == subtitles.WebVTTKey(src, stream.Index) ||
+			key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index) ||
+			key == subtitles.BitmapManifestKey(src, stream.Index) ||
+			bitmapPackPrefix(key) == subtitles.BitmapWindowPrefix(src, stream.Index) {
 			return true, nil
 		}
 	}
