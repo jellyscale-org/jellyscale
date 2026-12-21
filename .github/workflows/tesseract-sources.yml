@@ -1,0 +1,38 @@
+name: Tesseract Sources
+
+# The OCR engine is built from sources pinned in the Dockerfile, which Dependabot
+# cannot see. This fails when upstream has a newer release or language-data
+# commit, so that the pins are reviewed and moved.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  newer-upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compare the pins with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          check() {
+            pinned=$(sed -n "s/^ARG $2=//p" Dockerfile)
+            if [ "$pinned" = "$3" ]; then
+              echo "$1 $pinned is the latest"
+            else
+              echo "::error::$1 is pinned at $pinned and upstream has $3"
+              failed=1
+            fi
+          }
+          check Tesseract TESSERACT_VERSION "$(gh api repos/tesseract-ocr/tesseract/releases/latest --jq .tag_name)"
+          check Leptonica LEPTONICA_VERSION "$(gh api repos/DanBloomberg/leptonica/releases/latest --jq .tag_name)"
+          check "Tesseract language data" TESSDATA_COMMIT "$(gh api repos/tesseract-ocr/tessdata_fast/commits/HEAD --jq .sha)"
+          exit "$failed"
