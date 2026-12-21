@@ -134,7 +134,7 @@ The transcode counters, every role (each process counts the events it handles, f
 | `jellyscale_transcode_jobs_ended_total{result,cause}` | Transcode jobs that ended, by `result` (`done`, `failed`, `interrupted` for cut short, or `helper_left_behind`) and bounded `cause`; see below. |
 | `jellyscale_transcode_reaped_total{what}` | Recovery after a worker's liveness lock was gone: workers forgotten (`workers`) and jobs cut short (`jobs`). |
 | `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions and chapter-picture jobs running. |
-| `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled` (the client left, or asked for another segment while the request waited), `error`. |
+| `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled` (the client left, or the viewer asked for another segment than the request's), `error`. |
 | `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
 | `jellyscale_segment_requests_refused_total{reason}` | Requests refused: `stopped`, `no_worker`, `other_version`, `busy`. |
 | `jellyscale_copy_fallbacks_total` | Streams sent with their picture as it is that went on as an encode of the same codec, one per stream. |

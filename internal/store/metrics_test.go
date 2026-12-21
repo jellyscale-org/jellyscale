@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -298,25 +299,36 @@ func TestAPutCanceledWhileUploadingIsNotAnUploadFailure(t *testing.T) {
 			}
 			ctx, cancel := givingUp(giving.cause)
 			t.Cleanup(cancel)
+			// The counters are the process's, so a repeat of the test starts from where the last left them.
+			canceled := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled"))
+			failed := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed"))
+			uploads := uploadFailures(t, loc)
 			put := make(chan error, 1)
 			go func() { put <- remote.Put(ctx, "a/b.bin", bytes.NewReader(bytes.Repeat([]byte("z"), 4096))) }()
 			select {
 			case <-received:
 			case err := <-put:
 				t.Fatalf("the Put ended before the store had it: %v", err)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the store did not receive the Put")
 			}
 			cancel()
-			if err := <-put; !errors.Is(err, context.Canceled) {
-				t.Fatalf("a Put canceled while uploading returned %v, want context.Canceled", err)
+			select {
+			case err := <-put:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("a Put canceled while uploading returned %v, want context.Canceled", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the Put did not end when its caller gave up")
 			}
-			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled")); got != 1 {
-				t.Errorf("canceled put requests = %v, want 1", got)
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled")) - canceled; got != 1 {
+				t.Errorf("canceled put requests rose by %v, want 1", got)
 			}
-			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed")); got != 0 {
-				t.Errorf("failed put requests = %v, want 0", got)
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed")) - failed; got != 0 {
+				t.Errorf("failed put requests rose by %v, want 0", got)
 			}
-			if got := uploadFailures(t, loc); got != 0 {
-				t.Errorf("upload failures = %v, want 0", got)
+			if got := uploadFailures(t, loc) - uploads; got != 0 {
+				t.Errorf("upload failures rose by %v, want 0", got)
 			}
 		})
 	}
@@ -344,14 +356,19 @@ func TestRequestResultsSetACallersCancellationApartFromFailures(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			loc := "metrics-results-" + t.Name()
+			results := []string{"ok", "not_found", "failed", "canceled"}
+			before := map[string]float64{} // The counters are the process's, so a repeat of the test starts from where the last left them.
+			for _, result := range results {
+				before[result] = counterValue(t, storeRequests.WithLabelValues(loc, c.operation, result))
+			}
 			countRequest(loc, c.operation, c.err)
-			for _, result := range []string{"ok", "not_found", "failed", "canceled"} {
+			for _, result := range results {
 				want := 0.0
 				if result == c.result {
 					want = 1
 				}
-				if got := counterValue(t, storeRequests.WithLabelValues(loc, c.operation, result)); got != want {
-					t.Errorf("%s %s requests = %v, want %v", c.operation, result, got, want)
+				if got := counterValue(t, storeRequests.WithLabelValues(loc, c.operation, result)) - before[result]; got != want {
+					t.Errorf("%s %s requests rose by %v, want %v", c.operation, result, got, want)
 				}
 			}
 		})

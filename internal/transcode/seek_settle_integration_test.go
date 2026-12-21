@@ -11,6 +11,7 @@ import (
 	"time"
 
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 // settleTimers are the clock of the wait a request makes for a viewer to stop seeking. Each wait takes a timer of its
@@ -99,6 +100,17 @@ func (s *seeker) jobAt(t *testing.T, viewer string, n int) int64 {
 	return id
 }
 
+func (s *seeker) liveJobs(t *testing.T, viewer string) int {
+	t.Helper()
+	return s.r.count(t, "SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state IN ('queued', 'running')", viewer)
+}
+
+// watches is whether the viewer's row names the job.
+func (s *seeker) watches(t *testing.T, viewer string, job int64) bool {
+	t.Helper()
+	return s.r.count(t, "SELECT count(*) FROM transcode_viewers WHERE play_session_id = $1 AND job_id = $2", viewer, job) == 1
+}
+
 func (s *seeker) state(t *testing.T, job int64) string {
 	t.Helper()
 	var state string
@@ -120,11 +132,17 @@ type ask struct {
 
 func (s *seeker) ask(t *testing.T, viewer string, n int) *ask {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	if err := s.j.Watch(ctx, s.r.viewer(viewer), s.r.hash, n); err != nil {
-		cancel()
+	if err := s.j.Watch(context.Background(), s.r.viewer(viewer), s.r.hash, n); err != nil {
 		t.Fatal(err)
 	}
+	return s.request(t, viewer, n)
+}
+
+// request is ask for a segment whose ask is already recorded, as the request is that reaches a replica after the
+// viewer's later asks.
+func (s *seeker) request(t *testing.T, viewer string, n int) *ask {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	a := &ask{n: n, cancel: cancel, done: make(chan struct{})}
 	t.Cleanup(func() {
 		cancel()
@@ -184,6 +202,42 @@ func (s *seeker) reached(t *testing.T, what string, waiting int, done func() boo
 	if len(s.timers.begun()) > waiting {
 		t.Fatalf("%s: a request was made to wait for the viewer to settle", what)
 	}
+}
+
+// gatedStore holds the next Stat of a key until it is let go, as a store that is slow to answer does.
+type gatedStore struct {
+	store.Store
+	mu      sync.Mutex
+	key     string
+	reached chan struct{}
+	release chan struct{}
+}
+
+// hold arms the gate for key. reached closes when a Stat of the key is held, and release lets it go on.
+func (g *gatedStore) hold(key string) (reached <-chan struct{}, release func()) {
+	held, let := make(chan struct{}), make(chan struct{})
+	g.mu.Lock()
+	g.key, g.reached, g.release = key, held, let
+	g.mu.Unlock()
+	return held, func() { close(let) }
+}
+
+func (g *gatedStore) Stat(ctx context.Context, key string) (store.Object, error) {
+	g.mu.Lock()
+	held, reached, release := key == g.key, g.reached, g.release
+	if held {
+		g.key = "" // Only the next Stat is held.
+	}
+	g.mu.Unlock()
+	if held {
+		close(reached)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return store.Object{}, ctx.Err()
+		}
+	}
+	return g.Store.Stat(ctx, key)
 }
 
 // A viewer who holds rewind down asks for one segment after another a few times a second, each behind the last, and
@@ -405,44 +459,176 @@ func TestASegmentStoredWhileTheViewerSettlesReplacesNoJob(t *testing.T) {
 	}
 }
 
-// Postgres going away as a request settles does not fail it: each of its two reads is made again when Postgres is
+// A request that joined the viewer's job and is still waiting when the viewer seeks away has that job replaced under
+// it. It starts nothing: the viewer is not where it asked, and the job it would replace is the one making what the
+// viewer waits on, whose own request would then replace it in turn.
+func TestARequestWhoseJobASeekReplacedStartsNothing(t *testing.T) {
+	s := newSeeker(t)
+	earlier := s.runningJob(t, psid(0), 521)
+	// The job reaches 523, so the request joins it and waits, and is not made to settle. Its row names the job again.
+	s.r.exec(t, "UPDATE transcode_viewers SET job_id = 0 WHERE play_session_id = $1", psid(0))
+	waiting := s.ask(t, psid(0), 523)
+	s.reached(t, "the request joining the viewer's job", 0, func() bool { return s.watches(t, psid(0), earlier) })
+
+	landing := s.ask(t, psid(0), 512)
+	s.settling(t, landing) <- time.Now()
+	if err := waiting.ended(t); !errors.Is(err, ErrSuperseded) {
+		t.Errorf("the request for segment 523, whose job the viewer's seek replaced, ended with %v, want it superseded", err)
+	}
+	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 2 || live != 1 || s.state(t, s.jobAt(t, psid(0), 512)) != "queued" {
+		t.Errorf("the viewer has %d jobs, %d of them live, want its earlier job and one at 512, which is live", jobs, live)
+	}
+	if landing.over() {
+		t.Errorf("the request for segment 512 ended with %v, want it waiting for its job", landing.err)
+	}
+}
+
+// A client that asks again for a segment it was told to ask again for has asked for it: it is the viewer's last ask, and
+// the request for the segment the viewer landed on is the one left behind. It ends the way the first did, and no job is
+// started over another for want of anyone asking.
+func TestAnotherAskForASupersededSegmentLeavesTheJobItReplacedAlone(t *testing.T) {
+	s := newSeeker(t)
+	s.runningJob(t, psid(0), 530)
+	first := s.ask(t, psid(0), 523)
+	fireFirst := s.settling(t, first)
+	landing := s.ask(t, psid(0), 512)
+	fireLanding := s.settling(t, landing)
+	fireFirst <- time.Now()
+	if err := first.ended(t); !errors.Is(err, ErrSuperseded) {
+		t.Fatalf("the request for segment 523 ended with %v, want it superseded", err)
+	}
+	fireLanding <- time.Now()
+	s.reached(t, "the job where the viewer landed", 2, func() bool { return s.jobsAt(t, psid(0), 512) == 1 })
+
+	again := s.ask(t, psid(0), 523)
+	s.settling(t, again) <- time.Now()
+	if err := landing.ended(t); !errors.Is(err, ErrSuperseded) {
+		t.Errorf("the request for segment 512, after the viewer asked for 523 again, ended with %v, want it superseded", err)
+	}
+	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 3 || live != 1 || s.state(t, s.jobAt(t, psid(0), 523)) != "queued" {
+		t.Errorf("the viewer has %d jobs, %d of them live, want one for each place it went and the last of them live", jobs, live)
+	}
+	if again.over() {
+		t.Errorf("the request for segment 523 asked for again ended with %v, want it waiting for its job", again.err)
+	}
+}
+
+// A request that finds nothing in the store as the viewer seeks on starts nothing when it has looked: the job the
+// viewer's later ask started meanwhile is the one making what the viewer waits on, on this replica or another.
+func TestASeekDuringARequestsLookAtTheStoreIsNotUndoneByIt(t *testing.T) {
+	s := newSeeker(t)
+	gate := &gatedStore{Store: s.j.Segments}
+	s.j.Segments = gate
+	s.runningJob(t, psid(0), 530)
+	request := s.ask(t, psid(0), 523)
+	fire := s.settling(t, request)
+	held, release := gate.hold(SegmentKey(s.r.hash, 523))
+	fire <- time.Now()
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the request did not look at the store again after it settled")
+	}
+
+	landing := s.ask(t, psid(0), 500)
+	s.settling(t, landing) <- time.Now()
+	s.reached(t, "the job where the viewer landed", 2, func() bool { return s.jobsAt(t, psid(0), 500) == 1 })
+	landed := s.jobAt(t, psid(0), 500)
+	release()
+	waitFor(t, "the request to end or the viewer's job at 500 to be replaced", 30*time.Second, func() bool { return request.over() || s.state(t, landed) != "queued" })
+	if !request.over() {
+		t.Fatalf("the request for segment 523 replaced the viewer's job at 500, where the viewer landed as it looked at the store: it is %s", s.state(t, landed))
+	}
+	if !errors.Is(request.err, ErrSuperseded) {
+		t.Errorf("the request for segment 523 ended with %v, want it superseded", request.err)
+	}
+	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 2 || live != 1 {
+		t.Errorf("the viewer has %d jobs, %d of them live, want its earlier job and the one at 500, which is live", jobs, live)
+	}
+}
+
+// A request the viewer has left behind that another viewer's job reaches joins nothing: joining would replace the
+// viewer's own job, as starting one does.
+func TestARequestTheViewerLeftBehindJoinsNoJobInPlaceOfItsOwn(t *testing.T) {
+	s := newSeeker(t)
+	s.runningJob(t, psid(1), 521) // Reaches 523.
+	if err := s.j.Watch(context.Background(), s.r.viewer(psid(0)), s.r.hash, 523); err != nil {
+		t.Fatal(err)
+	}
+	own := s.job(t, psid(0), 512) // The viewer asked for 523, and then for 512, where it has its job.
+	left := s.request(t, psid(0), 523)
+	waitFor(t, "the request to end or the viewer's job to be replaced", 30*time.Second, func() bool { return left.over() || s.state(t, own) != "queued" })
+	if !left.over() {
+		t.Fatalf("the request for segment 523, which the viewer left behind, joined another job and left the viewer's own %s", s.state(t, own))
+	}
+	if !errors.Is(left.err, ErrSuperseded) {
+		t.Errorf("the request for segment 523 ended with %v, want it superseded", left.err)
+	}
+	if state := s.state(t, own); state != "queued" {
+		t.Errorf("the viewer's job at 512 is %s, want it left queued", state)
+	}
+}
+
+// A viewer who is stopped while its request settles is refused as stopped, once, though it asked for another segment
+// before it was stopped.
+func TestAViewerStoppedAsItSettlesIsRefusedAsStopped(t *testing.T) {
+	s := newSeeker(t)
+	s.runningJob(t, psid(0), 530)
+	request := s.ask(t, psid(0), 523)
+	fire := s.settling(t, request)
+	s.settling(t, s.ask(t, psid(0), 512))
+	stopped := segmentRefused.WithLabelValues("stopped")
+	before := counterValue(t, stopped)
+	if err := s.j.Stop(context.Background(), s.r.user, psid(0), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	fire <- time.Now()
+	if err := request.ended(t); !errors.Is(err, ErrStopped) {
+		t.Errorf("the request for segment 523 ended with %v after the viewer was stopped, want it refused as stopped", err)
+	}
+	if got := counterValue(t, stopped) - before; got != 1 {
+		t.Errorf("%v stopped refusals counted, want 1", got)
+	}
+}
+
+// A placement judges a stopped viewer before it judges where the viewer asked last, so a viewer who is stopped is
+// refused as stopped, once, whatever it asked for before.
+func TestAStoppedViewersPlacementIsRefusedAsStoppedWhereverItAskedLast(t *testing.T) {
+	s := newSeeker(t)
+	s.job(t, psid(0), 512)
+	if err := s.j.Stop(context.Background(), s.r.user, psid(0), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	stopped := segmentRefused.WithLabelValues("stopped")
+	before := counterValue(t, stopped)
+	if _, _, err := s.j.ensure(context.Background(), s.r.spec, s.r.hash, psid(0), 523, 523); !errors.Is(err, ErrStopped) {
+		t.Errorf("a stopped viewer's placement for segment 523, after it asked for 512, ended with %v, want it refused as stopped", err)
+	}
+	if got := counterValue(t, stopped) - before; got != 1 {
+		t.Errorf("%v stopped refusals counted, want 1", got)
+	}
+}
+
+// Postgres going away as a request checks whether to settle does not fail it: the read is made again when Postgres is
 // back, as every other read a request waiting for a segment makes is, and the viewer's job is replaced as if it had not.
 func TestASeekSettlesThroughPostgresGoingAway(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		statement string
-		whileWait bool // The cut is for the read after the wait, so it is armed once the wait has begun.
-	}{
-		{"as it checks for a job to replace", "owner = $4 AND NOT reserved", false},
-		{"as it reads where the viewer is", "SELECT COALESCE((SELECT segment FROM transcode_viewers", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := newStack(t, 0)
-			timers := newSettleTimers()
-			st.jobs.QueueTimeout = time.Hour // No worker takes the viewer's job, and it stays live while the viewer seeks.
-			st.jobs.NewTimer = timers.newTimer
-			s := &seeker{r: st.r, j: st.jobs, timers: timers}
-			s.runningJob(t, psid(0), 530)
+	st := newStack(t, 0)
+	timers := newSettleTimers()
+	st.jobs.QueueTimeout = time.Hour // No worker takes the viewer's job, and it stays live while the viewer seeks.
+	st.jobs.NewTimer = timers.newTimer
+	s := &seeker{r: st.r, j: st.jobs, timers: timers}
+	s.runningJob(t, psid(0), 530)
 
-			var cut <-chan struct{}
-			if !tc.whileWait {
-				cut = st.replica.SeverOn(tc.statement)
-			}
-			a := s.ask(t, psid(0), 512)
-			fire := s.settling(t, a)
-			if tc.whileWait {
-				cut = st.replica.SeverOn(tc.statement)
-			}
-			fire <- time.Now()
-			waitFor(t, "a job at the segment the viewer landed on", 30*time.Second, func() bool { return a.over() || s.jobsAt(t, psid(0), 512) == 1 })
-			if a.over() {
-				t.Fatalf("the request ended with %v when Postgres went away, want it to go on and start a job at 512", a.err)
-			}
-			select {
-			case <-cut:
-			default:
-				t.Fatal("the proxy never saw the statement it was armed for, so Postgres was never away")
-			}
-		})
+	cut := st.replica.SeverOn("owner = $4 AND NOT reserved")
+	a := s.ask(t, psid(0), 512)
+	s.settling(t, a) <- time.Now()
+	waitFor(t, "a job at the segment the viewer landed on", 30*time.Second, func() bool { return a.over() || s.jobsAt(t, psid(0), 512) == 1 })
+	if a.over() {
+		t.Fatalf("the request ended with %v when Postgres went away, want it to go on and start a job at 512", a.err)
+	}
+	select {
+	case <-cut:
+	default:
+		t.Fatal("the proxy never saw the statement it was armed for, so Postgres was never away")
 	}
 }

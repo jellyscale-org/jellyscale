@@ -16,8 +16,8 @@ const seekSettle = 350 * time.Millisecond
 // for segments elsewhere, so that a viewer who seeks again and again starts one job, where it lands, and not one
 // at every stop. It waits only if the viewer has such a job and no live job would make segment n: a first request,
 // one that a job reaches or that joins another viewer's, and the init segment never wait. It reports whether it
-// waited, and ErrSuperseded if the viewer then asked for a segment that is not n or one just after it. It holds no
-// transaction or lock while it waits, so no other viewer waits with it.
+// waited. It holds no transaction or lock while it waits, so no other viewer waits with it. Whether the viewer has
+// moved on is judged where the request is placed, not here: see movedOn.
 func (j *Jobs) settle(ctx context.Context, hash string, viewer Viewer, n int) (waited bool, err error) {
 	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
 	live := `(` + queuedLiveSQL("", "$5", "$6") + ` OR (state = 'running' AND lease_expires_at > now()))`
@@ -45,22 +45,19 @@ func (j *Jobs) settle(ctx context.Context, hash string, viewer Viewer, n int) (w
 	defer stop()
 	select {
 	case <-fire:
+		return true, nil
 	case <-ctx.Done():
 		return true, ctx.Err()
 	}
+}
 
-	// Each request records the segment it asks for as it arrives, so the last of them is where the viewer is now. A
-	// job that starts at n reaches the segments after it, which are the next ones asked for in order.
-	var asked int
-	err = db.Retry(ctx, j.Pool, func() error {
-		return j.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT segment FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2), -1)`,
-			viewer.PlaySessionID, hash).Scan(&asked)
-	})
-	if err != nil {
-		return true, err
-	}
-	if asked >= 0 && (asked < n || asked >= n+catchUpSegments) {
-		return true, ErrSuperseded
-	}
-	return true, nil
+// movedOn is whether a viewer whose last ask is asked, or -1 if it has asked for none, has left behind a request for
+// segment n: its last ask is before n, or catchUpSegments or more after it, where a job started at n would not be. The
+// segments just after n are the next ones of that job's run, which a player asks for in order. Each request records
+// the segment it asks for as it arrives, so the last of them is where the viewer is now. A placement judges it under
+// the viewer's row, which no later ask can change until the placement is made, so a request left behind replaces no
+// job and joins none, however it came to be placed: after a wait, after the job it waited on was replaced, or after a
+// look at the store that a seek overtook.
+func movedOn(asked, n int) bool {
+	return asked >= 0 && (asked < n || asked >= n+catchUpSegments)
 }

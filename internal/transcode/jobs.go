@@ -43,8 +43,8 @@ var (
 	ErrTimeout = errors.New("timed out waiting for the segment")
 	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace AdmitAt waits.
 	ErrLockWaitExpired = errors.New("a worker's lock was not retaken within the wait")
-	// ErrSuperseded: the viewer asked for a segment elsewhere while this request waited for it to settle,
-	// so no job was started for this one. It is not a cancellation: the client may still be waiting.
+	// ErrSuperseded: the viewer's last ask is for a segment this request's job would not reach, so no job was
+	// started or joined for this request. It is not a cancellation: the client may still be waiting.
 	ErrSuperseded = errors.New("the viewer asked for another segment")
 )
 
@@ -1098,12 +1098,19 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// what this inserts.
 		var stopped bool
 		var userID, deviceID string
-		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id, job_id FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID, &watched)
+		asked := -1 // The viewer's last ask, which stays unknown without a row.
+		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id, job_id, segment FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID, &watched, &asked)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if stopped {
 			return refusedAsStopped()
+		}
+		// Whatever brought this request here, a wait, the end of its job or a slow store, the viewer may have asked
+		// elsewhere since, and a request it has left behind must replace no job of the viewer's and join none. The
+		// init segment and an early start are not asks for a place.
+		if n >= 0 && !early && movedOn(asked, n) {
+			return ErrSuperseded
 		}
 		// The init segment (n < 0) comes with any job's first segment. Prefer a
 		// viewer's own job over a helper when both cover n, while still joining a
