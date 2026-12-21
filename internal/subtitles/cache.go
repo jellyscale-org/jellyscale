@@ -1,11 +1,13 @@
 package subtitles
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path"
 	"regexp"
@@ -67,7 +69,8 @@ func hashOf(text string) string {
 }
 
 // Read finds the cached track. An object that doesn't parse counts as missing,
-// so extraction replaces it.
+// so extraction replaces it; a store that fails while the object is read is
+// that error, which says nothing of the object.
 func Read(ctx context.Context, assets store.Store, key string) (Track, bool, error) {
 	body, _, err := assets.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
@@ -77,7 +80,11 @@ func Read(ctx context.Context, assets store.Store, key string) (Track, bool, err
 		return Track{}, false, err
 	}
 	defer body.Close()
-	track, err := Decode(body)
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return Track{}, false, err
+	}
+	track, err := Decode(bytes.NewReader(data))
 	return track, err == nil, nil
 }
 
@@ -134,7 +141,7 @@ func Fill(ctx context.Context, src media.Source, films, assets store.Store, inde
 	if err != nil {
 		return err
 	}
-	return assets.Put(ctx, Key(src, index), track.Encode())
+	return putText(ctx, assets, src, index, track)
 }
 
 // DefaultStall is how long ffmpeg may make no progress, reading or writing,
