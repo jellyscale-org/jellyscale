@@ -133,7 +133,7 @@ The transcode counters, every role (each process counts the events it handles, f
 | `jellyscale_transcode_jobs_started_total` | Transcode jobs a worker began. |
 | `jellyscale_transcode_jobs_ended_total{result,cause}` | Transcode jobs that ended, by `result` (`done`, `failed`, `interrupted` for cut short, or `helper_left_behind`) and bounded `cause`; see below. |
 | `jellyscale_transcode_reaped_total{what}` | Recovery after a worker's liveness lock was gone: workers forgotten (`workers`) and jobs cut short (`jobs`). |
-| `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions and chapter-picture jobs running. |
+| `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions (a text derivation counts as one) and chapter-picture jobs running. |
 | `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled` (the client left, or the viewer asked for another segment than the request's), `error`. |
 | `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
 | `jellyscale_segment_requests_refused_total{reason}` | Requests refused: `stopped`, `no_worker`, `other_version`, `busy`. |
@@ -143,6 +143,8 @@ The transcode counters, every role (each process counts the events it handles, f
 | `jellyscale_transcode_check_opens_total{location,result}` | Made-store checks by a chunk check (`ok`, `not_found`, `failed`). |
 | `jellyscale_playback_fall_behind_total{cause}` | Converted playbacks ended because the film fell behind real time, by `machine` or `store`. |
 | `jellyscale_prepared_outcomes_total{outcome}` | Prepared rendition outcomes on this worker: `queued`, `ready`, `failed` or `preempted` (once per job or completion), and `budget_full` or `no_idle_worker` (once per prepare pass that waits). |
+| `jellyscale_text_derivations_total{path,result}` | Text derivations of a PGS subtitle track that ended, by `path` (`ranged`: the film's cue points led to the track; `fallback`: ffmpeg copied the track out; `none`: the run ended before it read the film) and `result` (`stored`; `refused` for the film's own sake, such as a damaged or cut-short film or too many cues lost; `canceled`; `failed`). |
+| `jellyscale_text_derivation_film_bytes_total{path}` | Bytes of films read to derive text, by `path` (`ranged` or `fallback`). |
 
 `cause` on `jellyscale_transcode_jobs_ended_total` is one of: `completed`, `viewers_left` (a helper cancelled because no viewer was left), `preempted` (a prepare job starved by the viewers' jobs), `store` (a store read or write failed other than a missing object, or the made location was too slow), `database` (Postgres was away, or aborted the job for another transaction's sake: a deadlock or serialization failure), `interrupted` (the job was given up as cut short), `stopped` (the worker or request stopped it), `worker` (the worker's own machine, or the first stall at a place that was not the film's), `film` (the film's data), or `other`. This metric gained the `cause` label so each `result` can have several series: queries or alerts that expect one series per `result` should aggregate with `sum by (result)` or filter on `cause`.
 
@@ -346,6 +348,8 @@ These manifests don't serve Octave Web. To serve it, run your Octave Web release
 ### The server image
 
 Every role runs the one image the repository's `Dockerfile` builds. A release publishes it for `linux/amd64` and `linux/arm64` as `ghcr.io/jellyscale-org/jellyscale:<version>`; the Intel VAAPI driver is in the `linux/amd64` image only ([GPU decode](#gpu-decode-optional)). Pin it by digest, never by tag, so every node runs the bytes you checked. Publishing a release does not by itself change which image is supported ([What you provide](#what-you-provide)).
+
+The image holds what a worker needs to read the text of a PGS subtitle track ([subtitles.md](../engine/subtitles.md#text-read-from-a-pgs-track)): Tesseract 5.5.6 at `/usr/local/bin/tesseract`, and the `tessdata_fast` packs for English, Spanish, German, French, Swedish, Finnish, Danish, Norwegian, Dutch, Italian and Portuguese in `/usr/local/share/tessdata`. The `Dockerfile` builds Tesseract and Leptonica 1.87.0 from upstream's releases and fetches the packs at one upstream commit, each checked by SHA-256: one static binary with no OpenMP, so one thread, no libcurl or libarchive, so it reads no URL or archive, and Leptonica without its image libraries. Together they add about 46 MB to the `linux/amd64` image, 38 MB of packs and an 8 MB binary. The `linux/arm64` binary is cross-compiled and was run only under emulation. Nothing moves the pins by itself: a weekly workflow, `tesseract-sources.yml`, fails when upstream has a newer release or pack commit, for a person to review.
 
 **From a release.** A tag `v<version>` publishes the image and attaches four files to that tag's GitHub Release:
 
