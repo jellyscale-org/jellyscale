@@ -3,12 +3,18 @@
 package playback_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"jellyscale/internal/media"
@@ -19,21 +25,64 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// pictured is an MKV with one sound track and three subtitle tracks: SubRip, then
+// picturedFilm is an MKV with one sound track and three subtitle tracks: SubRip, then
 // two picture subtitles, English, which a text track can be read from, and Japanese,
-// which none can.
-func pictured(t *testing.T) []byte {
-	t.Helper()
-	folder := t.TempDir()
-	text, pictures := filepath.Join(folder, "cues.srt"), filepath.Join(folder, "cues.sup")
-	writeText(t, text, "1\n00:00:00,100 --> 00:00:01,500\nwritten\n")
-	writeText(t, pictures, string(testenv.PGS(320, 180, testenv.Cue{Start: 0.2, End: 1.2, X: 10, Y: 10, W: 40, H: 20})))
-	return made(t, ".mkv",
+// which none can. Made once per run: its inputs are files, which the fixture cache
+// of testenv does not keep.
+var picturedFilm = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "jellyscale-playback-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	text, pictures, out := filepath.Join(dir, "cues.srt"), filepath.Join(dir, "cues.sup"), filepath.Join(dir, "film.mkv")
+	if err := os.WriteFile(text, []byte("1\n00:00:00,100 --> 00:00:01,500\nwritten\n"), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(pictures, testenv.PGS(320, 180, testenv.Cue{Start: 0.2, End: 1.2, X: 10, Y: 10, W: 40, H: 20}), 0o600); err != nil {
+		return nil, err
+	}
+	output, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y",
 		"-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=2", "-f", "lavfi", "-i", "sine=duration=2",
 		"-i", text, "-f", "sup", "-i", pictures, "-f", "sup", "-i", pictures,
 		"-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "3:s", "-map", "4:s",
 		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy",
-		"-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=eng", "-metadata:s:s:2", "language=jpn")
+		"-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=eng", "-metadata:s:s:2", "language=jpn", out).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg: %v: %s", err, output)
+	}
+	return os.ReadFile(out)
+})
+
+func pictured(t *testing.T) []byte {
+	t.Helper()
+	film, err := picturedFilm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return film
+}
+
+// reading is the reader of picture subtitles of a worker that finds the same words in
+// every picture, or none if text is empty, and counts the pictures it is given.
+type reading struct {
+	text  string
+	given atomic.Int64
+}
+
+func (*reading) Check(string) error { return nil }
+
+func (r *reading) Read(_ context.Context, _ string, pictures [][]byte) ([]string, error) {
+	r.given.Add(int64(len(pictures)))
+	return slices.Repeat([]string{r.text}, len(pictures)), nil
+}
+
+// answeredPlay is what a play answers of the film and its subtitles.
+type answeredPlay struct {
+	converted
+	SelectedSubtitleTrackID string
+	Subtitles               []answeredTrack
+	How                     map[string]any
 }
 
 // subtitleTrack is the id of the title's one version's subtitle track of the codec and
@@ -71,6 +120,9 @@ func (deploy *rig) planned(playbackID string) (copyID, token string) {
 // recognised is the text a worker reads from the English picture subtitle.
 const recognised = "WEBVTT\n\n00:00.200 --> 00:01.200\nrecognised words\n"
 
+// derivationJobs counts the jobs that read a text track from a picture subtitle.
+const derivationJobs = `SELECT count(*) FROM subtitle_jobs WHERE key LIKE '%.ocr%'`
+
 // The picture subtitle's stream in pictured: the picture, the sound, SubRip, then it.
 const englishPictureStream = 3
 
@@ -95,15 +147,9 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsSentAsWebVTTAtItsLink(t *test
 		t.Run(test.name, func(t *testing.T) {
 			deploy := *deploy
 			deploy.t = t
-			type answered struct {
-				converted
-				SelectedSubtitleTrackID string
-				Subtitles               []answeredTrack
-				How                     map[string]any
-			}
-			play := func(request map[string]any) answered {
+			play := func(request map[string]any) answeredPlay {
 				t.Helper()
-				var got answered
+				var got answeredPlay
 				deploy.decode(deploy.play(deploy.credential, with(request, "device", test.device)), http.StatusCreated, &got)
 				return got
 			}
@@ -121,7 +167,7 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsSentAsWebVTTAtItsLink(t *test
 				AND (plan->>'webVtt')::int = $3`, got.ID, playbacks.PlanRevision, englishPictureStream) != 1 {
 				t.Errorf("the plan stored for the playback is not the derived one of stream %d, of revision %d", englishPictureStream, playbacks.PlanRevision)
 			}
-			if jobs := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE key LIKE '%.ocr%'`); jobs != 0 {
+			if jobs := deploy.count(derivationJobs); jobs != 0 {
 				t.Errorf("a pick queued %d jobs to read the picture subtitle: only an ask for its link does", jobs)
 			}
 
@@ -135,7 +181,7 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsSentAsWebVTTAtItsLink(t *test
 			if text.status != http.StatusOK || text.header.Get("Content-Type") != "text/vtt" || string(text.body) != recognised {
 				t.Errorf("the link: %d %v %q, want the text the worker stored", text.status, text.header, text.body)
 			}
-			if jobs := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE key LIKE '%.ocr%'`); jobs != 0 {
+			if jobs := deploy.count(derivationJobs); jobs != 0 {
 				t.Errorf("an ask for text that is stored queued %d jobs", jobs)
 			}
 
@@ -183,4 +229,99 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsSentAsWebVTTAtItsLink(t *test
 			}
 		}
 	})
+}
+
+// The first ask for the link of a text track that has not been read yet has a
+// worker read the picture subtitle, and is answered with what it read; the ask
+// after it is answered from the store, and queues nothing.
+func TestTheFirstAskForATextTrackReadFromAPictureSubtitleIsAnsweredWithWhatAWorkerReadsAndTheNextFromTheStore(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Pictured Tide (2004).mkv": pictured(t)},
+		withOptions(rigOptions{pictures: &reading{text: "recognised words"}}))
+	titleID := deploy.filmID("Pictured Tide")
+	picked := deploy.subtitleTrack(titleID, "hdmv_pgs_subtitle", "eng") + ".ocr"
+	var got answeredPlay
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "subtitleTrackId": picked, "device": phone()}), http.StatusCreated, &got)
+	if jobs := deploy.count(derivationJobs); jobs != 0 {
+		t.Fatalf("the pick queued %d jobs to read the picture subtitle: only an ask for its link does", jobs)
+	}
+
+	var first []byte
+	for _, ask := range []string{"the first ask", "the ask after it"} {
+		text := fetch(t, deploy.base, got.in("subtitles/selected.vtt"), nil)
+		if text.status != http.StatusOK || text.header.Get("Content-Type") != "text/vtt" ||
+			!bytes.HasPrefix(text.body, []byte("WEBVTT")) || !bytes.Contains(text.body, []byte("recognised words")) {
+			t.Fatalf("%s: %d %v %q, want the words the worker read, as WebVTT", ask, text.status, text.header, text.body)
+		}
+		if first == nil {
+			first = text.body
+		} else if !bytes.Equal(text.body, first) {
+			t.Errorf("%s: %q, want the text of the first ask, from the store", ask, text.body)
+		}
+		if jobs := deploy.count(derivationJobs + ` AND kind = 'track' AND state = 'done'`); jobs != 1 {
+			t.Errorf("%s: %d jobs have read the picture subtitle, want the one the first ask queued", ask, jobs)
+		}
+		if jobs := deploy.count(derivationJobs); jobs != 1 {
+			t.Errorf("%s: %d jobs read the picture subtitle, want 1", ask, jobs)
+		}
+	}
+}
+
+// A text track that a worker finds nothing to read in is refused to its asks, for
+// good, and the picture subtitle it was to be read from stays listed and is
+// answered as it was: the failure is the text track's alone, so a pick of the text
+// track is still answered, with the link that is refused.
+func TestATextTrackThatAWorkerCanReadNothingFromAPictureSubtitleIsRefusedAndTheSubtitleStaysAsItWas(t *testing.T) {
+	reader := &reading{}
+	deploy := started(t, map[string][]byte{"Pictured Tide (2004).mkv": pictured(t)}, withOptions(rigOptions{pictures: reader}))
+	titleID := deploy.filmID("Pictured Tide")
+	english := deploy.subtitleTrack(titleID, "hdmv_pgs_subtitle", "eng")
+	picked := english + ".ocr"
+
+	// What the film says of its tracks, and what a Play says of its subtitles
+	// with no pick and with the picture subtitle picked as itself, which are
+	// refused or answered however the film's picture subtitles are.
+	shown := func() []string {
+		t.Helper()
+		answers := []string{asJSON(t, deploy.versions(titleID))}
+		for _, request := range []map[string]any{{"titleId": titleID}, {"titleId": titleID, "subtitleTrackId": english}} {
+			got := deploy.play(deploy.credential, with(request, "device", phone()))
+			if got.status != http.StatusCreated {
+				answers = append(answers, fmt.Sprintf("%d %s", got.status, got.body))
+				continue
+			}
+			var played answeredPlay
+			deploy.decode(got, http.StatusCreated, &played)
+			deploy.end(deploy.credential, played.ID)
+			answers = append(answers, asJSON(t, []any{played.Delivery, played.VersionID, played.SelectedSubtitleTrackID, played.Subtitles, played.How}))
+		}
+		return answers
+	}
+	before := shown()
+
+	var got answeredPlay
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "subtitleTrackId": picked, "device": phone()}), http.StatusCreated, &got)
+	for _, ask := range []string{"the first ask", "the ask after it"} {
+		wantRefused(t, ask, fetch(t, deploy.base, got.in("subtitles/selected.vtt"), nil),
+			http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+		if jobs := deploy.count(derivationJobs); jobs != 1 {
+			t.Errorf("%s: %d jobs read the picture subtitle, want 1: a text track found unreadable is not read again by an ask", ask, jobs)
+		}
+	}
+	if jobs := deploy.count(derivationJobs + ` AND state = 'failed' AND permanent`); jobs != 1 {
+		t.Errorf("%d jobs that read the picture subtitle failed for good, want the one", jobs)
+	}
+	if reader.given.Load() == 0 {
+		t.Error("the worker was given no picture to read: the text track failed for another reason than the pictures having no text")
+	}
+
+	// A picture subtitle that a worker found unreadable is refused at the pick as a
+	// source of text. The picture subtitle of this film is not: only the text read
+	// from it failed.
+	var again answeredPlay
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "subtitleTrackId": picked, "device": phone()}), http.StatusCreated, &again)
+	deploy.end(deploy.credential, again.ID)
+
+	if after := shown(); !reflect.DeepEqual(after, before) {
+		t.Errorf("the film, as the viewer is told of it after the refused ask:\n%s\nwant it as before it:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
+	}
 }

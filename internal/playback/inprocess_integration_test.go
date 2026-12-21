@@ -32,6 +32,7 @@ import (
 	"jellyscale/internal/people"
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/store"
+	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 	"jellyscale/internal/transcode"
@@ -80,6 +81,8 @@ type rigOptions struct {
 	sweepEvery   time.Duration
 	joinWait     time.Duration
 	joinTicks    <-chan time.Time
+	// pictures reads the text of picture subtitles in place of Tesseract.
+	pictures subtitles.PictureReader
 }
 
 func (o rigOptions) hasAPI() bool {
@@ -91,7 +94,7 @@ func (o rigOptions) hasStream() bool {
 }
 
 func (o rigOptions) hasWorker() bool {
-	return o.workerCores > 0 || o.workerMemory > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0
+	return o.workerCores > 0 || o.workerMemory > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0 || o.pictures != nil
 }
 
 // withOptions configures a rig with Go-level role options instead of test
@@ -110,6 +113,7 @@ type workerOptions struct {
 	maxProcs   int
 	ffmpegRate string
 	sweepEvery time.Duration
+	pictures   subtitles.PictureReader
 }
 
 // workerHandle abstracts both subprocess workers (*servertest.Process) and
@@ -453,6 +457,7 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		ScratchBudget: 1 << 40,
 		Locations:     node.Films,
 		NoAssetSweep:  true,
+		Pictures:      opts.pictures,
 		SweepEvery:    opts.sweepEvery,
 		Budget:        cfg.MadeBudget,
 		Prepare:       cfg.Prepared(),
