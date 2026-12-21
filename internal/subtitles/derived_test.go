@@ -29,18 +29,22 @@ func TestDerivedKeyIsOneObjectForAFileVersionReaderVersionAndStream(t *testing.T
 }
 
 // A stream is read only when it is a PGS subtitle of the film itself in a
-// language that has a pack; the pack comes from the stream the index names.
+// language that has a pack; the pack comes from the stream the index names. The
+// streams are the ones a stored reading gives the engine, which name a PGS
+// track's codec differently from the track.
 func TestOCRPackOfAStreamOfTheFile(t *testing.T) {
-	src := media.Source{ID: "s", ETag: "film", Streams: []media.MediaStream{
-		{Index: 0, Type: "Video", Codec: "hevc"},
-		{Index: 1, Type: "Subtitle", Codec: media.CodecPGS, Language: "fra"},
-		{Index: 2, Type: "Subtitle", Codec: media.CodecPGS, Language: "jpn"},
-		{Index: 3, Type: "Subtitle", Codec: media.CodecPGS, Language: "eng", IsExternal: true},
-		{Index: 4, Type: "Subtitle", Codec: media.CodecPGS, Language: "eng", IsBeside: true},
-		{Index: 5, Type: "Subtitle", Codec: "subrip", Language: "eng"},
-		{Index: 6, Type: "Subtitle", Codec: media.CodecPGS, Language: "nob"},
+	reading := media.Reading{Picture: &media.Picture{Index: 0, Codec: "hevc"}, Tracks: []media.Track{
+		{Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "fra", Image: true},
+		{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "jpn", Image: true},
+		{Index: 3, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "eng", Image: true, Beside: true},
+		{Index: 4, Kind: "subtitle", Codec: "subrip", Language: "eng", Text: true},
+		{Index: 5, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "nob", Image: true},
+		{Index: 6, Kind: "subtitle", Codec: "dvd_subtitle", Language: "eng", Image: true},
+		{Index: 7, Kind: "subtitle", Codec: "dvb_subtitle", Language: "eng", Image: true},
+		{Index: 8, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true},
 	}}
-	for index, want := range map[int]string{1: "fra", 6: "nor", 0: "", 2: "", 3: "", 4: "", 5: "", 7: "", -1: ""} {
+	src := media.Source{ID: "s", ETag: "film", Streams: reading.Streams()}
+	for index, want := range map[int]string{1: "fra", 5: "nor", 0: "", 2: "", 3: "", 4: "", 6: "", 7: "", 8: "", 9: "", -1: ""} {
 		if pack, ok := OCRPack(src, index); pack != want || ok != (want != "") {
 			t.Errorf("stream %d: %q, %v; want %q", index, pack, ok, want)
 		}

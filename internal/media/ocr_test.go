@@ -1,6 +1,9 @@
 package media
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 // The data pack of a language is the one Tesseract names by its code, and a
 // Norwegian subtitle of either written form is read by the one Norwegian pack.
@@ -30,6 +33,9 @@ func TestOCRPackIsNotForWhatIsNotRead(t *testing.T) {
 		{"a language named in words", CodecPGS, "english", false},
 		{"a VobSub subtitle", "dvd_subtitle", "eng", false},
 		{"a DVB subtitle", "dvb_subtitle", "eng", false},
+		{"a VobSub stream", "DVDSUB", "eng", false},
+		{"a DVB stream", "DVBSUB", "eng", false},
+		{"no codec", "", "eng", false},
 		{"a text subtitle", "subrip", "eng", false},
 		{"a PGS file beside the film", CodecPGS, "eng", true},
 	}
@@ -37,5 +43,29 @@ func TestOCRPackIsNotForWhatIsNotRead(t *testing.T) {
 		if pack, ok := OCRPack(each.codec, each.language, each.beside); ok || pack != "" {
 			t.Errorf("%s: pack %q, %v", each.name, pack, ok)
 		}
+	}
+}
+
+// The stream the engine reads names a stored PGS track's codec differently from
+// the track, and both are the one picture subtitle that is read: no other
+// picture subtitle is, in either form.
+func TestOCRPackOfTheStreamsOfAReading(t *testing.T) {
+	reading := Reading{Tracks: []Track{
+		{Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "eng", Image: true},
+		{Index: 2, Kind: "subtitle", Codec: "dvd_subtitle", Language: "eng", Image: true},
+		{Index: 3, Kind: "subtitle", Codec: "dvb_subtitle", Language: "eng", Image: true},
+		{Index: 4, Kind: "subtitle", Codec: "subrip", Language: "eng", Text: true},
+		{Index: 5, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "eng", Image: true, Beside: true},
+		{Index: 6, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "jpn", Image: true},
+	}}
+	read := map[int]bool{}
+	for _, stream := range reading.Streams() {
+		if stream.Type == "Subtitle" {
+			_, ok := OCRPack(stream.Codec, stream.Language, stream.IsExternal || stream.IsBeside)
+			read[stream.Index] = ok
+		}
+	}
+	if want := (map[int]bool{1: true, 2: false, 3: false, 4: false, 5: false, 6: false}); !maps.Equal(read, want) {
+		t.Errorf("streams read: %v; want %v", read, want)
 	}
 }
