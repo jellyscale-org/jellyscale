@@ -123,6 +123,9 @@ func TestTwoWorkersThrottledToTheI5AreAdmittedTheFourKPlaySharedOnceConvergedAnd
 	})
 	// The helper's chunk is the viewer's to read: segments 4 to 7 come, from the other worker's job.
 	for n := 4; n < 8; n++ {
+		if err := j.Watch(context.Background(), r.viewerOf(2), shared.Hash(), n); err != nil {
+			t.Fatalf("asking for segment %d of the shared play: %v", n, err)
+		}
 		if _, err := bytesOf(j.Segment(context.Background(), shared, shared.Hash(), r.viewerOf(2), n, 0)); err != nil {
 			t.Fatalf("segment %d of the shared play: %v", n, err)
 		}

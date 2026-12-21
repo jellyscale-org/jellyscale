@@ -430,6 +430,9 @@ func TestAHelpersStallDoesNotEndPlaybackAndThirdCountedStallRefusesFilm(t *testi
 	if failedOwn := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND NOT helper AND state = 'failed'", hash); failedOwn != 0 {
 		t.Errorf("viewer's own job failed when helper stalled (%d failed own jobs)", failedOwn)
 	}
+	if err := j.Watch(ctx, r.viewerOf(1), hash, 4); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := bytesOf(j.Segment(ctx, spec, hash, r.viewerOf(1), 4, 0)); err != nil {
 		t.Fatalf("viewer did not receive segment 4 after helper stalled: %v", err)
 	}

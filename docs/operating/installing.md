@@ -134,7 +134,7 @@ The transcode counters, every role (each process counts the events it handles, f
 | `jellyscale_transcode_jobs_ended_total{result,cause}` | Transcode jobs that ended, by `result` (`done`, `failed`, `interrupted` for cut short, or `helper_left_behind`) and bounded `cause`; see below. |
 | `jellyscale_transcode_reaped_total{what}` | Recovery after a worker's liveness lock was gone: workers forgotten (`workers`) and jobs cut short (`jobs`). |
 | `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions and chapter-picture jobs running. |
-| `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled`, `error`. |
+| `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled` (the client left, or the viewer asked for another segment than the request's), `error`. |
 | `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
 | `jellyscale_segment_requests_refused_total{reason}` | Requests refused: `stopped`, `no_worker`, `other_version`, `busy`. |
 | `jellyscale_copy_fallbacks_total` | Streams sent with their picture as it is that went on as an encode of the same codec, one per stream. |
@@ -170,10 +170,10 @@ Store traffic, `stream` and `worker` (each process counts the requests it handle
 
 | Metric | Meaning |
 |---|---|
-| `jellyscale_store_requests_total{location,operation,result}` | Calls to a store location by operation (`get`, `put`, `stat`, `list`, `delete`) and result (`ok`, `not_found`, `failed`). |
+| `jellyscale_store_requests_total{location,operation,result}` | Calls to a store location by operation (`get`, `put`, `stat`, `list`, `delete`) and result (`ok`, `not_found`, `failed`, or `canceled` when the caller gave up: a viewer who left or a job that was stopped). |
 | `jellyscale_store_bytes_total{location,operation}` | Bytes read by `get` and written by `put` on a store location. |
 | `jellyscale_store_retries_total{location}` | Requests to a store location sent again after a failure that may pass, by location: object storage requests, and a disk location's `stat` and `get`. |
-| `jellyscale_store_upload_failures_total{location,cause}` | Failed `put` calls by location and `cause`: `bad_key` (key rules refused the key), `unreachable` (the store could not be reached), `timeout` (the store timed out), `refused` (the store refused access), `interrupted` (the body or answer was cut short), `changed` (the object changed during the upload), `canceled` (the caller's context was canceled or its deadline passed) or `failed` (any other store failure). |
+| `jellyscale_store_upload_failures_total{location,cause}` | Failed `put` calls by location and `cause`: `bad_key` (key rules refused the key), `unreachable` (the store could not be reached), `timeout` (the store timed out), `refused` (the store refused access), `interrupted` (the body or answer was cut short), `changed` (the object changed during the upload), `canceled` (the caller's deadline passed) or `failed` (any other store failure). A `put` its caller canceled is not an upload failure: it is counted `canceled` in `jellyscale_store_requests_total`. |
 
 The worker's own gauges, `worker` only (read at scrape time; busy figures follow the jobs the worker runs and reset when it restarts):
 

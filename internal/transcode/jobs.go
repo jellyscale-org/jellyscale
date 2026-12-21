@@ -43,6 +43,10 @@ var (
 	ErrTimeout = errors.New("timed out waiting for the segment")
 	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace AdmitAt waits.
 	ErrLockWaitExpired = errors.New("a worker's lock was not retaken within the wait")
+	// ErrSuperseded: the viewer's last ask is for a segment this request's job would not reach, so no job was
+	// started or joined for this request. It is not a cancellation: the client may still be waiting. A request is
+	// answered with it at once, as a SupersededError, and its caller holds it back with HoldBack.
+	ErrSuperseded = errors.New("the viewer asked for another segment")
 )
 
 // FailedError carries why a transcode job failed.
@@ -69,12 +73,17 @@ type Jobs struct {
 	Hub     *Hub
 	// QueueTimeout is how long a job may wait for a worker. ReserveTimeout is
 	// how long an unfetched Play's reserved job holds its room without a segment
-	// request or live Report refreshing it. WaitTimeout bounds a request. Zero
-	// means the defaults: 6, 30, and 90 seconds.
+	// request or live Report refreshing it. WaitTimeout bounds a request, and the
+	// hold of one the viewer left behind. Zero means the defaults: 6, 30, and 90 seconds.
 	QueueTimeout, ReserveTimeout, WaitTimeout time.Duration
 	// StoreFailing is how long a store-caused fall-behind refuses Play: 20 s
 	// unless a role or check sets another.
 	StoreFailing time.Duration
+	// SeekSettle is how long a request that would replace the viewer's own job waits for the viewer to stop
+	// seeking: 350 ms when zero. NewTimer makes the timers of that wait and of the looks a request the viewer has left
+	// behind takes while it is held back, time.NewTimer's channel and Stop when nil.
+	SeekSettle time.Duration
+	NewTimer   func(time.Duration) (<-chan time.Time, func() bool)
 
 	Log *slog.Logger // Optional.
 
@@ -84,6 +93,9 @@ type Jobs struct {
 // and replicas must agree on: older jobs are not started and do not count as
 // live.
 const queueTimeout = 6 * time.Second
+
+// waitTimeout is the default for the longest a request waits for a segment.
+const waitTimeout = 90 * time.Second
 
 // reserveTimeout is how long an unfetched Play's reserved job row holds its
 // room without a segment request or live Report refreshing it. It outlives a
@@ -806,7 +818,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 	defer unsubscribe()
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
-	deadline := time.NewTimer(orDefault(j.WaitTimeout, 90*time.Second))
+	deadline := time.NewTimer(orDefault(j.WaitTimeout, waitTimeout))
 	defer deadline.Stop()
 	// The wait is for a worker and the store, not for Postgres: time it was
 	// away is added to the deadline, as it is to the queue's age.
@@ -814,7 +826,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 
 	var job int64
 	starts, unreadable := 0, 0
-	madeRoom := false
+	madeRoom, settled := false, false
 	var awayAtJob time.Duration // How long Postgres had been away when the job was found.
 	watched := time.Now()
 	// The store is looked at first, and again only when Postgres says the
@@ -836,22 +848,35 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			look = false
 		}
 		if job == 0 {
+			// Once, before this request replaces the viewer's job: the viewer may be seeking on.
+			if n >= 0 && !settled {
+				settled = true
+				waited, err := j.settle(ctx, hash, viewer, n)
+				if err != nil {
+					return nil, err
+				}
+				if waited {
+					look = true // The segment may have been stored while it waited.
+					continue
+				}
+			}
 			var err error
 			if _, generation, err = j.WatchFirst(ctx, viewer, hash, -1); err != nil {
 				return nil, err
 			}
-			if starts++; starts > maxRestarts+1 {
-				return nil, FailedError{"jobs kept ending without the segment"}
-			}
+			starts++
 			start := n
 			if n < 0 {
 				start = startAt
 			}
 			var created, preempted bool
 			err = db.Retry(ctx, j.Pool, func() (err error) {
-				job, created, preempted, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start, false)
+				job, created, preempted, err = j.place(ctx, spec, hash, version, viewer.PlaySessionID, n, start, false, starts > maxRestarts+1)
 				return
 			})
+			if errors.Is(err, ErrSuperseded) { // Told at once: holding it back is the caller's, on its client's own request.
+				return nil, SupersededError{Hash: hash, Viewer: viewer, N: n}
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -1054,6 +1079,14 @@ func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner strin
 // piece, the viewer's own or another's, is the one to leave running, and a job no worker can take is not worth
 // queueing for nobody.
 func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early bool) (int64, bool, bool, error) {
+	return j.place(ctx, spec, hash, version, owner, n, start, early, false)
+}
+
+// place is ensureVersion for a request whose restarts may be exhausted: one that has started every job it may is
+// failed here, in the transaction that would join or start another, after the checks that come first. So a request
+// the viewer has left behind is told so, as it would have been had it started fewer jobs, and a seek that ended its
+// last job does not end the viewer's playback.
+func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early, exhausted bool) (int64, bool, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return 0, false, false, err
@@ -1079,12 +1112,22 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// what this inserts.
 		var stopped bool
 		var userID, deviceID string
-		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id, job_id FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID, &watched)
+		asked := -1 // The viewer's last ask, which stays unknown without a row.
+		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id, job_id, segment FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID, &watched, &asked)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if stopped {
 			return refusedAsStopped()
+		}
+		// Whatever brought this request here, a wait, the end of its job or a slow store, the viewer may have asked
+		// elsewhere since, and a request it has left behind must replace no job of the viewer's and join none. The
+		// init segment and an early start are not asks for a place.
+		if n >= 0 && !early && movedOn(asked, n) {
+			return ErrSuperseded
+		}
+		if exhausted {
+			return FailedError{"jobs kept ending without the segment"}
 		}
 		// The init segment (n < 0) comes with any job's first segment. Prefer a
 		// viewer's own job over a helper when both cover n, while still joining a

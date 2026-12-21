@@ -13,7 +13,7 @@ import (
 var (
 	storeRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_store_requests_total",
-		Help: "Calls to a store location by operation (get, put, stat, list, delete) and result (ok, not_found, failed).",
+		Help: "Calls to a store location by operation (get, put, stat, list, delete) and result (ok, not_found, failed, or canceled when the caller gave up).",
 	}, []string{"location", "operation", "result"})
 	storeBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_store_bytes_total",
@@ -21,7 +21,7 @@ var (
 	}, []string{"location", "operation"})
 	storeUploadFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_store_upload_failures_total",
-		Help: "Failed Put calls by store location and published cause: bad_key, unreachable, timeout, refused, interrupted, changed, canceled or failed.",
+		Help: "Failed Put calls by store location and published cause: bad_key, unreachable, timeout, refused, interrupted, changed, canceled (the caller's deadline passed) or failed. A Put its caller canceled is not one.",
 	}, []string{"location", "cause"})
 	storeRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_store_retries_total",
@@ -42,11 +42,13 @@ func countRequest(location, operation string, err error) {
 	case err == nil:
 	case errors.Is(err, ErrNotFound) && operation != "put":
 		result = "not_found"
+	case errors.Is(err, context.Canceled):
+		result = "canceled" // The caller gave up, as a replaced job's upload does: the store did not fail.
 	default:
 		result = "failed"
 	}
 	storeRequests.WithLabelValues(location, operation, result).Inc()
-	if operation == "put" && err != nil {
+	if operation == "put" && result == "failed" {
 		storeUploadFailures.WithLabelValues(location, storeCause(err)).Inc()
 	}
 }
@@ -54,11 +56,10 @@ func countRequest(location, operation string, err error) {
 // storeCause is why a store call failed, in a bounded vocabulary for /metrics.
 func storeCause(err error) string {
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTimeout):
-		if errors.Is(err, ErrTimeout) {
-			return "timeout"
-		}
-		return "canceled"
+	case errors.Is(err, ErrTimeout):
+		return "timeout"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "canceled" // The caller's own deadline passed: it did not wait for the store.
 	case errors.Is(err, ErrBadKey):
 		return "bad_key"
 	case errors.Is(err, ErrUnreachable):

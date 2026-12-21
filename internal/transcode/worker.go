@@ -1371,7 +1371,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					waiting = false
 				}
 				if err != nil {
-					stop("upload failed")
+					reason := "upload failed"
+					if ctx.Err() != nil || errors.Is(err, errInterrupted) {
+						reason = "upload interrupted" // The job was given up while it stored a segment: nothing failed.
+					}
+					stop(reason)
 					return err
 				}
 				if caughtUp {

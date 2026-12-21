@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -144,7 +148,6 @@ func TestUploadFailuresAreCountedByLocationAndCause(t *testing.T) {
 		{"refused", errors.Join(ErrRefused, errors.New("detail")), "refused"},
 		{"interrupted", errors.Join(ErrInterrupted, io.ErrUnexpectedEOF), "interrupted"},
 		{"changed", errors.Join(ErrChanged, errors.New("detail")), "changed"},
-		{"canceled", context.Canceled, "canceled"},
 		{"deadline", context.DeadlineExceeded, "canceled"},
 		{"failed", ErrFailed, "failed"},
 		{"other", errors.New("something else"), "failed"},
@@ -195,5 +198,179 @@ func TestPutNotFoundCountsAsFailed(t *testing.T) {
 	}
 	if got := counterValue(t, storeUploadFailures.WithLabelValues(loc, "failed")) - uploadBefore; got != 1 {
 		t.Errorf("a not-found Put added %v upload failures, want 1", got)
+	}
+}
+
+// uploadFailures is every upload failure of a location, whatever its cause.
+func uploadFailures(t *testing.T, loc string) float64 {
+	t.Helper()
+	var total float64
+	for _, cause := range []string{"bad_key", "unreachable", "timeout", "refused", "interrupted", "changed", "canceled", "failed"} {
+		total += counterValue(t, storeUploadFailures.WithLabelValues(loc, cause))
+	}
+	return total
+}
+
+// callersGivingUp are the ways a caller gives up: with a plain cancel, or, as a job's context is canceled,
+// with a cause of its own, whose error is not context.Canceled.
+var callersGivingUp = []struct {
+	name  string
+	cause error
+}{{"plain cancel", nil}, {"cancel with a cause", errors.New("the job was given up")}}
+
+// givingUp is a context and the cancel that gives it up the way cause says.
+func givingUp(cause error) (context.Context, func()) {
+	if cause == nil {
+		return context.WithCancel(context.Background())
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	return ctx, func() { cancel(cause) }
+}
+
+// A caller that gives up has not met a failing store: the call is counted canceled, not failed, and a
+// canceled Put is no upload failure. Each backend answers a canceled caller with the context's error.
+func TestCallsOfACallerThatGaveUpAreCountedCanceled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(srv.Close)
+	remote, err := NewS3(S3Location{Name: "metrics-canceled-s3", Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := NewPosix(t.TempDir())
+	disk.Name = "metrics-canceled-posix"
+	for _, giving := range callersGivingUp {
+		ctx, cancel := givingUp(giving.cause)
+		cancel()
+		for _, location := range []struct {
+			name  string
+			store Store
+		}{{disk.Name, disk}, {"metrics-canceled-s3", remote}} {
+			calls := []struct {
+				name, operation string
+				call            func() error
+			}{
+				{"list", "list", func() error { _, _, err := location.store.List(ctx, ""); return err }},
+				{"stat", "stat", func() error { _, err := location.store.Stat(ctx, "a"); return err }},
+				{"open", "get", func() error { _, _, err := location.store.Open(ctx, "a", 0, ""); return err }},
+				{"read range", "get", func() error { _, err := location.store.ReadRange(ctx, "a", 0, 1, ""); return err }},
+				{"put", "put", func() error { return location.store.Put(ctx, "a", strings.NewReader("x")) }},
+				{"delete", "delete", func() error { return location.store.Delete(ctx, "a") }},
+			}
+			for _, c := range calls {
+				t.Run(giving.name+"/"+location.name+"/"+c.name, func(t *testing.T) {
+					canceled := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled"))
+					failed := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed"))
+					uploads := uploadFailures(t, location.name)
+					if err := c.call(); !errors.Is(err, context.Canceled) {
+						t.Fatalf("%s with a canceled context returned %v, want context.Canceled", c.name, err)
+					}
+					if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled")) - canceled; got != 1 {
+						t.Errorf("canceled %s requests rose by %v, want 1", c.operation, got)
+					}
+					if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed")) - failed; got != 0 {
+						t.Errorf("failed %s requests rose by %v, want 0: the caller gave up, the store did not fail", c.operation, got)
+					}
+					if got := uploadFailures(t, location.name) - uploads; got != 0 {
+						t.Errorf("upload failures rose by %v, want 0", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A Put that its caller cancels while the store is still taking it, as a job's upload is when the job is
+// replaced, is counted canceled and is no upload failure.
+func TestAPutCanceledWhileUploadingIsNotAnUploadFailure(t *testing.T) {
+	for _, giving := range callersGivingUp {
+		t.Run(giving.name, func(t *testing.T) {
+			loc := "metrics-canceled-midflight-" + giving.name
+			received := make(chan struct{})
+			var once sync.Once
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				once.Do(func() { close(received) })
+				<-r.Context().Done() // The store holds its answer until the caller is gone.
+			}))
+			t.Cleanup(srv.Close)
+			remote, err := NewS3(S3Location{Name: loc, Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := givingUp(giving.cause)
+			t.Cleanup(cancel)
+			// The counters are the process's, so a repeat of the test starts from where the last left them.
+			canceled := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled"))
+			failed := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed"))
+			uploads := uploadFailures(t, loc)
+			put := make(chan error, 1)
+			go func() { put <- remote.Put(ctx, "a/b.bin", bytes.NewReader(bytes.Repeat([]byte("z"), 4096))) }()
+			select {
+			case <-received:
+			case err := <-put:
+				t.Fatalf("the Put ended before the store had it: %v", err)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the store did not receive the Put")
+			}
+			cancel()
+			select {
+			case err := <-put:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("a Put canceled while uploading returned %v, want context.Canceled", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the Put did not end when its caller gave up")
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled")) - canceled; got != 1 {
+				t.Errorf("canceled put requests rose by %v, want 1", got)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed")) - failed; got != 0 {
+				t.Errorf("failed put requests rose by %v, want 0", got)
+			}
+			if got := uploadFailures(t, loc) - uploads; got != 0 {
+				t.Errorf("upload failures rose by %v, want 0", got)
+			}
+		})
+	}
+}
+
+// Only the caller's own cancellation is set apart from failures: a deadline that passed, a store that did not
+// answer in time and every fault of the store stay failed.
+func TestRequestResultsSetACallersCancellationApartFromFailures(t *testing.T) {
+	cases := []struct {
+		name, operation string
+		err             error
+		result          string
+	}{
+		{"ok", "get", nil, "ok"},
+		{"not found", "get", ErrNotFound, "not_found"},
+		{"not found put", "put", ErrNotFound, "failed"},
+		{"canceled", "get", context.Canceled, "canceled"},
+		{"canceled put", "put", context.Canceled, "canceled"},
+		{"wrapped canceled", "stat", fmt.Errorf("sending: %w", context.Canceled), "canceled"},
+		{"deadline passed", "get", context.DeadlineExceeded, "failed"},
+		{"store timeout", "put", errors.Join(ErrTimeout, context.DeadlineExceeded), "failed"},
+		{"unreachable", "stat", errors.Join(ErrUnreachable, errors.New("detail")), "failed"},
+		{"failed", "list", ErrFailed, "failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			loc := "metrics-results-" + t.Name()
+			results := []string{"ok", "not_found", "failed", "canceled"}
+			before := map[string]float64{} // The counters are the process's, so a repeat of the test starts from where the last left them.
+			for _, result := range results {
+				before[result] = counterValue(t, storeRequests.WithLabelValues(loc, c.operation, result))
+			}
+			countRequest(loc, c.operation, c.err)
+			for _, result := range results {
+				want := 0.0
+				if result == c.result {
+					want = 1
+				}
+				if got := counterValue(t, storeRequests.WithLabelValues(loc, c.operation, result)) - before[result]; got != want {
+					t.Errorf("%s %s requests rose by %v, want %v", c.operation, result, got, want)
+				}
+			}
+		})
 	}
 }

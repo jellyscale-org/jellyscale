@@ -111,7 +111,7 @@ func TestAWorkerStoppedPastItsLeaseAndTheStallLimitEndsItsJobCancelled(t *testin
 			}
 			waitFor(t, "the worker's ffmpeg to be gone", 20*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
 			reason := firstStopReason(t, log)
-			sawPoll := strings.Contains(reason, "upload failed")
+			sawPoll := strings.Contains(reason, "upload interrupted")
 			sawKeeper := strings.Contains(reason, errUnrenewed.Error())
 			if c.pollFirst && !sawPoll || !c.pollFirst && !sawKeeper {
 				t.Fatalf("harness error: the other one saw the stop first: the worker stopped ffmpeg for %q\n%s", reason, log.String())
