@@ -7,8 +7,8 @@
 # Tesseract and the Latin language packs a worker reads picture subtitles with,
 # built from pinned upstream sources (docker/tesseract.sh) on the build machine
 # whatever the target, and checked against the checksums here. The runtime image
-# takes the binary and the packs, and none of the build tools. Debian's own
-# tesseract packages are not used.
+# takes the binary, the packs and their license texts, and none of the build
+# tools. Debian's own tesseract packages are not used.
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e AS tesseract
 ARG TARGETARCH
 ARG LEPTONICA_VERSION=1.87.0
@@ -21,7 +21,7 @@ COPY --chmod=0755 docker/tesseract.sh /usr/local/bin/tesseract.sh
 RUN tesseract.sh
 # One pack for each language of media.OCRPack; Norwegian's one covers Bokmål and Nynorsk.
 # The directory first: an ADD with a mode gives the directory it creates that mode too.
-RUN mkdir /out/tessdata
+RUN mkdir -p /out/tessdata /out/doc/tessdata-fast
 ADD --checksum=sha256:acb1fd074487a31d1294fcdfd7d7c673467ffd8aeacb2ccd61ebcbf04eb4e2fa --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/dan.traineddata /out/tessdata/dan.traineddata
 ADD --checksum=sha256:19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/deu.traineddata /out/tessdata/deu.traineddata
 ADD --checksum=sha256:7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2 --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/eng.traineddata /out/tessdata/eng.traineddata
@@ -33,6 +33,8 @@ ADD --checksum=sha256:0451eb4f8049ae78196806bf878a389a2f40f1386fe038568cf4441226
 ADD --checksum=sha256:c4932b937207a9514b7514d518b931a99938c02a28a5a5a553f8599ed58b7deb --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/por.traineddata /out/tessdata/por.traineddata
 ADD --checksum=sha256:6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464 --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/spa.traineddata /out/tessdata/spa.traineddata
 ADD --checksum=sha256:f7304988d41f833efebcc2d529df54b1903ecebbc3da1faabd19a0fddd4fe586 --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/swe.traineddata /out/tessdata/swe.traineddata
+# The packs' license (Apache-2.0), which asks that a copy go with them.
+ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/LICENSE /out/doc/tessdata-fast/copyright
 
 FROM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
@@ -51,6 +53,7 @@ RUN apt-get update \
   && ffmpeg -version | head -1 | grep -q '^ffmpeg version 9\.1'
 COPY --from=tesseract /out/bin/tesseract /usr/local/bin/tesseract
 COPY --from=tesseract /out/tessdata /usr/local/share/tessdata
+COPY --from=tesseract /out/doc /usr/share/doc
 # One thread and no URL or archive input are built in, not asked for: nothing
 # but the version and the CPU's own features is to be listed.
 RUN tesseract --version 2>&1 | head -1 | grep -q '^tesseract 5\.5\.6$' \

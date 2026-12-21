@@ -44,3 +44,10 @@ PKG_CONFIG_PATH=/opt/leptonica/lib/pkgconfig ./configure $host --disable-shared 
 make -j"$(nproc)" LDFLAGS=-all-static
 mkdir -p /out/bin
 "${triple}-strip" -o /out/bin/tesseract tesseract
+
+# The binary holds Tesseract and Leptonica, and the terms of both ask that their
+# license texts go with it. Tesseract has no NOTICE file; its AUTHORS name the
+# licensors that its license text leaves blank.
+install -D -m 0644 /src/tesseract/LICENSE /out/doc/tesseract/copyright
+install -D -m 0644 /src/tesseract/AUTHORS /out/doc/tesseract/AUTHORS
+install -D -m 0644 /src/leptonica/leptonica-license.txt /out/doc/leptonica/copyright
