@@ -83,9 +83,11 @@ type ImageTrack struct {
 	// without scanning clusters. False on tracks from older readings (before this
 	// field was stored) or on files whose Cues omit relative positions.
 	HasRelativePos bool `json:"hasRelativePos,omitempty"`
-	// Unit is the length of a timestamp step in ticks (100 ns): a block's
-	// duration is counted in steps.
-	Unit int64 `json:"unit"`
+	// Unit is the length of a timestamp step in ticks (100 ns), cut to a whole
+	// number of them: a block's duration is counted in steps. Scale is the length
+	// in nanoseconds, which times are counted by (see stepNs).
+	Unit  int64 `json:"unit"`
+	Scale int64 `json:"scale,omitempty"`
 	// Points are [time in ticks, the cluster's offset in the file, the block's
 	// offset in the cluster's data, the time in ticks of the last keyframe the
 	// file's Cues place at or before that cluster], sorted by time. The fourth is
@@ -176,7 +178,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 		defer func() { index++ }()
 		var number, kind uint64
 		var codec string
-		track := ImageTrack{Unit: unit / 100}
+		track := ImageTrack{Unit: unit / 100, Scale: unit}
 		supported := true
 		ebmlChildren(entry, func(id uint32, value []byte) {
 			switch id {

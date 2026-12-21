@@ -30,6 +30,16 @@ func mkvUint4(v int) []byte {
 	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
 }
 
+// mkvUint is v as an unsigned integer element holds it: size bytes, most
+// significant first.
+func mkvUint(v uint64, size int) []byte {
+	out := make([]byte, size)
+	for i := range out {
+		out[i] = byte(v >> (8 * (size - 1 - i)))
+	}
+	return out
+}
+
 func mkvBlockBytes(trackNum byte, relMs int16, payload []byte) []byte {
 	out := make([]byte, 4+len(payload))
 	out[0] = 0x80 | trackNum

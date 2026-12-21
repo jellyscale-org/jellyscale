@@ -15,8 +15,10 @@ const (
 	// hold 32 MiB: what a 100 MiB worker slot leaves for packets (see
 	// subtitles.MaxWindowDecodedBytes). Real display sets are tens of kilobytes.
 	walkBatch = 4
-	// walkHeaderLen is how much of a cluster a walk reads: its header and the
-	// Timestamp it opens with, up to 12 and 10 bytes.
+	// walkHeaderLen is how much of a cluster a walk reads at a time: its header,
+	// a CRC-32 and the Timestamp it opens with, up to 12, 6 and 10 bytes. A Void
+	// or two before the Timestamp may be longer than that, and are read past
+	// (see readClusterTimes).
 	walkHeaderLen = 32
 	// walkHead is how much of the file's start a walk reads for its Segment.
 	walkHead = 256
@@ -47,8 +49,11 @@ type WalkStats struct {
 // say where its blocks lie (HasRelativePos); a packet is not kept past visit.
 func (t ImageTrack) WalkImagePackets(ctx context.Context, s store.Store, object store.Object, visit func(ImagePacket) error) (WalkStats, error) {
 	var stats WalkStats
-	if !t.HasRelativePos || t.Unit <= 0 || t.whole != nil {
+	if !t.HasRelativePos || t.whole != nil {
 		return stats, fmt.Errorf("%w: the track does not say where its blocks lie", ErrUnknownPicture)
+	}
+	if t.stepNs() <= 0 {
+		return stats, damagedTrack("the track does not say how long a step of its time is")
 	}
 	if err := checkSegment(ctx, s, object, &stats); err != nil {
 		return stats, err
@@ -58,6 +63,9 @@ func (t ImageTrack) WalkImagePackets(ctx context.Context, s store.Store, object 
 		points := t.Points[from:min(from+walkBatch, len(t.Points))]
 		budget := newWindowReadBudget()
 		packets, err := t.readPoints(ctx, s, object, points, &budget, walkHeaderLen)
+		if err == nil {
+			err = readClusterTimes(ctx, s, object, packets, &budget)
+		}
 		stats.Reads += budget.reads
 		stats.Bytes += mkvMaxWindowReadBytes - budget.readRemaining
 		if errors.Is(err, ErrUnknownPicture) || errors.Is(err, ErrBlockTooLarge) {
@@ -82,8 +90,19 @@ func (t ImageTrack) WalkImagePackets(ctx context.Context, s store.Store, object 
 	return stats, nil
 }
 
+// stepNs is the length of a timestamp step in nanoseconds: exact where the track
+// says so, and otherwise its Unit of 100 ns, as tracks were stored before Scale.
+func (t ImageTrack) stepNs() int64 {
+	if t.Scale > 0 {
+		return t.Scale
+	}
+	return t.Unit * 100
+}
+
 // checkPacket compares what a block says of itself with the cue point that led
-// to it. Times agree to the millisecond, which every muxer writes them to.
+// to it. Times agree to the millisecond, which every muxer writes them to, and
+// are counted to the nanosecond until then: the cue point's ticks are cut from
+// the same count.
 func (t ImageTrack) checkPacket(packet ImagePacket, cueTicks int64, track uint64) error {
 	if packet.blockTrack != track {
 		return damagedTrack("the block at %d ms is of track %d, not %d", packet.PtsMs, packet.blockTrack, track)
@@ -91,11 +110,11 @@ func (t ImageTrack) checkPacket(packet ImagePacket, cueTicks int64, track uint64
 	if packet.clusterSteps < 0 {
 		return damagedTrack("the cluster of the block at %d ms does not begin with a Timestamp", packet.PtsMs)
 	}
-	steps := packet.clusterSteps + packet.relSteps
-	if steps > math.MaxInt64/t.Unit || steps < math.MinInt64/t.Unit {
+	steps, step := packet.clusterSteps+packet.relSteps, t.stepNs()
+	if steps > math.MaxInt64/step || steps < math.MinInt64/step {
 		return damagedTrack("the block at %d ms has a time that does not fit", packet.PtsMs)
 	}
-	if blockMs := ticksToMs(steps * t.Unit); blockMs != ticksToMs(cueTicks) {
+	if blockMs := ticksToMs(steps * step / 100); blockMs != ticksToMs(cueTicks) {
 		return damagedTrack("the cue point at %d ms leads to a block at %d ms", ticksToMs(cueTicks), blockMs)
 	}
 	return nil

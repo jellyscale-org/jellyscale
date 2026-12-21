@@ -36,6 +36,10 @@ type mkvSpec struct {
 	encoding   []byte
 	unknown    bool // The Segment's size is not declared.
 	leading    bool // Each cluster opens with a CRC-32 and a Void, before its Timestamp.
+	voids      int  // Each cluster has this many Voids of voidBytes more before its Timestamp.
+	voidBytes  int
+	stampBytes int // The bytes of each cluster's Timestamp, 4 if 0.
+	scale      int // The nanoseconds of a step, if not the default's: an event's ms is then its steps.
 }
 
 // sparse is a video block too big for the reads that find a subtitle block to run
@@ -72,8 +76,15 @@ func walkFile(t *testing.T, spec mkvSpec) walkLayout {
 	seek := func(id uint32, at int) []byte {
 		return mkvEl(mkvSeek, mkvEl(mkvSeekID, mkvUint4(int(id))), mkvEl(mkvSeekPosition, mkvUint4(at)))
 	}
-	seekHead := func(tracksAt, cuesAt int) []byte {
+	var info []byte
+	if spec.scale != 0 {
+		info = mkvEl(mkvInfo, mkvEl(mkvTimecodeUnit, mkvUint4(spec.scale)))
+	}
+	seekHead := func(infoAt, tracksAt, cuesAt int) []byte {
 		entries := [][]byte{seek(mkvTracks, tracksAt)}
+		if info != nil {
+			entries = append(entries, seek(mkvInfo, infoAt))
+		}
 		switch {
 		case spec.chained:
 			entries = append(entries, seek(mkvSeekHead, cuesAt))
@@ -90,16 +101,21 @@ func walkFile(t *testing.T, spec mkvSpec) walkLayout {
 		segmentHeader = 12
 	}
 	base := len(head) + segmentHeader // Where the Segment's data begins.
-	tracksAt := len(seekHead(0, 0))
+	infoAt := len(seekHead(0, 0, 0))
+	tracksAt := infoAt + len(info)
 	at := tracksAt + len(tracks) // Where the next cluster begins, in the Segment's data.
 	var layout walkLayout
 	var clusters, points []byte
 	for first := 0; first < len(spec.events); first += perCluster {
 		group := spec.events[first:min(first+perCluster, len(spec.events))]
-		body := mkvEl(mkvClusterTimestamp, mkvUint4(group[0].ms))
+		var body []byte
 		if spec.leading {
-			body = append(append(mkvEl(mkvCRC32, make([]byte, 4)), mkvEl(mkvVoid)...), body...)
+			body = append(mkvEl(mkvCRC32, make([]byte, 4)), mkvEl(mkvVoid)...)
 		}
+		for range spec.voids {
+			body = append(body, mkvEl(mkvVoid, make([]byte, spec.voidBytes))...)
+		}
+		body = append(body, mkvEl(mkvClusterTimestamp, mkvUint(uint64(group[0].ms), cmp.Or(spec.stampBytes, 4)))...)
 		for _, event := range group {
 			rel := int16(event.ms - group[0].ms)
 			payload := event.payload
@@ -127,7 +143,7 @@ func walkFile(t *testing.T, spec mkvSpec) walkLayout {
 		clusters = append(clusters, cluster...)
 		at += len(cluster)
 	}
-	segment := bytes.Join([][]byte{seekHead(tracksAt, at), tracks, clusters, mkvEl(mkvCues, points)}, nil)
+	segment := bytes.Join([][]byte{seekHead(infoAt, tracksAt, at), info, tracks, clusters, mkvEl(mkvCues, points)}, nil)
 	layout.file = append(head, mkvEl(mkvSegment, segment)...)
 	if spec.unknown {
 		// The size is one byte of marker and seven of ones.
@@ -213,6 +229,121 @@ func TestWalkImagePacketsReadsClustersThatOpenWithACRC(t *testing.T) {
 	}
 }
 
+// walkAll walks the track of the file spec describes and gives the packets it
+// handed on. Its stats must be what the store was asked for, whatever the file.
+func walkAll(t *testing.T, spec mkvSpec) ([]ImagePacket, WalkStats, error) {
+	t.Helper()
+	file := walkFile(t, spec).file
+	st := &countingRangeStore{data: file, etag: "v1"}
+	var packets []ImagePacket
+	stats, err := walkOf(t.Context(), walkTrack(t, file), st, len(file), func(packet ImagePacket) error {
+		packets = append(packets, packet)
+		return nil
+	})
+	if err == nil && (stats.Reads != int(st.rangeCalls.Load()) || stats.Bytes != st.bytesRead.Load()) {
+		t.Errorf("stats = %+v, the store served %d reads of %d bytes", stats, st.rangeCalls.Load(), st.bytesRead.Load())
+	}
+	return packets, stats, err
+}
+
+// A Timestamp is an unsigned integer of up to 8 bytes, and a Void may stand
+// before it, of any length: the walk reads what the file may hold. A Void is
+// skipped, not read: it is longer than the reads of a cluster's header and its
+// block run together across.
+func TestWalkImagePacketsReadsWhatAClusterMayHold(t *testing.T) {
+	const gap, huge = 2 * mkvMaxRangeGap, 1 << 20
+	cases := []struct {
+		name string
+		spec mkvSpec
+	}{
+		{"a Timestamp of eight bytes", mkvSpec{stampBytes: 8}},
+		{"a Void of a megabyte", mkvSpec{voids: 1, voidBytes: huge}},
+		{"a CRC-32, a Void, and as many more as a walk reads on past", mkvSpec{leading: true, voids: maxClusterHops, voidBytes: gap}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.spec.events, tc.spec.perCluster = walkEvents(10), 3
+			packets, stats, err := walkAll(t, tc.spec)
+			if err != nil || len(packets) != len(tc.spec.events) {
+				t.Fatalf("walk = %d packets, %v; want %d", len(packets), err, len(tc.spec.events))
+			}
+			for i, packet := range packets {
+				if packet.PtsMs != int64(tc.spec.events[i].ms) {
+					t.Errorf("packet %d at %d ms, want %d", i, packet.PtsMs, tc.spec.events[i].ms)
+				}
+			}
+			if tc.spec.voidBytes == huge && stats.Bytes >= huge {
+				t.Errorf("read %d bytes of a file whose Voids are %d each: the walk read through them", stats.Bytes, huge)
+			}
+		})
+	}
+}
+
+// The bytes read of a cluster end where they end: inside a Void, or inside the
+// header or the body of the Timestamp that follows it, and the walk reads on.
+func TestWalkImagePacketsFindsATimestampWhereverTheReadEnds(t *testing.T) {
+	for voidBytes := range 2 * walkHeaderLen {
+		spec := mkvSpec{events: walkEvents(4), perCluster: 2, videoBytes: sparse, voids: 1, voidBytes: voidBytes}
+		if packets, _, err := walkAll(t, spec); err != nil || len(packets) != len(spec.events) {
+			t.Fatalf("walk of clusters with a Void of %d bytes before the Timestamp = %d packets, %v", voidBytes, len(packets), err)
+		}
+	}
+}
+
+// A walk reads on past a few of the Voids that stand before a Timestamp, and
+// not past an unbounded run of them: each is a read of the store.
+func TestWalkImagePacketsStopsReadingOnPastTooManyVoids(t *testing.T) {
+	_, _, err := walkAll(t, mkvSpec{events: walkEvents(10), perCluster: 3, voids: maxClusterHops + 1, voidBytes: 2 * mkvMaxRangeGap})
+	if !errors.Is(err, ErrDamagedTrack) || !strings.Contains(err.Error(), "does not begin with a Timestamp") {
+		t.Errorf("walk of clusters with %d Voids before the Timestamp = %v, want ErrDamagedTrack", maxClusterHops+1, err)
+	}
+}
+
+// The step of a file is a number of nanoseconds, and the time of a block is the
+// steps it counts times that: a step a nanosecond over a millisecond is an hour
+// and a few seconds late at the end of an hour, as the cue point says, and a step
+// under 100 ns, which no tick of 100 ns holds, is no less exact.
+func TestWalkImagePacketsCountsTimeInTheStepsOfTheFile(t *testing.T) {
+	cases := []struct {
+		name                     string
+		scale                    int
+		first, every, perCluster int // The events' times are in steps; a block's is within a cluster's by 16 bits of them.
+	}{
+		{"a step of a millisecond and a nanosecond", 1_000_001, 3_600_000, 700, 3},
+		{"a step of 50 ns", 50, 40_000_000, 40_000_000, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events := make([]walkEvent, 6)
+			for i := range events {
+				events[i] = walkEvent{ms: tc.first + tc.every*i, payload: fmt.Appendf(nil, "display set %d", i)}
+			}
+			packets, _, err := walkAll(t, mkvSpec{events: events, perCluster: tc.perCluster, scale: tc.scale})
+			if err != nil || len(packets) != len(events) {
+				t.Fatalf("walk = %d packets, %v; want %d", len(packets), err, len(events))
+			}
+			for i, packet := range packets {
+				if want := ticksToMs(int64(events[i].ms) * int64(tc.scale) / 100); packet.PtsMs != want {
+					t.Errorf("packet %d at %d ms, want %d", i, packet.PtsMs, want)
+				}
+			}
+		})
+	}
+}
+
+// A track that does not say how long its steps are cannot be timed, and is no
+// better for another try: it is damaged, not one the walk cannot read yet.
+func TestWalkImagePacketsRefusesATrackWithoutAStep(t *testing.T) {
+	file := walkFile(t, mkvSpec{events: walkEvents(3)}).file
+	track := walkTrack(t, file)
+	track.Unit, track.Scale = 0, 0
+	st := &countingRangeStore{data: file, etag: "v1"}
+	_, err := walkOf(t.Context(), track, st, len(file), func(ImagePacket) error { return nil })
+	if !errors.Is(err, ErrDamagedTrack) || errors.Is(err, ErrUnknownPicture) || st.rangeCalls.Load() != 0 {
+		t.Errorf("walk = %v after %d reads, want ErrDamagedTrack before any", err, st.rangeCalls.Load())
+	}
+}
+
 func TestWalkImagePacketsStopsWhereVisitDoes(t *testing.T) {
 	file := walkFile(t, mkvSpec{events: walkEvents(10), perCluster: 3}).file
 	stop := errors.New("the decoder refused")
@@ -233,6 +364,7 @@ func TestWalkImagePacketsRefusesWhatTheCuesDoNotDescribe(t *testing.T) {
 	events := walkEvents(10)
 	plain := walkFile(t, mkvSpec{events: events, perCluster: 3, videoBytes: 200})
 	packed := walkFile(t, mkvSpec{events: events, perCluster: 3, zlib: true, videoBytes: 200})
+	wide := walkFile(t, mkvSpec{events: events, perCluster: 3, stampBytes: 8, videoBytes: 200})
 	huge := walkEvents(10)
 	huge[6].payload = make([]byte, mkvMaxBlockBytes+(128<<10))
 	big := walkFile(t, mkvSpec{events: huge, perCluster: 3})
@@ -253,6 +385,9 @@ func TestWalkImagePacketsRefusesWhatTheCuesDoNotDescribe(t *testing.T) {
 		}},
 		{name: "a cluster without a Timestamp", layout: plain, reason: "does not begin with a Timestamp", damage: func(file []byte, l walkLayout) {
 			file[l.clusters[seventh]+8]++ // The ID of its first child, after the cluster's own ID and size.
+		}},
+		{name: "a Timestamp that no time is made of", layout: wide, reason: "does not begin with a Timestamp", damage: func(file []byte, l walkLayout) {
+			file[l.clusters[seventh]+13] = 0x7F // The first of its 8 bytes, after the cluster's header and its own.
 		}},
 		{name: "a block of another track", layout: plain, reason: "is of track 3, not 2", damage: func(file []byte, l walkLayout) {
 			file[l.blocks[seventh]+blockTrackAt] = 0x83

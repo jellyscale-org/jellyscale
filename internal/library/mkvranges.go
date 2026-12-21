@@ -51,10 +51,13 @@ type ImagePacket struct {
 	// What a block says of itself, which a walk of a track checks against the Cues
 	// that led to it: its track's number and its time inside its cluster, and the
 	// cluster's own time (-1 if the bytes read of its header did not hold one), all
-	// in timestamp steps.
-	blockTrack   uint64
-	relSteps     int64
-	clusterSteps int64
+	// in timestamp steps. A cluster that opens with a CRC-32 or Void longer than
+	// those bytes says in clusterResume where in the file to read on (see
+	// readClusterTimes); it is 0 if there is no more to read.
+	blockTrack    uint64
+	relSteps      int64
+	clusterSteps  int64
+	clusterResume int64
 }
 
 // ImagePacketWindow holds the packets needed to decode one time window of a track.
@@ -370,13 +373,14 @@ func (t ImageTrack) readPoints(ctx context.Context, s store.Store, object store.
 	}
 
 	type located struct {
-		ptsTicks     int64
-		at           int64
-		elemID       uint32
-		elemHdr      int64
-		elemSize     int64
-		needEnd      int64
-		clusterSteps int64
+		ptsTicks      int64
+		at            int64
+		elemID        uint32
+		elemHdr       int64
+		elemSize      int64
+		needEnd       int64
+		clusterSteps  int64
+		clusterResume int64
 	}
 	locs := make([]located, len(points))
 	var pass2Want []store.ByteRange
@@ -403,14 +407,19 @@ func (t ImageTrack) readPoints(ctx context.Context, s store.Store, object store.
 		if needEnd > object.Size {
 			return nil, fmt.Errorf("%w: block runs past end of file at %d", ErrUnknownPicture, at)
 		}
+		steps, resume := clusterSteps(head, clusterHdr)
+		if resume > 0 {
+			resume += pt[1]
+		}
 		locs[i] = located{
-			ptsTicks:     pt[0],
-			at:           at,
-			elemID:       elemID,
-			elemHdr:      elemHdr,
-			elemSize:     elemSize,
-			needEnd:      needEnd,
-			clusterSteps: clusterSteps(head, clusterHdr),
+			ptsTicks:      pt[0],
+			at:            at,
+			elemID:        elemID,
+			elemHdr:       elemHdr,
+			elemSize:      elemSize,
+			needEnd:       needEnd,
+			clusterSteps:  steps,
+			clusterResume: resume,
 		}
 		if int64(len(raw)) < needEnd-at {
 			haveEnd := at + int64(len(raw))
@@ -448,36 +457,10 @@ func (t ImageTrack) readPoints(ctx context.Context, s store.Store, object store.
 		if err != nil {
 			return nil, err
 		}
-		pkt.clusterSteps = loc.clusterSteps
+		pkt.clusterSteps, pkt.clusterResume = loc.clusterSteps, loc.clusterResume
 		out[i] = pkt
 	}
 	return out, nil
-}
-
-// clusterSteps reads the Timestamp of a cluster from the bytes at its start,
-// header bytes long before its first child. A muxer may put a CRC-32 or a Void
-// before the Timestamp, and ffmpeg puts the CRC-32 there in every cluster: -1 if
-// the bytes hold no Timestamp after those.
-func clusterSteps(cluster []byte, header int64) int64 {
-	for header < int64(len(cluster)) {
-		id, idHeader, size, ok := ebml(cluster[header:])
-		end := header + idHeader + size
-		if !ok || size < 0 || end > int64(len(cluster)) {
-			return -1
-		}
-		switch id {
-		case mkvCRC32, mkvVoid:
-			header = end
-		case mkvClusterTimestamp:
-			if size < 1 || size > 7 {
-				return -1
-			}
-			return int64(ebmlUint(cluster[header+idHeader : end]))
-		default:
-			return -1
-		}
-	}
-	return -1
 }
 
 // Both range passes and every lookback batch share these allowances.
