@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 )
 
@@ -155,6 +156,87 @@ func TestCommandTakesTheEncoderFromItsDescription(t *testing.T) {
 	}
 }
 
+// Tone-map jobs on a worker cap the encoder's threads to 1.25 times its CPUs;
+// other jobs and the default encoder leave ffmpeg's thread count alone.
+func TestToneMapWorkersCapEncoderThreads(t *testing.T) {
+	hdr := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+		FramedHDR(3840, 2160, 153, "hevc", "hevc", playback.PQ)
+	for _, tc := range []struct {
+		name string
+		spec playback.Spec
+		cpus float64
+		want int
+	}{
+		{"4 CPUs", toneMap, 4, 5},
+		{"6 CPUs", toneMap, 6, 8},
+		{"fractional CPUs round up", toneMap, 2.5, 4},
+		{"no CPUs", toneMap, 0, 0},
+		{"SDR re-encode", base, 4, 0},
+		{"HDR re-encode", hdr, 4, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := encoderForWorker(tc.spec, tc.cpus).threads; got != tc.want {
+				t.Errorf("encoderForWorker(%+v, %v).threads = %d, want %d", tc.spec, tc.cpus, got, tc.want)
+			}
+		})
+	}
+	if got := encoderFor(toneMap).threads; got != 0 {
+		t.Errorf("encoderFor(tone map).threads = %d, want 0", got)
+	}
+}
+
+// -threads is a per-output option: it follows every input and filter and comes
+// before the codec. In ffmpeg 9.1 a manual -threads also sizes a simple -vf
+// graph's pools (video 2*N, audio N); a -filter_complex graph keeps its own
+// auto-sized threads. Non-tone-map commands carry no -threads.
+func TestWorkerThreadsAreAPerOutputOption(t *testing.T) {
+	atZero.shim(t)
+	for _, tc := range []struct {
+		name   string
+		spec   playback.Spec
+		ass    string
+		image  *playback.Stream
+		filter string
+	}{
+		{"picture", toneMap, "", nil, "-vf"},
+		{"burned subtitles", withSubtitle(toneMap, 2), sampleASS, nil, "-vf"},
+		{"image track", withSubtitle(toneMap, 2), "", &playback.Stream{Index: 2, Width: 1920, Height: 1080, IsImageSubtitleStream: media.Ptr(true)}, "-filter_complex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, err := Command(context.Background(), "/media/film.mkv", tc.spec, 0, t.TempDir(), tc.ass, tc.image, encoderForWorker(tc.spec, 4), gpuDecode{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := slices.Index(cmd.Args, "-threads")
+			if at < 0 || at+1 >= len(cmd.Args) || cmd.Args[at+1] != "5" {
+				t.Fatalf("-threads 5 missing from %v", cmd.Args)
+			}
+			if filter := slices.Index(cmd.Args, tc.filter); filter < 0 || at < filter {
+				t.Errorf("-threads at %d is not after %s in %v", at, tc.filter, cmd.Args)
+			}
+			lastInput := -1
+			for i, arg := range cmd.Args {
+				if arg == "-i" {
+					lastInput = i
+				}
+			}
+			if lastInput < 0 || at < lastInput {
+				t.Errorf("-threads at %d is not after the inputs in %v", at, cmd.Args)
+			}
+			if codec := slices.Index(cmd.Args, "-c:v"); codec < 0 || at > codec {
+				t.Errorf("-threads at %d is not before -c:v in %v", at, cmd.Args)
+			}
+		})
+	}
+	plain, err := Command(context.Background(), "/media/film.mkv", base, 0, t.TempDir(), "", nil, encoderForWorker(base, 4), gpuDecode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(plain.Args, "-threads") {
+		t.Errorf("a non-tone-map command has -threads: %v", plain.Args)
+	}
+}
+
 func containsRun(args, run []string) bool {
 	for i := 0; i+len(run) <= len(args); i++ {
 		if slices.Equal(args[i:i+len(run)], run) {
@@ -185,17 +267,19 @@ func containsRun(args, run []string) bool {
 // profile 7 file): a worker of 16 would store a copy without it under the new hash,
 // 18 prepared 10-bit HDR re-encodes with per-encoder prepared preset and CRF settings: a worker of
 // 17 rejected prepared HDR specs in Price() and Command().
+// 19 workers cap x264's output threads to 1.25 times their CPUs on tone-map jobs: a worker of 18 used
+// ffmpeg's automatic 1.5 times and produced slower, different bytes.
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 18 {
-		t.Errorf("OutputVersion is %d, want 18", playback.OutputVersion)
+	if playback.OutputVersion != 19 {
+		t.Errorf("OutputVersion is %d, want 19", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "20794be78fb01b73ad9297a6119d6719"; got != want {
+	if got, want := plain.Hash(), "6d2a3dfa72d8cc2fef93bfc96b24cd1c"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "b3fef8a6ecfd10bf595816ac4251d579"; got != want {
+	if got, want := rich.Hash(), "5b584b6269b512aac865333d4c70ae28"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }
