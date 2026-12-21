@@ -610,8 +610,12 @@ func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 	reqB := map[string]any{"titleId": filmB, "device": mp4Browser()}
 
 	playingA := deploy.playedConverted(reqA)
-	// Build 28 s of contiguous buffer (init + segments 0..6) while both workers share Film A.
-	deploy.waitForSegments(playingA, deploy.segmentNames(playingA), 7)
+	deploy.waitForSegments(playingA, deploy.segmentNames(playingA), 2) // init + segments 0, 1
+	// Ask while Film A's own job still runs beside its helper: once that job has ended, Film A holds a worker only
+	// through the helper's successor, which the helper queues at its next beat and which is kept only near the viewer.
+	servertest.WaitUntil(t, "Film A's helper to run beside its own job", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND COALESCE(spec->>'ToneMap', '') <> ''`) >= 2
+	})
 
 	secondUser := deploy.signInSecondPerson()
 	refused := deploy.play(secondUser, reqB)
