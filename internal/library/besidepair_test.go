@@ -72,3 +72,17 @@ func TestAVobSubIndexOfMoreLanguagesThanTheLimitIsCutAndSaysSo(t *testing.T) {
 		}
 	}
 }
+
+// A byte order mark that an editor puts before an index belongs to no line, so
+// whatever the first line says still counts.
+func TestAByteOrderMarkBeforeAVobSubIndexHidesNothingOfItsFirstLine(t *testing.T) {
+	const byteOrderMark = "\xef\xbb\xbf"
+	_, languages := pairTracks(t, "film.idx", []byte(byteOrderMark+"id: en, index: 0\n\nid: de, index: 1\n"))
+	if want := []string{"eng", "deu"}; !slices.Equal(languages, want) {
+		t.Errorf("an index whose first line is a track is read as %q, want %q", languages, want)
+	}
+	sized, _ := pairTracks(t, "film.idx", []byte(byteOrderMark+"size: 720x480\nid: en, index: 0\n"))
+	if got := sized.Tracks[0]; got.Width != 720 || got.Height != 480 {
+		t.Errorf("an index whose first line is its size gives a track of %dx%d, want 720x480", got.Width, got.Height)
+	}
+}
