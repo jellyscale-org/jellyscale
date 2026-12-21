@@ -327,11 +327,17 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration,
 	wanted.Helper = true
 	wanted.Prepare = false
 	// A play that runs on more than one worker needs only the share of the helper's cost free on its partner, and all
-	// of its memory and scratch. A helper for a slow job does too.
-	wanted.Share = shared || sharedSpec(nodes, jobs, spec, cost, helper.Class)
-
+	// of its memory and scratch. A helper for a slow job takes a full-cost place where one is free, and its share
+	// where none is, so it can get help before it stalls on a second worker without displacing another helper.
+	wanted.Share = sharedSpec(nodes, jobs, spec, cost, helper.Class)
 	if _, ok := helperFits(nodes, jobs, wanted, barred, func(capJob) bool { return true }); ok {
 		return true, false, wanted.Share, nil, nil
+	}
+	if shared && !wanted.Share {
+		wanted.Share = true
+		if _, ok := helperFits(nodes, jobs, wanted, barred, func(capJob) bool { return true }); ok {
+			return true, false, true, nil, nil
+		}
 	}
 	used, ok := helperFits(nodes, jobs, wanted, barred, func(j capJob) bool { return !j.Prepare })
 	if !ok {

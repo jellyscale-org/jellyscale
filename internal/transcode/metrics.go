@@ -145,6 +145,7 @@ type liveJob struct {
 	provisional bool   // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
 	class       string // The kind of re-encode whose rating its speed teaches (playback.Spec.CapacityClass).
 	cost        float64
+	shared      bool // A helper admission charges only its share of its cost.
 	// memory and scratch are what the job holds of the worker's budgets.
 	memory, scratch int64
 	progress        *progress
@@ -176,7 +177,7 @@ func (w *Worker) track(job claimed) *progress {
 	if job.Prepare && registeredCores > 0 {
 		cost = min(cost, registeredCores)
 	}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
@@ -186,7 +187,11 @@ func (w *Worker) holding() (cores float64, copies int, memory, scratch int64, li
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
-		cores += job.cost
+		cost := job.cost
+		if job.shared {
+			cost *= shareFraction
+		}
+		cores += cost
 		memory += job.memory
 		scratch += job.scratch
 		if job.copied {

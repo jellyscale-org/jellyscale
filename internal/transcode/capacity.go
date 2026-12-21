@@ -220,15 +220,16 @@ func readCapacity(ctx context.Context, q interface {
 		if job.Cost, err = costOf(cost, spec); err != nil {
 			return nil, nil, err
 		}
-		var priced playback.Spec
-		if err := json.Unmarshal(spec, &priced); err != nil {
-			return nil, nil, err
-		}
-		job.Class = priced.CapacityClass()
 		job.Decode = playback.DecodeProfile(gpuProfile)
-		if job.Decode != "" {
-			job.GPUCost = priced.GPUCost(job.Decode)
-			job.RestartGPUCost = priced.RestartGPUCost(job.Decode)
+		// A spec that does not decode is claimed and failed by the worker that
+		// takes it; it holds no GPU price or class here.
+		var priced playback.Spec
+		if err := json.Unmarshal(spec, &priced); err == nil {
+			job.Class = priced.CapacityClass()
+			if job.Decode != "" {
+				job.GPUCost = priced.GPUCost(job.Decode)
+				job.RestartGPUCost = priced.RestartGPUCost(job.Decode)
+			}
 		}
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {

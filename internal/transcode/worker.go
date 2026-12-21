@@ -264,6 +264,8 @@ type claimed struct {
 	// Prepare says the job makes a prepared rendition (prepared.go). It is a helper no viewer bounds: it runs to the
 	// film's end at the lowest priority, and gives way to every viewer's job as a helper does.
 	Prepare bool
+	// Shared says the helper is charged only its share of its cost, as admission counts it.
+	Shared bool
 	// lockEpoch is the worker's liveness-lock epoch when the job began, so a
 	// stall can tell a worker that held its lock throughout from one that lost
 	// it while its job went on.
@@ -496,6 +498,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if err != nil {
 			return job, false, err
 		}
+		job.Shared = queued.Share && job.Helper
 		if err := json.Unmarshal(raw, &job.Spec); err != nil {
 			// No worker could run it, and its lease would only lapse: end it here, and go on to the next.
 			w.failUndecodable(ctx, job.ID, err)
