@@ -25,6 +25,9 @@ type goldenCase struct {
 	start int
 	ass   string
 	image *playback.Stream
+	// cpus > 0 builds the command through encoderForWorker with that many CPUs;
+	// zero uses encoderFor.
+	cpus float64
 }
 
 var (
@@ -123,6 +126,8 @@ func goldenCases() []goldenCase {
 		goldenCase{name: "at0/prepared-x264/segment0", p: atZero, spec: preparedSDR, start: 0},
 		goldenCase{name: "at0/prepared-x265-4k-hdr/segment0", p: atZero, spec: preparedHEVC4K, start: 0},
 		goldenCase{name: "at0/prepared-svtav1-4k-hdr/segment0", p: atZero, spec: preparedAV14K, start: 0},
+		goldenCase{name: "at0/tonemapped-worker-4cpus/segment0", p: atZero, spec: withSubtitle(toneMap, 2), start: 0, ass: sampleASS, cpus: 4},
+		goldenCase{name: "at0/sdr-worker-4cpus/segment0", p: atZero, spec: withSubtitle(base, 2), start: 0, ass: sampleASS, cpus: 4},
 	)
 	return cases
 }
@@ -132,7 +137,11 @@ func goldenRun(t *testing.T, c goldenCase) string {
 	t.Helper()
 	log := c.p.shim(t)
 	dir := t.TempDir()
-	cmd, err := Command(context.Background(), "/media/film.mkv", c.spec, c.start, dir, c.ass, c.image, encoderFor(c.spec), gpuDecode{})
+	enc := encoderFor(c.spec)
+	if c.cpus > 0 {
+		enc = encoderForWorker(c.spec, c.cpus)
+	}
+	cmd, err := Command(context.Background(), "/media/film.mkv", c.spec, c.start, dir, c.ass, c.image, enc, gpuDecode{})
 	if err != nil {
 		return "error " + strings.ReplaceAll(err.Error(), dir, "<dir>") + "\n"
 	}

@@ -294,6 +294,13 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,%s[o]",
 			videoPrefix, picture, track, spec.Width, spec.Height, pixelFormat), "-map", "[o]")
 	}
+	// An output option: it follows the inputs and filters and comes before the
+	// codec, so it caps the encoder's threads. In ffmpeg 9.1 a manual -threads
+	// also sizes a simple -vf graph's pools (video 2*N, audio N); a
+	// -filter_complex graph keeps its own auto-sized threads.
+	if enc.threads > 0 {
+		args = append(args, "-threads", strconv.Itoa(enc.threads))
+	}
 	switch enc.codec {
 	case "hevc":
 		vbKbps := spec.VideoBitrate / 1000
@@ -476,6 +483,7 @@ type encoder struct {
 	preparedPreset string   // Preset used when spec.Prepared is set
 	preparedCRF    string   // CRF used when spec.Prepared is set
 	reorderFrames  int
+	threads        int // Encoder frame threads when the worker caps them; 0 leaves ffmpeg's default
 }
 
 // Bounded encoder parallelism for 10-bit HDR re-encodes, fixed by spec geometry
@@ -538,6 +546,18 @@ func encoderFor(spec playback.Spec) encoder {
 		}
 	}
 	return x264
+}
+
+// encoderForWorker is encoderFor with the tone-map re-encodes Command builds
+// capped to 1.25 times the worker's CPUs. x264's automatic 1.5 times the
+// process CPU count oversubscribed quota-bound workers and ran a 4K tone map
+// at 0.77–0.82 times real time where this cap ran 0.91–0.96 times.
+func encoderForWorker(spec playback.Spec, cpus float64) encoder {
+	enc := encoderFor(spec)
+	if spec.ToneMap != "" && cpus > 0 {
+		enc.threads = int(math.Ceil(cpus * 1.25))
+	}
+	return enc
 }
 
 // seamPlan is where a run for segment N seeks the video and the audio, and
@@ -736,6 +756,8 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	if recode {
 		picture := fmt.Sprintf("yadif=mode=send_frame:parity=auto:deint=interlaced,scale=%d:%d:flags=bicubic", spec.Width, spec.Height)
 		if spec.ToneMap != "" {
+			// RecodeCommand's tone-map fallback is left uncapped on purpose: the
+			// cap targets Command's live and prepared tone-map re-encodes.
 			picture += "," + playback.ToneMapFilter(spec.ToneMap)
 		}
 		encode, _ := recodeArgs(codec, spec)
