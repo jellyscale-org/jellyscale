@@ -186,8 +186,10 @@ func TestChangingStreamIsNotRefusedByTheViewersOwnJob(t *testing.T) {
 
 // ffmpeg that hangs holds its lease for as long as the worker lives, so the
 // worker has to stop the job itself, and the viewer gets an answer. A tool that
-// stands still is a stall: the job ends as nobody's fault, is not made again,
-// and the spec is refused for failureMemory as the last attempt.
+// stands still is a stall that nothing says is the film's: the viewer who waited
+// is given one fresh job, which stands still at the same place, ends as nobody's
+// fault and is not made again, and the spec is refused for failureMemory as the
+// last attempt.
 func TestHungFFmpegFailsTheJob(t *testing.T) {
 	testenv.FFmpeg(t)
 	film(t)
@@ -205,14 +207,20 @@ func TestHungFFmpegFailsTheJob(t *testing.T) {
 	if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "no segment") {
 		t.Fatalf("got %v", err)
 	}
-	if time.Since(began) > 15*time.Second {
+	if time.Since(began) > 30*time.Second {
 		t.Fatalf("took %v", time.Since(began))
 	}
 	if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || !strings.Contains(reason, "the last attempt failed") {
 		t.Errorf("the spec is offered again after its job stalled: %q, %v", reason, err)
 	}
+	if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs"); jobs != 2 {
+		t.Errorf("%d jobs ran, want the stalled one and the one made for the request that waited", jobs)
+	}
+	if first := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault = 'worker' AND again"); first != 1 {
+		t.Errorf("%d jobs ended as the worker's fault to be made again, want the first stall", first)
+	}
 	if faults := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault IS NULL AND NOT again"); faults != 1 {
-		t.Errorf("%d jobs ended as nobody's fault with no fresh job, want the stalled one", faults)
+		t.Errorf("%d jobs ended as nobody's fault with no fresh job, want the second stall", faults)
 	}
 }
 

@@ -80,7 +80,11 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	// The hold ends the wait, never the read of a segment found before it: the
 	// read lives with the request.
 	reading, cancel := context.WithCancel(ctx)
-	held := time.AfterFunc(service.hold(), cancel)
+	ask := segmentAsk{begin: time.Now(), expired: make(chan struct{})}
+	held := time.AfterFunc(service.hold(), func() {
+		close(ask.expired)
+		cancel()
+	})
 	// An ask for a re-encode that waits is noted on its playback, for the operator's
 	// figures only. No report judges a copy, so nothing would read the note of one.
 	if stream.Reencoded {
@@ -106,7 +110,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return nil, service.segmentFailed(ctx, link, reading.Err() != nil, err)
+	return nil, service.segmentFailed(ctx, link, ask, err)
 }
 
 // made is segment n of the stream (-1 its init). Once its index proved wrong,
@@ -159,11 +163,12 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 const keepAheadWait = 15 * time.Second
 
 // keepAhead has a helper queued ahead of a viewer where what is made ends within
-// the lead of segment n (transcode.KeepAhead). It runs beside the ask, one at a time
-// for a stream of a playback: a segment found is sent when it is found, and never
-// held up, or turned into a wait, by the placement locks keep-ahead may wait on. A
-// helper not queued here is queued by a later ask, or the viewer's job is started by
-// the ask that finds the segment missing.
+// the lead of segment n (transcode.KeepAhead), or, where no worker has the room for
+// one and the viewer is inside the fall-behind window of the made film's end, the
+// viewer's own job. It runs beside the ask, one at a time for a stream of a playback:
+// a segment found is sent when it is found, and never held up, or turned into a wait,
+// by the placement locks keep-ahead may wait on. A job not queued here is queued by a
+// later ask, or the viewer's job is started by the ask that finds the segment missing.
 func (service *Service) keepAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
 	if n < 0 {
 		return // The init is no place in the film.
@@ -177,7 +182,7 @@ func (service *Service) keepAhead(ctx context.Context, stream PlanStream, genera
 		defer cancel()
 		defer service.keeping.Delete(key)
 		layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
-		if err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, n); err != nil {
+		if err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, viewer, n); err != nil {
 			slog.Warn("queueing a conversion ahead of a playback failed", "playback", viewer.PlaySessionID, "error", err)
 		}
 	}()
@@ -198,14 +203,20 @@ func (service *Service) withInit(ctx context.Context, segment *transcode.StoredS
 }
 
 // segmentFailed is what a segment that could not be had means for its playback.
-func (service *Service) segmentFailed(ctx context.Context, link Link, held bool, err error) error {
+// What the server cannot make or read for now is waited out within the playback's
+// recovery budget; what no wait will mend ends the playback at once.
+func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmentAsk, err error) error {
 	var failed transcode.FailedError
 	switch {
 	case errors.Is(err, transcode.ErrStopped):
 		return Ended
-	case errors.Is(err, transcode.ErrNoWorker), errors.Is(err, transcode.ErrOtherVersion), errors.Is(err, transcode.ErrBusy):
+	case errors.Is(err, transcode.ErrOtherVersion):
 		slog.Warn("a conversion stopped: no worker took its job", "error", err)
 		return service.end(ctx, link, ConversionStopped, noWorkerTook)
+	case errors.Is(err, transcode.ErrNoWorker), errors.Is(err, transcode.ErrBusy):
+		return service.waitOut(ctx, link, ask, noWorkerTook, func() {
+			slog.Warn("a conversion stopped: no worker took its job", "error", err)
+		})
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
 		why, storeHash := service.whyFailed(ctx, link)
@@ -217,11 +228,17 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, held bool,
 		}
 		return service.end(ctx, link, why, causeOf(why))
 	case transcode.IsStoreError(err):
-		return service.storeFailed(ctx, link)
-	case held:
-		return WaitAgain
+		hash := link.Plan.Streams[pictureStream].Hash
+		return service.waitOut(ctx, link, ask, storeKeptFailing, func() {
+			slog.Error("a conversion stopped: the made location kept failing")
+			service.noteSlowEnd(ctx, hash, "store")
+		})
 	}
-	slog.Warn("a segment could not be had", "error", err)
+	select {
+	case <-ask.expired: // The wait that ran out is the player's to ask again.
+	default:
+		slog.Warn("a segment could not be had", "error", err)
+	}
 	return WaitAgain
 }
 
@@ -251,23 +268,6 @@ func (service *Service) whyFailed(ctx context.Context, link Link) (Refusal, stri
 		return ConversionStopped, hash
 	}
 	return ConversionStopped, ""
-}
-
-// storeFailed waits out a made location that fails, until it has failed every
-// request of the playback for StoreFailing; then the playback ends.
-func (service *Service) storeFailed(ctx context.Context, link Link) error {
-	var past bool
-	err := service.Pool.QueryRow(ctx, `UPDATE playbacks SET store_failing_since = COALESCE(store_failing_since, now())
-		WHERE id = $1::uuid RETURNING store_failing_since < now() - $2::bigint * interval '1 millisecond'`,
-		link.PlaybackID, service.storeFailing().Milliseconds()).Scan(&past)
-	if err != nil || !past {
-		return WaitAgain
-	}
-	hash := link.Plan.Streams[pictureStream].Hash
-	return service.endWith(ctx, link, ConversionStopped, storeKeptFailing, func() {
-		slog.Error("a conversion stopped: the made location kept failing")
-		service.noteSlowEnd(ctx, hash, "store")
-	})
 }
 
 // storeAnswers forgets that the made location failed the playback.
@@ -371,11 +371,4 @@ func (service *Service) hold() time.Duration {
 		return service.Hold
 	}
 	return Hold
-}
-
-func (service *Service) storeFailing() time.Duration {
-	if service.StoreFailing > 0 {
-		return service.StoreFailing
-	}
-	return StoreFailing
 }

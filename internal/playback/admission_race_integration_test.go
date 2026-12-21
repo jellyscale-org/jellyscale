@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -423,14 +424,17 @@ func TestLiveViewerDelayedByStoreFailureKeepsReservationPastQueueTimeout(t *test
 }
 
 // If an unfetched Play truly goes dark past reserveTimeout and another Play
-// takes the worker's cores, the first Play's late media request re-admits and
-// refuses cleanly without inserting an unclaimable queued job or disturbing the
-// second viewer.
+// takes the worker's cores, the first Play's late media request re-admits, finds
+// no room, and is told to ask again, as for any machine that cannot be had yet:
+// however often it asks, without inserting an unclaimable queued job or
+// disturbing the second viewer.
+// Seam: the second viewer's conversion is paced at real time, so it holds the
+// cores throughout, and a held ask is answered after a second.
 func TestExpiredReservationReAdmitsAndNeverQueuesUnclaimableJob(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"First Tide (2004).mp4":  sdr360(t, "navy", 40),
-		"Second Tide (2004).mp4": sdr360(t, "olive", 40),
-	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+		"Second Tide (2004).mp4": sdr360(t, "olive", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, ffmpegRate: "1", segmentHold: time.Second}))
 
 	firstTitle := deploy.filmID("First Tide")
 	secondTitle := deploy.filmID("Second Tide")
@@ -449,14 +453,21 @@ func TestExpiredReservationReAdmitsAndNeverQueuesUnclaimableJob(t *testing.T) {
 		t.Fatalf("second viewer segment: %d %s", got.status, got.body)
 	}
 
-	// First viewer's late segment request re-admits, finds no room, and refuses
-	// without inserting a second (unclaimable) job row.
-	late := deploy.segment(first, firstNames[1])
-	if late.status != http.StatusGone {
-		t.Fatalf("late segment after expired reservation: %d %s, want 410", late.status, late.body)
+	// First viewer's late segment request re-admits and finds no room: it is told
+	// to ask again, each time, without a second (unclaimable) job row.
+	for range 2 {
+		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'running'`, second.ID); n != 1 {
+			t.Fatalf("%d conversions of the second viewer running, want 1 holding the cores", n)
+		}
+		late := fetch(t, deploy.base, first.in(firstNames[1]), nil)
+		wantRefused(t, "late segment after expired reservation", late, http.StatusServiceUnavailable, "unavailable", "retry")
+		wantRetryAfter(t, "late segment after expired reservation", late)
+		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 1 {
+			t.Errorf("%d jobs for expired first playback, want only the 1 cancelled reservation", n)
+		}
 	}
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 1 {
-		t.Errorf("%d jobs for expired first playback, want only the 1 cancelled reservation", n)
+	if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, first.ID); n != 1 {
+		t.Errorf("the first playback ended while its viewer was told to ask again")
 	}
 	if got := deploy.report(secondUser, second.ID, 0); got.status != http.StatusNoContent {
 		t.Fatalf("second viewer report after first viewer refused: %d %s, want 204", got.status, got.body)

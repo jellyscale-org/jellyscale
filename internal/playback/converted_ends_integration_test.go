@@ -137,10 +137,13 @@ func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
 	wantRefused(t, "no machine", deploy.play(deploy.credential, alone), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 }
 
-// The only machine stopped mid-film: the stream's requests are answered, the
-// playback ends and its report says so, and Play says no machine can convert.
+// The only machine stopped mid-film and none returned: the stream's requests are
+// answered, the playback ends once its budget is spent and its report says so,
+// and Play says no machine can convert. Seam: the hold is 1 s, a job waits 200 ms
+// for a machine and the budget is 2 s, which hide nothing but the length of the wait.
 func TestAFilmWhoseOnlyMachineStopsEndsItsPlaybackAndPlaySaysWhy(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": surround(t, ".mkv", "maroon", 150)})
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": surround(t, ".mkv", "maroon", 150)},
+		withOptions(rigOptions{segmentHold: time.Second, queueTimeout: 200 * time.Millisecond, recovery: 2 * time.Second}))
 	request := map[string]any{"titleId": deploy.filmID("Long Tide"), "device": mp4Browser()}
 	playing := deploy.playedConverted(request)
 	names := deploy.segmentNames(playing)
@@ -173,11 +176,11 @@ func TestASegmentStillBeingMadeIsAnsweredUnavailableAndAskedForAgain(t *testing.
 }
 
 // A place made films are kept that refuses every read is waited out for a
-// while, then ends the playback, which its report says. Seam: the while is 2 s,
-// not 20 s; it hides nothing but the length of the wait.
+// while, then ends the playback, which its report says. Seam: the hold is 1 s and
+// the while 2 s, not 7 s and 20 s; they hide nothing but the length of the wait.
 func TestAMadeLocationThatKeepsFailingEndsThePlayback(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)},
-		withOptions(rigOptions{storeFailing: 2 * time.Second}))
+		withOptions(rigOptions{segmentHold: time.Second, recovery: 2 * time.Second}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()})
 	name := deploy.segmentNames(playing)[1]
 	if got := deploy.segment(playing, name); got.status != http.StatusOK {

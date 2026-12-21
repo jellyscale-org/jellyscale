@@ -849,7 +849,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			}
 			var created, preempted bool
 			err = db.Retry(ctx, j.Pool, func() (err error) {
-				job, created, preempted, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start)
+				job, created, preempted, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start, false)
 				return
 			})
 			if err != nil {
@@ -891,6 +891,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 				// maxRestarts of them, and ensure counts the spec's recent failures, so the bound also
 				// holds when the client abandoned the request and asked again. Requests waiting on one
 				// failed job join the same fresh one.
+				j.log().Info("a conversion job failed for no fault of the film's; a fresh one makes the segment", "job", job, "restarts", starts)
 				job, look = 0, true
 				continue
 			case state.State == "failed":
@@ -1044,12 +1045,15 @@ func orDefault(d, fallback time.Duration) time.Duration {
 // viewer's job or starts its own; that one stops at its next heartbeat. Other
 // viewers' jobs, and any a viewer has lately used, are left running.
 func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner string, n, start int) (int64, bool, error) {
-	id, created, _, err := j.ensureVersion(ctx, spec, hash, playback.OutputVersion, owner, n, start)
+	id, created, _, err := j.ensureVersion(ctx, spec, hash, playback.OutputVersion, owner, n, start, false)
 	return id, created, err
 }
 
-// ensureVersion is ensure for a job of the output version.
-func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int) (int64, bool, bool, error) {
+// ensureVersion is ensure for a job of the output version. An early start, one no ask is waiting on (KeepAhead's),
+// joins no job, replaces none of the viewer's and is queued only where Play would admit it: the job that makes the
+// piece, the viewer's own or another's, is the one to leave running, and a job no worker can take is not worth
+// queueing for nobody.
+func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early bool) (int64, bool, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return 0, false, false, err
@@ -1093,6 +1097,12 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if early && found {
+			// A job came to cover the piece after KeepAhead looked. The viewer's ask for the piece joins it; a start ahead that
+			// joined it would stop the viewer's own job, which makes what the viewer waits on, and promote another play's
+			// reservation.
+			return errNothingToStart
 		}
 		// A reserved row is promotable only while still queued. If an older
 		// worker during a mixed-version rollout already claimed it and left
@@ -1138,6 +1148,19 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 				return err
 			}
 		}
+		if early {
+			// The viewer's live job is making what the viewer waits on, which the cancel below would stop and the ask for it
+			// would start again, stopping this start in its turn.
+			var live bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $2
+				AND (`+queuedLiveSQL("", "$3", "$4")+` OR (state = 'running' AND lease_expires_at > now())))`,
+				hash, owner, queue.Seconds(), reserve.Seconds()).Scan(&live); err != nil {
+				return err
+			}
+			if live {
+				return errNothingToStart
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND id <> $3
 			AND state IN ('queued', 'running') AND ((owner = $2 AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
 				WHERE v.job_id = j.id AND v.play_session_id <> $2 AND NOT v.stopped AND v.last_seen_at > now() - make_interval(secs => $4)))
@@ -1154,15 +1177,16 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		if err != nil {
 			return FailedError{"the job cannot be priced: " + err.Error()}
 		}
-		if !found && watched != nil && *watched != 0 {
-			// If this playback's Play reservation expired before its first
-			// media request arrived, re-admit under the placement lock instead
-			// of inserting a queued job no worker can claim.
-			var expiredReservation bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE id = $1 AND reserved AND state = 'cancelled')`, *watched).Scan(&expiredReservation); err != nil {
-				return err
+		if !found {
+			// Admit under the placement lock, instead of inserting a queued job no worker can claim, a playback whose Play
+			// reservation expired before its first media request arrived, and an early start.
+			admit := early
+			if !admit && watched != nil && *watched != 0 {
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE id = $1 AND reserved AND state = 'cancelled')`, *watched).Scan(&admit); err != nil {
+					return err
+				}
 			}
-			if expiredReservation {
+			if admit {
 				job.Start = start
 				judged, workers, versionWorkers, lockless, remembered, err := j.judgeInTx(ctx, tx, hash, version, queue, reserve, userID, deviceID, job)
 				if err != nil {

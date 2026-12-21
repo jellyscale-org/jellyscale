@@ -4,6 +4,8 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"strings"
 	"syscall"
@@ -87,6 +89,111 @@ func TestThreeStallsAtOnePlaceRefuseTheRevisionAndMachineOrStoreStallsDoNotCount
 	}
 	if got := value(scrapeAll(t, worker), `jellyscale_conversion_stalls_total{counted="false"}`); got < 1 {
 		t.Errorf("the not-counted stalls counter is %v, want the machine's", got)
+	}
+}
+
+// A stall that nothing says is the film's (here its stream has made nothing anywhere else) is the machine's or the
+// store's. The viewer who waited on it is not told the film failed: a fresh job makes the segment, nothing is counted
+// against the film, and the operator's log says the job was replaced.
+func TestAStallThatIsNotTheFilmsGivesTheViewerWhoWaitedAFreshJob(t *testing.T) {
+	slowAt(t, "1")
+	r := newRig(t, nil)
+	logs := &logBuffer{}
+	defer func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	}()
+	var worker *Worker
+	r.learner(t, &fakeKernel{cpus: 64}, func(w *Worker) {
+		worker = w
+		w.Log = logs.logger()
+		w.Stall, w.Lead = 12*time.Second, 4*time.Second
+		w.Lease = time.Minute // As above: the keeper must not end a job whose input is held before the stall limit.
+	})
+	j := r.jobs(t)
+	j.Log = logs.logger()
+	spec := r.costSpec(t, "sdr1080")
+	spec = spec.Framed(spec.Width, spec.Height, 40, "h264")
+	before := max(value(scrapeAll(t, worker), `jellyscale_conversion_stalls_total{counted="false"}`), 0) // -1: no series yet.
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := bytesOf(j.Segment(ctx, spec, spec.Hash(), r.viewerOf(10), 2, 0))
+		answered <- err
+	}()
+	var pid int
+	waitFor(t, "the job's ffmpeg", 30*time.Second, func() bool {
+		ffmpeg, found := r.ffmpegOfPid(os.Getpid())
+		pid = ffmpeg.Pid
+		return found
+	})
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("stopping ffmpeg: %v", err)
+	}
+	if err := <-answered; err != nil {
+		t.Fatalf("the viewer who waited on a stalled job was not given the segment: %v", err)
+	}
+	j.Stop(context.Background(), r.user, psid(10), deviceOf(10), "") //nolint:errcheck
+
+	if got := r.count(t, `SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault = 'worker' AND again`); got != 1 {
+		t.Errorf("%d jobs failed for the worker's fault, want the stalled one", got)
+	}
+	if got := r.count(t, `SELECT count(*) FROM conversion_stalls`); got != 0 {
+		t.Errorf("%d places were counted against the film, want none", got)
+	}
+	if got := value(scrapeAll(t, worker), `jellyscale_conversion_stalls_total{counted="false"}`) - before; got != 1 {
+		t.Errorf("the not-counted stalls counter rose by %v, want 1", got)
+	}
+	if !strings.Contains(logs.String(), "a fresh one makes the segment") {
+		t.Error("the log does not say a fresh job was started for the playback that waited")
+	}
+}
+
+// A stall that is not the film's is single until a job of the spec has failed for the worker's fault at the place it
+// stalled at: the fresh job made for the request that waited then stands still where the last one did, and ends as
+// nobody's. A job that stored a segment first stalls further on, and a failure that is old, nobody's, the film's or
+// another spec's leaves the stall single. The worker asks the rows, so a fresh job on another worker is judged alike.
+func TestAStallIsRepeatedOnlyAtThePlaceAJobFailedAtForTheWorkersFaultLately(t *testing.T) {
+	r := newRig(t, nil)
+	raw, err := json.Marshal(r.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &Worker{Pool: r.pool}
+	const place = 6
+	for _, each := range []struct {
+		name     string
+		failed   bool          // A job of the spec failed at all.
+		hash     string        // Its spec.
+		fault    string        // Whose fault, "" for nobody's.
+		next     int           // The first segment it had not stored.
+		ended    time.Duration // How long ago.
+		repeated bool          // A stall of r.spec at place is repeated.
+	}{
+		{name: "no job failed"},
+		{"a job failed at this place for the worker's fault", true, r.hash, faultWorker, place, time.Minute, true},
+		{"a job failed so just short of the memory", true, r.hash, faultWorker, place, workerFaultMemory - time.Minute, true},
+		{"a job failed so as long ago as the memory", true, r.hash, faultWorker, place, workerFaultMemory + time.Second, false},
+		{"a job failed so at the place before", true, r.hash, faultWorker, place - 1, time.Minute, false},
+		{"a job failed so at the place after", true, r.hash, faultWorker, place + 1, time.Minute, false},
+		{"a job failed here for nobody's fault", true, r.hash, "", place, time.Minute, false},
+		{"a job failed here for the film's fault", true, r.hash, faultFilm, place, time.Minute, false},
+		{"a job of another spec failed here for the worker's fault", true, "another", faultWorker, place, time.Minute, false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			r.exec(t, "DELETE FROM transcode_jobs")
+			if each.failed {
+				r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, fault, again, ended_at)
+					VALUES ($1, $2, 'viewer', 2, $3, 'failed', NULLIF($4, ''), $4 = 'worker', now() - make_interval(secs => $5))`,
+					each.hash, raw, each.next, each.fault, each.ended.Seconds())
+			}
+			if got := w.stalledBefore(context.Background(), claimed{Hash: r.hash}, place, slog.Default()); got != each.repeated {
+				t.Errorf("a stall at segment %d is repeated: %v, want %v", place, got, each.repeated)
+			}
+		})
 	}
 }
 

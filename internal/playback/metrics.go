@@ -45,6 +45,15 @@ var (
 		Name: "jellyscale_playback_held_after_warning_total",
 		Help: "Reports that warned of a fall behind, after which a segment ask was held for more than 4 s. Counted once per stall, by the stream role.",
 	})
+	recoveries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_playback_recoveries_total",
+		Help: "Incidents of playbacks that wait out what the server cannot give them yet, by event and cause: started (a refused ask began an incident, counted once however often the player asks again), exhausted (its recovery budget was spent and the playback ended at the viewer's position) or reset (healthy playback forgave it). A reset has no cause: none.",
+	}, []string{"event", "cause"})
+	recoverySpent = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "jellyscale_playback_recovery_spent_seconds",
+		Help:    "Recovery budget an incident had spent when it ended, by event: exhausted (the playback ended) or reset (healthy playback forgave it).",
+		Buckets: []float64{1, 2, 4, 8, 12, 16, 20, 30, 60},
+	}, []string{"event"})
 	activeDesc = prometheus.NewDesc(
 		"jellyscale_playbacks_active",
 		"Live playbacks now, by state (playing or paused) and delivery kind (file, converted or reencoded). Read from Postgres at scrape time, so every role reports the same number: take one, not a sum.",
@@ -53,7 +62,7 @@ var (
 
 // Collectors returns the playback counters and the cluster-wide active gauge.
 func Collectors(pool *pgxpool.Pool, silence time.Duration) []prometheus.Collector {
-	return []prometheus.Collector{playRefusals, playCapped, playbackEnds, traceRecords, traceRecoveries, databaseRetries, reportFilmAhead, heldAfterWarning, Active{Pool: pool, Silence: silence}}
+	return []prometheus.Collector{playRefusals, playCapped, playbackEnds, traceRecords, traceRecoveries, databaseRetries, reportFilmAhead, heldAfterWarning, recoveries, recoverySpent, Active{Pool: pool, Silence: silence}}
 }
 
 func countPlayRefusal(r Refusal, why cause) {

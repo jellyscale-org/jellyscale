@@ -40,7 +40,7 @@ var (
 		Help: "Streams sent with their picture as it is that went on as an encode of the same codec, their film's keyframe index having proved wrong; one per stream."})
 	conversionStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_stalls_total",
-		Help: "Re-encodes that made no segment for the stall limit while their worker lived: counted when the stall is the film's own, which refuses it after three at one place."}, []string{"counted"})
+		Help: "Re-encodes that made no segment for the stall limit while their worker lived. counted=true: the stall is the film's own, and three at one place refuse it. counted=false: it is the worker's, and the viewer who waited gets one fresh job, unless a job of the spec stood still at the same place before."}, []string{"counted"})
 	checkOpens = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_check_opens_total",
 		Help: "Made-store Stat checks made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
@@ -50,6 +50,9 @@ var (
 	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_prepared_outcomes_total",
 		Help: "Prepared rendition outcomes on this worker: queued, ready, failed or preempted (once per job or completion), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
+	earlyStarts = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "jellyscale_conversion_early_starts_total",
+		Help: "Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer."})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -61,7 +64,7 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, earlyStarts}
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).

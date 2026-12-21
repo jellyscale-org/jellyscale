@@ -994,6 +994,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 	next := job.Start // The next segment to store.
+	// stalledAt is the segment the job's first run stood still at. A GPU run that did is run again on the CPU, and a run that
+	// stands still at the same segment has failed there twice: a fresh job would make a third.
+	stalledAt := -1
 
 	// run is the job's ffmpeg, from segment begin, with the decode chosen for it.
 	run := func(begin int, decode gpuDecode) (err error) {
@@ -1431,8 +1434,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					progressed, progressAt = next, time.Now()
 				} else if since := time.Since(progressAt); since > orDefault(w.Stall, 30*time.Second) {
 					// A stall is the film's only on evidence of the film; otherwise
-					// it is the machine's and counts against nothing. Either way it
-					// is not retried: each retry would be another stall for the viewer.
+					// it is the machine's and counts against nothing. The film's is
+					// not retried; the machine's is once, as any fault of the
+					// worker's, and not again at the place it stood still before.
 					now := time.Now()
 					counted, waiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
 					if job.Spec.Level > 0 && !job.Prepare {
@@ -1447,16 +1451,18 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					case job.Spec.Recode != "":
 						kind = "an encode"
 					}
+					repeated := stalledAt == next || w.stalledBefore(ctx, job, next, log)
+					stalledAt = next
 					log.Warn(kind+" made no progress and was stopped",
 						"seconds", since.Round(time.Second), "segment", next, "worker", w.ID,
 						"last_progress_s", job.progress.filmSeconds(), "input_waiting", waiting,
 						"input_waiting_s", forHow.Round(time.Millisecond), "slowest_read_s", slowest.Round(time.Millisecond),
-						"counted", counted)
+						"counted", counted, "repeated", repeated)
 					if !job.Prepare {
 						w.noteStall(ctx, job, next, counted, log)
 					}
 					stop("ffmpeg has stalled")
-					return &stallFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String())}
+					return &stallFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String()), counted: counted, repeated: repeated}
 				}
 			case <-ctx.Done():
 				if cause := context.Cause(ctx); errors.Is(cause, errInterrupted) {

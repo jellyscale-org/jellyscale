@@ -19,7 +19,7 @@ import (
 // until its window passes.
 
 // storeFailureWindow is how long a store-caused record refuses Play: the same
-// 20 s a playback's made location is judged failing over.
+// 20 s as playback.StoreFailing.
 const storeFailureWindow = 20 * time.Second
 
 func (j *Jobs) storeFailing() time.Duration {

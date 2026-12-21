@@ -103,9 +103,17 @@ func whose(err error, scratch string) (fault string, again bool) {
 	var stalled *stallFault
 	switch {
 	case errors.As(err, &stalled):
-		// A stall is the film's only when it was counted; even then it is
+		// A stall is the film's only when it was counted, and then it is
 		// remembered per place, not retried, and refused by its own count.
-		return "", false
+		// Any other is the machine's or the store's, and the request that
+		// waited is given a fresh job, as for any fault of the worker's. A
+		// stall at the place a job of the spec stood still at before has made
+		// nothing since, so a fault that stays ends as nobody's: it is not
+		// retried, and the spec is refused for failureMemory.
+		if stalled.counted || stalled.repeated {
+			return "", false
+		}
+		return faultWorker, true
 	case errors.As(err, &films):
 		return faultFilm, false
 	case notTheFiles(err) && !machinesFault(err, scratch):

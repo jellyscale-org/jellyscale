@@ -76,8 +76,9 @@ const (
 	// Hold is how long a segment request waits before it is answered to ask
 	// again: under Media3's 8 s read timeout and hls.js's 10 s to a first byte.
 	Hold = 7 * time.Second
-	// StoreFailing is how long every request of a playback may find the place
-	// made films are kept failing before the playback ends.
+	// StoreFailing is how long a fall-behind the made location caused refuses a
+	// Play (transcode.Jobs.StoreFailing). How long a playback waits out that
+	// location failing is RecoveryBudget.
 	StoreFailing = 20 * time.Second
 )
 
@@ -95,8 +96,8 @@ type Service struct {
 	// Making is asked whether a conversion can start, for its segments, and to
 	// stop a playback's work. A role that converts nothing has none.
 	Making *transcode.Jobs
-	// Hold and StoreFailing are Hold and StoreFailing, unless a check shortens them.
-	Hold, StoreFailing time.Duration
+	// Hold and Recovery are Hold and RecoveryBudget, unless a check shortens them.
+	Hold, Recovery time.Duration
 	// Log is where the operator reads why a playback converts; slog's default when nil.
 	Log *slog.Logger
 	// failCh and failOnce are the failure-record writer's queue, started on the

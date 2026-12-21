@@ -3,6 +3,7 @@
 package transcode
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -101,5 +102,40 @@ exec %s "$@"
 	}
 	if n := r.count(t, "SELECT count(*) FROM conversion_stalls"); n != 0 {
 		t.Fatalf("%d stalls counted against the film; a GPU stall is the device's", n)
+	}
+}
+
+// A GPU job that stood still is run again on the CPU, and one that stands still there at the segment the GPU run did has
+// failed at it twice. It ends as nobody's, as a fresh job's second stall does, and none is made for the viewer who
+// waited, which would stand still at it a third time. Every ffmpeg here hangs, so both runs of the one job stand still at
+// the start; without the rule the job ends as the worker's fault to be made again, and a second one makes the third stall.
+func TestRigAGPUJobThatStandsStillAtTheSameSegmentOnItsCPURetryGetsNoFreshJob(t *testing.T) {
+	r := newRig(t, nil)
+	highFilm(t, r)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var logged lockedBuffer
+	r.worker(t, func(w *Worker) {
+		w.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		w.Stall = time.Second
+		w.GPU = &GPUDecode{Device: "/dev/dri/renderD999", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	})
+	j := r.jobs(t)
+	_, err := r.fetch(t, j, psid(13), 0)
+	var failed FailedError
+	if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "no segment") {
+		t.Fatalf("got %v", err)
+	}
+	if got := strings.Count(logged.String(), "GPU decode failed; retrying this job on the CPU"); got != 1 {
+		t.Errorf("the job was retried on the CPU %d times, want its GPU stall retried once: %s", got, logged.String())
+	}
+	if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs"); jobs != 1 {
+		t.Errorf("%d jobs ran, want the one whose GPU run and CPU retry both stood still", jobs)
+	}
+	if ended := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault IS NULL AND NOT again"); ended != 1 {
+		t.Errorf("%d jobs ended as nobody's fault with no fresh job, want the one that stood still twice", ended)
 	}
 }
