@@ -96,10 +96,14 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 			return nil
 		}
 		// A copy with no file beside it has none, and one whose files do not decode
-		// is played without them: the film does not depend on them.
+		// is played without them: the film does not depend on them, and what part of
+		// them decoded is not to be trusted.
 		if besides != nil {
-			if err := json.Unmarshal(besides, &each.Besides); err != nil {
+			var files library.Besides
+			if err := json.Unmarshal(besides, &files); err != nil {
 				slog.Warn("the files beside a film do not decode", "reading", each.VersionID, "error", err)
+			} else {
+				each.Besides = files
 			}
 		}
 		copies = append(copies, each)

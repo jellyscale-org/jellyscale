@@ -65,3 +65,40 @@ func TestACopyBindsAPickOfATextSubtitleFileBesideItAndNothingElseBesideIt(t *tes
 		t.Errorf("a pick binds to %q of the four tracks beside the film, want %q", bound, want)
 	}
 }
+
+// A copy whose files beside it were stored in a shape that does not decode is
+// played without them: what part of it decoded never binds a pick.
+func TestACopyWhoseStoredFilesBesideItDoNotDecodeBindsNoPickToThem(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", sidedFilm, smallFilm(t, ".mkv", "red"))
+	deploy.put("films", "sides/Sided (2001).fr.srt", sideCue)
+	deploy.startOn()
+	deploy.awaitRead("films", sidedFilm)
+	deploy.sidesChecked(1)
+	title, _ := deploy.sidedCopy()
+	pool, ctx := deploy.pool("", ""), context.Background()
+	versions, err := collection.Versions(ctx, pool, title)
+	if err != nil || len(besideOf(versions)) != 1 {
+		t.Fatalf("listed beside the film: %+v, %v; want one track", besideOf(versions), err)
+	}
+	pick := besideOf(versions)[0].ID
+	bound := func() bool {
+		t.Helper()
+		copies, _, err := collection.Copies(ctx, pool, title)
+		if err != nil || len(copies) != 1 {
+			t.Fatalf("the title's copies: %+v, %v; want one", copies, err)
+		}
+		_, ok := copies[0].Besides.TextTrack(pick)
+		return ok
+	}
+	if !bound() {
+		t.Fatal("a pick of the text subtitle file beside the film binds to nothing before its facts are spoilt")
+	}
+	// A language that is a number, in a file that otherwise says what it says.
+	deploy.exec(`UPDATE readings r SET tracks = jsonb_set(r.tracks, '{tracks,0,language}', '7')
+		FROM side_files s WHERE s.reading_id = r.id`)
+	if bound() {
+		t.Error("a pick binds to a file whose stored facts do not decode")
+	}
+}
