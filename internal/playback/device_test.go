@@ -47,6 +47,33 @@ func TestADolbyVisionProfile7PictureIsShownAsItsHDR10BaseLayerOrAsDolbyVision(t 
 	}
 }
 
+// A picture the device takes in everything but its range is re-encoded, and
+// range-not-played is the reason it names. A profile 7 picture the device shows
+// as its HDR10 base layer is not re-encoded: it is copied with the Dolby Vision
+// layers removed, which is no reason of its own, so the picture has none to name.
+func TestARangeTheDeviceCannotShowIsTheReasonItsPictureIsReEncoded(t *testing.T) {
+	hdr10 := dv7Picture()
+	hdr10.DolbyVision = nil
+	for _, test := range []struct {
+		name    string
+		picture media.Picture
+		ranges  []string
+		want    string // "" for a picture the device shows.
+	}{
+		{"hdr10 on a device that lists sdr", hdr10, []string{"sdr"}, "range-not-played"},
+		{"dolby vision 7 on a device that lists sdr", dv7Picture(), []string{"sdr"}, "range-not-played"},
+		{"dolby vision 7 on a device that lists hdr10", dv7Picture(), []string{"sdr", "hdr10"}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			device := Device{Video: []VideoCapability{{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153,
+				MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: test.ranges}}}
+			if got := device.pictureLimitFact(test.picture); got != test.want {
+				t.Errorf("the picture's reason is %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // A device shows a picture in the range it lists: its own, or the base layer that a screen without that range falls
 // back to (HDR10+ as HDR10, and Dolby Vision profile 8 as the layer its compatibility id names). A picture whose range
 // the device lists in neither way is not shown, which keeps Dolby Vision profile 5, whose base layer is no picture, away
