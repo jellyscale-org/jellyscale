@@ -33,27 +33,40 @@ func (j *Jobs) settle(ctx context.Context, hash string, viewer Viewer, n int) (w
 	}
 }
 
-// holdBack is how a request the viewer has left behind ends: with ErrSuperseded, which tells its client to ask again.
-// It is not told while the job the viewer's seek started has made no segment. A client asks again as it is told to,
-// and that ask is the viewer's last: it replaces that job before it has made anything, the client's other request is
-// left behind in turn and told to ask again, and so on with no gesture of the viewer's, so that no job lives to make a
-// segment or to be found without a worker. It looks again every pollInterval and tells the client once that job has
-// made a segment or ended, or when expired fires. It holds no transaction or lock, and takes nothing a job needs.
-func (j *Jobs) holdBack(ctx context.Context, hash string, viewer Viewer, n int, expired <-chan time.Time) error {
+// SupersededError is ErrSuperseded for the request of Viewer for segment N of the spec of Hash, which its caller holds
+// back with HoldBack before it tells its client to ask again.
+type SupersededError struct {
+	Hash   string
+	Viewer Viewer
+	N      int
+}
+
+func (SupersededError) Error() string { return ErrSuperseded.Error() }
+func (SupersededError) Unwrap() error { return ErrSuperseded }
+
+// HoldBack holds back a request that Segment answered with left until its client may be told to ask again, which is
+// when it returns nil; it returns ctx's error if the client leaves first. The client is not told while the job the
+// viewer's later ask started has made no segment: it asks again as it is told to, and that ask is the viewer's last, so
+// it replaces that job before it has made anything, the client's other request is left behind in turn, and so on with
+// no gesture of the viewer's, so that no job lives to make a segment or to be found without a worker. It looks again
+// every pollInterval, and returns once that job has made a segment or ended, or the longest a request may wait for a
+// segment has passed. ctx is the request's own: a limit on how long a request waits for a segment would end the hold
+// that the job of a viewer who is slow to start needs, and so is no part of it. It holds no transaction or lock, and
+// takes nothing a job needs.
+func (j *Jobs) HoldBack(ctx context.Context, left SupersededError) error {
+	deadline := time.NewTimer(orDefault(j.WaitTimeout, waitTimeout))
+	defer deadline.Stop()
 	for {
-		held, err := j.wouldReplace(ctx, hash, viewer, n, true)
-		if err != nil {
+		held, err := j.wouldReplace(ctx, left.Hash, left.Viewer, left.N, true)
+		if err != nil || !held {
 			return err
-		}
-		if !held {
-			return ErrSuperseded
 		}
 		again, stop := j.timer(pollInterval)
 		select {
 		case <-again:
 			continue
-		case <-expired:
-			err = ErrSuperseded
+		case <-deadline.C:
+			err = nil
 		case <-ctx.Done():
 			err = ctx.Err()
 		}

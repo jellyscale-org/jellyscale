@@ -234,12 +234,29 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmen
 			service.noteSlowEnd(ctx, hash, "store")
 		})
 	case errors.Is(err, transcode.ErrSuperseded): // The viewer seeked on: the player asks again where it landed.
-		return WaitAgain
+		return service.heldBack(ctx, err)
 	}
 	select {
 	case <-ask.expired: // The wait that ran out is the player's to ask again.
 	default:
 		slog.Warn("a segment could not be had", "error", err)
+	}
+	return WaitAgain
+}
+
+// heldBack holds a request the viewer left behind (err is what transcode answered it with) until its client is told to
+// ask again. It is held on the request's own context, which only its client's leaving ends, and not on the wait for a
+// segment that the hold bounds: a client that asks again at once, as it is told to, would replace the job of the
+// viewer's later ask before that job made its first segment, however long the encoder takes to make one.
+func (service *Service) heldBack(ctx context.Context, err error) error {
+	var left transcode.SupersededError
+	if errors.As(err, &left) {
+		if err := service.Making.HoldBack(ctx, left); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.Warn("a segment could not be had", "error", err)
+		}
 	}
 	return WaitAgain
 }

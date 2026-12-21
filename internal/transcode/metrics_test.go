@@ -230,6 +230,7 @@ func TestObserveSegmentSplitsByOutcome(t *testing.T) {
 		{ErrBusy, "", "refused", "copy", true},
 		{context.Canceled, "", "canceled", "reencode", false},
 		{ErrSuperseded, "", "canceled", "reencode", false},
+		{SupersededError{N: 523}, "", "canceled", "reencode", false},
 		{errors.New("boom"), "", "error", "reencode", false},
 	} {
 		source := tc.source

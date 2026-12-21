@@ -147,6 +147,29 @@ func TestARequestTheViewerLeftBehindIsAnsweredAtOnceWhereNoJobOfItsOwnWaitsForAS
 	})
 }
 
+// Segment answers a request the viewer left behind at once, with what its caller holds back, and waits for no job: the
+// hold is the caller's, on the request of its client, so that no limit the caller puts on its wait for a segment ends it.
+func TestASegmentRequestTheViewerLeftBehindIsAnsweredAtOnceWithWhatToHoldBack(t *testing.T) {
+	s := newSeeker(t)
+	if err := s.j.Watch(t.Context(), s.r.viewer(psid(0)), s.r.hash, 523); err != nil {
+		t.Fatal(err)
+	}
+	s.job(t, psid(0), 512) // The viewer asked for 523, and then for 512, where its job has made nothing.
+	left := s.requested(t, psid(0), 523, false)
+	s.settling(t, left) <- time.Now()
+	err := left.ended(t)
+	var superseded SupersededError
+	if !errors.As(err, &superseded) || !errors.Is(err, ErrSuperseded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("the request ended with %v, want it superseded, with what to hold back", err)
+	}
+	if superseded.Hash != s.r.hash || superseded.Viewer.PlaySessionID != psid(0) || superseded.N != 523 {
+		t.Errorf("the request is to be held back as %+v, want the viewer's request for segment 523 of the spec", superseded)
+	}
+	if len(s.timers.polled) != 0 {
+		t.Error("the request was held back where it was made, with the job of the viewer's later ask having made nothing")
+	}
+}
+
 // A client that asks again for each of the two segments it was told to ask again for, as the answers say, does not keep
 // the recovery of a playback no worker serves from counting: every time round, the request that waits for the job where
 // the viewer landed hears that no worker took it, which the playback's recovery is made of, and the request the viewer

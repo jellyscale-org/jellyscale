@@ -145,8 +145,16 @@ func (s *seeker) ask(t *testing.T, viewer string, n int) *ask {
 }
 
 // request is ask for a segment whose ask is already recorded, as the request is that reaches a replica after the
-// viewer's later asks.
+// viewer's later asks. A request the viewer left behind is held back as the stream role holds it: on the request of its
+// client, once Segment has told it so.
 func (s *seeker) request(t *testing.T, viewer string, n int) *ask {
+	t.Helper()
+	return s.requested(t, viewer, n, true)
+}
+
+// requested is request, which holds back a request the viewer left behind only if holdBack: else it ends as Segment
+// answered it, with the SupersededError that says what to hold back.
+func (s *seeker) requested(t *testing.T, viewer string, n int, holdBack bool) *ask {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &ask{n: n, cancel: cancel, done: make(chan struct{})}
@@ -161,6 +169,13 @@ func (s *seeker) request(t *testing.T, viewer string, n int) *ask {
 	go func() {
 		defer close(a.done)
 		a.body, a.err = bytesOf(s.j.Segment(ctx, s.r.spec, s.r.hash, s.r.viewer(viewer), n, 0))
+		var left SupersededError
+		if !holdBack || !errors.As(a.err, &left) {
+			return
+		}
+		if err := s.j.HoldBack(ctx, left); err != nil {
+			a.err = err
+		}
 	}()
 	return a
 }

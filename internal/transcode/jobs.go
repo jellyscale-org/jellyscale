@@ -44,7 +44,8 @@ var (
 	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace AdmitAt waits.
 	ErrLockWaitExpired = errors.New("a worker's lock was not retaken within the wait")
 	// ErrSuperseded: the viewer's last ask is for a segment this request's job would not reach, so no job was
-	// started or joined for this request. It is not a cancellation: the client may still be waiting.
+	// started or joined for this request. It is not a cancellation: the client may still be waiting. A request is
+	// answered with it at once, as a SupersededError, and its caller holds it back with HoldBack.
 	ErrSuperseded = errors.New("the viewer asked for another segment")
 )
 
@@ -72,8 +73,8 @@ type Jobs struct {
 	Hub     *Hub
 	// QueueTimeout is how long a job may wait for a worker. ReserveTimeout is
 	// how long an unfetched Play's reserved job holds its room without a segment
-	// request or live Report refreshing it. WaitTimeout bounds a request. Zero
-	// means the defaults: 6, 30, and 90 seconds.
+	// request or live Report refreshing it. WaitTimeout bounds a request, and the
+	// hold of one the viewer left behind. Zero means the defaults: 6, 30, and 90 seconds.
 	QueueTimeout, ReserveTimeout, WaitTimeout time.Duration
 	// StoreFailing is how long a store-caused fall-behind refuses Play: 20 s
 	// unless a role or check sets another.
@@ -92,6 +93,9 @@ type Jobs struct {
 // and replicas must agree on: older jobs are not started and do not count as
 // live.
 const queueTimeout = 6 * time.Second
+
+// waitTimeout is the default for the longest a request waits for a segment.
+const waitTimeout = 90 * time.Second
 
 // reserveTimeout is how long an unfetched Play's reserved job row holds its
 // room without a segment request or live Report refreshing it. It outlives a
@@ -814,7 +818,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 	defer unsubscribe()
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
-	deadline := time.NewTimer(orDefault(j.WaitTimeout, 90*time.Second))
+	deadline := time.NewTimer(orDefault(j.WaitTimeout, waitTimeout))
 	defer deadline.Stop()
 	// The wait is for a worker and the store, not for Postgres: time it was
 	// away is added to the deadline, as it is to the queue's age.
@@ -870,8 +874,8 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 				job, created, preempted, err = j.place(ctx, spec, hash, version, viewer.PlaySessionID, n, start, false, starts > maxRestarts+1)
 				return
 			})
-			if errors.Is(err, ErrSuperseded) {
-				return nil, j.holdBack(ctx, hash, viewer, n, deadline.C)
+			if errors.Is(err, ErrSuperseded) { // Told at once: holding it back is the caller's, on its client's own request.
+				return nil, SupersededError{Hash: hash, Viewer: viewer, N: n}
 			}
 			if err != nil {
 				return nil, err
