@@ -41,6 +41,16 @@ func cappedAt(width, height, level int) map[string]any {
 	}})
 }
 
+// hevcSDR is a phone's box that also decodes HEVC Main 10, in no HDR range: a
+// picture it takes in everything but its range.
+func hevcSDR() map[string]any {
+	return with(mp4Browser(), "video", append([]map[string]any{{
+		"codec": "hevc", "profiles": []string{"main-10"}, "maxLevel": 153,
+		"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false,
+		"ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{},
+	}}, phone()["video"].([]map[string]any)...))
+}
+
 // An HEVC HDR film is re-encoded to H.264 SDR at the size and level the device
 // takes, and the answer and the master playlist say so: the film's own size
 // beside it, the loss of range and, where it applies, of lines.
@@ -57,6 +67,8 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 	}{
 		{"a phone's own box", mp4Browser(), 1920, 1080, "avc1.640028", []string{"picture-not-played", "standard-range"}},
 		{"a device capped at 720 lines", cappedAt(1280, 720, 52), 1280, 720, "avc1.64001f", []string{"picture-not-played", "fewer-lines", "standard-range"}},
+		// The range is the reason here, unlike a Dolby Vision profile 7 film copied with its layers removed.
+		{"a device that decodes HEVC and shows no HDR", hevcSDR(), 1920, 1080, "avc1.640028", []string{"range-not-played", "standard-range"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got struct {

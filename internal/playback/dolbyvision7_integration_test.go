@@ -4,7 +4,6 @@ package playback_test
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -80,11 +79,11 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 	if listed, _ := offered[0]["picture"].(map[string]any); listed["sent"] != "as-it-is" || listed["rangePreservation"] != "base-layer-preservation" {
 		t.Errorf("the title lists the copy as %v, want it sent as it is with only its base layer kept", listed)
 	}
-	if !slices.Contains(got.How.Why, "range-not-played") {
-		t.Errorf("the plan's reasons %v don't say the film's own range isn't played", got.How.Why)
-	}
-	if slices.Contains(got.How.Why, "fewer-lines") || slices.Contains(got.How.Why, "standard-range") {
-		t.Errorf("the copy's reasons %v say the picture was re-encoded", got.How.Why)
+	// Dropped Dolby Vision layers are no reason of their own: rangePreservation
+	// says what range was kept, and how.why explains conversions. Nothing else
+	// converts here, an MP4 with the stereo AAC the device plays.
+	if len(got.How.Why) != 0 {
+		t.Errorf("the copy's reasons %v, want none for a picture sent as it is, whose dropped layers rangePreservation names", got.How.Why)
 	}
 
 	master := fetch(t, deploy.base, got.Link, nil)
