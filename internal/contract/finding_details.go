@@ -230,7 +230,8 @@ const (
 func trackOf(track collection.Track) trackAnswer {
 	answer := trackAnswer{ID: track.ID, Kind: track.Kind, Codec: track.Codec,
 		Text: track.Text, Image: track.Image, Beside: track.Beside, Default: track.Default, Forced: track.Forced,
-		HearingImpaired: track.HearingImpaired, AudioDescription: track.AudioDescription, Commentary: track.Commentary}
+		HearingImpaired: track.HearingImpaired, AudioDescription: track.AudioDescription, Commentary: track.Commentary,
+		Derived: track.Derived, DerivedFrom: track.DerivedFrom}
 	if track.Kind == "audio" && track.Profile != "" {
 		answer.Profile = &track.Profile
 		if track.Profile == trueHDAtmos || track.Profile == eac3Atmos {

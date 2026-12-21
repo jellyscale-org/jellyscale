@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -66,6 +65,10 @@ type Track struct {
 	// nothing says; OriginalSource is who says so, empty when nothing does.
 	Original       *bool
 	OriginalSource string // file.
+	// Derived marks the text track read from a picture subtitle (see DerivedTrack),
+	// and DerivedFrom is that picture subtitle's identity.
+	Derived     bool
+	DerivedFrom string
 }
 
 // Chapter is a chapter's start on the file's own clock, and its name as the
@@ -191,13 +194,12 @@ func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, ve
 // LookUpTrack is the track an identity names among the title's checked copies.
 // It never answers with another track.
 func LookUpTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackID string) (Track, error) {
-	trackList, at, found := strings.Cut(trackID, ".")
-	position, err := strconv.Atoi(at)
-	if !found || err != nil || position < 0 || strconv.Itoa(position) != at {
+	trackList, position, derived, ok := ParseTrackID(trackID)
+	if !ok {
 		return Track{}, ErrTrackGone
 	}
 	var reading *media.Reading
-	err = pool.QueryRow(ctx, `SELECT tracks FROM checked_sources
+	err := pool.QueryRow(ctx, `SELECT tracks FROM checked_sources
 		WHERE `+listedSQL+` AND track_list_id::text = $2 AND reading_state = 'read' LIMIT 1`, titleID, trackList).Scan(&reading)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = pool.QueryRow(ctx, "SELECT r.tracks"+usedBesideTracksSQL+" AND r.track_list_id::text = $2 LIMIT 1",
@@ -211,7 +213,14 @@ func LookUpTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackID strin
 	case reading == nil || position >= len(reading.Tracks):
 		return Track{}, ErrTrackGone
 	}
-	return tracksOf(trackList, reading.Tracks)[position], nil
+	track := tracksOf(trackList, reading.Tracks)[position]
+	if !derived {
+		return track, nil
+	}
+	if track, ok = DerivedTrack(track); !ok {
+		return Track{}, ErrTrackGone // Nothing was ever read from this track.
+	}
+	return track, nil
 }
 
 // absentTrack says why no checked copy holds a track list: a copy that last
