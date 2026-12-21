@@ -219,21 +219,57 @@ func ebmlUint(b []byte) uint64 {
 // are read, and its Cues named, or the file has no index. initBytes is what the
 // EBML header, Info and Tracks take of the file.
 func (f *indexFile) matroskaLayout() (base int64, where map[uint32]int64, unit int64, tracks []byte, initBytes int64, err error) {
-	if err := f.readHead(); err != nil {
+	base, where, initBytes, err = f.seekHead()
+	if err != nil {
 		return 0, nil, 0, nil, 0, err
 	}
-	// The Segment follows the EBML header; its children are placed by the
-	// SeekHead, which every muxer writes first.
+	if _, ok := where[mkvCues]; !ok {
+		return 0, nil, 0, nil, 0, noIndex("the SeekHead names no Cues")
+	}
+
+	unit = 1_000_000 // Nanoseconds per timestamp step, by default.
+	if at, ok := where[mkvInfo]; ok {
+		_, info, whole, err := f.element(at, ebml)
+		if err != nil {
+			return 0, nil, 0, nil, 0, err
+		}
+		initBytes += whole
+		ebmlChildren(info, func(id uint32, value []byte) {
+			if id == mkvTimecodeUnit {
+				unit = int64(ebmlUint(value))
+			}
+		})
+	}
+	at, ok := where[mkvTracks]
+	if !ok {
+		return 0, nil, 0, nil, 0, noIndex("the SeekHead names no Tracks")
+	}
+	_, tracks, whole, err := f.element(at, ebml)
+	if err != nil {
+		return 0, nil, 0, nil, 0, err
+	}
+	return base, where, unit, tracks, initBytes + whole, nil
+}
+
+// seekHead reads the head of a Matroska file for where its Segment's children
+// are, by the SeekHead every muxer writes first: the offset of the Segment's
+// data, the position of each child the SeekHead names (the first it names of a
+// kind) in the file, and what the EBML header takes of the file.
+func (f *indexFile) seekHead() (base int64, where map[uint32]int64, initBytes int64, err error) {
+	if err := f.readHead(); err != nil {
+		return 0, nil, 0, err
+	}
+	// The Segment follows the EBML header.
 	id, header, size, ok := ebml(f.head)
 	if !ok || id != ebmlHeader || size < 0 {
-		return 0, nil, 0, nil, 0, noIndex("it does not start with an EBML header")
+		return 0, nil, 0, noIndex("it does not start with an EBML header")
 	}
 	if header+size > int64(len(f.head)) {
-		return 0, nil, 0, nil, 0, noIndex("the EBML header runs past the start of the file that was read")
+		return 0, nil, 0, noIndex("the EBML header runs past the start of the file that was read")
 	}
 	id, segmentHeader, _, ok := ebml(f.head[header+size:])
 	if !ok || id != mkvSegment {
-		return 0, nil, 0, nil, 0, noIndex("no Segment follows the EBML header")
+		return 0, nil, 0, noIndex("no Segment follows the EBML header")
 	}
 	base = header + size + segmentHeader
 	initBytes = header + size
@@ -261,32 +297,7 @@ func (f *indexFile) matroskaLayout() (base int64, where map[uint32]int64, unit i
 			}
 		})
 	})
-	if _, ok := where[mkvCues]; !ok {
-		return 0, nil, 0, nil, 0, noIndex("the SeekHead names no Cues")
-	}
-
-	unit = 1_000_000 // Nanoseconds per timestamp step, by default.
-	if at, ok := where[mkvInfo]; ok {
-		_, info, whole, err := f.element(at, ebml)
-		if err != nil {
-			return 0, nil, 0, nil, 0, err
-		}
-		initBytes += whole
-		ebmlChildren(info, func(id uint32, value []byte) {
-			if id == mkvTimecodeUnit {
-				unit = int64(ebmlUint(value))
-			}
-		})
-	}
-	at, ok := where[mkvTracks]
-	if !ok {
-		return 0, nil, 0, nil, 0, noIndex("the SeekHead names no Tracks")
-	}
-	_, tracks, whole, err := f.element(at, ebml)
-	if err != nil {
-		return 0, nil, 0, nil, 0, err
-	}
-	return base, where, unit, tracks, initBytes + whole, nil
+	return base, where, initBytes, nil
 }
 
 func (f *indexFile) matroskaKeyframes() ([]int64, error) {

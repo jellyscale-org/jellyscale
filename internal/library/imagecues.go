@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -487,14 +488,26 @@ func scanBlockDuration(after []byte, unit int64) int64 {
 // blockFramePayload strips the Matroska Block/SimpleBlock header (track number
 // vint, 2-byte relative timestamp, 1-byte flags) and rejects laced blocks.
 func blockFramePayload(block []byte) ([]byte, bool) {
-	number := 1
-	for mask := byte(0x80); number <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
-		number++
+	_, _, frame, ok := blockHeader(block)
+	return frame, ok
+}
+
+// blockHeader reads what a Block says of itself: its track's number, its time
+// inside its cluster in timestamp steps, and the frame after the header. A laced
+// or too short block is not ok.
+func blockHeader(block []byte) (track uint64, rel int64, frame []byte, ok bool) {
+	length := 1
+	for mask := byte(0x80); length <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
+		length++
 	}
-	if number > 8 || len(block) < number+3 || block[number+2]&0x06 != 0 {
-		return nil, false
+	if length > 8 || len(block) < length+3 || block[length+2]&0x06 != 0 {
+		return 0, 0, nil, false
 	}
-	return block[number+3:], true
+	track = uint64(block[0] & (0xFF >> length))
+	for _, b := range block[1:length] {
+		track = track<<8 | uint64(b)
+	}
+	return track, int64(int16(binary.BigEndian.Uint16(block[length:]))), block[length+3:], true
 }
 
 // classify says whether a packet shows anything at the cut, age ticks after its
