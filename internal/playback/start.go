@@ -127,7 +127,8 @@ const (
 	hdrPlanRevision        = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
 	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
 	preparedPlanRevision   = 6 // Adds prepared 10-bit HDR re-encode specs.
-	planRevision           = 7 // Adds a WebVTT track read from a subtitle file beside the film.
+	besidePlanRevision     = 7 // Adds a WebVTT track read from a subtitle file beside the film.
+	planRevision           = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -147,6 +148,8 @@ type Plan struct {
 	StartMs int64                 `json:"startMs,omitempty"`
 	Streams map[string]PlanStream `json:"streams,omitempty"`
 	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
+	// Derived says the WebVTT is the text recognised from the image track WebVTT names.
+	Derived bool `json:"derived,omitempty"`
 	// Reencoded says the picture is an encode, not the film's own. The history
 	// rule of a device that failed on a re-encode reads it.
 	Reencoded bool `json:"reencoded,omitempty"`
@@ -1025,7 +1028,7 @@ func planOf(chosen candidate, started Started) Plan {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
 		if chosen.picks.subtitle.Beside {
 			// An older build reads the number as a track of the film's own file.
-			plan.Revision = planRevision
+			plan.Revision = besidePlanRevision
 		}
 	}
 	converted := chosen.conversion
