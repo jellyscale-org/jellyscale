@@ -513,7 +513,7 @@
                       "streamStartMs": 42,
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
-                      "selectedSubtitleTrackId": "a9d3c7e1-6b2f-4d58-9e04-1c7a5b3f8d26.0",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3.ocr",
                       "rendition": {
                         "id": "original",
                         "delivery": "hls",
@@ -582,7 +582,7 @@
                           "reason": "not-yet"
                         },
                         {
-                          "trackId": "a9d3c7e1-6b2f-4d58-9e04-1c7a5b3f8d26.0",
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3.ocr",
                           "delivery": "webvtt",
                           "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
                           "fileOrder": null,
@@ -2626,7 +2626,7 @@
             "items": {
               "$ref": "#/components/schemas/TrackDelivery"
             },
-            "description": "Every subtitle track of the version, each as itself."
+            "description": "Every subtitle track of the version, each as itself. Then, only when the app picked a derived track, that track once more, as webvtt at its link: the picture subtitle it was read from stays listed as itself, with the delivery it has without the pick."
           },
           "reportEveryMs": {
             "type": "integer",
