@@ -94,6 +94,7 @@ func parseVobSubCodecPrivate(codecPrivate []byte, fallback BitmapCanvas) (Bitmap
 // palette/size, DCSQ control commands, interlaced 2-bit RLE, BlockDuration
 // fallback, and tight transparent cropping.
 func decodeVobSubPackets(packets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
+	defer budget.warnDrops("vobsub")
 	canvas, pal16 := parseVobSubCodecPrivate(codecPrivate, fallbackCanvas)
 	if len(packets) == 0 {
 		return nil, canvas, nil
@@ -245,6 +246,7 @@ func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas B
 	w := x2 - x1 + 1
 	h := y2 - y1 + 1
 	if !validBitmapDims(w, h) {
+		budget.dropped++
 		return DecodedCue{}, nil
 	}
 

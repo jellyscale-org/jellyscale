@@ -91,14 +91,13 @@ func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codec
 	}
 
 	defer dec.warnDrops("dvb")
-	for _, pkt := range contextPackets {
-		if err := dec.feedPacket(pkt, false); err != nil {
-			return nil, BitmapCanvas{}, err
-		}
-	}
-	for _, pkt := range windowPackets {
-		if err := dec.feedPacket(pkt, true); err != nil {
-			return nil, BitmapCanvas{}, err
+	// Only the second batch emits cues. Context seeds the decoder state.
+	for i, packets := range [][]library.ImagePacket{contextPackets, windowPackets} {
+		emit := i == 1
+		for _, pkt := range packets {
+			if err := dec.feedPacket(pkt, emit); err != nil {
+				return nil, BitmapCanvas{}, err
+			}
 		}
 	}
 	dec.finish(nextPtsMs, filmEndFileMs)

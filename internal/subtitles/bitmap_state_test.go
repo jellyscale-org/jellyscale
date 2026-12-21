@@ -9,13 +9,13 @@ func TestPGSDeclaredLengthLimit(t *testing.T) {
 		t.Fatalf("at cap: objects=%d bytes=%d", len(d.objects), d.liveBytes)
 	}
 	d.parseODS(pgsFirst(1, 0x80, maxPGSObjectBytes+1, 8, 8, []byte{1}))
-	if len(d.objects) != 0 || d.liveBytes != 0 {
-		t.Fatalf("oversized replacement retained: objects=%d bytes=%d", len(d.objects), d.liveBytes)
+	if len(d.objects) != 0 || d.liveBytes != 0 || d.dropped != 1 {
+		t.Fatalf("oversized replacement: objects=%d bytes=%d drops=%d", len(d.objects), d.liveBytes, d.dropped)
 	}
 }
 
 func TestPGSSegmentAggregateLimit(t *testing.T) {
-	for _, part := range []string{"first", "continuation"} {
+	for _, part := range []string{"first", "continuation", "completion"} {
 		t.Run(part, func(t *testing.T) {
 			d := pgsDecoder{objects: make(map[uint16]*pgsObject)}
 			// Leave 1024 bytes for the assembling object.
@@ -28,21 +28,41 @@ func TestPGSSegmentAggregateLimit(t *testing.T) {
 				t.Fatalf("fixture uses %d bytes, want %d", d.liveBytes, base)
 			}
 			for _, size := range []int{1024, 1025} {
-				if part == "first" {
+				switch part {
+				case "completion":
+					d.parseODS(pgsFirst(9, 0xc0, 5, size, 1, []byte{1}))
+				case "first":
 					d.parseODS(pgsFirst(9, 0x80, 1030, 64, 32, make([]byte, size)))
-				} else {
+				default:
 					d.parseODS(pgsFirst(9, 0x80, 1030, 64, 32, []byte{1}))
 					d.parseODS(append([]byte{0, 9, 0, 0}, make([]byte, size-1)...))
 				}
 				if size == 1024 {
-					if d.objects[9] == nil || len(d.objects[9].rleBuf) != size || d.liveBytes != maxPGSDecoderBytes {
+					if d.objects[9] == nil || len(d.objects[9].rleBuf)+len(d.objects[9].pix) != size || d.liveBytes != maxPGSDecoderBytes {
 						t.Fatalf("at cap: object kept=%v bytes=%d", d.objects[9] != nil, d.liveBytes)
 					}
-				} else if d.objects[9] != nil || d.liveBytes != base {
-					t.Fatalf("over cap: object retained=%v bytes=%d", d.objects[9] != nil, d.liveBytes)
+				} else if d.objects[9] != nil || d.liveBytes != base || d.dropped != 1 {
+					t.Fatalf("over cap: object retained=%v bytes=%d drops=%d", d.objects[9] != nil, d.liveBytes, d.dropped)
 				}
 			}
 		})
+	}
+}
+
+func TestPGSContinuationObjectLimit(t *testing.T) {
+	d := pgsDecoder{objects: make(map[uint16]*pgsObject)}
+	d.parseODS(pgsFirst(0, 0x80, maxPGSObjectBytes, 1, 1, nil))
+	// A malformed stream may keep sending bytes beyond its declared length.
+	segment := make([]byte, 4+(32<<10))
+	for range maxPGSObjectBytes / (32 << 10) {
+		d.parseODS(segment)
+	}
+	if d.objects[0] == nil || d.liveBytes != maxPGSObjectBytes || d.dropped != 0 {
+		t.Fatalf("at cap: bytes=%d drops=%d", d.liveBytes, d.dropped)
+	}
+	d.parseODS(segment[:5])
+	if d.objects[0] != nil || d.liveBytes != 0 || d.dropped != 1 {
+		t.Fatalf("over cap: bytes=%d drops=%d", d.liveBytes, d.dropped)
 	}
 }
 
@@ -58,8 +78,17 @@ func TestDVBResizeAggregateLimit(t *testing.T) {
 		t.Fatalf("at cap: region kept=%v bytes=%d", d.regions[9] != nil, d.liveBytes)
 	}
 	d.parseRCS(regionPayload(9, 1025, 1))
-	if d.regions[9] != nil || d.liveBytes != maxDVBDecoderBytes-1024 {
-		t.Fatalf("over cap: region retained=%v bytes=%d", d.regions[9] != nil, d.liveBytes)
+	if d.regions[9] != nil || d.liveBytes != maxDVBDecoderBytes-1024 || d.dropped != 1 {
+		t.Fatalf("over cap: region retained=%v bytes=%d drops=%d", d.regions[9] != nil, d.liveBytes, d.dropped)
+	}
+	// The rejected resize removed the region. Insert a new one at the cap.
+	d.parseRCS(regionPayload(9, 1024, 1))
+	if d.regions[9] == nil || d.liveBytes != maxDVBDecoderBytes || d.dropped != 1 {
+		t.Fatalf("new region at cap: bytes=%d drops=%d", d.liveBytes, d.dropped)
+	}
+	d.parseRCS(regionPayload(9, 0, 1))
+	if d.regions[9] != nil || d.liveBytes != maxDVBDecoderBytes-1024 || d.dropped != 2 {
+		t.Fatalf("invalid dimensions: bytes=%d drops=%d", d.liveBytes, d.dropped)
 	}
 }
 

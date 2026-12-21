@@ -116,3 +116,79 @@ func TestMKVLookbackSharesWindowLimit(t *testing.T) {
 		t.Fatalf("over cap: read=%d packets=%d err=%v", st.read.Load(), len(win.Packets), err)
 	}
 }
+
+func TestMKVInflatedWindowLimit(t *testing.T) {
+	// One byte of restored header per packet. Fifteen full blocks and
+	// one shorter block leave exactly one byte for lookback. Put the last
+	// block in a padded group so it needs the second range pass.
+	const count = (64 << 20) / mkvMaxBlockBytes
+	full := zlibCompress(t, make([]byte, mkvMaxBlockBytes-1))
+	last := zlibCompress(t, make([]byte, mkvMaxBlockBytes-2))
+	for _, mode := range []string{"ranged", "memory", "sequential"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, extra := range []int{0, 1} {
+				track := ImageTrack{Codec: "pgs", HasRelativePos: true, Zlib: true, Strip: []byte{0x16}}
+				var data []byte
+				for i := range count + 1 {
+					track.Points = append(track.Points, [4]int64{int64(i) * ticksPerMs, int64(len(data))})
+					var element []byte
+					switch i {
+					case 0:
+						element = mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, zlibCompress(t, make([]byte, extra))))
+					case count:
+						element = mkvEl(mkvBlockGroup, mkvEl(mkvBlock, mkvBlockBytes(1, 0, last)), mkvEl(0xec, make([]byte, mkvInitialBlockWindow)))
+					default:
+						element = mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, full))
+					}
+					data = append(data, mkvEl(mkvCluster, element)...)
+				}
+				var packets []ImagePacket
+				var err error
+				if mode == "sequential" {
+					enc := mkvEl(mkvEncodings,
+						mkvEl(mkvEncoding, mkvEl(mkvCompression, mkvEl(mkvCompAlgo, []byte{mkvCompZlib}))),
+						mkvEl(mkvEncoding, mkvEl(mkvCompression, mkvEl(mkvCompAlgo, []byte{mkvCompHeaderStrip}), mkvEl(mkvCompSettings, track.Strip))))
+					tracks := mkvEl(mkvTracks, mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, []byte{1}),
+						mkvEl(mkvTrackType, []byte{17}), mkvEl(mkvTrackCodec, []byte("S_HDMV/PGS")), enc))
+					file := append(mkvEl(ebmlHeader), mkvEl(mkvSegment, tracks, data)...)
+					_, packets, err = parseSingleTrackMKV(file)
+				} else {
+					if mode == "memory" {
+						track.whole = data
+					}
+					st := &countingRangeStore{data: data}
+					win, readErr := track.ReadImageWindow(t.Context(), st, store.Object{Size: int64(len(data))}, 1, 0)
+					if extra == 0 && len(win.Context) != 1 {
+						t.Fatalf("lookback: %d packets, err=%v", len(win.Context), readErr)
+					}
+					packets, err = append(win.Context, win.Packets...), readErr
+				}
+				if extra == 1 {
+					if !errors.Is(err, ErrBlockTooLarge) || packets != nil {
+						t.Fatalf("one byte over: packets=%d err=%v, want no packets and ErrBlockTooLarge", len(packets), err)
+					}
+					continue
+				}
+				total := 0
+				for _, pkt := range packets {
+					total += len(pkt.Data)
+				}
+				if err != nil || len(packets) != count+1 || total != 64<<20 {
+					t.Fatalf("at cap: packets=%d bytes=%d err=%v", len(packets), total, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMKVElementAtLimit(t *testing.T) {
+	// BlockGroup's extra 64 KiB may contain siblings of the Block.
+	block := mkvEl(mkvBlock, mkvBlockBytes(1, 0, []byte{1}))
+	padding := mkvEl(0xec, make([]byte, mkvMaxBlockBytes+(64<<10)-len(block)-5))
+	data := mkvEl(mkvCluster, mkvEl(mkvBlockGroup, block, padding))
+	track := ImageTrack{Codec: "pgs", HasRelativePos: true, Points: [][4]int64{{}}}
+	win, err := track.ReadImageWindow(t.Context(), &countingRangeStore{data: data}, store.Object{Size: int64(len(data))}, 0, 0)
+	if err != nil || len(win.Packets) != 1 || len(win.Packets[0].Data) != 1 {
+		t.Fatalf("at cap: packets=%d err=%v", len(win.Packets), err)
+	}
+}

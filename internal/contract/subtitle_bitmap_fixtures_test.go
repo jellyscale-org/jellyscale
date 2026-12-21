@@ -478,8 +478,8 @@ func TestSubtitlesBitmapOutputMatchesContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildBitmapWindow(2): %v", err)
 	}
-	if len(pack1) != 0 || len(cues1) != 0 {
-		t.Fatalf("empty gap window 1 produced %d bytes and %d cues, want 0", len(pack1), len(cues1))
+	if pack1 == nil || len(pack1) != 0 || len(cues1) != 0 {
+		t.Fatalf("empty gap window 1 produced %d bytes (nil=%v) and %d cues, want non-nil empty pack and no cues", len(pack1), pack1 == nil, len(cues1))
 	}
 
 	// Progressive manifest (window 0 ready only).

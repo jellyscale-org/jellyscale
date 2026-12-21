@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	mkvMaxRangeConcurrency = 8
-	mkvMaxRangeGap         = 64 << 10 // 64 KiB coalescing gap
-	mkvMaxRangeSpan        = 4 << 20  // 4 MiB maximum coalesced span
-	mkvInitialBlockWindow  = 16 << 10 // 16 KiB initial block read (fits most subtitle blocks in 1 pass)
-	mkvMaxBlockBytes       = 4 << 20  // 4 MiB cap on raw or zlib-decompressed subtitle block payload
-	mkvMaxWindowReadBytes  = 64 << 20 // 64 MiB aggregate cap on bytes read for one window
+	mkvMaxRangeConcurrency   = 8
+	mkvMaxRangeGap           = 64 << 10 // 64 KiB coalescing gap
+	mkvMaxRangeSpan          = 4 << 20  // 4 MiB maximum coalesced span
+	mkvInitialBlockWindow    = 16 << 10 // 16 KiB initial block read (fits most subtitle blocks in 1 pass)
+	mkvMaxBlockBytes         = 4 << 20  // 4 MiB cap on raw or zlib-decompressed subtitle block payload
+	mkvMaxWindowReadBytes    = 64 << 20 // bytes fetched per window
+	mkvMaxWindowPayloadBytes = 64 << 20 // restored packet bytes per window, including lookback
 	// MaxImageLookbackPackets bounds how many preceding packets are scanned when
 	// the first packet in a window continues an earlier PGS or DVB display set.
 	MaxImageLookbackPackets = 64
@@ -31,7 +32,7 @@ const (
 )
 
 // ErrBlockTooLarge reports that a subtitle block, its decompressed payload, or
-// one window's aggregate read exceeds jellyscale's safety cap.
+// a window's aggregate reads or restored packets exceed the safety caps.
 var ErrBlockTooLarge = errors.New("subtitle block exceeds size limit")
 
 // ErrLookbackLimit reports that an incremental PGS or DVB display set had no
@@ -243,7 +244,7 @@ func (t ImageTrack) ReadImageWindow(ctx context.Context, s store.Store, object s
 		return ImagePacketWindow{NextPtsMs: nextPts}, nil
 	}
 
-	budget := windowReadBudget(mkvMaxWindowReadBytes)
+	budget := newWindowReadBudget()
 	packets, err := t.readPointsRange(ctx, s, object, t.Points[lo:hi], &budget)
 	if err != nil {
 		return ImagePacketWindow{}, err
@@ -314,7 +315,7 @@ func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object s
 		return nil, nil
 	}
 	if t.whole != nil {
-		return t.readPointsFromMemory(t.whole, points)
+		return t.readPointsFromMemory(t.whole, points, budget)
 	}
 
 	// Pass 1: deduplicated cluster headers + initial 16 KiB block windows.
@@ -427,7 +428,7 @@ func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object s
 			copy(combined[len(prefix):], tail)
 			raw = combined
 		}
-		pkt, err := t.parseFullBlock(raw, loc.ptsTicks, loc.at)
+		pkt, err := t.parseFullBlock(raw, loc.ptsTicks, loc.at, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -436,16 +437,36 @@ func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object s
 	return out, nil
 }
 
-// Both block passes and every lookback batch draw from one window allowance.
-type windowReadBudget int64
+// Both range passes and every lookback batch share these allowances.
+// Small compressed reads can still yield large retained packet payloads.
+type windowReadBudget struct {
+	readRemaining    int64
+	payloadRemaining int
+}
+
+func newWindowReadBudget() windowReadBudget {
+	return windowReadBudget{readRemaining: mkvMaxWindowReadBytes, payloadRemaining: mkvMaxWindowPayloadBytes}
+}
+
+func (b *windowReadBudget) restore(t ImageTrack, frame []byte) ([]byte, error) {
+	data, err := t.decompressFrame(frame)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > b.payloadRemaining {
+		return nil, fmt.Errorf("%w: restored packet needs %d bytes with %d remaining", ErrBlockTooLarge, len(data), b.payloadRemaining)
+	}
+	b.payloadRemaining -= len(data)
+	return data, nil
+}
 
 func (b *windowReadBudget) read(ctx context.Context, s store.Store, object store.Object, want []store.ByteRange) ([]mkvRangeData, error) {
 	planned := joinMKVRanges(want)
 	size := plannedRangeBytes(planned)
-	if size > int64(*b) {
-		return nil, fmt.Errorf("%w: window needs %d bytes with %d remaining", ErrBlockTooLarge, size, *b)
+	if size > b.readRemaining {
+		return nil, fmt.Errorf("%w: window needs %d bytes with %d remaining", ErrBlockTooLarge, size, b.readRemaining)
 	}
-	*b -= windowReadBudget(size)
+	b.readRemaining -= size
 	return readMKVRanges(ctx, s, object.Key, object.ETag, planned)
 }
 
@@ -457,7 +478,7 @@ func plannedRangeBytes(planned []store.ByteRange) int64 {
 	return total
 }
 
-func (t ImageTrack) readPointsFromMemory(buf []byte, points [][4]int64) ([]ImagePacket, error) {
+func (t ImageTrack) readPointsFromMemory(buf []byte, points [][4]int64, budget *windowReadBudget) ([]ImagePacket, error) {
 	out := make([]ImagePacket, len(points))
 	for i, pt := range points {
 		if pt[1] < 0 || pt[1] >= int64(len(buf)) {
@@ -471,7 +492,7 @@ func (t ImageTrack) readPointsFromMemory(buf []byte, points [][4]int64) ([]Image
 		if at < 0 || at >= int64(len(buf)) {
 			return nil, fmt.Errorf("%w: block outside buffer at %d", ErrUnknownPicture, at)
 		}
-		pkt, err := t.parseFullBlock(buf[at:], pt[0], at)
+		pkt, err := t.parseFullBlock(buf[at:], pt[0], at, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -483,7 +504,7 @@ func (t ImageTrack) readPointsFromMemory(buf []byte, points [][4]int64) ([]Image
 // parseFullBlock parses a full SimpleBlock (0xA3), BlockGroup (0xA0), or
 // Block (0xA1, with optional trailing BlockDuration 0x9B), decompressing zlib
 // safely up to mkvMaxBlockBytes and prepending any HeaderStrip bytes.
-func (t ImageTrack) parseFullBlock(raw []byte, ptsTicks, at int64) (ImagePacket, error) {
+func (t ImageTrack) parseFullBlock(raw []byte, ptsTicks, at int64, budget *windowReadBudget) (ImagePacket, error) {
 	id, header, size, ok := ebml(raw)
 	if !ok || size < 0 || header+size > int64(len(raw)) {
 		return ImagePacket{}, fmt.Errorf("%w: truncated block at %d", ErrUnknownPicture, at)
@@ -522,7 +543,7 @@ func (t ImageTrack) parseFullBlock(raw []byte, ptsTicks, at int64) (ImagePacket,
 	if !ok {
 		return ImagePacket{}, fmt.Errorf("%w: a laced or short block at %d", ErrUnknownPicture, at)
 	}
-	data, err := t.decompressFrame(frame)
+	data, err := budget.restore(t, frame)
 	if err != nil {
 		return ImagePacket{}, err
 	}
@@ -590,6 +611,9 @@ func ReadStoredImagePackets(ctx context.Context, s store.Store, key string, size
 		if winErr == nil {
 			return track, win.Packets, nil
 		}
+		if errors.Is(winErr, ErrBlockTooLarge) {
+			return ImageTrack{}, nil, winErr
+		}
 	}
 	// Sequential fallback on the small single-track Matroska asset.
 	body, _, err := s.Open(ctx, key, 0, "")
@@ -628,6 +652,7 @@ func parseSingleTrackMKV(data []byte) (ImageTrack, []ImagePacket, error) {
 	var track ImageTrack
 	var trackNum uint64
 	var packets []ImagePacket
+	budget := newWindowReadBudget()
 
 	for len(seg) > 0 {
 		elID, elHdr, elSize, ok := ebml(seg)
@@ -705,7 +730,7 @@ func parseSingleTrackMKV(data []byte) (ImageTrack, []ImagePacket, error) {
 				case mkvClusterTimestamp:
 					clusterTime = int64(ebmlUint(child))
 				case mkvSimpleBlock:
-					pkt, match, err := parseClusterBlock(track, trackNum, clusterTime, child, -1)
+					pkt, match, err := parseClusterBlock(track, trackNum, clusterTime, child, -1, &budget)
 					if err != nil {
 						return ImageTrack{}, nil, err
 					}
@@ -726,7 +751,7 @@ func parseSingleTrackMKV(data []byte) (ImageTrack, []ImagePacket, error) {
 						}
 					})
 					if blk != nil {
-						pkt, match, err := parseClusterBlock(track, trackNum, clusterTime, blk, durTicks)
+						pkt, match, err := parseClusterBlock(track, trackNum, clusterTime, blk, durTicks, &budget)
 						if err != nil {
 							return ImageTrack{}, nil, err
 						}
@@ -745,7 +770,7 @@ func parseSingleTrackMKV(data []byte) (ImageTrack, []ImagePacket, error) {
 	return track, packets, nil
 }
 
-func parseClusterBlock(track ImageTrack, wantTrack uint64, clusterTime int64, block []byte, durTicks int64) (ImagePacket, bool, error) {
+func parseClusterBlock(track ImageTrack, wantTrack uint64, clusterTime int64, block []byte, durTicks int64, budget *windowReadBudget) (ImagePacket, bool, error) {
 	numLen := 1
 	for mask := byte(0x80); numLen <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
 		numLen++
@@ -768,7 +793,7 @@ func parseClusterBlock(track ImageTrack, wantTrack uint64, clusterTime int64, bl
 	if track.Unit <= 0 || absTime > math.MaxInt64/track.Unit || absTime < math.MinInt64/track.Unit {
 		return ImagePacket{}, false, fmt.Errorf("%w: timestamp overflow", ErrUnknownPicture)
 	}
-	data, err := track.decompressFrame(block[numLen+3:])
+	data, err := budget.restore(track, block[numLen+3:])
 	if err != nil {
 		return ImagePacket{}, false, err
 	}

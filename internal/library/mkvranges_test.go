@@ -325,9 +325,12 @@ func (b *barrierRangeStore) ReadRange(ctx context.Context, _ string, from, lengt
 }
 
 func TestMKVZlibCapRejectsOversizedPayload(t *testing.T) {
+	track := ImageTrack{Codec: "pgs", Zlib: true}
+	if out, err := track.decompressFrame(zlibCompress(t, make([]byte, mkvMaxBlockBytes))); err != nil || len(out) != mkvMaxBlockBytes {
+		t.Fatalf("at cap: len=%d err=%v", len(out), err)
+	}
 	// Compress 5 MiB of zeros (tiny compressed, > 4 MiB decompressed).
 	bomb := zlibCompress(t, make([]byte, (5<<20)+1024))
-	track := ImageTrack{Codec: "pgs", Zlib: true}
 	_, err := track.decompressFrame(bomb)
 	if !errors.Is(err, ErrBlockTooLarge) {
 		t.Fatalf("decompressFrame(5 MiB bomb) err = %v, want ErrBlockTooLarge", err)

@@ -20,11 +20,13 @@ const (
 	MaxBitmapSide = 4096
 	MaxBitmapArea = 2_073_600 // 1920 * 1080
 
-	// MaxWindowDecodedBytes and MaxTrackDecodedBytes cap cropped pixel output.
-	// Allow headroom over dense five-minute windows (~2–16 MiB) and a 2.7-hour
-	// 4K PGS track (~64 MiB). Four subtitle slots can thus hold 256 or 512 MiB
-	// of pixels out of the worker's shared 800 MiB reserve. Decoder state,
-	// packets, palettes and other slotted jobs also draw on that reserve.
+	// MaxWindowDecodedBytes and MaxTrackDecodedBytes budget estimated retained
+	// output. A 1080p PGS sample (FFmpeg BluRay/title03_track2.sup) charged
+	// 6.12 MiB at most across 24 five-minute windows and 119.1 MiB in total.
+	// Allow about 10x that window for denser compositions. A 100 MiB worker slot
+	// then has 36 MiB for packets, live state and overhead by assumption.
+	// This is not a heap ceiling. Whole-track decoding needs separate capacity
+	// and must not be scheduled in a single slot.
 	MaxWindowDecodedBytes = 64 << 20
 	MaxTrackDecodedBytes  = 128 << 20
 
@@ -133,8 +135,8 @@ func validBitmapDims(w, h int) bool {
 }
 
 // ErrDecodedBudgetExceeded means the entire decode was discarded because
-// its cropped pixel buffers would exceed the per-call limit.
-var ErrDecodedBudgetExceeded = errors.New("decoded subtitle pixels exceed byte budget")
+// its decoded objects would exceed the per-call limit.
+var ErrDecodedBudgetExceeded = errors.New("decoded subtitle objects exceed byte budget")
 
 type decodeBudget struct {
 	remaining int
@@ -150,7 +152,7 @@ func (b *decodeBudget) warnDrops(codec string) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Warn("subtitle decoder dropped objects exceeding live state limits", "codec", codec, "dropped", b.dropped)
+	log.Warn("subtitle decoder dropped objects outside size or live state limits", "codec", codec, "dropped", b.dropped)
 }
 
 // cropTransparent clamps an object to canvas (when canvas dimensions are > 0),
@@ -224,13 +226,6 @@ func (b *decodeBudget) cropTransparent(x, y int, src *image.Paletted, canvas Bit
 	}
 
 	cw, ch := right-left+1, bottom-top+1
-	// A palette index takes one byte. Charge every reference, including
-	// repeated compositions and palette-only updates, before allocating.
-	if cw*ch > b.remaining {
-		return DecodedObject{}, ErrDecodedBudgetExceeded
-	}
-	b.remaining -= cw * ch
-
 	// Collect distinct colors used in the cropped rectangle, placing any
 	// transparent pixel at index 0, then semi-transparent, then opaque colors
 	// so PNG tRNS chunks stay minimal.
@@ -248,8 +243,28 @@ func (b *decodeBudget) cropTransparent(x, y int, src *image.Paletted, canvas Bit
 		}
 	}
 
+	// Charge each emission, including palette-only updates. On 64-bit Go,
+	// a palette retains interface slots and boxed colours. Allow 24 bytes
+	// per entry and 128 for the image and object headers. Allocate the
+	// exact palette capacity so append growth cannot retain spare entries.
+	entries := 0
+	for _, present := range used {
+		if present {
+			entries++
+		}
+	}
+	if hasTransparent {
+		entries++
+	}
+	entries = max(entries, minIndexed8PaletteSize)
+	cost := cw*ch + 24*entries + 128
+	if cost > b.remaining {
+		return DecodedObject{}, ErrDecodedBudgetExceeded
+	}
+	b.remaining -= cost
+
 	var remap [256]uint8
-	outPal := make(color.Palette, 0, minIndexed8PaletteSize)
+	outPal := make(color.Palette, 0, entries)
 	if hasTransparent {
 		outPal = append(outPal, color.NRGBA{})
 	}

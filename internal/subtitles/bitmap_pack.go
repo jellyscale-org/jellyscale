@@ -33,7 +33,7 @@ type ImageTrackOptions struct {
 	FileStartMs int64
 	// LengthMs is the film's length in milliseconds on the cue clock.
 	LengthMs int64
-	// Logger receives decoder warnings. When nil, live-state drops are
+	// Logger receives decoder warnings. When nil, size and live-state drops are
 	// reported to the default logger.
 	Logger *slog.Logger
 	// EnsureImages coordinates populating ImageKey assets via the cluster's
@@ -190,7 +190,7 @@ func canonicalImageCodec(codec string) string {
 
 // DecodeWindow decodes every cue whose start lies in [startMs, endMs) on the
 // cue clock (0 = fileStartMs). When endMs <= 0, decodes through the end of the track.
-// More than MaxWindowDecodedBytes of cropped pixels returns ErrDecodedBudgetExceeded
+// More than MaxWindowDecodedBytes of estimated output returns ErrDecodedBudgetExceeded
 // and no cues.
 func (r *ImageTrackReader) DecodeWindow(ctx context.Context, startMs, endMs int64) (DecodedWindow, error) {
 	return r.decode(ctx, startMs, endMs, MaxWindowDecodedBytes)
@@ -256,7 +256,7 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 }
 
 // DecodeAll decodes every cue of the track on the cue clock (0 = fileStartMs).
-// More than MaxTrackDecodedBytes of cropped pixels returns ErrDecodedBudgetExceeded
+// More than MaxTrackDecodedBytes of estimated output returns ErrDecodedBudgetExceeded
 // and no cues.
 func (r *ImageTrackReader) DecodeAll(ctx context.Context) (DecodedWindow, error) {
 	return r.decode(ctx, 0, 0, MaxTrackDecodedBytes)
