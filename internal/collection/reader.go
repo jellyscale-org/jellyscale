@@ -27,8 +27,10 @@ const (
 	recordBound    = 5 * time.Second
 
 	// readerVersion is raised when what a reading finds changes: every film an
-	// older reader concluded is then read again.
-	readerVersion = 6
+	// older reader concluded is then read again. A change that reaches only some
+	// readings ships a migration that records the others as read by the new
+	// version.
+	readerVersion = 7
 )
 
 var errCrashed = errors.New("reading the film crashed")
