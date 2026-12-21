@@ -114,12 +114,13 @@ func TestTesseractCheckNamesWhatIsMissing(t *testing.T) {
 }
 
 // The image holds the program on its PATH and the packs in one folder; a Tesseract that is not told
-// otherwise looks there.
+// otherwise looks there. The pack asked for is one no image holds, so that what the folder holds on
+// the machine that runs this (the image's own, in CI) cannot change the answer.
 func TestTesseractLooksWhereTheImageKeepsItsFiles(t *testing.T) {
 	reader, _ := fakeTesseract(t, "eng", "")
 	t.Setenv("PATH", filepath.Dir(reader.Binary))
-	err := Tesseract{}.Check("eng")
-	if err == nil || !strings.Contains(err.Error(), "/usr/local/share/tessdata/eng.traineddata") {
+	err := Tesseract{}.Check("none")
+	if err == nil || !strings.Contains(err.Error(), "/usr/local/share/tessdata/none.traineddata") {
 		t.Fatalf("Check = %v, want the program found by its name and the pack looked for in the image's folder", err)
 	}
 }
