@@ -17,8 +17,6 @@ const (
 	// Two children read at once, so that a job takes two of a worker's cores at most
 	// while the next chunk is being drawn, and the worker runs four such jobs.
 	chunkReaders = 2
-	// A track with more cues than this is not a film's subtitles.
-	maxDerivedCues = 100_000
 )
 
 // chunk is the cues whose pictures one child reads, in the order of the track.
@@ -30,7 +28,9 @@ type chunk struct {
 
 // pictureReads has the pictures of a track read, a chunk at a time, by at most
 // chunkReaders children at once. add blocks while they are all busy, so that the
-// pictures waiting never pass what chunkReaders+1 chunks hold.
+// pictures waiting never pass what chunkReaders+1 chunks hold. The text that is
+// read is kept as each read ends, and the run ends with the read that takes the
+// text past what a WebVTT may hold.
 type pictureReads struct {
 	ctx     context.Context // Ended with the first failure of any read, as its cause.
 	cancel  context.CancelCauseFunc
@@ -39,22 +39,19 @@ type pictureReads struct {
 	slots   chan struct{}
 	reading sync.WaitGroup
 	took    atomic.Int64 // Nanoseconds the children ran, together.
+	kept    atomic.Int64 // Bytes the cues kept take in the WebVTT, without its header.
 
 	chunks  []*chunk // In the order of the track.
 	filling *chunk
-	added   int
 }
 
 func newPictureReads(ctx context.Context, cancel context.CancelCauseFunc, reader PictureReader, pack string) *pictureReads {
 	return &pictureReads{ctx: ctx, cancel: cancel, reader: reader, pack: pack, slots: make(chan struct{}, chunkReaders)}
 }
 
-// add queues the picture of a cue to be read. It fails when the track holds more
-// cues than a film's subtitles do, or when it was ended by a read that failed.
+// add queues the picture of a cue to be read. It fails when the run was ended, by
+// a read that failed or by text past what a WebVTT may hold.
 func (p *pictureReads) add(cue textCue, picture []byte) error {
-	if p.added++; p.added > maxDerivedCues {
-		return damaged("more than %d cues", maxDerivedCues)
-	}
 	if p.filling == nil {
 		p.filling = &chunk{}
 		p.chunks = append(p.chunks, p.filling)
@@ -95,15 +92,37 @@ func (p *pictureReads) send() error {
 		if err == nil && len(texts) != len(c.cues) {
 			err = fmt.Errorf("the reader returned %d texts for %d pictures", len(texts), len(c.cues))
 		}
+		if err == nil {
+			err = p.keep(c, texts)
+		}
 		if err != nil {
 			p.cancel(err)
 			return
 		}
-		for i, text := range texts {
-			c.cues[i].text = text
-		}
 		c.pictures = nil
 	}()
+	return nil
+}
+
+// keep gives the cues of c the text that was read for them, cleaned, unless it
+// takes the text of the track past maxDerivedBytes: that chunk's is kept by
+// nobody, so what the cues of a track hold never passes the bound.
+func (p *pictureReads) keep(c *chunk, texts []string) error {
+	size := 0
+	for i, raw := range texts {
+		texts[i] = cleanText(raw)
+		if texts[i] != "" {
+			cue := c.cues[i]
+			cue.text = texts[i]
+			size += len(vttCue(cue))
+		}
+	}
+	if len(vttHeader)+int(p.kept.Add(int64(size))) > maxDerivedBytes {
+		return damaged("the text passes %d bytes", maxDerivedBytes)
+	}
+	for i, text := range texts {
+		c.cues[i].text = text
+	}
 	return nil
 }
 

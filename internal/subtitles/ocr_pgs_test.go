@@ -240,12 +240,6 @@ func TestStrictPGSEndsCues(t *testing.T) {
 			t.Fatalf("cues = %+v, err = %v", cues, err)
 		}
 	})
-	t.Run("a cue replaced as it appears was never seen", func(t *testing.T) {
-		cues, stats, err := decodeStrict(timedSet{1000, shows(0, 0x80, false, rows)}, timedSet{1000, shows(1, 0, false, rows)}, timedSet{2000, clears(2)})
-		if err != nil || len(cues) != 1 || cues[0].StartMs != 1000 || stats.cues != 1 {
-			t.Fatalf("cues = %+v, stats = %+v, err = %v", cues, stats, err)
-		}
-	})
 	t.Run("a cue before the start of the film begins at it", func(t *testing.T) {
 		cues, _, err := decodeStrict(timedSet{-400, shows(0, 0x80, false, rows)}, timedSet{900, clears(1)})
 		if err != nil || len(cues) != 1 || cues[0].StartMs != 0 || cues[0].EndMs != 900 {
@@ -258,6 +252,67 @@ func TestStrictPGSEndsCues(t *testing.T) {
 		cues, stats, err := decodeStrict(timedSet{1000, offscreen}, timedSet{2000, clears(1)})
 		if err != nil || len(cues) != 0 || stats.blank != 1 || stats.unreadable != 0 {
 			t.Fatalf("cues = %+v, stats = %+v, err = %v", cues, stats, err)
+		}
+	})
+}
+
+// A display set that comes before the one ahead of it puts the clock of the track back, and the cues it
+// passes over would vanish without a count: the track is refused, not read.
+func TestStrictPGSRefusesATrackWhoseTimeTurnsBack(t *testing.T) {
+	rows := bar(12)
+	for _, tc := range []struct {
+		name string
+		sets []timedSet
+	}{
+		{"each picture before the one it follows", []timedSet{
+			{5000, shows(0, 0x80, false, rows)}, {4000, shows(1, 0, false, rows)}, {3000, shows(2, 0, false, rows)},
+			{2000, shows(3, 0, false, rows)}, {2500, clears(4)}}},
+		{"a clear before its picture", []timedSet{{5000, shows(0, 0x80, false, rows)}, {4000, clears(1)}}},
+		{"a palette update before its picture", []timedSet{{5000, shows(0, 0x80, false, rows)}, {4999, set(pcsOf(1, 0, 0x80, 0), endSegment)}}},
+		{"before the start of the film", []timedSet{{-100, shows(0, 0x80, false, rows)}, {-200, clears(1)}}},
+	} {
+		_, _, err := decodeStrict(tc.sets...)
+		if !errors.Is(err, ErrBadFile) || !strings.Contains(err.Error(), "follows") {
+			t.Errorf("%s: err = %v, want a refusal of the display set that turns back", tc.name, err)
+		}
+	}
+	t.Run("the same time is not turning back", func(t *testing.T) {
+		cues, _, err := decodeStrict(timedSet{1000, shows(0, 0x80, false, rows)}, timedSet{2000, clears(1)},
+			timedSet{2000, shows(0, 0x80, false, rows)}, timedSet{3000, clears(1)})
+		if err != nil || len(cues) != 2 {
+			t.Fatalf("cues = %+v, err = %v", cues, err)
+		}
+	})
+}
+
+// A cue that no time was left for shows nothing and is counted as lost, like a picture that cannot be read: a
+// track that does it often has not the timing its text needs, and must not pass for a clean one by losing the
+// cues without a count.
+func TestStrictPGSCountsACueThatHadNoTimeOnScreen(t *testing.T) {
+	rows := bar(12)
+	track := func(replaced int) []timedSet {
+		var sets []timedSet
+		for i := range 100 {
+			at := int64(i) * 2000
+			if i < replaced { // The next picture comes at the moment this one does.
+				sets = append(sets, timedSet{at, shows(0, 0x80, false, rows)})
+			}
+			sets = append(sets, timedSet{at, shows(0, 0x80, false, rows)}, timedSet{at + 1000, clears(1)})
+		}
+		return sets
+	}
+	if cues, stats, err := decodeStrict(track(1)...); err != nil || len(cues) != 100 || stats.noTime != 1 {
+		t.Fatalf("one cue of a hundred replaced as it appeared: %d cues, %+v, err = %v", len(cues), stats, err)
+	}
+	if _, stats, err := decodeStrict(track(2)...); !errors.Is(err, ErrBadFile) || stats.noTime != 2 {
+		t.Fatalf("two cues of a hundred replaced as they appeared: %+v, err = %v", stats, err)
+	}
+
+	t.Run("a cue over before the film began", func(t *testing.T) {
+		sets := append([]timedSet{{-900, shows(0, 0x80, false, rows)}, {-400, clears(1)}}, track(0)...)
+		cues, stats, err := decodeStrict(sets...)
+		if len(cues) != 100 || stats.noTime != 1 || err != nil {
+			t.Fatalf("%d cues, %+v, err = %v", len(cues), stats, err)
 		}
 	})
 }
@@ -575,6 +630,34 @@ func TestStrictPGSRefusesATrackThatLosesMoreThanOneCueInAHundred(t *testing.T) {
 	}
 	if _, _, err := decodeStrict(track(2)...); !errors.Is(err, ErrBadFile) {
 		t.Fatalf("two cues of a hundred lost: err = %v", err)
+	}
+}
+
+// A track that shows more cues than a film's subtitles do is refused as the cue past the limit begins, whatever
+// becomes of the cues before it: each costs work, and those that are lost or show nothing are not in the text.
+func TestStrictPGSRefusesATrackOfMoreCuesThanAFilmHas(t *testing.T) {
+	rows := bar(12)
+	unreadable := set(pcsOf(0, 0x80, 0, 0, refOf(0, 0, 0, 0)), paletteOf(0, inkWhite), objectOf(0, 4, 1, []byte{1, 0, 0}), endSegment)
+	offscreen := set(pcsOf(0, 0x80, 0, 0, refOf(0, 0, 1919+100, 2000)), paletteOf(0, inkWhite),
+		objectOf(0, len(rows[0]), len(rows), runLengths(rows...)), endSegment)
+	for _, tc := range []struct {
+		name  string
+		block []byte
+	}{
+		{"pictures that are read", shows(0, 0x80, false, rows)},
+		{"pictures that cannot be read", unreadable},
+		{"pictures that show nothing", offscreen},
+	} {
+		dec := newStrictPGS(func(DecodedCue) error { return nil })
+		var err error
+		fed := 0
+		for err == nil && fed < maxDerivedCues+2 {
+			err = dec.Feed(int64(fed), tc.block)
+			fed++
+		}
+		if !errors.Is(err, ErrBadFile) || !strings.Contains(err.Error(), "more than 100000 cues") || fed != maxDerivedCues+1 {
+			t.Errorf("%s: refused at display set %d with %v, want the cue after %d refused", tc.name, fed, err, maxDerivedCues)
+		}
 	}
 }
 

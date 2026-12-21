@@ -27,6 +27,7 @@ type DerivedStats struct {
 	DisplaySets int           // The display sets of the track.
 	Cues        int           // The cues its pictures show.
 	Unreadable  int           // Cues lost to a picture that could not be decoded.
+	Unshown     int           // Cues lost to having no time on screen: replaced as they began, or over before the film did.
 	Oversize    int           // Cues lost to a picture too large to read.
 	Empty       int           // Cues in which nothing was read: left out, not lost.
 	Written     int           // Cues of the text.
@@ -50,9 +51,10 @@ type derivation struct {
 // as the library read them (nil when it has not), which only decide how the film
 // is read: by ranged reads, as OpenImageTrack does, or, for a film without cue
 // points that lead to the track, through ffmpeg. A nil reader is Tesseract. A track
-// that is damaged, or that loses more than one cue in a hundred, is refused with an
-// error that is ErrBadFile, since reading it again changes nothing; any other
-// failure may pass. A zero timeout is DefaultTimeout. Only a worker calls it.
+// that is damaged, that loses more than one cue in a hundred, that has no text or
+// more than a film's subtitles hold, is refused with an error that is ErrBadFile,
+// since reading it again changes nothing; any other failure may pass. A zero
+// timeout is DefaultTimeout. Only a worker calls it.
 func DeriveText(ctx context.Context, src media.Source, films, assets store.Store, cues library.ImageCues, reader PictureReader, index int, timeout time.Duration, log *slog.Logger) (DerivedStats, error) {
 	if timeout == 0 {
 		timeout = DefaultTimeout
@@ -69,7 +71,7 @@ func DeriveText(ctx context.Context, src media.Source, films, assets store.Store
 	err := d.run(ctx)
 	s := d.stats
 	log.Info("text derivation ended", "path", s.Path, "cause", s.Cause, "film_bytes", s.FilmBytes, "film_reads", s.FilmReads, "cue_points", s.CuePoints,
-		"display_sets", s.DisplaySets, "cues", s.Cues, "unreadable", s.Unreadable, "oversize", s.Oversize, "empty", s.Empty,
+		"display_sets", s.DisplaySets, "cues", s.Cues, "unreadable", s.Unreadable, "unshown", s.Unshown, "oversize", s.Oversize, "empty", s.Empty,
 		"written", s.Written, "reading", s.Reading, "duration", time.Since(began), "error", err)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("deriving the text took longer than %s: %w", timeout, err)
@@ -110,7 +112,7 @@ func (d *derivation) derive(ctx context.Context, pack string, film func(context.
 		_, err = decoder.Finish() // Which may give the last cue.
 	}
 	seen := decoder.stats
-	d.stats.DisplaySets, d.stats.Cues, d.stats.Unreadable = seen.displaySets, seen.cues, seen.unreadable
+	d.stats.DisplaySets, d.stats.Cues, d.stats.Unreadable, d.stats.Unshown = seen.displaySets, seen.cues, seen.unreadable, seen.noTime
 	if err == nil {
 		err = d.checkLost()
 	}
@@ -133,23 +135,21 @@ func (d *derivation) derive(ctx context.Context, pack string, film func(context.
 }
 
 // checkLost refuses a track that loses more than one cue in a hundred, to pictures
-// the decoder cannot read or that are too large to read.
+// the decoder cannot read or that are too large to read, or to no time on screen.
 func (d *derivation) checkLost() error {
-	lost, total := d.stats.Unreadable+d.stats.Oversize, d.stats.Cues+d.stats.Unreadable
-	if lost*100 > total*maxLostPercent {
-		return damaged("%d of %d cues have a picture that cannot be read", lost, total)
-	}
-	return nil
+	s := d.stats
+	return refuseLoss(s.Unreadable+s.Unshown+s.Oversize, s.Cues+s.Unreadable+s.Unshown)
 }
 
-// text is the WebVTT of what was read, once every picture has been. A cue in which
-// nothing was read is left out; a track in which nothing was read in any of its
-// cues is refused, as one whose pictures are not of text.
+// text is the WebVTT of what was read, once every picture has been, and already
+// within the bound of one. A cue in which nothing was read is left out; a track
+// in which nothing was read in any of its cues, or that has none, is refused, as
+// one whose pictures are not of text.
 func (d *derivation) text(reads *pictureReads) ([]byte, error) {
 	var cues []textCue
 	for _, c := range reads.chunks {
 		for _, cue := range c.cues {
-			if cue.text = cleanText(cue.text); cue.text == "" {
+			if cue.text == "" {
 				d.stats.Empty++
 				continue
 			}
@@ -157,12 +157,8 @@ func (d *derivation) text(reads *pictureReads) ([]byte, error) {
 		}
 	}
 	d.stats.Written = len(cues)
-	if len(cues) == 0 && d.stats.Cues > 0 {
-		return nil, damaged("no text could be read from any of %d cues", d.stats.Cues)
+	if len(cues) == 0 {
+		return nil, damaged("no text in any of %d cues", d.stats.Cues)
 	}
-	text := webVTT(cues)
-	if len(text) > maxDerivedBytes {
-		return nil, damaged("the text is %d bytes", len(text))
-	}
-	return text, nil
+	return webVTT(cues), nil
 }

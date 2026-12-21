@@ -12,17 +12,22 @@ import (
 // asked for and skips what it cannot read, strictPGS has to tell a damaged
 // track from a clean one. It reads every display set of the track in order.
 // A break in the structure of the track (a segment running past its block, an
-// object that was never defined, a gap in the numbering) refuses the track;
-// a picture that cannot be read costs its cue, which is counted, and a track
-// that loses more than one cue in a hundred is refused too.
+// object that was never defined, a gap in the numbering, time that turns back)
+// refuses the track; a picture that cannot be read costs its cue, which is
+// counted, and a track that loses more than one cue in a hundred is refused too.
 
 const (
 	maxEpochPalettes = 8 // what a PGS decoder holds at once
 	maxPGSRefs       = 2 // objects one composition can show
 
-	// maxLostPercent is the share of a track's cues that may be lost to
-	// unreadable pictures before the track is refused.
+	// maxLostPercent is the share of a track's cues that may be lost, to
+	// pictures that cannot be read or that were on screen for no time, before
+	// the track is refused.
 	maxLostPercent = 1
+
+	// A track with more cues than this is not a film's subtitles. Each cue that
+	// begins counts, whatever becomes of it: all of them cost work.
+	maxDerivedCues = 100_000
 )
 
 // pgsStats is what one decode of a track saw, for the log.
@@ -30,7 +35,19 @@ type pgsStats struct {
 	displaySets int
 	cues        int // handed on
 	unreadable  int // dropped because a picture could not be read
+	noTime      int // dropped because no time was left to show them in
 	blank       int // dropped because nothing was visible
+}
+
+// begun is every cue the track started, whatever became of it.
+func (s pgsStats) begun() int { return s.cues + s.unreadable + s.noTime + s.blank }
+
+// refuseLoss refuses a track that lost more than one cue in a hundred of total.
+func refuseLoss(lost, total int) error {
+	if lost*100 > total*maxLostPercent {
+		return damaged("%d of %d cues are lost, to pictures that cannot be read or that were on screen for no time", lost, total)
+	}
+	return nil
 }
 
 // strictPGS decodes the display sets of one track, in order. Times are on
@@ -44,6 +61,10 @@ type strictPGS struct {
 	liveBytes int
 	open      *strictCue
 	stats     pgsStats
+
+	// Display sets come in the order of time: one that does not would pass over
+	// the cues between without a trace.
+	lastPTS int64
 
 	// Composition numbers count the display sets of a track. A gap means sets
 	// are missing, which only a track holding nothing but forced cues may have,
@@ -112,6 +133,10 @@ func damaged(format string, args ...any) error {
 // begin with a composition segment and end with an end segment. ptsMs is when
 // it takes effect.
 func (s *strictPGS) Feed(ptsMs int64, block []byte) error {
+	if s.stats.displaySets > 0 && ptsMs < s.lastPTS {
+		return damaged("a display set at %d ms follows one at %d ms", ptsMs, s.lastPTS)
+	}
+	s.lastPTS = ptsMs
 	s.stats.displaySets++
 	var set pgsSet
 	for first, rest := true, block; ; first = false {
@@ -167,10 +192,8 @@ func (s *strictPGS) Finish() (pgsStats, error) {
 			return s.stats, err
 		}
 	}
-	if total := s.stats.cues + s.stats.unreadable; s.stats.unreadable*100 > total*maxLostPercent {
-		return s.stats, damaged("%d of %d cues have a picture that cannot be read", s.stats.unreadable, total)
-	}
-	return s.stats, nil
+	lost := s.stats.unreadable + s.stats.noTime
+	return s.stats, refuseLoss(lost, s.stats.cues+lost)
 }
 
 func (s *strictPGS) parseComposition(p []byte, set *pgsSet) error {
@@ -453,6 +476,9 @@ func (s *strictPGS) recolour(id uint8) error {
 }
 
 func (s *strictPGS) openCue(ptsMs int64, set pgsSet) error {
+	if s.stats.begun() >= maxDerivedCues {
+		return damaged("more than %d cues", maxDerivedCues)
+	}
 	if _, ok := s.palettes[set.paletteID]; !ok {
 		return damaged("a composition names palette %d, which is not defined", set.paletteID)
 	}
@@ -497,9 +523,10 @@ func (s *strictPGS) show(cue *strictCue) error {
 	return nil
 }
 
-// closeCue ends the cue on screen at endMs. A cue that was never visible
-// is not a lost cue, as is one that a following display set replaced at the
-// moment it appeared.
+// closeCue ends the cue on screen at endMs. A cue that was never visible is not
+// a lost cue. One that no time was left for is: a following display set came at
+// the moment it appeared, or it was over before the film began, and a track that
+// does that often has not the timing its text needs.
 func (s *strictPGS) closeCue(endMs int64) error {
 	cue := s.open
 	s.open = nil
@@ -512,6 +539,7 @@ func (s *strictPGS) closeCue(endMs int64) error {
 	}
 	start := max(cue.start, 0)
 	if endMs <= start {
+		s.stats.noTime++
 		return nil
 	}
 	s.stats.cues++

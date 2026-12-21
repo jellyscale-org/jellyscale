@@ -60,15 +60,22 @@ func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) 
 // own, and with > gone it can never hold the arrow that ends a timing line.
 var vttEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
+const vttHeader = "WEBVTT\n\n"
+
+// vttCue is what a cue takes in a WebVTT file.
+func vttCue(cue textCue) string {
+	return fmt.Sprintf("%s --> %s\n%s\n\n", vttTime(cue.startMs), vttTime(cue.endMs), vttEscape.Replace(cue.text))
+}
+
 // webVTT writes cues, in the order they begin, as a WebVTT file with no style
 // of its own: the player decides how the text looks.
 func webVTT(cues []textCue) []byte {
 	cues = slices.Clone(cues)
 	slices.SortStableFunc(cues, func(a, b textCue) int { return cmp.Compare(a.startMs, b.startMs) })
 	var file bytes.Buffer
-	file.WriteString("WEBVTT\n\n")
+	file.WriteString(vttHeader)
 	for _, cue := range cues {
-		fmt.Fprintf(&file, "%s --> %s\n%s\n\n", vttTime(cue.startMs), vttTime(cue.endMs), vttEscape.Replace(cue.text))
+		file.WriteString(vttCue(cue))
 	}
 	return file.Bytes()
 }
