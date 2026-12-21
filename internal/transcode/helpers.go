@@ -114,7 +114,7 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 		if start >= limit {
 			return false, nil
 		}
-		if done, noRoom, err := w.tryHelper(ctx, job, chunk, start); done || err != nil {
+		if done, noRoom, err := w.tryHelperWith(ctx, job, chunk, start, true); done || err != nil {
 			return noRoom, err
 		}
 	}
@@ -189,8 +189,15 @@ func (w *Worker) insertHelper(ctx context.Context, job claimed, chunk, start int
 
 // tryHelper is insertHelper that also says whether the helper was not queued for want of room.
 func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
+	return w.tryHelperWith(ctx, job, chunk, start, false)
+}
+
+// tryHelperWith is tryHelper, marking the helper shared when shared is true: a
+// helper for a slow job only needs its share of the cost free, as a shared
+// play's partner does.
+func (w *Worker) tryHelperWith(ctx context.Context, job claimed, chunk, start int, shared bool) (done, noRoom bool, err error) {
 	return helperDesk{Pool: w.Pool, Log: w.logger(), Replica: w.ID, QueueTimeout: w.QueueTimeout, ReserveTimeout: w.ReserveTimeout,
-		Idle: w.idle(), Chunk: w.chunkSize()}.try(ctx, job, chunk, start)
+		Idle: w.idle(), Chunk: w.chunkSize(), Shared: shared}.try(ctx, job, chunk, start)
 }
 
 // helperDesk queues helpers for whoever sees one is wanted: a worker whose job
@@ -203,7 +210,8 @@ type helperDesk struct {
 	// QueueTimeout and ReserveTimeout are zero for the defaults.
 	QueueTimeout, ReserveTimeout time.Duration
 	Idle                         time.Duration
-	Chunk                        int // Segments in a chunk.
+	Chunk                        int  // Segments in a chunk.
+	Shared                       bool // The helper serves a slow job, so it needs only its share free.
 }
 
 // try queues a helper that starts at segment start of the chunk for the viewers of
@@ -248,7 +256,7 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 			return err
 		}
 		priced.Start = start
-		fits, tookRoom, stopped, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version)
+		fits, tookRoom, share, stopped, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version, d.Shared)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
@@ -256,8 +264,8 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 		preempted, gaveWay = tookRoom, stopped
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
-		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch).Scan(&helper)
+		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation, shared)
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`, $8) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch, share).Scan(&helper)
 	})
 	if err == nil && preempted {
 		Notify(ctx, d.Pool, preemptHint)
@@ -303,11 +311,11 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 // film ahead than this spec's give way to it, the deepest first (displace), and
 // are returned as gaveWay. Under the helpers lock, so that helpers decided at once
 // do not each see the room the others take.
-func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int) (fits, preempted bool, gaveWay []int64, err error) {
+func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int, shared bool) (fits, preempted, share bool, gaveWay []int64, err error) {
 	spec, cost := helper.Spec, helper.Cost
 	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve, OutputVersion: version})
 	if err != nil {
-		return false, false, nil, err
+		return false, false, false, nil, err
 	}
 	barred := map[string]bool{}
 	for _, j := range jobs {
@@ -319,16 +327,16 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration,
 	wanted.Helper = true
 	wanted.Prepare = false
 	// A play that runs on more than one worker needs only the share of the helper's cost free on its partner, and all
-	// of its memory and scratch.
-	wanted.Share = sharedSpec(nodes, jobs, spec, cost)
+	// of its memory and scratch. A helper for a slow job does too.
+	wanted.Share = shared || sharedSpec(nodes, jobs, spec, cost, helper.Class)
 
 	if _, ok := helperFits(nodes, jobs, wanted, barred, func(capJob) bool { return true }); ok {
-		return true, false, nil, nil
+		return true, false, wanted.Share, nil, nil
 	}
 	used, ok := helperFits(nodes, jobs, wanted, barred, func(j capJob) bool { return !j.Prepare })
 	if !ok {
 		if gaveWay, used, ok, err = displaceFor(ctx, tx, nodes, jobs, wanted, barred); err != nil || !ok {
-			return false, false, nil, err
+			return false, false, false, nil, err
 		}
 	}
 	var prepared []int64
@@ -339,10 +347,10 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration,
 	}
 	stopped, err := stopJobs(ctx, tx, prepared, "a helper needed its slot")
 	if err != nil {
-		return false, false, nil, err
+		return false, false, false, nil, err
 	}
 	gaveWay, err = stopJobs(ctx, tx, gaveWay, stoppedForNeedier)
-	return true, len(stopped)+len(gaveWay) > 0, gaveWay, err
+	return true, len(stopped)+len(gaveWay) > 0, wanted.Share, gaveWay, err
 }
 
 // stopJobs cancels those of ids that are still queued or running, for the reason, and says which it stopped.

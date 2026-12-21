@@ -148,6 +148,40 @@ func (s Spec) Cost() float64 {
 	return cost + extra
 }
 
+// CapacityClass names the kind of re-encode whose speed a worker's capacity
+// rating is learned from: prepared or live, tone mapped or SDR, 4K or HD. A
+// copy, a fallback re-encode or a provisional price has no class: its speed
+// teaches no rating.
+func (s Spec) CapacityClass() string {
+	if s.Copy || s.Recode != "" || s.Provisional() {
+		return ""
+	}
+	kind, tone, size := "live", "sdr", "hd"
+	if s.Prepared {
+		kind = "prepared"
+	}
+	if s.ToneMap != "" {
+		tone = "tonemap"
+	}
+	if max(s.SourceHeight, s.Height) > fourKFrom {
+		size = "4k"
+	}
+	return kind + "-" + tone + "-" + size
+}
+
+// CapacityClasses lists every class CapacityClass can return, in a stable order.
+func CapacityClasses() []string {
+	classes := make([]string, 0, 8)
+	for _, kind := range []string{"live", "prepared"} {
+		for _, tone := range []string{"sdr", "tonemap"} {
+			for _, size := range []string{"hd", "4k"} {
+				classes = append(classes, kind+"-"+tone+"-"+size)
+			}
+		}
+	}
+	return classes
+}
+
 // The fractions are the worst Intel VAAPI saving measured on the homelab,
 // rounded up: k3s-master's UHD 630 saved 27.6% on 4K HDR from the start (4.066
 // to 2.944 CPU-s per film-s), 11.2% on 1080p H.264 from the start (1.239 to

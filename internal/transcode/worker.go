@@ -441,7 +441,8 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return job, false, nil
 	}
 	local, copies, memory, scratch, live := w.holding()
-	mine.free[w.ID] = min(mine.free[w.ID], mine.cores[w.ID]-local)
+	mine.used[w.ID] = max(mine.used[w.ID], local)
+	mine.free[w.ID] = mine.cores[w.ID] - mine.used[w.ID]
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
@@ -486,7 +487,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 						AND q.created_at > now() - make_interval(secs => $4)
 						AND (q.cost IS NULL OR q.cost <= $6 OR q.cost * $7 <= $6)
 						AND q.memory <= $8 AND q.scratch <= $9)))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction,
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.capacity(w.ID, queued.Class), shareFraction,
 			budgetMemory, budgetScratch).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare)
 		if errors.Is(err, pgx.ErrNoRows) {

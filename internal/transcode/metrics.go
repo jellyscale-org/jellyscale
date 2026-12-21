@@ -140,9 +140,10 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 // liveJob is what a worker knows of a job it is running, for /metrics.
 type liveJob struct {
 	copied      bool
-	prepare     bool // A lowest-class prepare job: its speed is not an admission guard.
-	fallback    bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
-	provisional bool // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
+	prepare     bool   // A lowest-class prepare job: its speed is not an admission guard.
+	fallback    bool   // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
+	provisional bool   // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
+	class       string // The kind of re-encode whose rating its speed teaches (playback.Spec.CapacityClass).
 	cost        float64
 	// memory and scratch are what the job holds of the worker's budgets.
 	memory, scratch int64
@@ -175,7 +176,7 @@ func (w *Worker) track(job claimed) *progress {
 	if job.Prepare && registeredCores > 0 {
 		cost = min(cost, registeredCores)
 	}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, cost: cost,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
@@ -206,7 +207,7 @@ var (
 	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy).", []string{"kind"}, nil)
 	speedDesc        = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
 	pausedDesc       = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
-	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's capacity, in the reference machine's cores the jobs' prices are in, exactly as admission counts it (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less.", nil, nil)
+	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's overall capacity, in the reference machine's cores the jobs' prices are in (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less. Admission prices a job against its class rating in transcode_nodes.class_cores, not this overall figure alone.", nil, nil)
 	assumedDesc      = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is an assumed start (its whole CPU quota or CPU set, or half its processors without one, each CPU at the speed its start-up probe found) and nothing has moved it, 0 when it is declared, held by worker.cores or learned.", nil, nil)
 	sourceDesc       = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: declared (the pod's CPU request in millicores from the Downward API, capped at the CPUs the process may use and times the speed its start-up probe found), assumed (half its processors, or a CPU quota or set, times that speed), ceiling (worker.cores holds it below them, or Worker.Slots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
 	quotaDesc        = prometheus.NewDesc("jellyscale_transcode_capacity_quota_cores", "The CPUs that bound this worker, which an assumed start counts whole times its probed speed: its CPU quota (cgroup v2 cpu.max) or its CPU set when that is smaller than the machine's CPUs, whichever is less; 0 when neither bounds it, and an assumed start is then half its processors times that speed. The start line's bound says which.", nil, nil)

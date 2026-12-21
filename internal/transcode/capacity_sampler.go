@@ -2,11 +2,13 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"sync"
 	"time"
 
 	"jellyscale/internal/mediatool"
+	playback "jellyscale/internal/spec"
 )
 
 // What a worker has learned of its own capacity (D-064). The estimator (capacity_learn.go) is the arithmetic; this
@@ -27,7 +29,10 @@ const voidSummaryEvery = 5 * time.Minute
 // capacityLearning is the worker's capacity. estimator is the sampler's alone; the rest is read by the row, /metrics and the
 // log, and is what the worker holds: the figure its row has, which is what admission counts.
 type capacityLearning struct {
-	estimator  *capacityEstimator
+	estimator *capacityEstimator
+	// estimators are the per-class ratings, seeded from the same start and
+	// learning from samples of one class alone. The sampler's alone.
+	estimators map[string]*capacityEstimator
 	unreadable bool
 	// speed is reference cores per CPU, from the lowest probe score seen (probed, CPU-seconds per film-second); 0 until a
 	// probe has run, and while none could, which probeErr says. probes says the worker probes at all, and probedAt when
@@ -38,11 +43,13 @@ type capacityLearning struct {
 	probes        bool
 	probedAt      time.Time
 
-	mu      sync.Mutex
-	held    float64
-	source  string
-	wroteAt time.Time
-	logged  float64
+	mu            sync.Mutex
+	held          float64
+	heldClasses   map[string]float64
+	loggedClasses map[string]float64
+	source        string
+	wroteAt       time.Time
+	logged        float64
 	// voidReason is the last void reason sampled, voidCount the samples of it taken since the log last spoke of
 	// ignored samples, and voidAt when it last did.
 	voidReason string
@@ -76,15 +83,27 @@ func (w *Worker) initCapacity() {
 		}
 	}
 	start, source := w.start()
-	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
-	if source == sourceDeclared {
-		declared, _ := declaredCPU(w.kernel().Allotment())
-		w.capacity.estimator.Declare(declared)
-	} else {
-		w.capacity.estimator.AllowUpTo(w.most())
+	newEstimator := func() *capacityEstimator {
+		e := newCapacityEstimator(start, source, w.lease(), time.Now())
+		if source == sourceDeclared {
+			declared, _ := declaredCPU(w.kernel().Allotment())
+			e.Declare(declared)
+		} else {
+			e.AllowUpTo(w.most())
+		}
+		e.AllowDownTo(w.least())
+		e.SetFirstGap(w.RiseGap)
+		return e
 	}
-	w.capacity.estimator.AllowDownTo(w.least())
-	w.capacity.estimator.SetFirstGap(w.RiseGap)
+	w.capacity.estimator = newEstimator()
+	w.capacity.estimators = map[string]*capacityEstimator{}
+	w.capacity.heldClasses = map[string]float64{}
+	w.capacity.loggedClasses = map[string]float64{}
+	for _, class := range playback.CapacityClasses() {
+		w.capacity.estimators[class] = newEstimator()
+		w.capacity.heldClasses[class] = start
+		w.capacity.loggedClasses[class] = start
+	}
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
 	if source == sourceAssumed && w.kernel().Bound() == boundNone && w.Segments != nil && w.Log != nil {
 		w.Log.Warn("transcode capacity is assumed from the processors", "cores", start,
@@ -105,6 +124,18 @@ func (w *Worker) heldCapacity() (float64, string) {
 	w.capacity.mu.Lock()
 	defer w.capacity.mu.Unlock()
 	return w.capacity.held, w.capacity.source
+}
+
+// heldClassCores is the per-class figures the worker's row holds.
+func (w *Worker) heldClassCores() map[string]float64 {
+	w.setID()
+	w.capacity.mu.Lock()
+	defer w.capacity.mu.Unlock()
+	classes := make(map[string]float64, len(w.capacity.heldClasses))
+	for class, figure := range w.capacity.heldClasses {
+		classes[class] = figure
+	}
+	return classes
 }
 
 // capacitySource is the word for where the worker's capacity comes from, as the log and the labels of /metrics say it.
@@ -143,8 +174,12 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 	before := estimator.Figure()
 	if sample, ok := w.sample(now); ok {
 		w.noteVoid(estimator.Observe(sample), now)
+		w.observeClass(sample)
 	}
 	estimator.Tick(now)
+	for _, class := range w.capacity.estimators {
+		class.Tick(now)
+	}
 	if refuted, failed := estimator.TakeFailedRise(); failed {
 		attrs := []any{"before", before, "after", estimator.Figure(), "refuted", refuted}
 		if refuted >= 2 {
@@ -204,7 +239,11 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	w.capacity.probed, w.capacity.probeErr, w.capacity.probeHow, w.capacity.speed = kept, nil, how, speedOf(kept)
 	w.capacity.mu.Unlock()
 	start, _ := w.start()
-	w.capacity.estimator.Restart(start, w.least(), first)
+	least := w.least()
+	w.capacity.estimator.Restart(start, least, first)
+	for _, class := range w.capacity.estimators {
+		class.Restart(start, least, first)
+	}
 	w.publishCapacity(ctx, now)
 }
 
@@ -266,7 +305,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	w.liveMu.Lock()
 	for id, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
-		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional})
+		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional, Class: job.class})
 		jobPIDs = append(jobPIDs, pid)
 		films = append(films, job.progress.filmSeconds())
 		ids = append(ids, id)
@@ -333,20 +372,33 @@ func (w *Worker) usedSince(kernel Kernel, ids []int64, pids []int, films []float
 // the claim only once the row has it, so that all three say what the other replicas count.
 func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	figure := w.capacity.estimator.Figure()
+	classes := w.classFigures()
 	w.capacity.mu.Lock()
 	held, wroteAt := w.capacity.held, w.capacity.wroteAt
+	classMoved := false
+	for class, value := range classes {
+		if w.capacity.heldClasses[class] != value {
+			classMoved = true
+			break
+		}
+	}
 	w.capacity.mu.Unlock()
-	if figure == held || now.Sub(wroteAt) < orDefault(w.CapacityWriteEvery, writeEvery) {
+	if (figure == held && !classMoved) || now.Sub(wroteAt) < orDefault(w.CapacityWriteEvery, writeEvery) {
 		return
 	}
 	jobCtx, ok := w.jobContext()
 	if !ok {
 		return
 	}
+	raw, err := json.Marshal(classes)
+	if err != nil {
+		return
+	}
 	writeCtx, cancel := context.WithTimeout(jobCtx, w.lease())
 	defer cancel()
-	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4 WHERE id = $1 AND session = $2`,
-		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)))
+	// A string, not []byte: pgx's simple protocol sends []byte as bytea hex, which is not jsonb.
+	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, class_cores = $5 WHERE id = $1 AND session = $2`,
+		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), string(raw))
 	if err != nil || tag.RowsAffected() == 0 {
 		return
 	}
@@ -354,6 +406,22 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	w.capacity.mu.Lock()
 	before := w.capacity.logged
 	w.capacity.held, w.capacity.source, w.capacity.wroteAt = figure, source, now
+	type classMove struct {
+		class         string
+		before, after float64
+	}
+	var movedClasses []classMove
+	for class, value := range classes {
+		if w.capacity.heldClasses[class] == value {
+			continue
+		}
+		w.capacity.heldClasses[class] = value
+		logged, ok := w.capacity.loggedClasses[class]
+		if ok && logged > 0 && math.Abs(value-logged) > logged/5 {
+			w.capacity.loggedClasses[class] = value
+			movedClasses = append(movedClasses, classMove{class: class, before: logged, after: value})
+		}
+	}
 	moved := math.Abs(figure-before) > before/5
 	if moved {
 		w.capacity.logged = figure
@@ -365,5 +433,38 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 			attrs = append(attrs, "evidence", evidence)
 		}
 		w.Log.Info("transcode capacity moved", attrs...)
+	}
+	for _, move := range movedClasses {
+		w.Log.Info("transcode capacity class moved", "class", move.class, "before", move.before, "after", move.after, "source", source)
+	}
+}
+
+// classFigures is every class estimator's current figure.
+func (w *Worker) classFigures() map[string]float64 {
+	figures := make(map[string]float64, len(w.capacity.estimators))
+	for class, estimator := range w.capacity.estimators {
+		figures[class] = estimator.Figure()
+	}
+	return figures
+}
+
+// observeClass teaches the class's estimator when all of the sample's non-copy jobs
+// are of one class. Mixed-class samples teach no class, only the overall figure.
+func (w *Worker) observeClass(s learnSample) {
+	class := ""
+	for _, job := range s.Jobs {
+		if job.Copy {
+			continue
+		}
+		if job.Class == "" || (class != "" && job.Class != class) {
+			return
+		}
+		class = job.Class
+	}
+	if class == "" {
+		return
+	}
+	if estimator := w.capacity.estimators[class]; estimator != nil {
+		estimator.Observe(s)
 	}
 }

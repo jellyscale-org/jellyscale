@@ -54,6 +54,9 @@ type learnJob struct {
 	// Provisional: the job's price is a guess for a source nobody measured, so its speed would
 	// teach the worker more than it holds. The sample is void.
 	Provisional bool
+	// Class is the kind of re-encode (playback.Spec.CapacityClass): its speed teaches
+	// that class's rating. Empty for a copy or a kind that has no class.
+	Class string
 	// Busiest is the share of the window its busiest ffmpeg thread was runnable (on a CPU plus on a run queue); 0 when unread.
 	Busiest float64
 	// CPU is the seconds its ffmpeg spent on a CPU while it made Film seconds of film, since the sampler first saw that
