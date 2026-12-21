@@ -297,6 +297,7 @@ func (cut *copySource) conversion(device Device, version collection.Version, fou
 	if err != nil {
 		return nil, err
 	}
+	// Dropped layers are no how.why reason: rangePreservation says what range was kept.
 	if stripsDolbyVision(cut.picture, cut.shown) {
 		made.StripDolbyVision = true
 	}
@@ -306,10 +307,6 @@ func (cut *copySource) conversion(device Device, version collection.Version, fou
 	converted := &conversion{made: made, variant: spec.StreamInf(made, cut.source), readingID: version.ID,
 		digest: indexDigest(cut.keyframes, cut.end), streamStartMs: cut.keyframes[0] / ticksPerMs, why: []string{},
 		layout: cut.layout, firstKeyframe: cut.keyframes[0], soundID: sound.ID}
-	if made.StripDolbyVision {
-		// The film's own range is not played as it is; the HDR10 base is.
-		converted.why = append(converted.why, "range-not-played")
-	}
 	if codec := cut.source.VideoCodec(); spec.CanRecode(codec) {
 		fallback := made.Recoded(codec, cut.source.ToneMap())
 		converted.fallback = &fallback
