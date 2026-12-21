@@ -630,6 +630,9 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		}
 		return subtitles.FillSup(ctx, source, films, assets, job.Index, w.SubtitleTimeout, log)
 	}
+	if job.Key == subtitles.DerivedKey(source, job.Index) {
+		return w.deriveText(ctx, source, films, assets, job.Index, log)
+	}
 	if job.Key == subtitles.PassKey(source) {
 		if err := subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log); err != nil {
 			// The tracks ffmpeg's decoder refused are marked although the pass

@@ -125,6 +125,9 @@ type Worker struct {
 	// SubtitleStall is how long a text-track extraction may make no progress
 	// before it is ended; zero is a minute.
 	SubtitleStall time.Duration
+	// Pictures reads the text of a picture subtitle track's cues; nil is Tesseract, which
+	// the worker image holds.
+	Pictures subtitles.PictureReader
 	// LivenessConfig connects the liveness lock (Present). It defaults to the
 	// pool's own, which is right except in a test that wants the lock's
 	// connection to go through something else.

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,8 @@ import (
 const (
 	mkvCluster           = 0x1F43B675
 	mkvClusterTimestamp  = 0xE7
+	mkvCRC32             = 0xBF // Which ffmpeg writes first in every cluster.
+	mkvVoid              = 0xEC
 	mkvBlockGroup        = 0xA0
 	mkvBlock             = 0xA1
 	mkvSimpleBlock       = 0xA3
@@ -80,9 +83,11 @@ type ImageTrack struct {
 	// without scanning clusters. False on tracks from older readings (before this
 	// field was stored) or on files whose Cues omit relative positions.
 	HasRelativePos bool `json:"hasRelativePos,omitempty"`
-	// Unit is the length of a timestamp step in ticks (100 ns): a block's
-	// duration is counted in steps.
-	Unit int64 `json:"unit"`
+	// Unit is the length of a timestamp step in ticks (100 ns), cut to a whole
+	// number of them: a block's duration is counted in steps. Scale is the length
+	// in nanoseconds, which times are counted by (see stepNs).
+	Unit  int64 `json:"unit"`
+	Scale int64 `json:"scale,omitempty"`
 	// Points are [time in ticks, the cluster's offset in the file, the block's
 	// offset in the cluster's data, the time in ticks of the last keyframe the
 	// file's Cues place at or before that cluster], sorted by time. The fourth is
@@ -173,7 +178,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 		defer func() { index++ }()
 		var number, kind uint64
 		var codec string
-		track := ImageTrack{Unit: unit / 100}
+		track := ImageTrack{Unit: unit / 100, Scale: unit}
 		supported := true
 		ebmlChildren(entry, func(id uint32, value []byte) {
 			switch id {
@@ -487,14 +492,26 @@ func scanBlockDuration(after []byte, unit int64) int64 {
 // blockFramePayload strips the Matroska Block/SimpleBlock header (track number
 // vint, 2-byte relative timestamp, 1-byte flags) and rejects laced blocks.
 func blockFramePayload(block []byte) ([]byte, bool) {
-	number := 1
-	for mask := byte(0x80); number <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
-		number++
+	_, _, frame, ok := blockHeader(block)
+	return frame, ok
+}
+
+// blockHeader reads what a Block says of itself: its track's number, its time
+// inside its cluster in timestamp steps, and the frame after the header. A laced
+// or too short block is not ok.
+func blockHeader(block []byte) (track uint64, rel int64, frame []byte, ok bool) {
+	length := 1
+	for mask := byte(0x80); length <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
+		length++
 	}
-	if number > 8 || len(block) < number+3 || block[number+2]&0x06 != 0 {
-		return nil, false
+	if length > 8 || len(block) < length+3 || block[length+2]&0x06 != 0 {
+		return 0, 0, nil, false
 	}
-	return block[number+3:], true
+	track = uint64(block[0] & (0xFF >> length))
+	for _, b := range block[1:length] {
+		track = track<<8 | uint64(b)
+	}
+	return track, int64(int16(binary.BigEndian.Uint16(block[length:]))), block[length+3:], true
 }
 
 // classify says whether a packet shows anything at the cut, age ticks after its

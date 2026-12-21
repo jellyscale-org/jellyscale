@@ -109,11 +109,12 @@ type version struct {
 	text, sup, chapters, fonts []string
 	manifest                   string
 	webVTT                     string // The text track's, which a pass puts beside its bundle.
+	derived                    string // The text read from the PGS track.
 }
 
 func (v version) all() []string {
 	all := append(append(append(append([]string{}, v.text...), v.sup...), v.chapters...), v.fonts...)
-	all = append(all, v.manifest, v.webVTT)
+	all = append(all, v.manifest, v.webVTT, v.derived)
 	return all
 }
 
@@ -132,6 +133,7 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.Track, fonts 
 		sup:      []string{subtitles.SupKey(src, 1)},
 		manifest: subtitles.FontsKey(f.id, etag),
 		webVTT:   subtitles.WebVTTKey(src, 0),
+		derived:  subtitles.DerivedKey(src, 1),
 	}
 	dir := library.ChapterDir(f.id, etag)
 	v.chapters = []string{library.ChapterKey(dir, 0), library.ChapterKey(dir, 1)}
@@ -144,7 +146,7 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.Track, fonts 
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	for _, key := range append(append(append(append([]string{v.webVTT}, v.text...), v.sup...), v.chapters...), v.fonts...) {
+	for _, key := range append(append(append(append([]string{v.webVTT, v.derived}, v.text...), v.sup...), v.chapters...), v.fonts...) {
 		putSized(e.t, e.st, key, 10)
 	}
 	if err := e.st.Put(context.Background(), v.manifest, strings.NewReader(string(body))); err != nil {

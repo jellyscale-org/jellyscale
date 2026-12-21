@@ -12,7 +12,7 @@ Technical facts and measured invariants of the video engine (`internal/transcode
 |---|---|---|
 | Segments and jobs | `internal/transcode` | Runs ffmpeg jobs that workers claim, lease, pause, hand over, and share; serves stored segments |
 | Specs and layout | `internal/spec` | Defines specs and segment layouts, and which streams of a file a copy may carry |
-| Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts sidecar files, stores fonts and image tracks |
+| Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts sidecar files, stores fonts and image tracks, reads the text of PGS tracks |
 | Stores | `internal/store` | Uniform interface over local disk and S3-compatible object storage |
 | File reading | `internal/library`, `internal/mediatool` | Probes streams, keyframes, cue points, chapters, sidecar tracks, and chapter pictures with bounded reads ([copy.md](copy.md)) |
 
@@ -24,6 +24,6 @@ Supporting packages: `internal/media` (track/file metadata), `internal/db` (conn
 - [workers.md](workers.md): leases, liveness, job cost, and capacity learning.
 - [copy.md](copy.md): stream-copied video/audio segments and keyframe index rules.
 - [picture.md](picture.md): re-encoding, HDR tone mapping, chapters, and chapter pictures.
-- [subtitles.md](subtitles.md): text tracks, sidecar files, fonts, image tracks, and subtitle burning.
+- [subtitles.md](subtitles.md): text tracks, sidecar files, fonts, image tracks, text read from PGS tracks, and subtitle burning.
 - [stores.md](stores.md): local disk vs. S3 differences, read costs, and cleanup.
 - [scale.md](scale.md): Postgres load measurements.

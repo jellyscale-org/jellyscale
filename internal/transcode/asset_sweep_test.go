@@ -12,7 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
+	"jellyscale/internal/subtitles"
 )
 
 func TestAssetKindClassifiesValidAndMalformedKeys(t *testing.T) {
@@ -90,6 +92,15 @@ func TestAssetKindClassifiesValidAndMalformedKeys(t *testing.T) {
 		if got := assetKind(tc.key); got != tc.want {
 			t.Errorf("assetKind(%q) = %q, want %q", tc.key, got, tc.want)
 		}
+	}
+}
+
+// The text read from a picture subtitle is a subtitle object to the sweep, so
+// the one of an older reader is judged and removed, not left for good.
+func TestAssetKindOfTheTextReadFromAPictureSubtitle(t *testing.T) {
+	src := media.Source{ID: uuid.NewString(), ETag: "etag"}
+	if got := assetKind(subtitles.DerivedKey(src, 3)); got != "subtitles" {
+		t.Errorf("assetKind of a derived subtitle = %q, want subtitles", got)
 	}
 }
 

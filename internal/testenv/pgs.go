@@ -6,11 +6,53 @@ import (
 	"math"
 )
 
-// Cue is a solid yellow rectangle on a PGS canvas, from Start to End seconds.
-// A viewer sees where and when it is drawn, which is all the fixtures need.
+// Cue is a yellow picture on a PGS canvas, from Start to End seconds, solid
+// unless Ink says otherwise. A viewer sees where and when it is drawn, which is
+// all most fixtures need.
 type Cue struct {
 	Start, End float64
 	X, Y, W, H int
+	// Ink, if set, is the picture: W bytes for each of the H rows, 1 where the
+	// picture is yellow and 0 where it shows what is behind.
+	Ink []byte
+}
+
+// rows is the picture as the run-length coding of its lines.
+func (c Cue) rows() []byte {
+	if c.Ink == nil {
+		// Each row is a run of colour 1 as wide as the cue, then the end of the line.
+		return bytes.Repeat([]byte{0, 0xC0 | byte(c.W>>8), byte(c.W), 1, 0, 0}, c.H)
+	}
+	var out []byte
+	for y := range c.H {
+		out = append(out, codeRow(c.Ink[y*c.W:(y+1)*c.W])...)
+	}
+	return out
+}
+
+// codeRow codes a row of pixels, each 0 or 1, as one line of a PGS picture.
+func codeRow(row []byte) []byte {
+	var out []byte
+	for i := 0; i < len(row); {
+		n := 1
+		for i+n < len(row) && row[i+n] == row[i] && n < 16383 {
+			n++
+		}
+		switch {
+		case row[i] == 0 && n < 64:
+			out = append(out, 0, byte(n))
+		case row[i] == 0:
+			out = append(out, 0, 0x40|byte(n>>8), byte(n))
+		case n <= 2:
+			out = append(out, bytes.Repeat([]byte{row[i]}, n)...)
+		case n < 64:
+			out = append(out, 0, 0x80|byte(n), row[i])
+		default:
+			out = append(out, 0, 0xC0|byte(n>>8), byte(n), row[i])
+		}
+		i += n
+	}
+	return append(out, 0, 0)
 }
 
 // PGS writes cues as a .sup file, the stream a Blu-ray's PGS track is. ffmpeg
@@ -47,9 +89,7 @@ func PGS(canvasW, canvasH int, cues ...Cue) []byte {
 		segment(cue.Start, 0x17, be(byte(1), byte(0), uint16(cue.X), uint16(cue.Y), uint16(cue.W), uint16(cue.H)))
 		// Palette entry 1: yellow as Y, Cr, Cb and alpha.
 		segment(cue.Start, 0x14, []byte{0, 0, 1, 219, 138, 16, 255})
-		// Each row is a run of colour 1 as wide as the cue, then the end of the line.
-		row := []byte{0, 0xC0 | byte(cue.W>>8), byte(cue.W), 1, 0, 0}
-		image := bytes.Repeat(row, cue.H)
+		image := cue.rows()
 		size := len(image) + 4
 		segment(cue.Start, 0x15, append(be(uint16(0), byte(0), byte(0xC0), byte(size>>16), byte(size>>8), byte(size), uint16(cue.W), uint16(cue.H)), image...))
 		segment(cue.Start, 0x80, nil)

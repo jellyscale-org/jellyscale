@@ -50,6 +50,12 @@ var (
 	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_prepared_outcomes_total",
 		Help: "Prepared rendition outcomes on this worker: queued, ready, failed or preempted (once per job or completion), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
+	textDerivations = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_text_derivations_total",
+		Help: "Text derivations of a picture subtitle track that ended, by path (ranged: the film's cue points led to the track, fallback: ffmpeg copied it out, none: the run ended before the film was read) and result (stored, refused for the film's own sake, canceled or failed)."}, []string{"path", "result"})
+	textDerivationFilmBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_text_derivation_film_bytes_total",
+		Help: "Bytes of films read to derive text from a picture subtitle track, by path (ranged or fallback)."}, []string{"path"})
 	earlyStarts = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_early_starts_total",
 		Help: "Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer."})
@@ -64,7 +70,7 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, earlyStarts}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).

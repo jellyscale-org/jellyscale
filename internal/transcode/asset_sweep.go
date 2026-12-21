@@ -120,6 +120,7 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 			}
 			state.keep[subtitles.Key(src, stream.Index)] = true
 			state.keep[subtitles.WebVTTKey(src, stream.Index)] = true
+			state.keep[subtitles.DerivedKey(src, stream.Index)] = true
 			state.keep[subtitles.SupKey(src, stream.Index)] = true
 			state.keep[subtitles.ImageKey(src, stream.Index)] = true
 			state.keep[subtitles.BitmapManifestKey(src, stream.Index)] = true
@@ -617,7 +618,7 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 			continue
 		}
 		if key == subtitles.Key(src, stream.Index) || key == subtitles.WebVTTKey(src, stream.Index) ||
-			key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index) ||
+			key == subtitles.DerivedKey(src, stream.Index) || key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index) ||
 			key == subtitles.BitmapManifestKey(src, stream.Index) ||
 			bitmapPackPrefix(key) == subtitles.BitmapWindowPrefix(src, stream.Index) {
 			return true, nil

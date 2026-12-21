@@ -156,6 +156,8 @@ type watchedStore struct {
 	// film through the loopback server shows it is working: the kernel counts
 	// no read of a socket as one.
 	read atomic.Int64
+	// opened counts the reads asked of the store: one for each range ffmpeg asks the loopback server for.
+	opened atomic.Int64
 	// reading counts the reads in flight, and stalledReading is whether one was
 	// when progress last found nothing new.
 	reading, stalledReading atomic.Int32
@@ -190,6 +192,7 @@ func (watched *watchedStore) Open(ctx context.Context, key string, from int64, v
 	if err != nil {
 		return nil, store.Object{}, err
 	}
+	watched.opened.Add(1)
 	return &watchedBody{ReadCloser: body, store: watched}, object, nil
 }
 
