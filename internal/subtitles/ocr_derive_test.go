@@ -87,7 +87,7 @@ func newDerived(t *testing.T, reader PictureReader) derived {
 	t.Helper()
 	assets := store.NewPosix(t.TempDir())
 	src := media.Source{ID: "film", ETag: "v1"}
-	return derived{&derivation{src: src, assets: assets, reader: reader, index: 3, stats: DerivedStats{Path: "none"}}, assets}
+	return derived{&derivation{src: src, assets: assets, reader: reader, index: 3, stats: DerivedStats{Path: PathNone}}, assets}
 }
 
 // stored is what the derivation stored, and whether it stored anything.
@@ -391,7 +391,7 @@ func TestDeriveTextAsksTheReaderBeforeItReadsTheFilm(t *testing.T) {
 	if !errors.Is(err, cannot) || !slices.Equal(asked, []string{"spa"}) {
 		t.Fatalf("err = %v after asking %v, want the reader's refusal of the spanish pack", err, asked)
 	}
-	if stats.Path != "none" {
+	if stats.Path != PathNone {
 		t.Errorf("path = %q, want none: the film was not read", stats.Path)
 	}
 	for _, index := range []int{4, 5, 9} {

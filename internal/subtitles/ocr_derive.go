@@ -19,7 +19,7 @@ const maxDerivedBytes = 16 << 20
 
 // DerivedStats is what a derivation did, for its log and its counters.
 type DerivedStats struct {
-	Path        string        // How the film was read, PathRanged or PathFallback; "none" if the run ended before it was.
+	Path        string        // How the film was read: PathRanged, PathFallback, or PathNone.
 	Cause       string        // Why the fallback was taken.
 	FilmBytes   int64         // What was read of the film.
 	FilmReads   int           // Reads asked of the store for that.
@@ -64,7 +64,7 @@ func DeriveText(ctx context.Context, src media.Source, films, assets store.Store
 	log = log.With("item", src.ID, "source", src.Key, "index", index)
 	log.Info("text derivation started", "size", src.Size)
 	began := time.Now()
-	d := &derivation{src: src, films: films, assets: assets, cues: cues, reader: reader, index: index, stats: DerivedStats{Path: "none"}}
+	d := &derivation{src: src, films: films, assets: assets, cues: cues, reader: reader, index: index, stats: DerivedStats{Path: PathNone}}
 	err := d.run(ctx)
 	s := d.stats
 	log.Info("text derivation ended", "path", s.Path, "cause", s.Cause, "film_bytes", s.FilmBytes, "film_reads", s.FilmReads,

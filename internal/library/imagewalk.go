@@ -101,6 +101,12 @@ func (t ImageTrack) checkPacket(packet ImagePacket, cueTicks int64, track uint64
 	return nil
 }
 
+// CheckSegment is the walk's check of the Segment, for a read of the whole film,
+// which would give the track as far as the file goes and not say it was cut.
+func CheckSegment(ctx context.Context, s store.Store, object store.Object) error {
+	return checkSegment(ctx, s, object, &WalkStats{})
+}
+
 // checkSegment refuses a file that holds fewer bytes than its Segment declares:
 // a file cut short, whose head still describes the whole. A Segment that ends
 // before the file does (a byte or two is common) leaves bytes nothing reads, and

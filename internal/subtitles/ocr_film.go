@@ -18,6 +18,7 @@ import (
 const (
 	PathRanged   = "ranged"   // The cue points of the track, which lead to its packets.
 	PathFallback = "fallback" // The whole film, once, through ffmpeg.
+	PathNone     = "none"     // The run ended before the film was read.
 )
 
 // feedSet gives the decoder one display set of the track: when it takes effect
@@ -56,9 +57,13 @@ func (d *derivation) rangedTrack(ctx context.Context) (track library.ImageTrack,
 		return track, "not-matroska", nil
 	}
 	track, usable, err := library.EnsureImageTrackMetadata(ctx, d.films, d.object(), d.index, d.cues[d.index])
-	if err != nil || usable {
+	switch {
+	case usable:
+		return track, "", nil
+	case err != nil && !errors.Is(err, library.ErrNoIndex):
 		return track, "", err
 	}
+	// Cues that can't be read are a cause too (dangling-seekhead), not a failure.
 	cause, err = library.NoCuePointsCause(ctx, d.films, d.object(), d.index)
 	return library.ImageTrack{}, cmp.Or(cause, "unusable"), err
 }
@@ -71,8 +76,14 @@ func (d *derivation) walk(ctx context.Context, track library.ImageTrack, feed fe
 		return feed(packet.PtsMs-d.src.StartMs, packet.Data)
 	})
 	d.stats.FilmBytes, d.stats.FilmReads = walked.Bytes, walked.Reads
+	return damage(err)
+}
+
+// damage is a film that does not hold the track its index describes, as a file
+// nobody can read it from, which reading it again does not change.
+func damage(err error) error {
 	if errors.Is(err, library.ErrDamagedTrack) {
-		err = fmt.Errorf("%w: %w", ErrBadFile, err)
+		return fmt.Errorf("%w: %w", ErrBadFile, err)
 	}
 	return err
 }
@@ -82,6 +93,12 @@ func (d *derivation) walk(ctx context.Context, track library.ImageTrack, feed fe
 // ffmpeg writes its times from the start of the film. Nothing is kept of the file
 // but the text read from it.
 func (d *derivation) fallback(ctx context.Context, feed feedSet) error {
+	if d.src.Container == "mkv" {
+		// ffmpeg reads a film cut short as far as it goes, and says nothing of the rest.
+		if err := library.CheckSegment(ctx, d.films, d.object()); err != nil {
+			return damage(err)
+		}
+	}
 	watched := &watchedStore{Store: d.films}
 	input, closeInput, err := watched.input(ctx, d.src)
 	if err != nil {
