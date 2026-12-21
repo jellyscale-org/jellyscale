@@ -208,8 +208,7 @@ func (converted *conversion) soundPlays(device Device) bool {
 // can't, which a player may show from the file), and a sound the device declared
 // over HLS (a converted one may be stereo AAC it did not).
 func (each *candidate) copyCarries(device Device, copied *conversion) bool {
-	subtitle := each.picks.subtitleStream
-	if each.picks.subtitle.ID != "" && (!subtitle.Text || subtitle.Unreadable) {
+	if each.picks.subtitle.ID != "" && !each.picks.webVTTCarries() {
 		return false
 	}
 	return copied.soundPlays(device)

@@ -947,7 +947,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
-		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks.subtitle.ID, chosen.webVTT != nil)
+		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks, chosen.webVTT != nil)
 		started.Rendition = renditionOfStarted(started)
 		return started
 	}
@@ -1017,6 +1017,9 @@ func tracksInStream(version collection.Version, picks trackPicks, soundID string
 		}
 		subtitles = append(subtitles, sent)
 	}
+	if picks.subtitle.Derived {
+		subtitles = append(subtitles, derivedSent(picks.subtitle))
+	}
 	return audio, subtitles
 }
 
@@ -1026,7 +1029,12 @@ func planOf(chosen candidate, started Started) Plan {
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
 	if chosen.webVTT != nil {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
-		if chosen.picks.subtitle.Beside {
+		switch {
+		case chosen.picks.subtitle.Derived:
+			// An older build reads the number as a text track of the film's own file,
+			// which the picture subtitle is not.
+			plan.Revision, plan.Derived = planRevision, true
+		case chosen.picks.subtitle.Beside:
 			// An older build reads the number as a track of the film's own file.
 			plan.Revision = besidePlanRevision
 		}
@@ -1059,8 +1067,8 @@ func planOf(chosen candidate, started Started) Plan {
 }
 
 // tracksSent lists every track of the version, each as itself: in the file for
-// the player to pick, or unavailable and why.
-func tracksSent(device Device, version collection.Version, subtitleID string, webVTT bool) (audio, subtitles []TrackSent) {
+// the player to pick, or unavailable and why. A derived pick follows them.
+func tracksSent(device Device, version collection.Version, picks trackPicks, webVTT bool) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
 	played, _ := defaultAudio(version)
 	order := map[string]int{}
@@ -1075,7 +1083,7 @@ func tracksSent(device Device, version collection.Version, subtitleID string, we
 		if sent.Reason != "" {
 			sent.Delivery = "unavailable"
 		}
-		if webVTT && track.ID == subtitleID {
+		if webVTT && track.ID == picks.subtitle.ID {
 			sent.Delivery, sent.Reason, sent.FileOrder = "webvtt", "", nil
 		}
 		if track.Kind == "audio" {
@@ -1084,12 +1092,25 @@ func tracksSent(device Device, version collection.Version, subtitleID string, we
 		}
 		subtitles = append(subtitles, sent)
 	}
+	if webVTT && picks.subtitle.Derived {
+		subtitles = append(subtitles, derivedSent(picks.subtitle))
+	}
 	return audio, subtitles
+}
+
+// derivedSent lists the derived track a Play picked. It is in no version's list
+// and is sent only as WebVTT, so the picture subtitle it is read from stays
+// listed as itself.
+func derivedSent(derived collection.Track) TrackSent {
+	return TrackSent{TrackID: derived.ID, Delivery: "webvtt"}
 }
 
 // unavailableBecause is why the player can't have the track, "" when it can.
 func unavailableBecause(device Device, versionID string, track collection.Track, defaultAudioID string) string {
 	switch {
+	case track.Derived:
+		// It is read from a picture subtitle, so no file holds it: it is always sent as WebVTT.
+		return "player-cannot-show"
 	case track.Beside:
 		return "not-yet"
 	case device.cannot(versionID, track.ID):
