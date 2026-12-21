@@ -19,29 +19,11 @@ const seekSettle = 350 * time.Millisecond
 // waited. It holds no transaction or lock while it waits, so no other viewer waits with it. Whether the viewer has
 // moved on is judged where the request is placed, not here: see movedOn.
 func (j *Jobs) settle(ctx context.Context, hash string, viewer Viewer, n int) (waited bool, err error) {
-	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
-	live := `(` + queuedLiveSQL("", "$5", "$6") + ` OR (state = 'running' AND lease_expires_at > now()))`
-	var seeking bool
-	// The viewer's own job is not a reservation, which its first request takes wherever it asks; the job that would
-	// make n is looked for as ensure looks.
-	err = db.Retry(ctx, j.Pool, func() error {
-		return j.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $4 AND NOT reserved AND `+live+`)
-			AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND NOT prepare AND `+live+`
-				AND start_segment <= $2 AND $2 < next_segment + $3)`,
-			hash, n, catchUpSegments, viewer.PlaySessionID, queue.Seconds(), reserve.Seconds()).Scan(&seeking)
-	})
+	seeking, err := j.wouldReplace(ctx, hash, viewer, n, false)
 	if err != nil || !seeking {
 		return false, err
 	}
-
-	newTimer := j.NewTimer
-	if newTimer == nil {
-		newTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
-			timer := time.NewTimer(d)
-			return timer.C, timer.Stop
-		}
-	}
-	fire, stop := newTimer(orDefault(j.SeekSettle, seekSettle))
+	fire, stop := j.timer(orDefault(j.SeekSettle, seekSettle))
 	defer stop()
 	select {
 	case <-fire:
@@ -49,6 +31,61 @@ func (j *Jobs) settle(ctx context.Context, hash string, viewer Viewer, n int) (w
 	case <-ctx.Done():
 		return true, ctx.Err()
 	}
+}
+
+// holdBack is how a request the viewer has left behind ends: with ErrSuperseded, which tells its client to ask again.
+// It is not told while the job the viewer's seek started has made no segment. A client asks again as it is told to,
+// and that ask is the viewer's last: it replaces that job before it has made anything, the client's other request is
+// left behind in turn and told to ask again, and so on with no gesture of the viewer's, so that no job lives to make a
+// segment or to be found without a worker. It looks again every pollInterval and tells the client once that job has
+// made a segment or ended, or when expired fires. It holds no transaction or lock, and takes nothing a job needs.
+func (j *Jobs) holdBack(ctx context.Context, hash string, viewer Viewer, n int, expired <-chan time.Time) error {
+	for {
+		held, err := j.wouldReplace(ctx, hash, viewer, n, true)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrSuperseded
+		}
+		again, stop := j.timer(pollInterval)
+		select {
+		case <-again:
+			continue
+		case <-expired:
+			err = ErrSuperseded
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		stop()
+		return err
+	}
+}
+
+// wouldReplace is whether a request for segment n that is placed now would replace a job of the viewer's own: the
+// viewer has a live job that is no reservation, which its first request takes wherever it asks, and no live job would
+// make n, as ensure looks for one. With unmade the viewer's job must also have made no segment, whose next one is the
+// one it started at.
+func (j *Jobs) wouldReplace(ctx context.Context, hash string, viewer Viewer, n int, unmade bool) (replaces bool, err error) {
+	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
+	live := `(` + queuedLiveSQL("", "$5", "$6") + ` OR (state = 'running' AND lease_expires_at > now()))`
+	err = db.Retry(ctx, j.Pool, func() error {
+		return j.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $4 AND NOT reserved
+				AND (NOT $7 OR next_segment <= start_segment) AND `+live+`)
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND NOT prepare AND `+live+`
+				AND start_segment <= $2 AND $2 < next_segment + $3)`,
+			hash, n, catchUpSegments, viewer.PlaySessionID, queue.Seconds(), reserve.Seconds(), unmade).Scan(&replaces)
+	})
+	return replaces, err
+}
+
+// timer is a timer of d on the clock the Jobs has: time.NewTimer's, unless NewTimer says another.
+func (j *Jobs) timer(d time.Duration) (fire <-chan time.Time, stop func() bool) {
+	if j.NewTimer != nil {
+		return j.NewTimer(d)
+	}
+	timer := time.NewTimer(d)
+	return timer.C, timer.Stop
 }
 
 // movedOn is whether a viewer whose last ask is asked, or -1 if it has asked for none, has left behind a request for

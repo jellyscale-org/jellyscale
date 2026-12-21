@@ -14,20 +14,26 @@ import (
 	"jellyscale/internal/store"
 )
 
-// settleTimers are the clock of the wait a request makes for a viewer to stop seeking. Each wait takes a timer of its
-// own, which a test fires when that wait is to end.
+// settleTimers are the clock of the waits a request makes: for a viewer to stop seeking, and, once the viewer has left
+// the request behind, for the job of its later ask to make a segment. Each wait takes a timer of its own, which a test
+// fires when that wait is to end.
 type settleTimers struct {
 	mu      sync.Mutex
 	waits   []time.Duration
-	entered chan chan time.Time // The firing channel of each wait, as it begins.
+	entered chan chan time.Time // The firing channel of each wait to settle, as it begins.
+	polled  chan chan time.Time // The firing channel of each look a held request takes again, as it begins.
 }
 
 func newSettleTimers() *settleTimers {
-	return &settleTimers{entered: make(chan chan time.Time, 16)}
+	return &settleTimers{entered: make(chan chan time.Time, 16), polled: make(chan chan time.Time, 16)}
 }
 
 func (s *settleTimers) newTimer(d time.Duration) (<-chan time.Time, func() bool) {
 	fire := make(chan time.Time, 1)
+	if d == pollInterval {
+		s.polled <- fire
+		return fire, func() bool { return true }
+	}
 	s.mu.Lock()
 	s.waits = append(s.waits, d)
 	s.mu.Unlock()
@@ -35,7 +41,7 @@ func (s *settleTimers) newTimer(d time.Duration) (<-chan time.Time, func() bool)
 	return fire, func() bool { return true }
 }
 
-// begun is how long each wait begun so far was to last.
+// begun is how long each wait to settle begun so far was to last.
 func (s *settleTimers) begun() []time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -194,6 +200,50 @@ func (s *seeker) settling(t *testing.T, a *ask) chan time.Time {
 	return nil
 }
 
+// holding is the firing channel of the look that request a takes again while it is held back, which it has begun once
+// it has seen that the viewer left it behind and the job of the viewer's later ask has made nothing.
+func (s *seeker) holding(t *testing.T, a *ask) chan time.Time {
+	t.Helper()
+	select {
+	case fire := <-s.timers.polled:
+		return fire
+	case <-a.done:
+		t.Fatalf("the request for segment %d ended with %v instead of being held back", a.n, a.err)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the request for segment %d was not held back", a.n)
+	}
+	return nil
+}
+
+// made is job once it has made its first segment, as a worker's progress records it.
+func (s *seeker) made(t *testing.T, job int64) {
+	t.Helper()
+	s.r.exec(t, "UPDATE transcode_jobs SET next_segment = start_segment + 1 WHERE id = $1", job)
+}
+
+// queued is the one job queued at segment n, once it is.
+func (s *seeker) queued(t *testing.T, n int) int64 {
+	t.Helper()
+	waitFor(t, "the job queued at the segment", 30*time.Second, func() bool {
+		return s.r.count(t, "SELECT count(*) FROM transcode_jobs WHERE start_segment = $1 AND state = 'queued'", n) == 1
+	})
+	var id int64
+	if err := s.r.pool.QueryRow(context.Background(), "SELECT id FROM transcode_jobs WHERE start_segment = $1 AND state = 'queued'", n).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// replica is another stream replica of the spec: a pool and a clock of its own, on the same database and store.
+func (s *seeker) replica(t *testing.T) *seeker {
+	t.Helper()
+	timers := newSettleTimers()
+	j := s.r.jobs(t)
+	j.QueueTimeout = s.j.QueueTimeout
+	j.NewTimer = timers.newTimer
+	return &seeker{r: s.r, j: j, timers: timers}
+}
+
 // reached waits until done holds, as it does once a request that is not made to wait has run its course. It ends the
 // test if a request begins a wait first: waiting is the number of waits begun before the requests being watched.
 func (s *seeker) reached(t *testing.T, what string, waiting int, done func() bool) {
@@ -284,6 +334,7 @@ func TestAViewerSeekingRapidlyStartsOneJobWhereItLands(t *testing.T) {
 func TestRequestsASeekLeftBehindAreSupersededAndStartNothing(t *testing.T) {
 	s := newSeeker(t)
 	earlier := s.runningJob(t, psid(0), 530)
+	s.made(t, earlier) // The viewer was watching, so no job of the seek is waited for.
 	seeks := []int{523, 521, 519, 517, 514, 512}
 	var asks []*ask
 	var fires []chan time.Time
@@ -327,6 +378,7 @@ func TestARequestIsLeftBehindOnlyByAnAskOutsideTheRunItWouldStart(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			s := newSeeker(t)
 			earlier := s.runningJob(t, psid(0), 530)
+			s.made(t, earlier)
 			request := s.ask(t, psid(0), 512)
 			fire := s.settling(t, request)
 			s.settling(t, s.ask(t, psid(0), 512+c.later)) // The last ask settles as well.
@@ -472,10 +524,14 @@ func TestARequestWhoseJobASeekReplacedStartsNothing(t *testing.T) {
 
 	landing := s.ask(t, psid(0), 512)
 	s.settling(t, landing) <- time.Now()
+	landed := s.queued(t, 512)
+	look := s.holding(t, waiting) // It is held until the job of the viewer's seek has made a segment.
+	s.made(t, landed)
+	look <- time.Now()
 	if err := waiting.ended(t); !errors.Is(err, ErrSuperseded) {
 		t.Errorf("the request for segment 523, whose job the viewer's seek replaced, ended with %v, want it superseded", err)
 	}
-	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 2 || live != 1 || s.state(t, s.jobAt(t, psid(0), 512)) != "queued" {
+	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 2 || live != 1 || s.state(t, landed) != "queued" {
 		t.Errorf("the viewer has %d jobs, %d of them live, want its earlier job and one at 512, which is live", jobs, live)
 	}
 	if landing.over() {
@@ -483,33 +539,43 @@ func TestARequestWhoseJobASeekReplacedStartsNothing(t *testing.T) {
 	}
 }
 
-// A client that asks again for a segment it was told to ask again for has asked for it: it is the viewer's last ask, and
-// the request for the segment the viewer landed on is the one left behind. It ends the way the first did, and no job is
-// started over another for want of anyone asking.
-func TestAnotherAskForASupersededSegmentLeavesTheJobItReplacedAlone(t *testing.T) {
+// The viewer's newest ask is never held for the job of an earlier one. A viewer who seeks back to where it was, while the
+// job of the seek it made in between has made nothing, has that job replaced as for any seek, and the request that job
+// served is the one left behind, which is held in turn.
+func TestASeekBackIsNotHeldForTheJobOfTheSeekBeforeIt(t *testing.T) {
 	s := newSeeker(t)
-	s.runningJob(t, psid(0), 530)
+	earlier := s.runningJob(t, psid(0), 530)
+	s.made(t, earlier)
 	first := s.ask(t, psid(0), 523)
 	fireFirst := s.settling(t, first)
 	landing := s.ask(t, psid(0), 512)
-	fireLanding := s.settling(t, landing)
+	s.settling(t, landing) <- time.Now()
+	landed := s.queued(t, 512)
 	fireFirst <- time.Now()
-	if err := first.ended(t); !errors.Is(err, ErrSuperseded) {
-		t.Fatalf("the request for segment 523 ended with %v, want it superseded", err)
-	}
-	fireLanding <- time.Now()
-	s.reached(t, "the job where the viewer landed", 2, func() bool { return s.jobsAt(t, psid(0), 512) == 1 })
+	lookFirst := s.holding(t, first)
 
-	again := s.ask(t, psid(0), 523)
-	s.settling(t, again) <- time.Now()
+	back := s.ask(t, psid(0), 523)
+	s.settling(t, back) <- time.Now()
+	returned := s.queued(t, 523)
+	if state := s.state(t, landed); state != "cancelled" {
+		t.Errorf("the job at 512 is %s after the viewer asked for 523 again, want it replaced though it had made nothing", state)
+	}
+	lookLanding := s.holding(t, landing)
+	if landing.over() || back.over() {
+		t.Fatalf("the request for segment 512 ended with %v and the new one for 523 with %v, want the first held and the second waiting for its job", landing.err, back.err)
+	}
+
+	lookFirst <- time.Now() // The viewer is back at 523: the request that was held for it is told to ask again.
+	if err := first.ended(t); !errors.Is(err, ErrSuperseded) {
+		t.Errorf("the request for segment 523 that was held ended with %v, want it superseded", err)
+	}
+	s.made(t, returned)
+	lookLanding <- time.Now()
 	if err := landing.ended(t); !errors.Is(err, ErrSuperseded) {
-		t.Errorf("the request for segment 512, after the viewer asked for 523 again, ended with %v, want it superseded", err)
+		t.Errorf("the request for segment 512 ended with %v once the job at 523 made a segment, want it superseded", err)
 	}
-	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 3 || live != 1 || s.state(t, s.jobAt(t, psid(0), 523)) != "queued" {
+	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 3 || live != 1 {
 		t.Errorf("the viewer has %d jobs, %d of them live, want one for each place it went and the last of them live", jobs, live)
-	}
-	if again.over() {
-		t.Errorf("the request for segment 523 asked for again ended with %v, want it waiting for its job", again.err)
 	}
 }
 
@@ -535,12 +601,14 @@ func TestASeekDuringARequestsLookAtTheStoreIsNotUndoneByIt(t *testing.T) {
 	s.reached(t, "the job where the viewer landed", 2, func() bool { return s.jobsAt(t, psid(0), 500) == 1 })
 	landed := s.jobAt(t, psid(0), 500)
 	release()
-	waitFor(t, "the request to end or the viewer's job at 500 to be replaced", 30*time.Second, func() bool { return request.over() || s.state(t, landed) != "queued" })
-	if !request.over() {
-		t.Fatalf("the request for segment 523 replaced the viewer's job at 500, where the viewer landed as it looked at the store: it is %s", s.state(t, landed))
+	look := s.holding(t, request) // Placed, it is told the viewer left it behind, and held for the job where it landed.
+	if state := s.state(t, landed); state != "queued" {
+		t.Fatalf("the request for segment 523 replaced the viewer's job at 500, where the viewer landed as it looked at the store: it is %s", state)
 	}
-	if !errors.Is(request.err, ErrSuperseded) {
-		t.Errorf("the request for segment 523 ended with %v, want it superseded", request.err)
+	s.made(t, landed)
+	look <- time.Now()
+	if err := request.ended(t); !errors.Is(err, ErrSuperseded) {
+		t.Errorf("the request for segment 523 ended with %v, want it superseded", err)
 	}
 	if jobs, live := s.jobsOf(t, psid(0)), s.liveJobs(t, psid(0)); jobs != 2 || live != 1 {
 		t.Errorf("the viewer has %d jobs, %d of them live, want its earlier job and the one at 500, which is live", jobs, live)

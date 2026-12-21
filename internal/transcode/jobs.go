@@ -79,7 +79,8 @@ type Jobs struct {
 	// unless a role or check sets another.
 	StoreFailing time.Duration
 	// SeekSettle is how long a request that would replace the viewer's own job waits for the viewer to stop
-	// seeking: 350 ms when zero. NewTimer makes the timer of that wait, time.NewTimer's channel and Stop when nil.
+	// seeking: 350 ms when zero. NewTimer makes the timers of that wait and of the looks a request the viewer has left
+	// behind takes while it is held back, time.NewTimer's channel and Stop when nil.
 	SeekSettle time.Duration
 	NewTimer   func(time.Duration) (<-chan time.Time, func() bool)
 
@@ -859,18 +860,19 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			if _, generation, err = j.WatchFirst(ctx, viewer, hash, -1); err != nil {
 				return nil, err
 			}
-			if starts++; starts > maxRestarts+1 {
-				return nil, FailedError{"jobs kept ending without the segment"}
-			}
+			starts++
 			start := n
 			if n < 0 {
 				start = startAt
 			}
 			var created, preempted bool
 			err = db.Retry(ctx, j.Pool, func() (err error) {
-				job, created, preempted, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start, false)
+				job, created, preempted, err = j.place(ctx, spec, hash, version, viewer.PlaySessionID, n, start, false, starts > maxRestarts+1)
 				return
 			})
+			if errors.Is(err, ErrSuperseded) {
+				return nil, j.holdBack(ctx, hash, viewer, n, deadline.C)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -1073,6 +1075,14 @@ func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner strin
 // piece, the viewer's own or another's, is the one to leave running, and a job no worker can take is not worth
 // queueing for nobody.
 func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early bool) (int64, bool, bool, error) {
+	return j.place(ctx, spec, hash, version, owner, n, start, early, false)
+}
+
+// place is ensureVersion for a request whose restarts may be exhausted: one that has started every job it may is
+// failed here, in the transaction that would join or start another, after the checks that come first. So a request
+// the viewer has left behind is told so, as it would have been had it started fewer jobs, and a seek that ended its
+// last job does not end the viewer's playback.
+func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early, exhausted bool) (int64, bool, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return 0, false, false, err
@@ -1111,6 +1121,9 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// init segment and an early start are not asks for a place.
 		if n >= 0 && !early && movedOn(asked, n) {
 			return ErrSuperseded
+		}
+		if exhausted {
+			return FailedError{"jobs kept ending without the segment"}
 		}
 		// The init segment (n < 0) comes with any job's first segment. Prefer a
 		// viewer's own job over a helper when both cover n, while still joining a
