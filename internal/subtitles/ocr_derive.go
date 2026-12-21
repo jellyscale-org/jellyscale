@@ -23,6 +23,7 @@ type DerivedStats struct {
 	Cause       string        // Why the fallback was taken.
 	FilmBytes   int64         // What was read of the film.
 	FilmReads   int           // Reads asked of the store for that.
+	CuePoints   int           // The cue points of the track that were read, on the ranged path.
 	DisplaySets int           // The display sets of the track.
 	Cues        int           // The cues its pictures show.
 	Unreadable  int           // Cues lost to a picture that could not be decoded.
@@ -67,7 +68,7 @@ func DeriveText(ctx context.Context, src media.Source, films, assets store.Store
 	d := &derivation{src: src, films: films, assets: assets, cues: cues, reader: reader, index: index, stats: DerivedStats{Path: PathNone}}
 	err := d.run(ctx)
 	s := d.stats
-	log.Info("text derivation ended", "path", s.Path, "cause", s.Cause, "film_bytes", s.FilmBytes, "film_reads", s.FilmReads,
+	log.Info("text derivation ended", "path", s.Path, "cause", s.Cause, "film_bytes", s.FilmBytes, "film_reads", s.FilmReads, "cue_points", s.CuePoints,
 		"display_sets", s.DisplaySets, "cues", s.Cues, "unreadable", s.Unreadable, "oversize", s.Oversize, "empty", s.Empty,
 		"written", s.Written, "reading", s.Reading, "duration", time.Since(began), "error", err)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

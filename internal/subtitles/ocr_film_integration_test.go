@@ -175,6 +175,10 @@ func TestDeriveTextReadsAFilmByTheCuePointsOfItsTrack(t *testing.T) {
 	if stats.FilmBytes == 0 || stats.FilmBytes > f.size/10 || stats.FilmBytes > f.films.bytesRead.Load() {
 		t.Errorf("read %d bytes of the film for the track, %d of the %d it holds", stats.FilmBytes, f.films.bytesRead.Load(), f.size)
 	}
+	// Every display set of the track is the packet of one cue point.
+	if stats.CuePoints == 0 || stats.CuePoints != stats.DisplaySets {
+		t.Errorf("%d cue points led to %d display sets", stats.CuePoints, stats.DisplaySets)
+	}
 }
 
 // A film with no cue points that lead to the track is read whole, once, by ffmpeg,

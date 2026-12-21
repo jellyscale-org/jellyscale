@@ -75,7 +75,7 @@ func (d *derivation) walk(ctx context.Context, track library.ImageTrack, feed fe
 		// A film's clock need not start at zero, and a viewer's does.
 		return feed(packet.PtsMs-d.src.StartMs, packet.Data)
 	})
-	d.stats.FilmBytes, d.stats.FilmReads = walked.Bytes, walked.Reads
+	d.stats.FilmBytes, d.stats.FilmReads, d.stats.CuePoints = walked.Bytes, walked.Reads, walked.Points
 	return damage(err)
 }
 
