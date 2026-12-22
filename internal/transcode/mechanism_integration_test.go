@@ -250,7 +250,7 @@ func TestAPreemptedHelpersChunkIsMadeByTheJobThatAskedForIt(t *testing.T) {
 		stopped++
 		chunkEnd := min((row.Start/6+1)*6, filmSegments)
 		// Each of the chunk's segments is made by another job, and none twice
-		// (D-046: no room is kept for a viewer, so once a worker has the cores a new
+		// (no room is kept for a viewer, so once a worker has the cores a new
 		// helper may be asked for the chunk, which is no fault; it was checked that
 		// none started in it when room was always kept back). Which
 		// one depends on timing (the job before the chunk goes on into it, a

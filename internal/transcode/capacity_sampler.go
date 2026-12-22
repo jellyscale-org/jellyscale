@@ -11,11 +11,11 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// What a worker has learned of its own capacity (D-064). The estimator (capacity_learn.go) is the arithmetic; this
+// What a worker has learned of its own capacity. The estimator (capacity_learn.go) is the arithmetic; this
 // is the worker's side of it: a sample at each heartbeat while a job runs, the figure written to the worker's row when it
 // moves, and what the operator reads of it.
 
-// reasonOwnExtraction is the slow-job reason of a re-encode under real time beside its worker's own extraction (D-070).
+// reasonOwnExtraction is the slow-job reason of a re-encode under real time beside its worker's own extraction.
 const reasonOwnExtraction = "own_extraction"
 
 // writeEvery is the least time between two writes of a moved figure to the worker's row.

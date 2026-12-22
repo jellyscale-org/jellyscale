@@ -183,19 +183,19 @@ func CapacityClasses() []string {
 }
 
 // The fractions are the worst Intel VAAPI saving measured on the homelab,
-// rounded up: k3s-master's UHD 630 saved 27.6% on 4K HDR from the start (4.066
+// rounded up: an Intel UHD 630 node saved 27.6% on 4K HDR from the start (4.066
 // to 2.944 CPU-s per film-s), 11.2% on 1080p H.264 from the start (1.239 to
 // 1.101), and 9.2% to 10.4% at 4K HDR restarts (worst 6.613 to 6.005);
-// k3s-worker1's HD 530 saved 15.2% on 1080p from the start and about 0% at
-// restarts. The earlier worker2-only figures over-credited other Intel GPUs
-// (jel-107/measurements/jel-109/MORE-GPUS.md). A restart seeks before the input
-// and discards frames before the cut, so it saves less than a run from the
-// start. Capacity learning still lowers a worker whose GPU saves less.
+// an Intel HD 530 node saved 15.2% on 1080p from the start and about 0% at
+// restarts. The earlier one-node figures over-credited other Intel GPUs.
+// A restart seeks before the input and discards frames before the cut, so it
+// saves less than a run from the start. Capacity learning still lowers a worker
+// whose GPU saves less.
 const (
-	gpuH264Fraction          = 0.89 // k3s-master UHD 630 from start: 1.239 to 1.101 CPU-s/film-s (11.2%).
-	gpuHEVC10Fraction        = 0.73 // k3s-master UHD 630 from start: 4.066 to 2.944 CPU-s/film-s (27.6%).
-	gpuRestartH264Fraction   = 1.0  // k3s-worker1 HD 530 restarts averaged 0.4% and one point was GPU slower: no discount.
-	gpuRestartHEVC10Fraction = 0.91 // k3s-master UHD 630 4K restart: 6.613 to 6.005 CPU-s/film-s (9.2%).
+	gpuH264Fraction          = 0.89 // Intel UHD 630 node from start: 1.239 to 1.101 CPU-s/film-s (11.2%).
+	gpuHEVC10Fraction        = 0.73 // Intel UHD 630 node from start: 4.066 to 2.944 CPU-s/film-s (27.6%).
+	gpuRestartH264Fraction   = 1.0  // Intel HD 530 node restarts averaged 0.4% and one point was GPU slower: no discount.
+	gpuRestartHEVC10Fraction = 0.91 // Intel UHD 630 node 4K restart: 6.613 to 6.005 CPU-s/film-s (9.2%).
 )
 
 // GPUCost is the price of a job decoded on the GPU from the film's start. Only

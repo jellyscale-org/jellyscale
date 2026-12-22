@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// Regression (D-052): a helper is never claimed by a worker running a job
+// Regression: a helper is never claimed by a worker running a job
 // of its spec that is not a helper (a viewer's from the start, a seek's, a
 // failover's), whatever cores the worker has to spare. The one-second fallback is
 // only for a worker running only helpers of the spec (a dead helper's replacement).

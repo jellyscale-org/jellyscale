@@ -13,7 +13,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-064, D-066, D-070: a lowered figure rises from evidence and by time, its backoff and its failures are said, a
+// A lowered figure rises from evidence and by time, its backoff and its failures are said, a
 // worker's own extraction moves nothing it has learned, and a move never restores a row the reaper deleted. The kit and the
 // names the build adds are in capacity_learn_integration_test.go.
 
@@ -156,7 +156,7 @@ func TestAConfirmedFigureIsNotRestoredByAnIdleGap(t *testing.T) {
 	}
 }
 
-// Criterion 10 (D-070), a learned figure: a sample taken while the worker's own extraction runs neither lowers nor raises
+// Criterion 10, a learned figure: a sample taken while the worker's own extraction runs neither lowers nor raises
 // it. The worker learns 2.64 from a 4K HDR job beside nothing; then an extraction runs for the rest of the test and a 1080p SDR
 // job at 0.3x (which would lower the figure to its floor) runs; the row stays exactly where it was. The raising case is the
 // unit test's (the same branch of the same estimator; a second 25 s here would add nothing the wiring has not shown).
@@ -174,7 +174,7 @@ func TestAnExtractionBesideTheJobsNeverMovesAFigureTheWorkerLearned(t *testing.T
 	watchFigure(t, r, w, learned, 15*time.Second)
 }
 
-// Criteria 1 and 10 (D-070), a figure not yet learned: beside the worker's own extraction a CPU-bound sample still lowers
+// Criteria 1 and 10, a figure not yet learned: beside the worker's own extraction a CPU-bound sample still lowers
 // it, which a worker that runs extractions for hours (a chapter backlog, a whole-film read) needs to be told it overstates
 // itself. The extraction runs first and for the whole of the test, and slows the job to 0.7x (E 2.1 against 2.64 alone). That
 // nothing beside an extraction raises it, and that clean samples replace it, are the unit tests' (the same estimator).
@@ -187,7 +187,7 @@ func TestAFigureNotYetLearnedIsLoweredBesideAnExtraction(t *testing.T) {
 	waitFor(t, "the figure to fall beside the extraction", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.6 })
 }
 
-// Criterion 16's sentence on the reason, which D-070 asks for: a re-encode under real time while its worker's own extraction
+// Criterion 16's sentence on the reason: a re-encode under real time while its worker's own extraction
 // runs is counted under the slow-job reasons with a reason of its own, once for the job, and logged once, whether or not a
 // helper was asked for; and it still asks for a helper as any slow job does (invariant 58). A second worker has the room
 // the helper needs. The extraction is this process's, so both workers see it, and the helper's own counts are not asserted:
@@ -272,7 +272,7 @@ func TestAMoveNeverRestoresARowTheReaperDeleted(t *testing.T) {
 	}
 }
 
-// D-066 limit 4: a worker that cannot read the kernel's CPU figures says so once at start, in the log and on /metrics, and
+// A worker that cannot read the kernel's CPU figures says so once at start, in the log and on /metrics, and
 // learns nothing: its figure stays its start, its source stays assumed, whatever its jobs do.
 func TestAWorkerThatCannotReadTheKernelSaysSoOnceAtStartAndLearnsNothing(t *testing.T) {
 	paced(t, 0.5)

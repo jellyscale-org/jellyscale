@@ -50,7 +50,7 @@ func (w *Worker) recordStoredRun(ctx context.Context, job claimed, log *slog.Log
 // pieces ends, the helper that makes what follows is running when the viewer comes
 // to it, and not started by the ask that finds the piece missing. The helper is
 // every other helper's kind: it belongs to the spec's viewers and follows the
-// furthest of them, it is queued only where a worker has the room free (D-046), it
+// furthest of them, it is queued only where a worker has the room free, it
 // takes no job of the viewer's and stops when no viewer is left. A viewer who asks
 // nothing starts nothing.
 //

@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// D-044, D-062: prices stay one table in cores of a named reference machine (docs/transcoding.md), and each
+// Prices stay one table in cores of a named reference machine (docs/transcoding.md), and each
 // worker advertises its capacity in those units: an operator's ceiling, or its slots as that many cores, else half
 // its processors each at the reference speed. Half is honest: a fresh 4-core older worker would otherwise admit a
 // 4K HDR re-encode that costs 3.2 reference cores. A worker's capacity is what cores() returns and the row of
@@ -45,7 +45,7 @@ func TestALimitedWorkerStartsAtItsWholeQuota(t *testing.T) {
 	}
 }
 
-// worker.cores is an optional ceiling (D-064): a ceiling below the processors is the start, and one above them
+// worker.cores is an optional ceiling: a ceiling below the processors is the start, and one above them
 // leaves the start at half the processors; Worker.Slots, which capacity learning does not touch, is as it was.
 func TestTranscodeCoresIsACeilingNotAFigureWhateverTheProcessors(t *testing.T) {
 	for _, procs := range []int{1, 4, 16} {
@@ -76,7 +76,7 @@ func TestEveryJobPriceIsAdmittedByTheOneRule(t *testing.T) {
 			admits bool
 		}{{"at its cost", cost, true}, {"over its cost", cost + 0.3, true}, {"just under its cost", cost - 0.01, false}} {
 			// The row's cores are the figure the ledger counts, whatever the host's processors (a ceiling above them is not
-			// counted as written, D-064, so a Worker would hold the processors here).
+			// counted as written, so a Worker would hold the processors here).
 			l := newLedger([]capNode{{ID: "w", Cores: side.cores}}, nil, func(capJob) bool { return true })
 			if _, ok := l.room(capJob{Cost: cost}); ok != side.admits {
 				t.Errorf("a %.2f core row, a worker with %.3f cores (%s): admitted %v, want %v", cost, side.cores, side.name, ok, side.admits)

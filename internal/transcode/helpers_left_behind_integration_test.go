@@ -14,7 +14,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-046: a helper whose viewers have all seeked away stops within
+// A helper whose viewers have all seeked away stops within
 // seconds, and its worker is free for the film's new place. The kit is in
 // helpers_left_behind_kit_integration_test.go.
 //

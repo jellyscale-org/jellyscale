@@ -1,4 +1,4 @@
-<!-- Name the branch for its Linear issue (e.g. JEL-123/short-slug); no Linear link is needed in this description. -->
+<!-- Name the branch for its task (e.g. short-slug); no tracker link is needed in this description. -->
 
 ## Outcome
 

@@ -83,7 +83,7 @@ func (run saturationRun) judge() check {
 // lines in the shape the server writes them. The asked version is a marker id
 // no title has, so resolvedIDs blanks it: the refused title and the
 // version-not-found reason are all that mark the run's two boundaries. The
-// line below is copied from the JEL-77 server.log, with only its time moved
+// line below is copied from a server.log, with only its time moved
 // onto this test's clock (and its title onto this run's first ladder title).
 func TestSaturationFindsMarkersAsTheServerLogsThem(t *testing.T) {
 	run := cleanSaturationRun()

@@ -499,7 +499,7 @@ func TestAHelperIsNeitherQueuedNorClaimedWhereItWouldOverrunAWorker(t *testing.T
 				if wantRows == 1 {
 					// A second worker running nothing of the spec, where the helper
 					// goes: a lone worker queues no helper beside its viewers' own
-					// job (D-052, D-053).
+					// job.
 					r.addNode(t, "w2", cores, playback.OutputVersion)
 				}
 				helped, id := r.running(t, "sdr4k", "w")

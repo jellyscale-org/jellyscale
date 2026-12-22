@@ -29,7 +29,7 @@ Serve requests; decide access; know a viewer.
 3. A track's identity names one track of one version, or nothing. After a file is replaced or its description changes, an old identity is refused with a reason; it never silently names another track.
 4. A viewer's pick of a track is stored as a description (kind, language, forced, for the deaf, commentary), so it follows them to the next episode and to another version.
 5. A place that can't be reached is never taken for an empty one: no title is removed because storage was missing.
-6. What the collection knows about a file comes from the file and the files beside it, which always win. TMDB fills what they lack only when the operator turns it on (D-20261128-outside-metadata).
+6. What the collection knows about a file comes from the file and the files beside it, which always win. TMDB fills what they lack only when the operator turns it on.
 7. Collection records facts about a title. It records nothing about who may see it beyond the marks People reads.
 8. Nothing read earlier from a file is used for an unchecked copy: not its facts, its track identities or its seek data. Its title stays listed with its history, and a checked copy of it still plays.
 9. Old rows' sort facts are filled before the `api` role reports ready. A change of the sort rules ships a migration that empties `sort_name` and `sort_group`, raises `minimum_revision`, and raises the sort rule that cursors carry.

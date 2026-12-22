@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// D-070: a worker counts an extraction of its own by the runs of tools that are not a transcode's, process-wide
+// A worker counts an extraction of its own by the runs of tools that are not a transcode's, process-wide
 // (Extracting). A run that is counted and never uncounted would make every later job of the process read as beside an
 // extraction, so the count is back to zero after each way a Run can end. Extracting(0) is the count alone.
 

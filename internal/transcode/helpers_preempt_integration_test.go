@@ -14,8 +14,8 @@ import (
 )
 
 // A new viewer never waits behind a helper. Helpers fill every
-// worker with room (no room is kept for a viewer who has not asked,
-// D-046), so a second viewer has no free slot; it takes a helper's, and the
+// worker with room (no room is kept for a viewer who has not asked), so a
+// second viewer has no free slot; it takes a helper's, and the
 // helper's chunk falls back to the job that asked for help.
 //
 // These tests use two names the task implies and the build must add, so they
@@ -53,7 +53,7 @@ func (r *rig) helperRows(t *testing.T, state string) (n int) {
 // helpedViewer sets up the cluster of these tests: two worker processes of two slots, so
 // four slots; one viewer playing the film from the start takes one and two
 // helpers take the other worker's two: no helper runs beside the viewers' own
-// job (D-052). It
+// job. It
 // returns once they run, and the channel the viewer's slowest segment arrives
 // on when it has played the film.
 func (r *rig) helpedViewer(t *testing.T) (*Jobs, chan time.Duration) {
@@ -68,7 +68,7 @@ func (r *rig) helpedViewer(t *testing.T) (*Jobs, chan time.Duration) {
 }
 
 // Two viewers start at the same moment, with one slot free (the viewers'
-// worker runs no helper, D-052): one takes it and the other must take a helper's. Both get a first segment (the time is logged next to an
+// worker runs no helper): one takes it and the other must take a helper's. Both get a first segment (the time is logged next to an
 // idle cluster's, not judged), and no job of a viewer is the one stopped.
 func TestTwoNewViewersStartAtOnceWhileHelpersHoldTheSlots(t *testing.T) {
 	slow(t)

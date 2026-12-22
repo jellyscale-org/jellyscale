@@ -16,9 +16,9 @@ Hold domain logic or SQL.
 
 1. The contract is the source of truth for what the server offers. An operation, an answer or a refusal is in the contract, with an example, before the server serves it.
 2. Every refusal carries a reason from the one list, and each reason has one owning domain. A refusal is answered as a refusal, never inside a success.
-3. Every operation declares who may call it. Nothing is open unless the contract says so and says why. Posters, backdrops and photos of people may be open; a picture taken from a film or out of its file reaches only a signed-in app, through a short-lived link (D-20261128-picture-access).
+3. Every operation declares who may call it. Nothing is open unless the contract says so and says why. Posters, backdrops and photos of people may be open; a picture taken from a film or out of its file reaches only a signed-in app, through a short-lived link.
 4. Additions are compatible: an app ignores fields, reasons and actions it doesn't know. A change that would break a supported Octave release is a new version, served beside the old.
 5. Names and shapes are jellyscale's own, chosen for Octave. None is kept because another server used it.
-6. A media link carries its own permission and works with only what it carries. Its handler reads no credential, cookie or page key and runs no sign-in code, and no log carries a request's `Cookie` or `Authorization`. Octave Web fetches media with `credentials: "omit"`. A check sends a cookie with a media link and gets the same answer as without (D-20261202-octave-triage-344-356).
+6. A media link carries its own permission and works with only what it carries. Its handler reads no credential, cookie or page key and runs no sign-in code, and no log carries a request's `Cookie` or `Authorization`. Octave Web fetches media with `credentials: "omit"`. A check sends a cookie with a media link and gets the same answer as without.
 7. The server serves only `/api`. A page of Octave Web is named only as `publicAddress` plus a path agreed with Octave (`/tv` for approving a TV). An address the server gives out, such as a TV's `approveAt`, is built from `publicAddress`, never from the request's host.
 8. App values are `<platform>-<form>`: `android-mobile`, `android-tv`, `apple-mobile`, `web`.

@@ -1010,7 +1010,7 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state 
 // for a new one, once it has waited half the queue timeout and no worker took
 // it. Room was counted for it when it was asked, but a worker that was killed
 // is counted until it is forgotten, and a failover job would otherwise find the
-// others full of helpers (D-046). Sooner, a slow claim would cost a helper.
+// others full of helpers. Sooner, a slow claim would cost a helper.
 func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 	preempted := false
 	err := pgx.BeginFunc(ctx, j.Pool, func(tx pgx.Tx) error {

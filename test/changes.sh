@@ -6,7 +6,7 @@
 #      tests a pull request runs: nothing after "only:" runs no package of rest
 #   4. "run: <why>" or "skip: <why>", for the browser tier on a pull request
 #   5. "blocking: <why>", for a red engine shard: always, since the server sends what the
-#      engine makes to viewers (D-20261204-engine-checks-advisory has ended). CI still reads
+#      engine makes to viewers (the advisory period has ended). CI still reads
 #      an "advisory: <why>" line, which no change gives now.
 # Documents are docs/ and Markdown anywhere: the application and its
 # tests read none of them. A .go file, and anything under testdata/, is never one.

@@ -60,7 +60,7 @@ func (device Device) convertedSound(sound collection.Track) (codec string, chann
 	return "aac", convertedAudioChannels, convertedAudioBitrate
 }
 
-// codecRank is the preference JEL-90 set for converted sound: E-AC-3, AC-3,
+// codecRank is the preference set for converted sound: E-AC-3, AC-3,
 // then AAC. It also breaks ties between in-file tracks of the same size.
 func codecRank(codec string) int {
 	switch codec {

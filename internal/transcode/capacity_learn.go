@@ -2,7 +2,7 @@ package transcode
 
 import "time"
 
-// D-064, D-066, D-070: a worker learns what it holds from the jobs it runs. Capacity is the price a worker keeps at
+// A worker learns what it holds from the jobs it runs. Capacity is the price a worker keeps at
 // 1.2 times real time, E = sum(price x speed) / 1.2, in the unit the prices and the admission bound are in. The design, with
 // its measurements and the reasons for each number, is in docs/transcoding.md ("Learning capacity").
 //
@@ -10,7 +10,7 @@ import "time"
 // no clock and touches no process, so the worker's sampler (capacity_sampler.go) and the unit tests drive it alike.
 
 const (
-	// admissionBound is the speed, in film seconds per second, a job must make to be held (D-044).
+	// admissionBound is the speed, in film seconds per second, a job must make to be held.
 	admissionBound = 1.2
 	// cpuKnee is the share of its processors that a worker's ffmpeg must want for a slow job to be the CPU's doing: a job that
 	// waits for a read or a store wants 0.44 or less of them, one that is starved 1.86 or more (docs/transcoding.md).
@@ -72,7 +72,7 @@ type learnSample struct {
 	Demand     float64 // CPU-seconds per second its transcode ffmpeg processes wanted: on a CPU plus on a run queue.
 	Jobs       []learnJob
 	JobEnded   bool // A job ended in the window.
-	Extraction bool // The worker's own extraction ran at any moment of the window (D-070).
+	Extraction bool // The worker's own extraction ran at any moment of the window.
 	Unreadable bool // The kernel's figures could not be read.
 }
 
