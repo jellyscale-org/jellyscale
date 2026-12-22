@@ -2,7 +2,6 @@ package playback
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
 	"jellyscale/internal/collection"
@@ -181,10 +180,26 @@ func findPick(version collection.Version, id *string, kind string) (collection.T
 	index := slices.IndexFunc(version.Tracks, func(track collection.Track) bool {
 		return track.ID == *id && track.Kind == kind
 	})
-	if index < 0 {
-		return collection.Track{}, false
+	switch {
+	case index >= 0:
+		return version.Tracks[index], true
+	case kind == "subtitle":
+		return derivedPick(version, *id)
 	}
-	return version.Tracks[index], true
+	return collection.Track{}, false
+}
+
+// derivedPick is the text track read from a picture subtitle of the version. No
+// version lists it among its tracks: it is made from the picture subtitle, so an
+// id that names none the version's subtitles give is not found, and a pick of
+// one is never stored as a track.
+func derivedPick(version collection.Version, id string) (collection.Track, bool) {
+	for _, source := range version.Tracks {
+		if derived, ok := collection.DerivedTrack(source); ok && derived.ID == id {
+			return derived, true
+		}
+	}
+	return collection.Track{}, false
 }
 
 func (picks *trackPicks) bind(copy collection.Copy) bool {
@@ -203,11 +218,11 @@ func copyTrack(copy collection.Copy, pick collection.Track) (media.Track, bool) 
 		// is delivered.
 		return copy.Besides.TextTrack(pick.ID)
 	}
-	list, ordinal, split := strings.Cut(pick.ID, ".")
-	index, err := strconv.Atoi(ordinal)
-	if !split || list != copy.TrackList || err != nil || index < 0 || index >= len(copy.Reading.Tracks) {
+	list, index, _, ok := collection.ParseTrackID(pick.ID)
+	if !ok || list != copy.TrackList || index >= len(copy.Reading.Tracks) {
 		return media.Track{}, false
 	}
+	// The stream of a derived pick is the picture subtitle it is read from.
 	track := copy.Reading.Tracks[index]
 	return track, track.Kind == pick.Kind && !track.Beside
 }
@@ -228,15 +243,27 @@ func (picks trackPicks) sound(version collection.Version) (collection.Track, boo
 	return defaultAudio(version)
 }
 
+// webVTTCarries says the picked subtitle can be sent as WebVTT: a text subtitle
+// as it is, or a picture subtitle as the text read from it, from a stream that
+// was not unreadable when the film was read. An image a player may show from the
+// file is not text, which is why a copy of the picture can fall short of the file.
+func (picks trackPicks) webVTTCarries() bool {
+	stream := picks.subtitleStream
+	if picks.subtitle.Derived {
+		return stream.Image && !stream.Unreadable
+	}
+	return stream.Text && !stream.Unreadable
+}
+
 func (each *candidate) offerWebVTT() {
 	if each.picks.subtitle.ID == "" || each.refusal != "" {
 		return
 	}
-	track := each.picks.subtitleStream
-	if !track.Text || track.Unreadable {
+	if !each.picks.webVTTCarries() {
 		each.refusal = TrackUnavailable
 		return
 	}
+	track := each.picks.subtitleStream
 	each.webVTT = &track.Index
 }
 

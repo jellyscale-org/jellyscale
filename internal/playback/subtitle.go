@@ -18,8 +18,12 @@ func (service *Service) Subtitle(ctx context.Context, link Link) (io.ReadCloser,
 		slog.Error("a subtitle was asked of a role that can't serve it")
 		return nil, WaitAgain
 	}
+	open := service.Making.OpenWebVTT
+	if link.Plan.Derived {
+		open = service.Making.OpenDerivedWebVTT
+	}
 	waiting, cancel := context.WithTimeout(ctx, service.hold())
-	body, err := service.Making.OpenWebVTT(waiting, ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, *link.Plan.WebVTT)
+	body, err := open(waiting, ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, *link.Plan.WebVTT)
 	cancel()
 	switch {
 	case errors.Is(err, transcode.ErrUnreadable):
