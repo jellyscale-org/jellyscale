@@ -164,8 +164,8 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsSentAsWebVTTAtItsLink(t *test
 				t.Fatalf("the subtitles are\n%+v\nwant every subtitle of the film as without the pick, then the picked one as WebVTT at its link:\n%+v", got.Subtitles, want)
 			}
 			if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'revision')::int = $2 AND (plan->>'derived')::boolean
-				AND (plan->>'webVtt')::int = $3`, got.ID, playbacks.PlanRevision, englishPictureStream) != 1 {
-				t.Errorf("the plan stored for the playback is not the derived one of stream %d, of revision %d", englishPictureStream, playbacks.PlanRevision)
+				AND (plan->>'webVtt')::int = $3`, got.ID, playbacks.DerivedPlanRevision, englishPictureStream) != 1 {
+				t.Errorf("the plan stored for the playback is not the derived one of stream %d, of revision %d", englishPictureStream, playbacks.DerivedPlanRevision)
 			}
 			if jobs := deploy.count(derivationJobs); jobs != 0 {
 				t.Errorf("a pick queued %d jobs to read the picture subtitle: only an ask for its link does", jobs)

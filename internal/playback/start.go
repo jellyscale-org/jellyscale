@@ -129,7 +129,8 @@ const (
 	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
 	preparedPlanRevision   = 6 // Adds prepared 10-bit HDR re-encode specs.
 	besidePlanRevision     = 7 // Adds a WebVTT track read from a subtitle file beside the film.
-	planRevision           = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
+	derivedPlanRevision    = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
+	planRevision           = 9 // Adds image subtitles of the film served as bitmap cues.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -149,6 +150,8 @@ type Plan struct {
 	StartMs int64                 `json:"startMs,omitempty"`
 	Streams map[string]PlanStream `json:"streams,omitempty"`
 	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
+	// Bitmap is the picture subtitles of this copy served as cues, by their track id to their stream index in it.
+	Bitmap map[string]int `json:"bitmap,omitempty"`
 	// Derived says the WebVTT is the text recognised from the image track WebVTT names.
 	Derived bool `json:"derived,omitempty"`
 	// Reencoded says the picture is an encode, not the film's own. The history
@@ -214,6 +217,10 @@ type candidate struct {
 	rendition  *Rendition // The explicit rendition asked for, when one was.
 	webVTT     *int
 	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
+	// bitmap is the picture subtitles the app is given as cues, by id to their stream in the copy.
+	bitmap map[string]int
+	// refusesWebVTT says the app listed what it draws from links and left WebVTT out.
+	refusesWebVTT bool
 	// capReason is why the film's own picture was not sent under the viewer's cap, when it was not.
 	capReason string
 	// inputs is what Making counted when it refused as machines-too-slow, for the failure record.
@@ -466,6 +473,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		each.refusal = TrackUnavailable
 		return each
 	}
+	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()
 	if request.RenditionID != nil {
 		return each
 	}
@@ -953,6 +961,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
 		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks, chosen.webVTT != nil)
+		markCues(started.Subtitles, chosen.bitmap)
 		started.Rendition = renditionOfStarted(started)
 		return started
 	}
@@ -961,6 +970,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	started.StreamStartMs = &converted.streamStartMs
 	started.Sound, started.Why = converted.sound, converted.why
 	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+	markCues(started.Subtitles, chosen.bitmap)
 	started.Rendition = renditionOfStarted(started)
 	return started
 }
@@ -1038,11 +1048,14 @@ func planOf(chosen candidate, started Started) Plan {
 		case chosen.picks.subtitle.Derived:
 			// An older build reads the number as a text track of the film's own file,
 			// which the picture subtitle is not.
-			plan.Revision, plan.Derived = planRevision, true
+			plan.Revision, plan.Derived = derivedPlanRevision, true
 		case chosen.picks.subtitle.Beside:
 			// An older build reads the number as a track of the film's own file.
 			plan.Revision = besidePlanRevision
 		}
+	}
+	if len(chosen.bitmap) > 0 {
+		plan.Revision, plan.CopyID, plan.Bitmap = planRevision, chosen.copy.ID, chosen.bitmap
 	}
 	converted := chosen.conversion
 	if converted == nil {
