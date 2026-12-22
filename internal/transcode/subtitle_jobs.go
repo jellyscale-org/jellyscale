@@ -549,7 +549,7 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		// The worker is going away, which isn't the track's fault.
 		state = "queued"
 	case job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow):
-		// The operator's only sight of it: the film's viewers are told nothing (decision D-002).
+		// The operator's only sight of it: the film's viewers are told nothing.
 		retry := time.Now().Add(failedJobMemory)
 		log.Error("image track extraction ran out of time: the film is not read again for its tracks before the retry time, and then only by a play of it",
 			"item", job.Item, "source", job.Source, "reason", err.Error(), "retry_not_before", retry.Format(time.RFC3339))

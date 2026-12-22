@@ -70,7 +70,7 @@ func TestStoredChaptersKeepFileOrderAndNullableNames(t *testing.T) {
 
 // A real E-AC-3 JOC file, probed with ffprobe 9.1 and captured as JSON, gives
 // the profile that tells getTitle the track carries Atmos. The fixture keeps
-// the evidence without committing the sample: source and licence are in JEL-112.
+// the evidence without committing the sample.
 func TestARealJOCProbeNamesItsProfile(t *testing.T) {
 	data, err := os.ReadFile("testdata/eac3_joc_ffprobe.json")
 	if err != nil {

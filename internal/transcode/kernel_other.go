@@ -8,7 +8,7 @@ import (
 	"runtime"
 )
 
-// osKernel has no scheduler accounting here: a worker learns nothing and says so (D-066).
+// osKernel has no scheduler accounting here: a worker learns nothing and says so.
 type osKernel struct{}
 
 var errNoScheduler = errors.New("this system has no scheduler accounting the worker can read")

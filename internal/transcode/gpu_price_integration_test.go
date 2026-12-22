@@ -13,7 +13,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// gpuPriceSpec is a re-encode of the shape JEL-107 measured, pointed at the
+// gpuPriceSpec is a re-encode of the measured shape, pointed at the
 // rig's film so a worker could run it. Its CPU price is 1.4 and its GPU price
 // on a worker that found h264 is 1.246.
 func gpuPriceSpec(t *testing.T, r *rig) playback.Spec {

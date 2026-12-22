@@ -99,7 +99,7 @@ func TestAPlayThatTwoWorkersHoldTogetherIsAdmittedAndOneThatTheyDoNotIsRefused(t
 }
 
 // A play admitted as shared runs its viewer's job on one of the two workers, and a helper of it is claimed by the
-// other, which holds nothing of the spec (D-052). Today the job is admitted by neither worker's claim.
+// other, which holds nothing of the spec. Today the job is admitted by neither worker's claim.
 func TestASharedPlaysJobIsClaimedByOneWorkerAndItsHelperByTheOther(t *testing.T) {
 	r := newRig(t, nil)
 	r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
@@ -248,7 +248,7 @@ func TestTheFirstViewersOwnSeekIsNotRefusedForItsOwnHelpers(t *testing.T) {
 // alone held the play at 1.0 together) and not from adding free capacities: playback caps its reading at 1.0, so the runs
 // show no headroom to extrapolate. Each worker that counts must have 0.65 of the job's price free, 2.34 of the 3.6: capacity
 // is the price a worker keeps at 1.2 times real time, so 0.65 is the 0.78 of real time that each of two workers made the job
-// at alone (D-066; an earlier build read this as 0.78 of the price, 2.81 here, and refused a pair that holds the play); workers
+// at alone (an earlier build read this as 0.78 of the price, 2.81 here, and refused a pair that holds the play); workers
 // below it do not count, whatever they sum to, and the refusal then says no worker here holds the job alone (NoWorkerHoldsIt,
 // which Play answers machines-too-slow). Mutant: "sum of free capacities of helper-on workers >= cost" admits every
 // refused row here.

@@ -107,7 +107,7 @@ func TestAnImageExtractionThatRanOutOfTimeIsNotQueuedAgainByTheNextPlays(t *test
 	s.askForTracks(t, s.pool)
 	waitFor(t, "the extraction to run out of time", time.Minute, func() bool { return s.jobRowsIn(t, "failed") == 1 })
 	// The log line is the operator's only sight of it: it names the item, the source, the
-	// reason and when the film may be read again (decision D-002).
+	// reason and when the film may be read again.
 	var line struct {
 		Msg, Item, Source, Reason string
 		Retry                     string `json:"retry_not_before"`
@@ -148,7 +148,7 @@ func TestAnImageExtractionThatRanOutOfTimeIsNotQueuedAgainByTheNextPlays(t *test
 	if got := slow.film.opens.Load(); got != opens {
 		t.Fatalf("the film was opened %d times, %d before the plays that followed the time limit: it was read again", got, opens)
 	}
-	// The memory is a day (decision D-002): the daily sweep of finished jobs ends it, and
+	// The memory is a day: the daily sweep of finished jobs ends it, and
 	// only a play starts a new attempt, one however many plays.
 	s.sweptRows(t)
 	time.Sleep(3 * time.Second)

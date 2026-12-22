@@ -370,7 +370,7 @@ image=ghcr.io/jellyscale-org/jellyscale
 digest=$(jq -r .image.digest release/release.json)   # sha256:…, the image index for every architecture
 ```
 
-A running server shows which contract it serves: the `api` role answers `GET /api/v1/contract` with the same bytes whatever its configuration, so `curl -fsS https://<your host>/api/v1/contract | sha256sum` gives `contract.sha256` when it runs that release. The answer has no final newline, so the hash of a client's copy of the contract that ends in one differs by that newline (the joined document in [client-compatibility.md](client-compatibility.md) does).
+A running server shows which contract it serves: the `api` role answers `GET /api/v1/contract` with the same bytes whatever its configuration, so `curl -fsS https://<your host>/api/v1/contract | sha256sum` gives `contract.sha256` when it runs that release. The answer has no final newline, so the hash of a client's copy of the contract that ends in one differs by that newline.
 
 The workflow refuses a tag whose commit is not on `main` before it builds anything. A repository that publishes should also protect its `v*` tags with a GitHub tag ruleset, so that only its maintainers can create, move or delete one.
 

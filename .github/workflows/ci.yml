@@ -31,9 +31,9 @@ concurrency:
   group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
-# Branch protection requires three checks, lint-and-unit, integration and browser, and all
-# report on every pull request. (Adding browser to the required checks is a repository
-# setting, not a file: the owner of the settings makes it, as it did for the other two.)
+# Branch protection requires lint-and-unit and integration, and browser reports on every
+# pull request. Adding browser or public-content to the required checks is a repository
+# setting, not a file: the owner of the settings makes it. public-content runs on every event.
 # Every job runs on ubuntu-24.04, pinned; media and browser tiers execute inside the
 # pinned FFmpeg 9.1 Docker image (Dockerfile) shared with production and
 # local runs (test/ffmpeg.sh).
@@ -60,7 +60,8 @@ concurrency:
 # nothing the video engine depends on runs the shards of rest and not the twelve that hold
 # the engine's tests. test/changes.sh decides all of it. A change with only documents
 # skips lint-and-unit too: it is not tested in CI. That is safe because neither the application nor
-# its tests read documents. A push to main runs lint-and-unit, the integration shards
+# its tests read documents. The public-content check runs on every event, documents included.
+# A push to main runs lint-and-unit, the integration shards
 # on what landed, and refills the cache of the shards' packages, which only main's scope
 # shares with every branch. The daily run runs everything, including the browser tier.
 jobs:
@@ -179,6 +180,18 @@ jobs:
           echo "engine shards: $engine${engine_why:+ ($engine_why)}; $engine_blocks_why"
           echo "packages of rest: ${rest:-none}"
           echo "browser jobs: $browser${browser_why:+ ($browser_why)}"
+
+  public-content:
+    # Runs on every event, including a change of documents only, which skips lint-and-unit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+          install_args: go
+      - run: go run ./tools/publiccontent
 
   lint-and-unit:
     # Skipped for a change of documents only, which reports as passed; run whenever the changes
@@ -578,7 +591,7 @@ jobs:
   # advisory, and a red push or daily run, open the issue below or comment on it while it is
   # open, naming the run and the tests that failed. Not from a fork's pull request.
   ci-red:
-    needs: [changes, lint-and-unit, integration-shard, integration, browser]
+    needs: [changes, public-content, lint-and-unit, integration-shard, integration, browser]
     if: >-
       always()
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -601,7 +614,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ADVISORY: ${{ needs.integration.outputs.advisory }}
           PR: ${{ github.event.pull_request.number }}
-          RESULTS: "lint-and-unit ${{ needs.lint-and-unit.result }}, integration ${{ needs.integration.result }}, browser ${{ needs.browser.result }}"
+          RESULTS: "public-content ${{ needs.public-content.result }}, lint-and-unit ${{ needs.lint-and-unit.result }}, integration ${{ needs.integration.result }}, browser ${{ needs.browser.result }}"
         run: |
           # Keep this title: it is how one issue is found and updated, not opened twice.
           title="CI: a red engine shard or daily run"

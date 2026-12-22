@@ -86,7 +86,7 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 // startHelper starts a helper job for the first chunk ahead of the job that is
 // not made, claimed or about to be, and within the lead. next is the job's
 // next segment. It starts none unless a worker has the helper's cost free; no
-// room is kept for a viewer who has not asked (D-046). noRoom says a chunk wanted a helper and no worker had room
+// room is kept for a viewer who has not asked. noRoom says a chunk wanted a helper and no worker had room
 // for it.
 func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout playback.Layout) (noRoom bool, err error) {
 	at, served, _, err := w.furthest(ctx, job, next)
@@ -302,9 +302,9 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 
 // roomForHelper says whether a helper of the spec, cost and price fits on a worker that
 // may claim it, with the queued jobs counted as placed. A worker running a job of
-// the spec that is not a helper never claims its helper (D-052), so it is no room
+// the spec that is not a helper never claims its helper, so it is no room
 // for it, nor for the spec's queued helpers. No room is kept for a viewer who has
-// not asked (D-046): the operator and the autoscaler keep it. Prepare jobs are the
+// not asked: the operator and the autoscaler keep it. Prepare jobs are the
 // lowest class (Making rule 6), so when no room is free beside them, a helper
 // preempts the prepare job(s) holding the worker(s) needed and reports preempted.
 // Where no room is free beside them either, helpers of viewers with a margin more

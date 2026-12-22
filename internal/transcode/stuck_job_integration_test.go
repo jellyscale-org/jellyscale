@@ -9,7 +9,7 @@ import (
 )
 
 // A viewer's job that waits queued gets the cores of the helpers beside it, though a worker that was killed
-// is still counted and looks like room (D-046 dropped the room kept for it): after a second the helpers
+// is still counted and looks like room (the room kept for it was dropped): after a second the helpers
 // that hold the live worker's cores stop, once for a failover's job, and a queued helper does the same for none.
 func TestAQueuedViewersJobNoWorkerTookStopsTheHelpersThatHoldTheCores(t *testing.T) {
 	r := newRig(t, nil)

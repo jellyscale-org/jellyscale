@@ -243,7 +243,7 @@ func TestAHelperOfAnotherVersionIsNotPreemptedForAViewerWithASlot(t *testing.T) 
 
 // A queued helper of the worker's version is claimed only where cores of its
 // version hold it, however many idle cores another version has (invariant 59;
-// no room is kept for a viewer who has not asked, D-046): a worker of
+// no room is kept for a viewer who has not asked): a worker of
 // one core that runs a viewer's job of 0.8 does not take it, and one of two does.
 func TestAHelperIsNotClaimedForACoreOfAnotherVersion(t *testing.T) {
 	ctx := context.Background()

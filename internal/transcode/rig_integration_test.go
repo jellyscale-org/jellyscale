@@ -340,7 +340,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
 		Lead: time.Hour,
-		// D-064: what a worker counts is the lesser of the CPUs it may use and its ceiling, and it learns from its
+		// What a worker counts is the lesser of the CPUs it may use and its ceiling, and it learns from its
 		// jobs. The rig's workers have a kernel of their own that shows 64 idle CPUs, so that a test's declared figure is the
 		// figure on any host and no sample moves it; the checks of learning set theirs.
 		Kernel: &fakeKernel{cpus: 64},

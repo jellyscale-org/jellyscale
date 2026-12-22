@@ -93,7 +93,7 @@ Nothing is stored from the working folder unless it is whole (`kept`): if a muxe
 
 What the bound saves, computed for a 2 hour film at 40 Mbps copied with its audio re-encoded: a viewer who leaves after a minute costs about 160 s of film (1.6 GB read) where an unbounded job cost 6 GB.
 
-Measured for JS-342 on 2026-12-06 with a 20.65 Mbps film: a five-segment seek reads 21–59 MB beyond what the tools took, and a 60 s copy job 19–31 MB (7–10 % of its reads). The copy still runs at 4.4–4.6× with 8 streams, so a tighter bound would save at most that much and its cost on a cold store was not measured.
+Measured on 2026-12-06 with a 20.65 Mbps film: a five-segment seek reads 21–59 MB beyond what the tools took, and a 60 s copy job 19–31 MB (7–10 % of its reads). The copy still runs at 4.4–4.6× with 8 streams, so a tighter bound would save at most that much and its cost on a cold store was not measured.
 
 ## Sharing a slow re-encode
 

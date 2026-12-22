@@ -7,7 +7,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/engine/workers.md), and each
+// The price table is in cores of one named reference machine (docs/engine/workers.md), and each
 // worker advertises its capacity in those units. It starts from its CPU quota or restricted CPU set, half its processors
 // when it has neither, each CPU at the speed its start-up probe found (probe.go), or worker.cores if that is fewer, and
 // learns what it holds from the jobs it runs (capacity_learn.go, capacity_sampler.go). Load beside the probe makes it read

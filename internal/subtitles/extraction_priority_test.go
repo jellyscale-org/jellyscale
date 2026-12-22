@@ -12,7 +12,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// D-044: a worker's capacity is what it measured, with no floor to hide a loss. A subtitle or image-track
+// A worker's capacity is what it measured, with no floor to hide a loss. A subtitle or image-track
 // extraction runs on the worker beside its jobs and holds no cores in any ledger (measured: a PGS extraction took a job
 // from about 0.85x to 0.56-0.63x), so it must take only the cores the jobs leave: it runs at the lowest priority (nice
 // 10 or more, or the idle scheduling class). The script is the ffmpeg of the run and reads its own priority.

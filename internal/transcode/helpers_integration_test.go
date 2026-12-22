@@ -375,7 +375,7 @@ func TestAKilledHelperIsReplacedAndTheViewerKeepsPlaying(t *testing.T) {
 }
 
 // A helper takes the cores of any worker that has them, and no room is kept for
-// a viewer who has not asked yet (D-046): a new viewer stops a helper
+// a viewer who has not asked yet: a new viewer stops a helper
 // (TestTwoNewViewersStartAtOnceWhileHelpersHoldTheSlots). A helper never takes a
 // worker over its cores (invariant 59), which here is one job a worker.
 func TestHelpersTakeEveryWorkerWithRoomAndNoMore(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 )
 
 // The exact strings ffprobe 9.1 reports as a stream's profile, confirmed on
-// real files (see JEL-112). A track's title is never used to guess a fact.
+// real files. A track's title is never used to guess a fact.
 func TestTrackProfileAndAtmosFacts(t *testing.T) {
 	for _, each := range []struct {
 		name, kind, codec, profile string

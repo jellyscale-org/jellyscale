@@ -458,7 +458,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// A helper goes to a worker that has no job of its spec, or after a second
 	// to one that has only helpers of it, if none took it (a dead helper's
 	// replacement, with the other workers busy); never to one running a job of
-	// its spec that is not a helper (D-052). No room is kept for a viewer who has not asked (D-046);
+	// its spec that is not a helper. No room is kept for a viewer who has not asked;
 	// one who has goes before any helper. A job of another output version is not
 	// here, as if it were not there; one that does not fit is left for a worker
 	// that has the cores, and a later one that fits goes first.
@@ -551,8 +551,8 @@ func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob) *
 
 // mayClaim says whether this worker takes the queued job. A helper goes where its cost, or its share of it when its play
 // runs on more than one worker, is free. A viewer's job goes to a worker that holds it alone; and only where none has
-// room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers
-// (D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
+// room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers.
+// A worker that cannot hold a job never takes it from one that can, whichever looks first.
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
 	if queued.Prepare {
 		if !mine.fits(w.ID, queued) {
@@ -1431,7 +1431,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						}
 						loggedSlow = speed < 1
 						if speed < 1 && mediatool.Extracting(speedWindow*time.Second) && !unhelped[reasonOwnExtraction] {
-							// D-070: a sample beside an extraction teaches the worker nothing, so say what slowed the job.
+							// A sample beside an extraction teaches the worker nothing, so say what slowed the job.
 							unhelped[reasonOwnExtraction] = true
 							source := w.countUnhelped(reasonOwnExtraction)
 							log.Warn("slow job beside its worker's own extraction", "reason", reasonOwnExtraction, "speed", speed, "worker", w.ID, "capacity", source)

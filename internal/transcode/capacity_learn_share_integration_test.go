@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-064, D-066: each worker's figure is its own, and the share is 0.65 of the price free. Every
+// Each worker's figure is its own, and the share is 0.65 of the price free. Every
 // 3.6 core job here has a small output (cheapOutput): two real 4K tone mapped encodes at once, one for each worker, compete for
 // the CPUs of a 2-CPU runner and each made about 0.55x, not the 0.88x the pacing sets, so each worker learned 1.65 and not 2.64
 // (the merge queue). With the small output the speed is the pacing's on any host. The kit and the names the build adds are in
@@ -44,7 +44,7 @@ func TestEachWorkersFigureIsItsOwnAndAMoveWritesOnlyItsOwnRow(t *testing.T) {
 	watchFigure(t, r, roomy, 4, 10*time.Second)
 }
 
-// The unit and the share (D-066): two undeclared workers each throttled to the i5's speed learn about 2.64 from a 4K HDR job
+// The unit and the share: two undeclared workers each throttled to the i5's speed learn about 2.64 from a 4K HDR job
 // each. Once both have, the 4K HDR job is admitted shared (each of the two has 0.65 of its 3.6 price, 2.34, free), and is
 // played: the viewer's job on one worker and a helper on the other, which a literal 0.78 of the price (2.81) refuses and
 // which a refusal for want of one worker holding it would not start. Mutants: a share still read at 0.78; a figure

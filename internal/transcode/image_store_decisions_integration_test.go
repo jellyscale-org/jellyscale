@@ -14,8 +14,8 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// The product owner's decisions on the stored image track: D-003, the
-// whole-film read is paid once per file version; D-002, a film too big to read
+// The product owner's decisions on the stored image track: the
+// whole-film read is paid once per file version; a film too big to read
 // in the time limit is not read again by anything but a play, once a day.
 
 // sweptRows ages every finished subtitle job by two days and runs the sweep of
@@ -48,7 +48,7 @@ func (s *scannedFilm) noReadAgain(t *testing.T, what string) {
 	}
 }
 
-// D-003: a film whose tracks are stored, or are recorded as not extractable, is
+// A film whose tracks are stored, or are recorded as not extractable, is
 // never read whole again after the daily sweep has removed its finished job.
 func TestAFilmWhoseTracksAreStoredOrLeftOutIsNotReadWholeAgainAfterTheSweepOfJobs(t *testing.T) {
 	for _, phantom := range []bool{false, true} {
@@ -79,7 +79,7 @@ func TestAFilmWhoseTracksAreStoredOrLeftOutIsNotReadWholeAgainAfterTheSweepOfJob
 	}
 }
 
-// D-002: a film whose image tracks could not be read in the time limit (its job
+// A film whose image tracks could not be read in the time limit (its job
 // failed for good, as the worker records it) draws the cue showing at a seek
 // from its first frame by reading the film, as TestNoRunWaitsForTheExtractionAndEachDrawsFromTheFilm
 // holds for a track not stored yet, and reads no more of the film than a run for such a track does.
@@ -109,7 +109,7 @@ func TestAFilmWhoseExtractionRanOutOfTimeDrawsFromTheFilm(t *testing.T) {
 	}
 }
 
-// D-004: the request a viewer waits on for a picture, the first segment of a play
+// The request a viewer waits on for a picture, the first segment of a play
 // that burns an image track, is answered while the film's image track job is held
 // running: the play's requests (which ask for the job, as the playlists do) wait
 // for nothing, and a worker makes the segment. A build whose ask waited for the job

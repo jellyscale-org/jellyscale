@@ -108,7 +108,7 @@ func besideExtraction(cpu func(time.Time, ...learnJob) learnSample, jobs ...lear
 	}
 }
 
-// A timed rise does not lift a figure while a job runs beside the worker's own extraction (D-070): those samples are void for a
+// A timed rise does not lift a figure while a job runs beside the worker's own extraction: those samples are void for a
 // settled figure, so the clock of the gap would otherwise run out under a figure that the running job still confirms, and
 // admit plays the worker cannot hold for as long as the extraction lasts. The clock holds while the extraction is in a sample's
 // window and the gap resumes after it. Mutant: no hold in Observe (the rise comes 5 minutes after the lowering).

@@ -21,7 +21,7 @@ import (
 )
 
 // The kit for the left-behind helper checks: a helper whose viewers have all moved away from
-// it ends, and its worker is free for the film's new place (D-046).
+// it ends, and its worker is free for the film's new place.
 //
 // The workers are in this process (each with its own pool, as r.worker makes
 // them), one slot each, so a test reads each one's log and /metrics. Their

@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-046: a film one worker cannot keep at real time is shared with
+// A film one worker cannot keep at real time is shared with
 // every worker that has room, and the server holds no room back for a viewer who
 // has not asked. A helper is queued, and claimed, wherever a worker has exactly
 // its cost free after the running jobs and the jobs queued and not yet claimed
@@ -575,7 +575,7 @@ func TestAHelperRunsOnTheLargerWorkerAndAfterASeekOnWhicheverIsNotTheSeeksJobs(t
 }
 
 // A second viewer arriving while helpers hold every core of every worker (the
-// behaviour D-046 leaves as it was before shared admission, recorded and not changed by it): its
+// behaviour left as it was before shared admission, recorded and not changed by it): its
 // transcode is offered, its job starts by stopping the fewest helpers of one
 // worker, two arriving at once both start, and no viewer's own job is stopped.
 // Passes today; it is what a lifted room rule, which fills the cluster with

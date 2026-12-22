@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// D-064, D-066, D-070: the estimator that turns a worker's samples into the capacity it keeps. These tests are
+// The estimator that turns a worker's samples into the capacity it keeps. These tests are
 // the pure logic: samples in with an injected clock and injected readings (the CPU the worker's ffmpeg processes wanted,
 // each job's own speed), the figure out. No process, no database. The worker's own use of it is checked in
 // capacity_learn_integration_test.go.
@@ -28,7 +28,7 @@ import (
 //		Demand     float64 // CPU-seconds per second the worker's transcode ffmpeg processes wanted over the window (on a CPU plus on a run queue)
 //		Jobs       []learnJob
 //		JobEnded   bool // a job ended in the window
-//		Extraction bool // a non-transcode media tool ran at any moment of the window (D-070)
+//		Extraction bool // a non-transcode media tool ran at any moment of the window
 //		Unreadable bool // the kernel's figures could not be read
 //	}
 //	func startFigure(allotment, ceiling float64, limited bool) (figure float64, source string) // ceiling 0 is none
@@ -113,7 +113,7 @@ func wantNear(t *testing.T, what string, got, want, within float64) {
 	}
 }
 
-// The start is the lesser of the CPUs the worker may use and the optional ceiling (D-064, criteria 4 and 13): a CPU quota
+// The start is the lesser of the CPUs the worker may use and the optional ceiling (criteria 4 and 13): a CPU quota
 // whole, counted as written and never rounded up (3.5 is 3.5, not 4), and half the processors without one.
 func TestTheStartFigureIsTheLesserOfTheAllotmentAndTheCeiling(t *testing.T) {
 	for _, tc := range []struct {
@@ -233,7 +233,7 @@ func TestTheDeadBandIsTenPercentEitherWay(t *testing.T) {
 }
 
 // A slow job with the CPU not wanted is a slow read, a slow store or a hung ffmpeg, not a slow CPU: void, whatever its
-// speed, however many samples. The line is 0.9 of the allotment: 0.89 is void, 0.91 counts (D-064; the first measurement:
+// speed, however many samples. The line is 0.9 of the allotment: 0.89 is void, 0.91 counts (the first measurement:
 // waiting reads at 0.44 and under, starved at 1.86 and over). A speed-only estimator lowers on the first.
 func TestASlowJobWithTheCPUNotWantedChangesNothingAndTheKneeIsNinetyPercentOfTheAllotment(t *testing.T) {
 	tl := newSampleRun(4)
@@ -490,7 +490,7 @@ func TestAShortBurstOfLoadMovesNothingAndALongOneLowersTheFigureAndItRisesAgain(
 }
 
 // The unreadable kernel: a worker that cannot read the scheduler's figures learns nothing, however its jobs run, and its
-// source stays what it started as (D-066 limit 4: it says so once at start, which the process checks).
+// source stays what it started as (limit 4: it says so once at start, which the process checks).
 func TestAWorkerThatCannotReadTheKernelLearnsNothing(t *testing.T) {
 	tl := &sampleRun{e: newCapacityEstimator(4, "assumed", defaultLease, learnEpoch), now: learnEpoch}
 	void := tl.feed(60, func(at time.Time) learnSample {
@@ -503,7 +503,7 @@ func TestAWorkerThatCannotReadTheKernelLearnsNothing(t *testing.T) {
 	}
 }
 
-// D-070: a sample taken while the worker's own extraction runs neither lowers nor raises a learned figure. Learned is a
+// A sample taken while the worker's own extraction runs neither lowers nor raises a learned figure. Learned is a
 // figure that a sample with no extraction in its window has set.
 func TestASampleBesideAnExtractionNeverMovesALearnedFigure(t *testing.T) {
 	beside := func(cpu func(time.Time, ...learnJob) learnSample, jobs ...learnJob) func(time.Time) learnSample {
@@ -527,7 +527,7 @@ func TestASampleBesideAnExtractionNeverMovesALearnedFigure(t *testing.T) {
 	}
 }
 
-// D-070 and the design's rule for a figure not yet learned (a start, or one lowered only beside an extraction): a CPU-bound
+// The design's rule for a figure not yet learned (a start, or one lowered only beside an extraction): a CPU-bound
 // sample beside an extraction may lower it, because a worker that runs extractions for hours would otherwise overstate
 // itself for all of them; it is never raised beside one; and the clean samples that follow replace it in either direction,
 // up to the start.
@@ -557,7 +557,7 @@ func TestAFigureNotYetLearnedIsLoweredBesideAnExtractionNeverRaisedThereAndRepla
 	wantNear(t, "after seven clean samples below it", low.e.Figure(), 3.2*0.4/1.2, 1e-9)
 }
 
-// The timed rise and its backoff (criterion 12, D-066 (2), the design's schedule): a lowered figure that no job has tested
+// The timed rise and its backoff (criterion 12 (2), the design's schedule): a lowered figure that no job has tested
 // rises to its start once the gap has passed, from the lowering. The first gap is 30 leases, 5 minutes at the default. A rise
 // that the next job shows wrong (seven counting samples lower it again) doubles the gap before the next, with no cap under
 // 24 hours (the tenth rise waits 2560 minutes) and a cap of 7 days. The rises are due 5, 15.75, 36.5, 77.25 ... minutes
