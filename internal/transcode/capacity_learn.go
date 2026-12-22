@@ -470,6 +470,10 @@ func (e *capacityEstimator) confirmRise() {
 	e.gap, e.failedRises = e.firstGap, 0
 }
 
+// Hold keeps a timed rise waiting while another sample of the worker counts or the
+// worker's own extraction is in the window, as Observe holds its own figure's clock.
+func (e *capacityEstimator) Hold(at time.Time) { e.anchor = at }
+
 // Tick makes a timed rise if one is due: the figure is lowered, no sample has counted for the gap, so it returns to its
 // start for a job to test.
 func (e *capacityEstimator) Tick(at time.Time) (rose bool) {

@@ -465,6 +465,21 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// A prepared rendition waits behind the helpers too: no viewer waits on it. Of the helpers, the one whose
 	// viewers have the least film ahead goes first.
 	sort.SliceStable(jobs, func(i, j int) bool { return claimsBefore(jobs[i], jobs[j]) })
+	// Each queued job's guard threshold is this worker's rating for its own
+	// class, not the claimed job's class; a job inserted after the read falls
+	// back to the overall figure, the highest a classed job can be admitted at.
+	thresholds := map[string]float64{}
+	for _, queued := range jobs {
+		if queued.Worker != "" {
+			continue
+		}
+		thresholds[strconv.FormatInt(queued.ID, 10)] = mine.capacity(w.ID, queued.Class)
+	}
+	thresholdJSON, err := json.Marshal(thresholds)
+	if err != nil {
+		return job, false, err
+	}
+	fallbackRating := mine.capacity(w.ID, "")
 	for _, queued := range jobs {
 		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
@@ -481,16 +496,17 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- delay a live playback's helper on a worker that has room for both.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.created_at > now() - make_interval(secs => $4)
-					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))
+					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
+						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
 					AND q.memory <= $8 AND q.scratch <= $9))
 				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
 				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 						AND q.created_at > now() - make_interval(secs => $4)
-						AND (q.cost IS NULL OR q.cost <= $6 OR q.cost * $7 <= $6)
+						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.capacity(w.ID, queued.Class), shareFraction,
-			budgetMemory, budgetScratch).
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
+			budgetMemory, budgetScratch, fallbackRating).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.

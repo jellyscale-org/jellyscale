@@ -172,9 +172,19 @@ func (w *Worker) learnCapacity(ctx context.Context) {
 func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 	estimator := w.capacity.estimator
 	before := estimator.Figure()
+	classBefore := w.classFigures()
 	if sample, ok := w.sample(now); ok {
-		w.noteVoid(estimator.Observe(sample), now)
+		void := estimator.Observe(sample)
+		w.noteVoid(void, now)
 		w.observeClass(sample)
+		// A class rating's timed rise waits while the worker is busy with any
+		// counted sample, not only one of its own class: an evening of another
+		// class's plays must not release a lowered rating.
+		if sample.Extraction || void == "" {
+			for _, class := range w.capacity.estimators {
+				class.Hold(now)
+			}
+		}
 	}
 	estimator.Tick(now)
 	for _, class := range w.capacity.estimators {
@@ -186,6 +196,21 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 			attrs = append(attrs, "note", "the timed rise keeps failing; set worker.cores to what the worker holds to end the retries")
 		}
 		w.Log.Warn("transcode capacity timed rise failed", attrs...)
+	}
+	for _, class := range playback.CapacityClasses() {
+		classEstimator := w.capacity.estimators[class]
+		if classEstimator == nil {
+			continue
+		}
+		refuted, failed := classEstimator.TakeFailedRise()
+		if !failed {
+			continue
+		}
+		attrs := []any{"class", class, "before", classBefore[class], "after", classEstimator.Figure(), "refuted", refuted}
+		if refuted >= 2 {
+			attrs = append(attrs, "note", "the timed rise keeps failing; set worker.cores to what the worker holds to end the retries")
+		}
+		w.Log.Warn("transcode capacity class timed rise failed", attrs...)
 	}
 	w.publishCapacity(ctx, now)
 }

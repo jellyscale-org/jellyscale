@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -285,6 +286,24 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 	}
 	if after, err := strconv.ParseFloat(afterAttr.FindStringSubmatch(moved[0])[1], 64); err != nil || math.Abs(after-r.rowCores(t, w.ID)) > 1e-6 || !strings.Contains(moved[0], "before=4") {
 		t.Errorf("the line does not give the figure before (4) and after (the row's %v): %s", r.rowCores(t, w.ID), moved[0])
+	}
+	classMoved := waitLogLines(t, logs, "transcode capacity class moved", 1)
+	if len(classMoved) != 1 || !strings.Contains(classMoved[0], "class=live-tonemap-4k") || !strings.Contains(classMoved[0], "before=4") {
+		t.Errorf("the class move line: %v, want one for live-tonemap-4k from 4", classMoved)
+	}
+	var raw []byte
+	if err := r.pool.QueryRow(context.Background(), "SELECT class_cores FROM transcode_nodes WHERE id = $1", w.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var classes map[string]float64
+	if err := json.Unmarshal(raw, &classes); err != nil {
+		t.Fatal(err)
+	}
+	if got := classes["live-tonemap-4k"]; math.Abs(got-cores) > 1e-6 || got >= 3.6 {
+		t.Errorf("live-tonemap-4k row rating %g, want the learned figure about %g", got, cores)
+	}
+	if got := classes["live-sdr-hd"]; got != 4 {
+		t.Errorf("live-sdr-hd row rating %g, want its start 4", got)
 	}
 	for _, run := range logLinesWith(runs(), "") {
 		if strings.Contains(run, "lavfi") || strings.Contains(run, "testsrc") || strings.Contains(run, "nullsrc") {

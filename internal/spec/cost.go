@@ -149,9 +149,9 @@ func (s Spec) Cost() float64 {
 }
 
 // CapacityClass names the kind of re-encode whose speed a worker's capacity
-// rating is learned from: prepared or live, tone mapped or SDR, 4K or HD. A
-// copy, a fallback re-encode or a provisional price has no class: its speed
-// teaches no rating.
+// rating is learned from: prepared or live, tone mapped or not ("sdr" also
+// covers HDR-preserving re-encodes), 4K or HD. A copy, a fallback re-encode or
+// a provisional price has no class: its speed teaches no rating.
 func (s Spec) CapacityClass() string {
 	if s.Copy || s.Recode != "" || s.Provisional() {
 		return ""

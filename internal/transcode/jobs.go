@@ -1031,8 +1031,9 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 			return err
 		}
 		var priced playback.Spec
-		if err := json.Unmarshal(spec, &priced); err != nil {
-			return err
+		class := ""
+		if err := json.Unmarshal(spec, &priced); err == nil {
+			class = priced.CapacityClass()
 		}
 		var copied, whole bool
 		var hash string
@@ -1044,7 +1045,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		if err != nil {
 			return err
 		}
-		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Memory: memory, Scratch: scratch, Class: priced.CapacityClass()}, true)
+		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Memory: memory, Scratch: scratch, Class: class}, true)
 		return err
 	})
 	if preempted {

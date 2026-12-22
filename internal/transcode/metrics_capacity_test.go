@@ -1,11 +1,14 @@
 package transcode
 
 import (
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+
+	playback "jellyscale/internal/spec"
 )
 
 // unhelpedSeries collects the worker's capacity metrics and returns the unhelped_jobs_total series by their labels.
@@ -30,6 +33,47 @@ func unhelpedSeries(t *testing.T, w *Worker) map[unhelpedKey]float64 {
 		series[unhelpedKey{labels["reason"], labels["capacity"]}] = out.Counter.GetValue()
 	}
 	return series
+}
+
+func classCoresSeries(t *testing.T, w *Worker) map[string]float64 {
+	t.Helper()
+	ch := make(chan prometheus.Metric, 64)
+	w.collectCapacity(ch)
+	close(ch)
+	series := map[string]float64{}
+	for metric := range ch {
+		if metric.Desc() != classCoresDesc {
+			continue
+		}
+		var out dto.Metric
+		if err := metric.Write(&out); err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range out.Label {
+			if label.GetName() == "class" {
+				series[label.GetValue()] = out.Gauge.GetValue()
+			}
+		}
+	}
+	return series
+}
+
+func TestTheWorkerServesItsClassRatingsOnMetrics(t *testing.T) {
+	w, _ := declaredWorker(t, "4000", &fakeKernel{cpus: 4})
+	w.heldCapacity()
+	w.capacity.mu.Lock()
+	w.capacity.heldClasses["live-tonemap-4k"] = 2.64
+	w.capacity.mu.Unlock()
+	got := classCoresSeries(t, w)
+	if len(got) != len(playback.CapacityClasses()) {
+		t.Fatalf("class gauges %v, want all %d classes", got, len(playback.CapacityClasses()))
+	}
+	if math.Abs(got["live-tonemap-4k"]-2.64) > 1e-9 {
+		t.Errorf("live-tonemap-4k gauge %g, want 2.64", got["live-tonemap-4k"])
+	}
+	if got["live-sdr-hd"] != 4 {
+		t.Errorf("live-sdr-hd gauge %g, want its start 4", got["live-sdr-hd"])
+	}
 }
 
 // A slow job is counted under the source its worker's capacity had when it was counted, and a later move of the figure

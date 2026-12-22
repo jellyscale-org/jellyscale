@@ -67,18 +67,23 @@ type capNode struct {
 
 // capacity is what the worker holds for a job of class: its learned figure for
 // that class, its start when the row has class figures but this class was never
-// published, or Cores for a row from before class ratings.
+// published, or Cores for a row from before class ratings. A classed job is
+// never admitted above the worker's overall learned figure, so a mixed-class
+// sample that lowered only the overall figure still protects every class.
 func (n capNode) capacity(class string) float64 {
 	if class == "" {
 		return n.Cores
 	}
-	if figure, ok := n.Classes[class]; ok {
-		return figure
+	figure := n.Cores
+	if value, ok := n.Classes[class]; ok {
+		figure = value
+	} else if len(n.Classes) > 0 && n.Start > 0 {
+		figure = n.Start
 	}
-	if len(n.Classes) > 0 && n.Start > 0 {
-		return n.Start
+	if n.Cores > 0 {
+		figure = min(figure, n.Cores)
 	}
-	return n.Cores
+	return figure
 }
 
 // canDecode says whether this worker found the profile a job needs.
