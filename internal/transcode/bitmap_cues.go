@@ -14,6 +14,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 )
@@ -40,6 +41,7 @@ func (w *Worker) storeBitmapCues(ctx context.Context, source media.Source, films
 	reader, err := subtitles.OpenImageTrack(ctx, films, assets, source, cues, job.Index, subtitles.ImageTrackOptions{
 		FileStartMs: source.StartMs,
 		LengthMs:    lengthMs,
+		SlotBytes:   playback.LightMemory,
 		Logger:      log,
 		EnsureImages: func(ctx context.Context, src media.Source) error {
 			return StartImageTracks(ctx, w.Pool, assets, job.Item, src)

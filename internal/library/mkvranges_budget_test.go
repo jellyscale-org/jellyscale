@@ -124,7 +124,7 @@ func TestMKVInflatedWindowLimit(t *testing.T) {
 	const count = mkvMaxWindowPayloadBytes / mkvMaxBlockBytes
 	full := zlibCompress(t, make([]byte, mkvMaxBlockBytes-1))
 	last := zlibCompress(t, make([]byte, mkvMaxBlockBytes-2))
-	for _, mode := range []string{"ranged", "memory", "sequential"} {
+	for _, mode := range []string{"ranged", "memory"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, extra := range []int{0, 1} {
 				track := ImageTrack{Codec: "pgs", HasRelativePos: true, Zlib: true, Strip: []byte{0x16}}
@@ -142,27 +142,15 @@ func TestMKVInflatedWindowLimit(t *testing.T) {
 					}
 					data = append(data, mkvEl(mkvCluster, element)...)
 				}
-				var packets []ImagePacket
-				var err error
-				if mode == "sequential" {
-					enc := mkvEl(mkvEncodings,
-						mkvEl(mkvEncoding, mkvEl(mkvCompression, mkvEl(mkvCompAlgo, []byte{mkvCompZlib}))),
-						mkvEl(mkvEncoding, mkvEl(mkvCompression, mkvEl(mkvCompAlgo, []byte{mkvCompHeaderStrip}), mkvEl(mkvCompSettings, track.Strip))))
-					tracks := mkvEl(mkvTracks, mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, []byte{1}),
-						mkvEl(mkvTrackType, []byte{17}), mkvEl(mkvTrackCodec, []byte("S_HDMV/PGS")), enc))
-					file := append(mkvEl(ebmlHeader), mkvEl(mkvSegment, tracks, data)...)
-					_, packets, err = parseSingleTrackMKV(file)
-				} else {
-					if mode == "memory" {
-						track.whole = data
-					}
-					st := &countingRangeStore{data: data}
-					win, readErr := track.ReadImageWindow(t.Context(), st, store.Object{Size: int64(len(data))}, 1, 0)
-					if extra == 0 && len(win.Context) != 1 {
-						t.Fatalf("lookback: %d packets, err=%v", len(win.Context), readErr)
-					}
-					packets, err = append(win.Context, win.Packets...), readErr
+				if mode == "memory" {
+					track.whole = data
 				}
+				st := &countingRangeStore{data: data}
+				win, err := track.ReadImageWindow(t.Context(), st, store.Object{Size: int64(len(data))}, 1, 0)
+				if extra == 0 && len(win.Context) != 1 {
+					t.Fatalf("lookback: %d packets, err=%v", len(win.Context), err)
+				}
+				packets := append(win.Context, win.Packets...)
 				if extra == 1 {
 					if !errors.Is(err, ErrBlockTooLarge) || packets != nil {
 						t.Fatalf("one byte over: packets=%d err=%v, want no packets and ErrBlockTooLarge", len(packets), err)
@@ -178,6 +166,50 @@ func TestMKVInflatedWindowLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A stored track without an index streams from its start and restores at most 64 MiB
+// of packets in all (mkvMaxSequentialPayloadBytes); one byte more is refused.
+func TestMKVSequentialRestoredPayloadLimit(t *testing.T) {
+	const count = mkvMaxSequentialPayloadBytes / mkvMaxBlockBytes
+	full := zlibCompress(t, make([]byte, mkvMaxBlockBytes-1))
+	last := zlibCompress(t, make([]byte, mkvMaxBlockBytes-2))
+	for _, extra := range []int{0, 1} {
+		var data []byte
+		for i := range count + 1 {
+			var element []byte
+			switch i {
+			case 0:
+				element = mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, zlibCompress(t, make([]byte, extra))))
+			case count:
+				element = mkvEl(mkvBlockGroup, mkvEl(mkvBlock, mkvBlockBytes(1, 0, last)), mkvEl(0xec, make([]byte, mkvInitialBlockWindow)))
+			default:
+				element = mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, full))
+			}
+			data = append(data, mkvEl(mkvCluster, element)...)
+		}
+		strip := []byte{0x16}
+		enc := mkvEl(mkvEncodings,
+			mkvEl(mkvEncoding, mkvEl(mkvCompression, mkvEl(mkvCompAlgo, []byte{mkvCompZlib}))),
+			mkvEl(mkvEncoding, mkvEl(mkvCompression, mkvEl(mkvCompAlgo, []byte{mkvCompHeaderStrip}), mkvEl(mkvCompSettings, strip))))
+		tracks := mkvEl(mkvTracks, mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, []byte{1}),
+			mkvEl(mkvTrackType, []byte{17}), mkvEl(mkvTrackCodec, []byte("S_HDMV/PGS")), enc))
+		file := append(mkvEl(ebmlHeader), mkvEl(mkvSegment, tracks, data)...)
+		_, packets, err := parseSingleTrackMKV(file)
+		if extra == 1 {
+			if !errors.Is(err, ErrBlockTooLarge) || packets != nil {
+				t.Fatalf("one byte over: packets=%d err=%v, want no packets and ErrBlockTooLarge", len(packets), err)
+			}
+			continue
+		}
+		total := 0
+		for _, pkt := range packets {
+			total += len(pkt.Data)
+		}
+		if err != nil || len(packets) != count+1 || total != mkvMaxSequentialPayloadBytes {
+			t.Fatalf("at cap: packets=%d bytes=%d err=%v", len(packets), total, err)
+		}
 	}
 }
 

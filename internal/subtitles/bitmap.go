@@ -23,8 +23,10 @@ const (
 	// MaxWindowDecodedBytes and MaxTrackDecodedBytes budget estimated retained
 	// output. A 1080p PGS sample (FFmpeg BluRay/title03_track2.sup) charged
 	// 6.12 MiB at most across 24 five-minute windows and 119.1 MiB in total.
-	// Allow about 10x that window for denser compositions. A 100 MiB worker slot
-	// then has 36 MiB for packets, live state and overhead by assumption.
+	// Allow about 10x that window for denser compositions. A worker's subtitle
+	// slot (ImageTrackOptions.SlotBytes, 100 MiB) also holds the window's
+	// retained packets and the decoder's 16 MiB reserve, so a stored track's
+	// packets leave less than MaxWindowDecodedBytes (see DecodeWindow).
 	// This is not a heap ceiling. Whole-track decoding needs separate capacity
 	// and must not be scheduled in a single slot.
 	MaxWindowDecodedBytes = 64 << 20

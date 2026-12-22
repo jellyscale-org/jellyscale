@@ -1,0 +1,78 @@
+package playback
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/transcode"
+)
+
+// BitmapManifest opens the manifest of the cues of picture subtitle trackID, which the
+// stored plan gives to the app as bitmap cues. It answers at once: a manifest not read
+// yet is WaitAgain, and a worker reads it.
+func (service *Service) BitmapManifest(ctx context.Context, link Link, trackID string) (io.ReadCloser, error) {
+	stream, err := service.bitmapStream(link, trackID)
+	if err != nil {
+		return nil, err
+	}
+	body, err := service.Making.OpenBitmapManifest(ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, stream)
+	return body, bitmapRefusal(ctx, err)
+}
+
+// BitmapWindow opens the pack of one window of the same cues, and its size.
+func (service *Service) BitmapWindow(ctx context.Context, link Link, trackID string, window int) (io.ReadCloser, int64, error) {
+	stream, err := service.bitmapStream(link, trackID)
+	if err != nil {
+		return nil, 0, err
+	}
+	body, size, err := service.Making.OpenBitmapWindow(ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, stream, window)
+	return body, size, bitmapRefusal(ctx, err)
+}
+
+// bitmapStream is the stream in the copy of the picture subtitle the plan gives as cues
+// under trackID. A track the playback does not list is TrackNotFound; one it lists but
+// the plan does not give as cues is TrackUnavailable; an older plan, or a role that can't
+// serve the cues, does not offer them.
+func (service *Service) bitmapStream(link Link, trackID string) (int, error) {
+	if _, _, _, ok := collection.ParseTrackID(trackID); !ok {
+		return 0, TrackNotFound
+	}
+	if link.Plan.Revision < planRevision {
+		return 0, NotOffered
+	}
+	if !slices.Contains(link.Plan.SubtitleTracks, trackID) {
+		return 0, TrackNotFound
+	}
+	stream, offered := link.Plan.Bitmap[trackID]
+	if !offered {
+		return 0, TrackUnavailable
+	}
+	if service.Making == nil {
+		slog.Error("bitmap cues were asked of a role that can't serve them")
+		return 0, NotOffered
+	}
+	return stream, nil
+}
+
+// bitmapRefusal is what a link is answered when its cues could not be opened. What is not
+// the film's or the window's own is a wait: the player asks again.
+func bitmapRefusal(ctx context.Context, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, transcode.ErrUnreadable):
+		return TrackUnavailable
+	case errors.Is(err, transcode.ErrNoSuchWindow):
+		return Invalid
+	case errors.Is(err, transcode.ErrNotYetRead):
+		return WaitAgain
+	case ctx.Err() == nil:
+		slog.Warn("a picture subtitle's cues could not be read", "error", err)
+		return WaitAgain
+	}
+	return err
+}

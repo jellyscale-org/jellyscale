@@ -42,6 +42,10 @@ type ImageTrackOptions struct {
 	// otherwise returns ErrStoredImagesUnavailable (never running FillImages
 	// implicitly in-process).
 	EnsureImages func(ctx context.Context, src media.Source) error
+	// SlotBytes is the memory of the worker slot a window decode must fit in
+	// with the retained packets and the decoder reserve. 0 bounds the window
+	// only by MaxWindowDecodedBytes. DecodeAll ignores it.
+	SlotBytes int64
 }
 
 // ImageTrackReader decodes image subtitle cues from one embedded subtitle track.
@@ -60,6 +64,7 @@ type ImageTrackReader struct {
 	trackForced    bool
 	fileStartMs    int64
 	lengthMs       int64
+	slotBytes      int64
 	logger         *slog.Logger
 }
 
@@ -100,6 +105,7 @@ func OpenImageTrack(ctx context.Context, films, assets store.Store, src media.So
 				trackForced:    trackForced || track.FlagForced,
 				fileStartMs:    opts.FileStartMs,
 				lengthMs:       opts.LengthMs,
+				slotBytes:      opts.SlotBytes,
 				logger:         opts.Logger,
 			}, nil
 		}
@@ -138,6 +144,7 @@ func OpenImageTrack(ctx context.Context, films, assets store.Store, src media.So
 			trackForced:    trackForced || storedTrack.FlagForced,
 			fileStartMs:    opts.FileStartMs,
 			lengthMs:       opts.LengthMs,
+			slotBytes:      opts.SlotBytes,
 			logger:         opts.Logger,
 		}, nil
 	}
@@ -156,6 +163,7 @@ func OpenImageTrack(ctx context.Context, films, assets store.Store, src media.So
 					trackForced:    trackForced,
 					fileStartMs:    opts.FileStartMs,
 					lengthMs:       opts.LengthMs,
+					slotBytes:      opts.SlotBytes,
 					logger:         opts.Logger,
 				}, nil
 			}
@@ -172,6 +180,7 @@ func OpenImageTrack(ctx context.Context, films, assets store.Store, src media.So
 		trackForced:    trackForced || seqTrack.FlagForced,
 		fileStartMs:    opts.FileStartMs,
 		lengthMs:       opts.LengthMs,
+		slotBytes:      opts.SlotBytes,
 		logger:         opts.Logger,
 	}, nil
 }
@@ -190,13 +199,14 @@ func canonicalImageCodec(codec string) string {
 
 // DecodeWindow decodes every cue whose start lies in [startMs, endMs) on the
 // cue clock (0 = fileStartMs). When endMs <= 0, decodes through the end of the track.
-// More than MaxWindowDecodedBytes of estimated output returns ErrDecodedBudgetExceeded
-// and no cues.
+// More than MaxWindowDecodedBytes of estimated output, or more than the worker slot
+// leaves after the retained packets and the decoder reserve, returns
+// ErrDecodedBudgetExceeded and no cues.
 func (r *ImageTrackReader) DecodeWindow(ctx context.Context, startMs, endMs int64) (DecodedWindow, error) {
-	return r.decode(ctx, startMs, endMs, MaxWindowDecodedBytes)
+	return r.decode(ctx, startMs, endMs, MaxWindowDecodedBytes, r.slotBytes)
 }
 
-func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, limit int) (DecodedWindow, error) {
+func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, limit int, slotBytes int64) (DecodedWindow, error) {
 	fileWinStart := int64(0)
 	if startMs > 0 {
 		fileWinStart = startMs + r.fileStartMs
@@ -225,6 +235,15 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 	}
 	if err != nil {
 		return DecodedWindow{}, err
+	}
+	if slotBytes > 0 {
+		retained := retainedPacketBytes(r, pktWin)
+		decoderReserve := int64(max(maxPGSDecoderBytes, maxDVBDecoderBytes))
+		available := slotBytes - retained - decoderReserve
+		if available <= 0 {
+			return DecodedWindow{}, fmt.Errorf("%w: %d-byte slot leaves no room for pictures after %d retained bytes and %d decoder reserve", ErrDecodedBudgetExceeded, slotBytes, retained, decoderReserve)
+		}
+		limit = int(min(int64(limit), available))
 	}
 
 	budget := decodeBudget{remaining: limit, logger: r.logger}
@@ -259,7 +278,26 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 // More than MaxTrackDecodedBytes of estimated output returns ErrDecodedBudgetExceeded
 // and no cues.
 func (r *ImageTrackReader) DecodeAll(ctx context.Context) (DecodedWindow, error) {
-	return r.decode(ctx, 0, 0, MaxTrackDecodedBytes)
+	return r.decode(ctx, 0, 0, MaxTrackDecodedBytes, 0)
+}
+
+// retainedPacketBytes is the restored packet payload still held in memory while a
+// window decodes: the whole stored-track slice when cached, else the window's packets.
+func retainedPacketBytes(reader *ImageTrackReader, pktWin library.ImagePacketWindow) int64 {
+	var total int64
+	if reader.useCached {
+		for _, pkt := range reader.cachedPackets {
+			total += int64(len(pkt.Data))
+		}
+		return total
+	}
+	for _, pkt := range pktWin.Context {
+		total += int64(len(pkt.Data))
+	}
+	for _, pkt := range pktWin.Packets {
+		total += int64(len(pkt.Data))
+	}
+	return total
 }
 
 // DecodeImageTrack opens streamIndex and decodes cues in [startMs, endMs) on

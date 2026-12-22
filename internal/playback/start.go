@@ -152,6 +152,9 @@ type Plan struct {
 	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
 	// Bitmap is the picture subtitles of this copy served as cues, by their track id to their stream index in it.
 	Bitmap map[string]int `json:"bitmap,omitempty"`
+	// SubtitleTracks are the ids of every subtitle the playback lists, in order, including a
+	// derived text track: a bitmap-cues ask for one not listed here is track-not-found.
+	SubtitleTracks []string `json:"subtitleTracks,omitempty"`
 	// Derived says the WebVTT is the text recognised from the image track WebVTT names.
 	Derived bool `json:"derived,omitempty"`
 	// Reencoded says the picture is an encode, not the film's own. The history
@@ -1054,8 +1057,12 @@ func planOf(chosen candidate, started Started) Plan {
 			plan.Revision = besidePlanRevision
 		}
 	}
-	if len(chosen.bitmap) > 0 {
+	if chosen.bitmap != nil {
 		plan.Revision, plan.CopyID, plan.Bitmap = planRevision, chosen.copy.ID, chosen.bitmap
+		plan.SubtitleTracks = make([]string, len(started.Subtitles))
+		for at, sent := range started.Subtitles {
+			plan.SubtitleTracks[at] = sent.TrackID
+		}
 	}
 	converted := chosen.conversion
 	if converted == nil {

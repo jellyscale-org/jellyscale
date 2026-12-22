@@ -993,6 +993,7 @@
           "device.hls",
           "device.cannotPlay.picture",
           "device.cannotPlay.reason",
+          "device.subtitles",
           "audioTrackId",
           "subtitleTrackId",
           "renditionId",

@@ -105,7 +105,7 @@ func TestDecodedObjectBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := ImageTrackReader{track: library.ImageTrack{Codec: tc.codec}, useCached: true, cachedPackets: tc.packets}
 			size := len(tc.packets) * tc.objects * (tc.pixels + 24*tc.entries + 128)
-			win, err := reader.decode(t.Context(), 0, BitmapWindowMs, size)
+			win, err := reader.decode(t.Context(), 0, BitmapWindowMs, size, 0)
 			if err != nil || len(win.Cues) != len(tc.packets) {
 				t.Fatalf("exact budget: %d cues, err=%v, want %d cues", len(win.Cues), err, len(tc.packets))
 			}
@@ -119,11 +119,58 @@ func TestDecodedObjectBudget(t *testing.T) {
 					}
 				}
 			}
-			win, err = reader.decode(t.Context(), 0, BitmapWindowMs, size-1)
+			win, err = reader.decode(t.Context(), 0, BitmapWindowMs, size-1, 0)
 			if !errors.Is(err, ErrDecodedBudgetExceeded) || win.Cues != nil {
 				t.Fatalf("one byte over: %d cues, err=%v, want nil cues and ErrDecodedBudgetExceeded", len(win.Cues), err)
 			}
 		})
+	}
+}
+
+func TestDecodeWindowFitsWorkerSlot(t *testing.T) {
+	// Each padded one-colour product costs 1 MiB, so the slot arithmetic is exact bytes.
+	const w, h = 1064, 985
+	data := solidPGS(w, h, 2)
+	retained := int64(len(data))
+	reserve := int64(max(maxPGSDecoderBytes, maxDVBDecoderBytes))
+	reader := ImageTrackReader{track: library.ImageTrack{Codec: "pgs"}, useCached: true, cachedPackets: []library.ImagePacket{{Data: data}}}
+
+	// The slot must hold the retained packets, the decoder reserve and both pictures.
+	reader.slotBytes = retained + reserve + 2<<20
+	win, err := reader.DecodeWindow(t.Context(), 0, BitmapWindowMs)
+	if err != nil || len(win.Cues) != 1 || len(win.Cues[0].Objects) != 2 {
+		t.Fatalf("exact slot: %d cues, err=%v, want 1 cue of 2 objects", len(win.Cues), err)
+	}
+	reader.slotBytes--
+	win, err = reader.DecodeWindow(t.Context(), 0, BitmapWindowMs)
+	if !errors.Is(err, ErrDecodedBudgetExceeded) || win.Cues != nil {
+		t.Fatalf("one byte over the slot: %d cues, err=%v, want no cues and ErrDecodedBudgetExceeded", len(win.Cues), err)
+	}
+	// The whole-track decode keeps its own budget and is not held to a window slot.
+	win, err = reader.DecodeAll(t.Context())
+	if err != nil || len(win.Cues) != 1 || len(win.Cues[0].Objects) != 2 {
+		t.Fatalf("whole track under a small slot: %d cues, err=%v, want 1 cue of 2 objects", len(win.Cues), err)
+	}
+	// A slot with nothing left after packets and reserve refuses before decoding.
+	reader.slotBytes = retained + reserve
+	if win, err = reader.DecodeWindow(t.Context(), 0, BitmapWindowMs); !errors.Is(err, ErrDecodedBudgetExceeded) || win.Cues != nil {
+		t.Fatalf("slot without room for pictures: %d cues, err=%v, want ErrDecodedBudgetExceeded", len(win.Cues), err)
+	}
+}
+
+func TestDecodeWindowSlotCountsRangedPackets(t *testing.T) {
+	// Ranged reads keep only this window's packets, including its lookback context.
+	const w, h = 1064, 985
+	contextPkt := library.ImagePacket{PtsMs: 0, Data: solidPGS(w, h, 1)}
+	windowPkt := library.ImagePacket{PtsMs: 1000, Data: solidPGS(w, h, 2)}
+	retained := int64(len(contextPkt.Data) + len(windowPkt.Data))
+	reserve := int64(max(maxPGSDecoderBytes, maxDVBDecoderBytes))
+	reader := ImageTrackReader{track: library.ImageTrack{Codec: "pgs"}, slotBytes: retained + reserve + 2<<20}
+	pktWin := library.ImagePacketWindow{Context: []library.ImagePacket{contextPkt}, Packets: []library.ImagePacket{windowPkt}}
+	// The decode path calls ReadImageWindow for a ranged reader; the helper is the
+	// exact quantity the slot subtracts, so check it on that window directly.
+	if got := retainedPacketBytes(&reader, pktWin); got != retained {
+		t.Fatalf("retained ranged packets: %d bytes, want %d", got, retained)
 	}
 }
 

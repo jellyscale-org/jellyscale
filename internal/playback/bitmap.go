@@ -10,7 +10,7 @@ func bitmapTracks(device Device, version collection.Version, copy collection.Cop
 	if !device.drawsBitmapCues() {
 		return nil
 	}
-	var cues map[string]int
+	cues := map[string]int{}
 	for _, track := range version.Tracks {
 		if track.Kind != "subtitle" || !track.Image || track.Beside {
 			continue
@@ -18,9 +18,6 @@ func bitmapTracks(device Device, version collection.Version, copy collection.Cop
 		stream, ok := copyTrack(copy, track)
 		if !ok || !stream.Image || stream.Unreadable {
 			continue
-		}
-		if cues == nil {
-			cues = map[string]int{}
 		}
 		cues[track.ID] = stream.Index
 	}

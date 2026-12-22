@@ -2,14 +2,12 @@ package contract
 
 import (
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 )
 
 // fixtureCase is one row of cases.json: a request an app makes, the answer file
@@ -190,39 +188,18 @@ func cueClockMs(t *testing.T, answer playAnswer, player string, positionMs int64
 	return 0
 }
 
-// servedBitmapOperations is the contract as it joins once a server serves the
-// bitmap operations: the published fragments, the bundle's operations beside
-// them, a handler for each, and the declaration listed in startPlayback's
-// optional fields.
-func servedBitmapOperations(t *testing.T) (*joined, map[string]any) {
+// publishedContract is the contract the published fragments join, and its document.
+func publishedContract(t *testing.T) (*joined, map[string]any) {
 	t.Helper()
-	source := fstest.MapFS{}
-	names, err := fs.Glob(fragments, "v1/*.json")
+	published, err := join(fragments)
 	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
-		data, err := fs.ReadFile(fragments, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		source[name] = &fstest.MapFile{Data: data}
-	}
-	source["v1/bitmap.json"] = &fstest.MapFile{Data: fixtureFile(t, "bitmap-operations.json")}
-	withStartPlaybackField(t, source, "device.subtitles")
-	for _, id := range []string{"getPlaybackBitmapManifest", "getPlaybackBitmapWindow"} {
-		register(id, func(*Server, http.ResponseWriter, *http.Request, map[string]string) {})
-		t.Cleanup(func() { delete(handlers, id) })
-	}
-	served, err := join(source)
-	if err != nil {
-		t.Fatalf("the bitmap operations do not join once served: %v", err)
+		t.Fatalf("the published fragments do not join: %v", err)
 	}
 	var document map[string]any
-	if err := json.Unmarshal(served.document, &document); err != nil {
+	if err := json.Unmarshal(published.document, &document); err != nil {
 		t.Fatal(err)
 	}
-	return served, document
+	return published, document
 }
 
 // at is the value under the keys, each an object's.
@@ -241,8 +218,8 @@ func at(t *testing.T, value any, keys ...string) any {
 
 // The two operations answer the paths an app is given, and only those: each is
 // a stream operation a playback link opens, and no other operation matches.
-func TestBitmapOperationsJoinAndRouteOnceServed(t *testing.T) {
-	served, _ := servedBitmapOperations(t)
+func TestBitmapOperationsAnswerTheirPathsAlone(t *testing.T) {
+	served, _ := publishedContract(t)
 	const playback = "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/"
 	for _, want := range []struct{ id, path, window string }{
 		{"getPlaybackBitmapManifest", playback + "manifest.json", ""},
@@ -274,7 +251,7 @@ func TestBitmapOperationsJoinAndRouteOnceServed(t *testing.T) {
 // The examples in the operations are the fixture files, so an app reading the
 // contract and an app reading the bundle see the same manifests.
 func TestBitmapOperationExamplesAreTheFixtureManifests(t *testing.T) {
-	_, document := servedBitmapOperations(t)
+	_, document := publishedContract(t)
 	const manifest = "/api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json"
 	for example, file := range map[string]string{"complete": "bitmap/sd/manifest.json", "progressive": "bitmap/sd/manifest-progressive.json"} {
 		got := at(t, document, "paths", manifest, "get", "responses", "200", "content", "application/json", "examples", example, "value")
@@ -291,8 +268,8 @@ func TestBitmapOperationExamplesAreTheFixtureManifests(t *testing.T) {
 // An app decides to send the declaration from the identity answer. The bundle's
 // example of it names only the optional fields and operations the gate concerns,
 // and each is one the joined contract has.
-func TestIdentityExampleIsWhatAServingServerPublishes(t *testing.T) {
-	served, _ := servedBitmapOperations(t)
+func TestIdentityExampleIsWhatThisServerPublishes(t *testing.T) {
+	served, _ := publishedContract(t)
 	var identity struct {
 		Service  string `json:"service"`
 		Release  string `json:"release"`
@@ -334,7 +311,7 @@ func TestIdentityExampleIsWhatAServingServerPublishes(t *testing.T) {
 // and action the reason has, listed for the operation, with a Retry-After where
 // the wait will pass.
 func TestRefusalFixturesMatchThePublishedReasons(t *testing.T) {
-	served, document := servedBitmapOperations(t)
+	served, document := publishedContract(t)
 	entries, err := os.ReadDir(subtitleFixtures)
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
@@ -17,19 +18,21 @@ import (
 )
 
 // The reader runs in a subtitle slot of 100 MiB. A window's pictures are at most 64 MiB
-// (subtitles.MaxWindowDecodedBytes) and their decoder holds at most 16 MiB, beside the packets
-// restored for the window, so those packets (a window's, or a stored track's read whole) are at
-// most 16 MiB: 96 MiB together. The ranges fetched for a window (up to 64 MiB) are held beside
-// the packets restored from them, 80 MiB, before any picture is decoded, and a stored track
-// is held as its file, up to 64 MiB, beside its packets while it is parsed.
+// (subtitles.MaxWindowDecodedBytes), their decoder holds at most 16 MiB and the packets
+// restored for the window at most 16 MiB: 96 MiB together. The ranges fetched for a window
+// (up to 64 MiB) are held beside the packets restored from them, 80 MiB, before any picture
+// is decoded. A stored track is streamed from the store, holding no file bytes, and one
+// without an index restores at most 64 MiB of packets in all; the reader then also keeps the
+// retained packets inside the slot when it decodes a window (see subtitles.ImageTrackOptions).
 const (
-	mkvMaxRangeConcurrency   = 8
-	mkvMaxRangeGap           = 64 << 10 // 64 KiB coalescing gap
-	mkvMaxRangeSpan          = 4 << 20  // 4 MiB maximum coalesced span
-	mkvInitialBlockWindow    = 16 << 10 // 16 KiB initial block read (fits most subtitle blocks in 1 pass)
-	mkvMaxBlockBytes         = 4 << 20  // 4 MiB cap on raw or zlib-decompressed subtitle block payload
-	mkvMaxWindowReadBytes    = 64 << 20 // bytes fetched per window
-	mkvMaxWindowPayloadBytes = 16 << 20 // restored packet bytes per window, including lookback
+	mkvMaxRangeConcurrency       = 8
+	mkvMaxRangeGap               = 64 << 10 // 64 KiB coalescing gap
+	mkvMaxRangeSpan              = 4 << 20  // 4 MiB maximum coalesced span
+	mkvInitialBlockWindow        = 16 << 10 // 16 KiB initial block read (fits most subtitle blocks in 1 pass)
+	mkvMaxBlockBytes             = 4 << 20  // 4 MiB cap on raw or zlib-decompressed subtitle block payload
+	mkvMaxWindowReadBytes        = 64 << 20 // bytes fetched per window
+	mkvMaxWindowPayloadBytes     = 16 << 20 // restored packet bytes per window, including lookback
+	mkvMaxSequentialPayloadBytes = 64 << 20 // restored packet bytes in all for a stored track without an index
 	// MaxImageLookbackPackets bounds how many preceding packets are scanned when
 	// the first packet in a window continues an earlier PGS or DVB display set.
 	MaxImageLookbackPackets = 64
@@ -481,6 +484,12 @@ func newWindowReadBudget() windowReadBudget {
 	return windowReadBudget{readRemaining: mkvMaxWindowReadBytes, payloadRemaining: mkvMaxWindowPayloadBytes}
 }
 
+// newSequentialReadBudget bounds the packets restored from a stored track read from its
+// start, without an index: 64 MiB in all, apart from a window's 16 MiB.
+func newSequentialReadBudget() windowReadBudget {
+	return windowReadBudget{payloadRemaining: mkvMaxSequentialPayloadBytes}
+}
+
 func (b *windowReadBudget) restore(t ImageTrack, frame []byte) ([]byte, error) {
 	data, err := t.decompressFrame(frame)
 	if err != nil {
@@ -635,8 +644,10 @@ func (t ImageTrack) decompressFrame(frame []byte) ([]byte, error) {
 // ReadStoredImagePackets reads all packets of a single-track stored Matroska
 // subtitle asset (written by subtitles.FillImages). When the stored file has
 // usable Cues with relative positions it uses ReadImageWindow; otherwise it
-// walks the small single-track Matroska clusters sequentially so every packet
-// is returned even if the muxer omitted CueRelativePosition or Cues.
+// streams the single-track Matroska file once from its start without holding
+// the file in memory, restoring at most 64 MiB of packets in all for the track
+// (mkvMaxSequentialPayloadBytes). A stored track that holds more restored
+// packets or more than 64 MiB of file is refused with ErrBlockTooLarge.
 func ReadStoredImagePackets(ctx context.Context, s store.Store, key string, size int64) (ImageTrack, []ImagePacket, error) {
 	if size > maxStoredTrackBytes {
 		return ImageTrack{}, nil, fmt.Errorf("%w: stored image track is %d bytes", ErrBlockTooLarge, size)
@@ -651,159 +662,446 @@ func ReadStoredImagePackets(ctx context.Context, s store.Store, key string, size
 			return ImageTrack{}, nil, winErr
 		}
 	}
-	// Sequential fallback on the small single-track Matroska asset.
+	// Sequential fallback on the single-track Matroska asset, streamed from the store.
 	body, _, err := s.Open(ctx, key, 0, "")
 	if err != nil {
 		return ImageTrack{}, nil, err
 	}
 	defer body.Close()
-	data, err := io.ReadAll(io.LimitReader(body, maxStoredTrackBytes+1))
+	limited := &storedTrackCapReader{r: body, max: maxStoredTrackBytes}
+	br := bufio.NewReaderSize(limited, 64<<10)
+	track, packets, parseErr := parseSingleTrackMKVReader(ctx, br)
+	if errors.Is(limited.err, ErrBlockTooLarge) {
+		return ImageTrack{}, nil, fmt.Errorf("%w: stored image track exceeds %d bytes", ErrBlockTooLarge, maxStoredTrackBytes)
+	}
+	if errors.Is(parseErr, ErrBlockTooLarge) {
+		return ImageTrack{}, nil, parseErr
+	}
+	// A file that claimed a different size than its Stat still must be detected as oversized,
+	// even when the parser stopped at a damaged header before reading it all.
+	if _, err := io.Copy(io.Discard, limited); err != nil {
+		if errors.Is(err, ErrBlockTooLarge) {
+			return ImageTrack{}, nil, fmt.Errorf("%w: stored image track exceeds %d bytes", ErrBlockTooLarge, maxStoredTrackBytes)
+		}
+		return ImageTrack{}, nil, err
+	}
+	if parseErr != nil {
+		return ImageTrack{}, nil, parseErr
+	}
+	return track, packets, nil
+}
+
+// storedTrackCapReader enforces max bytes from the store even when Stat underreports.
+type storedTrackCapReader struct {
+	r    io.Reader
+	max  int64
+	read int64
+	err  error
+}
+
+func (c *storedTrackCapReader) Read(p []byte) (int, error) {
+	if c.err != nil {
+		return 0, c.err
+	}
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.read += int64(n)
+		if c.read > c.max {
+			c.err = fmt.Errorf("%w: stored image track exceeds %d bytes", ErrBlockTooLarge, c.max)
+			return 0, c.err
+		}
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		c.err = err
+	}
+	return n, err
+}
+
+// parseSingleTrackMKV parses a single-track Matroska file held in memory. The store
+// path streams the same parse (parseSingleTrackMKVReader) so file bytes are never all held.
+func parseSingleTrackMKV(data []byte) (ImageTrack, []ImagePacket, error) {
+	return parseSingleTrackMKVReader(context.Background(), bufio.NewReaderSize(bytes.NewReader(data), 64<<10))
+}
+
+// storedMKVParser parses a single-track stored Matroska file one element at a time.
+type storedMKVParser struct {
+	ctx      context.Context
+	br       *bufio.Reader
+	budget   windowReadBudget
+	unit     int64
+	track    ImageTrack
+	trackNum uint64
+	packets  []ImagePacket
+}
+
+func parseSingleTrackMKVReader(ctx context.Context, br *bufio.Reader) (ImageTrack, []ImagePacket, error) {
+	p := &storedMKVParser{ctx: ctx, br: br, budget: newSequentialReadBudget(), unit: 1_000_000}
+	return p.parse()
+}
+
+// readMKVElementHeader reads the next element's ID and body size without consuming the body.
+func readMKVElementHeader(br *bufio.Reader) (id uint32, header, size int64, ok bool, err error) {
+	first, err := br.Peek(1)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return 0, 0, 0, false, nil
+		}
+		return 0, 0, 0, false, err
+	}
+	idLen := 1
+	for mask := byte(0x80); idLen <= 4 && first[0]&mask == 0; mask >>= 1 {
+		idLen++
+	}
+	if idLen > 4 {
+		return 0, 0, 0, false, nil
+	}
+	head, err := br.Peek(idLen + 1)
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, 0, 0, false, nil
+		}
+		return 0, 0, 0, false, err
+	}
+	sizeLen := 1
+	for mask := byte(0x80); sizeLen <= 8 && head[idLen]&mask == 0; mask >>= 1 {
+		sizeLen++
+	}
+	if sizeLen > 8 {
+		return 0, 0, 0, false, nil
+	}
+	head, err = br.Peek(idLen + sizeLen)
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, 0, 0, false, nil
+		}
+		return 0, 0, 0, false, err
+	}
+	for _, c := range head[:idLen] {
+		id = id<<8 | uint32(c)
+	}
+	value := uint64(head[idLen]) & (0xFF >> sizeLen)
+	allOnes := value == 0xFF>>sizeLen
+	for _, c := range head[idLen+1 : idLen+sizeLen] {
+		value = value<<8 | uint64(c)
+		allOnes = allOnes && c == 0xFF
+	}
+	if allOnes || value > 1<<62 {
+		size = -1
+	} else {
+		size = int64(value)
+	}
+	header = int64(idLen + sizeLen)
+	if _, err := br.Discard(int(header)); err != nil {
+		return 0, 0, 0, false, err
+	}
+	return id, header, size, true, nil
+}
+
+func (p *storedMKVParser) readBody(size, limit int64, what string) ([]byte, error) {
+	if size < 0 || size > limit {
+		return nil, fmt.Errorf("%w: stored track %s is %d bytes", ErrBlockTooLarge, what, size)
+	}
+	body := make([]byte, size)
+	if _, err := io.ReadFull(p.br, body); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("%w: stored track is cut short in %s", ErrUnknownPicture, what)
+		}
+		return nil, err
+	}
+	return body, nil
+}
+
+func (p *storedMKVParser) skip(size int64, what string) error {
+	if size < 0 {
+		return fmt.Errorf("%w: stored track %s has unknown size", ErrUnknownPicture, what)
+	}
+	if _, err := io.CopyN(io.Discard, p.br, size); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%w: stored track is cut short in %s", ErrUnknownPicture, what)
+		}
+		return err
+	}
+	return nil
+}
+
+// storedClusterChildLimit bounds one SimpleBlock or BlockGroup element lookup while streaming.
+const storedClusterChildLimit = mkvMaxBlockBytes + (64 << 10)
+
+func (p *storedMKVParser) parse() (ImageTrack, []ImagePacket, error) {
+	id, header, size, ok, err := readMKVElementHeader(p.br)
 	if err != nil {
 		return ImageTrack{}, nil, err
 	}
-	if int64(len(data)) > maxStoredTrackBytes {
-		return ImageTrack{}, nil, fmt.Errorf("%w: stored image track exceeds %d bytes", ErrBlockTooLarge, maxStoredTrackBytes)
-	}
-	return parseSingleTrackMKV(data)
-}
-
-// parseSingleTrackMKV sequentially parses a single-track Matroska file's
-// Segment, Info, Tracks, and Clusters into an ImageTrack and its packets.
-func parseSingleTrackMKV(data []byte) (ImageTrack, []ImagePacket, error) {
-	id, header, size, ok := ebml(data)
-	if !ok || id != ebmlHeader || size < 0 || header+size > int64(len(data)) {
+	if !ok || id != ebmlHeader || size < 0 || header+size > maxStoredTrackBytes {
 		return ImageTrack{}, nil, fmt.Errorf("%w: stored track lacks EBML header", ErrUnknownPicture)
 	}
-	rest := data[header+size:]
-	id, segHdr, segSize, ok := ebml(rest)
+	if err := p.skip(size, "EBML header"); err != nil {
+		return ImageTrack{}, nil, err
+	}
+	id, _, segSize, ok, err := readMKVElementHeader(p.br)
+	if err != nil {
+		return ImageTrack{}, nil, err
+	}
 	if !ok || id != mkvSegment {
 		return ImageTrack{}, nil, fmt.Errorf("%w: stored track lacks Segment", ErrUnknownPicture)
 	}
-	seg := rest[segHdr:]
-	if segSize >= 0 && segSize < int64(len(seg)) {
-		seg = seg[:segSize]
-	}
 
-	unit := int64(1_000_000)
-	var track ImageTrack
-	var trackNum uint64
-	var packets []ImagePacket
-	budget := newWindowReadBudget()
-
-	for len(seg) > 0 {
-		elID, elHdr, elSize, ok := ebml(seg)
+	remaining := segSize
+	for remaining != 0 {
+		if p.ctx != nil && p.ctx.Err() != nil {
+			return ImageTrack{}, nil, p.ctx.Err()
+		}
+		id, header, size, ok, err := readMKVElementHeader(p.br)
+		if err != nil {
+			return ImageTrack{}, nil, err
+		}
+		if remaining > 0 {
+			if !ok || header > remaining {
+				return ImageTrack{}, nil, fmt.Errorf("%w: stored track Segment is cut short", ErrUnknownPicture)
+			}
+			remaining -= header
+		}
 		if !ok {
 			break
 		}
-		var elBody []byte
-		if elSize < 0 {
-			// Unknown-size Cluster runs until the next top-level Segment child or end.
-			elBody = seg[elHdr:]
-			seg = nil
-		} else {
-			if elHdr+elSize > int64(len(seg)) {
-				break
+		if size < 0 {
+			if id != mkvCluster || remaining > 0 {
+				return ImageTrack{}, nil, fmt.Errorf("%w: stored track Segment child has unknown size", ErrUnknownPicture)
 			}
-			elBody = seg[elHdr : elHdr+elSize]
-			seg = seg[elHdr+elSize:]
+			if err := p.parseCluster(0, true); err != nil {
+				return ImageTrack{}, nil, err
+			}
+			continue
 		}
-		switch elID {
+		if remaining > 0 && size > remaining {
+			return ImageTrack{}, nil, fmt.Errorf("%w: stored track Segment is cut short", ErrUnknownPicture)
+		}
+		switch id {
 		case mkvInfo:
-			ebmlChildren(elBody, func(cid uint32, val []byte) {
+			body, err := p.readBody(size, maxStoredTrackBytes, "Info")
+			if err != nil {
+				return ImageTrack{}, nil, err
+			}
+			ebmlChildren(body, func(cid uint32, val []byte) {
 				if cid == mkvTimecodeUnit {
 					if u := int64(ebmlUint(val)); u > 0 {
-						unit = u
+						p.unit = u
 					}
 				}
 			})
 		case mkvTracks:
-			ebmlChildren(elBody, func(cid uint32, entry []byte) {
-				if cid != mkvTrackEntry || trackNum != 0 {
-					return
-				}
-				var number, kind uint64
-				var codec string
-				cand := ImageTrack{Unit: unit / 100}
-				supported := true
-				ebmlChildren(entry, func(tid uint32, val []byte) {
-					switch tid {
-					case mkvTrackNumber:
-						number = ebmlUint(val)
-					case mkvTrackType:
-						kind = ebmlUint(val)
-					case mkvTrackCodec:
-						codec = imageCodecs[string(val)]
-					case mkvCodecPrivate:
-						if len(val) <= maxCodecPrivateBytes {
-							cand.CodecPrivate = bytes.Clone(val)
-						}
-					case mkvFlagForced:
-						cand.FlagForced = ebmlUint(val) != 0
-					case mkvEncodings:
-						supported = cand.compression(val)
-					}
-				})
-				if kind == mkvSubtitleTrack && codec != "" && supported {
-					cand.Codec = codec
-					track = cand
-					trackNum = number
-				}
-			})
-		case mkvCluster:
-			if trackNum == 0 {
-				continue
+			body, err := p.readBody(size, maxStoredTrackBytes, "Tracks")
+			if err != nil {
+				return ImageTrack{}, nil, err
 			}
-			track.Unit = unit / 100
-			clusterTime := int64(0)
-			for b := elBody; len(b) > 0; {
-				cid, ch, cs, ok := ebml(b)
-				if !ok || cs < 0 || ch+cs > int64(len(b)) {
-					break
-				}
-				child := b[ch : ch+cs]
-				b = b[ch+cs:]
-				switch cid {
-				case mkvClusterTimestamp:
-					clusterTime = int64(ebmlUint(child))
-				case mkvSimpleBlock:
-					pkt, match, err := parseClusterBlock(track, trackNum, clusterTime, child, -1, &budget)
-					if err != nil {
-						return ImageTrack{}, nil, err
-					}
-					if match {
-						packets = append(packets, pkt)
-					}
-				case mkvBlockGroup:
-					var blk []byte
-					durTicks := int64(-1)
-					ebmlChildren(child, func(gid uint32, gbody []byte) {
-						switch gid {
-						case mkvBlock:
-							if blk == nil {
-								blk = gbody
-							}
-						case mkvBlockDuration:
-							durTicks = int64(ebmlUint(gbody)) * track.Unit
-						}
-					})
-					if blk != nil {
-						pkt, match, err := parseClusterBlock(track, trackNum, clusterTime, blk, durTicks, &budget)
-						if err != nil {
-							return ImageTrack{}, nil, err
-						}
-						if match {
-							packets = append(packets, pkt)
-						}
-					}
-				}
+			p.parseTracks(body)
+		case mkvCluster:
+			if err := p.parseCluster(size, false); err != nil {
+				return ImageTrack{}, nil, err
+			}
+		default:
+			if err := p.skip(size, "Segment child"); err != nil {
+				return ImageTrack{}, nil, err
 			}
 		}
+		if remaining > 0 {
+			remaining -= size
+		}
 	}
-	if track.Codec == "" {
+	if p.track.Codec == "" {
 		return ImageTrack{}, nil, fmt.Errorf("%w: no image subtitle track found in stored file", ErrUnknownPicture)
 	}
-	track.Unit = unit / 100
-	return track, packets, nil
+	p.track.Unit = p.unit / 100
+	return p.track, p.packets, nil
+}
+
+func (p *storedMKVParser) parseTracks(body []byte) {
+	ebmlChildren(body, func(cid uint32, entry []byte) {
+		if cid != mkvTrackEntry || p.trackNum != 0 {
+			return
+		}
+		var number, kind uint64
+		var codec string
+		cand := ImageTrack{Unit: p.unit / 100}
+		supported := true
+		ebmlChildren(entry, func(tid uint32, val []byte) {
+			switch tid {
+			case mkvTrackNumber:
+				number = ebmlUint(val)
+			case mkvTrackType:
+				kind = ebmlUint(val)
+			case mkvTrackCodec:
+				codec = imageCodecs[string(val)]
+			case mkvCodecPrivate:
+				if len(val) <= maxCodecPrivateBytes {
+					cand.CodecPrivate = bytes.Clone(val)
+				}
+			case mkvFlagForced:
+				cand.FlagForced = ebmlUint(val) != 0
+			case mkvEncodings:
+				supported = cand.compression(val)
+			}
+		})
+		if kind == mkvSubtitleTrack && codec != "" && supported {
+			cand.Codec = codec
+			p.track = cand
+			p.trackNum = number
+		}
+	})
+}
+
+func isTopLevelElement(id uint32) bool {
+	switch id {
+	case mkvCluster, mkvInfo, mkvTracks, mkvCues, mkvSeekHead,
+		0x1254C367, // Tags
+		0x1043A770, // Chapters
+		0x1941A469: // Attachments
+		return true
+	}
+	return false
+}
+
+// atTopLevelElement reports whether the next bytes begin a Segment child, which ends
+// an unknown-size Cluster; EOF also ends one.
+func atTopLevelElement(br *bufio.Reader) (bool, error) {
+	first, err := br.Peek(1)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		return false, err
+	}
+	idLen := 1
+	for mask := byte(0x80); idLen <= 4 && first[0]&mask == 0; mask >>= 1 {
+		idLen++
+	}
+	if idLen > 4 {
+		return false, nil
+	}
+	head, err := br.Peek(idLen)
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return true, nil
+		}
+		return false, err
+	}
+	var id uint32
+	for _, c := range head[:idLen] {
+		id = id<<8 | uint32(c)
+	}
+	return isTopLevelElement(id), nil
+}
+
+func (p *storedMKVParser) parseCluster(size int64, unknown bool) error {
+	remaining := size
+	clusterTime := int64(0)
+	for unknown || remaining > 0 {
+		if unknown {
+			boundary, err := atTopLevelElement(p.br)
+			if err != nil {
+				return err
+			}
+			if boundary {
+				return nil
+			}
+		}
+		id, header, childSize, ok, err := readMKVElementHeader(p.br)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if unknown {
+				return nil
+			}
+			return fmt.Errorf("%w: stored track Cluster is cut short", ErrUnknownPicture)
+		}
+		if !unknown {
+			if header > remaining {
+				return fmt.Errorf("%w: stored track Cluster is cut short", ErrUnknownPicture)
+			}
+			remaining -= header
+		}
+		if childSize < 0 {
+			return fmt.Errorf("%w: stored track Cluster child has unknown size", ErrUnknownPicture)
+		}
+		if !unknown && childSize > remaining {
+			return fmt.Errorf("%w: stored track Cluster is cut short", ErrUnknownPicture)
+		}
+		finish := func() {
+			if !unknown {
+				remaining -= childSize
+			}
+		}
+		switch id {
+		case mkvClusterTimestamp:
+			body, err := p.readBody(childSize, 8, "Cluster Timestamp")
+			if err != nil {
+				return err
+			}
+			clusterTime = int64(ebmlUint(body))
+			finish()
+		case mkvSimpleBlock:
+			if p.trackNum == 0 {
+				if err := p.skip(childSize, "SimpleBlock"); err != nil {
+					return err
+				}
+				finish()
+				continue
+			}
+			body, err := p.readBody(childSize, storedClusterChildLimit, "SimpleBlock")
+			if err != nil {
+				return err
+			}
+			pkt, match, err := parseClusterBlock(p.track, p.trackNum, clusterTime, body, -1, &p.budget)
+			if err != nil {
+				return err
+			}
+			if match {
+				p.packets = append(p.packets, pkt)
+			}
+			finish()
+		case mkvBlockGroup:
+			if p.trackNum == 0 {
+				if err := p.skip(childSize, "BlockGroup"); err != nil {
+					return err
+				}
+				finish()
+				continue
+			}
+			body, err := p.readBody(childSize, storedClusterChildLimit, "BlockGroup")
+			if err != nil {
+				return err
+			}
+			var blk []byte
+			durTicks := int64(-1)
+			ebmlChildren(body, func(gid uint32, gbody []byte) {
+				switch gid {
+				case mkvBlock:
+					if blk == nil {
+						blk = gbody
+					}
+				case mkvBlockDuration:
+					durTicks = int64(ebmlUint(gbody)) * p.track.Unit
+				}
+			})
+			if blk != nil {
+				pkt, match, err := parseClusterBlock(p.track, p.trackNum, clusterTime, blk, durTicks, &p.budget)
+				if err != nil {
+					return err
+				}
+				if match {
+					p.packets = append(p.packets, pkt)
+				}
+			}
+			finish()
+		default:
+			if err := p.skip(childSize, "Cluster child"); err != nil {
+				return err
+			}
+			finish()
+		}
+	}
+	return nil
 }
 
 func parseClusterBlock(track ImageTrack, wantTrack uint64, clusterTime int64, block []byte, durTicks int64, budget *windowReadBudget) (ImagePacket, bool, error) {
