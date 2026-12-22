@@ -592,7 +592,9 @@ func TestAPrepareJobWritesThroughPreexistingSegmentsInOneRun(t *testing.T) {
 	location := r.location(t)
 	r.worker(t, func(w *Worker) { w.Prepare, w.Budget, w.SweepEvery = []string{location}, 1<<40, 200*time.Millisecond })
 	waitFor(t, "the prepare job to finish the whole rendition", 2*time.Minute, func() bool {
-		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()) == 1
+		ready := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()) == 1
+		active := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare AND spec_hash = $1 AND state IN ('queued', 'running')", made.Hash())
+		return ready && active == 0
 	})
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare AND spec_hash = $1", made.Hash()); n != 1 {
 		t.Errorf("%d prepare jobs ran across pre-existing segments, want 1", n)
