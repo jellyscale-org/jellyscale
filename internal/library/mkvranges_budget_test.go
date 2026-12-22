@@ -118,10 +118,10 @@ func TestMKVLookbackSharesWindowLimit(t *testing.T) {
 }
 
 func TestMKVInflatedWindowLimit(t *testing.T) {
-	// One byte of restored header per packet. Fifteen full blocks and
-	// one shorter block leave exactly one byte for lookback. Put the last
-	// block in a padded group so it needs the second range pass.
-	const count = (64 << 20) / mkvMaxBlockBytes
+	// One byte of restored header per packet. All but one of the blocks that fill
+	// the limit are full and one is shorter, leaving exactly one byte for lookback.
+	// Put the last block in a padded group so it needs the second range pass.
+	const count = mkvMaxWindowPayloadBytes / mkvMaxBlockBytes
 	full := zlibCompress(t, make([]byte, mkvMaxBlockBytes-1))
 	last := zlibCompress(t, make([]byte, mkvMaxBlockBytes-2))
 	for _, mode := range []string{"ranged", "memory", "sequential"} {
@@ -173,7 +173,7 @@ func TestMKVInflatedWindowLimit(t *testing.T) {
 				for _, pkt := range packets {
 					total += len(pkt.Data)
 				}
-				if err != nil || len(packets) != count+1 || total != 64<<20 {
+				if err != nil || len(packets) != count+1 || total != mkvMaxWindowPayloadBytes {
 					t.Fatalf("at cap: packets=%d bytes=%d err=%v", len(packets), total, err)
 				}
 			}

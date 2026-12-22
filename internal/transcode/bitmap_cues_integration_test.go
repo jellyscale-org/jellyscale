@@ -1,0 +1,452 @@
+//go:build integration
+
+package transcode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"jellyscale/internal/library"
+	"jellyscale/internal/store"
+	"jellyscale/internal/subtitles"
+	"jellyscale/internal/testenv"
+)
+
+var (
+	cueOne   = shown{start: 5_000, end: 9_000, window: 0, x: 660, y: 100, width: 600, height: 120}
+	cueTwo   = shown{start: 301_000, end: 305_000, window: 1, x: 660, y: 100, width: 600, height: 120}
+	cueThree = shown{start: 610_000, end: 614_000, window: 2, x: 660, y: 860, width: 600, height: 120}
+)
+
+// Twenty asks for one track's cues meet two workers that could each read them: the track is read
+// once, window by window in order, and each pack is stored before the manifest that lists it.
+func TestOneReadOfTheCuesForManyAsks(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	b.startWorker(t)
+	b.startWorker(t)
+	var asking sync.WaitGroup
+	for range 20 {
+		asking.Add(1)
+		go func() {
+			defer asking.Done()
+			if _, err := b.manifest(); err != nil && !errors.Is(err, ErrNotYetRead) {
+				t.Errorf("asking for the manifest: %v, want it or ErrNotYetRead", err)
+			}
+		}()
+	}
+	asking.Wait()
+	b.waitRead(t)
+
+	if got := b.puts.windows(t); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Errorf("the packs were stored in the order %v, want each of the three windows once, from the first", got)
+	}
+	if n := b.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'track'"); n != 1 {
+		t.Errorf("%d jobs read the track, want 1", n)
+	}
+	if state, attempts, permanent, reason := b.trackJob(t); state != "done" || attempts != 1 || permanent || reason != "" {
+		t.Errorf("the job is %s after %d attempts (permanent %v, %q), want done at the first", state, attempts, permanent, reason)
+	}
+	if unlisted := b.puts.unlistedPacks(); len(unlisted) != 0 {
+		t.Errorf("a manifest listed a pack that was not stored: %v", unlisted)
+	}
+	manifest, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShape(t, manifest, 3, []int{0, 1, 2}, true)
+	b.checkCues(t, manifest, []shown{cueOne, cueTwo, cueThree})
+}
+
+// A viewer who asks for a pack moves its window to the front of the job's reading, whichever the job
+// has read and however far it is into the film; the windows nobody asked for follow, from the first.
+func TestAPackAskedForIsReadNext(t *testing.T) {
+	t.Run("asked before the job runs", func(t *testing.T) {
+		b := newBitmapFilm(t, threeWindows)
+		// No worker yet, so what the asks say waits in the job's row. Window 1 is asked, then 2, then 1 again
+		// (twice, which changes nothing the second time).
+		for _, window := range []int{-1, 1, 2, 1, 1} {
+			var err error
+			if window < 0 {
+				_, err = b.manifest()
+			} else {
+				_, err = b.pack(window)
+			}
+			if !errors.Is(err, ErrNotYetRead) {
+				t.Fatalf("asking for window %d before it is read: %v, want ErrNotYetRead at once", window, err)
+			}
+		}
+		if got := b.wanted(t); !slices.Equal(got, []int32{2, 1}) {
+			t.Fatalf("the windows asked for, the last last, are %v, want [2 1]", got)
+		}
+		// An app asking for the window that is next already, as one that waits for it does every
+		// second, writes nothing: the row is the same version of itself after the ask.
+		const version = "SELECT xmin::text FROM subtitle_jobs WHERE kind = 'track'"
+		before := b.stringOf(t, version)
+		if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
+			t.Fatalf("asking again for window 1: %v, want ErrNotYetRead", err)
+		}
+		if after := b.stringOf(t, version); after != before {
+			t.Errorf("asking again for the window that is next wrote the job's row (version %s, was %s)", after, before)
+		}
+		b.startWorker(t)
+		b.waitRead(t)
+		if got := b.puts.windows(t); !slices.Equal(got, []int{1, 2, 0}) {
+			t.Errorf("the packs were stored in the order %v, want the one asked for last, the one before it, then the rest: [1 2 0]", got)
+		}
+		if got := b.wanted(t); len(got) != 0 {
+			t.Errorf("the job is done and still wants windows %v", got)
+		}
+	})
+
+	t.Run("asked while the job reads", func(t *testing.T) {
+		b := newBitmapFilm(t, threeWindows)
+		first, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		b.puts.before(func(ctx context.Context, key string) error {
+			if key == subtitles.BitmapWindowKey(b.src, b.track, 0) {
+				once.Do(func() { close(first) })
+				select { // The job is in the middle of window 0.
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		})
+		b.startWorker(t)
+		if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+			t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+		}
+		<-first
+		if _, err := b.pack(2); !errors.Is(err, ErrNotYetRead) {
+			t.Fatalf("asking for window 2 while the job reads window 0: %v, want ErrNotYetRead at once", err)
+		}
+		close(release)
+		b.waitRead(t)
+		if got := b.puts.windows(t); !slices.Equal(got, []int{0, 2, 1}) {
+			t.Errorf("the packs were stored in the order %v, want the window being read, the one asked for, then the rest: [0 2 1]", got)
+		}
+	})
+}
+
+// A pack the store lost is read again when a viewer asks for it, but not at every ask: a track the store keeps
+// losing costs a read in thirty seconds, as a failed text extraction does.
+func TestALostPackIsReadAgainWhenAsked(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitRead(t)
+	whole, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := b.pack(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.NewPosix(b.assets).Delete(context.Background(), subtitles.BitmapWindowKey(b.src, b.track, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("asking for the lost pack: %v, want ErrNotYetRead at once", err)
+	}
+	if state, attempts, _, _ := b.trackJob(t); state != "done" || attempts != 1 {
+		t.Errorf("the job is %s after %d attempts straight after its last read, want it left alone", state, attempts)
+	}
+	b.forgetFailures(t)
+	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("asking for the lost pack a while later: %v, want ErrNotYetRead at once", err)
+	}
+	b.waitRead(t)
+
+	if got := b.puts.windows(t); !slices.Equal(got, []int{0, 1, 2, 1}) {
+		t.Errorf("the packs were stored in the order %v, want only the lost one again: [0 1 2 1]", got)
+	}
+	if again, err := b.pack(1); err != nil || !slices.Equal(again, pack) {
+		t.Errorf("the pack read again is %d bytes (%v), want the %d bytes it was", len(again), err, len(pack))
+	}
+	if again, err := b.manifest(); err != nil || !reflect.DeepEqual(again, whole) {
+		t.Errorf("the manifest after the second read is %+v (%v), want the one before it %+v", again, err, whole)
+	}
+}
+
+// A read that fails midway has stored the windows it read, and the manifest that lists them is served. Its next
+// run, which an ask after thirty seconds starts, goes on from them and does not read them again.
+func TestAFailedReadGoesOnFromTheManifestItLeft(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	b.puts.before(func(_ context.Context, key string) error {
+		if key == subtitles.BitmapWindowKey(b.src, b.track, 1) {
+			return errors.New("the store went away")
+		}
+		return nil
+	})
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitJob(t, "failed")
+	state, attempts, permanent, reason := b.trackJob(t)
+	if state != "failed" || attempts != 1 || permanent || !strings.Contains(reason, "the store went away") {
+		t.Errorf("the job is %s after %d attempts (permanent %v, %q), want failed for the store's reason, not for good", state, attempts, permanent, reason)
+	}
+	partial, err := b.manifest()
+	if err != nil {
+		t.Fatalf("the manifest of the windows read before the failure: %v", err)
+	}
+	checkShape(t, partial, 3, []int{0}, false)
+	b.checkCues(t, partial, []shown{cueOne})
+
+	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("asking for a window the failed read did not store: %v, want ErrNotYetRead at once", err)
+	}
+	if state, attempts, _, _ := b.trackJob(t); state != "failed" || attempts != 1 {
+		t.Errorf("the job is %s after %d attempts straight after its failure, want it left alone", state, attempts)
+	}
+
+	b.puts.before(nil)
+	b.forgetFailures(t)
+	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("asking again a while later: %v, want ErrNotYetRead at once", err)
+	}
+	b.waitRead(t)
+	if got := b.puts.windows(t); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Errorf("the packs were stored in the order %v, want the first window once and the rest after the failure: [0 1 2]", got)
+	}
+	whole, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShape(t, whole, 3, []int{0, 1, 2}, true)
+	b.checkCues(t, whole, []shown{cueOne, cueTwo, cueThree})
+}
+
+// The cues are on the clock a viewer's player is set to by the file's start (cue time = time in the file less the
+// start the playback gives), whichever window that puts them in: a cue 301 s into the file of a film that starts
+// at 2 s is in the first window, and the second window, which nothing starts in, is a pack of nothing.
+func TestTheCuesAreOnTheCueClock(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	b.updateReadings(t, "start_ms = $1", int64(2000))
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitRead(t)
+	manifest, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShape(t, manifest, 3, []int{0, 1, 2}, true)
+	b.checkCues(t, manifest, []shown{
+		{start: 3_000, end: 7_000, window: 0, x: 660, y: 100, width: 600, height: 120},
+		{start: 299_000, end: 303_000, window: 0, x: 660, y: 100, width: 600, height: 120},
+		{start: 608_000, end: 612_000, window: 2, x: 660, y: 860, width: 600, height: 120},
+	})
+	if pack, err := b.pack(1); err != nil || len(pack) != 0 {
+		t.Errorf("the pack of the window no cue starts in is %d bytes (%v), want an empty pack that answers", len(pack), err)
+	}
+}
+
+// What is not one of the pinned copy's picture tracks, or is not the copy the playback was made for, or is
+// not a window of the film, is refused, and costs the workers nothing.
+func TestWhatIsNotAPictureTrackIsRefusedWithoutAJob(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	ctx := context.Background()
+	for _, index := range []int{0, 1, 3, 99} { // The film's video, its sound, and two that are none.
+		if _, err := b.stream.OpenBitmapManifest(ctx, b.spec.Item, b.src.ID, b.src.ETag, index); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("the manifest of track %d: %v, want ErrUnreadable", index, err)
+		}
+		if _, _, err := b.stream.OpenBitmapWindow(ctx, b.spec.Item, b.src.ID, b.src.ETag, index, 0); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("a pack of track %d: %v, want ErrUnreadable", index, err)
+		}
+	}
+	if _, err := b.stream.OpenBitmapManifest(ctx, b.spec.Item, b.src.ID, "another version", b.track); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("the manifest of a copy that is not the pinned one: %v, want ErrUnreadable", err)
+	}
+	for _, window := range []int{-1, 3, 1000} {
+		if _, _, err := b.stream.OpenBitmapWindow(ctx, b.spec.Item, b.src.ID, b.src.ETag, b.track, window); !errors.Is(err, ErrNoSuchWindow) {
+			t.Errorf("window %d of a film of three: %v, want ErrNoSuchWindow", window, err)
+		}
+	}
+	if n := b.count(t, "SELECT count(*) FROM subtitle_jobs"); n != 0 {
+		t.Errorf("%d jobs were queued by asks that were all refused", n)
+	}
+}
+
+// A film with no length has no window: its manifest is complete at once with nothing listed, and every window
+// asked for is refused.
+func TestAFilmWithNoLengthHasNoWindow(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	b.updateReadings(t, "length_ms = 0")
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitRead(t)
+	body, err := b.stream.OpenBitmapManifest(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("the manifest %s: %v", raw, err)
+	}
+	for field, want := range map[string]string{"windowCount": "0", "complete": "true", "readyWindows": "[]", "cues": "[]"} {
+		if string(fields[field]) != want {
+			t.Errorf("the manifest says %s %s, want %s: %s", field, fields[field], want, raw)
+		}
+	}
+	var manifest subtitles.BitmapManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Canvas != (subtitles.BitmapCanvas{Width: 1920, Height: 1080}) {
+		t.Errorf("the canvas is %+v, want the track's own: 1920x1080", manifest.Canvas)
+	}
+	if _, _, err := b.stream.OpenBitmapWindow(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 0); !errors.Is(err, ErrNoSuchWindow) {
+		t.Errorf("window 0 of a film with none: %v, want ErrNoSuchWindow", err)
+	}
+}
+
+// heavyCues are forty pictures of 1900x1000 in one window: more than a window may decode.
+var heavyCues = func() []testenv.Cue {
+	var cues []testenv.Cue
+	for i := range 40 {
+		start := 0.5 + 0.9*float64(i)
+		cues = append(cues, testenv.Cue{Start: start, End: start + 0.5, X: 10, Y: 10, W: 1900, H: 1000})
+	}
+	return cues
+}()
+
+// A window that holds more picture than a worker's slot may decode ends the job for good, because no later try
+// reads less: the viewer is told the track is unavailable, and the track is not read again.
+func TestAWindowOverTheDecodedLimitIsRefusedForGood(t *testing.T) {
+	b := newBitmapFilm(t, cueFilm{codec: "copy", seconds: 40, cues: heavyCues})
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitJob(t, "failed")
+	state, attempts, permanent, reason := b.trackJob(t)
+	if state != "failed" || attempts != 1 || !permanent || !strings.Contains(reason, subtitles.ErrDecodedBudgetExceeded.Error()) {
+		t.Errorf("the job is %s after %d attempts (permanent %v, %q), want failed for good for the decoded limit", state, attempts, permanent, reason)
+	}
+	for _, forgotten := range []bool{false, true} {
+		if forgotten {
+			b.forgetFailures(t)
+		}
+		if _, err := b.manifest(); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("the manifest of a track over the limit (failure forgotten %v): %v, want ErrUnreadable", forgotten, err)
+		}
+		if _, err := b.pack(0); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("a pack of a track over the limit (failure forgotten %v): %v, want ErrUnreadable", forgotten, err)
+		}
+	}
+	if state, attempts, _, _ := b.trackJob(t); state != "failed" || attempts != 1 {
+		t.Errorf("the job is %s after %d attempts, want it not queued again by the asks", state, attempts)
+	}
+	if got := b.puts.windows(t); len(got) != 0 {
+		t.Errorf("packs %v were stored for a window that could not be decoded", got)
+	}
+}
+
+// A film that is not a Matroska file with cue points (here MPEG-TS) is read from the track the film's image
+// job stores. The bitmap job does not hold a slot waiting for that job: it ends at once as a wait, which is no
+// fault (not for good, nothing in the operator's log is an error), and the next run after the image job has
+// stored the track reads it.
+func TestATrackOfAFilmWithoutCuePointsWaitsForItsStoredTrack(t *testing.T) {
+	b := newBitmapFilm(t, cueFilm{codec: "dvbsub", container: "ts", seconds: 40, cues: []testenv.Cue{top(12, 38)}})
+	var logs logBuffer
+	b.log = logs.logger()
+	release := make(chan struct{})
+	b.puts.before(func(ctx context.Context, key string) error {
+		if key != subtitles.ImageKey(b.src, b.track) {
+			return nil
+		}
+		select { // The image job has the track and has not stored it.
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	b.startWorker(t)
+
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitJob(t, "failed")
+	if state, attempts, permanent, reason := b.trackJob(t); permanent || attempts != 1 || !strings.Contains(reason, "image tracks are not stored yet") {
+		t.Errorf("the job is %s after %d attempts (permanent %v, %q), want a wait that is not for good", state, attempts, permanent, reason)
+	}
+	if n := b.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'images' AND state IN ('queued', 'running')"); n != 1 {
+		t.Errorf("%d image jobs are at work for the wait, want 1", n)
+	}
+	if text := logs.String(); !strings.Contains(text, "waits for the film's image tracks") || strings.Contains(text, "level=ERROR") {
+		t.Errorf("the operator's log is not one line that says the track waits, and no error:\n%s", text)
+	}
+
+	close(release)
+	b.waitStored(t, 1)
+	b.forgetFailures(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the ask after the track is stored: %v, want ErrNotYetRead", err)
+	}
+	b.waitRead(t)
+	manifest, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.WindowCount != 1 || !manifest.Complete || len(manifest.Cues) != 1 {
+		t.Fatalf("the manifest is %+v, want one window, complete, with the film's cue", manifest)
+	}
+	// The film's own clock starts a little after zero: the cue is as far into the film as it was made.
+	b.checkCues(t, manifest, []shown{{start: 12_000, end: 38_000, window: 0, x: 660, y: 100, width: 600, height: 120}})
+}
+
+// A film whose image track will not be stored, because the film cannot give it, is not waited for: the track
+// is the film's fault, for good.
+func TestATrackTheFilmCannotGiveIsRefusedForGood(t *testing.T) {
+	b := newBitmapFilm(t, cueFilm{codec: "dvbsub", container: "ts", seconds: 40, cues: []testenv.Cue{top(12, 38)}})
+	ctx := context.Background()
+	worker := &Worker{ID: uuid.NewString(), Pool: b.pool, Sources: &library.Sources{Pool: b.pool, Made: b.sources.Made}, Log: b.log}
+	job := subtitleJob{Key: subtitles.BitmapManifestKey(b.src, b.track), Kind: "track", Item: b.spec.Item, Source: b.src.ID, Index: b.track}
+	read := func() error {
+		return worker.storeBitmapCues(ctx, b.src, store.NewPosix(b.media), store.NewPosix(b.assets), job, b.log)
+	}
+
+	if err := read(); !errors.Is(err, errImagesPending) {
+		t.Fatalf("a film whose image job has not run: %v, want it pending", err)
+	}
+	for name, change := range map[string]struct {
+		set  string
+		want error
+	}{
+		"image job running":         {"state = 'running', permanent = false", errImagesPending},
+		"image job failed, retried": {"state = 'failed', permanent = false", errImagesPending},
+		"image job failed for good": {"state = 'failed', permanent = true", subtitles.ErrBadFile},
+		"image job left it out":     {"state = 'done', permanent = false, skipped = ARRAY[" + strconv.Itoa(b.track) + "]", subtitles.ErrBadFile},
+	} {
+		b.exec(t, "UPDATE subtitle_jobs SET "+change.set+" WHERE kind = 'images'")
+		if err := read(); !errors.Is(err, change.want) {
+			t.Errorf("%s: %v, want %v", name, err, change.want)
+		}
+	}
+}

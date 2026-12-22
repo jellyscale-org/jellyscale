@@ -16,6 +16,12 @@ import (
 	"jellyscale/internal/store"
 )
 
+// The reader runs in a subtitle slot of 100 MiB. A window's pictures are at most 64 MiB
+// (subtitles.MaxWindowDecodedBytes) and their decoder holds at most 16 MiB, beside the packets
+// restored for the window, so those packets (a window's, or a stored track's read whole) are at
+// most 16 MiB: 96 MiB together. The ranges fetched for a window (up to 64 MiB) are held beside
+// the packets restored from them, 80 MiB, before any picture is decoded, and a stored track
+// is held as its file, up to 64 MiB, beside its packets while it is parsed.
 const (
 	mkvMaxRangeConcurrency   = 8
 	mkvMaxRangeGap           = 64 << 10 // 64 KiB coalescing gap
@@ -23,11 +29,11 @@ const (
 	mkvInitialBlockWindow    = 16 << 10 // 16 KiB initial block read (fits most subtitle blocks in 1 pass)
 	mkvMaxBlockBytes         = 4 << 20  // 4 MiB cap on raw or zlib-decompressed subtitle block payload
 	mkvMaxWindowReadBytes    = 64 << 20 // bytes fetched per window
-	mkvMaxWindowPayloadBytes = 64 << 20 // restored packet bytes per window, including lookback
+	mkvMaxWindowPayloadBytes = 16 << 20 // restored packet bytes per window, including lookback
 	// MaxImageLookbackPackets bounds how many preceding packets are scanned when
 	// the first packet in a window continues an earlier PGS or DVB display set.
 	MaxImageLookbackPackets = 64
-	maxStoredTrackBytes     = 256 << 20
+	maxStoredTrackBytes     = 64 << 20
 	ticksPerMs              = 10_000
 )
 

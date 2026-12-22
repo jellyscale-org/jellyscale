@@ -537,6 +537,10 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		log.Error("image track extraction ran out of time: the film is not read again for its tracks before the retry time, and then only by a play of it",
 			"item", job.Item, "source", job.Source, "reason", err.Error(), "retry_not_before", retry.Format(time.RFC3339))
 		state, reason = "failed", err.Error()
+	case errors.Is(err, errImagesPending):
+		// Not a fault: the film's image tracks are being stored, and the next ask runs the job again.
+		log.Info("a picture subtitle track waits for the film's image tracks", "item", job.Item, "source", job.Source)
+		state, reason = "failed", err.Error()
 	case job.Kind == "chapters":
 		log.Error("chapter image job failed", "item", job.Item, "error", err)
 		state, reason = "failed", err.Error()
@@ -615,6 +619,9 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	}
 	if job.Key == subtitles.DerivedKey(source, job.Index) {
 		return w.deriveText(ctx, source, films, assets, job.Index, log)
+	}
+	if job.Key == subtitles.BitmapManifestKey(source, job.Index) {
+		return w.storeBitmapCues(ctx, source, films, assets, job, log)
 	}
 	if job.Key == subtitles.PassKey(source) {
 		if err := subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log); err != nil {
