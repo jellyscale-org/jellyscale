@@ -295,3 +295,25 @@ func TestHintsOnADefaultAudioOnlyPlayer(t *testing.T) {
 		t.Fatalf("the WebVTT offer is %+v, want the subtitle's stream index", trial)
 	}
 }
+
+// A bitmap-only app that refuses WebVTT skips a text track the player cannot
+// show and picks the playable track of its preferred language.
+func TestHintSubtitleSkipsUnplayableTextWhenAppRefusesWebVTT(t *testing.T) {
+	request, version, copy := pictureFixture()
+	version.Tracks[1] = collection.Track{ID: "list.1", Kind: "subtitle", Codec: "ass", Text: true, Language: "eng"}
+	copy.Reading.Tracks[1] = media.Track{Index: 2, Kind: "subtitle", Codec: "ass", Text: true}
+	version.Tracks = append(version.Tracks, collection.Track{ID: "list.5", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"})
+	copy.Reading.Tracks = append(copy.Reading.Tracks, media.Track{Index: 6, Kind: "subtitle", Codec: "subrip", Text: true})
+	request.Device.File.Subtitles = []string{"subrip"}
+	request.Device.Subtitles = LinkedSubtitles{ExternalBitmap: []string{bitmapCuesPNG}}
+	request.PreferredSubtitleLanguage = "eng"
+	each := assess(request, version, []collection.Copy{copy})
+	softPicks(request, &each)
+	if each.picks.subtitle.ID != "list.5" || each.hintWebVTT || each.webVTT != nil {
+		t.Fatalf("the hint picked %q with webVTT %v (hint %v), want list.5 without WebVTT",
+			each.picks.subtitle.ID, each.webVTT, each.hintWebVTT)
+	}
+	if started := answer(request, each, nil, 0); started.SelectedSubtitleTrackID != "list.5" {
+		t.Errorf("the Play answer selected %q, want list.5", started.SelectedSubtitleTrackID)
+	}
+}

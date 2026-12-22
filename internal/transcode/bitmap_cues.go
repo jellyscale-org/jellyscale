@@ -69,7 +69,7 @@ func (w *Worker) storeBitmapCues(ctx context.Context, source media.Source, films
 	case err != nil:
 		log.Warn("the stored cue manifest can't be read; the track is read again", "error", err)
 	case found:
-		run.canvas, run.forced, run.ready, run.cues, run.known = manifest.Canvas, manifest.Forced, manifest.ReadyWindows, manifest.Cues, true
+		run.canvas, run.forced, run.ready, run.cues = manifest.Canvas, manifest.Forced, manifest.ReadyWindows, manifest.Cues
 	}
 	if run.windows == 0 {
 		// A film with no length has no window to list; its canvas is still the track's own.
@@ -97,10 +97,12 @@ func (w *Worker) storeBitmapCues(ctx context.Context, source media.Source, films
 		if err := subtitles.WriteBitmapWindow(ctx, assets, source, job.Index, window, pack); err != nil {
 			return fromStore(source.AssetStoreURI, err)
 		}
-		if !run.known {
-			// The first window read gives the canvas and the forced flag, which later windows keep.
-			run.canvas, run.forced, run.known = decoded.Canvas, decoded.Forced, true
+		if decoded.CanvasKnown || run.canvas.Width <= 0 || run.canvas.Height <= 0 {
+			// A packet-less window's codec default is only a placeholder until
+			// a real canvas arrives from stream metadata or a later packet.
+			run.canvas = decoded.Canvas
 		}
+		run.forced = decoded.Forced
 		run.add(window, windowCues)
 		if err := run.store(ctx, assets, source, job.Index); err != nil {
 			return err
@@ -116,7 +118,6 @@ func (w *Worker) storeBitmapCues(ctx context.Context, source media.Source, films
 type bitmapRun struct {
 	windows  int
 	lengthMs int64
-	known    bool
 	canvas   subtitles.BitmapCanvas
 	forced   bool
 	ready    []int

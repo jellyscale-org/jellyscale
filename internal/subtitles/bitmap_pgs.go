@@ -42,11 +42,12 @@ type pgsObject struct {
 
 type pgsDecoder struct {
 	decodeBudget
-	canvas    BitmapCanvas
-	palettes  map[uint8]color.Palette
-	objects   map[uint16]*pgsObject
-	liveBytes int
-	lastComp  []pgsCompObj
+	canvas      BitmapCanvas
+	canvasKnown bool
+	palettes    map[uint8]color.Palette
+	objects     map[uint16]*pgsObject
+	liveBytes   int
+	lastComp    []pgsCompObj
 
 	// Pending state for the display set currently being parsed.
 	hasPCS        bool
@@ -70,9 +71,10 @@ func (d *pgsDecoder) dropObject(id uint16) {
 // decodePGSPackets decodes Matroska (or .sup) PGS packets in a window.
 // contextPackets warm the decoder's epoch state without emitting cues.
 // nextPtsMs is the timestamp of the next display set after windowPackets (-1 if none).
-func decodePGSPackets(contextPackets, windowPackets []library.ImagePacket, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
+func decodePGSPackets(contextPackets, windowPackets []library.ImagePacket, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, bool, error) {
 	dec := &pgsDecoder{
 		decodeBudget: budget,
+		canvasKnown:  fallbackCanvas.Width > 0 && fallbackCanvas.Height > 0,
 		palettes:     make(map[uint8]color.Palette),
 		objects:      make(map[uint16]*pgsObject),
 		defaultTrack: fallbackCanvas,
@@ -83,7 +85,7 @@ func decodePGSPackets(contextPackets, windowPackets []library.ImagePacket, nextP
 		emit := i == 1
 		for _, pkt := range packets {
 			if err := dec.feedPacket(pkt, emit); err != nil {
-				return nil, BitmapCanvas{}, err
+				return nil, BitmapCanvas{}, false, err
 			}
 		}
 	}
@@ -92,7 +94,7 @@ func decodePGSPackets(contextPackets, windowPackets []library.ImagePacket, nextP
 	if canvas.Width <= 0 || canvas.Height <= 0 {
 		canvas = fallbackCanvas
 	}
-	return dec.cues, canvas, nil
+	return dec.cues, canvas, dec.canvasKnown, nil
 }
 
 func (d *pgsDecoder) feedPacket(pkt library.ImagePacket, emit bool) error {
@@ -152,6 +154,7 @@ func (d *pgsDecoder) parsePCS(p []byte) {
 	h := int(binary.BigEndian.Uint16(p[2:4]))
 	if w > 0 && h > 0 && w <= MaxBitmapSide && h <= MaxBitmapSide {
 		d.canvas = BitmapCanvas{Width: w, Height: h}
+		d.canvasKnown = true
 	}
 	compState := p[7]
 	if compState == 0x80 {

@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -405,7 +408,6 @@ func TestATrackOfAFilmWithoutCuePointsWaitsForItsStoredTrack(t *testing.T) {
 
 	close(release)
 	b.waitStored(t, 1)
-	b.forgetFailures(t)
 	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
 		t.Fatalf("the ask after the track is stored: %v, want ErrNotYetRead", err)
 	}
@@ -448,5 +450,183 @@ func TestATrackTheFilmCannotGiveIsRefusedForGood(t *testing.T) {
 		if err := read(); !errors.Is(err, change.want) {
 			t.Errorf("%s: %v, want %v", name, err, change.want)
 		}
+	}
+}
+
+// A cue-less film whose images job has given up on the track is refused at
+// once, without waiting out the failed track job's failure memory.
+func TestACueLessFilmWhoseImagesJobGaveUpIsRefusedAtOnce(t *testing.T) {
+	b := newBitmapFilm(t, cueFilm{codec: "dvbsub", container: "ts", seconds: 40, cues: []testenv.Cue{top(12, 38)}})
+	release := make(chan struct{})
+	b.puts.before(func(ctx context.Context, key string) error {
+		if key != subtitles.ImageKey(b.src, b.track) {
+			return nil
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	b.startWorker(t)
+
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitJob(t, "failed")
+	waitFor(t, "the images job to run", time.Minute, func() bool {
+		return b.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'images' AND state = 'running'") == 1
+	})
+	if state, attempts, permanent, _ := b.trackJob(t); permanent || attempts != 1 || state != "failed" {
+		t.Fatalf("the track job is %s after %d attempts (permanent %v), want one waiting failure", state, attempts, permanent)
+	}
+	for name, update := range map[string]string{
+		"failed for good":    "state = 'failed', permanent = true, skipped = '{}'",
+		"left the track out": "state = 'done', permanent = false, skipped = ARRAY[" + strconv.Itoa(b.track) + "]",
+	} {
+		b.exec(t, "UPDATE subtitle_jobs SET "+update+", worker = NULL, lease_expires_at = NULL, ended_at = now() WHERE kind = 'images'")
+		if _, err := b.manifest(); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("%s: the manifest: %v, want ErrUnreadable at once", name, err)
+		}
+		if _, err := b.pack(0); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("%s: pack 0: %v, want ErrUnreadable at once", name, err)
+		}
+	}
+	if state, attempts, _, _ := b.trackJob(t); state != "failed" || attempts != 1 {
+		t.Errorf("the track job is %s after %d attempts, want it not queued again by the refused asks", state, attempts)
+	}
+}
+
+// pgsWithoutOpeningBlank drops the .sup display set at zero PGS fixtures put in
+// to keep ffmpeg's timestamps; a film copied with copyts then has no packets in
+// its early windows.
+func pgsWithoutOpeningBlank(t *testing.T, stream []byte) []byte {
+	t.Helper()
+	var out []byte
+	for at := 0; at < len(stream); {
+		if at+13 > len(stream) {
+			t.Fatalf("the PGS stream ends inside a packet header at byte %d", at)
+		}
+		pts := binary.BigEndian.Uint32(stream[at+2 : at+6])
+		size := int(binary.BigEndian.Uint16(stream[at+11 : at+13]))
+		end := at + 13 + size
+		if end > len(stream) {
+			t.Fatalf("the PGS packet at byte %d ends at %d past %d bytes", at, end, len(stream))
+		}
+		if pts != 0 {
+			out = append(out, stream[at:end]...)
+		}
+		at = end
+	}
+	return out
+}
+
+// The first window of a film can have no packet at all; its codec default
+// canvas is not authoritative when a later window's packets give the real one.
+func TestAnEmptyFirstWindowDoesNotLockTheCanvas(t *testing.T) {
+	cues := []testenv.Cue{
+		{Start: 305, End: 309, X: 100, Y: 100, W: 600, H: 120},
+		{Start: 610, End: 614, X: 100, Y: 400, W: 600, H: 120},
+	}
+	sup := pgsWithoutOpeningBlank(t, testenv.PGS(1280, 720, cues...))
+	b := newBitmapFilm(t, cueFilm{codec: "copy", seconds: 620, sup: sup, copyts: true})
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitRead(t)
+	manifest, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Canvas != (subtitles.BitmapCanvas{Width: 1280, Height: 720}) {
+		t.Errorf("the manifest canvas is %+v, want the packet-signalled 1280x720", manifest.Canvas)
+	}
+	if manifest.WindowCount != 3 || !manifest.Complete || !slices.Equal(manifest.ReadyWindows, []int{0, 1, 2}) {
+		t.Fatalf("the manifest has %d windows, ready %v, complete %v; want 3, [0 1 2], complete",
+			manifest.WindowCount, manifest.ReadyWindows, manifest.Complete)
+	}
+	b.checkCues(t, manifest, []shown{
+		{start: 305_000, end: 309_000, window: 1, x: 100, y: 100, width: 600, height: 120},
+		{start: 610_000, end: 614_000, window: 2, x: 100, y: 400, width: 600, height: 120},
+	})
+}
+
+// heavyLaterCues puts forty oversized pictures in window 1 after one small cue
+// in window 0, so window 0 is stored and window 1 fails for good.
+func heavyLaterCues() []testenv.Cue {
+	cues := []testenv.Cue{top(5, 9)}
+	for i := range 40 {
+		start := 300.5 + 0.9*float64(i)
+		cues = append(cues, testenv.Cue{Start: start, End: start + 0.5, X: 10, Y: 10, W: 1900, H: 1000})
+	}
+	return cues
+}
+
+// A stored partial manifest and the pack before it are refused when a later
+// window failed for good: the track is unavailable, not an endless partial.
+func TestAPartialManifestWithAForGoodFailureRefusesTheTrack(t *testing.T) {
+	b := newBitmapFilm(t, cueFilm{codec: "copy", seconds: 340, cues: heavyLaterCues()})
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitJob(t, "failed")
+	state, attempts, permanent, reason := b.trackJob(t)
+	if state != "failed" || attempts != 1 || !permanent || !strings.Contains(reason, subtitles.ErrDecodedBudgetExceeded.Error()) {
+		t.Fatalf("the job is %s after %d attempts (permanent %v, %q), want failed for good for the decoded limit", state, attempts, permanent, reason)
+	}
+	if got := b.puts.windows(t); !slices.Equal(got, []int{0}) {
+		t.Fatalf("the packs stored before the failure are %v, want only window 0", got)
+	}
+	for _, forgotten := range []bool{false, true} {
+		if forgotten {
+			b.forgetFailures(t)
+		}
+		if _, err := b.manifest(); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("the partial manifest with its job failed for good (failure forgotten %v): %v, want ErrUnreadable", forgotten, err)
+		}
+		if _, err := b.pack(0); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("the stored pack of window 0 (failure forgotten %v): %v, want ErrUnreadable", forgotten, err)
+		}
+	}
+	if state, attempts, _, _ := b.trackJob(t); state != "failed" || attempts != 1 {
+		t.Errorf("the job is %s after %d attempts, want it not queued again by the asks", state, attempts)
+	}
+}
+
+// Polling an incomplete manifest after a transient failure restarts the
+// stopped read once its failure memory has passed, without asking a pack.
+func TestAManifestPollRestartsAStoppedRead(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	var failing atomic.Bool
+	failing.Store(true)
+	b.puts.before(func(_ context.Context, key string) error {
+		if failing.Load() && key == subtitles.BitmapWindowKey(b.src, b.track, 1) {
+			return errors.New("the store went away")
+		}
+		return nil
+	})
+	b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("the first ask: %v, want ErrNotYetRead", err)
+	}
+	b.waitJob(t, "failed")
+	failing.Store(false)
+	b.forgetFailures(t)
+	partial, err := b.manifest()
+	if err != nil {
+		t.Fatalf("the partial manifest: %v", err)
+	}
+	checkShape(t, partial, 3, []int{0}, false)
+	b.waitRead(t)
+	whole, err := b.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShape(t, whole, 3, []int{0, 1, 2}, true)
+	if got := b.puts.windows(t); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Errorf("the packs were stored in the order %v, want the first once and the rest after the manifest poll: [0 1 2]", got)
 	}
 }

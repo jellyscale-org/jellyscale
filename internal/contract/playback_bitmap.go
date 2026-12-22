@@ -58,8 +58,8 @@ func (server *Server) sendBitmap(writer http.ResponseWriter, request *http.Reque
 	defer cancel()
 	send := &mediaWriter{ResponseWriter: writer, server: server, progress: server.deps.SendProgress, cancel: cancel}
 	defer send.finish()
-	server.links.startSend(link.PlaybackID, send)
-	defer server.links.endSend(link.PlaybackID, send)
+	// Bitmap asks are short polls and packs; they stay out of the media send cap
+	// so reading cues never cuts an active film or HLS stream.
 	go server.keepChecking(sending, secret, send)
 
 	body, size, err := open(sending)
@@ -68,6 +68,9 @@ func (server *Server) sendBitmap(writer http.ResponseWriter, request *http.Reque
 	}
 	switch {
 	case sending.Err() != nil:
+		// Cut before headers: answer a refusal, never a synthesized empty 200
+		// that a window endpoint would take as a valid pack of no cues.
+		server.refuse(writer, string(playback.Ended), "")
 		return
 	case err != nil:
 		server.refuseBitmap(writer, operation, err)

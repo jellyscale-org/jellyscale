@@ -70,8 +70,11 @@ type DecodedCue struct {
 // subtitle stream.
 type DecodedWindow struct {
 	Canvas BitmapCanvas
-	Forced bool
-	Cues   []DecodedCue
+	// CanvasKnown is set when Canvas came from stream metadata or a packet
+	// header (DDS, PCS, VobSub idx size), not a codec default.
+	CanvasKnown bool
+	Forced      bool
+	Cues        []DecodedCue
 }
 
 // BitmapManifest is the JSON manifest written to BitmapManifestKey and served

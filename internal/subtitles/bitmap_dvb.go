@@ -51,9 +51,10 @@ type dvbDecoder struct {
 	compPageID  uint16
 	ancPageID   uint16
 
-	canvas BitmapCanvas
-	winX   int
-	winY   int
+	canvas      BitmapCanvas
+	canvasKnown bool
+	winX        int
+	winY        int
 
 	cluts       map[uint8]*dvbCLUT
 	regions     map[uint8]*dvbRegion
@@ -69,14 +70,16 @@ type dvbDecoder struct {
 }
 
 // decodeDVBPackets decodes ETSI EN 300 743 DVB subtitle packets.
-func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
+func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, bool, error) {
 	canvas := fallbackCanvas
-	if canvas.Width <= 0 || canvas.Height <= 0 {
+	canvasKnown := canvas.Width > 0 && canvas.Height > 0
+	if !canvasKnown {
 		canvas = BitmapCanvas{Width: 720, Height: 576}
 	}
 	dec := &dvbDecoder{
 		decodeBudget: budget,
 		canvas:       canvas,
+		canvasKnown:  canvasKnown,
 		cluts:        make(map[uint8]*dvbCLUT),
 		regions:      make(map[uint8]*dvbRegion),
 	}
@@ -96,12 +99,12 @@ func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codec
 		emit := i == 1
 		for _, pkt := range packets {
 			if err := dec.feedPacket(pkt, emit); err != nil {
-				return nil, BitmapCanvas{}, err
+				return nil, BitmapCanvas{}, false, err
 			}
 		}
 	}
 	dec.finish(nextPtsMs, filmEndFileMs)
-	return dec.cues, dec.canvas, nil
+	return dec.cues, dec.canvas, dec.canvasKnown, nil
 }
 
 func (d *dvbDecoder) acceptsPage(pageID uint16, segType byte) bool {
@@ -175,6 +178,7 @@ func (d *dvbDecoder) parseDDS(p []byte) {
 	h := int(binary.BigEndian.Uint16(p[3:5])) + 1
 	if w > 0 && h > 0 && w <= MaxBitmapSide && h <= MaxBitmapSide {
 		d.canvas = BitmapCanvas{Width: w, Height: h}
+		d.canvasKnown = true
 	}
 	d.winX, d.winY = 0, 0
 	if p[0]&0x08 != 0 && len(p) >= 13 {

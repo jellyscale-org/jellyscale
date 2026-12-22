@@ -134,7 +134,7 @@ func preferredSubtitle(device Device, version collection.Version, defaultAudioID
 			continue
 		}
 		reason := unavailableBecause(device, version.ID, track, defaultAudioID)
-		if reason != "" && (reason != "player-cannot-show" || !track.Text) {
+		if reason != "" && (reason != "player-cannot-show" || !track.Text || device.refusesWebVTT()) {
 			continue
 		}
 		if best < 0 || priority < bestPriority {

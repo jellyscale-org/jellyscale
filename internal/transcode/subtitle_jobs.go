@@ -548,11 +548,16 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		log.Error("subtitle extraction failed", "error", err)
 		state, reason = "failed", err.Error()
 	}
+	// Waiting on the images job is not a failure: its row is made old enough for
+	// the next ask to queue it at once (enqueueJob's failureMemory).
+	imagesPending := errors.Is(err, errImagesPending)
 	if _, err := w.Pool.Exec(finish, `UPDATE subtitle_jobs SET state = $2, error = NULLIF(left($3, 500), ''), permanent = $5,
-			ended_at = CASE WHEN $2 = 'queued' THEN NULL ELSE now() END,
+			ended_at = CASE WHEN $2 = 'queued' THEN NULL
+				WHEN $6 THEN now() - make_interval(secs => $7)
+				ELSE now() END,
 			worker = CASE WHEN $2 = 'queued' THEN NULL ELSE worker END,
 			attempts = CASE WHEN $2 = 'queued' THEN attempts - 1 ELSE attempts END
-		WHERE key = $1 AND worker = $4 AND state = 'running'`, job.Key, state, reason, w.ID, state == "failed" && permanent); err != nil {
+		WHERE key = $1 AND worker = $4 AND state = 'running'`, job.Key, state, reason, w.ID, state == "failed" && permanent, imagesPending, (failureMemory + time.Second).Seconds()); err != nil {
 		log.Error("recording the end of a subtitle job failed", "error", err)
 	}
 	Notify(finish, w.Pool, subtitleHint)

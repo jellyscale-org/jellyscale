@@ -237,19 +237,24 @@ func ticksToMs(ticks int64) int64 {
 // or DVB display set, preceding context packets back to the nearest epoch start
 // are included in Context.
 func (t ImageTrack) ReadImageWindow(ctx context.Context, s store.Store, object store.Object, startMs, endMs int64) (ImagePacketWindow, error) {
+	return t.ReadImageRange(ctx, s, object, startMs, endMs, endMs <= 0)
+}
+
+// ReadImageRange reads the packets whose timestamps fall in [startMs, endMs) on
+// the file's clock, or through the end of the track when unbounded is set. Unlike
+// ReadImageWindow, a bounded end at or below zero is empty rather than unbounded,
+// so a negative file clock start cannot turn a window into the whole track.
+func (t ImageTrack) ReadImageRange(ctx context.Context, s store.Store, object store.Object, startMs, endMs int64, unbounded bool) (ImagePacketWindow, error) {
 	if len(t.Points) == 0 {
 		return ImagePacketWindow{NextPtsMs: -1}, nil
 	}
 	if !t.HasRelativePos && t.whole == nil {
 		return ImagePacketWindow{}, fmt.Errorf("%w: track lacks CueRelativePosition", ErrUnknownPicture)
 	}
-	lo := 0
-	if startMs > 0 {
-		startTicks := startMs * ticksPerMs
-		lo = sort.Search(len(t.Points), func(i int) bool { return t.Points[i][0] >= startTicks })
-	}
+	startTicks := startMs * ticksPerMs
+	lo := sort.Search(len(t.Points), func(i int) bool { return t.Points[i][0] >= startTicks })
 	hi := len(t.Points)
-	if endMs > 0 {
+	if !unbounded {
 		endTicks := endMs * ticksPerMs
 		hi = sort.Search(len(t.Points), func(i int) bool { return t.Points[i][0] >= endTicks })
 	}
@@ -642,27 +647,16 @@ func (t ImageTrack) decompressFrame(frame []byte) ([]byte, error) {
 }
 
 // ReadStoredImagePackets reads all packets of a single-track stored Matroska
-// subtitle asset (written by subtitles.FillImages). When the stored file has
-// usable Cues with relative positions it uses ReadImageWindow; otherwise it
-// streams the single-track Matroska file once from its start without holding
-// the file in memory, restoring at most 64 MiB of packets in all for the track
+// subtitle asset (written by subtitles.FillImages). It streams the single-track
+// Matroska file once from its start without holding the file in memory,
+// restoring at most 64 MiB of packets in all for the track
 // (mkvMaxSequentialPayloadBytes). A stored track that holds more restored
 // packets or more than 64 MiB of file is refused with ErrBlockTooLarge.
 func ReadStoredImagePackets(ctx context.Context, s store.Store, key string, size int64) (ImageTrack, []ImagePacket, error) {
 	if size > maxStoredTrackBytes {
 		return ImageTrack{}, nil, fmt.Errorf("%w: stored image track is %d bytes", ErrBlockTooLarge, size)
 	}
-	track, err := ReadStoredTrack(ctx, s, key, size)
-	if err == nil && track.HasRelativePos && len(track.Points) > 0 {
-		win, winErr := track.ReadImageWindow(ctx, s, store.Object{Key: key, Size: size}, 0, 0)
-		if winErr == nil {
-			return track, win.Packets, nil
-		}
-		if errors.Is(winErr, ErrBlockTooLarge) {
-			return ImageTrack{}, nil, winErr
-		}
-	}
-	// Sequential fallback on the single-track Matroska asset, streamed from the store.
+	// Sequential walk on the single-track Matroska asset, streamed from the store.
 	body, _, err := s.Open(ctx, key, 0, "")
 	if err != nil {
 		return ImageTrack{}, nil, err

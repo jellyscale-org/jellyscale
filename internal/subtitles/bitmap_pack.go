@@ -198,29 +198,26 @@ func canonicalImageCodec(codec string) string {
 }
 
 // DecodeWindow decodes every cue whose start lies in [startMs, endMs) on the
-// cue clock (0 = fileStartMs). When endMs <= 0, decodes through the end of the track.
-// More than MaxWindowDecodedBytes of estimated output, or more than the worker slot
-// leaves after the retained packets and the decoder reserve, returns
-// ErrDecodedBudgetExceeded and no cues.
+// cue clock (0 = fileStartMs). More than MaxWindowDecodedBytes of estimated
+// output, or more than the worker slot leaves after the retained packets and
+// the decoder reserve, returns ErrDecodedBudgetExceeded and no cues.
 func (r *ImageTrackReader) DecodeWindow(ctx context.Context, startMs, endMs int64) (DecodedWindow, error) {
-	return r.decode(ctx, startMs, endMs, MaxWindowDecodedBytes, r.slotBytes)
+	return r.decodeRange(ctx, startMs, endMs, MaxWindowDecodedBytes, r.slotBytes, false)
 }
 
 func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, limit int, slotBytes int64) (DecodedWindow, error) {
-	fileWinStart := int64(0)
-	if startMs > 0 {
-		fileWinStart = startMs + r.fileStartMs
-		// Widen VobSub packet selection backward by maxVobSubStartDelayMs so an
-		// SPU whose STA_DSP delay shifts its decoded StartMs across the window
-		// boundary is decoded and kept by normalizeCues rather than dropped.
-		if r.track.Codec == "vobsub" {
-			fileWinStart = max(0, fileWinStart-maxVobSubStartDelayMs)
-		}
+	return r.decodeRange(ctx, startMs, endMs, limit, slotBytes, endMs <= 0)
+}
+
+func (r *ImageTrackReader) decodeRange(ctx context.Context, startMs, endMs int64, limit int, slotBytes int64, unbounded bool) (DecodedWindow, error) {
+	fileWinStart := startMs + r.fileStartMs
+	// Widen VobSub packet selection backward by maxVobSubStartDelayMs so an
+	// SPU whose STA_DSP delay shifts its decoded StartMs across the window
+	// boundary is decoded and kept by normalizeCues rather than dropped.
+	if r.track.Codec == "vobsub" {
+		fileWinStart -= maxVobSubStartDelayMs
 	}
-	fileWinEnd := int64(0)
-	if endMs > 0 {
-		fileWinEnd = endMs + r.fileStartMs
-	}
+	fileWinEnd := endMs + r.fileStartMs
 	filmEndFileMs := int64(0)
 	if r.lengthMs > 0 {
 		filmEndFileMs = r.fileStartMs + r.lengthMs
@@ -229,9 +226,9 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 	var pktWin library.ImagePacketWindow
 	var err error
 	if r.useCached {
-		pktWin, err = sliceCachedPackets(r.track, r.cachedPackets, fileWinStart, fileWinEnd)
+		pktWin, err = sliceCachedPacketsBetween(r.track, r.cachedPackets, fileWinStart, fileWinEnd, unbounded)
 	} else {
-		pktWin, err = r.track.ReadImageWindow(ctx, r.store, r.object, fileWinStart, fileWinEnd)
+		pktWin, err = r.track.ReadImageRange(ctx, r.store, r.object, fileWinStart, fileWinEnd, unbounded)
 	}
 	if err != nil {
 		return DecodedWindow{}, err
@@ -249,13 +246,14 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 	budget := decodeBudget{remaining: limit, logger: r.logger}
 	var rawCues []DecodedCue
 	var canvas BitmapCanvas
+	var canvasKnown bool
 	switch r.track.Codec {
 	case "pgs":
-		rawCues, canvas, err = decodePGSPackets(pktWin.Context, pktWin.Packets, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
+		rawCues, canvas, canvasKnown, err = decodePGSPackets(pktWin.Context, pktWin.Packets, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
 	case "vobsub":
-		rawCues, canvas, err = decodeVobSubPackets(pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
+		rawCues, canvas, canvasKnown, err = decodeVobSubPackets(pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
 	case "dvb":
-		rawCues, canvas, err = decodeDVBPackets(pktWin.Context, pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
+		rawCues, canvas, canvasKnown, err = decodeDVBPackets(pktWin.Context, pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
 	default:
 		return DecodedWindow{}, fmt.Errorf("%w: unsupported image subtitle codec %q", library.ErrUnknownPicture, r.track.Codec)
 	}
@@ -268,9 +266,10 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 	}
 	cues := normalizeCues(rawCues, r.fileStartMs, max(startMs, 0), endMs)
 	return DecodedWindow{
-		Canvas: canvas,
-		Forced: r.trackForced,
-		Cues:   cues,
+		Canvas:      canvas,
+		CanvasKnown: canvasKnown,
+		Forced:      r.trackForced,
+		Cues:        cues,
 	}, nil
 }
 
@@ -278,7 +277,7 @@ func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, lim
 // More than MaxTrackDecodedBytes of estimated output returns ErrDecodedBudgetExceeded
 // and no cues.
 func (r *ImageTrackReader) DecodeAll(ctx context.Context) (DecodedWindow, error) {
-	return r.decode(ctx, 0, 0, MaxTrackDecodedBytes, 0)
+	return r.decodeRange(ctx, 0, 0, MaxTrackDecodedBytes, 0, true)
 }
 
 // retainedPacketBytes is the restored packet payload still held in memory while a
@@ -325,15 +324,16 @@ func defaultCanvasForCodec(codec string) BitmapCanvas {
 }
 
 func sliceCachedPackets(track library.ImageTrack, all []library.ImagePacket, fileStartMs, fileEndMs int64) (library.ImagePacketWindow, error) {
+	return sliceCachedPacketsBetween(track, all, fileStartMs, fileEndMs, fileEndMs <= 0)
+}
+
+func sliceCachedPacketsBetween(track library.ImageTrack, all []library.ImagePacket, fileStartMs, fileEndMs int64, unbounded bool) (library.ImagePacketWindow, error) {
 	if len(all) == 0 {
 		return library.ImagePacketWindow{NextPtsMs: -1}, nil
 	}
-	lo := 0
-	if fileStartMs > 0 {
-		lo = sort.Search(len(all), func(i int) bool { return all[i].PtsMs >= fileStartMs })
-	}
+	lo := sort.Search(len(all), func(i int) bool { return all[i].PtsMs >= fileStartMs })
 	hi := len(all)
-	if fileEndMs > 0 {
+	if !unbounded {
 		hi = sort.Search(len(all), func(i int) bool { return all[i].PtsMs >= fileEndMs })
 	}
 	if hi < lo {
