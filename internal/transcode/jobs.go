@@ -1021,7 +1021,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		var spec []byte
 		var queued bool
 		var memory, scratch int64
-		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, CASE WHEN cost IS NULL THEN spec END, memory, scratch
+		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, spec, memory, scratch
 			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec, &memory, &scratch)
 		if err != nil || !queued {
 			return err
@@ -1029,6 +1029,11 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		c, err := costOf(cost, spec)
 		if err != nil {
 			return err
+		}
+		var priced playback.Spec
+		class := ""
+		if err := json.Unmarshal(spec, &priced); err == nil {
+			class = priced.CapacityClass()
 		}
 		var copied, whole bool
 		var hash string
@@ -1040,7 +1045,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		if err != nil {
 			return err
 		}
-		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Memory: memory, Scratch: scratch}, true)
+		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Memory: memory, Scratch: scratch, Class: class}, true)
 		return err
 	})
 	if preempted {
@@ -1052,7 +1057,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 // capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
 func capOf(spec playback.Spec) (capJob, error) {
 	memory, scratch, err := spec.Price()
-	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch,
+	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch, Class: spec.CapacityClass(),
 		Decode: spec.GPUDecode, GPUCost: spec.GPUCost(spec.GPUDecode), RestartGPUCost: spec.RestartGPUCost(spec.GPUDecode)}, err
 }
 

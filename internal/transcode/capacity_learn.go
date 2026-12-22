@@ -54,6 +54,9 @@ type learnJob struct {
 	// Provisional: the job's price is a guess for a source nobody measured, so its speed would
 	// teach the worker more than it holds. The sample is void.
 	Provisional bool
+	// Class is the kind of re-encode (playback.Spec.CapacityClass): its speed teaches
+	// that class's rating. Empty for a copy or a kind that has no class.
+	Class string
 	// Busiest is the share of the window its busiest ffmpeg thread was runnable (on a CPU plus on a run queue); 0 when unread.
 	Busiest float64
 	// CPU is the seconds its ffmpeg spent on a CPU while it made Film seconds of film, since the sampler first saw that
@@ -466,6 +469,10 @@ func (e *capacityEstimator) confirmRise() {
 	e.pendingRise, e.confirmed = false, 0
 	e.gap, e.failedRises = e.firstGap, 0
 }
+
+// Hold keeps a timed rise waiting while another sample of the worker counts or the
+// worker's own extraction is in the window, as Observe holds its own figure's clock.
+func (e *capacityEstimator) Hold(at time.Time) { e.anchor = at }
 
 // Tick makes a timed rise if one is due: the figure is lowered, no sample has counted for the gap, so it returns to its
 // start for a job to test.

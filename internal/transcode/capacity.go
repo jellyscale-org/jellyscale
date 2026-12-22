@@ -59,6 +59,31 @@ type capNode struct {
 	// GPU is the set of decode profiles the worker found at start. Empty for a
 	// CPU-only worker or a row written before profiles were published.
 	GPU []string
+	// Classes are the per-class figures learned for the kinds of job a worker
+	// runs. Empty for a row written before class ratings existed; then Cores
+	// counts for every class.
+	Classes map[string]float64
+}
+
+// capacity is what the worker holds for a job of class: its learned figure for
+// that class, its start when the row has class figures but this class was never
+// published, or Cores for a row from before class ratings. A classed job is
+// never admitted above the worker's overall learned figure, so a mixed-class
+// sample that lowered only the overall figure still protects every class.
+func (n capNode) capacity(class string) float64 {
+	if class == "" {
+		return n.Cores
+	}
+	figure := n.Cores
+	if value, ok := n.Classes[class]; ok {
+		figure = value
+	} else if len(n.Classes) > 0 && n.Start > 0 {
+		figure = n.Start
+	}
+	if n.Cores > 0 {
+		figure = min(figure, n.Cores)
+	}
+	return figure
 }
 
 // canDecode says whether this worker found the profile a job needs.
@@ -107,6 +132,12 @@ type capJob struct {
 	// Prepare: a helper that makes a prepared rendition, which no viewer waits on. It never needs more than a whole
 	// worker, so a worker too small to keep it at real time still makes it, slower, when it has nothing else to do.
 	Prepare bool
+	// Class is the kind of re-encode (playback.Spec.CapacityClass) whose rating
+	// the worker's capacity for it is read from.
+	Class string
+	// Shared: the helper is charged only its share of its cost, kept on the row
+	// so every read counts a slow job's helper as a shared play's partner.
+	Shared bool
 }
 
 // costFor is what the job costs on this worker. A job whose profile this worker
@@ -156,7 +187,7 @@ func readCapacity(ctx context.Context, q interface {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
-	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers, memory_budget, scratch_budget, gpu_decode_profiles FROM transcode_nodes WHERE output_version = $1
+	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers, memory_budget, scratch_budget, gpu_decode_profiles, class_cores FROM transcode_nodes WHERE output_version = $1
 		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (`+c.Filter+`) ORDER BY id`,
 		version, liveTiming("counted").Seconds(), c.Self)
 	if err != nil {
@@ -173,7 +204,7 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared
 		FROM transcode_jobs WHERE output_version = $1
 			AND (`+queuedLiveSQL("", "$2", "$7")+`
 				OR (state = 'running' AND lease_expires_at > now()))
@@ -188,20 +219,22 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
 			return nil, nil, err
 		}
 		job.Decode = playback.DecodeProfile(gpuProfile)
-		if job.Decode != "" {
-			var priced playback.Spec
-			if err := json.Unmarshal(spec, &priced); err != nil {
-				return nil, nil, err
+		// A spec that does not decode is claimed and failed by the worker that
+		// takes it; it holds no GPU price or class here.
+		var priced playback.Spec
+		if err := json.Unmarshal(spec, &priced); err == nil {
+			job.Class = priced.CapacityClass()
+			if job.Decode != "" {
+				job.GPUCost = priced.GPUCost(job.Decode)
+				job.RestartGPUCost = priced.RestartGPUCost(job.Decode)
 			}
-			job.GPUCost = priced.GPUCost(job.Decode)
-			job.RestartGPUCost = priced.RestartGPUCost(job.Decode)
 		}
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {
@@ -215,7 +248,7 @@ func readCapacity(ctx context.Context, q interface {
 	// A helper of a play that runs on more than one worker needs only its share free. A prepare job is no share of
 	// a play: it holds its whole worker (need).
 	for i, j := range jobs {
-		jobs[i].Share = j.Helper && !j.Prepare && sharedSpec(nodes, jobs, j.Spec, j.Cost)
+		jobs[i].Share = j.Helper && !j.Prepare && (j.Shared || sharedSpec(nodes, jobs, j.Spec, j.Cost, j.Class))
 	}
 	return nodes, jobs, keepHelpers(ctx, q, jobs)
 }
@@ -280,6 +313,7 @@ type ledger struct {
 	nodes     []capNode
 	byID      map[string]capNode
 	cores     map[string]float64
+	used      map[string]float64
 	free      map[string]float64
 	copies    map[string]int
 	busy      map[string]int
@@ -293,7 +327,7 @@ type ledger struct {
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{}, noHelpers: map[string]bool{},
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{}, noHelpers: map[string]bool{},
 		memory: map[string]int64{}, scratch: map[string]int64{}, keepRunning: keep}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
@@ -323,8 +357,37 @@ func (l *ledger) need(worker string, job capJob) float64 {
 	return cost
 }
 
+// capacity is the worker's rating for the job's class.
+func (l *ledger) capacity(worker, class string) float64 {
+	return l.byID[worker].capacity(class)
+}
+
+// freeCores is the worker's class rating less the cores its jobs hold.
+func (l *ledger) freeCores(worker, class string) float64 {
+	return l.capacity(worker, class) - l.used[worker]
+}
+
+// freeFor is the room a job sees on a worker: its class rating less what is
+// held, or the whole-worker room a prepare job sees.
+func (l *ledger) freeFor(worker string, job capJob) float64 {
+	if job.Prepare {
+		return l.free[worker]
+	}
+	return l.freeCores(worker, job.Class)
+}
+
+// capacityFor is the worker capacity a job is counted against: the whole
+// worker's cores for a prepare job, else its class rating.
+func (l *ledger) capacityFor(worker string, job capJob) float64 {
+	if job.Prepare {
+		return l.cores[worker]
+	}
+	return l.capacity(worker, job.Class)
+}
+
 func (l *ledger) take(worker string, job capJob) {
-	l.free[worker] -= l.need(worker, job)
+	l.used[worker] += l.need(worker, job)
+	l.free[worker] = l.cores[worker] - l.used[worker]
 	l.memory[worker] -= job.Memory
 	l.scratch[worker] -= job.Scratch
 	l.busy[worker]++
@@ -341,7 +404,7 @@ func (l *ledger) fits(worker string, job capJob) bool {
 	if job.Share && !job.Helper && l.noHelpers[worker] {
 		return false
 	}
-	return l.free[worker] >= l.need(worker, job)-coresSlack && (!job.Copy || l.copies[worker] < copyBound) && l.budgetsFit(worker, job)
+	return l.freeFor(worker, job) >= l.need(worker, job)-coresSlack && (!job.Copy || l.copies[worker] < copyBound) && l.budgetsFit(worker, job)
 }
 
 // budgetsFit says whether the worker has the job's memory and scratch free.
@@ -356,7 +419,7 @@ func (l *ledger) place(job capJob) (string, bool) { return l.placeOff(job, nil) 
 func (l *ledger) placeOff(job capJob, barred map[string]bool) (string, bool) {
 	best := ""
 	for _, n := range l.nodes {
-		if !barred[n.ID] && l.fits(n.ID, job) && (best == "" || l.free[n.ID] > l.free[best]) {
+		if !barred[n.ID] && l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
 			best = n.ID
 		}
 	}
@@ -465,7 +528,7 @@ func (l *ledger) countsForClaim(j capJob, queued capJob) bool {
 func (l *ledger) shareHost(job capJob) string {
 	best := ""
 	for _, n := range l.nodes {
-		if l.fits(n.ID, job) && (best == "" || l.free[n.ID] > l.free[best]) {
+		if l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
 			best = n.ID
 		}
 	}
@@ -509,7 +572,7 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	hosts, partners := 0, 0
 	for _, n := range l.nodes {
 		share := job.costFor(n)*shareFraction - coresSlack
-		if n.Cores < share {
+		if n.capacity(job.Class) < share {
 			continue
 		}
 		if needMemory && n.Memory < job.Memory {
@@ -542,13 +605,14 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
-		mostCores = max(mostCores, n.Cores)
-		mostFree = max(mostFree, l.free[n.ID])
+		capacity := l.capacityFor(n.ID, job)
+		mostCores = max(mostCores, capacity)
+		mostFree = max(mostFree, l.freeFor(n.ID, job))
 		atBound = atBound && l.copies[n.ID] >= copyBound
-		caps = append(caps, fmt.Sprintf("%g", n.Cores))
+		caps = append(caps, fmt.Sprintf("%g", capacity))
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		hasCores := n.Cores >= l.need(n.ID, job)-coresSlack && (!job.Prepare || n.Cores > 0) && (!job.Share || job.Helper || !n.NoHelpers)
+		hasCores := capacity >= l.need(n.ID, job)-coresSlack && (!job.Prepare || capacity > 0) && (!job.Share || job.Helper || !n.NoHelpers)
 		hasMemory := n.Memory >= job.Memory
 		hasScratch := n.Scratch >= job.Scratch
 		if hasCores {
@@ -568,7 +632,7 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		if !hasMemory || !hasScratch {
 			continue
 		}
-		cores := l.free[n.ID] >= l.need(n.ID, job)-coresSlack && (!job.Copy || l.copies[n.ID] < copyBound)
+		cores := l.freeFor(n.ID, job) >= l.need(n.ID, job)-coresSlack && (!job.Copy || l.copies[n.ID] < copyBound)
 		coresFit = coresFit || cores
 		if cores {
 			freeMemory = max(freeMemory, l.memory[n.ID])
@@ -670,26 +734,27 @@ const (
 func (l *ledger) admit(job capJob) Admission {
 	a := Admission{Cost: job.Cost, Memory: job.Memory, Scratch: job.Scratch}
 	for _, n := range l.nodes {
-		a.Most = max(a.Most, n.Cores)
-		a.Machines = append(a.Machines, Machine{Start: n.Start, Held: n.Cores})
+		capacity := l.capacityFor(n.ID, job)
+		a.Most = max(a.Most, capacity)
+		a.Machines = append(a.Machines, Machine{Start: n.Start, Held: capacity})
 	}
 	best := ""
 	for _, n := range l.nodes {
-		if l.fits(n.ID, job) && (best == "" || l.free[n.ID] > l.free[best]) {
+		if l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
 			best = n.ID
 		}
 	}
 	if best != "" {
 		a.How = AdmittedOnOneWorker
 		a.Cost = job.costFor(l.byID[best])
-		a.Capacities = []float64{l.cores[best]}
+		a.Capacities = []float64{l.capacityFor(best, job)}
 		a.Workers = []string{best}
 		return a
 	}
 	if host, partner, ok := l.pair(job); ok {
 		a.How = AdmittedShared
 		a.Cost = job.costFor(l.byID[host])
-		a.Capacities = []float64{l.cores[host], l.cores[partner]}
+		a.Capacities = []float64{l.capacityFor(host, job), l.capacityFor(partner, job)}
 		helper := job
 		helper.Share, helper.Helper = true, true
 		a.Workers = []string{host}
@@ -720,8 +785,8 @@ func (l *ledger) pair(job capJob) (host, partner string, ok bool) {
 			continue
 		}
 		for _, p := range l.nodes {
-			if p.ID != h.ID && l.fits(p.ID, helper) && (!ok || l.free[h.ID]+l.free[p.ID] > best) {
-				host, partner, ok, best = h.ID, p.ID, true, l.free[h.ID]+l.free[p.ID]
+			if p.ID != h.ID && l.fits(p.ID, helper) && (!ok || l.freeFor(h.ID, job)+l.freeFor(p.ID, helper) > best) {
+				host, partner, ok, best = h.ID, p.ID, true, l.freeFor(h.ID, job)+l.freeFor(p.ID, helper)
 			}
 		}
 	}
@@ -731,11 +796,11 @@ func (l *ledger) pair(job capJob) (host, partner string, ok bool) {
 // sharedSpec says whether a spec's play runs on helpers of other workers: its
 // viewer's job runs on a worker too small to hold it alone, or none runs and no
 // worker could.
-func sharedSpec(nodes []capNode, jobs []capJob, spec string, cost float64) bool {
+func sharedSpec(nodes []capNode, jobs []capJob, spec string, cost float64, class string) bool {
 	capacity := map[string]float64{}
 	most := 0.0
 	for _, n := range nodes {
-		capacity[n.ID], most = n.Cores, max(most, n.Cores)
+		capacity[n.ID], most = n.capacity(class), max(most, n.capacity(class))
 	}
 	for _, j := range jobs {
 		if j.Spec == spec && !j.Helper && j.Worker != "" {
@@ -785,7 +850,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {
-		free, copies, memory, scratch := l.free[n.ID], l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
+		free, copies, memory, scratch := l.freeFor(n.ID, target), l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
 		fits := func() bool {
 			return free >= l.need(n.ID, target)-coresSlack && (!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
 		}
