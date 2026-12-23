@@ -23,11 +23,10 @@ func (settings Settings) profileLimit() int {
 	return settings.ProfileLimit
 }
 
-// profileName is a person's name as it is kept: cleaned like any account text,
-// and trimmed again because the cut at the limit can leave a space or a joiner
-// at its end, which a list drops. A name that is nothing once cleaned is refused.
+// profileName is a person's name as it is kept: cleaned like any account text.
+// A name that is nothing once cleaned is refused.
 func profileName(value string) (string, bool) {
-	name := trimSpaceAndJoiners(cleanAccountText(trimSpaceAndJoiners(value), maxAccountNameRunes))
+	name := cleanAccountText(value, maxAccountNameRunes)
 	return name, name != ""
 }
 

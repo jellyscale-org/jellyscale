@@ -23,8 +23,7 @@ func (service *Service) AccountName(ctx context.Context, viewer Viewer) (string,
 	if err != nil {
 		return "", err
 	}
-	// Cleaned again when read, as profile names are, and trimmed after the cut,
-	// which can leave a space at the end.
+	// Cleaned again when read, as profile names are.
 	name, _ := profileName(kept)
 	return name, nil
 }
