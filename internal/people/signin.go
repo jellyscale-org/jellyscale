@@ -410,18 +410,10 @@ func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, acco
 		if endOrder < curStart {
 			return false, nil
 		}
-		if startOrder > curEnd {
-			if _, err := tx.Exec(ctx, `UPDATE accounts
-				SET name = $2, email = $3, groups_recheck = true, updated_at = now()
-				WHERE id = $1`, accountID, person.name, person.email); err != nil {
-				return false, err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `UPDATE accounts
-				SET groups_recheck = true, updated_at = now()
-				WHERE id = $1`, accountID); err != nil {
-				return false, err
-			}
+		if _, err := tx.Exec(ctx, `UPDATE accounts
+			SET name = $2, email = $3, groups_recheck = true, updated_at = now()
+			WHERE id = $1`, accountID, person.name, person.email); err != nil {
+			return false, err
 		}
 		_, err := tx.Exec(ctx, `UPDATE provider_grants
 			SET failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
@@ -443,21 +435,23 @@ func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, acco
 	if endOrder < curStart {
 		return false, nil
 	}
+	// Overlapping intervals may be a concurrent renewal, which never updates
+	// name or email, so still store what this sign-in received.
 	if slices.Equal(normalizeGroups(curGroups), person.groups) {
 		_, err := tx.Exec(ctx, `UPDATE accounts
-			SET groups_start_order = GREATEST(groups_start_order, $2), groups_end_order = GREATEST(groups_end_order, $3), updated_at = now()
-			WHERE id = $1`, accountID, startOrder, endOrder)
+			SET name = $2, email = $3, groups_start_order = GREATEST(groups_start_order, $4), groups_end_order = GREATEST(groups_end_order, $5), updated_at = now()
+			WHERE id = $1`, accountID, person.name, person.email, startOrder, endOrder)
 		return false, err
 	}
 	if service.settings.OperatorGroup == "" {
 		_, err := tx.Exec(ctx, `UPDATE accounts
-			SET groups_end_order = GREATEST(groups_end_order, $2), updated_at = now()
-			WHERE id = $1`, accountID, endOrder)
+			SET name = $2, email = $3, groups_end_order = GREATEST(groups_end_order, $4), updated_at = now()
+			WHERE id = $1`, accountID, person.name, person.email, endOrder)
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE accounts
-		SET groups_end_order = GREATEST(groups_end_order, $2), groups_recheck = true, updated_at = now()
-		WHERE id = $1`, accountID, endOrder); err != nil {
+		SET name = $2, email = $3, groups_end_order = GREATEST(groups_end_order, $4), groups_recheck = true, updated_at = now()
+		WHERE id = $1`, accountID, person.name, person.email, endOrder); err != nil {
 		return false, err
 	}
 	_, err := tx.Exec(ctx, `UPDATE provider_grants
