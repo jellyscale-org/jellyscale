@@ -140,6 +140,20 @@ func TestAFailedUploadLogsTheStorageErrorAndKeepsUploadFailed(t *testing.T) {
 	}
 }
 
+// ctxPut is a segment store whose Put captures the job context on its first
+// call and fails with a fixed storage error.
+type ctxPut struct {
+	store.Store
+	err  error
+	ctxs chan context.Context
+	once sync.Once
+}
+
+func (f *ctxPut) Put(ctx context.Context, key string, body io.Reader) error {
+	f.once.Do(func() { f.ctxs <- ctx })
+	return f.err
+}
+
 // When a job is cancelled after its segment upload already failed and logged the
 // stop line, the final log line still reports the upload failure and storage error
 // rather than blaming a replacement or cancel, while the cancelled DB row is left intact.
@@ -147,27 +161,30 @@ func TestAFailedUploadCancelledAfterStopLineKeepsUploadFailed(t *testing.T) {
 	const storageErr = "503 Service Unavailable"
 	slow(t)
 	r := newRig(t, nil)
-	failing := &failingPut{Store: r.segments, err: errors.New(storageErr)}
+	failing := &ctxPut{Store: r.segments, err: errors.New(storageErr), ctxs: make(chan context.Context, 1)}
 	var logs logBuffer
-	var worker *Worker
 	var once sync.Once
-	fenced := make(chan error, 1)
+	cancelled := make(chan error, 1)
 	handler := &onStopHandler{
 		inner: logs.logger().Handler(),
 		once:  &once,
 		onStop: func(jobID int64) {
-			// Cancel the job row and wait for the keeper to observe it and cancel
-			// the job's context before stop() finishes and w.run calls cause().
+			// Cancel the job row and wait for the keeper to cancel the job's own
+			// context before stop() finishes and w.run calls cause().
 			if _, err := r.pool.Exec(context.Background(), "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", jobID); err != nil {
-				fenced <- err
+				cancelled <- err
 				return
 			}
-			_, err := worker.keeper().fence(context.Background(), leaseID{id: jobID})
-			fenced <- err
+			jobCtx := <-failing.ctxs
+			select {
+			case <-jobCtx.Done():
+				cancelled <- context.Cause(jobCtx)
+			case <-time.After(15 * time.Second):
+				cancelled <- errors.New("timed out waiting for keeper to cancel job context")
+			}
 		},
 	}
 	r.worker(t, func(w *Worker) {
-		worker = w
 		w.Segments, w.Log, w.NoHelpers = failing, slog.New(handler), true
 	})
 	j := r.jobs(t)
@@ -180,9 +197,9 @@ func TestAFailedUploadCancelledAfterStopLineKeepsUploadFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case fenceErr := <-fenced:
-		if fenceErr == nil || !strings.Contains(fenceErr.Error(), "a newer job replaced this one") {
-			t.Fatalf("harness error: keeper fence = %v, want replaced/cancelled error", fenceErr)
+	case causeErr := <-cancelled:
+		if causeErr == nil || !strings.Contains(causeErr.Error(), "a newer job replaced this one") {
+			t.Fatalf("harness error: job context cause = %v, want replaced/cancelled error", causeErr)
 		}
 	case <-time.After(60 * time.Second):
 		t.Fatalf("the worker never logged upload failed stop line:\n%s", logs.String())
