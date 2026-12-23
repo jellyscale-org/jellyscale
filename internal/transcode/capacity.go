@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -91,6 +92,142 @@ func (n capNode) canDecode(profile playback.DecodeProfile) bool {
 	return profile != "" && slices.Contains(n.GPU, string(profile))
 }
 
+// AdmittedWorker is one worker's capacity basis when a conversion was admitted:
+// its ID, its starting cores, its capacity for the job's class then, and the
+// GPU decode profiles it advertised then.
+type AdmittedWorker struct {
+	ID         string   `json:"id"`
+	StartCores float64  `json:"startCores,omitempty"`
+	Capacity   float64  `json:"capacity"`
+	GPU        []string `json:"gpu,omitempty"`
+}
+
+// unchanged reports whether node n is the same worker with at least the
+// starting cores it had when aw was recorded. A worker that restarted with
+// lower configured capacity is not unchanged.
+func (aw AdmittedWorker) unchanged(n capNode) bool {
+	if n.ID != aw.ID {
+		return false
+	}
+	if aw.StartCores > 0 && n.Start < aw.StartCores-coresSlack {
+		return false
+	}
+	return true
+}
+
+// AdmittedBasis is the worker and pricing snapshot under which a conversion was
+// admitted. A replacement of a live playback on the same viewer's device uses
+// it on unchanged workers so learned-capacity drops, mid-film GPU restart
+// pricing, or a disabled GPU profile do not refuse or strand the switch.
+type AdmittedBasis struct {
+	Workers []AdmittedWorker       `json:"workers,omitempty"`
+	Decode  playback.DecodeProfile `json:"decode,omitempty"`
+	Start   int                    `json:"start,omitempty"`
+}
+
+// worker returns the recorded baseline for node n when n is unchanged.
+func (b *AdmittedBasis) worker(n capNode) (AdmittedWorker, bool) {
+	if b == nil {
+		return AdmittedWorker{}, false
+	}
+	for _, aw := range b.Workers {
+		if aw.unchanged(n) {
+			return aw, true
+		}
+	}
+	return AdmittedWorker{}, false
+}
+
+// captureAdmittedBasis records the current workers' capacity basis for job.
+func captureAdmittedBasis(nodes []capNode, job capJob) *AdmittedBasis {
+	if len(nodes) == 0 {
+		return nil
+	}
+	workers := make([]AdmittedWorker, 0, len(nodes))
+	for _, n := range nodes {
+		workers = append(workers, AdmittedWorker{
+			ID:         n.ID,
+			StartCores: n.Start,
+			Capacity:   n.capacity(job.Class),
+			GPU:        slices.Clone(n.GPU),
+		})
+	}
+	return &AdmittedBasis{Workers: workers, Decode: job.Decode, Start: job.Start}
+}
+
+// effectiveAdmittedBasis combines the live nodes with job.Admitted so a
+// replacement playback carries forward the unchanged-worker baseline (and drops
+// workers that are no longer present) for claiming, helpers, and later switches.
+func effectiveAdmittedBasis(nodes []capNode, job capJob) *AdmittedBasis {
+	if job.Admitted == nil {
+		return captureAdmittedBasis(nodes, job)
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	workers := make([]AdmittedWorker, 0, len(nodes))
+	for _, n := range nodes {
+		if aw, ok := job.Admitted.worker(n); ok {
+			startCores := aw.StartCores
+			if startCores <= 0 {
+				startCores = n.Start
+			}
+			gpu := slices.Clone(n.GPU)
+			for _, profile := range aw.GPU {
+				if !slices.Contains(gpu, profile) {
+					gpu = append(gpu, profile)
+				}
+			}
+			slices.Sort(gpu)
+			workers = append(workers, AdmittedWorker{
+				ID:         n.ID,
+				StartCores: startCores,
+				Capacity:   max(n.capacity(job.Class), aw.Capacity),
+				GPU:        gpu,
+			})
+			continue
+		}
+		workers = append(workers, AdmittedWorker{
+			ID:         n.ID,
+			StartCores: n.Start,
+			Capacity:   n.capacity(job.Class),
+			GPU:        slices.Clone(n.GPU),
+		})
+	}
+	start := job.Start
+	if job.Admitted.Decode != "" && job.Admitted.Decode == job.Decode && job.Admitted.Start == 0 {
+		start = 0
+	}
+	return &AdmittedBasis{Workers: workers, Decode: job.Decode, Start: start}
+}
+
+func marshalAdmittedBasis(b *AdmittedBasis) (*string, error) {
+	if b == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	text := string(raw)
+	return &text, nil
+}
+
+func unmarshalAdmittedBasis(raw []byte) *AdmittedBasis {
+	if len(raw) == 0 {
+		return nil
+	}
+	var b AdmittedBasis
+	if err := json.Unmarshal(raw, &b); err != nil {
+		slog.Warn("decoding stored admitted capacity baseline failed; ignoring baseline", "error", err)
+		return nil
+	}
+	if len(b.Workers) == 0 {
+		return nil
+	}
+	return &b
+}
+
 // capJob is a job that holds or waits for cores.
 type capJob struct {
 	ID     int64
@@ -138,6 +275,10 @@ type capJob struct {
 	// Shared: the helper is charged only its share of its cost, kept on the row
 	// so every read counts a slow job's helper as a shared play's partner.
 	Shared bool
+	// Admitted is the unchanged-worker capacity baseline carried by a job
+	// admitted as a replacement of a live playback on the same viewer's device.
+	// Nil for normal jobs.
+	Admitted *AdmittedBasis
 }
 
 // costFor is what the job costs on this worker. A job whose profile this worker
@@ -153,6 +294,25 @@ func (j capJob) costFor(n capNode) float64 {
 		return j.RestartGPUCost
 	}
 	return j.GPUCost
+}
+
+// admittedCostFor is what the job needs on worker n when judging whether it
+// fits: normally costFor(n), or the cheaper GPU price under which the replaced
+// playback was admitted when n is an unchanged worker that had the profile then.
+func (j capJob) admittedCostFor(n capNode) float64 {
+	real := j.costFor(n)
+	aw, ok := j.Admitted.worker(n)
+	if !ok || j.Decode == "" || j.Admitted.Decode != j.Decode {
+		return real
+	}
+	if !slices.Contains(aw.GPU, string(j.Decode)) {
+		return real
+	}
+	admitted := j.RestartGPUCost
+	if j.Admitted.Start == 0 {
+		admitted = j.GPUCost
+	}
+	return min(real, admitted)
 }
 
 // shareable says a play of the job may be held by two workers together: it is a
@@ -175,6 +335,29 @@ type capQuery struct {
 	// UserID and DeviceID name the viewer whose own jobs are marked, and
 	// Session the play session whose viewing of a spec is not another viewer's.
 	UserID, DeviceID, Session string
+	// ReplaceSession and ReplaceSpec name a live playback on the same viewer's
+	// device that this Play replaces: its own jobs (when watched by no other
+	// viewer) count as Own, and its helpers (when watched by no other viewer)
+	// are not Kept.
+	ReplaceSession, ReplaceSpec string
+}
+
+// readNodes reads the workers of the output version that were seen lately and
+// pass the filter.
+func readNodes(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, c capQuery) ([]capNode, error) {
+	version := c.OutputVersion
+	if version == 0 {
+		version = playback.OutputVersion
+	}
+	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers, memory_budget, scratch_budget, gpu_decode_profiles, class_cores FROM transcode_nodes WHERE output_version = $1
+		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (`+c.Filter+`) ORDER BY id`,
+		version, liveTiming("counted").Seconds(), c.Self)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[capNode])
 }
 
 // readCapacity reads the workers of the output version that were seen lately
@@ -187,28 +370,25 @@ func readCapacity(ctx context.Context, q interface {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
-	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers, memory_budget, scratch_budget, gpu_decode_profiles, class_cores FROM transcode_nodes WHERE output_version = $1
-		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (`+c.Filter+`) ORDER BY id`,
-		version, liveTiming("counted").Seconds(), c.Self)
-	if err != nil {
-		return nil, nil, err
-	}
-	nodes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[capNode])
+	nodes, err := readNodes(ctx, q, c)
 	if err != nil {
 		return nil, nil, err
 	}
 	reserve := orDefault(c.Reserve, reserveTimeout)
-	rows, err = q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
-			owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4),
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
+			(owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4)
+				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND spec_hash = $9))
+					AND NOT EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
+						AND w.last_seen_at > now() - make_interval(secs => $5) AND w.play_session_id <> $8))),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, spec,
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
-				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared
+				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6 AND ($8 = '' OR w.play_session_id <> $8)),
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted
 		FROM transcode_jobs WHERE output_version = $1
 			AND (`+queuedLiveSQL("", "$2", "$7")+`
 				OR (state = 'running' AND lease_expires_at > now()))
-		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds())
+		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds(), c.ReplaceSession, c.ReplaceSpec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -217,14 +397,15 @@ func readCapacity(ctx context.Context, q interface {
 	for rows.Next() {
 		var job capJob
 		var cost *float64
-		var spec []byte
+		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
 			return nil, nil, err
 		}
+		job.Admitted = unmarshalAdmittedBasis(admitted)
 		job.Decode = playback.DecodeProfile(gpuProfile)
 		// A spec that does not decode is claimed and failed by the worker that
 		// takes it; it holds no GPU price or class here.
@@ -250,7 +431,7 @@ func readCapacity(ctx context.Context, q interface {
 	for i, j := range jobs {
 		jobs[i].Share = j.Helper && !j.Prepare && (j.Shared || sharedSpec(nodes, jobs, j.Spec, j.Cost, j.Class))
 	}
-	return nodes, jobs, keepHelpers(ctx, q, jobs)
+	return nodes, jobs, keepHelpers(ctx, q, jobs, c.ReplaceSession)
 }
 
 // keptSegments is the fall-behind window (internal/playback's fallBehindWindow,
@@ -268,7 +449,7 @@ const keptSegments = 20 / playback.SegmentSeconds
 // says how much film every helper's viewers have made ahead (Ahead), queued ones too.
 func keepHelpers(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, jobs []capJob) error {
+}, jobs []capJob, excludeSession string) error {
 	needs := map[string][]viewerNeed{}
 	for i, j := range jobs {
 		if !j.Helper {
@@ -281,7 +462,7 @@ func keepHelpers(ctx context.Context, q interface {
 		viewers, read := needs[j.Spec]
 		if !read {
 			var err error
-			if viewers, err = viewerNeeds(ctx, q, j.Spec); err != nil {
+			if viewers, err = viewerNeedsExcluding(ctx, q, j.Spec, excludeSession); err != nil {
 				return err
 			}
 			needs[j.Spec] = viewers
@@ -342,11 +523,17 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 	return l
 }
 
-// need is the cores a worker must have free to take the job, at that worker's
-// price: a shareable job asks for its share, and a prepare job holds the whole
-// worker (it runs only on an idle worker and gives way when any viewer's job
-// needs the worker).
-func (l *ledger) need(worker string, job capJob) float64 {
+// waiverApplies reports whether job's replacement baseline may apply on worker
+// right now: only when job carries a baseline for an unchanged worker and that
+// worker holds no other counted work, so a replacement or its helper can never
+// use the waiver to over-commit a worker running another viewer's job.
+func (l *ledger) waiverApplies(worker string, job capJob) bool {
+	return !job.Prepare && job.Admitted != nil && l.used[worker] <= coresSlack
+}
+
+// realNeed is the real cores a running or reserved job consumes on worker,
+// charged to l.used so other viewers never over-commit the machine.
+func (l *ledger) realNeed(worker string, job capJob) float64 {
 	if job.Prepare {
 		return l.cores[worker]
 	}
@@ -357,36 +544,72 @@ func (l *ledger) need(worker string, job capJob) float64 {
 	return cost
 }
 
+// emptyNeed is the cores an empty worker must hold for job, using the admitted
+// replacement price on an unchanged worker when job carries one.
+func (l *ledger) emptyNeed(worker string, job capJob) float64 {
+	if job.Prepare {
+		return l.cores[worker]
+	}
+	cost := job.admittedCostFor(l.byID[worker])
+	if job.Share {
+		return cost * shareFraction
+	}
+	return cost
+}
+
+// need is the cores worker must have free right now to take job: emptyNeed
+// when the replacement waiver applies on an otherwise-empty worker, else realNeed.
+func (l *ledger) need(worker string, job capJob) float64 {
+	if l.waiverApplies(worker, job) {
+		return l.emptyNeed(worker, job)
+	}
+	return l.realNeed(worker, job)
+}
+
 // capacity is the worker's rating for the job's class.
 func (l *ledger) capacity(worker, class string) float64 {
 	return l.byID[worker].capacity(class)
 }
 
-// freeCores is the worker's class rating less the cores its jobs hold.
-func (l *ledger) freeCores(worker, class string) float64 {
-	return l.capacity(worker, class) - l.used[worker]
-}
-
-// freeFor is the room a job sees on a worker: its class rating less what is
-// held, or the whole-worker room a prepare job sees.
-func (l *ledger) freeFor(worker string, job capJob) float64 {
+// emptyCapacityFor is the worker capacity job is counted against when empty:
+// the whole worker's cores for a prepare job, else its class rating (or its
+// admitted baseline on an unchanged worker).
+func (l *ledger) emptyCapacityFor(worker string, job capJob) float64 {
 	if job.Prepare {
-		return l.free[worker]
+		return l.cores[worker]
 	}
-	return l.freeCores(worker, job.Class)
+	n := l.byID[worker]
+	cap := n.capacity(job.Class)
+	if aw, ok := job.Admitted.worker(n); ok {
+		cap = max(cap, aw.Capacity)
+	}
+	return cap
 }
 
-// capacityFor is the worker capacity a job is counted against: the whole
-// worker's cores for a prepare job, else its class rating.
+// capacityFor is the worker capacity job is counted against right now:
+// emptyCapacityFor when the replacement waiver applies on an otherwise-empty
+// worker, else the worker's real class rating.
 func (l *ledger) capacityFor(worker string, job capJob) float64 {
+	if l.waiverApplies(worker, job) {
+		return l.emptyCapacityFor(worker, job)
+	}
 	if job.Prepare {
 		return l.cores[worker]
 	}
 	return l.capacity(worker, job.Class)
 }
 
+// freeFor is the room a job sees on a worker: its capacity for the job less
+// what is held, or the whole-worker room a prepare job sees.
+func (l *ledger) freeFor(worker string, job capJob) float64 {
+	if job.Prepare {
+		return l.free[worker]
+	}
+	return l.capacityFor(worker, job) - l.used[worker]
+}
+
 func (l *ledger) take(worker string, job capJob) {
-	l.used[worker] += l.need(worker, job)
+	l.used[worker] += l.realNeed(worker, job)
 	l.free[worker] = l.cores[worker] - l.used[worker]
 	l.memory[worker] -= job.Memory
 	l.scratch[worker] -= job.Scratch
@@ -571,8 +794,8 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	}
 	hosts, partners := 0, 0
 	for _, n := range l.nodes {
-		share := job.costFor(n)*shareFraction - coresSlack
-		if n.capacity(job.Class) < share {
+		share := job.admittedCostFor(n)*shareFraction - coresSlack
+		if l.emptyCapacityFor(n.ID, job) < share {
 			continue
 		}
 		if needMemory && n.Memory < job.Memory {
@@ -605,14 +828,14 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
-		capacity := l.capacityFor(n.ID, job)
+		capacity := l.emptyCapacityFor(n.ID, job)
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, l.freeFor(n.ID, job))
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		caps = append(caps, fmt.Sprintf("%g", capacity))
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		hasCores := capacity >= l.need(n.ID, job)-coresSlack && (!job.Prepare || capacity > 0) && (!job.Share || job.Helper || !n.NoHelpers)
+		hasCores := capacity >= l.emptyNeed(n.ID, job)-coresSlack && (!job.Prepare || capacity > 0) && (!job.Share || job.Helper || !n.NoHelpers)
 		hasMemory := n.Memory >= job.Memory
 		hasScratch := n.Scratch >= job.Scratch
 		if hasCores {
@@ -715,6 +938,9 @@ type Admission struct {
 	// behind real time, not what the machines counted could hold: Machines may
 	// hold the job.
 	SlowPair bool
+	// Admitted is the worker and pricing snapshot under which this conversion
+	// was admitted, stored on the playback's plan for compatible replacements.
+	Admitted *AdmittedBasis
 }
 
 // Machine is one worker's capacity now and what it started from, in reference cores.
@@ -734,7 +960,7 @@ const (
 func (l *ledger) admit(job capJob) Admission {
 	a := Admission{Cost: job.Cost, Memory: job.Memory, Scratch: job.Scratch}
 	for _, n := range l.nodes {
-		capacity := l.capacityFor(n.ID, job)
+		capacity := n.capacity(job.Class)
 		a.Most = max(a.Most, capacity)
 		a.Machines = append(a.Machines, Machine{Start: n.Start, Held: capacity})
 	}
@@ -818,6 +1044,29 @@ func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 	return free.admit(job)
 }
 
+// judgeReplacement judges a conversion that replaces a compatible live
+// playback on the same viewer's device. Normal admission runs first; only when
+// it refuses on cores and basis is non-nil is the job re-judged against the
+// unchanged workers' admitted baseline. usedBasis is true when the baseline was
+// needed to admit the job.
+func judgeReplacement(nodes []capNode, jobs []capJob, job capJob, basis *AdmittedBasis) (judged Admission, usedBasis bool) {
+	normal := judge(nodes, jobs, job)
+	if normal.Reason == "" || basis == nil ||
+		(normal.Reason != playback.NoWorkerHoldsIt && normal.Reason != playback.NoWorkerWithFreeCores) {
+		return normal, false
+	}
+	replaced := job
+	replaced.Admitted = basis
+	admitted := judge(nodes, jobs, replaced)
+	if admitted.Reason == "" {
+		return admitted, true
+	}
+	if normal.Reason == playback.NoWorkerHoldsIt && admitted.Reason == playback.NoWorkerWithFreeCores {
+		return admitted, false
+	}
+	return normal, false
+}
+
 // preemptHelpers cancels the fewest helpers that make a waiting viewer's job
 // fit, the ones whose viewers have the most film ahead first, on the one worker
 // or pair where fewest do; where as few do on more than one, it leaves running
@@ -850,15 +1099,23 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {
-		free, copies, memory, scratch := l.freeFor(n.ID, target), l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
+		used, copies, memory, scratch := l.used[n.ID], l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
 		fits := func() bool {
-			return free >= l.need(n.ID, target)-coresSlack && (!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
+			cap, need := n.capacity(target.Class), l.realNeed(n.ID, target)
+			if target.Prepare {
+				cap = l.cores[n.ID]
+			} else if target.Admitted != nil && used <= coresSlack {
+				cap = l.emptyCapacityFor(n.ID, target)
+				need = l.emptyNeed(n.ID, target)
+			}
+			return cap-used >= need-coresSlack && (!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
 		}
 		for _, helper := range helpersByWorker[n.ID] {
 			if fits() {
 				break
 			}
-			free, memory, scratch, stop = free+l.need(n.ID, helper), memory+helper.Memory, scratch+helper.Scratch, append(stop, helper.ID)
+			used = max(0, used-l.realNeed(n.ID, helper))
+			memory, scratch, stop = memory+helper.Memory, scratch+helper.Scratch, append(stop, helper.ID)
 		}
 		return stop, fits()
 	}

@@ -381,7 +381,7 @@ func TestReserveRollsBackOnCallbackErrorAndExpiresWhenAbandoned(t *testing.T) {
 		Segments: 10,
 		Viewer:   Viewer{PlaySessionID: psid(1), UserID: r.user, DeviceID: psid(1), Item: first.Item},
 		UserID:   r.user,
-	}, func(pgx.Tx) error { return boom }); !errors.Is(err, boom) {
+	}, func(pgx.Tx, Admission) error { return boom }); !errors.Is(err, boom) {
 		t.Fatalf("reserve callback err = %v, want %v", err, boom)
 	}
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs"); n != 0 {

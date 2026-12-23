@@ -1,0 +1,334 @@
+package playback
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
+)
+
+// cuesAndText is what an app that draws both kinds of subtitle from links lists.
+var cuesAndText = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
+
+// drawing is the film of pictureFixture played by an app that lists what it
+// draws from links, with the subtitle track it picks, if any.
+func drawing(listed LinkedSubtitles, pick string, shown ...string) (Request, collection.Version, collection.Copy) {
+	request, version, copy := pictureFixture(shown...)
+	request.Device.Subtitles = listed
+	if pick != "" {
+		request.SubtitleTrackID = &pick
+	}
+	return request, version, copy
+}
+
+// cueStreams is where each picture subtitle of pictureFixture is in its copy:
+// not its place in the list, which is one short.
+var cueStreams = map[string]int{"list.2": 3, "list.3": 4, "list.4": 5}
+
+// cued is the subtitles of pictureFixture listed for an app that draws bitmap
+// cues: its text subtitle as given, then each picture subtitle as cues, with no
+// place in the file and no reason.
+func cued(text TrackSent) []TrackSent {
+	return []TrackSent{text,
+		{TrackID: "list.2", Delivery: "bitmap-cues"},
+		{TrackID: "list.3", Delivery: "bitmap-cues"},
+		{TrackID: "list.4", Delivery: "bitmap-cues"}}
+}
+
+// A picture subtitle picked by an app that lists bitmap cues is delivered as
+// cues whatever the player shows from the file: the film is played as it is,
+// no worker reads anything for the Play, and every picture subtitle is listed as
+// cues, so the viewer can switch to another without a new Play.
+func TestAPictureSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsCues(t *testing.T) {
+	inFile := TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}
+	for _, test := range []struct {
+		name  string
+		shown []string
+	}{
+		{"a player of text subtitles", textOnly},
+		{"a player of picture subtitles", pictures},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, version, copy := drawing(cuesAndText, "list.3", test.shown...)
+			each := assess(request, version, []collection.Copy{copy})
+			if each.refusal != "" || each.webVTT != nil {
+				t.Fatalf("the pick is refused %q with WebVTT %v, want it played with no worker", each.refusal, each.webVTT)
+			}
+			started := answer(request, each, nil, 0)
+			if started.Delivery != "file" || started.SelectedSubtitleTrackID != "list.3" {
+				t.Errorf("the answer delivers %q and selects %q, want the file as it is and %q", started.Delivery, started.SelectedSubtitleTrackID, "list.3")
+			}
+			if !reflect.DeepEqual(started.Subtitles, cued(inFile)) {
+				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, cued(inFile))
+			}
+			plan := planOf(each, started)
+			if plan.Revision != planRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+				t.Errorf("the plan is of revision %d for copy %q with WebVTT %v and cues %v, want revision %d for copy, no WebVTT and %v",
+					plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+			}
+		})
+	}
+}
+
+// Nothing picked is nothing selected: the picture subtitles are offered as
+// cues, a text subtitle is never linked, and no track is chosen for the viewer.
+func TestAnAppThatListedBitmapCuesIsOfferedPictureSubtitlesAndNothingIsSelected(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "")
+	each := assess(request, version, []collection.Copy{copy})
+	started := answer(request, each, nil, 0)
+	text := TrackSent{TrackID: "list.1", Delivery: "unavailable", FileOrder: media.Ptr(0), Reason: "player-cannot-show"}
+	if started.SelectedSubtitleTrackID != "" || !reflect.DeepEqual(started.Subtitles, cued(text)) {
+		t.Errorf("the answer selects %q and lists %+v, want no track and %+v", started.SelectedSubtitleTrackID, started.Subtitles, cued(text))
+	}
+	if plan := planOf(each, started); plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+		t.Errorf("the plan has WebVTT %v and cues %v, want none and %v", plan.WebVTT, plan.Bitmap, cueStreams)
+	}
+}
+
+// A text subtitle picked by such an app is delivered as it was, as WebVTT where
+// the player can't show it, and the picture subtitles are offered beside it.
+func TestATextSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsWebVTTWithCuesOffered(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "list.1")
+	each := assess(request, version, []collection.Copy{copy})
+	if each.refusal != "" || each.webVTT == nil || *each.webVTT != 2 {
+		t.Fatalf("the pick is refused %q with WebVTT %v, want no refusal and the stream 2", each.refusal, each.webVTT)
+	}
+	started := answer(request, each, nil, 0)
+	text := TrackSent{TrackID: "list.1", Delivery: "webvtt"}
+	if started.SelectedSubtitleTrackID != "list.1" || !reflect.DeepEqual(started.Subtitles, cued(text)) {
+		t.Errorf("the answer selects %q and lists %+v, want %q and %+v", started.SelectedSubtitleTrackID, started.Subtitles, "list.1", cued(text))
+	}
+	plan := planOf(each, started)
+	if plan.Revision != planRevision || plan.WebVTT == nil || *plan.WebVTT != 2 || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+		t.Errorf("the plan is of revision %d with WebVTT %v and cues %v, want revision %d, 2 and %v", plan.Revision, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+	}
+}
+
+// Only an app that lists bitmap-cues-png is given cues. One that lists nothing,
+// lists text alone, or lists a format the server doesn't know is answered as it
+// was: a picture subtitle is in the file for a player that shows it, and refused
+// for one that doesn't.
+func TestAnAppThatDidNotListBitmapCuesIsAnsweredAsItWas(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		listed LinkedSubtitles
+	}{
+		{"nothing", LinkedSubtitles{}},
+		{"text alone", LinkedSubtitles{ExternalText: []string{"webvtt"}}},
+		{"a picture format the server does not know", LinkedSubtitles{ExternalBitmap: []string{"bitmap-cues-webp"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, version, copy := drawing(test.listed, "list.3", textOnly...)
+			if each := assess(request, version, []collection.Copy{copy}); each.refusal != TrackUnavailable || each.bitmap != nil {
+				t.Errorf("a picture subtitle is refused %q with cues %v, want %q and none", each.refusal, each.bitmap, TrackUnavailable)
+			}
+			request, version, copy = drawing(test.listed, "", pictures...)
+			each := assess(request, version, []collection.Copy{copy})
+			started := answer(request, each, nil, 0)
+			if !reflect.DeepEqual(started.Subtitles, picturesShown) {
+				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, picturesShown)
+			}
+			if plan := planOf(each, started); plan.Revision != avPlanRevision || plan.Bitmap != nil {
+				t.Errorf("the plan is of revision %d with cues %v, want revision %d with none", plan.Revision, plan.Bitmap, avPlanRevision)
+			}
+		})
+	}
+}
+
+// A format the app does not list is never delivered to it: one that lists
+// bitmap cues alone is not sent WebVTT, which a text subtitle its player can't
+// show needs, and is refused that pick as a player of no WebVTT would be.
+func TestAnAppThatListedBitmapCuesAloneIsNeverSentWebVTT(t *testing.T) {
+	cuesOnly := LinkedSubtitles{ExternalBitmap: []string{bitmapCuesPNG}}
+	request, version, copy := drawing(cuesOnly, "list.1", pictures...)
+	each := assess(request, version, []collection.Copy{copy})
+	if each.refusal != "" || each.webVTT != nil {
+		t.Fatalf("a text subtitle the player shows is refused %q with WebVTT %v, want it played in the file", each.refusal, each.webVTT)
+	}
+	if each.copyCarries(request.Device, &conversion{}) {
+		t.Error("a copy of the picture carries the text subtitle, which only WebVTT could send over HLS")
+	}
+	each.conversion = &conversion{soundID: "list.0"}
+	each.offerWebVTT()
+	if each.refusal != TrackUnavailable || each.webVTT != nil {
+		t.Errorf("a text subtitle over HLS is refused %q with WebVTT %v, want %q and none", each.refusal, each.webVTT, TrackUnavailable)
+	}
+
+	request, version, copy = drawing(cuesOnly, "list.1")
+	if each := assess(request, version, []collection.Copy{copy}); each.refusal != TrackUnavailable || each.webVTT != nil {
+		t.Errorf("a text subtitle the player can't show is refused %q with WebVTT %v, want %q and none", each.refusal, each.webVTT, TrackUnavailable)
+	}
+	request, version, copy = drawing(cuesOnly, "list.2")
+	if each := assess(request, version, []collection.Copy{copy}); each.refusal != "" || each.bitmap["list.2"] != 3 {
+		t.Errorf("a picture subtitle is refused %q with cues %v, want cues", each.refusal, each.bitmap)
+	}
+}
+
+// Over HLS, with the picture copied or not, the picked picture subtitle is cues
+// beside the stream, not a WebVTT track: no worker is needed to start the film,
+// the file's own start is what the cues count from, and a text subtitle is not
+// in the stream.
+func TestAPictureSubtitleIsDeliveredAsBitmapCuesOverHLS(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "list.3")
+	copy.StartMs = 1_500
+	each := assess(request, version, []collection.Copy{copy})
+	// What a conversion does to a candidate that plays as it is: the delivery is
+	// offered again.
+	each.shown, each.webVTT = "", nil
+	each.conversion = &conversion{streamStartMs: 1_542, sound: SoundSent{Sent: "as-it-is", Codec: "aac", Channels: 2}, soundID: "list.0", why: []string{}}
+	each.offerWebVTT()
+	if each.refusal != "" || each.webVTT != nil {
+		t.Fatalf("the pick is refused %q with WebVTT %v, want cues with no worker", each.refusal, each.webVTT)
+	}
+	started := answer(request, each, nil, 1_500)
+	want := cued(TrackSent{TrackID: "list.1", Delivery: "unavailable", Reason: "not-yet"})
+	if started.Delivery != "hls" || started.SelectedSubtitleTrackID != "list.3" || started.FileStartMs != 1_500 || started.StreamStartMs == nil || *started.StreamStartMs != 1_542 {
+		t.Errorf("the answer delivers %q, selects %q and times the file from %d with the stream from %v, want HLS, %q, 1500 and 1542",
+			started.Delivery, started.SelectedSubtitleTrackID, started.FileStartMs, started.StreamStartMs, "list.3")
+	}
+	if !reflect.DeepEqual(started.Subtitles, want) {
+		t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)
+	}
+	plan := planOf(each, started)
+	if plan.Revision != planRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+		t.Errorf("the plan is of revision %d for copy %q with WebVTT %v and cues %v, want revision %d for copy, no WebVTT and %v",
+			plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+	}
+}
+
+// Under a viewer's data cap, or with a sound to convert, a copy of the picture
+// carries a picked picture subtitle as cues, so the subtitle alone is no reason
+// to send the file or to re-encode the picture. An unreadable picture subtitle
+// is not cues, so is carried no better than before.
+func TestACopyOfThePictureCarriesAPickedPictureSubtitleAsBitmapCues(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		listed     LinkedSubtitles
+		pick       string
+		unreadable int // The place in the reading of the stream that could not be read, or 0.
+		want       bool
+	}{
+		{"a picture subtitle, cues listed", cuesAndText, "list.2", 0, true},
+		{"a picture subtitle, cues not listed", LinkedSubtitles{}, "list.2", 0, false},
+		{"a picture subtitle that can't be read, cues listed", cuesAndText, "list.2", 2, false},
+		{"a text subtitle, cues listed", cuesAndText, "list.1", 0, true},
+		{"no subtitle, cues listed", cuesAndText, "", 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, version, copy := drawing(test.listed, test.pick, textOnly...)
+			if test.unreadable > 0 {
+				copy.Reading.Tracks[test.unreadable].Unreadable = true
+			}
+			each := assess(request, version, []collection.Copy{copy})
+			if got := each.copyCarries(request.Device, &conversion{}); got != test.want {
+				t.Errorf("a copy of the picture carries the pick %q: %v, want %v", test.pick, got, test.want)
+			}
+		})
+	}
+}
+
+// Only a picture subtitle of the film's own file that was read is cues: one that
+// could not be read, or one in a file beside the film, is answered as it was.
+func TestOnlyAReadablePictureSubtitleOfTheFilmsOwnFileIsDeliveredAsCues(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "")
+	copy.Reading.Tracks[2].Unreadable = true // list.2
+	version.Tracks = append(version.Tracks, collection.Track{ID: "pair.0", Kind: "subtitle", Codec: pictureCodec, Image: true, Beside: true, Language: "eng"})
+	each := assess(request, version, []collection.Copy{copy})
+	started := answer(request, each, nil, 0)
+	want := []TrackSent{
+		{TrackID: "list.1", Delivery: "unavailable", FileOrder: media.Ptr(0), Reason: "player-cannot-show"},
+		{TrackID: "list.2", Delivery: "unavailable", FileOrder: media.Ptr(1), Reason: "player-cannot-show"},
+		{TrackID: "list.3", Delivery: "bitmap-cues"},
+		{TrackID: "list.4", Delivery: "bitmap-cues"},
+		{TrackID: "pair.0", Delivery: "unavailable", Reason: "not-yet"},
+	}
+	if !reflect.DeepEqual(started.Subtitles, want) {
+		t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)
+	}
+	if want := map[string]int{"list.3": 4, "list.4": 5}; !reflect.DeepEqual(each.bitmap, want) {
+		t.Errorf("the cues are %v, want %v", each.bitmap, want)
+	}
+	picked := "list.2"
+	request.SubtitleTrackID = &picked
+	if each := assess(request, version, []collection.Copy{copy}); each.refusal != TrackUnavailable {
+		t.Errorf("the unreadable picture subtitle is refused %q, want %q", each.refusal, TrackUnavailable)
+	}
+}
+
+// A plan of cues is of a revision older builds wait on, with whatever the film's
+// picture is converted to, and no plan of any other kind is: the plans already
+// stored read as they did, without a field for what they hold none of.
+func TestAPlanOfBitmapCuesIsOfARevisionOlderBuildsWaitOn(t *testing.T) {
+	version, found := ranged(spec.PQ, false, nil)
+	found.ID = "found"
+	number := 3
+	cues := candidate{version: version, copy: found, bitmap: map[string]int{"list.2": number}}
+	hdr4K := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(3840, 2160, 13, "hevc", "av1", spec.PQ)
+	reencoded := cues
+	reencoded.conversion = &conversion{made: hdr4K, reencoded: true}
+	copied := cues
+	copied.conversion = &conversion{}
+	text := candidate{version: version, copy: found, webVTT: &number}
+
+	for _, test := range []struct {
+		name    string
+		each    candidate
+		started Started
+		want    int
+		hasCues bool
+	}{
+		{"of cues beside the file", cues, Started{Delivery: "file"}, planRevision, true},
+		{"of cues, with a picture copied", copied, Started{Delivery: "hls"}, planRevision, true},
+		{"of cues, with a picture re-encoded in HDR above 1080p", reencoded, Started{Delivery: "hls"}, planRevision, true},
+		{"of a text track in the file", text, Started{Delivery: "file"}, webVTTPlanRevision, false},
+		{"of no track", candidate{version: version, copy: found}, Started{Delivery: "file"}, avPlanRevision, false},
+	} {
+		plan := planOf(test.each, test.started)
+		if plan.Revision != test.want || (plan.Bitmap != nil) != test.hasCues || (test.hasCues && plan.CopyID != "found") {
+			t.Errorf("the plan %s is of revision %d with cues %v of copy %q, want revision %d, cues %v", test.name, plan.Revision, plan.Bitmap, plan.CopyID, test.want, test.hasCues)
+		}
+		stored, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(stored, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := fields["bitmap"]; has != test.hasCues {
+			t.Errorf("the stored plan %s has a bitmap field: %v, want %v", test.name, has, test.hasCues)
+		}
+	}
+}
+
+// A language the viewer prefers chooses a picture subtitle only where it did: one
+// the player shows from the file, which an app that listed cues is given as cues.
+// A picture subtitle the player could not show is never chosen for the viewer.
+func TestALanguageHintChoosesAPictureSubtitleOnlyWhereItDid(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		shown    []string
+		selected string
+		text     TrackSent
+	}{
+		{"a player of text subtitles", textOnly, "", TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}},
+		{"a player of picture subtitles", pictures, "list.3", TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, version, copy := drawing(cuesAndText, "", test.shown...)
+			request.PreferredSubtitleLanguage = "spa"
+			each := assess(request, version, []collection.Copy{copy})
+			softPicks(request, &each)
+			started := answer(request, each, nil, 0)
+			if each.refusal != "" || each.webVTT != nil || started.SelectedSubtitleTrackID != test.selected {
+				t.Errorf("the hint is refused %q with WebVTT %v and selects %q, want %q", each.refusal, each.webVTT, started.SelectedSubtitleTrackID, test.selected)
+			}
+			if !reflect.DeepEqual(started.Subtitles, cued(test.text)) {
+				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, cued(test.text))
+			}
+		})
+	}
+}

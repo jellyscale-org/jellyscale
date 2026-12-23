@@ -21,6 +21,7 @@ import (
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // Who starts a playback: People's device and profile, and the account both belong to.
@@ -128,7 +129,8 @@ const (
 	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
 	preparedPlanRevision   = 6 // Adds prepared 10-bit HDR re-encode specs.
 	besidePlanRevision     = 7 // Adds a WebVTT track read from a subtitle file beside the film.
-	planRevision           = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
+	derivedPlanRevision    = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
+	planRevision           = 9 // Adds image subtitles of the film served as bitmap cues.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -148,6 +150,11 @@ type Plan struct {
 	StartMs int64                 `json:"startMs,omitempty"`
 	Streams map[string]PlanStream `json:"streams,omitempty"`
 	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
+	// Bitmap is the picture subtitles of this copy served as cues, by their track id to their stream index in it.
+	Bitmap map[string]int `json:"bitmap,omitempty"`
+	// SubtitleTracks are the ids of every subtitle the playback lists, in order, including a
+	// derived text track: a bitmap-cues ask for one not listed here is track-not-found.
+	SubtitleTracks []string `json:"subtitleTracks,omitempty"`
 	// Derived says the WebVTT is the text recognised from the image track WebVTT names.
 	Derived bool `json:"derived,omitempty"`
 	// Reencoded says the picture is an encode, not the film's own. The history
@@ -182,6 +189,10 @@ type PlanStream struct {
 	// not stored, once a job finds the index wrong: an encode of the same
 	// codec cut the same way. Nil for a codec with none.
 	Fallback *PlanFallback `json:"fallback,omitempty"`
+	// Admitted is the unchanged-worker capacity baseline under which this
+	// stream was admitted, used when a track switch replaces this playback.
+	// Nil for ready whole prepared renditions that needed no worker admission.
+	Admitted *transcode.AdmittedBasis `json:"admitted,omitempty"`
 }
 
 // PlanFallback is a stream's fallback encode, under its own name.
@@ -209,6 +220,10 @@ type candidate struct {
 	rendition  *Rendition // The explicit rendition asked for, when one was.
 	webVTT     *int
 	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
+	// bitmap is the picture subtitles the app is given as cues, by id to their stream in the copy.
+	bitmap map[string]int
+	// refusesWebVTT says the app listed what it draws from links and left WebVTT out.
+	refusesWebVTT bool
 	// capReason is why the film's own picture was not sent under the viewer's cap, when it was not.
 	capReason string
 	// inputs is what Making counted when it refused as machines-too-slow, for the failure record.
@@ -461,6 +476,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		each.refusal = TrackUnavailable
 		return each
 	}
+	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()
 	if request.RenditionID != nil {
 		return each
 	}
@@ -914,7 +930,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, inputs, err := service.reserve(ctx, who, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join)
+	delivery, refusal, why, inputs, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join)
 	if err != nil {
 		return Started{}, "", false, err
 	}
@@ -948,6 +964,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
 		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks, chosen.webVTT != nil)
+		markCues(started.Subtitles, chosen.bitmap)
 		started.Rendition = renditionOfStarted(started)
 		return started
 	}
@@ -956,6 +973,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	started.StreamStartMs = &converted.streamStartMs
 	started.Sound, started.Why = converted.sound, converted.why
 	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+	markCues(started.Subtitles, chosen.bitmap)
 	started.Rendition = renditionOfStarted(started)
 	return started
 }
@@ -1033,10 +1051,17 @@ func planOf(chosen candidate, started Started) Plan {
 		case chosen.picks.subtitle.Derived:
 			// An older build reads the number as a text track of the film's own file,
 			// which the picture subtitle is not.
-			plan.Revision, plan.Derived = planRevision, true
+			plan.Revision, plan.Derived = derivedPlanRevision, true
 		case chosen.picks.subtitle.Beside:
 			// An older build reads the number as a track of the film's own file.
 			plan.Revision = besidePlanRevision
+		}
+	}
+	if chosen.bitmap != nil {
+		plan.Revision, plan.CopyID, plan.Bitmap = planRevision, chosen.copy.ID, chosen.bitmap
+		plan.SubtitleTracks = make([]string, len(started.Subtitles))
+		for at, sent := range started.Subtitles {
+			plan.SubtitleTracks[at] = sent.TrackID
 		}
 	}
 	converted := chosen.conversion
@@ -1056,7 +1081,7 @@ func planOf(chosen candidate, started Started) Plan {
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
 	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
 		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
-		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated}
+		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
 	plan.Reencoded = converted.reencoded
 	plan.BoundedFallback = converted.boundedFallback
 	if converted.fallback != nil {

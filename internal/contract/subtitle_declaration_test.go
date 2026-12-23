@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"testing/fstest"
 )
 
 // A device may declare the subtitle sources it shows beside the film. The field is
@@ -57,18 +56,9 @@ func TestDeviceStatementDescribesSubtitleSourcesWithoutRequiringThem(t *testing.
 	}
 }
 
-// Nothing serves the declaration yet, so identity must not offer it: an app sends
-// an optional field only when identity lists it, which keeps every shipped app's
-// requests and answers as they were.
-func TestSubtitleDeclarationIsNotAdvertisedUntilServed(t *testing.T) {
-	joined, err := join(fragments)
-	if err != nil {
-		t.Fatalf("the published fragments do not join: %v", err)
-	}
-	if fields := joined.optionalFields["startPlayback"]; slices.Contains(fields, "device.subtitles") {
-		t.Errorf("the joined contract lists device.subtitles for startPlayback: %v", fields)
-	}
-
+// An app sends the declaration only when identity lists it, so identity lists it with the two
+// operations that serve what it declares for: the manifest and the packs of a picture subtitle.
+func TestIdentityListsTheSubtitleDeclarationWithTheOperationsThatServeIt(t *testing.T) {
 	identity := httptest.NewRecorder()
 	readyServer(t).ServeHTTP(identity, httptest.NewRequest(http.MethodGet, "/api", nil))
 	var published struct {
@@ -84,49 +74,12 @@ func TestSubtitleDeclarationIsNotAdvertisedUntilServed(t *testing.T) {
 		t.Fatalf("identity lists %d versions, want 1", len(published.Versions))
 	}
 	version := published.Versions[0]
-	if fields := version.OptionalFields["startPlayback"]; slices.Contains(fields, "device.subtitles") {
-		t.Errorf("identity lists device.subtitles for startPlayback: %v", fields)
+	if fields := version.OptionalFields["startPlayback"]; !slices.Contains(fields, "device.subtitles") {
+		t.Errorf("identity lists %v for startPlayback, want device.subtitles among them", fields)
 	}
 	for _, id := range []string{"getPlaybackBitmapManifest", "getPlaybackBitmapWindow"} {
-		if slices.Contains(version.Operations, id) {
-			t.Errorf("identity lists %s, which no server serves yet", id)
+		if !slices.Contains(version.Operations, id) {
+			t.Errorf("identity does not list %s", id)
 		}
 	}
-}
-
-// Opening the gate is one line in startPlayback's optional fields: the declaration
-// resolves through the request body to the published DeviceStatement field, and a
-// misspelling of it does not.
-func TestListingTheSubtitleDeclarationOpensTheGate(t *testing.T) {
-	opened, err := join(withStartPlaybackField(t, fragmentsForTest(t), "device.subtitles"))
-	if err != nil {
-		t.Fatalf("listing device.subtitles does not join: %v", err)
-	}
-	if fields := opened.optionalFields["startPlayback"]; !slices.Contains(fields, "device.subtitles") {
-		t.Errorf("startPlayback's optional fields = %v, want device.subtitles", fields)
-	}
-	if _, err := join(withStartPlaybackField(t, fragmentsForTest(t), "device.subtitle")); err == nil {
-		t.Error("a misspelled optional field joined")
-	}
-}
-
-// withStartPlaybackField is source with the published playback fragment listing
-// one more optional field for startPlayback.
-func withStartPlaybackField(t *testing.T, source fstest.MapFS, field string) fstest.MapFS {
-	t.Helper()
-	data, err := fs.ReadFile(fragments, "v1/playback.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatal(err)
-	}
-	start := document["paths"].(map[string]any)["/api/{version}/playbacks"].(map[string]any)["post"].(map[string]any)
-	start["x-optional-fields"] = append(start["x-optional-fields"].([]any), field)
-	if data, err = json.Marshal(document); err != nil {
-		t.Fatal(err)
-	}
-	source["v1/playback.json"] = &fstest.MapFile{Data: data}
-	return source
 }

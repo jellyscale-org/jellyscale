@@ -256,16 +256,21 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 			return err
 		}
 		priced.Start = start
+		priced.Admitted = job.Admitted
 		fits, tookRoom, share, stopped, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version, d.Shared)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
 		}
 		preempted, gaveWay = tookRoom, stopped
+		rowAdmitted, err := marshalAdmittedBasis(job.Admitted)
+		if err != nil {
+			return err
+		}
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
-		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation, shared)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`, $8) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch, share).Scan(&helper)
+		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation, shared, admitted)
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`, $8, $9::jsonb) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch, share, rowAdmitted).Scan(&helper)
 	})
 	if err == nil && preempted {
 		Notify(ctx, d.Pool, preemptHint)

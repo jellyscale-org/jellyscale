@@ -40,14 +40,15 @@ var defaultVobSubPalette = [16]color.NRGBA{
 
 // parseVobSubCodecPrivate extracts canvas dimensions and the 16-color RGB
 // palette from Matroska S_VOBSUB CodecPrivate (.idx header text).
-func parseVobSubCodecPrivate(codecPrivate []byte, fallback BitmapCanvas) (BitmapCanvas, [16]color.NRGBA) {
+func parseVobSubCodecPrivate(codecPrivate []byte, fallback BitmapCanvas) (BitmapCanvas, [16]color.NRGBA, bool) {
 	canvas := fallback
+	known := canvas.Width > 0 && canvas.Height > 0
 	pal := defaultVobSubPalette
 	if len(codecPrivate) == 0 {
-		if canvas.Width <= 0 || canvas.Height <= 0 {
+		if !known {
 			canvas = BitmapCanvas{Width: 720, Height: 480}
 		}
-		return canvas, pal
+		return canvas, pal, known
 	}
 	sc := bufio.NewScanner(bytes.NewReader(codecPrivate))
 	for sc.Scan() {
@@ -61,6 +62,7 @@ func parseVobSubCodecPrivate(codecPrivate []byte, fallback BitmapCanvas) (Bitmap
 				h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
 				if errW == nil && errH == nil && w > 0 && h > 0 && w <= MaxBitmapSide && h <= MaxBitmapSide {
 					canvas = BitmapCanvas{Width: w, Height: h}
+					known = true
 				}
 			}
 		case strings.HasPrefix(lower, "palette:"):
@@ -84,20 +86,20 @@ func parseVobSubCodecPrivate(codecPrivate []byte, fallback BitmapCanvas) (Bitmap
 			}
 		}
 	}
-	if canvas.Width <= 0 || canvas.Height <= 0 {
+	if !known {
 		canvas = BitmapCanvas{Width: 720, Height: 480}
 	}
-	return canvas, pal
+	return canvas, pal, known
 }
 
 // decodeVobSubPackets decodes Matroska S_VOBSUB SPU packets using CodecPrivate
 // palette/size, DCSQ control commands, interlaced 2-bit RLE, BlockDuration
 // fallback, and tight transparent cropping.
-func decodeVobSubPackets(packets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
+func decodeVobSubPackets(packets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, bool, error) {
 	defer budget.warnDrops("vobsub")
-	canvas, pal16 := parseVobSubCodecPrivate(codecPrivate, fallbackCanvas)
+	canvas, pal16, known := parseVobSubCodecPrivate(codecPrivate, fallbackCanvas)
 	if len(packets) == 0 {
-		return nil, canvas, nil
+		return nil, canvas, known, nil
 	}
 	var cues []DecodedCue
 	for i, pkt := range packets {
@@ -107,13 +109,13 @@ func decodeVobSubPackets(packets []library.ImagePacket, codecPrivate []byte, nex
 		}
 		cue, err := decodeVobSubPacket(pkt, pal16, canvas, next, filmEndFileMs, &budget)
 		if err != nil {
-			return nil, BitmapCanvas{}, err
+			return nil, BitmapCanvas{}, false, err
 		}
 		if len(cue.Objects) > 0 {
 			cues = append(cues, cue)
 		}
 	}
-	return cues, canvas, nil
+	return cues, canvas, known, nil
 }
 
 func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas BitmapCanvas, nextPtsMs, filmEndFileMs int64, budget *decodeBudget) (DecodedCue, error) {

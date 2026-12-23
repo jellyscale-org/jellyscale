@@ -266,6 +266,8 @@ type claimed struct {
 	Prepare bool
 	// Shared says the helper is charged only its share of its cost, as admission counts it.
 	Shared bool
+	// Admitted is the unchanged-worker capacity baseline carried by a replacement job.
+	Admitted *AdmittedBasis
 	// lockEpoch is the worker's liveness-lock epoch when the job began, so a
 	// stall can tell a worker that held its lock throughout from one that lost
 	// it while its job went on.
@@ -433,8 +435,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return job, false, err
 	}
 	// Our own row may still advertise a profile that failed since the last
-	// refresh. Use what is usable now for our own price, so we do not claim a
-	// job we will run on the CPU at the GPU price.
+	// refresh. Use what is usable now for our own price, so an ordinary job we
+	// will run on the CPU is not claimed at the GPU price (a replacement job
+	// carrying an admitted baseline still uses its admitted price on an
+	// otherwise-empty unchanged worker).
 	w.liveGPUProfiles(nodes)
 	// What the worker holds is what its rows say, and what it still runs: a job
 	// someone cancelled keeps its cores until ffmpeg is gone.
@@ -448,9 +452,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
+	var selfNode capNode
 	for _, n := range nodes {
 		if n.ID == w.ID {
-			budgetMemory, budgetScratch = n.Memory, n.Scratch
+			budgetMemory, budgetScratch, selfNode = n.Memory, n.Scratch, n
 		}
 	}
 	mine.memory[w.ID] = min(mine.memory[w.ID], budgetMemory-memory)
@@ -473,7 +478,14 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if queued.Worker != "" {
 			continue
 		}
-		thresholds[strconv.FormatInt(queued.ID, 10)] = mine.capacity(w.ID, queued.Class)
+		threshold := mine.capacity(w.ID, queued.Class)
+		if mine.waiverApplies(w.ID, queued) {
+			threshold = mine.capacityFor(w.ID, queued)
+			if cost := queued.admittedCostFor(selfNode); cost > 0 && cost < queued.Cost {
+				threshold = threshold * queued.Cost / cost
+			}
+		}
+		thresholds[strconv.FormatInt(queued.ID, 10)] = threshold
 	}
 	thresholdJSON, err := json.Marshal(thresholds)
 	if err != nil {
@@ -484,7 +496,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
 		}
-		var raw []byte
+		var raw, admittedRaw []byte
 		err := w.Pool.QueryRow(ctx, `UPDATE transcode_jobs SET state = 'running', worker = $1,
 				lease_expires_at = now() + make_interval(secs => $2)
 			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND NOT reserved AND created_at > now() - make_interval(secs => $4)
@@ -505,9 +517,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 						AND q.created_at > now() - make_interval(secs => $4)
 						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
 			budgetMemory, budgetScratch, fallbackRating).
-			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare)
+			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
 		}
@@ -515,6 +527,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			return job, false, err
 		}
 		job.Shared = queued.Share && job.Helper
+		job.Admitted = unmarshalAdmittedBasis(admittedRaw)
 		if err := json.Unmarshal(raw, &job.Spec); err != nil {
 			// No worker could run it, and its lease would only lapse: end it here, and go on to the next.
 			w.failUndecodable(ctx, job.ID, err)

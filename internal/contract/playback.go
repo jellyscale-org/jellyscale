@@ -236,8 +236,11 @@ func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 	asked := make([]trackAsked, len(tracks))
 	for index, track := range tracks {
 		asked[index] = trackAsked{TrackID: track.TrackID, Delivery: track.Delivery, FileOrder: track.FileOrder}
-		if track.Delivery == "webvtt" {
+		switch track.Delivery {
+		case "webvtt":
 			asked[index].Link = folder + selectedSubtitlePath
+		case "bitmap-cues":
+			asked[index].Link = folder + "/subtitles/" + track.TrackID + bitmapManifestSuffix
 		}
 		if track.Reason != "" {
 			asked[index].Reason = &track.Reason

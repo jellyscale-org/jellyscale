@@ -167,3 +167,118 @@ func TestAClearSignInSettlesADisagreement(t *testing.T) {
 		t.Fatalf("after a clear sign-in the check says %q with %d sign-ins unconfirmed, want ok and none", check, marked)
 	}
 }
+
+// A fresh sign-in overlapping a background renewal still stores its account
+// name and email updates (or clears the name when the claim is gone), without
+// renaming any profile and while keeping the overlap's operator-status verdict.
+func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		groups      []string // nil deletes the groups claim so the sign-in has unknown groups.
+		nextName    string   // Empty omits the name claim.
+		nextEmail   string
+		wantGiven   bool
+		unconfirmed bool
+		wantOp      bool
+	}{
+		{
+			name:      "changed name with agreeing groups",
+			groups:    operators,
+			nextName:  "Updated Name",
+			nextEmail: "updated@example.test",
+			wantGiven: true,
+			wantOp:    true,
+		},
+		{
+			name:        "removed name with disagreeing groups",
+			groups:      []string{},
+			nextName:    "",
+			nextEmail:   "updated@example.test",
+			wantGiven:   false,
+			unconfirmed: true,
+			wantOp:      true,
+		},
+		{
+			name:        "changed name with unknown groups",
+			groups:      nil,
+			nextName:    "Updated Name",
+			nextEmail:   "updated@example.test",
+			wantGiven:   true,
+			unconfirmed: true,
+			wantOp:      true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const subject = "name-overlap"
+			issuer := newScriptedIssuer(t)
+			deploy := newFakeDeployment(t, issuer.fakeProvider)
+			setupBase, setup := deploy.serve()
+
+			initial := beginAt(t, setupBase)
+			initialClaims := issuer.claimsFor(subject, initial.nonce, operators)
+			initialClaims["name"] = "Initial Name"
+			initialClaims["email"] = "initial@example.test"
+			issuer.on("first", issuer.grants("first", initialClaims))
+			first := initial.createdBy(t, initial.returnWith(t, setupBase, "first"))
+			if got, given := accountNameAt(t, setupBase, first); got != "Initial Name" || !given {
+				t.Fatalf("after initial sign-in: account name is %q (given: %t), want Initial Name", got, given)
+			}
+			setup.Kill()
+
+			_, renewNow := deploy.serveWithChecksHeld(servertest.Serve)
+			base, _ := deploy.serve()
+			overlap := beginAt(t, base)
+			atProvider := issuer.hold("overlap")
+			overlapBack := overlap.returning(base, "overlap")
+			awaitHeld(t, "the overlapping sign-in at the provider", atProvider.arrived)
+
+			// Complete a renewal while the sign-in is in flight so its interval
+			// overlaps the renewal's committed groups interval.
+			deploy.makeChecksDue()
+			issuer.on("refresh-first", issuer.grants("renewed", issuer.claimsFor(subject, "", operators)))
+			renewNow()
+			waitFor(t, "the overlapping renewal to settle", deploy.checksSettled)
+			beforeEnd := deploy.row("select groups_end_order::text from accounts where subject = '" + subject + "'")
+
+			claims := issuer.claimsFor(subject, overlap.nonce, tc.groups)
+			if tc.groups == nil {
+				delete(claims, "groups")
+			}
+			if tc.nextName != "" {
+				claims["name"] = tc.nextName
+			}
+			claims["email"] = tc.nextEmail
+			atProvider.answer(issuer.grants("overlap", claims))
+			second := overlap.createdBy(t, awaitAnswer(t, "the overlapping sign-in", overlapBack))
+
+			for label, credential := range map[string]string{"the earlier device": first, "the new device": second} {
+				got, given := accountNameAt(t, base, credential)
+				if got != tc.nextName || given != tc.wantGiven {
+					t.Errorf("%s: account name is %q (given: %t), want %q (given: %t)", label, got, given, tc.nextName, tc.wantGiven)
+				}
+			}
+			listed := deploy.accountOf(subject)
+			if listed["name"] != tc.nextName {
+				t.Errorf("stored account name is %q, want %q", listed["name"], tc.nextName)
+			}
+			if listed["email"] != tc.nextEmail {
+				t.Errorf("stored account email is %q, want %q", listed["email"], tc.nextEmail)
+			}
+			if tc.groups == nil {
+				if afterEnd := deploy.row("select groups_end_order::text from accounts where subject = '" + subject + "'"); afterEnd != beforeEnd {
+					t.Errorf("unknown-groups overlap moved groups_end_order from %s to %s; want unchanged", beforeEnd, afterEnd)
+				}
+			}
+			wantProfileNames(t, "profiles after overlapping sign-in", listProfilesAt(t, base, first), "Initial Name")
+			wantOperator(t, "after overlapping sign-in", tc.wantOp, []string{base}, first, second)
+			if tc.unconfirmed {
+				wantCheck(t, deploy, "after overlapping sign-in", subject, unconfirmedWords)
+			} else if check := deploy.checkOf(subject); check != "ok" {
+				t.Errorf("check says %q, want ok", check)
+			}
+		})
+	}
+}
