@@ -93,6 +93,9 @@ func TestMeGivesTheNameTheProviderGaveTheAccount(t *testing.T) {
 		{"an ordinary name", "Ada Example", "Ada Example"},
 		{"a name in another script", "أحمد العلي ကြွေး", "أحمد العلي ကြွေး"},
 		{"a name with breaks and direction marks", "  Al\u202eice\u2028Evil\tand\u2029more\u0085\u200b ", "Alice Evil and more"},
+		{"a name with tags and mongolian vowel separator", "A\u180eB\U000E0001C\U000E0068\U000E0069D\U0001F3F4\U000E0068\U000E007FE", "ABCD\U0001F3F4E"},
+		{"a name with a valid subdivision flag", "Ada \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", "Ada \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"},
+		{"a subdivision flag cut mid-tag", strings.Repeat("a", 125) + "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", strings.Repeat("a", 125) + "\U0001F3F4"},
 		{"a name past the limit", strings.Repeat("က", 200), strings.Repeat("က", 128)},
 		{"a cut that leaves a space at its end", strings.Repeat("a", 127) + " b", strings.Repeat("a", 127)},
 		{"no claim", nil, ""},
@@ -261,5 +264,10 @@ func TestTheAccountNameIsCleanedWhereItIsKeptAndWhereItIsRead(t *testing.T) {
 	servertest.RunSQL(t, deploy.db.Name, "update accounts set name = $1 where subject = 'cleaned'", "\u200d \u202e")
 	if got, given := accountNameAt(t, base, credential); given {
 		t.Errorf("a kept name with nothing that shows is read as %q, want none", got)
+	}
+	// The sign-in write path itself trims trailing spaces left by the length cut.
+	signInWithClaims(t, provider, base, "cut-stored", "cut-stored", map[string]any{"name": strings.Repeat("a", 127) + " bbb"})
+	if got := deploy.row("select name from accounts where subject = 'cut-stored'"); got != strings.Repeat("a", 127) {
+		t.Errorf("the stored name after a length cut is %q, want no space at its end", got)
 	}
 }
