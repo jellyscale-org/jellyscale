@@ -289,9 +289,15 @@ func TestQueuedJobBriefPostgresOutageServesAfterRecovery(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newStack(t, 0)
-			r, j := s.r, s.jobs
+			s := newStack(t, 1)
+			r, j, w := s.r, s.jobs, s.workers[0]
 			j.QueueTimeout = 0 // Production default (queueTimeout = 6 s).
+			waitFor(t, "healthy worker registered and locked", 15*time.Second, func() bool {
+				return r.locked(w.id)
+			})
+			// Take the worker offline before the job exists so it can neither
+			// claim nor sweep-expire the row during the outage.
+			w.away(true)
 
 			type res struct {
 				body []byte
@@ -317,14 +323,11 @@ func TestQueuedJobBriefPostgresOutageServesAfterRecovery(t *testing.T) {
 				if err := expireQueued(context.Background(), r.pool, queueTimeout, reserveTimeout); err != nil {
 					t.Fatal(err)
 				}
+			} else if got := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'queued'"); got != 1 {
+				t.Fatalf("queued jobs before recovery = %d, want 1 (lone-waiter path requires the row still queued)", got)
 			}
 
-			// Bring a healthy worker online before the waiter reconnects so the
-			// fresh job it queues on recovery is claimed immediately.
-			w := s.addWorker()
-			waitFor(t, "healthy worker registered and locked", 15*time.Second, func() bool {
-				return r.locked(w.id)
-			})
+			w.back()
 			s.replica.Back()
 
 			select {
