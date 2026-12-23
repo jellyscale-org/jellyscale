@@ -255,7 +255,7 @@ func TestConcurrentWaitersShareOneQueueExpiryWithoutRestart(t *testing.T) {
 	r := newRig(t, nil)
 	j, _ := r.proxyJobs(t, time.Hour)
 	first := startWaitingFetch(t, r, j, psid(0), 0)
-		waitForQueued(t, r, first, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'queued'", r.hash)
+	waitForQueued(t, r, first, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'queued'", r.hash)
 	second := startWaitingFetch(t, r, j, psid(1), 0)
 	waitFor(t, "second viewer joined", 10*time.Second, func() bool {
 		return r.count(t, "SELECT count(*) FROM transcode_viewers WHERE spec_hash = $1 AND job_id > 0", r.hash) == 2
