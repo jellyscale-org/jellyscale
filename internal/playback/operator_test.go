@@ -183,6 +183,108 @@ func TestABudgetRefusalNamesItsOwnCause(t *testing.T) {
 	}
 }
 
+// A track-unavailable refusal names which resolved picked track(s) could not
+// be delivered, without leaking unrelated tracks or viewer/device fields.
+func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
+	const (
+		title       = "10000000-0000-4000-8000-000000000001"
+		versionID   = "10000000-0000-4000-8000-000000000002"
+		audioID     = "list.1"
+		subtitleID  = "list.2"
+		derivedSub  = "list.2.ocr"
+		otherReason = "list.9"
+	)
+	audio := collection.Track{ID: audioID, Kind: "audio", Codec: "eac3", Channels: 6}
+	sub := collection.Track{ID: subtitleID, Kind: "subtitle", Codec: "pgs", Image: true}
+
+	t.Run("missing audio bind", func(t *testing.T) {
+		each := assess(Request{TitleID: title, VersionID: versionID, AudioTrackID: &[]string{audioID}[0]},
+			collection.Version{ID: versionID, State: "read", Tracks: []collection.Track{audio}},
+			[]collection.Copy{{VersionID: versionID, TrackList: "other"}})
+		lines := logged(t, func() {
+			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, TrackUnavailable)
+		})
+		if len(lines) != 1 {
+			t.Fatalf("%d lines, want one: %v", len(lines), lines)
+		}
+		if lines[0]["reason"] != string(TrackUnavailable) || lines[0]["audio_track"] != audioID {
+			t.Errorf("got %v, want reason=%s audio_track=%s", lines[0], TrackUnavailable, audioID)
+		}
+		if _, has := lines[0]["subtitle_track"]; has {
+			t.Errorf("unexpected subtitle_track in %v", lines[0])
+		}
+	})
+
+	t.Run("missing subtitle bind and audio bind together", func(t *testing.T) {
+		audioPick, subPick := audioID, subtitleID
+		each := assess(Request{TitleID: title, VersionID: versionID, AudioTrackID: &audioPick, SubtitleTrackID: &subPick},
+			collection.Version{ID: versionID, State: "read", Tracks: []collection.Track{audio, sub}},
+			[]collection.Copy{{VersionID: versionID, TrackList: "other"}})
+		lines := logged(t, func() {
+			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, TrackUnavailable)
+		})
+		if len(lines) != 1 {
+			t.Fatalf("%d lines, want one: %v", len(lines), lines)
+		}
+		if lines[0]["audio_track"] != audioID || lines[0]["subtitle_track"] != subtitleID {
+			t.Errorf("got %v, want audio_track=%s subtitle_track=%s", lines[0], audioID, subtitleID)
+		}
+		for _, forbidden := range []string{"profile", "device", "playback", "link", "secret"} {
+			if _, ok := lines[0][forbidden]; ok {
+				t.Errorf("the line names %s", forbidden)
+			}
+		}
+	})
+
+	t.Run("offerWebVTT refuses unreadable derived subtitle", func(t *testing.T) {
+		each := candidate{version: collection.Version{ID: versionID}, picks: trackPicks{subtitle: collection.Track{ID: derivedSub, Kind: "subtitle", Derived: true}}}
+		each.offerWebVTT()
+		lines := logged(t, func() {
+			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, TrackUnavailable)
+		})
+		if len(lines) != 1 {
+			t.Fatalf("%d lines, want one: %v", len(lines), lines)
+		}
+		if lines[0]["subtitle_track"] != derivedSub {
+			t.Errorf("got %v, want subtitle_track=%s", lines[0], derivedSub)
+		}
+		if _, has := lines[0]["audio_track"]; has {
+			t.Errorf("unexpected audio_track in %v", lines[0])
+		}
+	})
+
+	t.Run("stale track field omitted for other refusal", func(t *testing.T) {
+		each := candidate{version: collection.Version{ID: versionID}, refusal: DeviceCannotPlay, unavailableAudio: otherReason}
+		lines := logged(t, func() {
+			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, DeviceCannotPlay)
+		})
+		if len(lines) != 1 {
+			t.Fatalf("%d lines, want one: %v", len(lines), lines)
+		}
+		if _, has := lines[0]["audio_track"]; has {
+			t.Errorf("unexpected audio_track in %v for %s", lines[0], DeviceCannotPlay)
+		}
+	})
+
+	t.Run("applyReencodeAudio refuses explicit audio pick", func(t *testing.T) {
+		each := candidate{
+			version:    collection.Version{ID: versionID},
+			picks:      trackPicks{audio: audio},
+			conversion: &conversion{sound: SoundSent{Codec: "ac3", Channels: 6}},
+		}
+		applyReencodeAudio(Request{Device: Device{Video: []VideoCapability{{Codec: "h264"}}, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}}}, &each)
+		lines := logged(t, func() {
+			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, TrackUnavailable)
+		})
+		if len(lines) != 1 {
+			t.Fatalf("%d lines, want one: %v", len(lines), lines)
+		}
+		if lines[0]["audio_track"] != audioID {
+			t.Errorf("got %v, want audio_track=%s", lines[0], audioID)
+		}
+	})
+}
+
 // An unlisted admission reason gets a bounded cause: its text is never
 // interpolated into the operator's log or a metric label.
 func TestUnknownAdmissionReasonIsNotInterpolated(t *testing.T) {

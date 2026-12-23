@@ -647,6 +647,9 @@ func TestAnInputThatEndsEarlyNeverLeavesACutShortSegmentStored(t *testing.T) {
 					if !strings.Contains(failed.Reason, "the input ended early") {
 						t.Errorf("the failure is %q, want \"the input ended early\"", failed.Reason)
 					}
+					if strings.Contains(failed.Reason, "upload failed") {
+						t.Errorf("the failure %q must not be prefixed with \"upload failed\"", failed.Reason)
+					}
 					if len(cr.states) != 1 {
 						t.Errorf("%d jobs %v, want exactly one: a file that ends early is not made again within failureMemory", len(cr.states), cr.states)
 					}

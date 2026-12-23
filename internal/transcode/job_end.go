@@ -70,13 +70,25 @@ func (b storeBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// uploadError marks a segment upload that failed while the job was still ours,
+// so a later cancellation cannot replace the storage error with an interruption.
+type uploadError struct{ err error }
+
+func (e *uploadError) Error() string { return "upload failed: " + e.err.Error() }
+func (e *uploadError) Unwrap() error { return e.err }
+
 // endState is how a job that did not finish ends, and the text recorded for it.
 // A job given up (its lease lost, or the worker stopping) is cancelled whatever error
-// came back with it; Postgres being away, or aborting a write for the other
-// transaction's sake (a deadlock or a serialization failure), is no fault of the job's.
-// Anything else fails it, which refuses the spec for a while.
+// came back with it; a segment upload that already failed keeps its failure and error.
+// Postgres being away, or aborting a write for the other transaction's sake (a deadlock
+// or a serialization failure), is no fault of the job's. Anything else fails it, which
+// refuses the spec for a while.
 func endState(ctx context.Context, err error) (state, reason string) {
 	reason = err.Error()
+	var uploadErr *uploadError
+	if errors.As(err, &uploadErr) {
+		return "failed", reason
+	}
 	if ctx.Err() != nil || errors.Is(err, errInterrupted) {
 		return "cancelled", reason
 	}
@@ -196,10 +208,12 @@ func jobEndCause(ctx context.Context, err error, result, fault, slow string, sta
 	if starved {
 		return "preempted"
 	}
-	if errors.Is(err, errInterrupted) {
+	var uploadErr *uploadError
+	isUploadFail := errors.As(err, &uploadErr)
+	if !isUploadFail && errors.Is(err, errInterrupted) {
 		return "interrupted"
 	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if !isUploadFail && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return "stopped"
 	}
 	var pool *poolError

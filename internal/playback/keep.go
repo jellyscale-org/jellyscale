@@ -171,7 +171,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		each.refusal, each.conversion = "", copied
 		each.shown, each.webVTT = "", nil
 		if each.picks.audio.ID != "" && !copied.soundPlays(request.Device) {
-			each.refusal = TrackUnavailable
+			each.refuseTrack("audio", each.picks.audio.ID)
 		}
 		each.offerWebVTT()
 		return true, nil

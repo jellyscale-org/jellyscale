@@ -131,13 +131,22 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	// the device's own words, and a Play refused before any candidate was
 	// resolved names none.
 	version, why, inputs := "", causeOf(refusal), (*admissionInputs)(nil)
+	var attrs []any
 	if at >= 0 {
 		version, inputs = all[at].version.ID, all[at].inputs
 		if all[at].cause.why != "" {
 			why = all[at].cause
 		}
+		if refusal == TrackUnavailable {
+			if all[at].unavailableAudio != "" {
+				attrs = append(attrs, "audio_track", all[at].unavailableAudio)
+			}
+			if all[at].unavailableSubtitle != "" {
+				attrs = append(attrs, "subtitle_track", all[at].unavailableSubtitle)
+			}
+		}
 	}
-	service.logPlayRefused(request.TitleID, version, refusal, why, inputs)
+	service.logPlayRefused(request.TitleID, version, refusal, why, inputs, attrs...)
 }
 
 // timeoutCause is the fixed cause of a wait that ran out, told by what kind
@@ -176,9 +185,10 @@ func connectionTimedOut(err error) bool {
 		strings.Contains(err.Error(), "conn closed")
 }
 
-func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, inputs *admissionInputs) {
+func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, inputs *admissionInputs, attrs ...any) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
-	slog.Info("a Play was refused", "title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix)
+	line := append([]any{"title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix}, attrs...)
+	slog.Info("a Play was refused", line...)
 	countPlayRefusal(refusal, why)
 	service.recordFailure("refused", titleID, versionID, refusal, why, inputs)
 }

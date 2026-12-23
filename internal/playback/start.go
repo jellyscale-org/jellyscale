@@ -217,9 +217,13 @@ type candidate struct {
 	fallbacks  []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow.
 	hdrTooSlow bool             // An automatic HDR keep for this candidate got MachinesTooSlow.
 	picks      trackPicks
-	rendition  *Rendition // The explicit rendition asked for, when one was.
-	webVTT     *int
-	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
+	// unavailableAudio and unavailableSubtitle name the server-resolved picked
+	// track(s) refused with TrackUnavailable, for the operator's log.
+	unavailableAudio    string
+	unavailableSubtitle string
+	rendition           *Rendition // The explicit rendition asked for, when one was.
+	webVTT              *int
+	hintWebVTT          bool // the WebVTT link came from a soft hint, not an explicit pick
 	// bitmap is the picture subtitles the app is given as cues, by id to their stream in the copy.
 	bitmap map[string]int
 	// refusesWebVTT says the app listed what it draws from links and left WebVTT out.
@@ -420,6 +424,19 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 	return nil
 }
 
+func (each *candidate) refuseTrack(kind, id string) {
+	each.refusal = TrackUnavailable
+	if id == "" {
+		return
+	}
+	switch kind {
+	case "audio":
+		each.unavailableAudio = id
+	case "subtitle":
+		each.unavailableSubtitle = id
+	}
+}
+
 // applyReencodeAudio checks that the device plays the converted sound a
 // re-encode sends over HLS (stereo AAC under a data cap, or the converted
 // explicit audio pick uncapped).
@@ -429,13 +446,14 @@ func applyReencodeAudio(request Request, each *candidate) {
 		// A cap converts the sound, picked or not, to stereo AAC: a device that
 		// doesn't take it would get a stream it can't play.
 		if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
-			each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
+			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = capSoundNotPlayed
 		}
 		return
 	}
 	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
 		!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
-		each.refusal = TrackUnavailable
+		each.refuseTrack("audio", each.picks.audio.ID)
 	}
 }
 
@@ -472,8 +490,13 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	each.copy = copies[at]
-	if !each.picks.bind(each.copy) {
-		each.refusal = TrackUnavailable
+	if audioOK, subtitleOK := each.picks.bindChecked(each.copy); !audioOK || !subtitleOK {
+		if !audioOK {
+			each.refuseTrack("audio", each.picks.audio.ID)
+		}
+		if !subtitleOK {
+			each.refuseTrack("subtitle", each.picks.subtitle.ID)
+		}
 		return each
 	}
 	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()
@@ -541,7 +564,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 	}
 	if converted == nil {
 		if plays {
-			each.refusal = TrackUnavailable
+			each.refuseTrack("audio", each.picks.audio.ID)
 			return nil
 		}
 		each.refusal = RenditionUnavailable
@@ -550,7 +573,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 	each.conversion = converted
 	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
 		!device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
-		each.refusal = TrackUnavailable
+		each.refuseTrack("audio", each.picks.audio.ID)
 	}
 	each.offerWebVTT()
 	return nil
@@ -578,7 +601,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 	each.conversion = converted
 	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
 		!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
-		each.refusal = TrackUnavailable
+		each.refuseTrack("audio", each.picks.audio.ID)
 	}
 	each.offerWebVTT()
 	return nil
@@ -618,7 +641,8 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 	}
 	each.refusal, each.conversion = "", converted
 	if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
-		each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
+		each.refuseTrack("audio", each.picks.audio.ID)
+		each.cause = capSoundNotPlayed
 	}
 	each.offerWebVTT()
 	return nil

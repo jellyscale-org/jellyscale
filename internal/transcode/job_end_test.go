@@ -197,6 +197,55 @@ func TestEndStateOfWhatStillFailsIsFailed(t *testing.T) {
 	}
 }
 
+// A segment upload that failed while the job was still ours keeps its storage
+// error and final failed state even if the job is cancelled right afterward,
+// instead of being overwritten as a replacement or cancel.
+func TestAFailedUploadKeepsItsStorageErrorWhenCancelledAfterward(t *testing.T) {
+	storeErr := fromStore(mediaStore, errors.New("HTTP 503 Service Unavailable"))
+	err := &uploadError{err: storeErr}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(fmt.Errorf("%w: a newer job replaced this one, or it was cancelled", errInterrupted))
+
+	got := cause(ctx, err)
+	if !errors.Is(got, storeErr) || strings.Contains(got.Error(), "a newer job replaced this one") {
+		t.Fatalf("cause(ctx, uploadErr) = %v, want the upload storage error preserved", got)
+	}
+	state, reason := endState(ctx, got)
+	if state != "failed" {
+		t.Errorf("endState = %q, want failed", state)
+	}
+	for _, want := range []string{"upload failed", mediaStore, "HTTP 503 Service Unavailable"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("reason = %q, want it to contain %q", reason, want)
+		}
+	}
+	if strings.Contains(reason, "a newer job replaced this one") {
+		t.Errorf("reason = %q, must not blame a replacement or cancel", reason)
+	}
+	if fault, again := whose(got, ""); fault != "" || !again {
+		t.Errorf("whose = (%q, %t), want (\"\", true)", fault, again)
+	}
+	if endCause := jobEndCause(ctx, got, "failed", "", "store", false); endCause != "store" {
+		t.Errorf("jobEndCause = %q, want store", endCause)
+	}
+	if !IsStoreError(got) {
+		t.Error("IsStoreError = false, want true")
+	}
+
+	// Non-store errors (such as a film fault) are not wrapped as uploadError, so
+	// they keep their own fault classification and reason, and respect cancellation.
+	filmErr := filesOwn(fmt.Errorf("%w: stopped short", errEndedEarly), nil, "")
+	if fault, again := whose(filmErr, ""); fault != faultFilm || again {
+		t.Errorf("whose(filmErr) = (%q, %t), want (%q, false)", fault, again, faultFilm)
+	}
+	if strings.Contains(filmErr.Error(), "upload failed") {
+		t.Errorf("filmErr = %q, must not be prefixed with upload failed", filmErr)
+	}
+	if got := cause(ctx, filmErr); !errors.Is(got, errInterrupted) {
+		t.Errorf("cause(ctx, filmErr) = %v, want cancellation preserved for non-upload error", got)
+	}
+}
+
 // A job that stalls while its input is waiting is the store's, not the film's: a read in flight when the stall is
 // judged, or one that took a stall's length to answer, counts against nothing.
 func TestAStallWithTheInputWaitingIsNotTheFilms(t *testing.T) {

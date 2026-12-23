@@ -829,8 +829,13 @@ func (w *Worker) turnWhile(ctx context.Context) (stop func()) {
 }
 
 // cause is what a job's work returns once the keeper cut it: the keeper's cause
-// stands in for whatever error the cancelled call gave.
+// stands in for whatever error the cancelled call gave, except for a segment
+// upload that already failed before cancellation.
 func cause(ctx context.Context, err error) error {
+	var uploadErr *uploadError
+	if errors.As(err, &uploadErr) {
+		return err
+	}
 	if err != nil && ctx.Err() != nil {
 		if c := context.Cause(ctx); errors.Is(c, errInterrupted) {
 			return c

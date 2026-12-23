@@ -203,10 +203,15 @@ func derivedPick(version collection.Version, id string) (collection.Track, bool)
 }
 
 func (picks *trackPicks) bind(copy collection.Copy) bool {
+	audioFound, subtitleFound := picks.bindChecked(copy)
+	return audioFound && subtitleFound
+}
+
+func (picks *trackPicks) bindChecked(copy collection.Copy) (audioFound, subtitleFound bool) {
 	audio, audioFound := copyTrack(copy, picks.audio)
 	subtitle, subtitleFound := copyTrack(copy, picks.subtitle)
 	picks.audioIndex, picks.subtitleStream = audio.Index, subtitle
-	return audioFound && subtitleFound
+	return audioFound, subtitleFound
 }
 
 func copyTrack(copy collection.Copy, pick collection.Track) (media.Track, bool) {
@@ -264,7 +269,7 @@ func (each *candidate) offerWebVTT() {
 		return
 	}
 	if !each.carriesSubtitle() {
-		each.refusal = TrackUnavailable
+		each.refuseTrack("subtitle", each.picks.subtitle.ID)
 		return
 	}
 	track := each.picks.subtitleStream

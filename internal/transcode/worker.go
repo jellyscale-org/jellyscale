@@ -1159,9 +1159,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		// chunkDone is set when the segment stored last ended a chunk another
 		// job has.
 		chunkDone := false
-		stop := func(reason string) {
+		stop := func(reason string, attrs ...any) {
 			stopGuard()
-			log.Info("stopping ffmpeg", "reason", reason)
+			log.Info("stopping ffmpeg", append([]any{"reason", reason}, attrs...)...)
 			cmd.Process.Kill() //nolint:errcheck
 			if feed != nil {
 				feed.end() // Its read of the track may wait for the run, and ffmpeg's exit waits for it.
@@ -1407,11 +1407,16 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					waiting = false
 				}
 				if err != nil {
-					reason := "upload failed"
-					if ctx.Err() != nil || errors.Is(err, errInterrupted) {
-						reason = "upload interrupted" // The job was given up while it stored a segment: nothing failed.
+					var refused *uploadError
+					if !errors.As(err, &refused) && (ctx.Err() != nil || errors.Is(err, errInterrupted)) {
+						stop("upload interrupted", "error", err) // The job was given up while it stored a segment: nothing failed.
+						return err
 					}
-					stop(reason)
+					stopErr := err
+					if refused != nil {
+						stopErr = refused.err
+					}
+					stop("upload failed", "error", stopErr)
 					return err
 				}
 				if caughtUp {
@@ -1749,7 +1754,11 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 		job.uploads.beginPut()
 		err = w.put(ctx, key, file)
 		var storedErr *storeError
-		job.uploads.endPut(errors.As(err, &storedErr) && storedErr.uri == w.SegmentsURI)
+		refused := errors.As(err, &storedErr) && storedErr.uri == w.SegmentsURI
+		job.uploads.endPut(refused)
+		if refused && ctx.Err() == nil && !errors.Is(err, errInterrupted) {
+			return &uploadError{err: err}
+		}
 		return err
 	}
 	if n == job.Start {
