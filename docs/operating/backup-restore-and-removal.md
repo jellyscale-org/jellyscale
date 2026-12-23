@@ -103,14 +103,21 @@ rclone sync <backup-dir>/made-<stamp>/ :s3:<location.made.bucket>[/<location.mad
   --s3-secret-access-key "$JELLYSCALE_LOCATION_<MADE>_SECRET_ACCESS_KEY"
 ```
 
-3. **The secrets**, recreated in the environment from your secret store — separately from the backup, as they were kept: the **same seal key**, the client secret (it may instead be rotated at the provider and the new value set here), the database password, and location credentials for the target endpoints.
+3. **The secrets**, recreated in the environment from your secret store — separately from the backup, as they were kept: the **same seal key** (a new one if the backed-up server still runs: [below](#sign-ins-after-a-restore)), the client secret (it may instead be rotated at the provider and the new value set here), the database password, and location credentials for the target endpoints.
 
 4. **Start the roles** with the recorded image ([installing.md](installing.md)), then check:
 
-- Each role's log says `Ready: jellyscale <role>.` and each location says it answers.
+- Each role's log has a `Ready: jellyscale <role>` line (the `api` line also names its contract versions), and `worker` and `stream` say each location answers.
 - `jellyscale scan report --config <config-file>` shows the numbers you expect. Untouched originals on the same store keep the readings in the dump; originals put back at different versions — re-uploaded, or with new times on disk or new ETags in object storage — are checked before they are ready ([collection.md](collection.md)).
-- `jellyscale account list --config <config-file>` says `ok` in the `check` column for signed-in devices. `not checked (seal key changed)` means the seal key in use does not open the restored grants: stop, and put the backed-up deployment's key back from your secret store. Nobody is signed out by a wrong key, but provider removals are not noticed for those devices until each person signs in again.
+- `jellyscale account list --config <config-file>` says `ok` in the `check` column for signed-in devices. `not checked (seal key changed)` means the seal key in use does not open the restored grants: unless you gave the restored server a new key on purpose ([below](#sign-ins-after-a-restore)), stop, and put the backed-up deployment's key back from your secret store. Nobody is signed out by a wrong key, but provider removals are not noticed for those devices until each person signs in again.
 - Spot-check from a viewer's account: Continue watching and played marks are as they were, and a film plays — from the restored made copy, where one was taken.
+
+### Sign-ins after a restore
+
+The server renews each account's newest sign-in about once an hour, and a provider that replaces renewal tokens on use, as PocketID does, refuses a replaced one.
+
+- **Expect some people to sign in again.** If the server renewed a sign-in after the backup was taken, the restored server is refused on its first check and signs that person out on every device, unless an older sign-in of theirs still works. Their account and watch progress are unaffected.
+- **While the backed-up server still runs** (a rehearsal, or a second copy), give the restored one a new random seal key ([sign-in.md](sign-in.md) shows how to make one). With the old key both servers renew the same sign-ins, so sooner or later one presents a token the other has replaced; the provider then ends that sign-in, and people can be signed out of the running server. With a new key the restored server cannot open the tokens and never presents them: devices stay signed in, unchecked, and `account list` reads `not checked (seal key changed)`. Operator status that came from a provider group is dropped there until that person signs in on the restored server; that sign-in does not disturb the running one.
 
 ## Remove an instance
 
