@@ -10,9 +10,7 @@ import (
 )
 
 // Fold is a name as it is compared: without accents, capitals, punctuation or
-// repeated spaces. A name of nothing else is compared as it is written. The
-// operator's playback trace compares a given title with the same folding the
-// catalogue matches its titles by.
+// repeated spaces. A name of nothing else is compared as it is written.
 func Fold(name string) string {
 	return fold(name)
 }

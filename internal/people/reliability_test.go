@@ -330,9 +330,9 @@ func TestBurmeseSpacingMarksAndEightNonSpacingMarkCap(t *testing.T) {
 	}
 }
 
-// Format characters (ZWJ, ZWNJ, U+206A, tag characters) neither reset the
-// combining-mark count nor act as a base, and leading combining marks are
-// dropped even after trimming joiners.
+// Format characters (ZWJ, ZWNJ, U+206A) and stripped standalone tag
+// characters neither reset the combining-mark count nor act as a base, and
+// leading combining marks are dropped even after trimming joiners.
 func TestFormatRunesCannotBypassCombiningMarkCapOrLeaveLeadingMarks(t *testing.T) {
 	eight := strings.Repeat("\u0301", 8)
 	bypass := "a" + eight + "\u200d" + eight + "\u200c" + eight + "\u206a" + eight + "\U000E0067" + eight + "\u200d" + eight + "\u200c" + eight
@@ -358,6 +358,149 @@ func TestFormatRunesCannotBypassCombiningMarkCapOrLeaveLeadingMarks(t *testing.T
 	}
 	if dev := cleanDeviceName("\u200d" + eight); dev != nil {
 		t.Fatalf("cleanDeviceName(ZWJ + 8 marks) = %q, want nil", *dev)
+	}
+}
+
+// Unicode Tag characters and U+180E are removed across every cleaning helper,
+// except for the three RGI subdivision flags, and length truncation neither
+// leaves trailing space/joiners nor splits a subdivision flag into dangling tags.
+func TestInvisibleTagsAndPostCutTrimAcrossAllCleaners(t *testing.T) {
+	stripped := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"mongolian vowel separator", "A\u180eB", "AB"},
+		{"language tag", "A\U000E0001B", "AB"},
+		{"tag space and cancel", "A\U000E0020\U000E007FB", "AB"},
+		{"arbitrary tag text", "A\U000E0068\U000E0069\U000E0064\U000E0065B", "AB"},
+		{"non-RGI flag sequence", "A\U0001F3F4\U000E0067\U000E0062\U000E0078\U000E0078\U000E0078\U000E007FB", "A\U0001F3F4B"},
+		{"hidden text after black flag", "A\U0001F3F4\U000E0068\U000E0069\U000E007FB", "A\U0001F3F4B"},
+		{"unterminated subdivision flag", "A\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074", "A\U0001F3F4"},
+		{"interleaved invisible inside flag", "\U0001F3F4\U000E0067\u200b\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", "\U0001F3F4"},
+		{"valid flag with trailing extra tag", flagScotland + "\U000E0068", flagScotland},
+		{"valid flag with leading and trailing tags", "\U000E0001" + flagWales + "\u180e", flagWales},
+	}
+	for _, tc := range stripped {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Printable(tc.in); got != tc.want {
+				t.Errorf("Printable(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if got := cleanAccountText(tc.in, maxAccountNameRunes); got != tc.want {
+				t.Errorf("cleanAccountText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if got, ok := profileName(tc.in); !ok || got != tc.want {
+				t.Errorf("profileName(%q) = %q, %v; want %q, true", tc.in, got, ok, tc.want)
+			}
+			if got := cleanDeviceName(tc.in); got == nil || *got != tc.want {
+				t.Errorf("cleanDeviceName(%q) = %v, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	for _, flag := range []string{flagEngland, flagScotland, flagWales} {
+		if got := Printable(flag); got != flag {
+			t.Errorf("Printable(%q) = %q, want unchanged", flag, got)
+		}
+		if got := cleanAccountText(flag, maxAccountNameRunes); got != flag {
+			t.Errorf("cleanAccountText(%q) = %q, want unchanged", flag, got)
+		}
+		if got := cleanDeviceName(flag); got == nil || *got != flag {
+			t.Errorf("cleanDeviceName(%q) = %v, want unchanged", flag, got)
+		}
+	}
+
+	// A kept RGI subdivision flag acts as a base rune and resets the combining-mark
+	// counter, both at the start of a string and after a space.
+	eight := strings.Repeat("\u0301", 8)
+	flagMarks := []struct {
+		name      string
+		in        string
+		printable string
+		cleaned   string
+	}{
+		{"mark after leading flag", flagScotland + "\u0301", flagScotland + "\u0301", flagScotland + "\u0301"},
+		{"mark after spaced flag", " " + flagScotland + "\u0301", " " + flagScotland + "\u0301", flagScotland + "\u0301"},
+		{"eight marks before and after flag", "a" + eight + flagScotland + eight, "a" + eight + flagScotland + eight, "a" + eight + flagScotland + eight},
+		{"excess marks after flag capped at eight", "a" + eight + flagScotland + eight + "\u0301", "a" + eight + flagScotland + eight, "a" + eight + flagScotland + eight},
+	}
+	for _, tc := range flagMarks {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Printable(tc.in); got != tc.printable {
+				t.Errorf("Printable(%q) = %q, want %q", tc.in, got, tc.printable)
+			}
+			if got := cleanAccountText(tc.in, maxAccountNameRunes); got != tc.cleaned {
+				t.Errorf("cleanAccountText(%q) = %q, want %q", tc.in, got, tc.cleaned)
+			}
+			if got, ok := profileName(tc.in); !ok || got != tc.cleaned {
+				t.Errorf("profileName(%q) = %q, %v; want %q, true", tc.in, got, ok, tc.cleaned)
+			}
+			if got := cleanDeviceName(tc.in); got == nil || *got != tc.cleaned {
+				t.Errorf("cleanDeviceName(%q) = %v, want %q", tc.in, got, tc.cleaned)
+			}
+		})
+	}
+
+	// Only invisible tag/MVS runes clean to empty/nil.
+	for _, empty := range []string{"\u180e", "\U000E0001", "\U000E0020\U000E0067\U000E007F", "\u180e\U000E0001\u200b"} {
+		if got := cleanAccountText(empty, maxAccountNameRunes); got != "" {
+			t.Errorf("cleanAccountText(%q) = %q, want empty", empty, got)
+		}
+		if got, ok := profileName(empty); ok || got != "" {
+			t.Errorf("profileName(%q) = %q, %v; want \"\", false", empty, got, ok)
+		}
+		if got := cleanDeviceName(empty); got != nil {
+			t.Errorf("cleanDeviceName(%q) = %q, want nil", empty, *got)
+		}
+	}
+
+	// Post-cut trailing space and joiner trimming applies to every bounded cleaner.
+	for _, tc := range []struct {
+		name  string
+		limit int
+		call  func(string) string
+	}{
+		{"account name", maxAccountNameRunes, func(s string) string { return cleanAccountText(s, maxAccountNameRunes) }},
+		{"email", maxEmailRunes, func(s string) string { return cleanAccountText(s, maxEmailRunes) }},
+		{"profile name", maxAccountNameRunes, func(s string) string {
+			got, _ := profileName(s)
+			return got
+		}},
+		{"device name", maxDeviceNameRunes, func(s string) string {
+			got := cleanDeviceName(s)
+			if got == nil {
+				return ""
+			}
+			return *got
+		}},
+	} {
+		t.Run("post-cut/"+tc.name, func(t *testing.T) {
+			prefix := strings.Repeat("a", tc.limit-1)
+			if got := tc.call(prefix + " bbb"); got != prefix {
+				t.Errorf("%s trailing space cut = %q, want %q", tc.name, got, prefix)
+			}
+			if got := tc.call(prefix + "\u200dbbb"); got != prefix {
+				t.Errorf("%s trailing joiner cut = %q, want %q", tc.name, got, prefix)
+			}
+			if got := tc.call(strings.Repeat("a", tc.limit-2) + " \u200dbbb"); got != strings.Repeat("a", tc.limit-2) {
+				t.Errorf("%s trailing space+joiner cut = %q, want %d 'a's", tc.name, got, tc.limit-2)
+			}
+			// Cut at every offset across the 7-rune subdivision flag: offset 1 leaves
+			// the black flag, offsets 2..6 drop the partial tag suffix back to the
+			// black flag, and cutting immediately after offset 7 (with an extra rune
+			// past the limit so cutRunes runs) keeps the full flag including U+E007F.
+			for kept := 1; kept <= 6; kept++ {
+				flagPrefix := strings.Repeat("a", tc.limit-kept)
+				want := flagPrefix + "\U0001F3F4"
+				if got := tc.call(flagPrefix + flagScotland); got != want {
+					t.Errorf("%s cut keeping %d/7 flag runes = %q, want %q", tc.name, kept, got, want)
+				}
+			}
+			fullPrefix := strings.Repeat("a", tc.limit-7)
+			if got := tc.call(fullPrefix + flagScotland + "z"); got != fullPrefix+flagScotland {
+				t.Errorf("%s cut after complete flag = %q, want full flag", tc.name, got)
+			}
+		})
 	}
 }
 
