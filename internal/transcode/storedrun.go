@@ -83,7 +83,7 @@ func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, g
 	if _, err := j.Segments.Stat(ctx, pieceKey(hash, generation, first)); !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	admitted, err := ownerAdmittedBasis(ctx, j.Pool, viewer.PlaySessionID, hash)
+	admitted, _, err := ownerReplacement(ctx, j.Pool, viewer.PlaySessionID, hash)
 	if err != nil {
 		return err
 	}

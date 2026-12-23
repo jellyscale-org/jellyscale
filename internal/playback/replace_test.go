@@ -156,4 +156,59 @@ func TestReplacementForMatchesCompatibleTrackSwitchOnly(t *testing.T) {
 			t.Fatalf("replacementFor(old output version) = %+v, want nil Admitted", got)
 		}
 	})
+
+	// Isolated predicate checks for compatibleReplacement: each case changes
+	// only the one predicate under test.
+	t.Run("isolated cost predicate rejects higher cost", func(t *testing.T) {
+		prev := testSpec(1, true, false, 1080, 1920, 1080, "", "", "")
+		next := prev
+		next.AudioIndex = 2
+		next.AudioEncode, next.AudioEncodeChannels = "aac", 6 // 0.07 > 0.05, same LightMemory/class/Copy.
+		mem, _, err := next.Price()
+		if compatibleReplacement(prev, next, mem, err) {
+			t.Fatalf("compatibleReplacement accepted higher cost %g > %g", next.Cost(), prev.Cost())
+		}
+	})
+
+	t.Run("isolated memory predicate rejects higher memory class", func(t *testing.T) {
+		// 1080p HDR HEVC (cost 4.2, 1.0 GiB, class "") -> 1080p HDR AV1 (cost 1.8 <= 4.2, 1.1 GiB > 1.0 GiB, class "").
+		prev := testSpec(1, false, false, 1080, 1920, 1080, "hevc", "", spec.PQ)
+		next := testSpec(2, false, false, 1080, 1920, 1080, "av1", "", spec.PQ)
+		mem, _, err := next.Price()
+		if next.Cost() > prev.Cost() || prev.CapacityClass() != next.CapacityClass() {
+			t.Fatalf("fixture did not isolate memory: prev=(%g,%q) next=(%g,%q)", prev.Cost(), prev.CapacityClass(), next.Cost(), next.CapacityClass())
+		}
+		if compatibleReplacement(prev, next, mem, err) {
+			t.Fatal("compatibleReplacement accepted higher memory class")
+		}
+	})
+
+	t.Run("isolated shareability predicate rejects shareable to non-shareable recode", func(t *testing.T) {
+		// 1080p HDR AV1 live-grid (cost 1.8, 1.1 GiB, class "", Recode "") -> 1080p SDR AV1 fallback (cost 1.2, 850 MiB, class "", Recode "av1").
+		prev := testSpec(1, false, false, 1080, 1920, 1080, "av1", "", spec.PQ)
+		next := testSpec(2, false, false, 1080, 1920, 1080, "", "", "")
+		next.Recode = "av1"
+		mem, _, err := next.Price()
+		prevMem, _, _ := prev.Price()
+		if next.Cost() > prev.Cost() || mem > prevMem || prev.CapacityClass() != next.CapacityClass() {
+			t.Fatalf("fixture did not isolate shareability: cost %g/%g mem %d/%d class %q/%q", next.Cost(), prev.Cost(), mem, prevMem, next.CapacityClass(), prev.CapacityClass())
+		}
+		if compatibleReplacement(prev, next, mem, err) {
+			t.Fatal("compatibleReplacement accepted shareable -> non-shareable Recode")
+		}
+	})
+
+	t.Run("isolated capacity-class predicate rejects incompatible class", func(t *testing.T) {
+		// 1080p HDR tone-mapped (cost 2.0, 850 MiB, live-tonemap-hd) -> 1080p SDR (cost 1.4 <= 2.0, 850 MiB, live-sdr-hd).
+		prev := testSpec(1, false, false, 1080, 1920, 1080, "", spec.PQ, "")
+		next := testSpec(2, false, false, 1080, 1920, 1080, "", "", "")
+		mem, _, err := next.Price()
+		prevMem, _, _ := prev.Price()
+		if next.Cost() > prev.Cost() || mem > prevMem {
+			t.Fatalf("fixture did not isolate capacity class: cost %g/%g mem %d/%d", next.Cost(), prev.Cost(), mem, prevMem)
+		}
+		if compatibleReplacement(prev, next, mem, err) {
+			t.Fatalf("compatibleReplacement accepted cross-class %q -> %q", prev.CapacityClass(), next.CapacityClass())
+		}
+	})
 }

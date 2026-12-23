@@ -561,7 +561,39 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			}
 			return admission, nil
 		}
-		judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, req.Replacement)
+		effectiveReplace := req.Replacement
+		if effectiveReplace != nil && effectiveReplace.PlaySessionID != "" {
+			// A replaced playback's room may be consumed at most once while an
+			// earlier replacement of it is still live.
+			var alreadyReplaced bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
+				WHERE replaces = $1
+					AND (`+queuedLiveSQL("", "$2", "$3")+` OR (state = 'running' AND lease_expires_at > now())))`,
+				effectiveReplace.PlaySessionID, queue.Seconds(), reserve.Seconds()).Scan(&alreadyReplaced); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			if alreadyReplaced {
+				effectiveReplace = nil
+			}
+		}
+		if effectiveReplace != nil && effectiveReplace.SpecHash != "" && effectiveReplace.PlaySessionID != "" {
+			// When another live viewer is watching the replaced spec, ending this
+			// playback releases zero capacity, so judge it as a fresh Play.
+			var sharedWithOther bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_viewers
+				WHERE spec_hash = $1 AND NOT stopped
+					AND last_seen_at > now() - make_interval(secs => $2)
+					AND play_session_id <> $3)`,
+				effectiveReplace.SpecHash, defaultIdle.Seconds(), effectiveReplace.PlaySessionID).Scan(&sharedWithOther); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			if sharedWithOther {
+				effectiveReplace = nil
+			}
+		}
+		judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace)
 		if err != nil {
 			tx.Rollback(ctx) //nolint:errcheck
 			return admission, err
@@ -614,8 +646,12 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			return judged, nil
 		}
 		admittedJob := job
-		if usedBasis && req.Replacement != nil {
-			admittedJob.Admitted = req.Replacement.Admitted
+		replacesSession := ""
+		if effectiveReplace != nil {
+			replacesSession = effectiveReplace.PlaySessionID
+		}
+		if usedBasis && effectiveReplace != nil {
+			admittedJob.Admitted = effectiveReplace.Admitted
 		}
 		judged.Admitted = effectiveAdmittedBasis(nodes, admittedJob)
 		var rowAdmitted *string
@@ -639,9 +675,9 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 		} else {
 			startSeg := max(req.Start, 0)
 			var jobID int64
-			err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved, admitted)
-				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true, $9::jsonb) RETURNING id`,
-				hash, raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch, rowAdmitted).Scan(&jobID)
+			err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved, admitted, replaces)
+				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true, $9::jsonb, $10) RETURNING id`,
+				hash, raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch, rowAdmitted, replacesSession).Scan(&jobID)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
@@ -661,6 +697,11 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return admission, err
+		}
+		if usedBasis && effectiveReplace != nil {
+			j.log().Info("a replacement conversion was admitted on its unchanged-worker baseline",
+				"spec", hash, "playback", req.Viewer.PlaySessionID, "replaces", replacesSession,
+				"how", judged.How, "cost", judged.Cost, "learned", judged.Machines, "applied", judged.Capacities)
 		}
 		return judged, nil
 	}
@@ -1283,10 +1324,11 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			return FailedError{"the job cannot be priced: " + err.Error()}
 		}
 		var carriedAdmitted *AdmittedBasis
+		var carriedReplaces string
 		if promotable {
 			carriedAdmitted = unmarshalAdmittedBasis(foundAdmitted)
 		} else {
-			carriedAdmitted, err = ownerAdmittedBasis(ctx, tx, owner, hash)
+			carriedAdmitted, carriedReplaces, err = ownerReplacement(ctx, tx, owner, hash)
 			if err != nil {
 				return err
 			}
@@ -1371,8 +1413,8 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			return err
 		}
 		// The spec's generation, which a removal moves on only under the lock this holds.
-		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, admitted)
-			VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, $9::jsonb) RETURNING id`, hash, raw, owner, start, version, spec.Cost(), job.Memory, job.Scratch, rowAdmitted).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, admitted, replaces)
+			VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, $9::jsonb, $10) RETURNING id`, hash, raw, owner, start, version, spec.Cost(), job.Memory, job.Scratch, rowAdmitted, carriedReplaces).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -1395,26 +1437,27 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 	return id, created, preempted, nil
 }
 
-// ownerAdmittedBasis returns the admitted baseline from the latest job row of
-// (owner, hash), so seeks or failovers of a playback admitted via replacement
-// carry the same baseline.
-func ownerAdmittedBasis(ctx context.Context, q interface {
+// ownerReplacement returns the admitted baseline and replaced play session from
+// the latest job row of (owner, hash), so seeks or failovers of a playback
+// admitted as a replacement keep both intact.
+func ownerReplacement(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, owner, hash string) (*AdmittedBasis, error) {
+}, owner, hash string) (*AdmittedBasis, string, error) {
 	if owner == "" || hash == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	var raw []byte
-	err := q.QueryRow(ctx, `SELECT admitted FROM transcode_jobs
-		WHERE owner = $1 AND spec_hash = $2 AND admitted IS NOT NULL
-		ORDER BY id DESC LIMIT 1`, owner, hash).Scan(&raw)
+	var replaces string
+	err := q.QueryRow(ctx, `SELECT admitted, replaces FROM transcode_jobs
+		WHERE owner = $1 AND spec_hash = $2 AND (admitted IS NOT NULL OR replaces <> '')
+		ORDER BY id DESC LIMIT 1`, owner, hash).Scan(&raw, &replaces)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return unmarshalAdmittedBasis(raw), nil
+	return unmarshalAdmittedBasis(raw), replaces, nil
 }
 
 // namesJob makes the viewer's row name its job in the transaction that chose or

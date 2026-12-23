@@ -435,8 +435,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return job, false, err
 	}
 	// Our own row may still advertise a profile that failed since the last
-	// refresh. Use what is usable now for our own price, so we do not claim a
-	// job we will run on the CPU at the GPU price.
+	// refresh. Use what is usable now for our own price, so an ordinary job we
+	// will run on the CPU is not claimed at the GPU price (a replacement job
+	// carrying an admitted baseline still uses its admitted price on an
+	// otherwise-empty unchanged worker).
 	w.liveGPUProfiles(nodes)
 	// What the worker holds is what its rows say, and what it still runs: a job
 	// someone cancelled keeps its cores until ffmpeg is gone.
@@ -476,9 +478,12 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if queued.Worker != "" {
 			continue
 		}
-		threshold := mine.capacityFor(w.ID, queued)
-		if cost := queued.admittedCostFor(selfNode); cost > 0 && cost < queued.Cost {
-			threshold = threshold * queued.Cost / cost
+		threshold := mine.capacity(w.ID, queued.Class)
+		if mine.waiverApplies(w.ID, queued) {
+			threshold = mine.capacityFor(w.ID, queued)
+			if cost := queued.admittedCostFor(selfNode); cost > 0 && cost < queued.Cost {
+				threshold = threshold * queued.Cost / cost
+			}
 		}
 		thresholds[strconv.FormatInt(queued.ID, 10)] = threshold
 	}

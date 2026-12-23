@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -217,7 +218,11 @@ func unmarshalAdmittedBasis(raw []byte) *AdmittedBasis {
 		return nil
 	}
 	var b AdmittedBasis
-	if err := json.Unmarshal(raw, &b); err != nil || len(b.Workers) == 0 {
+	if err := json.Unmarshal(raw, &b); err != nil {
+		slog.Warn("decoding stored admitted capacity baseline failed; ignoring baseline", "error", err)
+		return nil
+	}
+	if len(b.Workers) == 0 {
 		return nil
 	}
 	return &b
@@ -518,6 +523,14 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 	return l
 }
 
+// waiverApplies reports whether job's replacement baseline may apply on worker
+// right now: only when job carries a baseline for an unchanged worker and that
+// worker holds no other counted work, so a replacement or its helper can never
+// use the waiver to over-commit a worker running another viewer's job.
+func (l *ledger) waiverApplies(worker string, job capJob) bool {
+	return !job.Prepare && job.Admitted != nil && l.used[worker] <= coresSlack
+}
+
 // realNeed is the real cores a running or reserved job consumes on worker,
 // charged to l.used so other viewers never over-commit the machine.
 func (l *ledger) realNeed(worker string, job capJob) float64 {
@@ -531,10 +544,9 @@ func (l *ledger) realNeed(worker string, job capJob) float64 {
 	return cost
 }
 
-// need is the cores a worker must have free to take the job, at that worker's
-// price (or its admitted replacement price on an unchanged worker): a shareable
-// job asks for its share, and a prepare job holds the whole worker.
-func (l *ledger) need(worker string, job capJob) float64 {
+// emptyNeed is the cores an empty worker must hold for job, using the admitted
+// replacement price on an unchanged worker when job carries one.
+func (l *ledger) emptyNeed(worker string, job capJob) float64 {
 	if job.Prepare {
 		return l.cores[worker]
 	}
@@ -545,24 +557,24 @@ func (l *ledger) need(worker string, job capJob) float64 {
 	return cost
 }
 
+// need is the cores worker must have free right now to take job: emptyNeed
+// when the replacement waiver applies on an otherwise-empty worker, else realNeed.
+func (l *ledger) need(worker string, job capJob) float64 {
+	if l.waiverApplies(worker, job) {
+		return l.emptyNeed(worker, job)
+	}
+	return l.realNeed(worker, job)
+}
+
 // capacity is the worker's rating for the job's class.
 func (l *ledger) capacity(worker, class string) float64 {
 	return l.byID[worker].capacity(class)
 }
 
-// freeFor is the room a job sees on a worker: its capacity for the job less
-// what is held, or the whole-worker room a prepare job sees.
-func (l *ledger) freeFor(worker string, job capJob) float64 {
-	if job.Prepare {
-		return l.free[worker]
-	}
-	return l.capacityFor(worker, job) - l.used[worker]
-}
-
-// capacityFor is the worker capacity a job is counted against: the whole
-// worker's cores for a prepare job, else its class rating (or its admitted
-// baseline when job carries one on an unchanged worker).
-func (l *ledger) capacityFor(worker string, job capJob) float64 {
+// emptyCapacityFor is the worker capacity job is counted against when empty:
+// the whole worker's cores for a prepare job, else its class rating (or its
+// admitted baseline on an unchanged worker).
+func (l *ledger) emptyCapacityFor(worker string, job capJob) float64 {
 	if job.Prepare {
 		return l.cores[worker]
 	}
@@ -572,6 +584,28 @@ func (l *ledger) capacityFor(worker string, job capJob) float64 {
 		cap = max(cap, aw.Capacity)
 	}
 	return cap
+}
+
+// capacityFor is the worker capacity job is counted against right now:
+// emptyCapacityFor when the replacement waiver applies on an otherwise-empty
+// worker, else the worker's real class rating.
+func (l *ledger) capacityFor(worker string, job capJob) float64 {
+	if l.waiverApplies(worker, job) {
+		return l.emptyCapacityFor(worker, job)
+	}
+	if job.Prepare {
+		return l.cores[worker]
+	}
+	return l.capacity(worker, job.Class)
+}
+
+// freeFor is the room a job sees on a worker: its capacity for the job less
+// what is held, or the whole-worker room a prepare job sees.
+func (l *ledger) freeFor(worker string, job capJob) float64 {
+	if job.Prepare {
+		return l.free[worker]
+	}
+	return l.capacityFor(worker, job) - l.used[worker]
 }
 
 func (l *ledger) take(worker string, job capJob) {
@@ -761,7 +795,7 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	hosts, partners := 0, 0
 	for _, n := range l.nodes {
 		share := job.admittedCostFor(n)*shareFraction - coresSlack
-		if l.capacityFor(n.ID, job) < share {
+		if l.emptyCapacityFor(n.ID, job) < share {
 			continue
 		}
 		if needMemory && n.Memory < job.Memory {
@@ -794,14 +828,14 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
-		capacity := l.capacityFor(n.ID, job)
+		capacity := l.emptyCapacityFor(n.ID, job)
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, l.freeFor(n.ID, job))
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		caps = append(caps, fmt.Sprintf("%g", capacity))
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		hasCores := capacity >= l.need(n.ID, job)-coresSlack && (!job.Prepare || capacity > 0) && (!job.Share || job.Helper || !n.NoHelpers)
+		hasCores := capacity >= l.emptyNeed(n.ID, job)-coresSlack && (!job.Prepare || capacity > 0) && (!job.Share || job.Helper || !n.NoHelpers)
 		hasMemory := n.Memory >= job.Memory
 		hasScratch := n.Scratch >= job.Scratch
 		if hasCores {
@@ -1065,15 +1099,23 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {
-		free, copies, memory, scratch := l.freeFor(n.ID, target), l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
+		used, copies, memory, scratch := l.used[n.ID], l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
 		fits := func() bool {
-			return free >= l.need(n.ID, target)-coresSlack && (!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
+			cap, need := n.capacity(target.Class), l.realNeed(n.ID, target)
+			if target.Prepare {
+				cap = l.cores[n.ID]
+			} else if target.Admitted != nil && used <= coresSlack {
+				cap = l.emptyCapacityFor(n.ID, target)
+				need = l.emptyNeed(n.ID, target)
+			}
+			return cap-used >= need-coresSlack && (!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
 		}
 		for _, helper := range helpersByWorker[n.ID] {
 			if fits() {
 				break
 			}
-			free, memory, scratch, stop = free+l.realNeed(n.ID, helper), memory+helper.Memory, scratch+helper.Scratch, append(stop, helper.ID)
+			used = max(0, used-l.realNeed(n.ID, helper))
+			memory, scratch, stop = memory+helper.Memory, scratch+helper.Scratch, append(stop, helper.ID)
 		}
 		return stop, fits()
 	}

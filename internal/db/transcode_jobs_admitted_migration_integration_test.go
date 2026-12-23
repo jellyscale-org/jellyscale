@@ -88,21 +88,22 @@ func TestTranscodeJobsAdmittedMigrationIsAdditive(t *testing.T) {
 		t.Fatalf("minimum_revision changed from %d to %d; the migration is additive", minimumBefore, minimumAfter)
 	}
 	var admitted *string
-	if err := pool.QueryRow(ctx, "SELECT admitted::text FROM transcode_jobs WHERE id = $1", before).Scan(&admitted); err != nil {
+	var replaces string
+	if err := pool.QueryRow(ctx, "SELECT admitted::text, replaces FROM transcode_jobs WHERE id = $1", before).Scan(&admitted, &replaces); err != nil {
 		t.Fatal(err)
 	}
-	if admitted != nil {
-		t.Errorf("a job from before the migration has admitted %q, want NULL", *admitted)
+	if admitted != nil || replaces != "" {
+		t.Errorf("a job from before the migration has admitted=%v replaces=%q, want NULL and empty", admitted, replaces)
 	}
 	var after int64
 	if err := pool.QueryRow(ctx, insert, "after").Scan(&after); err != nil {
 		t.Fatalf("an old-style job insert after upgrade: %v", err)
 	}
-	if err := pool.QueryRow(ctx, "SELECT admitted::text FROM transcode_jobs WHERE id = $1", after).Scan(&admitted); err != nil || admitted != nil {
-		t.Errorf("a job an earlier release queues after the migration has admitted %v (error %v), want NULL", admitted, err)
+	if err := pool.QueryRow(ctx, "SELECT admitted::text, replaces FROM transcode_jobs WHERE id = $1", after).Scan(&admitted, &replaces); err != nil || admitted != nil || replaces != "" {
+		t.Errorf("a job an earlier release queues after the migration has admitted=%v replaces=%q (error %v), want NULL and empty", admitted, replaces, err)
 	}
-	if err := pool.QueryRow(ctx, `UPDATE transcode_jobs SET admitted = '{"start":0}'::jsonb WHERE id = $1 RETURNING admitted::text`, after).Scan(&admitted); err != nil || admitted == nil {
-		t.Errorf("storing admitted baseline: got %v, error %v", admitted, err)
+	if err := pool.QueryRow(ctx, `UPDATE transcode_jobs SET admitted = '{"start":0}'::jsonb, replaces = 'pb-old' WHERE id = $1 RETURNING admitted::text, replaces`, after).Scan(&admitted, &replaces); err != nil || admitted == nil || replaces != "pb-old" {
+		t.Errorf("storing admitted baseline and replaces: got (%v, %q), error %v", admitted, replaces, err)
 	}
 	migrationSource = older
 	if old, err := openDSN(ctx, address.String()); err != nil {

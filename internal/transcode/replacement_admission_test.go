@@ -283,6 +283,75 @@ func TestReplacementAdmissionRefusesRealCapacityLossAndReportsBusyHonestly(t *te
 		}
 	})
 
+	t.Run("different worker ID with the same cores gets no waiver", func(t *testing.T) {
+		// w3 has the same start_cores (2.6) and learned cores (2.25) as w2, but
+		// is a different worker ID not in basis.Workers, so it gets no waiver.
+		differentID := []capNode{
+			makeCapNode("w1", 2.6, 2.25, nil, map[string]float64{first.Class: 2.25}),
+			makeCapNode("w3", 2.6, 2.25, nil, map[string]float64{first.Class: 2.25}),
+		}
+		got, used := judgeReplacement(differentID, nil, switched, basis)
+		if got.Reason != playback.NoWorkerHoldsIt || used {
+			t.Fatalf("with w2 replaced by different-ID w3 of same cores: (%+v, used=%v), want %s", got, used, playback.NoWorkerHoldsIt)
+		}
+	})
+
+	t.Run("waiver never over-commits a worker holding another viewer's work", func(t *testing.T) {
+		// Workers started at 3.5 (below 3.6 solo, above 2.34 shared) and learned
+		// down to 2.2. Viewer 2 holds 1.0 on w3: 3.5 - 1.0 = 2.5 >= 2.34 if the
+		// waiver applied on w3, but real free is 2.2 - 1.0 = 1.2 < 2.34.
+		threeStart := []capNode{
+			makeCapNode("w1", 3.5, 3.5, nil, map[string]float64{first.Class: 3.5}),
+			makeCapNode("w2", 3.5, 3.5, nil, map[string]float64{first.Class: 3.5}),
+			makeCapNode("w3", 3.5, 3.5, nil, map[string]float64{first.Class: 3.5}),
+		}
+		threeBasis := captureAdmittedBasis(threeStart, first)
+		otherOnW3 := capJob{ID: 77, Worker: "w3", Cost: 1.0, Memory: playback.LightMemory, Scratch: playback.MiB, Class: "live-sdr-hd"}
+
+		// Only w1 (idle) and w3 (holding Viewer 2's 1.0 job) remain: must NOT
+		// use the 3.5 waiver on w3 to over-commit w3 alongside Viewer 2.
+		twoNodes := []capNode{
+			makeCapNode("w1", 3.5, 2.2, nil, map[string]float64{first.Class: 2.2}),
+			makeCapNode("w3", 3.5, 2.2, nil, map[string]float64{first.Class: 2.2}),
+		}
+		got, used := judgeReplacement(twoNodes, []capJob{otherOnW3}, switched, threeBasis)
+		if got.Reason != playback.NoWorkerWithFreeCores || used {
+			t.Fatalf("admission onto w3 holding another viewer: (%+v, used=%v), want %s without basis", got, used, playback.NoWorkerWithFreeCores)
+		}
+
+		// A helper carrying the replacement baseline cannot land on w3 beside
+		// Viewer 2's job either, nor can w3 claim it.
+		runningP2 := switched
+		runningP2.ID = 78
+		runningP2.Worker = "w1"
+		runningP2.Share = true
+		runningP2.Admitted = threeBasis
+		helper := switched
+		helper.ID = 79
+		helper.Helper = true
+		helper.Share = true
+		helper.Admitted = threeBasis
+		if _, ok := helperFits(twoNodes, []capJob{runningP2, otherOnW3}, helper, map[string]bool{"w1": true}, func(capJob) bool { return true }); ok {
+			t.Fatal("helperFits placed replacement helper onto w3 holding another viewer's work")
+		}
+		w3 := &Worker{ID: "w3"}
+		mine3 := newLedger(twoNodes, []capJob{runningP2, otherOnW3, helper}, func(j capJob) bool { return j.Worker == "w3" })
+		if w3.mayClaim(mine3, twoNodes, []capJob{runningP2, otherOnW3, helper}, helper) {
+			t.Fatal("w3 holding another viewer's work claimed replacement helper via waiver")
+		}
+
+		// With idle unchanged w2 present, the helper lands on w2 without touching w3.
+		threeLowered := []capNode{
+			makeCapNode("w1", 3.5, 2.2, nil, map[string]float64{first.Class: 2.2}),
+			makeCapNode("w2", 3.5, 2.2, nil, map[string]float64{first.Class: 2.2}),
+			makeCapNode("w3", 3.5, 2.2, nil, map[string]float64{first.Class: 2.2}),
+		}
+		usedWorkers, ok := helperFits(threeLowered, []capJob{runningP2, otherOnW3}, helper, map[string]bool{"w1": true}, func(capJob) bool { return true })
+		if !ok || !usedWorkers["w2"] || usedWorkers["w3"] {
+			t.Fatalf("helperFits with idle w2 and busy w3 = (%v, ok=%v), want w2 only", usedWorkers, ok)
+		}
+	})
+
 	t.Run("memory budget drop refuses NoWorkerHasTheMemory", func(t *testing.T) {
 		lowMem := []capNode{
 			makeCapNode("w1", 2.6, 2.25, nil, map[string]float64{first.Class: 2.25}),
