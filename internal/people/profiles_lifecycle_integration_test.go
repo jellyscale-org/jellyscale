@@ -86,6 +86,10 @@ func TestProfileNamesAreSanitizedAndBoundedOnReadWithoutChangingStoredNames(t *t
 		{stacked(30) + "x", stacked(8) + "x"},
 		{strings.Repeat("é", 200), strings.Repeat("é", 128)},
 		{"A\u200b\u202e\u2066B", "AB"},
+		{"A\u180eB\U000E0001C\U000E0068\U000E007FD", "ABCD"},
+		{"A\U0001F3F4\U000E0067\U000E0062\U000E0078\U000E0078\U000E0078\U000E007FB", "A\U0001F3F4B"},
+		{strings.Repeat("a", 127) + " bbb", strings.Repeat("a", 127)},
+		{strings.Repeat("a", 125) + "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", strings.Repeat("a", 125) + "\U0001F3F4"},
 		{"\u200c\u200d", ""},
 	} {
 		stored = append(stored, profileNameCase{id: insertProfile(t, deploy, accountID, row.raw), raw: row.raw, want: row.want})

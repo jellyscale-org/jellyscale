@@ -53,9 +53,20 @@ func TestAProfileNameIsKeptAsTheListShowsItOrRefused(t *testing.T) {
 		{"direction controls only", "\U0000202e\U00002066\U0000200f", ""},
 		{"joiners only", "\U0000200d\U0000200c", ""},
 		{"a combining mark only", "\U00000301", ""},
+		{"mongolian vowel separator only", "\u180e", ""},
+		{"unicode language tag only", "\U000E0001", ""},
+		{"standalone unicode tags only", "\U000E0020\U000E0067\U000E007F", ""},
+		{"mongolian vowel separator inside it", "Ka\u180ete", "Kate"},
+		{"unicode language tag inside it", "Ka\U000E0001te", "Kate"},
+		{"standalone unicode tags inside it", "Ka\U000E0068\U000E0069te", "Kate"},
+		{"england subdivision flag", "Fan " + flagEngland, "Fan " + flagEngland},
+		{"scotland subdivision flag", "Fan " + flagScotland, "Fan " + flagScotland},
+		{"wales subdivision flag", "Fan " + flagWales, "Fan " + flagWales},
+		{"non-RGI tag sequence after black flag", "A\U0001F3F4\U000E0067\U000E0062\U000E0078\U000E0078\U000E0078\U000E007FB", "A\U0001F3F4B"},
 		{"a name cut at the limit", strings.Repeat("é", 200), strings.Repeat("é", maxAccountNameRunes)},
 		{"a space left at the end by the cut", longName + " " + "bbb", longName},
 		{"a joiner left at the end by the cut", longName + "\U0000200d" + "bbb", longName},
+		{"a subdivision flag cut mid-tag", strings.Repeat("a", maxAccountNameRunes-4) + flagScotland, strings.Repeat("a", maxAccountNameRunes-4) + "\U0001F3F4"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got, ok := profileName(row.in)
