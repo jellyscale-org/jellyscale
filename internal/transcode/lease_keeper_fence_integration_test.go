@@ -48,7 +48,7 @@ func TestNoPutBeginsAfterAJobWasCancelledJustAfterARenewal(t *testing.T) {
 		t.Fatal("the worker sent no renewal")
 	}
 	waitFor(t, "the worker's ffmpeg to be gone", keeperHang, func() bool { _, ok := r.ffmpegOf(w); return !ok })
-	time.Sleep(time.Second)
+	waitFor(t, "the worker to finish giving up the cancelled job", keeperHang, func() bool { return len(interruptedLines(w)) >= 1 })
 	for _, p := range putsOf(t, s.putlog) {
 		if p.worker == w.id && p.at.After(cancelledAt.Add(putAllowance)) {
 			t.Errorf("worker %s began a put of %s at %v, %v after job %d was cancelled just after a renewal; a put's check allows %v",
@@ -83,7 +83,7 @@ func TestNoPutBeginsAfterAReapCutTheLeaseAndDeletedTheRowWhileThePoolIsHeld(t *t
 	}
 	cutAt := time.Now()
 	waitFor(t, "the worker's ffmpeg to be gone", keeperHang, func() bool { _, ok := r.ffmpegOf(w); return !ok })
-	time.Sleep(time.Second)
+	waitFor(t, "the worker to finish giving up the reaped job", keeperHang, func() bool { return len(interruptedLines(w)) >= 1 })
 	for _, p := range putsOf(t, s.putlog) {
 		if p.worker == w.id && p.at.After(cutAt.Add(putAllowance)) {
 			t.Errorf("worker %s began a put of %s at %v, %v after a reap deleted its row and cut job %d's lease while its pool was held; a put's check allows %v",
@@ -125,7 +125,8 @@ func TestNoPutBeginsForASpecAReplacementTookOverWhileThePoolIsHeld(t *testing.T)
 	waitFor(t, "the other worker to run a job of the spec", keeperHang, func() bool {
 		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND id > $2 AND worker = $3", r.hash, oldJob, other.id) == 1
 	})
-	time.Sleep(2 * time.Second)
+	waitFor(t, "the old worker's ffmpeg to be gone", keeperHang, func() bool { _, ok := r.ffmpegOf(old); return !ok })
+	waitFor(t, "the old worker to finish giving up the replaced job", keeperHang, func() bool { return len(interruptedLines(old)) >= 1 })
 	for _, p := range putsOf(t, s.putlog) {
 		if p.worker == old.id && p.at.After(cancelledAt.Add(putAllowance)) {
 			t.Errorf("worker %s began a put of %s at %v, %v after a replacement took over its spec; a put's check allows %v",

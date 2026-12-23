@@ -35,11 +35,14 @@ func (s *scannedFilm) sweptRows(t *testing.T) {
 func (s *scannedFilm) noReadAgain(t *testing.T, what string) {
 	t.Helper()
 	m := newMeters(s, 0)
+	proxy, restore := s.watchImageClaims(t)
+	defer restore()
 	stop := s.metered(t, m)
 	defer stop()
 	before := s.extractionRows(t)
+	claims := proxy.CountBinds(imageClaimSQL, imageClaimParam)
 	s.askForTracks(t, s.pool)
-	time.Sleep(3 * time.Second) // Long enough for a worker to claim what was queued.
+	s.waitImageClaim(t, proxy, "after "+what, claims)
 	if after := s.extractionRows(t); len(after) != len(before) || s.jobRowsIn(t, "queued")+s.jobRowsIn(t, "running") != 0 {
 		t.Errorf("%s: a play queued an extraction: rows %v before, %v after", what, before, after)
 	}

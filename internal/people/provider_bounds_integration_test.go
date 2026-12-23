@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,12 +41,35 @@ func TestSignInsArrivingAtAColdStartShareOneDiscoveryRead(t *testing.T) {
 	address := func() string {
 		return base + "/api/v1/sign-in?app=android-mobile&challenge=" + randomToken(t, 32) + "&state=" + randomToken(t, 32)
 	}
+	var written atomic.Int32
 	var answers []<-chan inFlight
 	for range 20 {
-		answers = append(answers, startAnswer(http.MethodGet, address(), nil))
+		ch := make(chan inFlight, 1)
+		target := address()
+		go func() {
+			ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) { written.Add(1) },
+			})
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+			if err != nil {
+				ch <- inFlight{err: err}
+				return
+			}
+			response, err := appClient.Do(request)
+			if err != nil {
+				ch <- inFlight{err: err}
+				return
+			}
+			defer response.Body.Close()
+			var body bytes.Buffer
+			_, err = body.ReadFrom(response.Body)
+			ch <- inFlight{answer: reply{status: response.StatusCode, location: response.Header.Get("Location"), body: body.Bytes()}, err: err}
+		}()
+		answers = append(answers, ch)
 	}
-	waitFor(t, "the discovery read", func() bool { return issuer.discoveryRequests() >= 1 })
-	sleepBeforeMove() // Time for every other sign-in to reach the server.
+	waitFor(t, "all 20 sign-ins to be sent and the discovery read to start", func() bool {
+		return written.Load() == 20 && issuer.discoveryRequests() >= 1
+	})
 	if got := issuer.discoveryRequests(); got != 1 {
 		t.Fatalf("20 sign-ins at a cold start read the discovery document %d times at once, want 1", got)
 	}

@@ -509,9 +509,7 @@ func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *te
 		"Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
 		"Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	waitFor(t, "the 4K HDR version to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
-	})
+	deploy.waitForPrepared(1)
 	deploy.worker.Terminate()
 	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
 	before := deploy.text("SELECT kept_at::text FROM prepared_renditions LIMIT 1")

@@ -265,10 +265,13 @@ func TestAnOutageFrom2Point9SecondsAfterARenewalFor3Point3SecondsCostsNoJob(t *t
 	// renewal sent more than a second after the first, which is the cut's 9.5 s that a build that
 	// retries only at the heartbeat would also meet.
 	time.Sleep(time.Until(at.Add(8 * time.Second)))
-	if lease := r.leaseOf(t, r.jobOf(t, r.hash)); !lease.After(at.Add(11 * time.Second)) {
-		t.Errorf("at 8 s after the renewal the lease is %v after it, so no renewal was retried before the next heartbeat", lease.Sub(at))
+	leaseAtCheck := r.leaseOf(t, r.jobOf(t, r.hash))
+	if !leaseAtCheck.After(at.Add(11 * time.Second)) {
+		t.Errorf("at 8 s after the renewal the lease is %v after it, so no renewal was retried before the next heartbeat", leaseAtCheck.Sub(at))
 	}
-	time.Sleep(2 * time.Second)
+	waitFor(t, "a further renewal after the outage", keeperHang, func() bool {
+		return r.leaseOf(t, r.jobOf(t, r.hash)).After(leaseAtCheck)
+	})
 	if got := r.jobRows(t); fmt.Sprint(got) != fmt.Sprint(rowsBefore) {
 		t.Errorf("job rows were %+v and are %+v: an outage of 3.3 s changed a job", rowsBefore, got)
 	}
@@ -518,7 +521,18 @@ func TestTwoJobsOfAWorkerAgainstOtherStatementsOverBothRowsLoseNoRenewalAndFailN
 		}
 	}
 	t.Logf("the other session was the one Postgres aborted %d times in 200 rounds", aborted)
-	time.Sleep(time.Second)
+	beforeAfterContention := make([]time.Time, len(ids))
+	for i, id := range ids {
+		beforeAfterContention[i] = r.leaseOf(t, id)
+	}
+	waitFor(t, "every job's lease to be renewed after contention", keeperHang, func() bool {
+		for i, id := range ids {
+			if !r.leaseOf(t, id).After(beforeAfterContention[i]) {
+				return false
+			}
+		}
+		return true
+	})
 	for _, id := range ids {
 		if r.leaseRunOut(t, id) {
 			t.Errorf("job %d's lease ran out under contention", id)

@@ -65,7 +65,11 @@ func TestRefusedCredentialsWithUnfinishedBodiesDontKeepNewcomersOut(t *testing.T
 	for range connectionBound {
 		refused = append(refused, dial(t, base, madeUpRequest(t, 100)))
 	}
-	sleepBeforeMove() // Time for every look-up to be answered.
+	for i, conn := range refused {
+		if resp, body := conn.answer(t, time.Minute); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("refused connection %d: status %d, want 401: %s", i, resp.StatusCode, body)
+		}
+	}
 	wantNewcomersServed(t, base)
 }
 

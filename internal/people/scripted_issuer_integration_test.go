@@ -464,10 +464,6 @@ func wantPublished(t *testing.T, base, path, method, name string, status int, ac
 	t.Fatalf("the contract's %s %s refusals %v don't name %s", method, path, refusals, name)
 }
 
-// sleepBeforeMove gives a wrong build the time to do what it must not. No check
-// passes or fails on it: a right build does nothing more however long it is.
-func sleepBeforeMove() { time.Sleep(2 * time.Second) }
-
 // eventually runs ok until it holds or ctx ends.
 func eventually(ctx context.Context, ok func() bool) bool {
 	for !ok() {

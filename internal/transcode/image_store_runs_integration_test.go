@@ -242,7 +242,9 @@ func TestTheReadOfTheStoredTrackEndsWithItsJob(t *testing.T) {
 	if err := j.Stop(context.Background(), s.user, psid(0), "device", ""); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(10 * time.Second) // A hang bound with room: the job's reads end within a heartbeat or two.
+	waitFor(t, "the job's reads of the asset store to close", 10*time.Second, func() bool {
+		return m.assets.held.Load()+m.assets.live.Load() == 0
+	})
 	if open := m.assets.held.Load() + m.assets.live.Load(); open > 0 {
 		t.Errorf("%d reads of the asset store were still open 10 s after the job was stopped", open)
 	}

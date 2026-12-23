@@ -216,6 +216,33 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 	return stop
 }
 
+const imageClaimSQL = "UPDATE subtitle_jobs SET state = 'running'"
+
+var imageClaimParam = []byte("\x00\x00\x00\x06images")
+
+// watchImageClaims routes the worker's SQL through a DBProxy in exec mode so
+// tests can wait for an explicit claim poll cycle instead of sleeping.
+func (s *scannedFilm) watchImageClaims(t *testing.T) (proxy *testenv.DBProxy, restore func()) {
+	t.Helper()
+	orig := s.rig.dsn
+	proxy = testenv.NewDBProxy(t, orig)
+	s.rig.dsn = withParam(t, proxy.DSN(), "default_query_exec_mode", "exec")
+	restore = func() { s.rig.dsn = orig }
+	t.Cleanup(restore)
+	return proxy, restore
+}
+
+// waitImageClaim waits until the worker has sent at least two more image claim
+// queries after before (so a full poll cycle began and completed after the
+// test's action), or until a subtitle job becomes queued or running.
+func (s *scannedFilm) waitImageClaim(t *testing.T, proxy *testenv.DBProxy, what string, before int) {
+	t.Helper()
+	waitFor(t, "the worker to poll image jobs "+what, 30*time.Second, func() bool {
+		return proxy.CountBinds(imageClaimSQL, imageClaimParam) >= before+2 ||
+			s.jobRowsIn(t, "queued")+s.jobRowsIn(t, "running") > 0
+	})
+}
+
 // quiet waits until the meter has served nothing for two seconds and returns
 // what it served in all (a hang bound of two minutes).
 func quiet(t *testing.T, m *meter) int64 {

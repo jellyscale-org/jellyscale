@@ -152,7 +152,6 @@ func TestTwoFinishesOfOneCodeAtOnceMakeOneSignIn(t *testing.T) {
 	}
 	t.Cleanup(group.Wait)
 	servertest.WaitUntil(t, "both finishes to wait for the code", func() bool { return queued() == 2 })
-	sleepBeforeMove()
 	release()
 	statuses := []int{(<-answers).status, (<-answers).status}
 	if !(statuses[0] == http.StatusCreated && statuses[1] == http.StatusUnauthorized) && !(statuses[0] == http.StatusUnauthorized && statuses[1] == http.StatusCreated) {
