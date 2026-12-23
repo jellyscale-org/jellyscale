@@ -406,13 +406,20 @@ func (service *Service) issueProof(ctx context.Context, pending Pending, person 
 }
 
 func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, accountID string, person signedIn, unknownGroups bool, curGroups []string, curStart, curEnd, startOrder, endOrder int64) (bool, error) {
+	if endOrder < curStart {
+		return false, nil
+	}
+	// Overlapping intervals may include a background renewal, which never
+	// updates name or email; without separate name order columns, two
+	// overlapping sign-ins resolve name and email by commit order.
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET name = $2, email = $3 WHERE id = $1`,
+		accountID, person.name, person.email); err != nil {
+		return false, err
+	}
 	if unknownGroups {
-		if endOrder < curStart {
-			return false, nil
-		}
 		if _, err := tx.Exec(ctx, `UPDATE accounts
-			SET name = $2, email = $3, groups_recheck = true, updated_at = now()
-			WHERE id = $1`, accountID, person.name, person.email); err != nil {
+			SET groups_recheck = true, updated_at = now()
+			WHERE id = $1`, accountID); err != nil {
 			return false, err
 		}
 		_, err := tx.Exec(ctx, `UPDATE provider_grants
@@ -423,8 +430,8 @@ func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, acco
 	}
 	if startOrder > curEnd {
 		if _, err := tx.Exec(ctx, `UPDATE accounts
-			SET name = $2, email = $3, groups = $4, groups_start_order = $5, groups_end_order = $6, groups_recheck = false, updated_at = now()
-			WHERE id = $1`, accountID, person.name, person.email, person.groups, startOrder, endOrder); err != nil {
+			SET groups = $2, groups_start_order = $3, groups_end_order = $4, groups_recheck = false, updated_at = now()
+			WHERE id = $1`, accountID, person.groups, startOrder, endOrder); err != nil {
 			return false, err
 		}
 		_, err := tx.Exec(ctx, `UPDATE provider_grants SET failing_since = NULL, groups_unconfirmed = false
@@ -432,26 +439,21 @@ func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, acco
 			accountID, service.settings.Issuer, service.settings.ClientID)
 		return false, err
 	}
-	if endOrder < curStart {
-		return false, nil
-	}
-	// Overlapping intervals may be a concurrent renewal, which never updates
-	// name or email, so still store what this sign-in received.
 	if slices.Equal(normalizeGroups(curGroups), person.groups) {
 		_, err := tx.Exec(ctx, `UPDATE accounts
-			SET name = $2, email = $3, groups_start_order = GREATEST(groups_start_order, $4), groups_end_order = GREATEST(groups_end_order, $5), updated_at = now()
-			WHERE id = $1`, accountID, person.name, person.email, startOrder, endOrder)
+			SET groups_start_order = GREATEST(groups_start_order, $2), groups_end_order = GREATEST(groups_end_order, $3), updated_at = now()
+			WHERE id = $1`, accountID, startOrder, endOrder)
 		return false, err
 	}
 	if service.settings.OperatorGroup == "" {
 		_, err := tx.Exec(ctx, `UPDATE accounts
-			SET name = $2, email = $3, groups_end_order = GREATEST(groups_end_order, $4), updated_at = now()
-			WHERE id = $1`, accountID, person.name, person.email, endOrder)
+			SET groups_end_order = GREATEST(groups_end_order, $2), updated_at = now()
+			WHERE id = $1`, accountID, endOrder)
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE accounts
-		SET name = $2, email = $3, groups_end_order = GREATEST(groups_end_order, $4), groups_recheck = true, updated_at = now()
-		WHERE id = $1`, accountID, person.name, person.email, endOrder); err != nil {
+		SET groups_end_order = GREATEST(groups_end_order, $2), groups_recheck = true, updated_at = now()
+		WHERE id = $1`, accountID, endOrder); err != nil {
 		return false, err
 	}
 	_, err := tx.Exec(ctx, `UPDATE provider_grants

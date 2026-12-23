@@ -169,14 +169,15 @@ func TestAClearSignInSettlesADisagreement(t *testing.T) {
 }
 
 // A fresh sign-in overlapping a background renewal still stores its account
-// name update (or clears it when the claim is gone), without renaming any
-// profile and while keeping the overlap's operator-status verdict.
+// name and email updates (or clears the name when the claim is gone), without
+// renaming any profile and while keeping the overlap's operator-status verdict.
 func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name        string
-		groups      []string // nil omits the groups claim so the sign-in has unknown groups.
+		groups      []string // nil deletes the groups claim so the sign-in has unknown groups.
 		nextName    string   // Empty omits the name claim.
+		nextEmail   string
 		wantGiven   bool
 		unconfirmed bool
 		wantOp      bool
@@ -185,6 +186,7 @@ func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 			name:      "changed name with agreeing groups",
 			groups:    operators,
 			nextName:  "Updated Name",
+			nextEmail: "updated@example.test",
 			wantGiven: true,
 			wantOp:    true,
 		},
@@ -192,6 +194,7 @@ func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 			name:        "removed name with disagreeing groups",
 			groups:      []string{},
 			nextName:    "",
+			nextEmail:   "updated@example.test",
 			wantGiven:   false,
 			unconfirmed: true,
 			wantOp:      true,
@@ -200,6 +203,7 @@ func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 			name:        "changed name with unknown groups",
 			groups:      nil,
 			nextName:    "Updated Name",
+			nextEmail:   "updated@example.test",
 			wantGiven:   true,
 			unconfirmed: true,
 			wantOp:      true,
@@ -216,6 +220,7 @@ func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 			initial := beginAt(t, setupBase)
 			initialClaims := issuer.claimsFor(subject, initial.nonce, operators)
 			initialClaims["name"] = "Initial Name"
+			initialClaims["email"] = "initial@example.test"
 			issuer.on("first", issuer.grants("first", initialClaims))
 			first := initial.createdBy(t, initial.returnWith(t, setupBase, "first"))
 			if got, given := accountNameAt(t, setupBase, first); got != "Initial Name" || !given {
@@ -236,11 +241,16 @@ func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 			issuer.on("refresh-first", issuer.grants("renewed", issuer.claimsFor(subject, "", operators)))
 			renewNow()
 			waitFor(t, "the overlapping renewal to settle", deploy.checksSettled)
+			beforeEnd := deploy.row("select groups_end_order::text from accounts where subject = '" + subject + "'")
 
 			claims := issuer.claimsFor(subject, overlap.nonce, tc.groups)
+			if tc.groups == nil {
+				delete(claims, "groups")
+			}
 			if tc.nextName != "" {
 				claims["name"] = tc.nextName
 			}
+			claims["email"] = tc.nextEmail
 			atProvider.answer(issuer.grants("overlap", claims))
 			second := overlap.createdBy(t, awaitAnswer(t, "the overlapping sign-in", overlapBack))
 
@@ -250,8 +260,17 @@ func TestASignInOverlappingARenewalKeepsTheUpdatedAccountName(t *testing.T) {
 					t.Errorf("%s: account name is %q (given: %t), want %q (given: %t)", label, got, given, tc.nextName, tc.wantGiven)
 				}
 			}
-			if listed := deploy.accountOf(subject); listed["name"] != tc.nextName {
+			listed := deploy.accountOf(subject)
+			if listed["name"] != tc.nextName {
 				t.Errorf("stored account name is %q, want %q", listed["name"], tc.nextName)
+			}
+			if listed["email"] != tc.nextEmail {
+				t.Errorf("stored account email is %q, want %q", listed["email"], tc.nextEmail)
+			}
+			if tc.groups == nil {
+				if afterEnd := deploy.row("select groups_end_order::text from accounts where subject = '" + subject + "'"); afterEnd != beforeEnd {
+					t.Errorf("unknown-groups overlap moved groups_end_order from %s to %s; want unchanged", beforeEnd, afterEnd)
+				}
 			}
 			wantProfileNames(t, "profiles after overlapping sign-in", listProfilesAt(t, base, first), "Initial Name")
 			wantOperator(t, "after overlapping sign-in", tc.wantOp, []string{base}, first, second)
