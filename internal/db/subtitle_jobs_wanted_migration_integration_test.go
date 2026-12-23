@@ -47,7 +47,7 @@ func TestSubtitleJobsWantedMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0052" {
+		if entry.Name() >= "0053" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
