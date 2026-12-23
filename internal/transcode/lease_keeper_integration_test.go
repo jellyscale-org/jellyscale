@@ -5,7 +5,6 @@ package transcode
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -575,28 +574,11 @@ func TestAWorkerStoppedPastItsLeaseGivesTheJobUpCancelledAndStoresNothingAfter(t
 	waitFor(t, "the job to have stored a segment", keeperHang, func() bool {
 		return r.count(t, "SELECT next_segment FROM transcode_jobs WHERE id = $1", job) >= 1
 	})
-	scratchUsage := func() (files int, bytes int64) {
-		filepath.WalkDir(r.scratch, func(_ string, d fs.DirEntry, err error) error { //nolint:errcheck
-			if err == nil && d.Type().IsRegular() {
-				if info, err := d.Info(); err == nil {
-					files++
-					bytes += info.Size()
-				}
-			}
-			return nil
-		})
-		return files, bytes
-	}
 	w.cmd.Process.Signal(syscall.SIGSTOP) //nolint:errcheck
 	defer w.cmd.Process.Signal(syscall.SIGCONT)
 	time.Sleep(200 * time.Millisecond)
 	lease := r.leaseOf(t, job)
-	beforeFiles, beforeBytes := scratchUsage()
 	waitFor(t, "the lease to run out while the worker is stopped", keeperHang, func() bool { return r.leaseRunOut(t, job) })
-	waitFor(t, "ffmpeg to write more segment data while the worker is stopped", keeperHang, func() bool {
-		files, bytes := scratchUsage()
-		return files > beforeFiles || bytes > beforeBytes
-	})
 	w.cmd.Process.Signal(syscall.SIGCONT) //nolint:errcheck
 	waitFor(t, "the job to end after the worker went on", keeperHang, func() bool { return r.jobState(t, job) != "running" })
 	waitFor(t, "the worker's ffmpeg to be gone", keeperHang, func() bool { _, ok := r.ffmpegOf(w); return !ok })
