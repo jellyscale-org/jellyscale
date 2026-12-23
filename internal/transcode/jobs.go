@@ -94,6 +94,12 @@ type Jobs struct {
 // live.
 const queueTimeout = 6 * time.Second
 
+// queueExpiredError is written when a queued unreserved job passes queueTimeout,
+// by expireQueued (sweep, Reserve, AdmitAt, place) or by a waiting request
+// (queuedTooLong), so every waiter treats queue expiry identically regardless of
+// which path cancelled the row first.
+const queueExpiredError = "no worker took the job"
+
 // waitTimeout is the default for the longest a request waits for a segment.
 const waitTimeout = 90 * time.Second
 
@@ -117,16 +123,15 @@ func queuedLiveSQL(alias, queueExpr, reserveExpr string) string {
 		OR (` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + reserveExpr + `))))`
 }
 
-// expireQueued cancels queued jobs that waited longer than queue for a worker
-// or reserved jobs that went longer than reserve without a media request or
-// live report.
+// expireQueued cancels queued jobs that reached queue waiting for a worker
+// or reserved jobs that reached reserve without a media request or live report.
 func expireQueued(ctx context.Context, pool *pgxpool.Pool, queue, reserve time.Duration) error {
 	_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled',
-		error = CASE WHEN reserved THEN 'reservation expired' ELSE 'no worker took the job' END,
+		error = CASE WHEN reserved THEN 'reservation expired' ELSE $3 END,
 		ended_at = now()
 		WHERE state = 'queued' AND (
-			(NOT reserved AND created_at < now() - make_interval(secs => $1))
-			OR (reserved AND created_at < now() - make_interval(secs => $2)))`, queue.Seconds(), reserve.Seconds())
+			(NOT reserved AND created_at <= now() - make_interval(secs => $1))
+			OR (reserved AND created_at <= now() - make_interval(secs => $2)))`, queue.Seconds(), reserve.Seconds(), queueExpiredError)
 	return err
 }
 
@@ -136,8 +141,8 @@ func expireStale(ctx context.Context, pool *pgxpool.Pool, queue, reserve time.Du
 	var stale bool
 	err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
 		WHERE state = 'queued' AND (
-			(NOT reserved AND created_at < now() - make_interval(secs => $1))
-			OR (reserved AND created_at < now() - make_interval(secs => $2))))`, queue.Seconds(), reserve.Seconds()).Scan(&stale)
+			(NOT reserved AND created_at <= now() - make_interval(secs => $1))
+			OR (reserved AND created_at <= now() - make_interval(secs => $2))))`, queue.Seconds(), reserve.Seconds()).Scan(&stale)
 	if err != nil || !stale {
 		return err
 	}
@@ -981,10 +986,20 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			if err != nil {
 				return nil, err
 			}
+			rawAge := state.Age
+			outage := db.Of(j.Pool).Total() - awayAtJob
 			// A job waited for a worker only while Postgres was there to take it.
-			state.Age -= db.Of(j.Pool).Total() - awayAtJob
-			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, version, state) }); err != nil {
+			state.Age = rawAge - outage
+			queue := orDefault(j.QueueTimeout, queueTimeout)
+			outageDiscounted := outage > 0 && state.Age < queue
+			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, version, state, outageDiscounted) }); err != nil {
 				return nil, err
+			}
+			if state.State == "queued" && rawAge >= queue && outageDiscounted {
+				// Postgres was briefly away past queueTimeout, so workers will not
+				// claim this row; place a fresh one now that Postgres is back.
+				job, look = 0, true
+				continue
 			}
 			if !madeRoom && state.State == "queued" && state.Age > orDefault(j.QueueTimeout, queueTimeout)/2 {
 				madeRoom = true
@@ -1064,19 +1079,52 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 	}
 }
 
-// queuedTooLong cancels a queued job and says why once it has waited longer
-// than the queue timeout; the player gives up on a request after 10 seconds, so
-// it must hear before then. Until then the job waits, worker or not, so a
-// replacement for a restarting worker can take it. It returns nil if it can wait.
-func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state jobState) error {
-	if state.State != "queued" || state.Age <= orDefault(j.QueueTimeout, queueTimeout) {
+// queuedTooLong cancels a queued job and says why once it has reached the queue
+// timeout, or returns the same refusal when another expiry path (expireQueued
+// or another waiter's queuedTooLong) already cancelled it with
+// queueExpiredError; the player gives up on a request after 10 seconds, so it
+// must hear before then regardless of which cancel path wins. Until then the
+// job waits, worker or not, so a replacement for a restarting worker can take
+// it. When outageDiscounted is true, a brief Postgres outage pushed raw age past
+// the bound while the waiter's outage-discounted age is still under it, so an
+// expired row is left for segment to replace with a fresh job rather than
+// refusing. It returns nil if the job can wait, was claimed by a worker, or was
+// cancelled for another reason (stop, seek, preemption).
+func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state jobState, outageDiscounted bool) error {
+	if state.State == "cancelled" && state.Error == queueExpiredError {
+		if outageDiscounted {
+			return nil
+		}
+		return j.noWorkerError(ctx, version)
+	}
+	if state.State != "queued" || state.Age < orDefault(j.QueueTimeout, queueTimeout) {
 		return nil
 	}
 	// Cancelled, so a worker that turns up later starts nothing for a viewer who has been refused.
-	if _, err := j.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'no worker took the job', ended_at = now()
-		WHERE id = $1 AND state = 'queued'`, job); err != nil {
+	tag, err := j.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = $2, ended_at = now()
+		WHERE id = $1 AND state = 'queued'`, job, queueExpiredError)
+	if err != nil {
 		return err
 	}
+	if tag.RowsAffected() == 0 {
+		// Another path moved the row out of queued between reading its state and
+		// this update. Refuse only if it expired; let claims, stops and seeks
+		// follow their own state.
+		var curState, curErr string
+		if err := j.Pool.QueryRow(ctx, `SELECT state, COALESCE(error, '') FROM transcode_jobs WHERE id = $1`, job).Scan(&curState, &curErr); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if curState != "cancelled" || curErr != queueExpiredError {
+			return nil
+		}
+	}
+	return j.noWorkerError(ctx, version)
+}
+
+func (j *Jobs) noWorkerError(ctx context.Context, version int) error {
 	var workers, versionWorkers int
 	err := j.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE output_version = $2) FROM transcode_nodes
 		WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $1)`,
