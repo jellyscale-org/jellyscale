@@ -83,9 +83,13 @@ func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, g
 	if _, err := j.Segments.Stat(ctx, pieceKey(hash, generation, first)); !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	admitted, err := ownerAdmittedBasis(ctx, j.Pool, viewer.PlaySessionID, hash)
+	if err != nil {
+		return err
+	}
 	desk := helperDesk{Pool: j.Pool, Log: j.log(), Replica: j.Replica, QueueTimeout: j.QueueTimeout, ReserveTimeout: j.ReserveTimeout,
 		Idle: defaultIdle, Chunk: defaultChunkSegments}
-	_, noRoom, err := desk.try(ctx, claimed{Hash: hash, Spec: spec, OutputVersion: version}, first/defaultChunkSegments, first)
+	_, noRoom, err := desk.try(ctx, claimed{Hash: hash, Spec: spec, OutputVersion: version, Admitted: admitted}, first/defaultChunkSegments, first)
 	if err != nil || !noRoom || first-n >= keptSegments {
 		return err
 	}

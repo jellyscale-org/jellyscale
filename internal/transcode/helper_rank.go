@@ -44,8 +44,17 @@ type viewerNeed struct {
 func viewerNeeds(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, spec string) ([]viewerNeed, error) {
+	return viewerNeedsExcluding(ctx, q, spec, "")
+}
+
+// viewerNeedsExcluding is viewerNeeds omitting excludeSession when non-empty
+// (for a live playback being replaced by the asking Play).
+func viewerNeedsExcluding(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, spec, excludeSession string) ([]viewerNeed, error) {
 	rows, err := q.Query(ctx, `SELECT segment FROM transcode_viewers WHERE spec_hash = $1 AND NOT stopped AND segment >= 0
-		AND last_seen_at > now() - make_interval(secs => $2)`, spec, defaultIdle.Seconds())
+		AND ($3 = '' OR play_session_id <> $3)
+		AND last_seen_at > now() - make_interval(secs => $2)`, spec, defaultIdle.Seconds(), excludeSession)
 	if err != nil {
 		return nil, err
 	}

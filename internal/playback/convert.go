@@ -234,6 +234,9 @@ type conversion struct {
 	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
 	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
 	onDemand *conversion
+	// admitted is the unchanged-worker capacity baseline returned by Making
+	// when this conversion was admitted.
+	admitted *transcode.AdmittedBasis
 }
 
 // copySource is what a version's picture is copied over HLS from: the film's
@@ -360,7 +363,7 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // other reserves room of its own. join is the one wait shared by this Play
 // decision. onAdmit is given the candidate that won admission, so the playback's
 // plan and answer describe the spec actually reserved, not the one first offered.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
+func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
 		// Lock shared and refresh kept_at in the same transaction as the playback insert so
@@ -386,7 +389,12 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		slog.Error("a conversion was asked of a role that can't start one")
 		return "", CannotConvertNow, noRoleConverts, nil, nil
 	}
-	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
+	live, err := service.liveTitlePlaybacks(ctx, who, titleID)
+	if err != nil {
+		return "", "", cause{}, nil, err
+	}
+	// Only a live playback of the same title on this device counts as replaced;
+	// jobs of other titles on the device keep their room as playbacks of their own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
 	ask := func(candidate *conversion) (transcode.Admission, error) {
 		return service.Making.Reserve(ctx, transcode.Reservation{
@@ -399,10 +407,13 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 				DeviceID:      playbackID,
 				Item:          candidate.made.Item,
 			},
-			UserID:     who.ProfileID,
-			GraceUntil: join.grace,
-		}, func(tx pgx.Tx) error {
-			if err := onAdmit(tx, candidate); err != nil {
+			UserID:      who.ProfileID,
+			Replacement: replacementFor(live, candidate.made),
+			GraceUntil:  join.grace,
+		}, func(tx pgx.Tx, admission transcode.Admission) error {
+			admitted := *candidate
+			admitted.admitted = admission.Admitted
+			if err := onAdmit(tx, &admitted); err != nil {
 				return err
 			}
 			if candidate != converted && candidate.made.Prepared {

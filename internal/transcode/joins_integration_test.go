@@ -161,7 +161,7 @@ func TestTwoReservationsRaceAJoinThatMakesRoomForOne(t *testing.T) {
 			<-start
 			admission, err := j.Reserve(context.Background(), Reservation{
 				Spec: each.spec, Viewer: Viewer{PlaySessionID: each.session, UserID: r.user, DeviceID: each.session},
-			}, func(pgx.Tx) error { playbacks.Add(1); return nil })
+			}, func(pgx.Tx, Admission) error { playbacks.Add(1); return nil })
 			if err != nil {
 				answers <- Admission{Reason: err.Error()}
 				return
