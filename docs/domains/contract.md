@@ -22,3 +22,4 @@ Hold domain logic or SQL.
 6. A media link carries its own permission and works with only what it carries. Its handler reads no credential, cookie or page key and runs no sign-in code, and no log carries a request's `Cookie` or `Authorization`. Octave Web fetches media with `credentials: "omit"`. A check sends a cookie with a media link and gets the same answer as without.
 7. The server serves only `/api`. A page of Octave Web is named only as `publicAddress` plus a path agreed with Octave (`/tv` for approving a TV). An address the server gives out, such as a TV's `approveAt`, is built from `publicAddress`, never from the request's host.
 8. App values are `<platform>-<form>`: `android-mobile`, `android-tv`, `apple-mobile`, `web`.
+9. Text length limits (`minLength`, `maxLength`) count Unicode code points, not UTF-16 code units or UTF-8 bytes. Limits counted in bytes say bytes.
