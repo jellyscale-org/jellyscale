@@ -82,7 +82,6 @@ func TestTwentyMissesFromOneAccountAtOnceAreCountedOneAtATime(t *testing.T) {
 	}
 	t.Cleanup(group.Wait)
 	servertest.WaitUntil(t, "twenty finds to wait to count the misses", func() bool { return queued() == 20 })
-	sleepBeforeMove()
 	release()
 	counts := map[string]int{}
 	for range 20 {
@@ -127,7 +126,7 @@ func TestAtMostAThousandTVCodesWaitAndAStartAtTheBoundTurnsOthersAwayAtOnce(t *t
 	turned := newTV(t, web.base).startWith(appHeader(""), "")
 	wantRefusal(t, "a start while another holds the bound's lock", turned.reply, http.StatusTooManyRequests, "too-busy", "retry")
 	wantRetryAfter(t, "a start while another holds the bound's lock", turned)
-	sleepBeforeMove()
+	// The held start is blocked in the DB proxy after taking the bound's lock until releaseHeld.
 	releaseHeld()
 	if got := <-admitted; got.status != http.StatusCreated {
 		t.Fatalf("the held start, the thousandth: status %d, want 201: %s", got.status, got.body)

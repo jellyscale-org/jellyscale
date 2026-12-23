@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,11 +179,14 @@ func TestOnceTheTracksAreStoredNothingAsksForThemAgain(t *testing.T) {
 		s.fresh(t)
 		s.burnt()
 		m := newMeters(s, 0)
+		proxy, restore := s.watchImageClaims(t)
 		stop := s.metered(t, m)
+		before := proxy.CountBinds(imageClaimSQL, imageClaimParam)
 		s.askForTracks(t, s.pool)
 		s.askForTracks(t, s.pool)
-		time.Sleep(3 * time.Second) // A worker's poll is a second; whatever would run has begun.
+		s.waitImageClaim(t, proxy, "after asking again for track "+itoa(track), before)
 		stop()
+		restore()
 		if got := m.film.read.Load(); got != 0 || m.film.opens.Load() != 0 {
 			t.Errorf("asking for the stored track %d again had a worker read %d bytes of the film in %d reads", track, got, m.film.opens.Load())
 		}
@@ -292,9 +296,12 @@ func TestAnExtractionThatEndsForAReasonNotTheFilmsStoresNothingAndIsTakenUpAgain
 
 	t.Run("a lease taken", func(t *testing.T) {
 		s.forgetTrack(t)
+		var logged lockedBuffer
 		held := newMeters(s, 0)
 		held.film.gate, held.film.first = make(chan struct{}), &atomic.Bool{}
-		stop := s.roleWorker(t, "subtitles", held)
+		stop := s.roleWorker(t, "subtitles", held, func(w *Worker) {
+			w.Log = slog.New(slog.NewTextHandler(&logged, nil))
+		})
 		defer stop()
 		s.askForTracks(t, s.pool)
 		waitFor(t, "the extraction to begin its read", time.Minute, held.film.gated.Load)
@@ -303,7 +310,15 @@ func TestAnExtractionThatEndsForAReasonNotTheFilmsStoresNothingAndIsTakenUpAgain
 			t.Fatal(err)
 		}
 		close(held.film.gate)
-		time.Sleep(4 * time.Second) // Longer than a lease: whatever the first worker was to do with its read, it has.
+		waitFor(t, "the first worker to give up the stolen extraction", time.Minute, func() bool {
+			text := logged.String()
+			gaveUp := strings.Contains(text, "lease was lost") ||
+				strings.Contains(text, "stopped a subtitle extraction") ||
+				strings.Contains(text, "subtitle extraction failed")
+			return (gaveUp && held.film.live.Load() == 0) ||
+				len(s.storedObjects()) > 0 ||
+				s.jobRowsIn(t, "running") != 1
+		})
 		if got := s.storedObjects(); len(got) != 0 {
 			t.Errorf("a worker that lost its lease stored %v", got)
 		}
@@ -380,10 +395,13 @@ func TestATrackThatCannotBeExtractedIsKeptListedNotReadAgainAndTheOtherIsStored(
 	}
 	s.forgetFailures(t)
 	again := newMeters(s, 0)
+	proxy, restore := s.watchImageClaims(t)
 	stop = s.metered(t, again)
+	before := proxy.CountBinds(imageClaimSQL, imageClaimParam)
 	s.askForTracks(t, s.pool)
-	time.Sleep(3 * time.Second)
+	s.waitImageClaim(t, proxy, "after a later play of an unextractable track", before)
 	stop()
+	restore()
 	if got := again.film.read.Load(); got != 0 {
 		t.Errorf("a later play read %d bytes of the film for a track that cannot be extracted: it is read again until its file changes", got)
 	}

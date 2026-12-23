@@ -505,8 +505,9 @@ func TestARetryDuringADatabaseOutageStillAsksAndLeavesStatusUnconfirmed(t *testi
 	t.Cleanup(proxy.Back)
 	close(firstAnswer)
 	awaitHeld(t, "the renewal to be asked again with the database away", secondAsked)
+	refusedBefore := proxy.Refused()
 	close(secondAnswer)
-	sleepBeforeMove() // The answer arrives while the database is still away.
+	waitFor(t, "the renewal answer to meet the database away", func() bool { return proxy.Refused() > refusedBefore })
 	proxy.Back()
 	waitFor(t, "the renewal to be recorded", deploy.checksSettled)
 	wantOperator(t, "after a retry during an outage", true, []string{base}, credential)

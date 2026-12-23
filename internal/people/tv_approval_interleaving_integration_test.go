@@ -34,7 +34,6 @@ func TestTwoApprovalsOfOneCodeAtOnceSignTheTVInAsOnePerson(t *testing.T) {
 	queued, release := queueIn(t, web.deploy, "select 1 from tv_sign_ins for update")
 	answers := []<-chan webReply{approving(web.base, first, tv.code), approving(web.base, second, tv.code)}
 	servertest.WaitUntil(t, "both approvals to wait for the code", func() bool { return queued() == 2 })
-	sleepBeforeMove()
 	release()
 	got := []webReply{<-answers[0], <-answers[1]}
 	winner, loser := first, second
@@ -68,7 +67,7 @@ func TestAnApproverSignedOutWhileTheirApprovalWaitsApprovesNothing(t *testing.T)
 	if out := send(t, appClient, http.MethodPost, web.base+"/api/v1/sign-out", bearer(phone), nil); out.status != http.StatusNoContent {
 		t.Fatalf("signing the phone out on another replica: status %d, want 204: %s", out.status, out.body)
 	}
-	sleepBeforeMove()
+	// The approval is held in the DB proxy until release, and the sign-out already returned 204.
 	release()
 	wantRefusal(t, "an approval by a phone signed out meanwhile", (<-answers).reply, http.StatusUnauthorized, "not-signed-in", "sign-in")
 	tv.wantWaiting("after an approval by a phone signed out meanwhile")

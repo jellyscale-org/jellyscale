@@ -182,9 +182,7 @@ func TestAPreparedPlayIgnoresAJoiningWorker(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Prepared Join (2004).mp4": uhd(t, "teal", 9, false),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond, joinTicks: clock}), preparing)
-	servertest.WaitUntil(t, "the rendition to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
-	})
+	deploy.waitForPrepared(1)
 	deploy.worker.Terminate()
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)

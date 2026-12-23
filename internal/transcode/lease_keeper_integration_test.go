@@ -5,6 +5,7 @@ package transcode
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -411,7 +412,8 @@ func TestAHeldWorkersJobIsReplacedOnTheOtherWorkerAndItStoresNothingMore(t *test
 	}
 	held.release()
 	waitFor(t, "the held worker's job to end", keeperHang, func() bool { return r.jobState(t, old) != "running" })
-	time.Sleep(2 * time.Second) // What a worker that goes on would store.
+	waitFor(t, "the held worker's ffmpeg to be gone", keeperHang, func() bool { _, ok := r.ffmpegOf(held); return !ok })
+	waitFor(t, "the held worker to log the interrupted job", keeperHang, func() bool { return len(interruptedLines(held)) >= 1 })
 	for _, p := range putsOf(t, s.putlog) {
 		if p.worker == held.id && p.at.After(lease.Add(putAllowance)) {
 			t.Errorf("worker %s began a put of %s at %v, %v after its job's lease ran out (%v)", p.worker, p.key, p.at.Format("15:04:05.000"), p.at.Sub(lease).Round(time.Millisecond), lease.Format("15:04:05.000"))
@@ -458,7 +460,8 @@ func TestAHoldOfOneRenewalAttemptChangesNothing(t *testing.T) {
 	time.Sleep(1500*time.Millisecond + 100*time.Millisecond) // The attempt's bound, and a little more.
 	w.release()
 	waitFor(t, "the lease to be renewed again", keeperHang, func() bool { return r.leaseOf(t, job).After(leaseBefore) })
-	time.Sleep(time.Second)
+	leaseAfter := r.leaseOf(t, job)
+	waitFor(t, "a further renewal after the hold", keeperHang, func() bool { return r.leaseOf(t, job).After(leaseAfter) })
 	if got := r.jobRows(t); len(got) != len(rowsBefore) || got[0] != rowsBefore[0] {
 		t.Errorf("job rows were %+v and are %+v: one missed renewal changed a job", rowsBefore, got)
 	}
@@ -572,15 +575,32 @@ func TestAWorkerStoppedPastItsLeaseGivesTheJobUpCancelledAndStoresNothingAfter(t
 	waitFor(t, "the job to have stored a segment", keeperHang, func() bool {
 		return r.count(t, "SELECT next_segment FROM transcode_jobs WHERE id = $1", job) >= 1
 	})
+	scratchUsage := func() (files int, bytes int64) {
+		filepath.WalkDir(r.scratch, func(_ string, d fs.DirEntry, err error) error { //nolint:errcheck
+			if err == nil && d.Type().IsRegular() {
+				if info, err := d.Info(); err == nil {
+					files++
+					bytes += info.Size()
+				}
+			}
+			return nil
+		})
+		return files, bytes
+	}
 	w.cmd.Process.Signal(syscall.SIGSTOP) //nolint:errcheck
 	defer w.cmd.Process.Signal(syscall.SIGCONT)
 	time.Sleep(200 * time.Millisecond)
 	lease := r.leaseOf(t, job)
+	beforeFiles, beforeBytes := scratchUsage()
 	waitFor(t, "the lease to run out while the worker is stopped", keeperHang, func() bool { return r.leaseRunOut(t, job) })
-	time.Sleep(time.Second)               // Its ffmpeg has made segments meanwhile, which wait for it.
+	waitFor(t, "ffmpeg to write more segment data while the worker is stopped", keeperHang, func() bool {
+		files, bytes := scratchUsage()
+		return files > beforeFiles || bytes > beforeBytes
+	})
 	w.cmd.Process.Signal(syscall.SIGCONT) //nolint:errcheck
 	waitFor(t, "the job to end after the worker went on", keeperHang, func() bool { return r.jobState(t, job) != "running" })
-	time.Sleep(2 * time.Second)
+	waitFor(t, "the worker's ffmpeg to be gone", keeperHang, func() bool { _, ok := r.ffmpegOf(w); return !ok })
+	waitFor(t, "the worker to log the interrupted job", keeperHang, func() bool { return len(interruptedLines(w)) >= 1 })
 	if got := r.jobState(t, job); got != "cancelled" {
 		t.Errorf("a worker stopped past its lease ended its job %s, want cancelled", got)
 	}

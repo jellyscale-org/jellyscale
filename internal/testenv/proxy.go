@@ -31,6 +31,7 @@ type DBProxy struct {
 
 	mu       sync.Mutex
 	refuse   bool
+	refused  int
 	conns    map[net.Conn]struct{}
 	accepts  int
 	delay    time.Duration // A round trip through the proxy takes this much longer, half in each direction.
@@ -50,7 +51,8 @@ type DBProxy struct {
 	servers map[net.Conn]struct{} // Our side of each connection to Postgres.
 	quiet   bool                  // CutServers was called: a closed server side no longer closes the client's.
 
-	statements []string // The SQL of every Query and Parse a client sent, in the order the proxy saw them.
+	statements []string     // The SQL of every Query and Parse a client sent, in the order the proxy saw them.
+	binds      []bindRecord // Extended-protocol Bind payloads paired with the preceding statement.
 }
 
 // statementHook is a pair of steps around one statement, see OnStatement.
@@ -320,6 +322,30 @@ func (p *DBProxy) Received() int64 {
 	return p.received
 }
 
+// Refused counts how many client connections the proxy rejected while Away or
+// Refuse was active.
+func (p *DBProxy) Refused() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refused
+}
+
+// CountBinds counts extended-protocol Bind messages whose preceding statement
+// contains sqlSubstr and whose raw Bind payload contains paramSubstr. Clients
+// should connect with default_query_exec_mode=exec so each execution sends Parse
+// before Bind.
+func (p *DBProxy) CountBinds(sqlSubstr string, paramSubstr []byte) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, b := range p.binds {
+		if bytes.Contains([]byte(b.sql), []byte(sqlSubstr)) && bytes.Contains(b.payload, paramSubstr) {
+			n++
+		}
+	}
+	return n
+}
+
 func (p *DBProxy) accept() {
 	for {
 		client, err := p.ln.Accept()
@@ -328,6 +354,9 @@ func (p *DBProxy) accept() {
 		}
 		p.mu.Lock()
 		refused := p.refuse
+		if refused {
+			p.refused++
+		}
 		p.mu.Unlock()
 		if refused {
 			client.Close()
@@ -355,9 +384,11 @@ func (p *DBProxy) pipe(dst, src net.Conn, fromClient bool) {
 	for {
 		n, err := src.Read(buf)
 		if n > 0 && fromClient {
-			for _, sql := range seen.feed(buf[:n]) {
+			sqls, binds := seen.feed(buf[:n])
+			if len(sqls) > 0 || len(binds) > 0 {
 				p.mu.Lock()
-				p.statements = append(p.statements, sql)
+				p.statements = append(p.statements, sqls...)
+				p.binds = append(p.binds, binds...)
 				p.mu.Unlock()
 			}
 		}
@@ -459,15 +490,24 @@ func (p *DBProxy) Statements() []string {
 	return append([]string(nil), p.statements...)
 }
 
-// frontend reads the messages a Postgres client sends and returns the SQL of
-// the ones that carry any. A message is cut wherever the network cut it, so what
-// is not yet whole waits for the next read.
-type frontend struct {
-	buf     []byte
-	started bool // The startup message has gone by; every later message has a type byte.
+// bindRecord pairs a Bind message payload with the last SQL statement parsed on
+// the same connection.
+type bindRecord struct {
+	sql     string
+	payload []byte
 }
 
-func (f *frontend) feed(data []byte) (sql []string) {
+// frontend reads the messages a Postgres client sends and returns the SQL of
+// the ones that carry any, along with Bind payloads paired to the preceding Parse.
+// A message is cut wherever the network cut it, so what is not yet whole waits
+// for the next read.
+type frontend struct {
+	buf     []byte
+	started bool   // The startup message has gone by; every later message has a type byte.
+	lastSQL string // Most recent Parse query text on this connection.
+}
+
+func (f *frontend) feed(data []byte) (sql []string, binds []bindRecord) {
 	f.buf = append(f.buf, data...)
 	for {
 		head := 0 // The type byte, absent before the startup message.
@@ -475,14 +515,14 @@ func (f *frontend) feed(data []byte) (sql []string) {
 			head = 1
 		}
 		if len(f.buf) < head+4 {
-			return sql
+			return sql, binds
 		}
 		size := int(binary.BigEndian.Uint32(f.buf[head:]))
 		if size < 4 || len(f.buf) < head+size {
 			if size < 4 {
 				f.buf = nil // Not a protocol this reads (a TLS stream): give up on the connection.
 			}
-			return sql
+			return sql, binds
 		}
 		body := f.buf[head+4 : head+size]
 		switch {
@@ -492,14 +532,20 @@ func (f *frontend) feed(data []byte) (sql []string) {
 				f.started = true
 			}
 		case f.buf[0] == 'Q':
-			sql = append(sql, string(bytes.TrimRight(body, "\x00")))
+			q := string(bytes.TrimRight(body, "\x00"))
+			f.lastSQL = q
+			sql = append(sql, q)
 		case f.buf[0] == 'P':
 			// A name and then the query, each ended by a zero byte.
 			if i := bytes.IndexByte(body, 0); i >= 0 {
 				if j := bytes.IndexByte(body[i+1:], 0); j >= 0 {
-					sql = append(sql, string(body[i+1:i+1+j]))
+					q := string(body[i+1 : i+1+j])
+					f.lastSQL = q
+					sql = append(sql, q)
 				}
 			}
+		case f.buf[0] == 'B':
+			binds = append(binds, bindRecord{sql: f.lastSQL, payload: append([]byte(nil), body...)})
 		}
 		f.buf = f.buf[head+size:]
 	}

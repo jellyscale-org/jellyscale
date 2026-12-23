@@ -102,6 +102,8 @@ func TestAnImageExtractionThatRanOutOfTimeIsNotQueuedAgainByTheNextPlays(t *test
 	s.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	slow := newMeters(s, 0)
 	slow.film.hold.Store(true) // Reads wait until the extraction's time limit ends them.
+	proxy, restore := s.watchImageClaims(t)
+	defer restore()
 	stop := s.roleWorker(t, "subtitles", slow, func(w *Worker) { w.SubtitleTimeout = 3 * time.Second })
 	defer stop()
 	s.askForTracks(t, s.pool)
@@ -138,10 +140,11 @@ func TestAnImageExtractionThatRanOutOfTimeIsNotQueuedAgainByTheNextPlays(t *test
 		s.askForTracks(t, s.pool)
 	}
 	s.forgetFailures(t) // The memory of an ordinary failure, 30 seconds, has passed.
+	before := proxy.CountBinds(imageClaimSQL, imageClaimParam)
 	for range 3 {
 		s.askForTracks(t, s.pool)
 	}
-	time.Sleep(3 * time.Second) // Long enough for a worker to claim a job queued meanwhile.
+	s.waitImageClaim(t, proxy, "after plays following the time limit", before)
 	if rows := s.extractionRows(t); len(rows) != 1 || !strings.HasSuffix(rows[0], " failed true") {
 		t.Errorf("jobs after the plays that followed the time limit: %v, want the one failed job, for good", rows)
 	}
@@ -150,8 +153,9 @@ func TestAnImageExtractionThatRanOutOfTimeIsNotQueuedAgainByTheNextPlays(t *test
 	}
 	// The memory is a day: the daily sweep of finished jobs ends it, and
 	// only a play starts a new attempt, one however many plays.
+	before = proxy.CountBinds(imageClaimSQL, imageClaimParam)
 	s.sweptRows(t)
-	time.Sleep(3 * time.Second)
+	s.waitImageClaim(t, proxy, "after the memory lapsed with no play", before)
 	if rows := s.extractionRows(t); len(rows) != 0 || slow.film.opens.Load() != opens {
 		t.Errorf("after the memory lapsed, with no play, rows %v and %d opens (was %d): an attempt started without a play", rows, slow.film.opens.Load(), opens)
 	}
@@ -159,10 +163,11 @@ func TestAnImageExtractionThatRanOutOfTimeIsNotQueuedAgainByTheNextPlays(t *test
 		s.askForTracks(t, s.pool)
 	}
 	waitFor(t, "the one attempt to run out of time again", time.Minute, func() bool { return s.jobRowsIn(t, "failed") == 1 })
+	before = proxy.CountBinds(imageClaimSQL, imageClaimParam)
 	for range 3 {
 		s.askForTracks(t, s.pool)
 	}
-	time.Sleep(3 * time.Second)
+	s.waitImageClaim(t, proxy, "after plays following the retry", before)
 	if rows := s.extractionRows(t); len(rows) != 1 || !strings.HasSuffix(rows[0], " failed true") {
 		t.Errorf("jobs after the plays that followed the attempt: %v, want the one failed job", rows)
 	}

@@ -317,7 +317,7 @@ func TestAnOldCookiesRefusalAfterANewSignInLeavesTheNewCookie(t *testing.T) {
 	if newCookie == oldCookie || newCookie == "" {
 		t.Fatalf("the second sign-in left the cookie %q, want a new one (was %q)", newCookie, oldCookie)
 	}
-	sleepBeforeMove()
+	// The old request is held inside the DB proxy until release, and the new sign-in already returned.
 	release()
 	stale := <-answers
 	wantNotSignedIn(t, "the old cookie's request", stale)
