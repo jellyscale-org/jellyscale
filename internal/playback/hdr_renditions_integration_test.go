@@ -259,14 +259,14 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 
 // With prepare = 1080p enabled (both ready and on-demand), an explicit HDR
 // pick delivers HDR or an admission refusal, never swaps to the prepared SDR
-// rendition, and never calls SelectPrepared for it.
+// rendition, and never calls SelectPreparedIn for it.
 func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Prep HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
 	deploy.waitForPrepared(1)
 
-	// Backdate kept_at so we can prove SelectPrepared is not called by an explicit HDR pick.
+	// Backdate kept_at so we can prove SelectPreparedIn is not called by an explicit HDR pick.
 	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
 
 	titleID := deploy.filmID("Prep HDR")

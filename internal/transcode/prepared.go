@@ -177,24 +177,6 @@ func audioTrack(found collection.Copy, audioIndex int) (media.Track, bool) {
 
 func compact(id string) string { return strings.ReplaceAll(strings.ToLower(id), "-", "") }
 
-// SelectPrepared says whether the rendition of the hash is made whole in the spec's current generation, and if so
-// starts its keep again, as a Play that selects it does. If the rendition was tombstoned by 30-day expiry or budget
-// eviction, genuine Play demand clears its tombstone so the preparer makes this version again on an idle pass.
-// Under the spec's lock, taken shared as a viewer's request takes it, so a removal either finds it just kept or has
-// already evicted it.
-func SelectPrepared(ctx context.Context, pool *pgxpool.Pool, hash string) (bool, error) {
-	kept := false
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var err error
-		kept, err = SelectPreparedIn(ctx, tx, hash)
-		if err != nil || kept {
-			return err
-		}
-		return DemandPreparedIn(ctx, tx, hash)
-	})
-	return kept, err
-}
-
 // SelectPreparedIn checks inside tx whether the rendition of hash is made whole
 // in its current generation, refreshing kept_at under the spec's shared lock so
 // a concurrent sweep cannot evict it before the playback commits.

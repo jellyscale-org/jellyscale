@@ -633,13 +633,6 @@ func (c *chaos) pgAwayDuring(from, to time.Time) bool {
 
 // ---- the steps ----
 
-type stepRecord struct {
-	index      int
-	kind       faultKind
-	begin, end time.Time
-	worker     string
-}
-
 func stepName(i int, step faultStep) string { return fmt.Sprintf("step %d: %v", i, step) }
 
 func (c *chaos) begin(i int, step faultStep) {

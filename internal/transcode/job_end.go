@@ -164,13 +164,6 @@ func (s *readWatch) inputWaiting(stall time.Duration, now time.Time) (waiting bo
 	return waiting, forHow, s.slowest
 }
 
-// answeredWithin says every read answered within limit and none was in flight
-// at the moment asked.
-func (s *readWatch) answeredWithin(limit time.Duration, now time.Time) bool {
-	waiting, _, slowest := s.inputWaiting(limit, now)
-	return !waiting && slowest < limit
-}
-
 func (s *readWatch) fail(err error) {
 	if err == nil || err == io.EOF || errors.Is(err, context.Canceled) {
 		return

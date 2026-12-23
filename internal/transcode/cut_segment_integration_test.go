@@ -620,16 +620,6 @@ func (cr *cutRun) counted(t *testing.T, failedBefore, doneBefore, interruptedBef
 	}
 }
 
-// scratchJob is the one job directory of the rig's scratch.
-func (r *rig) scratchJob(t *testing.T) string {
-	t.Helper()
-	dirs, _ := filepath.Glob(filepath.Join(r.scratch, "worker-*", "job-*"))
-	if len(dirs) != 1 {
-		t.Fatalf("%d job directories in the scratch directory, want 1", len(dirs))
-	}
-	return dirs[0]
-}
-
 // A film whose input ends early, in each of the 16 ways, with the worker's upload check finding the cut-short
 // segment while ffmpeg is alive: held at its exit (after its playlist is written), held before its playlist is
 // written (a re-encode), and with the exit seen first (natural, not forced).
