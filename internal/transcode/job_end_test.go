@@ -231,6 +231,19 @@ func TestAFailedUploadKeepsItsStorageErrorWhenCancelledAfterward(t *testing.T) {
 	if !IsStoreError(got) {
 		t.Error("IsStoreError = false, want true")
 	}
+
+	// Non-store errors (such as a film fault) are not wrapped as uploadError, so
+	// they keep their own fault classification and reason, and respect cancellation.
+	filmErr := filesOwn(fmt.Errorf("%w: stopped short", errEndedEarly), nil, "")
+	if fault, again := whose(filmErr, ""); fault != faultFilm || again {
+		t.Errorf("whose(filmErr) = (%q, %t), want (%q, false)", fault, again, faultFilm)
+	}
+	if strings.Contains(filmErr.Error(), "upload failed") {
+		t.Errorf("filmErr = %q, must not be prefixed with upload failed", filmErr)
+	}
+	if got := cause(ctx, filmErr); !errors.Is(got, errInterrupted) {
+		t.Errorf("cause(ctx, filmErr) = %v, want cancellation preserved for non-upload error", got)
+	}
 }
 
 // A job that stalls while its input is waiting is the store's, not the film's: a read in flight when the stall is
