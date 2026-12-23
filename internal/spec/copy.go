@@ -12,10 +12,6 @@ import (
 // ones the scan reads a keyframe index for.
 var copyCodecs = []string{"h264", "hevc", "av1"}
 
-// CopyCodecs lists the codecs CopyCodec accepts, for a query that selects
-// the films a scan reads an index for.
-func CopyCodecs() []string { return slices.Clone(copyCodecs) }
-
 // CopyCodec reports whether a video codec (ffprobe's name) can be copied.
 func CopyCodec(name string) bool { return slices.Contains(copyCodecs, name) }
 
@@ -63,7 +59,7 @@ func plainHDR(rangeType string) bool {
 // Vision base layer. H.264 passes in any range, so an older api replica's copy
 // of an HDR film keeps playing during an upgrade. A stream replica of the
 // previous release refuses plain HDR, so a rolling update replaces the stream
-// replicas first (docs/running.md).
+// replicas first.
 func (s Source) canServeCopy() bool {
 	video, _ := s.video()
 	_, cut := s.copyLayout()

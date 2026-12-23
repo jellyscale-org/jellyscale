@@ -26,17 +26,4 @@ const (
 	WorkersAtCopyBound          = "WorkersAtCopyBound"
 	NoWorkerOfThisOutputVersion = "NoWorkerOfThisOutputVersion"
 	NoTranscodeStore            = "NoTranscodeStore"
-	NoProbedDuration            = "NoProbedDuration"
 )
-
-// Reasons is the whole vocabulary of the decision line, its counters and TranscodeReasons: Jellyfin's names where it has
-// one, and jellyscale's own. docs/running.md lists each.
-func Reasons() []string {
-	return []string{
-		"ContainerNotSupported", "VideoCodecNotSupported", "AudioCodecNotSupported", "SubtitleCodecNotSupported",
-		"SecondaryAudioNotSupported", "VideoProfileNotSupported", "VideoLevelNotSupported", "VideoResolutionNotSupported",
-		"InterlacedVideoNotSupported", "AudioChannelsNotSupported", "ContainerBitrateExceedsLimit", "VideoRangeTypeNotSupported",
-		NoWorkerRunning, NoWorkerWithFreeCores, NoWorkerHoldsIt, NoWorkerWithFreeMemory, NoWorkerWithFreeScratch, NoWorkerHasTheMemory, NoWorkerHasTheScratch, JobNotPriced, StoreCannotKeepUp, TranscodeStoreMismatch, RememberedFailure,
-		WorkersAtCopyBound, NoWorkerOfThisOutputVersion, NoTranscodeStore, NoProbedDuration,
-	}
-}

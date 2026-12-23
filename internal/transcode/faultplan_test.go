@@ -46,8 +46,6 @@ const (
 	faultSlowStore faultKind = "slow-store"
 )
 
-var allFaultKinds = []faultKind{faultKill, faultPGShort, faultPGLong, faultStopShort, faultStopLease, faultStopStall, faultDelaySmall, faultDelayLong, faultViewerStop, faultSlowStore}
-
 // faultTiming is what the workers of a schedule run at. The lease is shorter than
 // the 30 s of TestAKilledWorkersJobIsClaimedBeforeItsLeaseRunsOut and longer than
 // production's 10: a build that waits a dead worker's lease out claims after it

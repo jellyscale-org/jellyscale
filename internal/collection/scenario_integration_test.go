@@ -526,24 +526,6 @@ func expectRowState(name, key, state string) op {
 	}
 }
 
-// expectNoDuplicatePresentRows checks that no two present rows hold one file of one location.
-func expectNoDuplicatePresentRows() op {
-	return func(scene *scenario) {
-		scene.t.Helper()
-		seen := map[string]bool{}
-		for _, file := range scene.deploy.files() {
-			if file.State != "present" {
-				continue
-			}
-			identity := file.Location + "|" + file.Key
-			if seen[identity] {
-				scene.t.Errorf("two present rows for %s in %s", file.Key, file.Location)
-			}
-			seen[identity] = true
-		}
-	}
-}
-
 // removeCommittedAddition removes a file of films that a stopped scan added and
 // whose row it committed. The rows are read, so the check never assumes which
 // batch the scan reached.

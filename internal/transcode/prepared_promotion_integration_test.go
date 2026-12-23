@@ -105,7 +105,12 @@ func TestOnDemandPreparedIsPromotedOnlyWhenWholeAndCurrent(t *testing.T) {
 	if ready() != 1 {
 		t.Fatal("promotion wrote more than one row")
 	}
-	selected, err := SelectPrepared(ctx, r.pool, hash)
+	selected := false
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var err error
+		selected, err = SelectPreparedIn(ctx, tx, hash)
+		return err
+	})
 	if err != nil || !selected {
 		t.Fatalf("the promoted rendition was not selectable: %v", err)
 	}
@@ -181,7 +186,7 @@ func TestOnDemandPreparedRowAndBudgetRoom(t *testing.T) {
 	if err := TrackPrepared(ctx, r.pool, hash, "source", 3); err != nil {
 		t.Fatal(err)
 	}
-	// A whole current rendition is left alone: Play refreshes its keep through SelectPrepared, not on-demand tracking.
+	// A whole current rendition is left alone: Play refreshes its keep through SelectPreparedIn, not on-demand tracking.
 	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
 		AND kept_at < now() - interval '10 days'`, hash); n != 1 {
 		t.Fatal("on-demand tracking changed a whole current rendition")

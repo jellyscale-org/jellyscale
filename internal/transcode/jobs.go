@@ -177,16 +177,9 @@ func storeMismatch(ctx context.Context, q interface {
 	return fmt.Sprintf("transcodeStore differs between roles: %s, but %s; it must be the same on every role", show(nodes[0]), show(nodes[1])), nil
 }
 
-// LiveJob reports whether a job of the spec is running, or queued and not yet
-// past queueTimeout.
-func LiveJob(ctx context.Context, pool interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string) (live bool, err error) {
-	return liveJobAt(ctx, pool, hash, -1)
-}
-
-// liveJobAt is LiveJob for a job that serves segment start, as a request for
-// it would join; a negative start is any job.
+// liveJobAt reports whether a job of the spec that serves segment start is
+// running, or queued and not yet past queueTimeout, as a request for it would
+// join; a negative start is any job.
 func liveJobAt(ctx context.Context, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, hash string, start int) (live bool, err error) {

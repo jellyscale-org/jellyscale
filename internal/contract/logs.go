@@ -62,8 +62,6 @@ func (c *eventCounter) logFailure(operation, cause string) {
 
 var defaultCounter = newEventCounter(time.Minute, nil)
 
-func logRefusal(reason string) { defaultCounter.logRefusal(reason) }
-
 // LogFailure names a failure and the operation it happened in. Causes are from
 // the fixed list in the design; a caller never passes a library error or a
 // value from a request.

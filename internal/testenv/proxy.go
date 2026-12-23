@@ -29,17 +29,16 @@ type DBProxy struct {
 	dsn    string
 	name   string // The application_name of every session that came through the proxy.
 
-	mu       sync.Mutex
-	refuse   bool
-	refused  int
-	conns    map[net.Conn]struct{}
-	accepts  int
-	delay    time.Duration // A round trip through the proxy takes this much longer, half in each direction.
-	received int64         // Bytes Postgres sent to its clients.
-	held     bool          // Hold: nothing is passed on in either direction.
-	release  chan struct{} // Closed by Release, which is when a held pipe goes on.
-	trip     []byte        // When a statement holds this, the connections end instead of passing it on.
-	tripped  chan struct{} // Closed when they did.
+	mu      sync.Mutex
+	refuse  bool
+	refused int
+	conns   map[net.Conn]struct{}
+	accepts int
+	delay   time.Duration // A round trip through the proxy takes this much longer, half in each direction.
+	held    bool          // Hold: nothing is passed on in either direction.
+	release chan struct{} // Closed by Release, which is when a held pipe goes on.
+	trip    []byte        // When a statement holds this, the connections end instead of passing it on.
+	tripped chan struct{} // Closed when they did.
 
 	stmt *statementHook // Armed by OnStatement.
 
@@ -314,14 +313,6 @@ func (p *DBProxy) Accepted() int {
 	return p.accepts
 }
 
-// Received counts the bytes Postgres has sent through the proxy to its clients,
-// for a test of what a process reads.
-func (p *DBProxy) Received() int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.received
-}
-
 // Refused counts how many client connections the proxy rejected while Away or
 // Refuse was active.
 func (p *DBProxy) Refused() int {
@@ -401,11 +392,6 @@ func (p *DBProxy) pipe(dst, src net.Conn, fromClient bool) {
 		}
 		if n > 0 && !fromClient {
 			p.afterStatement(src)
-		}
-		if n > 0 && !fromClient {
-			p.mu.Lock()
-			p.received += int64(n)
-			p.mu.Unlock()
 		}
 		if n > 0 {
 			p.mu.Lock()

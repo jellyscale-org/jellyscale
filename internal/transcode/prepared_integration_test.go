@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
@@ -220,7 +221,12 @@ func TestOnlyAWholeCurrentRenditionIsSelected(t *testing.T) {
 		VALUES ($1, 's', 0, 3, now() - interval '20 days')`, hash)
 	selected := func(hash string) bool {
 		t.Helper()
-		ok, err := SelectPrepared(ctx, r.pool, hash)
+		ok := false
+		err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+			var err error
+			ok, err = SelectPreparedIn(ctx, tx, hash)
+			return err
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -871,7 +877,7 @@ func TestPreparingRefusesToQueueWithoutBudget(t *testing.T) {
 }
 
 // 30-day expiry and budget eviction tombstone prepared_renditions instead of deleting it so prepare() does not
-// immediately re-encode unwatched films. Re-preparation resumes only on genuine Play demand (SelectPrepared) or
+// immediately re-encode unwatched films. Re-preparation resumes only on genuine Play demand (DemandPreparedIn) or
 // when the film file changes.
 func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChange(t *testing.T) {
 	t.Run("30-day expiry tombstones and stops churn until genuine Play demand", func(t *testing.T) {
@@ -907,9 +913,17 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		}
 
 		// Genuine Play demand clears the tombstone (returning false since it is not ready yet) and lets the next pass re-prepare it.
-		selected, err := SelectPrepared(context.Background(), r.pool, hash)
+		selected := false
+		err := pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error {
+			var err error
+			selected, err = SelectPreparedIn(context.Background(), tx, hash)
+			if err != nil || selected {
+				return err
+			}
+			return DemandPreparedIn(context.Background(), tx, hash)
+		})
 		if err != nil || selected {
-			t.Fatalf("SelectPrepared on tombstoned rendition = (%v, %v), want (false, nil)", selected, err)
+			t.Fatalf("SelectPreparedIn/DemandPreparedIn on tombstoned rendition = (%v, %v), want (false, nil)", selected, err)
 		}
 		r.pass(t, w)
 		if jobs := r.prepareJobs(t); len(jobs) != 1 || jobs[0] != hash {
