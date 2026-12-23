@@ -125,31 +125,14 @@ func queuedLiveSQL(alias, queueExpr, reserveExpr string) string {
 
 // expireQueued cancels queued jobs that reached queue waiting for a worker
 // or reserved jobs that reached reserve without a media request or live report.
-// Waiters on expired specs are notified so they return the refusal promptly.
 func expireQueued(ctx context.Context, pool *pgxpool.Pool, queue, reserve time.Duration) error {
-	rows, err := pool.Query(ctx, `UPDATE transcode_jobs SET state = 'cancelled',
+	_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled',
 		error = CASE WHEN reserved THEN 'reservation expired' ELSE $3 END,
 		ended_at = now()
 		WHERE state = 'queued' AND (
 			(NOT reserved AND created_at <= now() - make_interval(secs => $1))
-			OR (reserved AND created_at <= now() - make_interval(secs => $2)))
-		RETURNING spec_hash`, queue.Seconds(), reserve.Seconds(), queueExpiredError)
-	if err != nil {
-		return err
-	}
-	hashes, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	seen := make(map[string]struct{}, len(hashes))
-	for _, h := range hashes {
-		if _, dup := seen[h]; dup {
-			continue
-		}
-		seen[h] = struct{}{}
-		Notify(ctx, pool, segmentHint(h))
-	}
-	return nil
+			OR (reserved AND created_at <= now() - make_interval(secs => $2)))`, queue.Seconds(), reserve.Seconds(), queueExpiredError)
+	return err
 }
 
 // expireStale is expireQueued for a request that is not to write when there is
@@ -909,10 +892,20 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			if err != nil {
 				return nil, err
 			}
+			rawAge := state.Age
+			outage := db.Of(j.Pool).Total() - awayAtJob
 			// A job waited for a worker only while Postgres was there to take it.
-			state.Age -= db.Of(j.Pool).Total() - awayAtJob
-			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, hash, version, state) }); err != nil {
+			state.Age = rawAge - outage
+			queue := orDefault(j.QueueTimeout, queueTimeout)
+			outageDiscounted := outage > 0 && state.Age < queue
+			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, version, state, outageDiscounted) }); err != nil {
 				return nil, err
+			}
+			if state.State == "queued" && rawAge >= queue && outageDiscounted {
+				// Postgres was briefly away past queueTimeout, so workers will not
+				// claim this row; place a fresh one now that Postgres is back.
+				job, look = 0, true
+				continue
 			}
 			if !madeRoom && state.State == "queued" && state.Age > orDefault(j.QueueTimeout, queueTimeout)/2 {
 				madeRoom = true
@@ -998,10 +991,16 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 // queueExpiredError; the player gives up on a request after 10 seconds, so it
 // must hear before then regardless of which cancel path wins. Until then the
 // job waits, worker or not, so a replacement for a restarting worker can take
-// it. It returns nil if the job can wait, was claimed by a worker, or was
+// it. When outageDiscounted is true, a brief Postgres outage pushed raw age past
+// the bound while the waiter's outage-discounted age is still under it, so an
+// expired row is left for segment to replace with a fresh job rather than
+// refusing. It returns nil if the job can wait, was claimed by a worker, or was
 // cancelled for another reason (stop, seek, preemption).
-func (j *Jobs) queuedTooLong(ctx context.Context, job int64, hash string, version int, state jobState) error {
+func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state jobState, outageDiscounted bool) error {
 	if state.State == "cancelled" && state.Error == queueExpiredError {
+		if outageDiscounted {
+			return nil
+		}
 		return j.noWorkerError(ctx, version)
 	}
 	if state.State != "queued" || state.Age < orDefault(j.QueueTimeout, queueTimeout) {
@@ -1013,9 +1012,7 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, hash string, versio
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() > 0 {
-		Notify(ctx, j.Pool, segmentHint(hash))
-	} else {
+	if tag.RowsAffected() == 0 {
 		// Another path moved the row out of queued between reading its state and
 		// this update. Refuse only if it expired; let claims, stops and seeks
 		// follow their own state.

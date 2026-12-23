@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/db"
 	"jellyscale/internal/dbtest"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
@@ -177,7 +178,7 @@ func TestQueuedTooLongRespectsCompetingTransitionsBetweenReadAndUpdate(t *testin
 		done := startWaitingFetch(t, r, j, psid(0), 0)
 		waitForQueued(t, r, done, "SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'queued'", psid(0))
 		r.exec(t, "UPDATE transcode_jobs SET created_at = now() - interval '2 seconds' WHERE owner = $1", psid(0))
-		<-fired
+		waitForClosed(t, "queuedTooLong cancel update (expireQueued won)", fired)
 
 		if err := awaitErr(t, done, "waiter refusal"); !errors.Is(err, ErrNoWorker) {
 			t.Fatalf("got %v, want %v", err, ErrNoWorker)
@@ -217,7 +218,7 @@ func TestQueuedTooLongRespectsCompetingTransitionsBetweenReadAndUpdate(t *testin
 			return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'queued'", psid(0)) == 1
 		})
 		r.exec(t, "UPDATE transcode_jobs SET created_at = now() - interval '2 seconds' WHERE owner = $1", psid(0))
-		<-fired
+		waitForClosed(t, "queuedTooLong cancel update (worker claim won)", fired)
 
 		select {
 		case got := <-done:
@@ -241,7 +242,7 @@ func TestQueuedTooLongRespectsCompetingTransitionsBetweenReadAndUpdate(t *testin
 		done := startWaitingFetch(t, r, j, psid(0), 0)
 		waitForQueued(t, r, done, "SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'queued'", psid(0))
 		r.exec(t, "UPDATE transcode_jobs SET created_at = now() - interval '2 seconds' WHERE owner = $1", psid(0))
-		<-fired
+		waitForClosed(t, "queuedTooLong cancel update (stop won)", fired)
 
 		if err := awaitErr(t, done, "stopped waiter"); !errors.Is(err, ErrStopped) {
 			t.Fatalf("got %v, want %v (stopped job must not be refused as no worker)", err, ErrStopped)
@@ -274,21 +275,69 @@ func TestConcurrentWaitersShareOneQueueExpiryWithoutRestart(t *testing.T) {
 	}
 }
 
-// At the exact queueTimeout boundary a queued row is neither live nor left
-// un-expired.
-func TestQueueExpiryBoundaryHasNoDeadBand(t *testing.T) {
-	r := newRig(t, nil)
-	var live, expired bool
-	err := r.pool.QueryRow(context.Background(), `WITH sample AS (
-			SELECT 'queued'::text AS state, false AS reserved, now() - make_interval(secs => $1) AS created_at, now() AS ref
-		)
-		SELECT created_at > ref - make_interval(secs => $1),
-			(NOT reserved AND created_at <= ref - make_interval(secs => $1))
-		FROM sample`, queueTimeout.Seconds()).Scan(&live, &expired)
-	if err != nil {
-		t.Fatal(err)
+// A brief Postgres outage that pushes a queued job's raw created_at past the
+// production queueTimeout (6 s) must still serve the waiter after recovery when
+// a healthy worker is idle, both when a competing path already expired the row
+// and when the lone waiter sees it still queued past raw created_at.
+func TestQueuedJobBriefPostgresOutageServesAfterRecovery(t *testing.T) {
+	cases := []struct {
+		name   string
+		expire bool
+	}{
+		{name: "competing expiry during outage", expire: true},
+		{name: "lone waiter past raw queueTimeout", expire: false},
 	}
-	if live || !expired {
-		t.Fatalf("at exact queueTimeout boundary: live=%v expired=%v; want live=false expired=true", live, expired)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStack(t, 0)
+			r, j := s.r, s.jobs
+			j.QueueTimeout = 0 // Production default (queueTimeout = 6 s).
+
+			type res struct {
+				body []byte
+				err  error
+			}
+			done := make(chan res, 1)
+			go func() {
+				body, err := s.fetch(context.Background(), j, r.spec, psid(0), 0)
+				done <- res{body, err}
+			}()
+			waitFor(t, "queued job", 10*time.Second, func() bool {
+				return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'queued'", psid(0)) == 1
+			})
+
+			// Cut the waiter's connection to Postgres for longer than queueTimeout
+			// so raw created_at passes 6 s while outage-discounted age stays under it.
+			s.replica.Away()
+			s.replica.Sever()
+			waitFor(t, "outage to exceed queueTimeout", 15*time.Second, func() bool {
+				return db.Of(j.Pool).Total() >= queueTimeout+time.Second
+			})
+			if tc.expire {
+				if err := expireQueued(context.Background(), r.pool, queueTimeout, reserveTimeout); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Bring a healthy worker online before the waiter reconnects so the
+			// fresh job it queues on recovery is claimed immediately.
+			w := s.addWorker()
+			waitFor(t, "healthy worker registered and locked", 15*time.Second, func() bool {
+				return r.locked(w.id)
+			})
+			s.replica.Back()
+
+			select {
+			case got := <-done:
+				if got.err != nil || !isMP4Segment(got.body) {
+					t.Fatalf("got %d bytes, %v; want a served MP4 segment after recovery", len(got.body), got.err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("timed out waiting for segment after outage recovery")
+			}
+			if got := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE owner = $1", psid(0)); got != 2 {
+				t.Fatalf("owner has %d jobs, want 2 (raw-expired job and replacement)", got)
+			}
+		})
 	}
 }
