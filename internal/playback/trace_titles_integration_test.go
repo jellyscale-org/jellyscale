@@ -61,6 +61,9 @@ func TestTraceResolvesFilmsShowsAndEpisodesByFoldedName(t *testing.T) {
 	addItem("show", "Signal Zero", 2004, "film-gone")
 	addItem("episode", "Signal’s Call", 0, "track-not-found")
 	addItem("episode", "Café: Dawn", 0, "film-changed")
+	addItem("episode", "Part Ⅱ", 0, "machines-too-slow")
+	addItem("episode", "二〇二〇年", 0, "data-cap-not-met")
+	addItem("episode", "❤️❤️", 0, "rendition-unavailable")
 
 	found, _, err := playbacks.Trace(ctx, pool, "signal zero", base)
 	if err != nil {
@@ -91,6 +94,24 @@ func TestTraceResolvesFilmsShowsAndEpisodesByFoldedName(t *testing.T) {
 	}
 	if len(aposFound) != 1 || aposFound[0].Reason != "track-not-found" {
 		t.Errorf("Trace(\"signals call\") = %+v, want episode Signal's Call with track-not-found", aposFound)
+	}
+
+	for _, tc := range []struct {
+		query  string
+		title  string
+		reason string
+	}{
+		{"part ⅱ", "Part Ⅱ", "machines-too-slow"},
+		{"二〇二〇年", "二〇二〇年", "data-cap-not-met"},
+		{"❤️❤️", "❤️❤️", "rendition-unavailable"},
+	} {
+		got, _, err := playbacks.Trace(ctx, pool, tc.query, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Title != tc.title || got[0].Reason != tc.reason {
+			t.Errorf("Trace(%q) = %+v, want episode %q with %s", tc.query, got, tc.title, tc.reason)
+		}
 	}
 
 	miss, _, err := playbacks.Trace(ctx, pool, "nothing here", base)

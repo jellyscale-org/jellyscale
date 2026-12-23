@@ -146,6 +146,9 @@ func TestTitlesNamedMatchesUnicodeFoldingOracleOnEpisodes(t *testing.T) {
 		"\u0301",
 		"   ",
 		"",
+		"Part Ⅱ",
+		"二〇二〇年",
+		"❤️❤️",
 	}
 	seeded := make([]seededTitle, 0, len(names))
 	for _, name := range names {
@@ -155,6 +158,7 @@ func TestTitlesNamedMatchesUnicodeFoldingOracleOnEpisodes(t *testing.T) {
 	queries := append(slices.Clone(names),
 		"cafe", "eclair", "obrien", "lantern dusk",
 		"Σ", "σ", "ς", "strauß", "foo\u0940bar", "foo bar", "\u0940",
+		"part ⅱ",
 	)
 	for _, query := range queries {
 		folded := collection.Fold(query)
