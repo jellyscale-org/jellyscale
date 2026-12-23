@@ -246,7 +246,7 @@ func Trace(ctx context.Context, pool *pgxpool.Pool, title string, at time.Time) 
 	if at.Before(retainedFrom) {
 		at = retainedFrom
 	}
-	ids, err := titlesNamed(ctx, pool, title)
+	ids, err := collection.TitlesNamed(ctx, pool, title)
 	if err != nil || len(ids) == 0 {
 		return nil, retainedFrom, err
 	}
@@ -268,37 +268,4 @@ func Trace(ctx context.Context, pool *pgxpool.Pool, title string, at time.Time) 
 	}
 	found, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Failure])
 	return found, retainedFrom, err
-}
-
-// titlesNamed are the ids of the titles the catalogue matches by the folded
-// title: a film, show or season by its name key, an episode by its own name
-// folded the same way (its key names its show, not it).
-func titlesNamed(ctx context.Context, pool *pgxpool.Pool, title string) ([]string, error) {
-	folded := collection.Fold(title)
-	// The catalogue's name key is kind|folded name|year|label.
-	rows, err := pool.Query(ctx, `SELECT id::text FROM items
-		WHERE kind <> 'episode' AND split_part(name_key, '|', 2) = $1`, folded)
-	if err != nil {
-		return nil, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	rows, err = pool.Query(ctx, `SELECT id::text, name FROM items WHERE kind = 'episode'`)
-	if err != nil {
-		return nil, err
-	}
-	episodes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
-		ID, Name string
-	}])
-	if err != nil {
-		return nil, err
-	}
-	for _, episode := range episodes {
-		if collection.Fold(episode.Name) == folded {
-			ids = append(ids, episode.ID)
-		}
-	}
-	return ids, nil
 }
