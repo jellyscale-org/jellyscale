@@ -29,6 +29,7 @@ func (f *failingPut) Put(ctx context.Context, key string, body io.Reader) error 
 // as the final reason, and never blames a replacement or cancel.
 func TestAFailedUploadLogsTheStorageErrorAndKeepsUploadFailed(t *testing.T) {
 	const storageErr = "503 Service Unavailable"
+	slow(t) // Keep ffmpeg running while the first segment upload fails.
 	r := newRig(t, nil)
 	failing := &failingPut{Store: r.segments, err: errors.New(storageErr)}
 	var logs logBuffer
@@ -42,8 +43,9 @@ func TestAFailedUploadLogsTheStorageErrorAndKeepsUploadFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the job to fail after upload error", 30*time.Second, func() bool {
-		return r.jobState(t, jobID) != "running"
+	waitFor(t, "the job to fail after upload error", 60*time.Second, func() bool {
+		state := r.jobState(t, jobID)
+		return state != "queued" && state != "running"
 	})
 	if got := r.jobState(t, jobID); got != "failed" {
 		t.Fatalf("job state = %q, want failed\n%s", got, logs.String())
