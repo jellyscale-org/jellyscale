@@ -191,6 +191,17 @@ func eachPlanCase(check func(label string, device Device, version collection.Ver
 	}
 }
 
+// The kept record of a decision ranks ways by rankOfOption, so that order must
+// be the one the plan, and Play, take them in.
+func TestTheRecordRanksWaysInThePlansOrder(t *testing.T) {
+	eachPlanCase(func(label string, device Device, version collection.Version, found collection.Copy, failures reencodeFailures) {
+		options := planVersion(device, version, found, failures).options
+		if !slices.IsSortedFunc(options, func(a, b deliveryOption) int { return rankOfOption(a).compare(rankOfOption(b)) }) {
+			t.Errorf("%s: the record ranks the ways in another order than the plan: %+v", label, options)
+		}
+	})
+}
+
 // A plan lists the deliveries its menu offers, in the order Play weighs them,
 // and gives the same plan whenever it is made.
 func TestAPlanAndItsMenuListTheSameDeliveries(t *testing.T) {

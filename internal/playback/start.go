@@ -52,6 +52,8 @@ type Request struct {
 	// what was measured of it holds the cap (keeps); else a capped Play is
 	// re-encoded to a rate ceiling the cap holds, or refused.
 	MaxBitrate int64
+	// dry weighs the Play and writes nothing (Simulate).
+	dry bool
 }
 
 // Started is a playback that has begun: how it plays and why.
@@ -243,6 +245,7 @@ var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesT
 func (service *Service) Start(ctx context.Context, who Who, request Request) (_ Started, err error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
+	ctx = explaining(ctx)
 	var all []candidate
 	defer func() { service.logRefused(ctx, request, all, err) }()
 	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
@@ -782,14 +785,17 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 			return false, err
 		}
 		if converted == nil || !converted.prepared {
+			passedOver(ctx, each.version.ID, liveWay(opt.target.codec, opt.target.shown, opt.width, opt.height), "not-prepared")
 			continue
 		}
 		probe := *each
 		probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
 		applyReencodeAudio(request, &probe)
 		if probe.refusal != "" {
+			noteRefused(ctx, probe)
 			continue
 		}
+		noteRefused(ctx, *each)
 		*each = probe
 		return true, nil
 	}
@@ -811,6 +817,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 	if each.refusal == MachinesTooSlow && each.conversion != nil && each.conversion.made.HDRReencode() {
 		each.hdrTooSlow = true
 	}
+	noteRefused(ctx, *each)
 	for len(each.fallbacks) > 0 {
 		next := each.fallbacks[0]
 		each.fallbacks = each.fallbacks[1:]
@@ -831,8 +838,18 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 		if each.refusal == "" {
 			return true, nil
 		}
+		noteRefused(ctx, *each)
 	}
 	return false, nil
+}
+
+// noteRefused notes why the conversion the candidate holds is not the one sent:
+// the worker state or resource that refused it, else its refusal.
+func noteRefused(ctx context.Context, each candidate) {
+	if converted := each.conversion; converted != nil && converted.reencoded {
+		way := liveWay(converted.picture.Codec, converted.picture.Shown, converted.picture.Width, converted.picture.Height)
+		passedOver(ctx, each.version.ID, way, cmp.Or(each.cause.code, string(each.refusal)))
+	}
 }
 
 // personMoved says a playback was about to be written for the person its
@@ -908,8 +925,12 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		chosen := *each
 		chosen.conversion = final
 		started = answer(request, chosen, asked, start)
+		if request.dry {
+			each.conversion = final
+			return nil
+		}
 		started.Secret = secret
-		plan, err := json.Marshal(planOf(chosen, started))
+		plan, err := json.Marshal(recordedPlan{planOf(chosen, started), explanationOf(ctx, request, *all, &chosen, started, "")})
 		if err != nil {
 			return err
 		}
@@ -946,6 +967,9 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		return nil
 	}
 	if each.conversion == nil {
+		if request.dry {
+			return answer(request, *each, asked, start), "", true, nil
+		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return insertPlayback(tx, nil) })
 		if err == nil {
 			for _, old := range evicted {
@@ -954,7 +978,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, inputs, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join)
+	delivery, refusal, why, inputs, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
 	if err != nil {
 		return Started{}, "", false, err
 	}
@@ -1063,6 +1087,13 @@ func tracksInStream(version collection.Version, picks trackPicks, soundID string
 		subtitles = append(subtitles, derivedSent(picks.subtitle))
 	}
 	return audio, subtitles
+}
+
+// recordedPlan is a playback's plan as stored, with why it was chosen for the
+// operator. It lives and is deleted with the playback.
+type recordedPlan struct {
+	Plan
+	Explain Explanation `json:"explain"`
 }
 
 // planOf is what the playback's link may send.

@@ -1,0 +1,40 @@
+package playback
+
+import (
+	"context"
+	"errors"
+
+	"jellyscale/internal/collection"
+)
+
+// Simulate is Play's decision for a request, with nothing recorded, reserved or
+// made, so the capacity it reports is a look at this moment. The account's limit
+// of live playbacks, which only a viewer has, is not looked at.
+func (service *Service) Simulate(ctx context.Context, request Request) (Explanation, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	ctx = explaining(ctx)
+	request.dry = true
+	// With no viewer there is no place to resume from.
+	if request.StartMs == nil {
+		request.StartMs = new(int64)
+	}
+	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
+	if err != nil {
+		return Explanation{}, err
+	}
+	all, err := service.candidates(ctx, Who{}, request, copies, checking)
+	if err != nil {
+		return Explanation{}, err
+	}
+	// A spent budget: capacity is looked at once, never waited for.
+	sent, started, _, err := service.chooseAndStart(ctx, Who{}, request, &all, &joinBudget{})
+	var refused Refusal
+	switch {
+	case errors.As(err, &refused):
+		return explanationOf(ctx, request, all, nil, Started{}, refused), nil
+	case err != nil:
+		return Explanation{}, err
+	}
+	return explanationOf(ctx, request, all, &sent, started, ""), nil
+}

@@ -720,7 +720,16 @@ func AdmissionGrace() time.Duration { return liveTiming("grace") }
 // AdmitAt is Admit for a play that starts at segment start: a live job is
 // joined only if it serves that segment, as the play's first request would join
 // it; otherwise the play needs room of its own.
-func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
+func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (Admission, error) {
+	if err := expireStale(ctx, j.Pool, orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)); err != nil {
+		return Admission{}, err
+	}
+	return j.LookAt(ctx, spec, start, userID, deviceID)
+}
+
+// LookAt is AdmitAt's answer at this moment with nothing written: queued jobs
+// that have waited too long are left where they are, and count for nothing.
+func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
 	// Only workers forget dead workers (lookForTheDead): a replica holds no
 	// liveness lock, so it may have missed an outage altogether, and would
 	// forget live workers still taking their lock again. It counts a worker
@@ -733,9 +742,6 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	if err != nil {
 		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
 		return admission, nil
-	}
-	if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
-		return admission, err
 	}
 	// A refusal that rests on a worker whose lock is gone is looked at again for
 	// a grace: it is either taking its lock again, or never will.

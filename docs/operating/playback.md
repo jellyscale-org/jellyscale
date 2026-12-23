@@ -57,7 +57,7 @@ The `api` role reads the setting when it starts: a change applies to Plays asked
 
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. A Play refused `machines-too-slow` also keeps what it counted when it decided — the workers with the cores each held and had started with, the conversion's cost and a summary of the conversion asked for, none of it naming a file, place, viewer or device — in the same record, for the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
+A playback's record is deleted seven days after it ended, or fell silent, and with it what its Play kept of [why it chose its delivery](#why-a-play-chose-its-delivery). Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. A Play refused `machines-too-slow` also keeps what it counted when it decided — the workers with the cores each held and had started with, the conversion's cost and a summary of the conversion asked for, none of it naming a file, place, viewer or device — in the same record, for the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
 
 ## Watching playbacks
 
@@ -98,6 +98,26 @@ jellyscale playback trace --config FILE --title "Film Name" --at 2026-12-12T15:0
 It prints, nearest first (up to five distinct failures, each with its distance from the given time), the film and year, version, refused or ended, how many times it repeated with its first and last moments, the viewer's reason and next action, and the cause with what to change. Titles are matched as the catalogue matches them — accents, capitals and punctuation do not matter — and films of the same name are searched together with the year shown. A playback before the retained seven days answers `Unavailable:` with the time failures are kept from, rather than a guess. Film titles appear only in this command's output, never in the shared logs.
 
 The last column, `inputs`, is blank for every failure but a `machines-too-slow` refusal, and for one written before it was kept. For a refusal it is one line of JSON from the occurrence nearest the given time, since a repeat counts what its own moment held: `workers`, one entry for each worker counted, with the `cores` it held then and the cores it `startedWith` before it learned its own; `cost`, the cores the conversion costs; and `spec`, a summary of what was asked for (its `hash`, size, source codec, tone mapping and sound re-encode, never a name, file or place). A worker missing from `workers` was not counted. `"slowPair": true` marks the refusal that follows a pair of workers falling behind real time: the workers listed may hold the job.
+
+## Why a Play chose its delivery
+
+```sh
+jellyscale playback explain --config FILE --title "Film Name"
+jellyscale playback simulate --config FILE --title "Film Name" --device device.json [--max-bitrate BITS] [--version ID] [--user-agent STRING]
+```
+
+`explain` answers for Plays that happened, and `simulate` for a device you describe, both from Play's own decision. Like the commands above they call no running server and need no secret but the database password; give `simulate` the `api` role's configuration file, since what a Play may prepare depends on it. Titles are matched as `trace` matches them. Both print JSON: `plays`, one for each playback or title, with its `explain`. Neither names an account, person or device, or holds a path or link.
+
+`explain` lists the newest ten playbacks of the title still on record, ended ones included, each with its `playback` id and `startedAt` in UTC. A refused Play keeps none: `trace` names its cause, and `simulate` weighs it again.
+
+`simulate` weighs a Play of the `--device` file, which holds the `device` object an app sends with a Play, as the API contract describes it; a field this server does not know is refused. It starts, queues and reserves nothing, writes nothing and runs no media tool. It weighs a viewer and device new to the server: no saved tracks or languages, no place, no playback history, nothing playing that this Play would replace and no limit on the account, from the start of the film. `capacity` says when it looked: whether a worker has room holds for that moment only. `--max-bitrate` is a viewer's data cap in bits a second, `--version` a version's id, and `--user-agent` the app's `User-Agent`, by which some players' faults are known.
+
+In `explain`:
+
+- `delivery` is what is sent: its `way` (`file`, `remux`, `audio-conversion`, `live` or `prepared`), `why` it converts, as Play answers it, `ranked`, why it stands ahead of what else the device permits below it, and the `picture` and `sound` as sent, with the film's own in `from` where one was changed, and `subtitle` where one is sent beside them (`webvtt`, `recognised-webvtt` or `bitmap-cues`). It is absent when nothing is sent, and `refused` then holds the reason a Play answers.
+- `maxBitrate` is the data cap the Play was held to, where it had one.
+- `versions` holds at most eight of the title's versions, the one sent first (`moreVersions` counts the rest). `rejected` lists the ways ranked above what a version sends and why each was passed over, such as `sound-not-played`, `keyframe-index-withdrawn`, `data-cap-over-cap`, `machines-too-slow` or `failed-before`. `below` is why a version ranks under the one sent. A version that can't play has `refused` and, where the reason alone doesn't say, `cause`, the identifier the log and metrics carry.
+- `evidence` says how much was known of a version's file: its peak bitrate `exact`, a `bound` or `unmeasured`, its keyframe index `usable`, `withdrawn` or `none`, and `estimated` where the re-encode's length is.
 
 ## Where viewers were
 

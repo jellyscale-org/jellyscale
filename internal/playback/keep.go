@@ -168,6 +168,13 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	}
 	switch {
 	case copied != nil && (!fileFits || each.copyCarries(request.Device, copied)):
+		if playsFile {
+			why := "data-cap-over-cap"
+			if fileFits {
+				why = "data-cap-slow-start"
+			}
+			passedOver(ctx, each.version.ID, "file", why)
+		}
 		each.refusal, each.conversion = "", copied
 		each.shown, each.webVTT = "", nil
 		if each.picks.audio.ID != "" && !copied.soundPlays(request.Device) {
@@ -188,6 +195,9 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		// A bound over the cap may be far over the packets' own peak: count them,
 		// in the background, for the next Play, and re-encode this one.
 		each.capReason = capCounting
+		if request.dry {
+			break
+		}
 		if err := collection.QueueScan(ctx, service.Pool, each.copy.VersionID); err != nil {
 			slog.Warn("a film's packets were not queued to be counted for its peak", "version", each.version.ID, "error", err)
 		}

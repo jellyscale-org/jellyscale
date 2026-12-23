@@ -29,12 +29,16 @@ func runPlayback(args []string) {
 	switch verb {
 	case "trace":
 		runPlaybackTrace(args[1:])
+	case "explain":
+		runPlaybackExplain(args[1:])
+	case "simulate":
+		runPlaybackSimulate(args[1:])
 	case "list":
 		runPlaybackList(args[1:])
 	case "stop":
 		runPlaybackStop(args[1:])
 	default:
-		fmt.Println("Not done: name what to do with playbacks: list, trace or stop.")
+		fmt.Println("Not done: name what to do with playbacks: list, trace, explain, simulate or stop.")
 		os.Exit(1)
 	}
 }

@@ -69,13 +69,18 @@ type versionPlan struct {
 // planVersion decides how the version's present copy reaches the device, for a
 // Play that picks no track and holds no cap.
 func planVersion(device Device, version collection.Version, found collection.Copy, failures reencodeFailures) versionPlan {
+	return planFor(device, version, found, trackPicks{}, failures)
+}
+
+// planFor is planVersion for the tracks a Play picks.
+func planFor(device Device, version collection.Version, found collection.Copy, picks trackPicks, failures reencodeFailures) versionPlan {
 	plan := versionPlan{unknown: []string{unknownPicks, unknownCap}}
 	picture := found.Reading.Picture
 	reject := func(kind deliveryKind, target reencodeTarget, why string) {
 		plan.rejected = append(plan.rejected, deliveryRejection{kind: kind, target: target, why: why})
 	}
 
-	if shown, why := device.fileFor(version, found, trackPicks{}); why != "" {
+	if shown, why := device.fileFor(version, found, picks); why != "" {
 		reject(deliverFile, reencodeTarget{}, why)
 	} else {
 		plan.options = append(plan.options, deliveryOption{kind: deliverFile, shown: shown, width: picture.Width, height: picture.Height})

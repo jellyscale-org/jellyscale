@@ -49,6 +49,9 @@ type Copy struct {
 	Reading media.Reading
 	// Held is a copy that is missing but still listed: it can't be played.
 	Held bool
+	// IndexWithdrawn says a job found the reading's keyframe index wrong and set
+	// it aside, so the copy has none for that reason.
+	IndexWithdrawn bool
 	// Besides are the files beside the copy, and whether each may be used now.
 	Besides library.Besides
 }
@@ -79,7 +82,8 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read' AND video_end IS NOT NULL
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END,
 			state = 'held',
-			`+library.BesideColumn("checked_sources")+`
+			`+library.BesideColumn("checked_sources")+`,
+			COALESCE((SELECT keyframe_state = 'none' AND cardinality(dropped_keyframes) > 0 FROM readings r WHERE r.id = checked_sources.reading_id), false)
 		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
 		ORDER BY state = 'held', added_at, id`, titleID, lateBy.Milliseconds())
 	if err != nil {
@@ -89,7 +93,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	var tracks, besides []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
 		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs,
-		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes, &found.Held, &besides}, func() error {
+		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes, &found.Held, &besides, &found.IndexWithdrawn}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
