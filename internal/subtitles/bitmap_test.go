@@ -123,7 +123,7 @@ func TestPGSDecoderMultiObjectMultiSegmentCroppedCanvasAndBackToBack(t *testing.
 		Data:  buildPGSPacket(pcs(0x80, compObj(1, 0x00, 800, 900)), pds, ods1, endSeg),
 	}
 
-	rawCues, canvas, err := decodePGSPackets(nil, []library.ImagePacket{pkt1, pkt2, pkt3, pkt4}, 309_000, 600_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
+	rawCues, canvas, _, err := decodePGSPackets(nil, []library.ImagePacket{pkt1, pkt2, pkt3, pkt4}, 309_000, 600_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestVobSubDecoderTightCropBlockDurationAndForced(t *testing.T) {
 	binary.BigEndian.PutUint16(raw[0:2], uint16(len(raw)))
 
 	pkt := library.ImagePacket{PtsMs: 12_000, DurationMs: 2800, Data: raw}
-	cues, canvas, err := decodeVobSubPackets([]library.ImagePacket{pkt}, codecPrivate, -1, 60_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
+	cues, canvas, _, err := decodeVobSubPackets([]library.ImagePacket{pkt}, codecPrivate, -1, 60_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestDVBDecoderDDSCLUTRegionsAndPixelEncodings(t *testing.T) {
 		Data:       bytes.Join([][]byte{dvbSeg(dvbSegPCS, 1, beBytes(byte(2), byte(0x08))), eds}, nil),
 	}
 
-	cues, canvas, err := decodeDVBPackets(nil, []library.ImagePacket{pkt1, pkt2}, codecPrivate, -1, 60_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
+	cues, canvas, _, err := decodeDVBPackets(nil, []library.ImagePacket{pkt1, pkt2}, codecPrivate, -1, 60_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,17 +380,17 @@ func TestPixelBombRejectedSafelyAcrossAllCodecs(t *testing.T) {
 			), rle...))
 			return library.ImagePacket{PtsMs: 1000, Data: buildPGSPacket(pcs, pds, ods, pgsSeg(pgsSegEND, nil))}
 		}
-		if cues, _, err := decodePGSPackets(nil, []library.ImagePacket{buildCompletePGS(2000, 2000)}, 3000, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodePGSPackets(nil, []library.ImagePacket{buildCompletePGS(2000, 2000)}, 3000, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 0 {
 			t.Errorf("PGS over MaxBitmapArea (2000x2000) emitted %d cues, want 0", len(cues))
 		}
-		if cues, _, err := decodePGSPackets(nil, []library.ImagePacket{buildCompletePGS(MaxBitmapSide+1, 2)}, 3000, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodePGSPackets(nil, []library.ImagePacket{buildCompletePGS(MaxBitmapSide+1, 2)}, 3000, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 0 {
 			t.Errorf("PGS over MaxBitmapSide (%dx2) emitted %d cues, want 0", MaxBitmapSide+1, len(cues))
 		}
-		if cues, _, err := decodePGSPackets(nil, []library.ImagePacket{buildCompletePGS(64, 32)}, 3000, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodePGSPackets(nil, []library.ImagePacket{buildCompletePGS(64, 32)}, 3000, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 1 {
 			t.Fatalf("PGS within-limit control (64x32) emitted %d cues, want 1", len(cues))
@@ -424,12 +424,12 @@ func TestPixelBombRejectedSafelyAcrossAllCodecs(t *testing.T) {
 			return library.ImagePacket{PtsMs: 1000, DurationMs: 2000, Data: raw}
 		}
 		// 2000x1040 = 2,080,000 > MaxBitmapArea (2,073,600) while fitting 12-bit SET_DAREA.
-		if cues, _, err := decodeVobSubPackets([]library.ImagePacket{buildCompleteVobSub(2000, 1040)}, codecPrivate, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodeVobSubPackets([]library.ImagePacket{buildCompleteVobSub(2000, 1040)}, codecPrivate, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 0 {
 			t.Errorf("VobSub over MaxBitmapArea (2000x1040) emitted %d cues, want 0", len(cues))
 		}
-		if cues, _, err := decodeVobSubPackets([]library.ImagePacket{buildCompleteVobSub(64, 32)}, codecPrivate, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodeVobSubPackets([]library.ImagePacket{buildCompleteVobSub(64, 32)}, codecPrivate, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 1 {
 			t.Fatalf("VobSub within-limit control (64x32) emitted %d cues, want 1", len(cues))
@@ -448,17 +448,17 @@ func TestPixelBombRejectedSafelyAcrossAllCodecs(t *testing.T) {
 			eds := dvbSeg(dvbSegEDS, nil)
 			return library.ImagePacket{PtsMs: 1000, DurationMs: 2000, Data: bytes.Join([][]byte{dds, pcs, rcs, eds}, nil)}
 		}
-		if cues, _, err := decodeDVBPackets(nil, []library.ImagePacket{buildCompleteDVB(2000, 2000)}, nil, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodeDVBPackets(nil, []library.ImagePacket{buildCompleteDVB(2000, 2000)}, nil, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 0 {
 			t.Errorf("DVB over MaxBitmapArea (2000x2000) emitted %d cues, want 0", len(cues))
 		}
-		if cues, _, err := decodeDVBPackets(nil, []library.ImagePacket{buildCompleteDVB(MaxBitmapSide+1, 2)}, nil, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodeDVBPackets(nil, []library.ImagePacket{buildCompleteDVB(MaxBitmapSide+1, 2)}, nil, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 0 {
 			t.Errorf("DVB over MaxBitmapSide (%dx2) emitted %d cues, want 0", MaxBitmapSide+1, len(cues))
 		}
-		if cues, _, err := decodeDVBPackets(nil, []library.ImagePacket{buildCompleteDVB(64, 32)}, nil, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
+		if cues, _, _, err := decodeDVBPackets(nil, []library.ImagePacket{buildCompleteDVB(64, 32)}, nil, -1, 10_000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes}); err != nil {
 			t.Fatal(err)
 		} else if len(cues) != 1 {
 			t.Fatalf("DVB within-limit control (64x32) emitted %d cues, want 1", len(cues))
@@ -1046,5 +1046,71 @@ func assertPacksDecodeCleanly(t *testing.T, m BitmapManifest, packs map[int][]by
 		if laidOut[win] != len(pack) {
 			t.Errorf("window %d pack length %d != laid out %d", win, len(pack), laidOut[win])
 		}
+	}
+}
+
+// A window far below a negative file start stays bounded instead of turning
+// into a read of the whole track.
+func TestDecodeWindowCannotTurnANegativeFileStartIntoWholeTrack(t *testing.T) {
+	reader := &ImageTrackReader{
+		track:         library.ImageTrack{Codec: "pgs"},
+		useCached:     true,
+		cachedPackets: []library.ImagePacket{{PtsMs: 100_000, Data: solidPGS(1, 1, 1)}},
+		fileStartMs:   -350_000,
+		lengthMs:      600_000,
+	}
+	first, err := reader.DecodeWindow(t.Context(), 0, BitmapWindowMs)
+	if err != nil {
+		t.Fatalf("window 0: %v", err)
+	}
+	if len(first.Cues) != 0 {
+		t.Fatalf("window 0 decoded %d cues from a later window: %+v", len(first.Cues), first.Cues)
+	}
+	second, err := reader.DecodeWindow(t.Context(), BitmapWindowMs, 2*BitmapWindowMs)
+	if err != nil {
+		t.Fatalf("window 1: %v", err)
+	}
+	if len(second.Cues) != 1 || second.Cues[0].StartMs != 450_000 {
+		t.Fatalf("window 1 cues = %+v, want one at 450000 ms", second.Cues)
+	}
+}
+
+func TestCanvasKnownOnlyFromMetadataOrPacketHeader(t *testing.T) {
+	for codec, want := range map[string]BitmapCanvas{
+		"pgs":    {Width: 1920, Height: 1080},
+		"dvb":    {Width: 720, Height: 576},
+		"vobsub": {Width: 720, Height: 480},
+	} {
+		reader := &ImageTrackReader{track: library.ImageTrack{Codec: codec}, useCached: true}
+		win, err := reader.DecodeWindow(t.Context(), 0, BitmapWindowMs)
+		if err != nil {
+			t.Fatalf("%s empty window: %v", codec, err)
+		}
+		if win.Canvas != want || win.CanvasKnown {
+			t.Errorf("%s empty window canvas = %+v (known %v), want default %+v not known", codec, win.Canvas, win.CanvasKnown, want)
+		}
+	}
+
+	reader := &ImageTrackReader{track: library.ImageTrack{Codec: "pgs"}, useCached: true}
+	reader.cachedPackets = []library.ImagePacket{{PtsMs: 1000, Data: solidPGS(1280, 720, 1)}}
+	win, err := reader.DecodeWindow(t.Context(), 0, BitmapWindowMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if win.Canvas != (BitmapCanvas{Width: 1280, Height: 720}) || !win.CanvasKnown {
+		t.Errorf("PGS packet canvas = %+v (known %v), want 1280x720 known", win.Canvas, win.CanvasKnown)
+	}
+
+	_, dvbCanvas, dvbKnown, err := decodeDVBPackets(nil, []library.ImagePacket{{
+		PtsMs: 1000,
+		Data:  pageSegment(dvbSegDDS, beBytes(byte(0), uint16(1919), uint16(1079))),
+	}}, nil, -1, 5000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
+	if err != nil || dvbCanvas != (BitmapCanvas{Width: 1920, Height: 1080}) || !dvbKnown {
+		t.Errorf("DVB DDS canvas = %+v (known %v, err %v), want 1920x1080 known", dvbCanvas, dvbKnown, err)
+	}
+
+	_, vobCanvas, vobKnown, err := decodeVobSubPackets(nil, []byte("size: 720x480\npalette: 000000, ffeb00\n"), -1, 5000, BitmapCanvas{}, decodeBudget{remaining: MaxWindowDecodedBytes})
+	if err != nil || vobCanvas != (BitmapCanvas{Width: 720, Height: 480}) || !vobKnown {
+		t.Errorf("VobSub idx canvas = %+v (known %v, err %v), want 720x480 known", vobCanvas, vobKnown, err)
 	}
 }

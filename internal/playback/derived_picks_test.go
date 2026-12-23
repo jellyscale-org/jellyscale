@@ -56,9 +56,9 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsDeliveredAsWebVTTWhateverTheP
 				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)
 			}
 			plan := planOf(each, started)
-			if plan.Revision != planRevision || !plan.Derived || plan.CopyID != "copy" || plan.WebVTT == nil || *plan.WebVTT != test.stream {
+			if plan.Revision != derivedPlanRevision || !plan.Derived || plan.CopyID != "copy" || plan.WebVTT == nil || *plan.WebVTT != test.stream {
 				t.Errorf("the plan is of revision %d, derived %v, with WebVTT %v of copy %q, want revision %d, derived, with %d of copy",
-					plan.Revision, plan.Derived, plan.WebVTT, plan.CopyID, planRevision, test.stream)
+					plan.Revision, plan.Derived, plan.WebVTT, plan.CopyID, derivedPlanRevision, test.stream)
 			}
 		})
 	}
@@ -100,9 +100,9 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsDeliveredAsWebVTTOverHLSAndFr
 		plans = append(plans, planOf(each, started))
 	}
 	for _, plan := range plans {
-		if plan.Revision != planRevision || !plan.Derived || plan.CopyID != "copy" || plan.WebVTT == nil || *plan.WebVTT != 4 {
+		if plan.Revision != derivedPlanRevision || !plan.Derived || plan.CopyID != "copy" || plan.WebVTT == nil || *plan.WebVTT != 4 {
 			t.Errorf("the plan at %d is of revision %d, derived %v, with WebVTT %v of copy %q, want revision %d, derived, with 4 of copy",
-				plan.StartMs, plan.Revision, plan.Derived, plan.WebVTT, plan.CopyID, planRevision)
+				plan.StartMs, plan.Revision, plan.Derived, plan.WebVTT, plan.CopyID, derivedPlanRevision)
 		}
 	}
 }

@@ -204,14 +204,11 @@ func (converted *conversion) soundPlays(device Device) bool {
 }
 
 // copyCarries says a copy of the picture gives the viewer what the file would of
-// what they picked: a subtitle WebVTT can carry (images and unreadable text it
-// can't, which a player may show from the file), and a sound the device declared
-// over HLS (a converted one may be stereo AAC it did not).
+// what they picked: a subtitle cues or WebVTT can carry (images WebVTT can't, nor
+// unreadable text, which a player may show from the file), and a sound the device
+// declared over HLS (a converted one may be stereo AAC it did not).
 func (each *candidate) copyCarries(device Device, copied *conversion) bool {
-	if each.picks.subtitle.ID != "" && !each.picks.webVTTCarries() {
-		return false
-	}
-	return copied.soundPlays(device)
+	return each.carriesSubtitle() && copied.soundPlays(device)
 }
 
 // notSent tells the operator why a capped film's own picture was not sent, which

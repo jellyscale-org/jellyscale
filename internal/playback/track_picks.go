@@ -134,7 +134,7 @@ func preferredSubtitle(device Device, version collection.Version, defaultAudioID
 			continue
 		}
 		reason := unavailableBecause(device, version.ID, track, defaultAudioID)
-		if reason != "" && (reason != "player-cannot-show" || !track.Text) {
+		if reason != "" && (reason != "player-cannot-show" || !track.Text || device.refusesWebVTT()) {
 			continue
 		}
 		if best < 0 || priority < bestPriority {
@@ -259,7 +259,11 @@ func (each *candidate) offerWebVTT() {
 	if each.picks.subtitle.ID == "" || each.refusal != "" {
 		return
 	}
-	if !each.picks.webVTTCarries() {
+	if _, cues := each.bitmap[each.picks.subtitle.ID]; cues {
+		// Cues are read once and served from the store, never for this Play alone.
+		return
+	}
+	if !each.carriesSubtitle() {
 		each.refusal = TrackUnavailable
 		return
 	}

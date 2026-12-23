@@ -2,7 +2,7 @@
 
 Plain files for building and testing image-subtitle (bitmap cue) delivery in an app before a server serves it. Nothing here needs a running server: serve the files, or read them in tests.
 
-The schema is in `playback.json` (`DeviceStatement.subtitles`, `TrackDelivery`). The two operations wait in `bitmap-operations.json` here and join the contract, with their handlers, when a server serves them. Until then `GET /api` lists neither `device.subtitles` among `startPlayback`'s optional fields nor those operations, so no app sends the declaration and every answer is as it was.
+The schema is in `playback.json` (`DeviceStatement.subtitles`, `TrackDelivery`) and the two live operations, `getPlaybackBitmapManifest` and `getPlaybackBitmapWindow`, are in `bitmap.json`. A serving server lists `device.subtitles` among `startPlayback`'s optional fields and serves both operations; an older server lists neither, so no app sends the declaration and every answer is as it was.
 
 ## The gate
 

@@ -50,6 +50,9 @@ type cueFilm struct {
 	// track's blocks compressed and give it cue points; "nocues" writes no Cues;
 	// "videocues" writes Cues for the video track only.
 	remux string
+	// copyts keeps the .sup timestamps with the video's, so a track whose first
+	// cue is late has no packets in the film's early windows.
+	copyts bool
 }
 
 func top(start, end float64) testenv.Cue {
@@ -73,6 +76,9 @@ func (c cueFilm) write(t *testing.T, dir, name string) int64 {
 		t.Fatal(err)
 	}
 	args := []string{"-nostdin", "-v", "error", "-y"}
+	if c.copyts {
+		args = append(args, "-copyts")
+	}
 	if c.noise == "" {
 		args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("color=c=black:size=640x360:rate=24000/1001:duration=%d", c.seconds))
 	} else {

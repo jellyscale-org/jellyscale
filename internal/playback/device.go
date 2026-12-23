@@ -18,6 +18,9 @@ type Device struct {
 	CannotPlay []CannotPlay      `json:"cannotPlay"`
 	// HLS, when given, is what the player takes over HLS in place of Video and Audio.
 	HLS *HLSCapability `json:"hls"`
+	// Subtitles is what the player draws from links, outside the file and HLS.
+	// An app built before it existed sends none.
+	Subtitles LinkedSubtitles `json:"subtitles"`
 	// MisplacesMP4EmptyEdits is a player that reads an MP4's empty edit wrongly,
 	// so plays a file whose clock starts late, or whose picture starts after its
 	// sound, out of step. The server sets it from what it knows of the player; no
@@ -29,6 +32,30 @@ type Device struct {
 type HLSCapability struct {
 	Video []VideoCapability `json:"video"`
 	Audio []AudioCapability `json:"audio"`
+}
+
+// LinkedSubtitles are the formats a player draws from links: text and picture
+// subtitles by the format's name. A value it doesn't know is ignored.
+type LinkedSubtitles struct {
+	ExternalText   []string `json:"externalText"`
+	ExternalBitmap []string `json:"externalBitmap"`
+}
+
+// bitmapCuesPNG is the picture subtitle format a player lists to be given a
+// picture track as timed PNG cues.
+const bitmapCuesPNG = "bitmap-cues-png"
+
+// drawsBitmapCues says the player draws picture subtitles as bitmap cues.
+func (device Device) drawsBitmapCues() bool {
+	return slices.Contains(device.Subtitles.ExternalBitmap, bitmapCuesPNG)
+}
+
+// refusesWebVTT says the app listed the formats it draws from links and left
+// WebVTT out: a format it does not list is never delivered. An app that listed
+// none is answered as before.
+func (device Device) refusesWebVTT() bool {
+	listed := len(device.Subtitles.ExternalText) + len(device.Subtitles.ExternalBitmap)
+	return listed > 0 && !slices.Contains(device.Subtitles.ExternalText, "webvtt")
 }
 
 // FileCapability is how the player takes a whole file.
