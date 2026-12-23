@@ -406,22 +406,21 @@ func (service *Service) issueProof(ctx context.Context, pending Pending, person 
 }
 
 func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, accountID string, person signedIn, unknownGroups bool, curGroups []string, curStart, curEnd, startOrder, endOrder int64) (bool, error) {
+	if endOrder < curStart {
+		return false, nil
+	}
+	// Overlapping intervals may include a background renewal, which never
+	// updates name or email; without separate name order columns, two
+	// overlapping sign-ins resolve name and email by commit order.
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET name = $2, email = $3 WHERE id = $1`,
+		accountID, person.name, person.email); err != nil {
+		return false, err
+	}
 	if unknownGroups {
-		if endOrder < curStart {
-			return false, nil
-		}
-		if startOrder > curEnd {
-			if _, err := tx.Exec(ctx, `UPDATE accounts
-				SET name = $2, email = $3, groups_recheck = true, updated_at = now()
-				WHERE id = $1`, accountID, person.name, person.email); err != nil {
-				return false, err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `UPDATE accounts
-				SET groups_recheck = true, updated_at = now()
-				WHERE id = $1`, accountID); err != nil {
-				return false, err
-			}
+		if _, err := tx.Exec(ctx, `UPDATE accounts
+			SET groups_recheck = true, updated_at = now()
+			WHERE id = $1`, accountID); err != nil {
+			return false, err
 		}
 		_, err := tx.Exec(ctx, `UPDATE provider_grants
 			SET failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
@@ -431,17 +430,14 @@ func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, acco
 	}
 	if startOrder > curEnd {
 		if _, err := tx.Exec(ctx, `UPDATE accounts
-			SET name = $2, email = $3, groups = $4, groups_start_order = $5, groups_end_order = $6, groups_recheck = false, updated_at = now()
-			WHERE id = $1`, accountID, person.name, person.email, person.groups, startOrder, endOrder); err != nil {
+			SET groups = $2, groups_start_order = $3, groups_end_order = $4, groups_recheck = false, updated_at = now()
+			WHERE id = $1`, accountID, person.groups, startOrder, endOrder); err != nil {
 			return false, err
 		}
 		_, err := tx.Exec(ctx, `UPDATE provider_grants SET failing_since = NULL, groups_unconfirmed = false
 			WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened AND groups_unconfirmed`,
 			accountID, service.settings.Issuer, service.settings.ClientID)
 		return false, err
-	}
-	if endOrder < curStart {
-		return false, nil
 	}
 	if slices.Equal(normalizeGroups(curGroups), person.groups) {
 		_, err := tx.Exec(ctx, `UPDATE accounts
