@@ -21,6 +21,7 @@ import (
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // Who starts a playback: People's device and profile, and the account both belong to.
@@ -182,6 +183,10 @@ type PlanStream struct {
 	// not stored, once a job finds the index wrong: an encode of the same
 	// codec cut the same way. Nil for a codec with none.
 	Fallback *PlanFallback `json:"fallback,omitempty"`
+	// Admitted is the unchanged-worker capacity baseline under which this
+	// stream was admitted, used when a track switch replaces this playback.
+	// Nil for ready whole prepared renditions that needed no worker admission.
+	Admitted *transcode.AdmittedBasis `json:"admitted,omitempty"`
 }
 
 // PlanFallback is a stream's fallback encode, under its own name.
@@ -914,7 +919,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, inputs, err := service.reserve(ctx, who, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join)
+	delivery, refusal, why, inputs, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join)
 	if err != nil {
 		return Started{}, "", false, err
 	}
@@ -1056,7 +1061,7 @@ func planOf(chosen candidate, started Started) Plan {
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
 	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
 		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
-		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated}
+		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
 	plan.Reencoded = converted.reencoded
 	plan.BoundedFallback = converted.boundedFallback
 	if converted.fallback != nil {

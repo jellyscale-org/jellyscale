@@ -244,7 +244,7 @@ func TestTrackPreparedRollsBackWithAdmission(t *testing.T) {
 	hash := r.spec.Hash()
 	viewer := Viewer{PlaySessionID: psid(0), DeviceID: "device", UserID: r.user}
 	abort := errors.New("abort admission")
-	_, err := j.Reserve(ctx, Reservation{Spec: r.spec, Start: 0, Segments: 3, Viewer: viewer}, func(tx pgx.Tx) error {
+	_, err := j.Reserve(ctx, Reservation{Spec: r.spec, Start: 0, Segments: 3, Viewer: viewer}, func(tx pgx.Tx, _ Admission) error {
 		if err := TrackPrepared(ctx, tx, hash, "source", 3); err != nil {
 			return err
 		}
@@ -260,7 +260,7 @@ func TestTrackPreparedRollsBackWithAdmission(t *testing.T) {
 		t.Fatalf("%d prepared rows committed after a rolled-back admission", n)
 	}
 
-	admission, err := j.Reserve(ctx, Reservation{Spec: r.spec, Start: 0, Segments: 3, Viewer: viewer}, func(tx pgx.Tx) error {
+	admission, err := j.Reserve(ctx, Reservation{Spec: r.spec, Start: 0, Segments: 3, Viewer: viewer}, func(tx pgx.Tx, _ Admission) error {
 		return TrackPrepared(ctx, tx, hash, "source", 3)
 	})
 	if err != nil || admission.Reason != "" {
