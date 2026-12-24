@@ -512,16 +512,26 @@ func preparedNeedsMoreMemory(preparedSpec, liveSpec spec.Spec) bool {
 	return pErr == nil && lErr == nil && preparedMem > liveMem
 }
 
+// joiningTemporary says whether capacity known to be joining turns this
+// refusal into a temporary waitable refusal (machines-busy / capacity_joining).
+func joiningTemporary(admission transcode.Admission) bool {
+	if !admission.Joining {
+		return false
+	}
+	switch admission.Reason {
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHoldsIt,
+		spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		return true
+	}
+	return false
+}
+
 // admissionWhy is why the operator's log says Making refused. A refusal the
 // joining capacity itself makes temporary names the join, not a permanent lack
 // of workers, speed or budget.
 func admissionWhy(admission transcode.Admission) cause {
-	switch admission.Reason {
-	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHoldsIt,
-		spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
-		if admission.Joining {
-			return capacityJoining
-		}
+	if joiningTemporary(admission) {
+		return capacityJoining
 	}
 	return admissionCause(admission.Reason)
 }
@@ -533,17 +543,13 @@ func admissionWhy(admission transcode.Admission) cause {
 // is permanent while real capacity joins; the joining worker's figures are not
 // known yet. Such a refusal is not waited on, only answered as temporary.
 func admissionRefusal(admission transcode.Admission) Refusal {
+	if joiningTemporary(admission) {
+		return MachinesBusy
+	}
 	switch admission.Reason {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		return MachinesBusy
-	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
-		if admission.Joining {
-			return MachinesBusy
-		}
 	case spec.NoWorkerHoldsIt:
-		if admission.Joining {
-			return MachinesBusy
-		}
 		return MachinesTooSlow
 	}
 	return CannotConvertNow
@@ -551,21 +557,16 @@ func admissionRefusal(admission transcode.Admission) Refusal {
 
 // logAdmission writes what Making found of a refused conversion.
 func logAdmission(admission transcode.Admission, segmentsURI string) {
+	if joiningTemporary(admission) {
+		slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+		return
+	}
 	switch admission.Reason {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
 			"memory", admission.Memory, "scratch", admission.Scratch)
 		return
-	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
-		if admission.Joining {
-			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
-			return
-		}
 	case spec.NoWorkerHoldsIt:
-		if admission.Joining {
-			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
-			return
-		}
 		// No worker could hold it alone, and no pair together for a shareable
 		// re-encode, even with nothing else on them: waiting for room would not
 		// help.

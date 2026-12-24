@@ -132,8 +132,8 @@ func TestAHealedStoreCutDoesNotMakeABrokenFileRetryable(t *testing.T) {
 	if n := r.count(t, "SELECT count(*) FROM copy_failures"); n != 1 {
 		t.Errorf("%d films were counted as having failed for the broken file, want 1", n)
 	}
-	if reason, _ := j.Unavailable(context.Background(), r.spec, r.user, "device"); strings.Contains(reason, "the last attempt failed") {
-		t.Errorf("PlaybackInfo refuses the spec after one failure of the film's own: %q", reason)
+	if got, _ := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); strings.Contains(got.Text, "the last attempt failed") {
+		t.Errorf("PlaybackInfo refuses the spec after one failure of the film's own: %q", got.Text)
 	}
 }
 
@@ -175,8 +175,8 @@ func TestTheRestartBoundAndFailureMemoryHoldAcrossRequests(t *testing.T) {
 	if states := r.states(t); len(states) > 1+recoveryFreshJobs {
 		t.Errorf("%d jobs across two requests, want at most the first and %d fresh ones: %v", len(states), recoveryFreshJobs, states)
 	}
-	if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || !strings.Contains(reason, "the last attempt failed") {
-		t.Errorf("PlaybackInfo does not refuse the persistent cause: %q, %v", reason, err)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || !strings.Contains(got.Text, "the last attempt failed") {
+		t.Errorf("PlaybackInfo does not refuse the persistent cause: %q, %v", got.Text, err)
 	}
 	before := r.count(t, "SELECT count(*) FROM transcode_jobs")
 	if _, err := r.fetch(t, j, psid(2), 0); !errors.As(err, &failed) || !strings.Contains(failed.Reason, "the last attempt failed") {

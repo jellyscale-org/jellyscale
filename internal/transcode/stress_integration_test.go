@@ -17,7 +17,7 @@ import (
 // driver keeps working while the ladder (stress_test.go, build tag stress) is
 // run rarely. runStress and stressConfig are the names the task implies: the
 // driver lives in package transcode because Worker.beat and Worker.claim are
-// unexported. It calls the real Jobs.Watch, Jobs.Segment, Jobs.Unavailable,
+// unexported. It calls the real Jobs.Watch, Jobs.Segment, Jobs.LookAt,
 // Worker.beat, Worker.claim, Reap and Notify; none of them are copied SQL.
 // They do not compile until it exists.
 
@@ -29,7 +29,7 @@ func TestStressDriverCallsEveryOperationAtItsRate(t *testing.T) {
 	if step.Viewers != 8 || step.Workers != 2 {
 		t.Errorf("step is for V=%d W=%d", step.Viewers, step.Workers)
 	}
-	for _, name := range []string{"Watch", "Segment", "beat", "Reap", "claim", "Unavailable", "Notify"} {
+	for _, name := range []string{"Watch", "Segment", "beat", "Reap", "claim", "LookAt", "Notify"} {
 		op, found := step.Ops[name]
 		if !found || op.Calls == 0 || op.Intended == 0 {
 			t.Errorf("%s: %+v, found %v; the driver did not call it", name, op, found)

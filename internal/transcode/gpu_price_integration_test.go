@@ -121,7 +121,7 @@ func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = 'gpu'`)
 	j := r.jobs(t)
 
-	admission, err := j.AdmitAt(context.Background(), film, 0, r.user, "gpu-device")
+	admission, err := j.LookAt(context.Background(), film, 0, r.user, "gpu-device")
 	if err != nil || admission.Reason != "" || admission.How != AdmittedOnOneWorker {
 		t.Fatalf("the GPU worker refused the job: %+v, %v", admission, err)
 	}
@@ -130,7 +130,7 @@ func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 	}
 
 	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{}' WHERE id = 'gpu'`)
-	admission, err = j.AdmitAt(context.Background(), film, 0, r.user, "cpu-device")
+	admission, err = j.LookAt(context.Background(), film, 0, r.user, "cpu-device")
 	if err != nil || admission.Reason == "" {
 		t.Fatalf("a CPU worker admitted the job at the GPU price: %+v, %v", admission, err)
 	}

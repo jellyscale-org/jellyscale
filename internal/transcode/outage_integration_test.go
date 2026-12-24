@@ -18,7 +18,7 @@ import (
 
 // reaping runs what an api or stream replica runs while it waits, through the
 // replica's own pool (so it is away when the replica is): PlaybackInfo's
-// Unavailable, which writes nothing (jobs.go: only workers forget workers). It
+// LookAt, which writes nothing (jobs.go: only workers forget workers). It
 // It used to call the
 // exported Reap with no lock holder as well, which no role does and which, in
 // the moment the connections ended one by one, forgot live workers (seen in
@@ -30,7 +30,7 @@ func (s *stack) reaping(t *testing.T) {
 	go func() {
 		defer close(done)
 		for ctx.Err() == nil {
-			s.jobs.Unavailable(ctx, playback.Spec{}, "", "") //nolint:errcheck // A PlaybackInfo: it reaps too.
+			s.jobs.LookAt(ctx, playback.Spec{}, -1, "", "") //nolint:errcheck // A read-only admission look: it forgets no worker.
 			time.Sleep(100 * time.Millisecond)
 		}
 	}()
@@ -190,8 +190,8 @@ func TestEveryJobOfEveryWorkerGoesOnThroughAnOutage(t *testing.T) {
 				t.Errorf("workers that were alive had their rows forgotten: %v", ids)
 			}
 			for _, spec := range []playback.Spec{enc, cp, low} {
-				if reason, err := s.jobs.Unavailable(context.Background(), spec, "", ""); err != nil || reason != "" {
-					t.Errorf("PlaybackInfo would refuse spec %s after the outage: %q %v", spec.Hash(), reason, err)
+				if got, err := s.jobs.LookAt(context.Background(), spec, -1, "", ""); err != nil || got.Text != "" {
+					t.Errorf("PlaybackInfo would refuse spec %s after the outage: %q %v", spec.Hash(), got.Text, err)
 				}
 			}
 			r.noFailed(t)
@@ -371,8 +371,8 @@ func TestNoJobFailsAndNoSpecIsRefusedBecausePostgresWasAway(t *testing.T) {
 	before := viewer.got.Load()
 	waitFor(t, "the viewer to be served after the last outage", 90*time.Second, func() bool { return viewer.got.Load() >= before+3 })
 	r.noFailed(t)
-	if reason, err := s.jobs.Unavailable(context.Background(), r.spec, "", ""); err != nil || reason != "" {
-		t.Errorf("PlaybackInfo refuses the spec: %q %v", reason, err)
+	if got, err := s.jobs.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Errorf("PlaybackInfo refuses the spec: %q %v", got.Text, err)
 	}
 	// A segment nobody has asked for starts a job at once and is served, not refused.
 	if _, err := s.fetch(context.Background(), s.jobs, r.spec, psid(1), 15); err != nil {
@@ -754,8 +754,8 @@ func TestAStoreWhoseRowCannotBeWrittenDoesNotFailTheJob(t *testing.T) {
 	waitFor(t, "the viewer to be served", 90*time.Second, func() bool { return viewer.got.Load() >= 6 })
 	s.logTranscodes()
 	r.noFailed(t)
-	if reason, err := s.jobs.Unavailable(context.Background(), r.spec, "", ""); err != nil || reason != "" {
-		t.Errorf("PlaybackInfo refuses the spec: %q %v", reason, err)
+	if got, err := s.jobs.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Errorf("PlaybackInfo refuses the spec: %q %v", got.Text, err)
 	}
 }
 
@@ -854,17 +854,17 @@ func TestAReplicaAsksAboutAWorkerWhoseLockIsGoneAndDeletesNothing(t *testing.T) 
 		t.Fatal("the worker still holds its lock")
 	}
 	time.AfterFunc(300*time.Millisecond, w.back)
-	var reason string
+	var admitted Admission
 	for attempt := 0; ; attempt++ {
 		var err error
-		if reason, err = s.jobs.Unavailable(context.Background(), r.spec, "", ""); err == nil {
+		if admitted, err = s.jobs.Reserve(context.Background(), Reservation{Spec: r.spec, Start: -1}, nil); err == nil {
 			break
 		} else if attempt == 20 {
 			t.Fatal(err) // The replica's own connections were ended too.
 		}
 	}
-	if reason != "" {
-		t.Errorf("PlaybackInfo refused with a live worker taking its lock again: %q", reason)
+	if admitted.Text != "" {
+		t.Errorf("PlaybackInfo refused with a live worker taking its lock again: %q", admitted.Text)
 	}
 	if n := r.count(t, "SELECT count(*) FROM transcode_nodes"); n != 1 {
 		t.Errorf("%d rows in transcode_nodes, want the worker's", n)

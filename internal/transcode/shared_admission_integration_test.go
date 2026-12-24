@@ -37,11 +37,11 @@ func (r *rig) addHelperlessNode(t *testing.T, id string, cores float64) {
 
 func (r *rig) refusal(t *testing.T, spec playback.Spec, device string) (reason, text string) {
 	t.Helper()
-	reason, text, err := r.jobs(t).Refusal(context.Background(), spec, r.user, device)
+	a, err := r.jobs(t).LookAt(context.Background(), spec, -1, r.user, device)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reason, text
+	return a.Reason, a.Text
 }
 
 // A play that no worker keeps at real time alone, and that the workers with room keep together, is admitted; the same

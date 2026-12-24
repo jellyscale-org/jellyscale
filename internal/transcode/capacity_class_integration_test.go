@@ -83,7 +83,7 @@ func TestAdmissionPricesAJobByItsClassRatingFromTheWorkerRow(t *testing.T) {
 	}
 	// A class the row never published counts its start.
 	r.exec(t, `UPDATE transcode_nodes SET class_cores = '{"live-sdr-hd": 4}'::jsonb WHERE id = 'a'`)
-	if admission, err := r.jobs(t).Admit(context.Background(), hdr4k, r.user, "device-1"); err != nil {
+	if admission, err := r.jobs(t).LookAt(context.Background(), hdr4k, -1, r.user, "device-1"); err != nil {
 		t.Fatal(err)
 	} else if admission.Reason != "" || admission.How != AdmittedOnOneWorker {
 		t.Errorf("4K HDR tone map with its class missing from the row: %+v, want admitted on one worker at its start 4", admission)
@@ -98,7 +98,7 @@ func TestAdmissionPricesAJobByItsClassRatingFromTheWorkerRow(t *testing.T) {
 	r.exec(t, `UPDATE transcode_nodes SET cores = 4, slots = 4, start_cores = 4, class_cores = '{"live-tonemap-4k": 2.64, "live-sdr-hd": 4}'::jsonb WHERE id = 'a'`)
 	r.addNode(t, "b", 4, playback.OutputVersion)
 	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, class_cores = '{"live-tonemap-4k": 2.64, "live-sdr-hd": 4}'::jsonb WHERE id = 'b'`)
-	admission, err := r.jobs(t).Admit(context.Background(), hdr4k, r.user, "device-1")
+	admission, err := r.jobs(t).LookAt(context.Background(), hdr4k, -1, r.user, "device-1")
 	if err != nil {
 		t.Fatal(err)
 	}

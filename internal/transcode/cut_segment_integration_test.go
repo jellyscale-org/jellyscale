@@ -46,7 +46,7 @@ import (
 // is in place or ffmpeg has exited (fails the held-right-after-a-segment check); refuse the segment at the upload
 // check and fail the job at once (a right build, which the proof of the hold accepts).
 //
-// The checks name nothing the build must add. They ask Jobs.Segment, Jobs.Unavailable, the transcode store, the
+// The checks name nothing the build must add. They ask Jobs.Segment, Jobs.LookAt, the transcode store, the
 // jobs-ended counter and the worker's log, and read the leased job's turnedAt, which exists today.
 
 // cutFPS is the film's frame rate (film() makes 24 fps).
@@ -653,7 +653,8 @@ func TestAnInputThatEndsEarlyNeverLeavesACutShortSegmentStored(t *testing.T) {
 					if len(cr.states) != 1 {
 						t.Errorf("%d jobs %v, want exactly one: a file that ends early is not made again within failureMemory", len(cr.states), cr.states)
 					}
-					reason, err := cr.other.Unavailable(context.Background(), cr.r.spec, cr.r.user, "device")
+					got, err := cr.other.LookAt(context.Background(), cr.r.spec, -1, cr.r.user, "device")
+					reason := got.Text
 					remembered := strings.Contains(reason, "the last attempt failed") && strings.Contains(reason, "the input ended early")
 					// The film's own failure is counted against its revision, for a copy and a re-encode alike, and Play
 					// refuses it from FilmAttempts; the spec is not refused for the one failure.

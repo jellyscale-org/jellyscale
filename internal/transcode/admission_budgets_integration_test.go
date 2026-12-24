@@ -56,7 +56,7 @@ func (r *rig) viewing(t *testing.T, spec playback.Spec, session string, job int6
 
 func (r *rig) admission(t *testing.T, spec playback.Spec) Admission {
 	t.Helper()
-	a, err := r.jobs(t).Admit(context.Background(), spec, r.user, "newcomer")
+	a, err := r.jobs(t).LookAt(context.Background(), spec, -1, r.user, "newcomer")
 	if err != nil {
 		t.Fatal(err)
 	}

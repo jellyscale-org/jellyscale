@@ -30,7 +30,7 @@ import (
 // The worker is a real process at production's lease (10 s) and heartbeat (3 s), with cores for one re-encode.
 // The moment is the answer of its write that ends the job's row: testenv.DBProxy.OnStatement runs a step after
 // Postgres has run the statement and before the worker is answered, so the row is no longer running and nothing
-// the worker does after the write has happened. The question PlaybackInfo asks (Jobs.Refusal) is asked there,
+// the worker does after the write has happened. The admission look (Jobs.LookAt) is asked there,
 // once, never again, of a replica of its own, as three viewers (the given-up job's own, another viewer of the
 // same film and output, a viewer of another film). The viewer whose segment request waits on the job has its
 // replica held, so that its request still waits and queues no replacement meanwhile: what is checked is the
@@ -234,9 +234,9 @@ func (sc *giveUpScene) ask() {
 				arrive := func() { once.Do(m.arrive) }
 				// An asker's first read of the workers waits for the other two, and then lets the held refresh go on.
 				sc.proxies[i].OnStatement(isTheCountOfWorkers, nil, func() { arrive(); m.wait(); sc.releaseTheRefresh() })
-				reason, text, err := sc.through[i].Refusal(ctx, a.spec, a.user, a.device)
+				res, err := sc.through[i].LookAt(ctx, a.spec, -1, a.user, a.device)
 				arrive() // An asker admitted before it counted anything does not hold the others.
-				answers[i] = answer{a.who, reason, text, err}
+				answers[i] = answer{a.who, res.Reason, res.Text, err}
 			}()
 		}
 		wg.Wait()
@@ -425,10 +425,10 @@ func TestAViewerIsNotRefusedWhenTheGivenUpJobsReplacementIsQueuedAsTheQuestionIs
 						}
 					}
 				}, nil)
-				reason, text, err := sc.through[i].Refusal(ctx, a.spec, a.user, a.device)
+				res, err := sc.through[i].LookAt(ctx, a.spec, -1, a.user, a.device)
 				arrive()
 				mu.Lock()
-				got[a.who] = answer{a.who, reason, text, err}
+				got[a.who] = answer{a.who, res.Reason, res.Text, err}
 				mu.Unlock()
 			}()
 		}
@@ -467,7 +467,8 @@ func TestAGivenUpJobsReplacementStillHoldsTheCoresAgainstAnotherFilm(t *testing.
 		return sc.r.count(t, "SELECT count(*) FROM transcode_jobs WHERE id > $1 AND spec_hash = $2 AND state IN ('queued', 'running')", old, sc.r.hash) > 0
 	})
 	for i, a := range sc.askers {
-		reason, text, err := sc.asker.Refusal(context.Background(), a.spec, a.user, a.device)
+		res, err := sc.asker.LookAt(context.Background(), a.spec, -1, a.user, a.device)
+		reason, text := res.Reason, res.Text
 		t.Logf("with the replacement queued or running, %s: reason %q, text %q, err %v", a.who, reason, text, err)
 		switch {
 		case i < 2 && (err != nil || reason != ""):
@@ -485,7 +486,8 @@ func TestAViewerIsRefusedForNoWorkerRunningWhenTheOnlyWorkerWasKilled(t *testing
 	sc.victim.kill()
 	waitFor(t, "the dead worker's job to have a lease that has lapsed", keeperHang, func() bool { return sc.r.leaseRunOut(t, sc.job) })
 	for _, a := range sc.askers {
-		reason, text, err := sc.asker.Refusal(context.Background(), a.spec, a.user, a.device)
+		res, err := sc.asker.LookAt(context.Background(), a.spec, -1, a.user, a.device)
+		reason, text := res.Reason, res.Text
 		if err != nil || reason != playback.NoWorkerRunning {
 			t.Errorf("with the only worker killed, %s was answered reason %q (%s) %v, want %q", a.who, reason, text, err, playback.NoWorkerRunning)
 		}
@@ -505,7 +507,8 @@ func TestAViewerIsRefusedForNoWorkerRunningWhileTheOnlyWorkerIsStoppedPastTheLea
 		t.Cleanup(func() { sc.victim.cmd.Process.Signal(syscall.SIGCONT) }) //nolint:errcheck
 		time.Sleep(11 * time.Second)
 		for _, a := range sc.askers {
-			reason, text, err := sc.asker.Refusal(context.Background(), a.spec, a.user, a.device)
+			res, err := sc.asker.LookAt(context.Background(), a.spec, -1, a.user, a.device)
+			reason, text := res.Reason, res.Text
 			got = append(got, answer{a.who, reason, text, err})
 		}
 		sc.victim.cmd.Process.Signal(syscall.SIGCONT) //nolint:errcheck
@@ -564,7 +567,9 @@ func TestAViewerWhoseJobCostsTwoGivenUpJobsTogetherIsNotRefused(t *testing.T) {
 	ended := w.db.OnStatement(isTheJobEndNth(2), firstEnded, func() {
 		ask.Do(func() {
 			r.pool.QueryRow(context.Background(), "SELECT count(*) FROM transcode_jobs WHERE state = 'running'").Scan(&running) //nolint:errcheck
-			reason, text, err = asker.Refusal(context.Background(), big, uuid.NewString(), "a device")
+			var res Admission
+			res, err = asker.LookAt(context.Background(), big, -1, uuid.NewString(), "a device")
+			reason, text = res.Reason, res.Text
 		})
 	})
 	s.replica.Hold()

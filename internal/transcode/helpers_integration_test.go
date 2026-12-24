@@ -686,8 +686,8 @@ func TestAFailedHelperDoesNotFailTheViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := r.jobs(t)
-	if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || reason != "" {
-		t.Errorf("with a failed helper, playback is unavailable: %q, %v", reason, err)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+		t.Errorf("with a failed helper, playback is unavailable: %q, %v", got.Text, err)
 	}
 	if _, err := r.fetch(t, j, psid(0), 4); err != nil {
 		t.Errorf("the segment of a failed helper's chunk: %v", err)

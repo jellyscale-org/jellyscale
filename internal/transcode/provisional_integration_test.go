@@ -50,7 +50,7 @@ func TestAProvisionalPriceNeverTeachesARealWorkerWhatItHolds(t *testing.T) {
 	// machines-too-slow before any job is queued.
 	r.workerProcess(t, "prov-four", segments, "GOMAXPROCS=4", "JELLYSCALE_TEST_SLOTS=none")
 	waitFor(t, "the 4-CPU worker to start at 2.0", 30*time.Second, func() bool { return r.rowCores(t, "prov-four") == 2 })
-	admission, err := r.jobs(t).Admit(context.Background(), spec, r.user, "device-provisional")
+	admission, err := r.jobs(t).LookAt(context.Background(), spec, -1, r.user, "device-provisional")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestAProvisionalPriceNeverTeachesARealWorkerWhatItHolds(t *testing.T) {
 	if fourK.Cost() != 4.8 {
 		t.Fatalf("the second job costs %v cores, want 4.8", fourK.Cost())
 	}
-	judged, err := r.jobs(t).Admit(context.Background(), fourK, r.user, "device-provisional")
+	judged, err := r.jobs(t).LookAt(context.Background(), fourK, -1, r.user, "device-provisional")
 	if err != nil {
 		t.Fatal(err)
 	}

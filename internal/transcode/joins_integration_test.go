@@ -210,7 +210,7 @@ func TestAdmissionReportsJoiningCapacityUntilItArrives(t *testing.T) {
 	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, playback.OutputVersion)
 
-	refused, err := j.Admit(ctx, spec, r.user, "device")
+	refused, err := j.LookAt(ctx, spec, -1, r.user, "device")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestAdmissionReportsJoiningCapacityUntilItArrives(t *testing.T) {
 		t.Fatalf("with capacity joining: %+v, want %s and joining", refused, playback.NoWorkerRunning)
 	}
 	r.exec(t, "UPDATE transcode_nodes SET cores = 4, slots = 4 WHERE id = 'joining'")
-	admitted, err := j.Admit(ctx, spec, r.user, "device")
+	admitted, err := j.LookAt(ctx, spec, -1, r.user, "device")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestAdmissionReportsJoiningCapacityUntilItArrives(t *testing.T) {
 	r.exec(t, "UPDATE transcode_nodes SET cores = 1, slots = 1 WHERE id = 'joining'")
 	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining-too', 'worker', '', $1)`, playback.OutputVersion)
-	short, err := j.Admit(ctx, spec, r.user, "device")
+	short, err := j.LookAt(ctx, spec, -1, r.user, "device")
 	if err != nil {
 		t.Fatal(err)
 	}

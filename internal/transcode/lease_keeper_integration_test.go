@@ -309,8 +309,8 @@ func TestAHeldWorkerEndsAJobWaitingForItsSubtitleTrackBeforeItsLeaseRunsOut(t *t
 	}
 	r.noFailed(t)
 	theReasonIsTheLease(t, w, 1)
-	if reason, err := s.jobs.Unavailable(context.Background(), r.spec, "", ""); err != nil || reason != "" {
-		t.Errorf("PlaybackInfo would refuse the spec after the job was given up: %q %v", reason, err)
+	if got, err := s.jobs.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Errorf("PlaybackInfo would refuse the spec after the job was given up: %q %v", got.Text, err)
 	}
 }
 

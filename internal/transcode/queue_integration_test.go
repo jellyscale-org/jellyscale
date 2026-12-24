@@ -57,14 +57,14 @@ func TestStaleQueuedJobsAreDead(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots) VALUES (1099511627776, 1099511627776, 'gone', 2)"); err != nil {
 		t.Fatal(err)
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-		t.Fatalf("a fresh queued job is joined: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Fatalf("a fresh queued job is joined: %q %v", got.Text, err)
 	}
 	if _, err := r.pool.Exec(ctx, "DELETE FROM transcode_nodes; UPDATE transcode_jobs SET created_at = now() - interval '5 minutes'"); err != nil {
 		t.Fatal(err)
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || !strings.Contains(reason, "no transcode worker") {
-		t.Fatalf("a queued job nobody took for minutes still counts as live: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || !strings.Contains(got.Text, "no transcode worker") {
+		t.Fatalf("a queued job nobody took for minutes still counts as live: %q %v", got.Text, err)
 	}
 
 	// A worker returning to a queue with a stale job in it doesn't start it.
@@ -88,8 +88,8 @@ func TestFullWorkersAreBusyNotMissing(t *testing.T) {
 	}
 	j := r.jobs(t)
 	j.QueueTimeout = time.Second
-	if reason, _ := j.Unavailable(ctx, r.spec, "", ""); !strings.Contains(reason, "cores are short") {
-		t.Fatalf("refusal: %q", reason)
+	if got, _ := j.LookAt(ctx, r.spec, -1, "", ""); !strings.Contains(got.Text, "cores are short") {
+		t.Fatalf("refusal: %q", got.Text)
 	}
 	if _, err := r.fetch(t, j, psid(0), 0); !errors.Is(err, ErrBusy) {
 		t.Fatalf("got %v", err)
@@ -109,30 +109,30 @@ func TestStoreMismatchIsFoundInTheNodes(t *testing.T) {
 		('w', 'worker', 'file:///var/segments', 2, $1, 1099511627776, 1099511627776), ('a', 'api', 's3://bucket/segments', 0, $1, 0, 0)`, playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
-	reason, err := j.Unavailable(ctx, r.spec, "", "")
-	if err != nil || !strings.Contains(reason, "file:///var/segments") || !strings.Contains(reason, "s3://bucket/segments") ||
-		!strings.Contains(reason, "api") || !strings.Contains(reason, "worker") {
-		t.Fatalf("got %q %v", reason, err)
+	got, err := j.LookAt(ctx, r.spec, -1, "", "")
+	if err != nil || !strings.Contains(got.Text, "file:///var/segments") || !strings.Contains(got.Text, "s3://bucket/segments") ||
+		!strings.Contains(got.Text, "api") || !strings.Contains(got.Text, "worker") {
+		t.Fatalf("got %q %v", got.Text, err)
 	}
 	if _, _, err := j.ensure(ctx, r.spec, r.hash, psid(0), 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-		t.Fatalf("a live job is joined whatever the stores say: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Fatalf("a live job is joined whatever the stores say: %q %v", got.Text, err)
 	}
 	// One store everywhere is fine.
 	if _, err := r.pool.Exec(ctx, "UPDATE transcode_nodes SET store = 'file:///var/segments'; TRUNCATE transcode_jobs"); err != nil {
 		t.Fatal(err)
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-		t.Fatalf("matching stores: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Fatalf("matching stores: %q %v", got.Text, err)
 	}
 	// A worker with no store only extracts subtitles, and shares no segments.
 	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots) VALUES (1099511627776, 1099511627776, 'sub', 'worker', '', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-		t.Fatalf("a subtitle-only worker refused transcodes: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Fatalf("a subtitle-only worker refused transcodes: %q %v", got.Text, err)
 	}
 }
 
@@ -169,18 +169,18 @@ func TestChangingStreamIsNotRefusedByTheViewersOwnJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := r.jobs(t)
-	if reason, err := j.Unavailable(ctx, r.spec, r.user, "device"); err != nil || reason != "" {
-		t.Fatalf("the viewer's own job fills the only slot: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+		t.Fatalf("the viewer's own job fills the only slot: %q %v", got.Text, err)
 	}
-	if reason, _ := j.Unavailable(ctx, r.spec, r.user, "another device"); !strings.Contains(reason, "cores are short") {
-		t.Fatalf("someone else's job isn't busy: %q", reason)
+	if got, _ := j.LookAt(ctx, r.spec, -1, r.user, "another device"); !strings.Contains(got.Text, "cores are short") {
+		t.Fatalf("someone else's job isn't busy: %q", got.Text)
 	}
 	// Stopping frees the slot at once, not at the job's next heartbeat.
 	if err := j.Stop(ctx, r.user, "old", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if reason, _ := j.Unavailable(ctx, r.spec, r.user, "another device"); reason != "" {
-		t.Fatalf("a stopped viewer's job still holds the slot: %q", reason)
+	if got, _ := j.LookAt(ctx, r.spec, -1, r.user, "another device"); got.Text != "" {
+		t.Fatalf("a stopped viewer's job still holds the slot: %q", got.Text)
 	}
 }
 
@@ -210,8 +210,8 @@ func TestHungFFmpegFailsTheJob(t *testing.T) {
 	if time.Since(began) > 30*time.Second {
 		t.Fatalf("took %v", time.Since(began))
 	}
-	if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || !strings.Contains(reason, "the last attempt failed") {
-		t.Errorf("the spec is offered again after its job stalled: %q, %v", reason, err)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || !strings.Contains(got.Text, "the last attempt failed") {
+		t.Errorf("the spec is offered again after its job stalled: %q, %v", got.Text, err)
 	}
 	if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs"); jobs != 2 {
 		t.Errorf("%d jobs ran, want the stalled one and the one made for the request that waited", jobs)
@@ -291,8 +291,8 @@ func TestShutdownInterruptsRatherThanFinishesOrFails(t *testing.T) {
 	if state := mustScalar(t, r, "SELECT state FROM transcode_jobs"); state != "cancelled" {
 		t.Fatalf("a job cut short by shutdown is %s", state)
 	}
-	if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || strings.Contains(reason, "failed") {
-		t.Fatalf("shutdown counts as a failure: %q %v", reason, err)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || strings.Contains(got.Text, "failed") {
+		t.Fatalf("shutdown counts as a failure: %q %v", got.Text, err)
 	}
 	r.worker(t, nil)
 	if body, err := r.fetch(t, j, psid(0), 1); err != nil || !isMP4Segment(body) {
@@ -404,8 +404,8 @@ func TestRecentFailureIsNotRestartedByAnotherRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := r.jobs(t)
-	if reason, _ := j.Unavailable(ctx, r.spec, "", ""); !strings.Contains(reason, "no segment") {
-		t.Fatalf("a job that ran for minutes and failed just now is forgotten: %q", reason)
+	if got, _ := j.LookAt(ctx, r.spec, -1, "", ""); !strings.Contains(got.Text, "no segment") {
+		t.Fatalf("a job that ran for minutes and failed just now is forgotten: %q", got.Text)
 	}
 	var failed FailedError
 	if _, err := r.fetch(t, j, psid(0), 0); !errors.As(err, &failed) || !strings.Contains(failed.Reason, "no segment") {
@@ -479,8 +479,8 @@ func TestSweepingADeadWorkersJobDoesNotRefuseTheSpec(t *testing.T) {
 	if state := mustScalar(t, r, "SELECT state FROM transcode_jobs"); state != "cancelled" {
 		t.Fatalf("a job whose worker died is %s", state)
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-		t.Fatalf("PlaybackInfo refuses the spec: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Fatalf("PlaybackInfo refuses the spec: %q %v", got.Text, err)
 	}
 	if _, _, err := j.ensure(ctx, r.spec, r.hash, psid(0), 0, 0); err != nil {
 		t.Fatalf("a viewer's request is refused: %v", err)

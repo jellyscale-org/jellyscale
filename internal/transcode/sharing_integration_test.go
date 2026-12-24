@@ -82,7 +82,7 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 				r := newRig(t, nil)
 				tc.setup(t, r)
 				spec := r.costSpec(t, "hdr4k")
-				got, err := r.jobs(t).AdmitAt(ctx, spec, 0, r.user, "device")
+				got, err := r.jobs(t).LookAt(ctx, spec, 0, r.user, "device")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -110,18 +110,18 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 
 		// 3.06 - 2.34 = 0.72 left on each worker: sdr1080 (0.8 -> 0.52 share) fits shared.
 		sdr1080 := r.costSpec(t, "sdr1080")
-		if got, err := r.jobs(t).AdmitAt(ctx, sdr1080, 0, r.user, "d-sdr1080"); err != nil || got.Reason != "" || got.How != "shared" {
+		if got, err := r.jobs(t).LookAt(ctx, sdr1080, 0, r.user, "d-sdr1080"); err != nil || got.Reason != "" || got.How != "shared" {
 			t.Errorf("sdr1080 beside queued hdr4k: %+v, err=%v; want shared admission", got, err)
 		}
 		// sdr4k (1.6 -> 1.04 share) and a second hdr4k (3.6) are busy, not too slow.
 		for _, kind := range []string{"sdr4k", "hdr4k"} {
 			other := r.costSpec(t, kind)
-			if got, err := r.jobs(t).AdmitAt(ctx, other, 0, r.user, "d-"+kind); err != nil || got.Reason != playback.NoWorkerWithFreeCores {
+			if got, err := r.jobs(t).LookAt(ctx, other, 0, r.user, "d-"+kind); err != nil || got.Reason != playback.NoWorkerWithFreeCores {
 				t.Errorf("%s beside queued hdr4k: %+v, err=%v; want %s", kind, got, err, playback.NoWorkerWithFreeCores)
 			}
 		}
 		// Another viewer joining the same queued film reserves nothing and is admitted.
-		if got, err := r.jobs(t).AdmitAt(ctx, hdr, 0, r.user, "d-join"); err != nil || got.Reason != "" {
+		if got, err := r.jobs(t).LookAt(ctx, hdr, 0, r.user, "d-join"); err != nil || got.Reason != "" {
 			t.Errorf("second viewer joining queued hdr4k: %+v, err=%v; want admitted", got, err)
 		}
 	})
@@ -161,7 +161,7 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 				// hdr1080 costs 2.0 and fits worker a alone, which its 3.06 free
 				// cores hold: the unclaimable queued job must not refuse it.
 				play := r.costSpec(t, "hdr1080")
-				if got, err := r.jobs(t).AdmitAt(ctx, play, 0, r.user, "d-unclaimable"); err != nil || got.Reason != "" || got.How != "one_worker" {
+				if got, err := r.jobs(t).LookAt(ctx, play, 0, r.user, "d-unclaimable"); err != nil || got.Reason != "" || got.How != "one_worker" {
 					t.Errorf("hdr1080 beside unclaimable queued hdr4k: %+v, err=%v; want admitted on one worker", got, err)
 				}
 			})
@@ -176,7 +176,7 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 		r.addJob(t, first, "queued", "", false, 0)
 
 		second := r.costSpec(t, "hdr1080")
-		if got, err := r.jobs(t).AdmitAt(ctx, second, 0, r.user, "d-second"); err != nil || got.Reason != "" || got.How != "one_worker" {
+		if got, err := r.jobs(t).LookAt(ctx, second, 0, r.user, "d-second"); err != nil || got.Reason != "" || got.How != "one_worker" {
 			t.Errorf("second hdr1080 beside queued solo hdr1080: %+v, err=%v; want solo admission on the untouched worker", got, err)
 		}
 	})

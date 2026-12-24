@@ -79,7 +79,7 @@ func awaitErr(t *testing.T, ch <-chan error, what string) error {
 	}
 }
 
-// A queued job cancelled by expireQueued (from sweep, Reserve, AdmitAt, or
+// A queued job cancelled by expireQueued (from sweep, Reserve, or
 // another request's place) must cause a waiting request to return its refusal
 // immediately rather than restart the job for a second queue timeout.
 func TestQueuedJobExpiredByCompetingPathRefusesWaiterWithoutRestart(t *testing.T) {
@@ -128,7 +128,7 @@ func TestQueuedJobExpiredByCompetingPathRefusesWaiterWithoutRestart(t *testing.T
 				t.Helper()
 				other, _ := r.otherSpec()
 				otherJobs := &Jobs{Pool: r.pool, Segments: r.segments, QueueTimeout: queueTimeout}
-				if _, err := otherJobs.AdmitAt(context.Background(), other, 0, r.user, psid(1)); err != nil {
+				if _, err := otherJobs.Reserve(context.Background(), Reservation{Spec: other, Start: 0, UserID: r.user, DeviceID: psid(1)}, nil); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -347,14 +347,14 @@ func TestQueuedJobBriefPostgresOutageServesAfterRecovery(t *testing.T) {
 
 // A spec that cannot be priced is answered before anything is written: a queued
 // job that has waited too long is left where it is.
-func TestAdmitAtAnswersAnUnpriceableSpecWithoutExpiringTheQueue(t *testing.T) {
+func TestReserveAnswersAnUnpriceableSpecWithoutExpiringTheQueue(t *testing.T) {
 	r := newRig(t, nil)
 	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, created_at)
 		VALUES ('stale', '{}', 'other', 0, 0, 'queued', $1, now() - interval '1 hour')`, playback.OutputVersion)
 
-	admission, err := r.jobs(t).AdmitAt(context.Background(), playback.Spec{}, 0, r.user, psid(0))
+	admission, err := r.jobs(t).Reserve(context.Background(), Reservation{Spec: playback.Spec{}, Start: 0, UserID: r.user, DeviceID: psid(0)}, nil)
 	if err != nil || admission.Reason != playback.JobNotPriced {
-		t.Fatalf("AdmitAt = %+v (%v); want %s", admission, err, playback.JobNotPriced)
+		t.Fatalf("Reserve = %+v (%v); want %s", admission, err, playback.JobNotPriced)
 	}
 	if queued := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'queued'"); queued != 1 {
 		t.Errorf("%d jobs are still queued; want the one that waited too long left alone", queued)
