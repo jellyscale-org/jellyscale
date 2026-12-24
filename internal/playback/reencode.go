@@ -261,6 +261,9 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 				return nil, nil, err
 			}
 			if alt != nil && alt.prepared {
+				for _, ahead := range options[:i] {
+					passedOver(ctx, version.ID, liveWay(ahead.target.codec, ahead.target.shown, ahead.width, ahead.height), "prepared-peer-ready")
+				}
 				rest := make([]reencodeOption, 0, len(options)-1)
 				rest = append(rest, options[:i]...)
 				rest = append(rest, options[i+1:]...)
@@ -313,6 +316,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		if why != "" {
 			slog.Warn("a film is not re-encoded: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
 				"version", version.ID, "why", why)
+			passedOver(ctx, version.ID, "live", "failed-before")
 		}
 		return nil, err
 	}
@@ -320,6 +324,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		if why != "" {
 			slog.Warn("a film is not re-encoded: it kept stalling at one place; it is tried again when its file changes",
 				"version", version.ID, "why", why)
+			passedOver(ctx, version.ID, "live", "stalled-before")
 		}
 		return nil, err
 	}
@@ -593,7 +598,8 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 // cannotPlay history rules per picture kind from this device's 7-day playbacks
 // of versionID. It queries Postgres only when the device statement reports a
 // version-level failure for versionID.
-func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string, device Device, versionID string) (reencodeFailures, error) {
+func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string, device Device, versionID string) (failures reencodeFailures, _ error) {
+	defer func() { failuresSeen(ctx, versionID, failures) }()
 	failedReencode := device.failedOnReencode(versionID)
 	versionCannot := device.cannot(versionID, "")
 	if !failedReencode && !versionCannot {
@@ -653,7 +659,6 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	if failedReencode && !anyReencodeRow {
 		return reencodeFailures{withholdHDR: true}, nil
 	}
-	var failures reencodeFailures
 	if failedReencode && latestBoundedFallback {
 		// Once the one bounded SDR fallback was tried under an expired bare
 		// "re-encoded" report, withhold both HDR and SDR so failing the

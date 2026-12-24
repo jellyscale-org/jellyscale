@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
@@ -79,9 +80,7 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.People = signIns
-	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(), AccountLimit: cfg.PlaybackAccountLimit,
-		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(),
-		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}}
+	playbacks := playService(cfg, pool)
 	dependencies.Playback = playbacks
 
 	serveMetrics(context.Background(), cfg, pool, transcode.Collectors()...)
@@ -171,4 +170,12 @@ type serverErrors struct{}
 func (serverErrors) Write(data []byte) (int, error) {
 	contract.LogFailure("api", "an unexpected error at "+contract.Location())
 	return len(data), nil
+}
+
+// playService is Playback as this role runs it. A dry run builds it the same,
+// so it decides as a Play here does.
+func playService(cfg config.Config, pool *pgxpool.Pool) *playback.Service {
+	return &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(), AccountLimit: cfg.PlaybackAccountLimit,
+		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(),
+		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}}
 }

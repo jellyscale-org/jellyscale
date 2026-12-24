@@ -276,6 +276,7 @@ func (service *Service) copyOf(ctx context.Context, device Device, version colle
 	if failure != "" {
 		slog.Warn("a film is not converted: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
 			"version", version.ID, "why", failure)
+		passedOver(ctx, version.ID, "copy", "failed-before")
 		return nil, nil
 	}
 	return cut, nil
@@ -363,7 +364,12 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // other reserves room of its own. join is the one wait shared by this Play
 // decision. onAdmit is given the candidate that won admission, so the playback's
 // plan and answer describe the spec actually reserved, not the one first offered.
-func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
+// A dry one only looks: nothing is locked or reserved, and onAdmit has no
+// transaction.
+func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, error) {
+	if converted.prepared && dry {
+		return transcode.DeliveryMade, "", cause{}, nil, onAdmit(nil, converted)
+	}
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
 		// Lock shared and refresh kept_at in the same transaction as the playback insert so
@@ -397,6 +403,13 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 	// jobs of other titles on the device keep their room as playbacks of their own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
 	ask := func(candidate *conversion) (transcode.Admission, error) {
+		if dry {
+			admission, err := service.Making.LookAt(ctx, candidate.made, start, who.ProfileID, playbackID)
+			if err == nil && admission.Reason == "" {
+				err = onAdmit(nil, candidate)
+			}
+			return admission, err
+		}
 		return service.Making.Reserve(ctx, transcode.Reservation{
 			Spec:     candidate.made,
 			Start:    start,
@@ -447,6 +460,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		} else {
 			slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidate.made.Hash(), "cost", admission.Cost)
 		}
+		passedOver(ctx, converted.readingID, "prepared", admissionCause(admission.Reason).code)
 		candidate = converted
 		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 		if err != nil {
