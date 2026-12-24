@@ -101,6 +101,10 @@ func TestARestartedWorkerIsHeldAgain(t *testing.T) {
 }
 
 func TestAStartTheHoldCannotCapIsNotDoubted(t *testing.T) {
+	// The control: with nothing configured, the machine configured below is held.
+	if _, held := doubtingWorker(quotaKernel(16)).heldClassCores()["unconfirmed"]; !held {
+		t.Error("a 16-CPU worker with nothing configured is not held")
+	}
 	configured := doubtingWorker(quotaKernel(16))
 	configured.Cores = 8
 	small := doubtingWorker(quotaKernel(4)) // Its start holds one dearest job and no more.
