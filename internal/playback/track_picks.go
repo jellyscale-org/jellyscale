@@ -254,7 +254,7 @@ func languagePriority(track collection.Track, wanted string) (int, bool) {
 	default:
 		return 0, false
 	}
-	if track.Kind == "subtitle" && (track.Forced || track.HearingImpaired) {
+	if track.Kind == "subtitle" && (track.Forced || track.HearingImpaired || media.IsSDHTitle(track.Title)) {
 		priority++
 	}
 	return priority, true

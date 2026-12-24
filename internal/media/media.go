@@ -10,7 +10,9 @@ package media
 import (
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -154,6 +156,16 @@ func TitleFlags(title string) (commentary, audioDescription bool) {
 	name := strings.ReplaceAll(strings.ToLower(title), "-", " ")
 	return strings.Contains(name, "commentary"),
 		strings.Contains(name, "audio description") || strings.Contains(name, "audio descriptive")
+}
+
+// IsSDHTitle reports whether a subtitle track title names SDH as its own word,
+// for files that give no hearing-impaired disposition flag for it.
+func IsSDHTitle(title string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), func(word string) bool {
+		return strings.EqualFold(word, "sdh")
+	})
 }
 
 // Track is one stored audio or subtitle track of a reading: inside a film, or

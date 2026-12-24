@@ -65,6 +65,46 @@ func TestTitleFlags(t *testing.T) {
 	}
 }
 
+func TestIsSDHTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"", false},
+		{"English", false},
+		{"Subtitles", false},
+		{"Commentary", false},
+		{"Forced", false},
+		{"SDH", true},
+		{"sdh", true},
+		{"Sdh", true},
+		{"English (SDH)", true},
+		{"English [SDH]", true},
+		{"English - SDH", true},
+		{"SDH English", true},
+		{"English_SDH", true},
+		{"en-sdh", true},
+		{"English.SDH", true},
+		{"English/SDH", true},
+		{"English (SDH, forced)", true},
+		{"English (SDH) 2", true},
+		{"asdh", false},
+		{"sdhs", false},
+		{"asdhs", false},
+		{"sdh1", false},
+		{"1sdh", false},
+		{"English SDHtrack", false},
+		{"mysdh", false},
+		{"éSDH", false},
+		{"SDHñ", false},
+	}
+	for _, tc := range cases {
+		if got := IsSDHTitle(tc.title); got != tc.want {
+			t.Errorf("IsSDHTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
 func TestReadingJSONAndStreams(t *testing.T) {
 	beside, err := json.Marshal(Reading{})
 	if err != nil {
