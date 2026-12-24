@@ -14,7 +14,8 @@ import (
 // jobs' CPU supports it, and a 4K tone map its start-up rehearsal could not keep until a real one does.
 
 func doubtingWorker(kernel *fakeKernel) *Worker {
-	return &Worker{Kernel: kernel, Segments: resettingStore{}, Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+	// Extracting is process-wide, so another test's tool would void the samples.
+	return &Worker{Kernel: kernel, Extracting: notExtracting, Segments: resettingStore{}, Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 }
 
 // quotaKernel is a worker with a CPU quota of cpus that its jobs do not saturate.
@@ -62,6 +63,15 @@ func TestAFreshWorkerIsHeldToOneDearestJobUntilItsJobsCPUSupportsMore(t *testing
 			wantNear(t, "the hold after its samples", w.classFigures()["unconfirmed"], c.held, 1e-9)
 		})
 	}
+}
+
+func TestSamplesBesideAnExtractionNeverReleaseTheHold(t *testing.T) {
+	kernel := quotaKernel(16)
+	w := doubtingWorker(kernel)
+	w.Extracting = func(time.Duration) bool { return true }
+	w.heldClassCores()
+	working(w, kernel, 6, 3.6)
+	wantNear(t, "the hold after samples beside an extraction", w.classFigures()["unconfirmed"], dearestRow, 1e-9)
 }
 
 func TestTheHoldCountsNoMoreCPUsThanTheStartDid(t *testing.T) {

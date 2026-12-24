@@ -190,7 +190,7 @@ func (w *Worker) learnCapacity(ctx context.Context) {
 	for {
 		select {
 		case now := <-ticker.C:
-			w.reprobe(ctx, now, mediatool.Extracting)
+			w.reprobe(ctx, now, w.extracting)
 			w.sampleCapacity(ctx, now)
 		case <-ctx.Done():
 			return
@@ -383,6 +383,13 @@ func (w *Worker) confirm(s learnSample) {
 	}
 }
 
+func (w *Worker) extracting(window time.Duration) bool {
+	if w.Extracting != nil {
+		return w.Extracting(window)
+	}
+	return mediatool.Extracting(window)
+}
+
 // sample is what the worker's running jobs show now, if any run.
 func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	var jobs []learnJob
@@ -413,7 +420,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 		allotment = declared
 	}
 	sample := learnSample{At: now, Allotment: allotment, Quota: kernel.Bound() == boundQuota, Jobs: jobs, JobEnded: ended,
-		Extraction: mediatool.Extracting(speedWindow * time.Second), Unreadable: w.capacity.unreadable}
+		Extraction: w.extracting(speedWindow * time.Second), Unreadable: w.capacity.unreadable}
 	if !sample.Unreadable {
 		var err error
 		sample.Demand, err = kernel.Demand(pids)

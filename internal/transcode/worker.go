@@ -66,6 +66,8 @@ type Worker struct {
 	GPU *GPUDecode
 	// Kernel is what the worker reads of the machine's CPU; nil is the kernel's own.
 	Kernel Kernel
+	// Extracting is whether another tool ran within the window, as capacity sampling asks; nil is mediatool.Extracting.
+	Extracting func(window time.Duration) bool
 	// Idle is how long a spec may go without a request before its jobs stop.
 	Idle time.Duration
 	// Lead is how far, in film time, a job may get ahead of the furthest
