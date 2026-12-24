@@ -158,7 +158,7 @@ func TestContractStatesPreferenceMappingHintRulesAndIdentityScope(t *testing.T) 
 		"an exact-language WebVTT candidate beats a base-language in-file one",
 		"a full subtitle before a forced or hearing-impaired one", "an exact forced or hearing-impaired track beats a base-language full one",
 		"the first declared track wins a tie",
-		"answer's selected ids are authoritative", "under maxBitrate", "on a converted playback",
+		"answer's selected ids are authoritative", "under maxBitrate", "converted or re-encoded HLS playbacks",
 		"identity is not role-scoped", "external WebVTT link", "audioMode preferred with no preferredAudioLanguage",
 	} {
 		if !strings.Contains(contract, phrase) {
