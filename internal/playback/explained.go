@@ -16,11 +16,21 @@ import (
 // ExplainedPlay is why a Play of a title was chosen, or would be, as an
 // operator is shown it.
 type ExplainedPlay struct {
-	Title     string      `json:"title"`
-	Year      *int        `json:"year,omitempty"`
-	Playback  string      `json:"playback,omitempty"` // "" for a dry run.
-	StartedAt *time.Time  `json:"startedAt,omitempty"`
-	Explain   Explanation `json:"explain"`
+	Title     string             `json:"title"`
+	Year      *int               `json:"year,omitempty"`
+	Playback  string             `json:"playback,omitempty"` // "" for a dry run.
+	StartedAt *time.Time         `json:"startedAt,omitempty"`
+	Explain   Explanation        `json:"explain"`
+	Fallback  *FallbackExplained `json:"fallback,omitempty"`
+}
+
+// FallbackExplained describes a mid-play fallback that changed what was
+// delivered after Play chose its plan.
+type FallbackExplained struct {
+	Revision  int      `json:"revision"`
+	Reason    string   `json:"reason"`
+	Lost      []string `json:"lost,omitempty"`
+	Delivered *How     `json:"delivered,omitempty"`
 }
 
 // keptListed bounds what one look at the kept explanations lists.
@@ -33,7 +43,8 @@ func KeptExplanations(ctx context.Context, pool *pgxpool.Pool, title string) ([]
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT i.name, i.year, p.id::text, p.started_at, p.plan->'explain'
+	rows, err := pool.Query(ctx, `SELECT i.name, i.year, p.id::text, p.started_at, p.plan->'explain',
+			p.delivery_revision, COALESCE(p.fallback_reason, ''), p.fallback_lost, p.delivered_how
 		FROM playbacks p JOIN items i ON i.id = p.title_id
 		WHERE p.title_id = ANY($1::uuid[]) AND jsonb_typeof(p.plan->'explain') = 'object'
 		ORDER BY p.started_at DESC, p.id LIMIT $2`, ids, keptListed)
@@ -42,14 +53,34 @@ func KeptExplanations(ctx context.Context, pool *pgxpool.Pool, title string) ([]
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExplainedPlay, error) {
 		var play ExplainedPlay
-		var explain []byte
+		var explain, deliveredRaw []byte
 		var started time.Time
-		if err := row.Scan(&play.Title, &play.Year, &play.Playback, &started, &explain); err != nil {
+		var revision int
+		var reason string
+		var lost []string
+		if err := row.Scan(&play.Title, &play.Year, &play.Playback, &started, &explain, &revision, &reason, &lost, &deliveredRaw); err != nil {
 			return play, err
 		}
 		started = started.UTC()
 		play.StartedAt = &started
-		return play, json.Unmarshal(explain, &play.Explain)
+		if err := json.Unmarshal(explain, &play.Explain); err != nil {
+			return play, err
+		}
+		if revision > 0 {
+			fallback := &FallbackExplained{Revision: revision, Reason: reason, Lost: lost}
+			if len(deliveredRaw) > 0 {
+				var delivered How
+				if err := json.Unmarshal(deliveredRaw, &delivered); err != nil {
+					return play, err
+				}
+				if delivered.Why == nil {
+					delivered.Why = []string{}
+				}
+				fallback.Delivered = &delivered
+			}
+			play.Fallback = fallback
+		}
+		return play, nil
 	})
 }
 

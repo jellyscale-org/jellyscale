@@ -43,6 +43,9 @@ func (service *Service) StreamPlaylist(ctx context.Context, link Link, name stri
 	if err != nil {
 		return "", err
 	}
+	if cut.fellBack && !link.FallbackRecorded {
+		service.recordFallback(ctx, link, stream)
+	}
 	return spec.Playlist(cut.layout), nil
 }
 
@@ -90,11 +93,17 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if stream.Reencoded {
 		defer service.watchHold(ctx, link.PlaybackID)()
 	}
+	if cut.fellBack && !link.FallbackRecorded {
+		service.recordFallback(ctx, link, stream)
+	}
 	found, err := service.made(reading, stream, cut.fellBack, viewer, n, start)
 	var failed transcode.FailedError
 	if errors.As(err, &failed) && !cut.fellBack {
 		// The job that failed may have found the index wrong under this very request.
 		if now, known, cutErr := service.index(reading, stream); cutErr == nil && known && now.fellBack {
+			if !link.FallbackRecorded {
+				service.recordFallback(ctx, link, stream)
+			}
 			found, err = service.made(reading, stream, true, viewer, n, start)
 		}
 	}
@@ -137,8 +146,7 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 	}
 	if first {
 		transcode.CountFallback()
-		slog.Warn("a stream sent with its picture as it is goes on as an encode of the same codec: its film's keyframe index proved wrong",
-			"version", stream.ReadingID, "codec", fallback.Spec.Recode, "playback", viewer.PlaySessionID)
+		service.logFallback(stream, viewer.PlaySessionID, fallbackDetails(stream, nil))
 	}
 	// The copy's pieces are watched too, as they are sent: no removal takes them meanwhile.
 	_, copied, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
