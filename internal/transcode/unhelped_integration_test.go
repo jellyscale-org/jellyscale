@@ -250,3 +250,47 @@ func TestAnAdmittedSharedGPUPairGetsItsHelperQueued(t *testing.T) {
 		t.Fatalf("queued helpers = %d, want 1", helpers)
 	}
 }
+
+// KeepAhead's early start checks tone-map rehearsals at the from-start GPU
+// price (matching preemption and claim), not Play's restart GPU price, so an
+// already-admitted playback is not denied an early start when its partner is
+// busy or when a lone rehearsed worker can take the start price.
+func TestEarlyStartUsesFromStartRehearsalPrice(t *testing.T) {
+	t.Run("two workers with partner busy", func(t *testing.T) {
+		r := newRig(t, nil)
+		spec := gpuHDRSpec(t, r)
+		r.addNode(t, "a", 3.344, playback.OutputVersion)
+		r.addNode(t, "b", 3.031, playback.OutputVersion)
+		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.344, gpu_decode_profiles = '{hevc10}',
+			class_cores = '{"rehearsal": 0.739}'::jsonb WHERE id = 'a'`)
+		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.031, gpu_decode_profiles = '{hevc10}',
+			class_cores = '{"rehearsal": 0.805}'::jsonb WHERE id = 'b'`)
+
+		psid := r.watchedBy(t, spec, "dev")
+		r.addJob(t, r.costSpec(t, "hdr4k"), "running", "b", false, 0)
+		j := r.jobs(t)
+		id, created, _, err := j.ensureVersion(t.Context(), spec, spec.Hash(), playback.OutputVersion, psid, 200, 200, true)
+		if err != nil || !created || id == 0 {
+			t.Fatalf("early start with busy partner: id=%d created=%v err=%v, want queued", id, created, err)
+		}
+	})
+
+	t.Run("one idle rehearsed worker", func(t *testing.T) {
+		r := newRig(t, nil)
+		spec := gpuHDRSpec(t, r)
+		r.addNode(t, "a", 3.344, playback.OutputVersion)
+		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.344, gpu_decode_profiles = '{hevc10}',
+			class_cores = '{"rehearsal": 0.739}'::jsonb WHERE id = 'a'`)
+
+		psid := r.watchedBy(t, spec, "dev")
+		j := r.jobs(t)
+		// Play itself still refuses the lone worker at the restart price.
+		if refused, err := j.LookAt(t.Context(), spec, 200, r.user, "dev"); err != nil || refused.Reason != playback.NoWorkerHoldsIt {
+			t.Fatalf("LookAt on lone 0.739 worker: %+v err=%v, want %s", refused, err, playback.NoWorkerHoldsIt)
+		}
+		id, created, _, err := j.ensureVersion(t.Context(), spec, spec.Hash(), playback.OutputVersion, psid, 200, 200, true)
+		if err != nil || !created || id == 0 {
+			t.Fatalf("early start on lone 0.739 worker: id=%d created=%v err=%v, want queued", id, created, err)
+		}
+	})
+}

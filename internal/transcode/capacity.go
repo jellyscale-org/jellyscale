@@ -1164,11 +1164,18 @@ func sharedSpec(nodes []capNode, jobs []capJob, job capJob) bool {
 // judge says whether a viewer's new job is admitted. The asker's own jobs and
 // all helpers give way to a waiting viewer; other viewers' own jobs stay.
 func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
+	return judgeAt(nodes, jobs, job, true)
+}
+
+// judgeAt is judge with explicit control over whether GPU-decoded rehearsal
+// checks use RestartGPUCost (true for Play, looks, and expired-reservation
+// re-admission; false for KeepAhead's early start, matching preemption and claim).
+func judgeAt(nodes []capNode, jobs []capJob, job capJob, rehearseRestart bool) Admission {
 	free := newLedger(nodes, jobs, viewerJobs)
 	free.placeQueued(jobs, viewerJobs)
 	// The queued jobs were admitted: only the new one is held to what rehearsals and unproven starts say.
 	free.cautious = true
-	free.rehearseRestart = true
+	free.rehearseRestart = rehearseRestart
 	return free.admit(job)
 }
 
@@ -1178,14 +1185,18 @@ func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 // unchanged workers' admitted baseline. usedBasis is true when the baseline was
 // needed to admit the job.
 func judgeReplacement(nodes []capNode, jobs []capJob, job capJob, basis *AdmittedBasis) (judged Admission, usedBasis bool) {
-	normal := judge(nodes, jobs, job)
+	return judgeReplacementAt(nodes, jobs, job, basis, true)
+}
+
+func judgeReplacementAt(nodes []capNode, jobs []capJob, job capJob, basis *AdmittedBasis, rehearseRestart bool) (judged Admission, usedBasis bool) {
+	normal := judgeAt(nodes, jobs, job, rehearseRestart)
 	if normal.Reason == "" || basis == nil ||
 		(normal.Reason != playback.NoWorkerHoldsIt && normal.Reason != playback.NoWorkerWithFreeCores) {
 		return normal, false
 	}
 	replaced := job
 	replaced.Admitted = basis
-	admitted := judge(nodes, jobs, replaced)
+	admitted := judgeAt(nodes, jobs, replaced, rehearseRestart)
 	if admitted.Reason == "" {
 		return admitted, true
 	}
