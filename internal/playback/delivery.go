@@ -135,26 +135,18 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 		base = *planned
 	}
 	var source media.Picture
-	hasSource, inferredSource := false, false
-	switch {
-	case stream.Fallback.Source != nil:
+	hasSource := false
+	if stream.Fallback.Source != nil {
 		source, hasSource = *stream.Fallback.Source, true
-	case planned != nil && planned.Picture.HDR != "":
-		source, hasSource, inferredSource = inferSourcePicture(planned.Picture, fb), true, true
 	}
 
 	deliveredRange := deliveredRangeOf(fb, source)
 	kept := unknownPreservation
 	if hasSource {
 		kept = rangePreservation(source, deliveredRange, true)
-		// Never upgrade a base-layer claim written by an older replica that
-		// omitted the source picture (for example a stripped DV profile 7 copy).
-		if inferredSource && planned != nil && planned.Picture.RangePreservation == baseLayerPreservation && kept == fullPreservation {
-			kept = baseLayerPreservation
-		}
 	}
 
-	lost := lostProperties(source, fb, hasSource, inferredSource)
+	lost := lostProperties(source, fb, hasSource)
 	droppedRes := hasSource && resolutionDropped(source, fb)
 
 	hdr := deliveredRange
@@ -215,22 +207,6 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 	}
 }
 
-func inferSourcePicture(planned HowPicture, fb spec.Spec) media.Picture {
-	transfer := cmp.Or(fb.HDR, fb.ToneMap, "bt709")
-	source := media.Picture{
-		Codec:     cmp.Or(planned.FilmCodec, planned.Codec, fb.SourceCodec, fb.Recode),
-		Width:     cmp.Or(planned.FilmWidth, planned.Width),
-		Height:    cmp.Or(planned.FilmHeight, planned.Height),
-		Transfer:  transfer,
-		HDR10Plus: planned.HDR == "hdr10-plus",
-	}
-	if planned.HDR == "dolby-vision" {
-		compat := map[string]int{spec.PQ: 1, spec.HLG: 4, "bt709": 2}[transfer]
-		source.DolbyVision = &media.DolbyVision{Compatibility: compat}
-	}
-	return source
-}
-
 func deliveredRangeOf(fb spec.Spec, source media.Picture) string {
 	switch {
 	case fb.ToneMap != "":
@@ -251,7 +227,7 @@ func resolutionDropped(source media.Picture, fb spec.Spec) bool {
 		(source.Height > 0 && fb.Height > 0 && fb.Height < source.Height)
 }
 
-func lostProperties(source media.Picture, fb spec.Spec, hasSource, inferredSource bool) []string {
+func lostProperties(source media.Picture, fb spec.Spec, hasSource bool) []string {
 	if !hasSource {
 		return nil
 	}
@@ -260,7 +236,7 @@ func lostProperties(source media.Picture, fb spec.Spec, hasSource, inferredSourc
 		lost = append(lost, "hdr10-plus")
 	}
 	if source.DolbyVision != nil {
-		if !inferredSource && source.DolbyVision.Profile == 7 {
+		if source.DolbyVision.Profile == 7 {
 			lost = append(lost, "dolby-vision-el")
 		}
 		lost = append(lost, "dolby-vision-rpu")
@@ -335,8 +311,10 @@ func insertBeforeSoundReasons(baseWhy, add []string) []string {
 // recordFallback persists the post-fallback delivered state once per playback
 // by keying idempotency on fallback-re-encoded inside delivered_how rather than
 // delivery_revision == 0, merging into any previously recorded delivered_how
-// (such as an earlier audio change). A database error is logged and never
-// interrupts playback; the next segment request retries until persisted.
+// (such as an earlier audio change). For plans created by an older release
+// lacking PlannedHow or Fallback.Source, it seeds from the stored plan and
+// reads the source picture from readings.tracks. A database error is logged and
+// never interrupts playback; the next segment request retries until persisted.
 func (service *Service) recordFallback(ctx context.Context, link Link, stream PlanStream) {
 	if service.Pool == nil || link.PlaybackID == "" || stream.Fallback == nil || link.FallbackRecorded {
 		return
@@ -344,18 +322,35 @@ func (service *Service) recordFallback(ctx context.Context, link Link, stream Pl
 	dbCtx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	err := pgx.BeginFunc(dbCtx, service.Pool, func(tx pgx.Tx) error {
-		var existingRaw []byte
+		var planRaw, existingRaw []byte
 		var existingLost []string
 		var alreadyRecorded bool
-		err := tx.QueryRow(dbCtx, `SELECT delivered_how, fallback_lost,
+		err := tx.QueryRow(dbCtx, `SELECT plan, delivered_how, fallback_lost,
 				COALESCE(delivered_how->'why' ? $2, false)
 			FROM playbacks WHERE id = $1::uuid FOR UPDATE`,
-			link.PlaybackID, fallbackWhyCode).Scan(&existingRaw, &existingLost, &alreadyRecorded)
+			link.PlaybackID, fallbackWhyCode).Scan(&planRaw, &existingRaw, &existingLost, &alreadyRecorded)
 		if errors.Is(err, pgx.ErrNoRows) || alreadyRecorded {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if stream.Fallback.Source == nil && idShape.MatchString(stream.ReadingID) {
+			var readingRaw []byte
+			if err := tx.QueryRow(dbCtx, `SELECT tracks FROM readings WHERE id = $1::uuid`, stream.ReadingID).Scan(&readingRaw); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if len(readingRaw) > 0 {
+				var reading media.Reading
+				if err := json.Unmarshal(readingRaw, &reading); err != nil {
+					return err
+				}
+				if reading.Picture != nil {
+					fb := *stream.Fallback
+					fb.Source = reading.Picture
+					stream.Fallback = &fb
+				}
+			}
 		}
 		base := link.Plan.PlannedHow
 		if len(existingRaw) > 0 {
@@ -364,6 +359,10 @@ func (service *Service) recordFallback(ctx context.Context, link Link, stream Pl
 				return err
 			}
 			base = &existing
+		} else if base == nil {
+			if planned, ok := plannedHowFromRecorded(planRaw); ok {
+				base = &planned
+			}
 		}
 		info := fallbackDetails(stream, base)
 		lost := slices.Clone(existingLost)
@@ -388,38 +387,6 @@ func (service *Service) recordFallback(ctx context.Context, link Link, stream Pl
 	if err != nil {
 		service.log().Warn("recording fallback delivery state failed; the next segment retries it", "playback", link.PlaybackID, "error", err)
 	}
-}
-
-// RecordDeliveryChange records a new mid-play delivery change on a live
-// playback, incrementing delivery_revision monotonically so clients can
-// distinguish each subsequent change from the last.
-func (service *Service) RecordDeliveryChange(ctx context.Context, playbackID, reason string, lost []string, delivered How) (int, error) {
-	if !idShape.MatchString(playbackID) {
-		return 0, Ended
-	}
-	playbackID = strings.ToLower(playbackID)
-	if delivered.Why == nil {
-		delivered.Why = []string{}
-	}
-	raw, err := json.Marshal(delivered)
-	if err != nil {
-		return 0, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, databaseWait)
-	defer cancel()
-	var revision int
-	err = service.Pool.QueryRow(ctx, `UPDATE playbacks
-		SET delivery_revision = delivery_revision + 1,
-			delivered_how = $2::jsonb,
-			fallback_reason = $3,
-			fallback_lost = $4
-		WHERE id = $1::uuid AND `+liveSQL(5)+`
-		RETURNING delivery_revision`,
-		playbackID, raw, reason, lost, service.silenceMs()).Scan(&revision)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, Ended
-	}
-	return revision, err
 }
 
 // Delivery returns the playback's current delivered state in Play's exact How
@@ -490,10 +457,14 @@ func plannedHowFromRecorded(planRaw []byte) (How, bool) {
 	if why == nil {
 		why = []string{}
 	}
+	sent := d.Picture.Sent
+	if sent == "dolby-vision-removed" {
+		sent = "as-it-is"
+	}
 	return How{
 		As: as,
 		Picture: HowPicture{
-			Sent:              d.Picture.Sent,
+			Sent:              sent,
 			Codec:             d.Picture.Codec,
 			Width:             d.Picture.Width,
 			Height:            d.Picture.Height,

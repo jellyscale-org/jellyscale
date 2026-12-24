@@ -245,29 +245,37 @@ func (e *disclosureEnv) triggerIndexFallback(t *testing.T, secret string) {
 			t.Fatal(err)
 		}
 	}
-	link, err = e.playback.OpenLink(ctx, secret)
+	// Open both links BEFORE the first fallback segment ask so both carry
+	// FallbackRecorded=false; serving both proves the DB idempotency guard
+	// keeps delivery_revision at 1.
+	linkA, err := e.playback.OpenLink(ctx, secret)
 	if err != nil {
-		t.Fatalf("OpenLink after index drop: %v", err)
+		t.Fatalf("OpenLink A after index drop: %v", err)
 	}
-	seg, err := e.playback.Segment(ctx, link, "p", "0")
+	linkB, err := e.playback.OpenLink(ctx, secret)
 	if err != nil {
-		t.Fatalf("Segment after index drop: %v", err)
+		t.Fatalf("OpenLink B after index drop: %v", err)
+	}
+	if linkA.FallbackRecorded || linkB.FallbackRecorded {
+		t.Fatalf("expected both pre-fallback links to have FallbackRecorded=false, got A=%v B=%v", linkA.FallbackRecorded, linkB.FallbackRecorded)
+	}
+	seg, err := e.playback.Segment(ctx, linkA, "p", "0")
+	if err != nil {
+		t.Fatalf("Segment A after index drop: %v", err)
 	}
 	seg.Close()
-	// A second segment ask on a fresh link (simulating another stream replica)
-	// must not double-increment delivery_revision.
-	link2, err := e.playback.OpenLink(ctx, secret)
+	seg2, err := e.playback.Segment(ctx, linkB, "p", "0")
 	if err != nil {
-		t.Fatalf("second OpenLink after fallback: %v", err)
-	}
-	if link2.DeliveryRevision != 1 {
-		t.Errorf("second OpenLink DeliveryRevision=%d, want 1", link2.DeliveryRevision)
-	}
-	seg2, err := e.playback.Segment(ctx, link2, "p", "0")
-	if err != nil {
-		t.Fatalf("second Segment after index drop: %v", err)
+		t.Fatalf("Segment B after index drop: %v", err)
 	}
 	seg2.Close()
+	linkAfter, err := e.playback.OpenLink(ctx, secret)
+	if err != nil {
+		t.Fatalf("OpenLink after fallback: %v", err)
+	}
+	if linkAfter.DeliveryRevision != 1 || !linkAfter.FallbackRecorded {
+		t.Errorf("after two stale-link fallback asks: DeliveryRevision=%d FallbackRecorded=%v, want (1, true)", linkAfter.DeliveryRevision, linkAfter.FallbackRecorded)
+	}
 }
 
 func TestFallbackDisclosesAccurateStateAcrossReportDeliveryAndExplain(t *testing.T) {
@@ -453,7 +461,7 @@ func TestDeliveryRevisionIncrementsAndEnforcesOwnershipAndEnd(t *testing.T) {
 	playbackID, secret, _ := env.startCopyPlayback(t, "Second Change", picture, []string{"hdr10", "hdr10-plus"}, nil)
 	env.triggerIndexFallback(t, secret)
 
-	// Record a further delivery change (for example, tone-mapped SDR + converted sound).
+	// Record a further delivery change directly in Postgres (for example, tone-mapped SDR + converted sound).
 	secondHow := playbacks.How{
 		As: "converted",
 		Picture: playbacks.HowPicture{
@@ -465,9 +473,17 @@ func TestDeliveryRevisionIncrementsAndEnforcesOwnershipAndEnd(t *testing.T) {
 		Container: playbacks.HowPart{Sent: "converted"},
 		Why:       []string{"container-not-played", "fallback-re-encoded", "fewer-lines", "standard-range"},
 	}
-	rev, err := env.playback.RecordDeliveryChange(context.Background(), playbackID, "tone-map-fallback", []string{"hdr10-plus", "hdr", "resolution"}, secondHow)
-	if err != nil || rev != 2 {
-		t.Fatalf("RecordDeliveryChange=(%d, %v), want (2, nil)", rev, err)
+	secondRaw, err := json.Marshal(secondHow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(), `UPDATE playbacks
+		SET delivery_revision = delivery_revision + 1,
+			delivered_how = $2::jsonb,
+			fallback_reason = 'tone-map-fallback',
+			fallback_lost = ARRAY['hdr10-plus', 'hdr', 'resolution']
+		WHERE id = $1::uuid`, playbackID, secondRaw); err != nil {
+		t.Fatal(err)
 	}
 
 	// Report carries revision 2 while staying 204.
@@ -525,32 +541,17 @@ func TestDeliveryRevisionIncrementsAndEnforcesOwnershipAndEnd(t *testing.T) {
 	}
 }
 
-func TestPictureFallbackRecordsAndMergesAfterEarlierNonPictureChange(t *testing.T) {
+func TestPictureFallbackWaitsOnForUpdateAndMergesConcurrentChange(t *testing.T) {
 	env := newDisclosureEnv(t)
 	picture := media.Picture{
 		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
 		BitDepth: 10, FrameRate: 24, Transfer: spec.PQ, HDR10Plus: true, LengthMs: 600_000,
 	}
 	playbackID, secret, plannedHow := env.startCopyPlayback(t, "Audio First", picture, []string{"hdr10", "hdr10-plus"}, nil)
-
-	// Record an earlier non-picture change (for example, an audio change).
-	audioFirst := plannedHow
-	audioFirst.Sound = playbacks.HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2}
-	audioFirst.Why = append(slices.Clone(plannedHow.Why), "sound-not-played")
-	rev, err := env.playback.RecordDeliveryChange(context.Background(), playbackID, "audio-changed", []string{"audio-format"}, audioFirst)
-	if err != nil || rev != 1 {
-		t.Fatalf("RecordDeliveryChange=(%d, %v), want (1, nil)", rev, err)
-	}
-
-	// Trigger the copy fallback afterwards: it must still record (incrementing to 2),
-	// keep the prior audio reason/lost entry, and order picture reasons before sound reasons.
 	ctx := context.Background()
 	link, err := env.playback.OpenLink(ctx, secret)
 	if err != nil {
 		t.Fatalf("OpenLink before fallback: %v", err)
-	}
-	if link.DeliveryRevision != 1 || link.FallbackRecorded {
-		t.Fatalf("OpenLink state=%+v, want revision 1 and FallbackRecorded=false", link)
 	}
 	stream := link.Plan.Streams["p"]
 	if _, err := env.pool.Exec(ctx, `UPDATE readings SET keyframe_state = 'none', dropped_keyframes = keyframes, keyframes = '{}' WHERE id = $1::uuid`, stream.ReadingID); err != nil {
@@ -561,25 +562,57 @@ func TestPictureFallbackRecordsAndMergesAfterEarlierNonPictureChange(t *testing.
 			t.Fatal(err)
 		}
 	}
-	seg, err := env.playback.Segment(ctx, link, "p", "0")
-	if err != nil {
-		t.Fatalf("Segment after index drop: %v", err)
-	}
-	seg.Close()
 
-	// A second ask must be idempotent and keep revision at 2.
-	link2, err := env.playback.OpenLink(ctx, secret)
+	// Hold the playback row lock in another transaction while Segment runs, proving
+	// recordFallback serializes on FOR UPDATE and merges the committed audio change.
+	tx, err := env.pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("second OpenLink: %v", err)
+		t.Fatal(err)
 	}
-	if link2.DeliveryRevision != 2 || !link2.FallbackRecorded {
-		t.Errorf("second OpenLink state=(rev=%d, recorded=%v), want (2, true)", link2.DeliveryRevision, link2.FallbackRecorded)
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM playbacks WHERE id = $1::uuid FOR UPDATE`, playbackID).Scan(&lockedID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
 	}
-	seg2, err := env.playback.Segment(ctx, link2, "p", "0")
+	done := make(chan error, 1)
+	go func() {
+		seg, err := env.playback.Segment(ctx, link, "p", "0")
+		if err == nil {
+			seg.Close()
+		}
+		done <- err
+	}()
+	servertest.WaitUntil(t, "recordFallback blocked on row lock", func() bool {
+		var waiting int
+		if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM playbacks WHERE id%'`).Scan(&waiting); err != nil {
+			return false
+		}
+		return waiting > 0
+	})
+	audioFirst := plannedHow
+	audioFirst.Sound = playbacks.HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2}
+	audioFirst.Why = append(slices.Clone(plannedHow.Why), "sound-not-played")
+	audioRaw, err := json.Marshal(audioFirst)
 	if err != nil {
-		t.Fatalf("second Segment: %v", err)
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
 	}
-	seg2.Close()
+	if _, err := tx.Exec(ctx, `UPDATE playbacks
+		SET delivery_revision = 1,
+			delivered_how = $2::jsonb,
+			fallback_reason = 'audio-changed',
+			fallback_lost = ARRAY['audio-format']
+		WHERE id = $1::uuid`, playbackID, audioRaw); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Segment after lock release: %v", err)
+	}
 
 	status, headers, raw := env.do(t, "POST", "/api/v1/playbacks/"+playbackID+"/reports", env.token, map[string]any{"positionMs": 2000, "paused": false})
 	if status != http.StatusNoContent || headers.Get("Jellyscale-Delivery-Revision") != "2" {
@@ -610,5 +643,148 @@ func TestPictureFallbackRecordsAndMergesAfterEarlierNonPictureChange(t *testing.
 		if !slices.Contains(explained[0].Fallback.Lost, wantLost) {
 			t.Errorf("explain lost=%v missing %q", explained[0].Fallback.Lost, wantLost)
 		}
+	}
+}
+
+func TestOlderPodPlanReadsSourcePictureFromReadingsOnFallback(t *testing.T) {
+	env := newDisclosureEnv(t)
+	picture := media.Picture{
+		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: spec.PQ, LengthMs: 600_000,
+		DolbyVision: &media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6},
+	}
+	playbackID, secret, _ := env.startCopyPlayback(t, "Older Pod DV7", picture, []string{"hdr10"}, nil)
+	ctx := context.Background()
+	// Strip PlannedHow and Fallback.Source from the stored plan, and simulate an
+	// older pod's explain entry carrying dolby-vision-removed.
+	if _, err := env.pool.Exec(ctx, `UPDATE playbacks
+		SET plan = jsonb_set(
+			(plan - 'how') #- '{streams,p,fallback,source}',
+			'{explain,delivery,picture,sent}',
+			'"dolby-vision-removed"'
+		)
+		WHERE id = $1::uuid`, playbackID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before fallback, GET /delivery normalizes dolby-vision-removed to as-it-is.
+	status, _, raw := env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("delivery before fallback: %d %s", status, raw)
+	}
+	var before playbacks.PlaybackDelivery
+	if err := json.Unmarshal(raw, &before); err != nil {
+		t.Fatal(err)
+	}
+	if before.How.Picture.Sent != "as-it-is" || before.How.Picture.RangePreservation != "unknown" {
+		t.Errorf("older-pod delivery before fallback=%+v, want sent=as-it-is rangePreservation=unknown", before.How.Picture)
+	}
+
+	env.triggerIndexFallback(t, secret)
+
+	status, _, raw = env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("delivery after fallback: %d %s", status, raw)
+	}
+	var after playbacks.PlaybackDelivery
+	if err := json.Unmarshal(raw, &after); err != nil {
+		t.Fatal(err)
+	}
+	pic := after.How.Picture
+	if after.Revision != 1 || pic.Sent != "re-encoded" || pic.HDR != "dolby-vision" || pic.Shown != "hdr10" ||
+		pic.RangePreservation != "base-layer-preservation" || pic.Width != 1920 || pic.Height != 1080 {
+		t.Errorf("older-pod delivery after fallback=%+v, want rev=1 re-encoded 1920x1080 dolby-vision/hdr10 base-layer-preservation", after)
+	}
+	explained, err := playbacks.KeptExplanations(ctx, env.pool, "Older Pod DV7")
+	if err != nil || len(explained) != 1 || explained[0].Fallback == nil {
+		t.Fatalf("KeptExplanations=%+v (%v)", explained, err)
+	}
+	wantLost := []string{"dolby-vision-el", "dolby-vision-rpu", "resolution"}
+	if !reflect.DeepEqual(explained[0].Fallback.Lost, wantLost) {
+		t.Errorf("older-pod fallback lost=%v, want %v", explained[0].Fallback.Lost, wantLost)
+	}
+}
+
+func TestStreamPlaylistRecordsFallback(t *testing.T) {
+	env := newDisclosureEnv(t)
+	picture := media.Picture{
+		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: spec.PQ, HDR10Plus: true, LengthMs: 600_000,
+	}
+	playbackID, secret, _ := env.startCopyPlayback(t, "Playlist Fallback", picture, []string{"hdr10", "hdr10-plus"}, nil)
+	ctx := context.Background()
+	link, err := env.playback.OpenLink(ctx, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := link.Plan.Streams["p"]
+	if _, err := env.pool.Exec(ctx, `UPDATE readings SET keyframe_state = 'none', dropped_keyframes = keyframes, keyframes = '{}' WHERE id = $1::uuid`, stream.ReadingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.playback.StreamPlaylist(ctx, link, "p"); err != nil {
+		t.Fatalf("StreamPlaylist after index drop: %v", err)
+	}
+	status, headers, raw := env.do(t, "POST", "/api/v1/playbacks/"+playbackID+"/reports", env.token, map[string]any{"positionMs": 1000, "paused": false})
+	if status != http.StatusNoContent || headers.Get("Jellyscale-Delivery-Revision") != "1" {
+		t.Fatalf("report after playlist fallback: %d rev=%q %s", status, headers.Get("Jellyscale-Delivery-Revision"), raw)
+	}
+}
+
+func TestFailedJobRetryRecordsFallback(t *testing.T) {
+	env := newDisclosureEnv(t)
+	picture := media.Picture{
+		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: spec.PQ, HDR10Plus: true, LengthMs: 600_000,
+	}
+	playbackID, secret, _ := env.startCopyPlayback(t, "Retry Fallback", picture, []string{"hdr10", "hdr10-plus"}, nil)
+	ctx := context.Background()
+	link, err := env.playback.OpenLink(ctx, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := link.Plan.Streams["p"]
+	// Do NOT pre-store the copy's segment 0: PlanSegment must hit the failed
+	// copy job and return FailedError so Segment enters the retry branch.
+	// Pre-store the fallback's init and segment 0 so the retry serves cleanly.
+	for _, key := range []string{"segments/" + stream.Fallback.Hash + "/init.mp4", "segments/" + stream.Fallback.Hash + "/0.mp4"} {
+		if err := env.playback.Making.Segments.Put(ctx, key, strings.NewReader("stored")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Trigger drops the keyframe index and fails the copy job strictly after
+	// Segment's initial cut() saw the intact index, forcing the retry branch.
+	if _, err := env.pool.Exec(ctx, `
+		CREATE FUNCTION fail_copy_on_watch() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.spec_hash = '`+stream.Hash+`' THEN
+				UPDATE readings SET keyframe_state = 'none', dropped_keyframes = keyframes, keyframes = '{}' WHERE id = '`+stream.ReadingID+`'::uuid AND cardinality(keyframes) > 0;
+				UPDATE transcode_jobs SET state = 'failed', error = 'keyframe index wrong', ended_at = now() WHERE spec_hash = '`+stream.Hash+`';
+			END IF;
+			RETURN NEW;
+		END;
+		$$;
+		CREATE TRIGGER fail_copy_on_watch_trg AFTER INSERT OR UPDATE ON transcode_viewers
+		FOR EACH ROW EXECUTE FUNCTION fail_copy_on_watch();`); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := env.playback.Segment(ctx, link, "p", "0")
+	if err != nil {
+		t.Fatalf("Segment retry after index drop: %v", err)
+	}
+	seg.Close()
+	status, headers, raw := env.do(t, "POST", "/api/v1/playbacks/"+playbackID+"/reports", env.token, map[string]any{"positionMs": 1000, "paused": false})
+	if status != http.StatusNoContent || headers.Get("Jellyscale-Delivery-Revision") != "1" {
+		t.Fatalf("report after retry fallback: %d rev=%q %s", status, headers.Get("Jellyscale-Delivery-Revision"), raw)
+	}
+	status, _, raw = env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("delivery after retry fallback: %d %s", status, raw)
+	}
+	var got playbacks.PlaybackDelivery
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != 1 || got.How.Picture.Sent != "re-encoded" || got.How.Picture.RangePreservation != "base-layer-preservation" {
+		t.Errorf("retry delivery=%+v, want rev=1 re-encoded base-layer-preservation", got)
 	}
 }

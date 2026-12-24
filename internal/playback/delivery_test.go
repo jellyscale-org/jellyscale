@@ -308,7 +308,7 @@ func TestFallbackDetailsUpdatesAudioWhenEncoded(t *testing.T) {
 	}
 }
 
-func TestFallbackDetailsNeverUpgradesBaseLayerWithoutSource(t *testing.T) {
+func TestFallbackDetailsReportsUnknownWithoutSource(t *testing.T) {
 	copySpec := spec.Spec{Copy: true, Width: 3840, Height: 2160, SourceCodec: "hevc"}
 	fb := copySpec.Recoded("hevc", spec.PQ)
 	stream := PlanStream{
@@ -325,19 +325,19 @@ func TestFallbackDetailsNeverUpgradesBaseLayerWithoutSource(t *testing.T) {
 		Why:       []string{"container-not-played"},
 	}
 	info := fallbackDetails(stream, &planned)
-	if info.how.Picture.RangePreservation != "base-layer-preservation" {
-		t.Errorf("rangePreservation=%q, want base-layer-preservation", info.how.Picture.RangePreservation)
+	if info.how.Picture.RangePreservation != "unknown" {
+		t.Errorf("rangePreservation=%q, want unknown", info.how.Picture.RangePreservation)
 	}
 }
 
-func TestPlannedHowFromOlderRecordUsesUnknownPreservation(t *testing.T) {
+func TestPlannedHowFromOlderRecordUsesUnknownPreservationAndNormalizesStrippedDV7(t *testing.T) {
 	raw, err := json.Marshal(recordedPlan{
 		Plan: Plan{Delivery: "hls"},
 		Explain: Explanation{
 			Delivery: &Delivery{
 				Way:     "remux",
 				Why:     []string{"container-not-played"},
-				Picture: DeliveredPicture{Sent: "as-it-is", Codec: "hevc", Width: 3840, Height: 2160, Shown: "hdr10"},
+				Picture: DeliveredPicture{Sent: "dolby-vision-removed", Codec: "hevc", Width: 3840, Height: 2160, Shown: "hdr10"},
 				Sound:   DeliveredSound{Sent: "as-it-is", Codec: "aac", Channels: 2},
 			},
 		},
@@ -348,6 +348,9 @@ func TestPlannedHowFromOlderRecordUsesUnknownPreservation(t *testing.T) {
 	got, ok := plannedHowFromRecorded(raw)
 	if !ok {
 		t.Fatal("plannedHowFromRecorded returned ok=false")
+	}
+	if got.Picture.Sent != "as-it-is" {
+		t.Errorf("sent=%q, want as-it-is", got.Picture.Sent)
 	}
 	if got.Picture.RangePreservation != "unknown" {
 		t.Errorf("rangePreservation=%q, want unknown", got.Picture.RangePreservation)
