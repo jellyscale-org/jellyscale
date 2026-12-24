@@ -128,9 +128,25 @@ func withBitRate(picture *media.Picture, bps int64) *media.Picture {
 	return &copied
 }
 
+func h264Picture(width, height int, transfer string) *media.Picture {
+	return &media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: width, Height: height,
+		FrameRate: 24, BitDepth: 8, Transfer: transfer}
+}
+
+func withAudio(each candidate, tracks []collection.Track, sent SoundSent, soundID string) candidate {
+	each.version.Tracks = tracks
+	if each.conversion != nil {
+		each.conversion.sound = sent
+		each.conversion.soundID = soundID
+	}
+	return each
+}
+
 func TestAutomaticFidelityRanking(t *testing.T) {
 	device := renditionDevice(renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10"))
 	sdr480, sdr720, sdr1080, sdr4k := hevcPicture(852, 480, ""), hevcPicture(1280, 720, ""), hevcPicture(1920, 1080, ""), hevcPicture(3840, 2160, "")
+	h264SDR1080 := h264Picture(1920, 1080, "")
+	h264PQ4k := h264Picture(3840, 2160, "smpte2084")
 	hdr720, hdr1080, hdr1440, hdr4k := hevcPicture(1280, 720, "smpte2084"), hevcPicture(1920, 1080, "smpte2084"), hevcPicture(2560, 1440, "smpte2084"), hevcPicture(3840, 2160, "smpte2084")
 
 	cases := []struct {
@@ -182,14 +198,86 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 			[]candidate{reencodedCandidate(withBitRate(sdr4k, 5_000_000), 3840, 2160), playsAsItIs(withBitRate(sdr1080, 15_000_000), "sdr")},
 			[]int{1, 0}, "uncertain-fidelity"},
 		{"starved 4K HDR10 source defers to untouched 1080p SDR",
-			[]candidate{reencodedHDRCandidate(withBitRate(hdr4k, 4_000_000), "hevc", "hdr10", 3840, 2160), playsAsItIs(withBitRate(sdr1080, 25_000_000), "sdr")},
+			[]candidate{reencodedHDRCandidate(withBitRate(hdr4k, 4_000_000), "hevc", "hdr10", 3840, 2160), playsAsItIs(withBitRate(h264SDR1080, 25_000_000), "sdr")},
 			[]int{1, 0}, "uncertain-fidelity"},
-		{"healthy 4K HDR10 WEB-DL beats higher-bitrate untouched 1080p SDR",
-			[]candidate{playsAsItIs(withBitRate(sdr1080, 30_000_000), "sdr"), reencodedHDRCandidate(withBitRate(hdr4k, 18_000_000), "hevc", "hdr10", 3840, 2160)},
+		{"healthy 4K HEVC HDR10 WEB-DL beats higher-bitrate untouched 1080p H.264 SDR",
+			[]candidate{playsAsItIs(withBitRate(h264SDR1080, 30_000_000), "sdr"), reencodedHDRCandidate(withBitRate(hdr4k, 18_000_000), "hevc", "hdr10", 3840, 2160)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"5 Mbps H.264 PQ source does not get 2x allowance over 10 Mbps HEVC SDR",
+			[]candidate{reencodedHDRCandidate(withBitRate(h264PQ4k, 5_000_000), "hevc", "hdr10", 3840, 2160), playsAsItIs(withBitRate(sdr1080, 10_000_000), "sdr")},
+			[]int{1, 0}, "uncertain-fidelity"},
+		{"18 Mbps HEVC HDR10 does not get 2x allowance over 30 Mbps HEVC SDR",
+			[]candidate{reencodedHDRCandidate(withBitRate(hdr4k, 18_000_000), "hevc", "hdr10", 3840, 2160), playsAsItIs(withBitRate(sdr1080, 30_000_000), "sdr")},
+			[]int{1, 0}, "uncertain-fidelity"},
+		{"unknown re-encode bitrate does not block qualifying HDR10 upgrade",
+			[]candidate{playsAsItIs(withBitRate(h264SDR1080, 30_000_000), "sdr"), reencodedHDRCandidate(withBitRate(hdr4k, 0), "hevc", "hdr10", 3840, 2160)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"unknown untouched bitrate does not block qualifying HDR10 upgrade",
+			[]candidate{playsAsItIs(withBitRate(h264SDR1080, 0), "sdr"), reencodedHDRCandidate(withBitRate(hdr4k, 10_000_000), "hevc", "hdr10", 3840, 2160)},
 			[]int{1, 0}, "higher-fidelity-reencode"},
 		{"SDR re-encode loses to untouched HDR10 picture",
 			[]candidate{reencodedCandidate(sdr4k, 3840, 2160), playsAsItIs(hdr720, "hdr10")},
 			[]int{1, 0}, "hdr-before-sdr"},
+		{"5.1 E-AC-3 untouched beats 4K HDR10 re-encode downgraded to stereo AAC",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "aac", Channels: 2, Default: true}},
+					SoundSent{Sent: "converted", Codec: "aac", Channels: 2}, "a2"),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "preserves-audio"},
+		{"4K HDR10 re-encode keeping 5.1 E-AC-3 beats untouched 5.1 E-AC-3",
+			[]candidate{
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{}, ""),
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{Sent: "as-it-is", Codec: "eac3", Channels: 6}, "a2"),
+			},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"stereo AAC untouched does not block 4K HDR10 re-encode with stereo AAC",
+			[]candidate{
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "aac", Channels: 2, Default: true}},
+					SoundSent{}, ""),
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "aac", Channels: 2, Default: true}},
+					SoundSent{Sent: "converted", Codec: "aac", Channels: 2}, "a2"),
+			},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"TrueHD Atmos untouched beats 4K HDR10 re-encode with lossy 5.1 E-AC-3",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{Sent: "as-it-is", Codec: "eac3", Channels: 6}, "a2"),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "preserves-audio"},
+		{"FLAC 2.0 untouched beats 4K HDR10 re-encode with lossy stereo AAC",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "aac", Channels: 2, Default: true}},
+					SoundSent{Sent: "converted", Codec: "aac", Channels: 2}, "a2"),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "flac", Channels: 2, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "preserves-audio"},
+		{"marginal picture downgrade reports marginal-fidelity rather than preserves-audio",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1280, 720),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "aac", Channels: 2, Default: true}},
+					SoundSent{Sent: "converted", Codec: "aac", Channels: 2}, "a2"),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "marginal-fidelity"},
 	}
 	for _, each := range cases {
 		t.Run(each.name, func(t *testing.T) {
@@ -230,4 +318,133 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 			t.Errorf("perm %d: order %v, want %v", i, ids, want)
 		}
 	}
+
+	// B1: a starved 4K HDR10 re-encode sorting ahead of a healthy 1080p HDR10
+	// re-encode must not mask the healthy 1080p HDR10 from beating untouched 1080p SDR.
+	kept1080SDR := playsAsItIs(withBitRate(h264SDR1080, 25_000_000), "sdr")
+	kept1080SDR.version.ID = "kept-1080-sdr"
+	starved4kHDR := reencodedHDRCandidate(withBitRate(hdr4k, 4_000_000), "hevc", "hdr10", 3840, 2160)
+	starved4kHDR.version.ID = "starved-4k-hdr"
+	healthy1080HDR := reencodedHDRCandidate(withBitRate(hdr1080, 18_000_000), "hevc", "hdr10", 1920, 1080)
+	healthy1080HDR.version.ID = "healthy-1080-hdr"
+	b1Perms := [][]candidate{
+		{kept1080SDR, starved4kHDR, healthy1080HDR},
+		{kept1080SDR, healthy1080HDR, starved4kHDR},
+		{starved4kHDR, kept1080SDR, healthy1080HDR},
+		{starved4kHDR, healthy1080HDR, kept1080SDR},
+		{healthy1080HDR, kept1080SDR, starved4kHDR},
+		{healthy1080HDR, starved4kHDR, kept1080SDR},
+	}
+	for i, perm := range b1Perms {
+		order := bestPictureFirst(device, perm)
+		var ids []string
+		for _, idx := range order {
+			ids = append(ids, perm[idx].version.ID)
+		}
+		want := []string{"healthy-1080-hdr", "kept-1080-sdr", "starved-4k-hdr"}
+		if !slices.Equal(ids, want) {
+			t.Errorf("b1 perm %d: order %v, want %v", i, ids, want)
+		}
+	}
+}
+
+// Upscaling detection compares delivered pixel area against the source's
+// displayed area (accounting for sample aspect ratio), not raw coded size.
+func TestUpscalingUsesDisplayedDimensions(t *testing.T) {
+	device := renditionDevice(renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10"))
+	anamorphic := hevcPicture(720, 480, "smpte2084")
+	anamorphic.SampleAspectRatio = 32.0 / 27.0 // displayed area ~409,600 (853x480)
+	sameDisplayed := deliveredBy(device, reencodedHDRCandidate(anamorphic, "hevc", "hdr10", 852, 480))
+	if sameDisplayed.upscaled {
+		t.Errorf("852x480 from anamorphic 720x480 (SAR 32/27) wrongly flagged upscaled")
+	}
+	bigger := deliveredBy(device, reencodedHDRCandidate(anamorphic, "hevc", "hdr10", 1280, 720))
+	if !bigger.upscaled {
+		t.Errorf("1280x720 from anamorphic 720x480 (SAR 32/27) was not flagged upscaled")
+	}
+}
+
+// Mutation guards for explain.go's versionRanked cross-version decision reason.
+func TestExplainVersionRankedGuards(t *testing.T) {
+	device := renditionDevice(
+		renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10"),
+		renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	device.File.Containers = []string{"mp4"}
+	sdr720 := hevcPicture(1280, 720, "")
+	sdr1080 := hevcPicture(1920, 1080, "")
+	hdr4k := hevcPicture(3840, 2160, "smpte2084")
+
+	makeSent := func(id string, pic *media.Picture) candidate {
+		c := playsAsItIs(pic, "sdr")
+		c.version.ID = id
+		c.copy.ID = "copy-" + id
+		c.copy.Container = "mp4"
+		return c
+	}
+	makeReenc := func(id string, pic *media.Picture, w, h int, shown string, refusal Refusal) candidate {
+		var c candidate
+		if shown == "sdr" {
+			c = reencodedCandidate(pic, w, h)
+		} else {
+			c = reencodedHDRCandidate(pic, "hevc", shown, w, h)
+		}
+		c.version.ID = id
+		c.copy.ID = "copy-" + id
+		c.copy.Container = "mkv"
+		c.refusal = refusal
+		return c
+	}
+
+	sent1080 := makeSent("v-sent", sdr1080)
+	sent720 := makeSent("v-sent-720", sdr720)
+	started := Started{VersionID: sent1080.version.ID, Delivery: "file",
+		Picture: PictureSent{Codec: "hevc", Width: 1920, Height: 1080, Shown: "sdr"}}
+
+	t.Run("explicit asked version does not receive cross-version marginal-fidelity", func(t *testing.T) {
+		marg := makeReenc("v-reenc", sdr1080, 1920, 1080, "sdr", "")
+		seen := &notes{passed: map[[2]string]string{}, failures: map[string]reencodeFailures{}, capacityRefused: map[string][]delivered{}}
+		req := Request{VersionID: sent720.version.ID, Device: device}
+		d := seen.delivery(req, sent720, []candidate{sent720, marg}, Started{VersionID: sent720.version.ID, Delivery: "file",
+			Picture: PictureSent{Codec: "hevc", Width: 1280, Height: 720, Shown: "sdr"}})
+		if d.Ranked == "marginal-fidelity" {
+			t.Errorf("asked version received cross-version ranked=%q", d.Ranked)
+		}
+	})
+
+	t.Run("non-capacity refusal does not count as unsustainable-reencode", func(t *testing.T) {
+		hdr := makeReenc("v-hdr", hdr4k, 3840, 2160, "hdr10", TrackUnavailable)
+		seen := &notes{passed: map[[2]string]string{}, failures: map[string]reencodeFailures{}, capacityRefused: map[string][]delivered{}}
+		if got := seen.versionRanked(Request{Device: device}, sent1080, []candidate{sent1080, hdr}); got == "unsustainable-reencode" {
+			t.Errorf("TrackUnavailable refusal returned %q", got)
+		}
+	})
+
+	t.Run("refused copy conversion does not count as unsustainable-reencode", func(t *testing.T) {
+		copyCand := copiedCandidate(hdr4k)
+		copyCand.version.ID = "v-copy"
+		copyCand.copy.ID = "copy-v-copy"
+		copyCand.refusal = MachinesBusy
+		seen := &notes{passed: map[[2]string]string{}, failures: map[string]reencodeFailures{}, capacityRefused: map[string][]delivered{}}
+		if got := seen.versionRanked(Request{Device: device}, sent1080, []candidate{sent1080, copyCand}); got == "unsustainable-reencode" {
+			t.Errorf("refused copy conversion returned %q", got)
+		}
+	})
+
+	t.Run("refused re-encode that does not beat untouched copy does not count as unsustainable-reencode", func(t *testing.T) {
+		marg := makeReenc("v-marg", sdr1080, 1920, 1080, "sdr", MachinesBusy)
+		seen := &notes{passed: map[[2]string]string{}, failures: map[string]reencodeFailures{}, capacityRefused: map[string][]delivered{}}
+		if got := seen.versionRanked(Request{Device: device}, sent720, []candidate{sent720, marg}); got == "unsustainable-reencode" {
+			t.Errorf("refused marginal re-encode returned %q", got)
+		}
+	})
+
+	t.Run("kept-picture does not leak into delivery.ranked as a mixed reason", func(t *testing.T) {
+		equal := makeReenc("v-equal", sdr1080, 1920, 1080, "sdr", "")
+		seen := &notes{passed: map[[2]string]string{}, failures: map[string]reencodeFailures{}, capacityRefused: map[string][]delivered{}}
+		d := seen.delivery(Request{Device: device}, sent1080, []candidate{sent1080, equal}, started)
+		if d.Ranked == "kept-picture" {
+			t.Errorf("kept-picture leaked into delivery.ranked: %+v", d)
+		}
+	})
 }

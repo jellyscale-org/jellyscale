@@ -358,21 +358,60 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			continue
 		}
 		if each.refusal == DeviceCannotPlay {
-			converted, err := service.converts(ctx, request.Device, version, each.copy, each.picks)
+			hinted := each
+			hinted.refusal = ""
+			if request.MaxBitrate == 0 && (request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "") {
+				softPicksConverted(request, &hinted)
+			}
+			picks := hinted.picks
+			converted, err := service.converts(ctx, request.Device, version, each.copy, picks)
 			if err != nil {
 				return nil, err
 			}
 			var fallbacks []reencodeOption
 			if converted == nil {
-				converted, fallbacks, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, each.picks, 0)
+				converted, fallbacks, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, picks, 0)
 				if err != nil {
 					return nil, err
 				}
 			}
 			if converted != nil {
-				each.refusal, each.conversion, each.fallbacks = "", converted, fallbacks
+				each.refusal, each.conversion, each.fallbacks, each.picks = "", converted, fallbacks, picks
+				if hinted.hintWebVTT && hinted.webVTT != nil {
+					each.webVTT, each.hintWebVTT = hinted.webVTT, true
+				}
 				applyReencodeAudio(request, &each)
-				each.offerWebVTT()
+				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
+					// A soft audio hint must never refuse Play: retry with the default track.
+					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex = "", cause{}, collection.Track{}, 0
+					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
+						each.clearHintSubtitle()
+					}
+					fallbackConv, err := service.converts(ctx, request.Device, version, each.copy, each.picks)
+					if err != nil {
+						return nil, err
+					}
+					var fallbackOpts []reencodeOption
+					if fallbackConv == nil {
+						fallbackConv, fallbackOpts, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, each.picks, 0)
+						if err != nil {
+							return nil, err
+						}
+					}
+					if fallbackConv != nil {
+						each.conversion, each.fallbacks = fallbackConv, fallbackOpts
+						applyReencodeAudio(request, &each)
+					} else {
+						each.refusal, each.conversion, each.fallbacks = DeviceCannotPlay, nil, nil
+					}
+				}
+				if each.webVTT == nil {
+					each.offerWebVTT()
+					if each.refusal == TrackUnavailable && hinted.hintWebVTT {
+						each.refusal = ""
+						each.clearHintSubtitle()
+					}
+				}
 			}
 		}
 		all = append(all, each)
@@ -709,7 +748,11 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			break
 		}
 		each := &candidates[order[0]]
-		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, each, askedInfo, all, join)
+		candidateJoin := join
+		if each.conversion != nil && each.conversion.reencoded && hasDirectFile(candidates, order[1:]) {
+			candidateJoin = noJoinWait()
+		}
+		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, each, askedInfo, all, candidateJoin)
 		if err != nil || ok {
 			return *each, started, delivery, err
 		}
@@ -725,9 +768,6 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 				return candidate{}, Started{}, "", err
 			}
 		}
-		if each.refusal != "" {
-			noteRefused(ctx, *each)
-		}
 	}
 	if asked != nil {
 		return candidate{}, Started{}, "", asked.refusal
@@ -741,6 +781,12 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		return candidate{}, Started{}, "", TrackNotFound
 	}
 	return candidate{}, Started{}, "", NotReady
+}
+
+func hasDirectFile(candidates []candidate, rest []int) bool {
+	return slices.ContainsFunc(rest, func(idx int) bool {
+		return candidates[idx].conversion == nil && candidates[idx].refusal == ""
+	})
 }
 
 // commitAsked tries an explicitly requested version through its own automatic
@@ -806,6 +852,7 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 			continue
 		}
 		noteRefused(ctx, *each)
+		noteCapacityRefused(ctx, request.Device, *each)
 		*each = probe
 		return true, nil
 	}
@@ -828,6 +875,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 		each.hdrTooSlow = true
 	}
 	noteRefused(ctx, *each)
+	noteCapacityRefused(ctx, request.Device, *each)
 	for len(each.fallbacks) > 0 {
 		next := each.fallbacks[0]
 		each.fallbacks = each.fallbacks[1:]

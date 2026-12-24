@@ -242,17 +242,20 @@ func TestASoftHintNeverNamesATrackTheCheckedCopyLacks(t *testing.T) {
 	}
 }
 
-// Hints are ignored on a refused or converted candidate and under a data cap.
+// Hints are ignored on a refused candidate and under a data cap, and honored
+// on a converted candidate without refusing Play.
 func TestASoftHintNeverStartsAConversion(t *testing.T) {
 	for _, item := range []struct {
 		name      string
 		refuse    Refusal
 		cap       int64
 		converted bool
+		wantAudio string
+		wantSub   string
 	}{
-		{"a refused candidate", DeviceCannotPlay, 0, false},
-		{"a converted candidate", "", 0, true},
-		{"a capped Play", "", 1000000, false},
+		{"a refused candidate", DeviceCannotPlay, 0, false, "", ""},
+		{"a converted candidate", "", 0, true, "list.1", "list.3"},
+		{"a capped Play", "", 1000000, false, "", ""},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			request, each := softFixture()
@@ -263,8 +266,8 @@ func TestASoftHintNeverStartsAConversion(t *testing.T) {
 				each.conversion = &conversion{}
 			}
 			applyHints(t, request, &each)
-			if each.picks.audio.ID != "" || each.picks.subtitle.ID != "" {
-				t.Errorf("the hint picked %q and %q", each.picks.audio.ID, each.picks.subtitle.ID)
+			if each.picks.audio.ID != item.wantAudio || each.picks.subtitle.ID != item.wantSub {
+				t.Errorf("the hint picked %q and %q, want %q and %q", each.picks.audio.ID, each.picks.subtitle.ID, item.wantAudio, item.wantSub)
 			}
 		})
 	}

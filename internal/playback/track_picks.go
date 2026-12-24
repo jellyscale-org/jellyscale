@@ -31,16 +31,21 @@ func picksFor(request Request, version collection.Version) (trackPicks, bool) {
 	return trackPicks{audio: audio, subtitle: subtitle}, audioFound && subtitleFound
 }
 
-// softPicks applies a preference to a version that already plays as it is. Each
-// kind is guarded by its own explicit pick and checked on its own, so one hint
-// that cannot bind never drops the other. It chooses only a declared track the
-// device can have, and the answer names it as the honored track. Anything else
-// keeps the default: a hint never refuses Play and never starts a picture
-// conversion. A subtitle hint may be delivered as WebVTT, as an explicit pick
-// is, but worker liveness is checked only once, on the chosen version.
+// softPicks applies a preference to a version that plays as it is or converted
+// (including re-encoded playbacks). Each kind is guarded by its own explicit
+// pick and checked on its own, so one hint that cannot bind never drops the
+// other. It chooses only a declared track the device can have, and the answer
+// names it as the honored track. Anything else keeps the default: a hint never
+// refuses Play and never starts a picture conversion. A subtitle hint may be
+// delivered as WebVTT, as an explicit pick is, but worker liveness is checked
+// only once, on the chosen version.
 func softPicks(request Request, each *candidate) {
-	if each.refusal != "" || each.conversion != nil || request.MaxBitrate > 0 ||
+	if each.refusal != "" || request.MaxBitrate > 0 ||
 		(request.PreferredAudioLanguage == "" && request.PreferredSubtitleLanguage == "") {
+		return
+	}
+	if each.conversion != nil {
+		softPicksConverted(request, each)
 		return
 	}
 	trial := *each
@@ -74,6 +79,87 @@ func softPicks(request Request, each *candidate) {
 		}
 	}
 	*each = trial
+}
+
+// softPicksConverted applies soft language hints to a converted or re-encoded
+// HLS candidate, where the server muxes audio and serves external subtitles.
+func softPicksConverted(request Request, each *candidate) {
+	trial := *each
+	if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
+		if track, ok := preferredConvertedAudio(request.Device, trial.version, request.PreferredAudioLanguage); ok {
+			picks := trial.picks
+			picks.audio = track
+			if picks.bind(trial.copy) {
+				trial.picks = picks
+			}
+		}
+	}
+	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
+		if track, webVTT, ok := preferredConvertedSubtitle(request.Device, trial.version, trial.bitmap, request.PreferredSubtitleLanguage); ok {
+			picks := trial.picks
+			picks.subtitle = track
+			if picks.bind(trial.copy) {
+				trial.picks = picks
+				if webVTT {
+					offered := trial
+					offered.offerWebVTT()
+					if offered.refusal == "" {
+						trial = offered
+						trial.hintWebVTT = true
+					} else {
+						trial.clearHintSubtitle()
+					}
+				}
+			}
+		}
+	}
+	*each = trial
+}
+
+func preferredConvertedAudio(device Device, version collection.Version, wanted string) (collection.Track, bool) {
+	best, bestPriority := -1, 0
+	for index, track := range version.Tracks {
+		if track.Kind != "audio" || specialSound(track) || track.Beside {
+			continue
+		}
+		priority, matches := languagePriority(track, wanted)
+		if !matches || device.cannot(version.ID, track.ID) {
+			continue
+		}
+		if best < 0 || priority < bestPriority {
+			best, bestPriority = index, priority
+		}
+	}
+	if best < 0 {
+		return collection.Track{}, false
+	}
+	return version.Tracks[best], true
+}
+
+func preferredConvertedSubtitle(device Device, version collection.Version, bitmap map[string]int, wanted string) (collection.Track, bool, bool) {
+	best, bestPriority := -1, 0
+	for index, track := range version.Tracks {
+		if track.Kind != "subtitle" || track.Derived || track.Beside {
+			continue
+		}
+		priority, matches := languagePriority(track, wanted)
+		if !matches {
+			continue
+		}
+		_, cues := bitmap[track.ID]
+		if !cues && (!track.Text || device.refusesWebVTT()) {
+			continue
+		}
+		if best < 0 || priority < bestPriority {
+			best, bestPriority = index, priority
+		}
+	}
+	if best < 0 {
+		return collection.Track{}, false, false
+	}
+	track := version.Tracks[best]
+	_, cues := bitmap[track.ID]
+	return track, !cues, true
 }
 
 // hintFits says whether one hint's pick binds to the checked copy and the

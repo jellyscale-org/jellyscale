@@ -3,30 +3,50 @@ package playback
 import (
 	"cmp"
 	"slices"
+	"strings"
+
+	"jellyscale/internal/collection"
 )
 
 // materialGainPixels is the minimum pixel-area multiple (2x linear = 4x area)
 // required for a same-range re-encode to outrank an untouched picture.
 const materialGainPixels = 4
 
-// delivered is the picture a candidate would send the player, as Play weighs the
-// title's versions against each other.
+// Audio fidelity tiers for comparing what the viewer's device actually
+// reproduces from an untouched copy versus a re-encode.
+const (
+	audioLossy = iota
+	audioLossless
+	audioImmersive
+)
+
+type audioQuality struct {
+	channels int
+	tier     int
+}
+
+// delivered is the picture (and reproducible audio) a candidate would send the
+// player, as Play weighs the title's versions against each other.
 type delivered struct {
-	kept          bool  // The film's own picture, as the file or copied into an HLS stream.
-	hdr           bool  // The player is shown HDR, including a 10-bit HDR re-encode.
-	pixels        int   // Width times height of the picture the player receives, not of the film.
-	asStored      bool  // The file is sent as it is, with no conversion.
-	upscaled      bool  // True if a re-encode exceeds its source picture's displayed area.
-	sourceBitRate int64 // Source video bitrate in bps when known (0 = unknown).
+	kept          bool         // The film's own picture, as the file or copied into an HLS stream.
+	hdr           bool         // The player is shown HDR, including a 10-bit HDR re-encode.
+	pixels        int          // Width times height of the picture the player receives, not of the film.
+	asStored      bool         // The file is sent as it is, with no conversion.
+	upscaled      bool         // True if a re-encode exceeds its source picture's displayed area.
+	sourceCodec   string       // Source video codec name, lowercased when known.
+	sourceBitRate int64        // Source video bitrate in bps when known (0 = unknown).
+	audio         audioQuality // Audio quality the viewer's device actually reproduces.
 }
 
 func deliveredBy(device Device, each candidate) delivered {
 	sent := pictureSent(device, each)
 	film := each.copy.Reading.Picture
 	reencoded := each.conversion != nil && each.conversion.reencoded
+	var sourceCodec string
 	var sourceBitRate int64
 	var upscaled bool
 	if film != nil {
+		sourceCodec = strings.ToLower(film.Codec)
 		sourceBitRate = film.BitRate
 		if reencoded && float64(sent.Width*sent.Height) > displayedArea(*film)+1e-6 {
 			upscaled = true
@@ -38,8 +58,90 @@ func deliveredBy(device Device, each candidate) delivered {
 		pixels:        sent.Width * sent.Height,
 		asStored:      each.conversion == nil,
 		upscaled:      upscaled,
+		sourceCodec:   sourceCodec,
 		sourceBitRate: sourceBitRate,
+		audio:         audioDelivered(each),
 	}
+}
+
+func audioDelivered(each candidate) audioQuality {
+	if each.conversion == nil {
+		track, ok := each.picks.sound(each.version)
+		if !ok || track.ID == "" {
+			return audioQuality{}
+		}
+		return audioQuality{channels: track.Channels, tier: audioTierOf(track)}
+	}
+	sent := each.conversion.sound
+	if sent.Sent == "" && sent.Channels == 0 && each.conversion.soundID == "" {
+		return audioQuality{}
+	}
+	if sent.Sent == "converted" {
+		return audioQuality{channels: sent.Channels, tier: audioLossy}
+	}
+	if idx := slices.IndexFunc(each.version.Tracks, func(t collection.Track) bool { return t.ID == each.conversion.soundID }); idx >= 0 {
+		track := each.version.Tracks[idx]
+		return audioQuality{channels: track.Channels, tier: audioTierOf(track)}
+	}
+	return audioQuality{channels: sent.Channels, tier: audioLossy}
+}
+
+func isImmersiveAudio(track collection.Track) bool {
+	if track.Kind != "audio" {
+		return false
+	}
+	profile := strings.ToLower(track.Profile)
+	return strings.Contains(profile, "dolby atmos") || strings.Contains(profile, "dts:x")
+}
+
+func isLosslessAudio(track collection.Track) bool {
+	if track.Kind != "audio" {
+		return false
+	}
+	codec := strings.ToLower(track.Codec)
+	if codec == "truehd" || codec == "flac" || codec == "alac" || strings.HasPrefix(codec, "pcm_") {
+		return true
+	}
+	return codec == "dts" && strings.Contains(strings.ToLower(track.Profile), "dts-hd ma")
+}
+
+func audioTierOf(track collection.Track) int {
+	switch {
+	case isImmersiveAudio(track):
+		return audioImmersive
+	case isLosslessAudio(track):
+		return audioLossless
+	default:
+		return audioLossy
+	}
+}
+
+func efficientCodec(codec string) bool {
+	return codec == "hevc" || codec == "av1"
+}
+
+// hdrEfficiencyFactor grants a 2x bitrate efficiency allowance only when an
+// HEVC or AV1 HDR source is compared against an untouched copy using a less
+// efficient codec.
+func hdrEfficiencyFactor(reenc, kept delivered) int64 {
+	if efficientCodec(reenc.sourceCodec) && !efficientCodec(kept.sourceCodec) {
+		return 2
+	}
+	return 1
+}
+
+// degradesAudio reports whether choosing reenc over kept materially degrades
+// the audio the viewer's device actually reproduces: losing surround channels
+// (>2ch -> fewer channels) or stepping down from immersive/lossless audio.
+func degradesAudio(reenc, kept delivered) bool {
+	if (kept.audio.channels == 0 && kept.audio.tier == 0) ||
+		(reenc.audio.channels == 0 && reenc.audio.tier == 0) {
+		return false
+	}
+	if kept.audio.channels > 2 && reenc.audio.channels < kept.audio.channels {
+		return true
+	}
+	return kept.audio.tier > reenc.audio.tier
 }
 
 // sameKindCriteria weigh two pictures of the same kind (both untouched or both
@@ -54,26 +156,32 @@ var sameKindCriteria = []struct {
 }
 
 // reencodeBeatsKept reports whether a re-encoded picture delivers materially
-// higher fidelity than an untouched picture, and the fixed reason code for the
-// outcome (always non-empty).
+// higher fidelity than an untouched picture without degrading reproducible
+// audio, and the fixed reason code for the outcome (always non-empty).
 //
 // An upscaled re-encode never beats an untouched picture. When both source
 // video bitrates are known, a weaker source makes the gain uncertain (allowing
-// HEVC/AV1 HDR roughly 2x efficiency over SDR). Otherwise a 10-bit HDR
-// re-encode beats an untouched SDR picture at equal or higher resolution, and
-// a same-range re-encode beats an untouched picture at 4x or more pixel area.
+// a 2x efficiency factor only when an HEVC/AV1 HDR source beats a less
+// efficient codec). Otherwise a 10-bit HDR re-encode beats an untouched SDR
+// picture at equal or higher resolution, and a same-range re-encode beats an
+// untouched picture at 4x or more pixel area. If the upgrade would materially
+// degrade audio the device actually reproduces, the untouched copy is kept.
 func reencodeBeatsKept(reenc, kept delivered) (bool, string) {
 	if reenc.upscaled {
 		return false, "marginal-fidelity"
 	}
 	if reenc.hdr && !kept.hdr {
-		if reenc.sourceBitRate > 0 && kept.sourceBitRate > 0 && reenc.sourceBitRate*2 < kept.sourceBitRate {
+		if reenc.sourceBitRate > 0 && kept.sourceBitRate > 0 &&
+			reenc.sourceBitRate*hdrEfficiencyFactor(reenc, kept) < kept.sourceBitRate {
 			return false, "uncertain-fidelity"
 		}
-		if reenc.pixels >= kept.pixels {
-			return true, "higher-fidelity-reencode"
+		if reenc.pixels < kept.pixels {
+			return false, "marginal-fidelity"
 		}
-		return false, "marginal-fidelity"
+		if degradesAudio(reenc, kept) {
+			return false, "preserves-audio"
+		}
+		return true, "higher-fidelity-reencode"
 	}
 	if !reenc.hdr && kept.hdr {
 		return false, "hdr-before-sdr"
@@ -81,6 +189,9 @@ func reencodeBeatsKept(reenc, kept delivered) (bool, string) {
 	if reenc.pixels >= kept.pixels*materialGainPixels {
 		if reenc.sourceBitRate > 0 && kept.sourceBitRate > 0 && reenc.sourceBitRate < kept.sourceBitRate {
 			return false, "uncertain-fidelity"
+		}
+		if degradesAudio(reenc, kept) {
+			return false, "preserves-audio"
 		}
 		return true, "higher-fidelity-reencode"
 	}
@@ -152,8 +263,9 @@ func firstTrue(left, right bool) int {
 }
 
 // bestPictureFirst lists the candidates that can play, best delivered fidelity
-// first. Sorting untouched and re-encoded candidates separately and merging
-// avoids non-transitive cycles across mixed dynamic-range and resolution pairs.
+// first. Sorting untouched and re-encoded candidates separately and weighing
+// every re-encode against the best untouched copy avoids both non-transitive
+// cycles and a rejected top re-encode masking a qualifying one below it.
 // Versions that tie keep the order the title lists them in.
 func bestPictureFirst(device Device, candidates []candidate) []int {
 	var kept, reencoded []int
@@ -172,16 +284,20 @@ func bestPictureFirst(device Device, candidates []candidate) []int {
 	bySameKind := func(left, right int) int { return deliveries[left].compare(deliveries[right]) }
 	slices.SortStableFunc(kept, bySameKind)
 	slices.SortStableFunc(reencoded, bySameKind)
-	order := make([]int, 0, len(kept)+len(reencoded))
-	for len(kept) > 0 && len(reencoded) > 0 {
-		if beats, _ := reencodeBeatsKept(deliveries[reencoded[0]], deliveries[kept[0]]); beats {
-			order = append(order, reencoded[0])
-			reencoded = reencoded[1:]
+	if len(kept) == 0 {
+		return reencoded
+	}
+	if len(reencoded) == 0 {
+		return kept
+	}
+	var beating, others []int
+	bestKept := deliveries[kept[0]]
+	for _, index := range reencoded {
+		if beats, _ := reencodeBeatsKept(deliveries[index], bestKept); beats {
+			beating = append(beating, index)
 		} else {
-			order = append(order, kept[0])
-			kept = kept[1:]
+			others = append(others, index)
 		}
 	}
-	order = append(order, kept...)
-	return append(order, reencoded...)
+	return slices.Concat(beating, kept, others)
 }

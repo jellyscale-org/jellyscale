@@ -109,20 +109,29 @@ func explanationOf(ctx context.Context, request Request, all []candidate, sent *
 			explained.Evidence = evidenceOf(each)
 			explained.Rejected = seen.rejected(request, each)
 		}
-		if sent != nil && i > 0 && each.refusal == "" {
-			explained.Below = below(request, *sent, each)
+		if sent != nil && i > 0 {
+			explained.Below = seen.below(request, *sent, each)
 		}
 		explanation.Versions = append(explanation.Versions, explained)
 	}
 	return explanation
 }
 
-// below is why a version that can play ranks under the one sent.
-func below(request Request, sent, other candidate) string {
+// below is why a version that can play (or stepped down past a capacity-refused
+// re-encode that would have beaten the sent untouched copy) ranks under the one
+// sent.
+func (seen *notes) below(request Request, sent, other candidate) string {
+	if other.refusal != "" {
+		return ""
+	}
 	if strings.EqualFold(sent.version.ID, request.VersionID) {
 		return "another-version-asked"
 	}
-	return cmp.Or(deliveredBy(request.Device, sent).decidedBy(deliveredBy(request.Device, other)), "listed-later")
+	sentDelivered := deliveredBy(request.Device, sent)
+	if sentDelivered.kept && seen.refusedBeating(other.version.ID, sentDelivered) {
+		return "unsustainable-reencode"
+	}
+	return cmp.Or(sentDelivered.decidedBy(deliveredBy(request.Device, other)), "listed-later")
 }
 
 // wayName is the way a version is sent: as the file, or by the conversion.
@@ -292,7 +301,7 @@ func (seen *notes) delivery(request Request, sent candidate, all []candidate, st
 	left := slices.DeleteFunc(plan.options, func(option deliveryOption) bool { return rankOfOption(option).compare(sends) < 0 })
 	ranked := rankedBecause(left)
 	if request.RenditionID == nil && !strings.EqualFold(sent.version.ID, request.VersionID) {
-		if across := versionRanked(request, sent, all); across != "" {
+		if across := seen.versionRanked(request, sent, all); across != "" {
 			ranked = across
 		}
 	}
@@ -330,20 +339,21 @@ func (seen *notes) delivery(request Request, sent candidate, all []candidate, st
 	return delivery
 }
 
-// versionRanked names the fidelity or sustainability reason when automatic
-// selection weighed an untouched picture against a re-encode of another
-// version, or "" to keep the winning version's own option ranking.
-func versionRanked(request Request, sent candidate, all []candidate) string {
+// versionRanked names the fidelity, audio-preservation, or sustainability
+// reason when automatic selection weighed an untouched picture against a
+// re-encode of another version, or "" to keep the winning version's own option
+// ranking.
+func (seen *notes) versionRanked(request Request, sent candidate, all []candidate) string {
 	sentDelivered := deliveredBy(request.Device, sent)
 	if sentDelivered.kept {
 		for _, other := range all {
 			if other.version.ID == sent.version.ID || other.copy.ID == "" {
 				continue
 			}
-			if other.refusal != MachinesBusy && other.refusal != MachinesTooSlow && other.refusal != CannotConvertNow {
-				continue
+			if seen.refusedBeating(other.version.ID, sentDelivered) {
+				return "unsustainable-reencode"
 			}
-			if other.conversion == nil || !other.conversion.reencoded {
+			if !isCapacityRefusal(other.refusal) || other.conversion == nil || !other.conversion.reencoded {
 				continue
 			}
 			if beats, _ := reencodeBeatsKept(deliveredBy(request.Device, other), sentDelivered); beats {
@@ -360,7 +370,7 @@ func versionRanked(request Request, sent candidate, all []candidate) string {
 			continue
 		}
 		switch reason := sentDelivered.decidedBy(otherDelivered); reason {
-		case "higher-fidelity-reencode", "marginal-fidelity", "uncertain-fidelity":
+		case "higher-fidelity-reencode", "marginal-fidelity", "uncertain-fidelity", "preserves-audio":
 			return reason
 		}
 	}
