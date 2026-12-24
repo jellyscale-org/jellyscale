@@ -10,7 +10,6 @@ package media
 import (
 	"encoding/json"
 	"io"
-	"slices"
 	"strings"
 	"unicode"
 )
@@ -159,44 +158,60 @@ func TitleFlags(title string) (commentary, audioDescription bool) {
 }
 
 // IsSDHTitle reports whether a subtitle track title names SDH as its own word,
-// for files that give no hearing-impaired disposition flag for it.
+// excluding negated forms such as "non-SDH", "no SDH", or "without SDH", for
+// files that give no hearing-impaired disposition flag for it.
 func IsSDHTitle(title string) bool {
-	return slices.ContainsFunc(strings.FieldsFunc(title, func(r rune) bool {
+	words := strings.FieldsFunc(title, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), func(word string) bool {
-		return strings.EqualFold(word, "sdh")
 	})
+	for i, word := range words {
+		if !strings.EqualFold(word, "sdh") {
+			continue
+		}
+		if i > 0 {
+			prev := strings.ToLower(words[i-1])
+			if prev == "non" || prev == "no" || prev == "without" {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // Track is one stored audio or subtitle track of a reading: inside a film, or
 // from a file beside it.
 type Track struct {
-	Index            int    `json:"index"`
-	Kind             string `json:"kind"`
-	Codec            string `json:"codec,omitempty"`
-	Profile          string `json:"profile,omitempty"`
-	Language         string `json:"language,omitempty"`
-	Title            string `json:"title,omitempty"`
-	Channels         int    `json:"channels,omitempty"`
-	SampleRate       int    `json:"sampleRate,omitempty"`
-	BitRate          int64  `json:"bitrate,omitempty"`
-	Width            int    `json:"width,omitempty"`
-	Height           int    `json:"height,omitempty"`
-	Text             bool   `json:"text,omitempty"`
-	Image            bool   `json:"image,omitempty"`
-	Default          bool   `json:"default,omitempty"`
-	Forced           bool   `json:"forced,omitempty"`
-	HearingImpaired  bool   `json:"hearingImpaired,omitempty"`
-	AudioDescription bool   `json:"audioDescription,omitempty"`
-	Commentary       bool   `json:"commentary,omitempty"`
-	Beside           bool   `json:"beside,omitempty"`
-	Key              string `json:"key,omitempty"`
-	Version          string `json:"version,omitempty"`
-	PartnerKey       string `json:"partnerKey,omitempty"`
-	PartnerVersion   string `json:"partnerVersion,omitempty"`
-	Fingerprint      string `json:"fingerprint,omitempty"`
-	PairPosition     int    `json:"pairPosition,omitempty"`
-	Unreadable       bool   `json:"unreadable,omitempty"`
+	Index           int    `json:"index"`
+	Kind            string `json:"kind"`
+	Codec           string `json:"codec,omitempty"`
+	Profile         string `json:"profile,omitempty"`
+	Language        string `json:"language,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Channels        int    `json:"channels,omitempty"`
+	SampleRate      int    `json:"sampleRate,omitempty"`
+	BitRate         int64  `json:"bitrate,omitempty"`
+	Width           int    `json:"width,omitempty"`
+	Height          int    `json:"height,omitempty"`
+	Text            bool   `json:"text,omitempty"`
+	Image           bool   `json:"image,omitempty"`
+	Default         bool   `json:"default,omitempty"`
+	Forced          bool   `json:"forced,omitempty"`
+	HearingImpaired bool   `json:"hearingImpaired,omitempty"`
+	// HearingImpairedFromTitle records SDH inferred from a subtitle's title or
+	// container name tag (such as MP4/MOV tags.name). Keeping it separate from
+	// HearingImpaired preserves the container disposition flag and track IDs.
+	HearingImpairedFromTitle bool   `json:"hearingImpairedFromTitle,omitempty"`
+	AudioDescription         bool   `json:"audioDescription,omitempty"`
+	Commentary               bool   `json:"commentary,omitempty"`
+	Beside                   bool   `json:"beside,omitempty"`
+	Key                      string `json:"key,omitempty"`
+	Version                  string `json:"version,omitempty"`
+	PartnerKey               string `json:"partnerKey,omitempty"`
+	PartnerVersion           string `json:"partnerVersion,omitempty"`
+	Fingerprint              string `json:"fingerprint,omitempty"`
+	PairPosition             int    `json:"pairPosition,omitempty"`
+	Unreadable               bool   `json:"unreadable,omitempty"`
 	// Original is what the film's own Matroska file says of a sound track: true
 	// when it marks it as in the original language, false when it marks it a dub,
 	// nil when it says nothing. Only the file's mark is kept: what follows from it

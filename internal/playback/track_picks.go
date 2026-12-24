@@ -242,20 +242,26 @@ func preferredSubtitle(device Device, version collection.Version, defaultAudioID
 	return track, webVTT, true
 }
 
-// languagePriority prefers an exact language to one that shares its base, and a
-// full subtitle to a forced or hearing-impaired one. Lower is better; the first
-// declared track wins a tie.
+// languagePriority prefers an exact language to one that shares its base, and
+// within each language tier prefers a plain full subtitle, then a
+// hearing-impaired full subtitle, then a forced subtitle. Lower is better; the
+// first declared track wins a tie.
 func languagePriority(track collection.Track, wanted string) (int, bool) {
 	priority := 0
 	switch {
 	case wanted != "" && track.Language == wanted:
 	case wanted != "" && track.Language != "" && baseLanguage(track.Language) == baseLanguage(wanted):
-		priority = 2
+		priority = 3
 	default:
 		return 0, false
 	}
-	if track.Kind == "subtitle" && (track.Forced || track.HearingImpaired || media.IsSDHTitle(track.Title)) {
-		priority++
+	if track.Kind == "subtitle" {
+		switch {
+		case track.Forced:
+			priority += 2
+		case track.HearingImpaired:
+			priority++
+		}
 	}
 	return priority, true
 }

@@ -7,7 +7,7 @@ import (
 	"jellyscale/internal/media"
 )
 
-func TestReadVersionDerivesSDHFromSubtitleTitle(t *testing.T) {
+func TestReadVersionDerivesSDHFromSubtitleTitleAndNameFlag(t *testing.T) {
 	cases := []struct {
 		name  string
 		track media.Track
@@ -20,6 +20,10 @@ func TestReadVersionDerivesSDHFromSubtitleTitle(t *testing.T) {
 		{"hyphenated SDH", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English - SDH"}, true},
 		{"leading SDH", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "SDH English"}, true},
 		{"lowercase underscore SDH", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "english_sdh"}, true},
+		{"name-derived flag without title", media.Track{Kind: "subtitle", Codec: "mov_text", Text: true, Language: "eng", HearingImpairedFromTitle: true}, true},
+		{"negated non-SDH", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English (non-SDH)"}, false},
+		{"negated no SDH", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "no SDH"}, false},
+		{"negated without SDH", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "without SDH"}, false},
 		{"substring false positive", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "asdh"}, false},
 		{"flagged non-SDH title", media.Track{Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English", HearingImpaired: true}, true},
 		{"audio track titled SDH", media.Track{Kind: "audio", Codec: "aac", Language: "eng", Title: "SDH"}, false},
@@ -44,38 +48,31 @@ func TestReadVersionDerivesSDHFromSubtitleTitle(t *testing.T) {
 	}
 }
 
-func TestSameTrackListNormalizesSDHTitle(t *testing.T) {
+func TestSameTrackListIgnoresHearingImpairedFromTitle(t *testing.T) {
 	before := media.Reading{Tracks: []media.Track{
-		{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English (SDH)", HearingImpaired: false},
+		{Index: 1, Kind: "subtitle", Codec: "mov_text", Text: true, Language: "eng", Title: "", HearingImpaired: false, HearingImpairedFromTitle: false},
 	}}
 	after := media.Reading{Tracks: []media.Track{
-		{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English (SDH)", HearingImpaired: true},
+		{Index: 1, Kind: "subtitle", Codec: "mov_text", Text: true, Language: "eng", Title: "", HearingImpaired: false, HearingImpairedFromTitle: true},
 	}}
 	if !sameTrackList(before, after) {
-		t.Errorf("sameTrackList returned false when only the SDH title's stored HearingImpaired flag was filled in")
+		t.Errorf("sameTrackList returned false when only HearingImpairedFromTitle changed")
+	}
+
+	containerFlagChanged := media.Reading{Tracks: []media.Track{
+		{Index: 1, Kind: "subtitle", Codec: "mov_text", Text: true, Language: "eng", Title: "", HearingImpaired: true, HearingImpairedFromTitle: true},
+	}}
+	if sameTrackList(before, containerFlagChanged) {
+		t.Errorf("sameTrackList returned true when the container HearingImpaired disposition flag changed")
 	}
 
 	titleChanged := media.Reading{Tracks: []media.Track{
+		{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English (SDH)", HearingImpaired: false},
+	}}
+	plain := media.Reading{Tracks: []media.Track{
 		{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English", HearingImpaired: false},
 	}}
-	if sameTrackList(titleChanged, after) {
+	if sameTrackList(plain, titleChanged) {
 		t.Errorf("sameTrackList returned true when track title changed from plain to SDH")
-	}
-
-	nonSDHFlagChanged := media.Reading{Tracks: []media.Track{
-		{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English", HearingImpaired: true},
-	}}
-	if sameTrackList(titleChanged, nonSDHFlagChanged) {
-		t.Errorf("sameTrackList returned true when a non-SDH subtitle's HearingImpaired flag changed")
-	}
-
-	audioBefore := media.Reading{Tracks: []media.Track{
-		{Index: 1, Kind: "audio", Codec: "aac", Language: "eng", Title: "SDH", HearingImpaired: false},
-	}}
-	audioAfter := media.Reading{Tracks: []media.Track{
-		{Index: 1, Kind: "audio", Codec: "aac", Language: "eng", Title: "SDH", HearingImpaired: true},
-	}}
-	if sameTrackList(audioBefore, audioAfter) {
-		t.Errorf("sameTrackList returned true when an audio track's HearingImpaired flag changed")
 	}
 }

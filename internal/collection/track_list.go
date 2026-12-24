@@ -19,12 +19,9 @@ type listedTrack struct {
 func listedTracks(reading media.Reading) []listedTrack {
 	var listed []listedTrack
 	for _, track := range reading.Tracks {
-		// Normalize SDH titles so filling hearingImpaired on a reread of an
-		// already-stored row preserves the track's identity.
-		hearingImpaired := track.HearingImpaired || (track.Kind == "subtitle" && media.IsSDHTitle(track.Title))
 		listed = append(listed, listedTrack{
 			kind: track.Kind, codec: track.Codec, language: track.Language, title: track.Title, index: track.Index,
-			isDefault: track.Default, forced: track.Forced, hearingImpaired: hearingImpaired,
+			isDefault: track.Default, forced: track.Forced, hearingImpaired: track.HearingImpaired,
 			audioDescription: track.AudioDescription, commentary: track.Commentary,
 			beside: track.Beside, pairPosition: track.PairPosition,
 		})

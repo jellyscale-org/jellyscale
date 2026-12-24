@@ -97,6 +97,13 @@ func TestIsSDHTitle(t *testing.T) {
 		{"mysdh", false},
 		{"éSDH", false},
 		{"SDHñ", false},
+		{"English (non-SDH)", false},
+		{"[Non-SDH]", false},
+		{"Non SDH", false},
+		{"no SDH", false},
+		{"without SDH", false},
+		{"non\u2013SDH", false},
+		{"English (non-SDH) (SDH)", true},
 	}
 	for _, tc := range cases {
 		if got := IsSDHTitle(tc.title); got != tc.want {
