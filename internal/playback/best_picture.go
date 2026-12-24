@@ -21,6 +21,8 @@ const (
 )
 
 type audioQuality struct {
+	present  bool // True when a real audio track is delivered.
+	silent   bool // True when a conversion carries no audio track at all.
 	channels int
 	tier     int
 }
@@ -28,14 +30,16 @@ type audioQuality struct {
 // delivered is the picture (and reproducible audio) a candidate would send the
 // player, as Play weighs the title's versions against each other.
 type delivered struct {
-	kept          bool         // The film's own picture, as the file or copied into an HLS stream.
-	hdr           bool         // The player is shown HDR, including a 10-bit HDR re-encode.
-	pixels        int          // Width times height of the picture the player receives, not of the film.
-	asStored      bool         // The file is sent as it is, with no conversion.
-	upscaled      bool         // True if a re-encode exceeds its source picture's displayed area.
-	sourceCodec   string       // Source video codec name, lowercased when known.
-	sourceBitRate int64        // Source video bitrate in bps when known (0 = unknown).
-	audio         audioQuality // Audio quality the viewer's device actually reproduces.
+	kept            bool         // The film's own picture, as the file or copied into an HLS stream.
+	hdr             bool         // The player is shown HDR, including a 10-bit HDR re-encode.
+	pixels          int          // Width times height of the picture the player receives, not of the film.
+	asStored        bool         // The file is sent as it is, with no conversion.
+	upscaled        bool         // True if a re-encode exceeds its source picture's displayed area.
+	sourceCodec     string       // Source video codec name, lowercased when known.
+	sourceBitRate   int64        // Source video bitrate in bps when known (0 = unknown).
+	audio           audioQuality // Audio quality the viewer's device actually reproduces.
+	audioHintMet    bool         // True when preferredAudioLanguage matched on this candidate.
+	subtitleHintMet bool         // True when preferredSubtitleLanguage matched on this candidate.
 }
 
 func deliveredBy(device Device, each candidate) delivered {
@@ -53,14 +57,16 @@ func deliveredBy(device Device, each candidate) delivered {
 		}
 	}
 	return delivered{
-		kept:          !reencoded,
-		hdr:           sent.Shown != "sdr",
-		pixels:        sent.Width * sent.Height,
-		asStored:      each.conversion == nil,
-		upscaled:      upscaled,
-		sourceCodec:   sourceCodec,
-		sourceBitRate: sourceBitRate,
-		audio:         audioDelivered(each),
+		kept:            !reencoded,
+		hdr:             sent.Shown != "sdr",
+		pixels:          sent.Width * sent.Height,
+		asStored:        each.conversion == nil,
+		upscaled:        upscaled,
+		sourceCodec:     sourceCodec,
+		sourceBitRate:   sourceBitRate,
+		audio:           audioDelivered(each),
+		audioHintMet:    each.hintAudio,
+		subtitleHintMet: each.hintSubtitle,
 	}
 }
 
@@ -70,20 +76,24 @@ func audioDelivered(each candidate) audioQuality {
 		if !ok || track.ID == "" {
 			return audioQuality{}
 		}
-		return audioQuality{channels: track.Channels, tier: audioTierOf(track)}
+		return audioQuality{present: true, channels: track.Channels, tier: audioTierOf(track)}
 	}
 	sent := each.conversion.sound
 	if sent.Sent == "" && sent.Channels == 0 && each.conversion.soundID == "" {
+		// Synthetic picture-only fixtures leave sound completely zeroed.
 		return audioQuality{}
 	}
+	if each.conversion.soundID == "" && sent.Channels == 0 {
+		return audioQuality{silent: true}
+	}
 	if sent.Sent == "converted" {
-		return audioQuality{channels: sent.Channels, tier: audioLossy}
+		return audioQuality{present: true, channels: sent.Channels, tier: audioLossy}
 	}
 	if idx := slices.IndexFunc(each.version.Tracks, func(t collection.Track) bool { return t.ID == each.conversion.soundID }); idx >= 0 {
 		track := each.version.Tracks[idx]
-		return audioQuality{channels: track.Channels, tier: audioTierOf(track)}
+		return audioQuality{present: true, channels: track.Channels, tier: audioTierOf(track)}
 	}
-	return audioQuality{channels: sent.Channels, tier: audioLossy}
+	return audioQuality{present: true, channels: sent.Channels, tier: audioLossy}
 }
 
 func isImmersiveAudio(track collection.Track) bool {
@@ -131,11 +141,17 @@ func hdrEfficiencyFactor(reenc, kept delivered) int64 {
 }
 
 // degradesAudio reports whether choosing reenc over kept materially degrades
-// the audio the viewer's device actually reproduces: losing surround channels
-// (>2ch -> fewer channels) or stepping down from immersive/lossless audio.
+// the audio the viewer's device actually reproduces: dropping audio altogether
+// (silent re-encode vs copy with sound), losing surround channels (>2ch -> fewer
+// channels), or stepping down from immersive/lossless audio.
 func degradesAudio(reenc, kept delivered) bool {
-	if (kept.audio.channels == 0 && kept.audio.tier == 0) ||
-		(reenc.audio.channels == 0 && reenc.audio.tier == 0) {
+	if !kept.audio.present {
+		return false
+	}
+	if reenc.audio.silent {
+		return true
+	}
+	if !reenc.audio.present {
 		return false
 	}
 	if kept.audio.channels > 2 && reenc.audio.channels < kept.audio.channels {
@@ -181,6 +197,9 @@ func reencodeBeatsKept(reenc, kept delivered) (bool, string) {
 		if degradesAudio(reenc, kept) {
 			return false, "preserves-audio"
 		}
+		if (kept.audioHintMet && !reenc.audioHintMet) || (kept.subtitleHintMet && !reenc.subtitleHintMet) {
+			return false, "preserves-language"
+		}
 		return true, "higher-fidelity-reencode"
 	}
 	if !reenc.hdr && kept.hdr {
@@ -192,6 +211,9 @@ func reencodeBeatsKept(reenc, kept delivered) (bool, string) {
 		}
 		if degradesAudio(reenc, kept) {
 			return false, "preserves-audio"
+		}
+		if (kept.audioHintMet && !reenc.audioHintMet) || (kept.subtitleHintMet && !reenc.subtitleHintMet) {
+			return false, "preserves-language"
 		}
 		return true, "higher-fidelity-reencode"
 	}

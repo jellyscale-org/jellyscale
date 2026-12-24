@@ -370,7 +370,7 @@ func (seen *notes) versionRanked(request Request, sent candidate, all []candidat
 			continue
 		}
 		switch reason := sentDelivered.decidedBy(otherDelivered); reason {
-		case "higher-fidelity-reencode", "marginal-fidelity", "uncertain-fidelity", "preserves-audio":
+		case "higher-fidelity-reencode", "marginal-fidelity", "uncertain-fidelity", "preserves-audio", "preserves-language":
 			return reason
 		}
 	}

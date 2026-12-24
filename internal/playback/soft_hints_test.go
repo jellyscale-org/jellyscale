@@ -320,3 +320,33 @@ func TestHintSubtitleSkipsUnplayableTextWhenAppRefusesWebVTT(t *testing.T) {
 		t.Errorf("the Play answer selected %q, want list.5", started.SelectedSubtitleTrackID)
 	}
 }
+
+// On a converted candidate, soft hints skip commentary audio and derived
+// subtitles and never override an explicit audio pick.
+func TestConvertedSoftHintsSkipSpecialAndDerivedAndRespectExplicitPicks(t *testing.T) {
+	request, each := softFixture()
+	each.conversion = &conversion{reencoded: true}
+	each.version.Tracks = append(each.version.Tracks, collection.Track{
+		ID: "list.derived", Kind: "subtitle", Codec: "webvtt", Text: true, Language: "deu", Derived: true,
+	})
+	request.PreferredAudioLanguage = "deu"    // only matches commentary list.5
+	request.PreferredSubtitleLanguage = "deu" // only matches derived list.derived
+	softPicks(request, &each)
+	if each.picks.audio.ID != "" || each.hintAudio {
+		t.Errorf("converted audio hint picked commentary track %q (hintAudio=%v)", each.picks.audio.ID, each.hintAudio)
+	}
+	if each.picks.subtitle.ID != "" || each.hintSubtitle {
+		t.Errorf("converted subtitle hint picked derived track %q (hintSubtitle=%v)", each.picks.subtitle.ID, each.hintSubtitle)
+	}
+
+	explicit := "list.0"
+	request.AudioTrackID = &explicit
+	request.PreferredAudioLanguage = "fra"
+	request.PreferredSubtitleLanguage = ""
+	each.picks.audio = each.version.Tracks[0]
+	each.hintAudio = false
+	softPicks(request, &each)
+	if each.picks.audio.ID != "list.0" || each.hintAudio {
+		t.Errorf("converted audio hint overrode explicit pick: got %q (hintAudio=%v)", each.picks.audio.ID, each.hintAudio)
+	}
+}

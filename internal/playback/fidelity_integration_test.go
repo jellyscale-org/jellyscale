@@ -9,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // seedReencodeOnlyVersion seeds a copy in an MKV container with no keyframe
@@ -328,7 +330,7 @@ func TestAutomaticPickStepsDownBeforeFallingBackToUntouched(t *testing.T) {
 	}
 }
 
-// B3: when worker cores are too low to hold 4K/1440p/1080p HDR10 and
+// When worker cores are too low to hold 4K/1440p/1080p HDR10 and
 // advanceFallback steps down to 1080p SDR, the untouched 1080p SDR copy wins
 // and the explanation still records unsustainable-reencode (never kept-picture).
 func TestAutomaticPickPreservesUnsustainableReencodeAfterStepDown(t *testing.T) {
@@ -364,7 +366,7 @@ func TestAutomaticPickPreservesUnsustainableReencodeAfterStepDown(t *testing.T) 
 	}
 }
 
-// B4: preferredAudioLanguage and preferredSubtitleLanguage are honored when
+// preferredAudioLanguage and preferredSubtitleLanguage are honored when
 // automatic Play upgrades an untouched file to a 4K HDR10 re-encode.
 func TestAutomaticUpgradeHonorsPreferredLanguageHints(t *testing.T) {
 	pool := ownPlaybackPool(t)
@@ -415,9 +417,240 @@ func TestAutomaticUpgradeHonorsPreferredLanguageHints(t *testing.T) {
 	if started.SelectedSubtitleTrackID != wantSub {
 		t.Errorf("selected subtitle = %q, want jpn track %q", started.SelectedSubtitleTrackID, wantSub)
 	}
+	var gotWebVTT bool
+	for _, sub := range started.Subtitles {
+		if sub.TrackID == wantSub && sub.Delivery == "webvtt" {
+			gotWebVTT = true
+		}
+	}
+	if !gotWebVTT {
+		t.Errorf("hinted subtitle %q was not offered as webvtt: %+v", wantSub, started.Subtitles)
+	}
 }
 
-// N2: a 5.1-capable device keeps untouched 5.1 E-AC-3 rather than upgrading to
+// Explicit renditionId with preferredAudioLanguage selects and muxes the same
+// audio track in the stored plan (never reporting jpn while muxing eng).
+func TestExplicitRenditionHonorsPreferredAudioLanguageInMuxedStream(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	engAudio := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	jpnAudio := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn"}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, versions := seedFilm(t, pool, hdr4k, engAudio, jpnAudio)
+	var wantAudio string
+	for _, tr := range versions[0].Tracks {
+		if tr.Kind == "audio" && tr.Language == "jpn" {
+			wantAudio = tr.ID
+		}
+	}
+	if wantAudio == "" {
+		t.Fatalf("missing jpn track: %+v", versions[0].Tracks)
+	}
+	rendID := "re-encoded-hevc-hdr10-1920x1080"
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+
+	started, err := service.Start(ctx, who, Request{
+		TitleID: title, Versions: versions, VersionID: versions[0].ID,
+		RenditionID: &rendID, Device: hdr4KClient(),
+		PreferredAudioLanguage: "jpn",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.SelectedAudioTrackID != wantAudio {
+		t.Fatalf("selected audio = %q, want jpn track %q", started.SelectedAudioTrackID, wantAudio)
+	}
+	var audioIndex int
+	if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'p'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
+		t.Fatal(err)
+	}
+	if audioIndex != jpnAudio.Index {
+		t.Errorf("muxed spec AudioIndex = %d, want jpn stream index %d", audioIndex, jpnAudio.Index)
+	}
+}
+
+// Optional automatic upgrades are skipped with preserves-language when the
+// untouched copy honors preferredAudioLanguage or preferredSubtitleLanguage and
+// the re-encode candidate lacks a matching track; explicit versionId still wins.
+func TestAutomaticUpgradePreservesPreferredLanguage(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	engAudio := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	jpnAudio := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn"}
+	jpnSub := media.Track{Index: 3, Kind: "subtitle", Codec: "subrip", Text: true, Language: "jpn"}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, _ := seedFilm(t, pool, seededPicture, engAudio, jpnAudio, jpnSub)
+	keptID := mustVersions(t, pool, title)[0]
+	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, engAudio)
+	versions := versionsOf(t, pool, title, 2)
+	service := explainService(pool)
+	service.WorkerAlive = func(context.Context) (bool, error) { return true, nil }
+	who := seedViewer(t, pool)
+	device := hdr4KClient()
+	device.File.Subtitles = []string{"subrip"}
+
+	t.Run("audio hint kept on untouched copy", func(t *testing.T) {
+		started, err := service.Start(ctx, who, Request{
+			TitleID: title, Versions: versions, Device: device, PreferredAudioLanguage: "jpn",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started.VersionID != keptID || started.Delivery != "file" {
+			t.Fatalf("chose %s (%s), want untouched %s (file)", started.VersionID, started.Delivery, keptID)
+		}
+		explained, _ := keptExplanation(t, pool, started.ID)
+		if explained.Delivery == nil || explained.Delivery.Ranked != "preserves-language" {
+			t.Errorf("delivery = %+v, want ranked=preserves-language", explained.Delivery)
+		}
+		if other, ok := findVersionExplained(explained, hdrID); !ok || other.Below != "preserves-language" {
+			t.Errorf("HDR explained = %+v, want below=preserves-language", other)
+		}
+	})
+
+	t.Run("subtitle hint kept on untouched copy", func(t *testing.T) {
+		started, err := service.Start(ctx, who, Request{
+			TitleID: title, Versions: versions, Device: device, PreferredSubtitleLanguage: "jpn",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started.VersionID != keptID || started.Delivery != "file" {
+			t.Fatalf("chose %s (%s), want untouched %s (file)", started.VersionID, started.Delivery, keptID)
+		}
+		explained, _ := keptExplanation(t, pool, started.ID)
+		if explained.Delivery == nil || explained.Delivery.Ranked != "preserves-language" {
+			t.Errorf("delivery = %+v, want ranked=preserves-language", explained.Delivery)
+		}
+		if other, ok := findVersionExplained(explained, hdrID); !ok || other.Below != "preserves-language" {
+			t.Errorf("HDR explained = %+v, want below=preserves-language", other)
+		}
+	})
+
+	t.Run("explicit version still plays HDR without jpn", func(t *testing.T) {
+		started, err := service.Start(ctx, who, Request{
+			TitleID: title, Versions: versions, VersionID: hdrID, Device: device, PreferredAudioLanguage: "jpn",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started.VersionID != hdrID || started.Picture.Shown != "hdr10" {
+			t.Errorf("explicit version chose %s (%s), want HDR10 %s", started.VersionID, started.Picture.Shown, hdrID)
+		}
+	})
+}
+
+// When capacity refuses an HDR10 re-encode and advancePreparedReady falls back
+// to a ready whole prepared 1080p SDR rendition that loses to an untouched 1080p
+// SDR copy, the explanation still records unsustainable-reencode.
+func TestAutomaticPickPreservesUnsustainableReencodeOnPreparedSDRFallback(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, "UPDATE transcode_nodes SET slots = 1, cores = 64"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, worker, lease_expires_at, start_segment, next_segment, output_version, state, cost, memory, scratch)
+		VALUES ('busy-job', '{}', 'busy-owner', 'worker-1', now() + interval '1 minute', 0, 1, $1, 'running', 63, 1, 1)`, spec.OutputVersion); err != nil {
+		t.Fatal(err)
+	}
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, _ := seedFilm(t, pool, seededPicture, stereo)
+	keptID := mustVersions(t, pool, title)[0]
+	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, stereo)
+	versions := versionsOf(t, pool, title, 2)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hdrCopy collection.Copy
+	var hdrVer collection.Version
+	for _, c := range copies {
+		if c.VersionID == hdrID {
+			hdrCopy = c
+		}
+	}
+	for _, v := range versions {
+		if v.ID == hdrID {
+			hdrVer = v
+		}
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, hdrID, hdrCopy.Reading.Picture, hdrVer.LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preparedSDR, ok := transcode.PreparedSpec(hdrID, hdrCopy, length, measured)
+	if !ok {
+		t.Fatal("missing prepared SDR spec for HDR version")
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, 's', 0, 1, 1, now(), now())`, preparedSDR.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+
+	started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdr4KClient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.VersionID != keptID || started.Delivery != "file" {
+		t.Fatalf("chose %s (%s), want untouched %s (file)", started.VersionID, started.Delivery, keptID)
+	}
+	explained, _ := keptExplanation(t, pool, started.ID)
+	if explained.Delivery == nil || explained.Delivery.Ranked != "unsustainable-reencode" {
+		t.Errorf("delivery = %+v, want ranked=unsustainable-reencode", explained.Delivery)
+	}
+	if other, ok := findVersionExplained(explained, hdrID); !ok || other.Below != "unsustainable-reencode" {
+		t.Errorf("HDR explained = %+v, want below=unsustainable-reencode", other)
+	}
+}
+
+// When a hinted audio track cannot be played over HLS after conversion, Play
+// retries without the audio hint instead of refusing TrackUnavailable.
+func TestSoftAudioHintRetriesWithoutHintWhenUnplayableOverHLS(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	engAudio := media.Track{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, SampleRate: 48000, BitRate: 640000, Language: "eng", Default: true}
+	jpnAudio := media.Track{Index: 2, Kind: "audio", Codec: "dts", Channels: 6, SampleRate: 48000, Language: "jpn"}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, versions := seedFilm(t, pool, hdr4k, engAudio, jpnAudio)
+	if _, err := pool.Exec(ctx, `UPDATE readings SET container = 'mkv', keyframe_state = 'none', keyframes = '{}' WHERE id = $1::uuid`, versions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	// Device declares E-AC-3 5.1 only over HLS (no AAC): default eng copies
+	// cleanly, while hinted jpn (DTS) converts to stereo AAC which HLS rejects.
+	device := hdr4KClient()
+	device.HLS = &HLSCapability{
+		Video: device.Video,
+		Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}},
+	}
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	started, err := service.Start(ctx, who, Request{
+		TitleID: title, Versions: versions, Device: device, PreferredAudioLanguage: "jpn",
+	})
+	if err != nil {
+		t.Fatalf("Play refused a soft audio hint instead of retrying default: %v", err)
+	}
+	if started.VersionID != versions[0].ID || started.Delivery != "hls" {
+		t.Fatalf("got %s (%s), want %s (hls)", started.VersionID, started.Delivery, versions[0].ID)
+	}
+	if started.SelectedAudioTrackID != "" {
+		t.Errorf("unplayable jpn hint remained selected: %q", started.SelectedAudioTrackID)
+	}
+}
+
+// A 5.1-capable device keeps untouched 5.1 E-AC-3 rather than upgrading to
 // a 4K HDR10 re-encode whose audio is downgraded to stereo AAC, while a
 // stereo-only device still takes the 4K HDR10 upgrade.
 func TestAutomaticPickPreservesReproducibleAudio(t *testing.T) {
@@ -464,7 +697,7 @@ func TestAutomaticPickPreservesReproducibleAudio(t *testing.T) {
 	}
 }
 
-// N4: when a direct file can start immediately, Play does not wait on joining
+// When a direct file can start immediately, Play does not wait on joining
 // worker capacity just to attempt an optional fidelity upgrade.
 func TestAutomaticPickDoesNotWaitOnJoiningCapacityForOptionalUpgrade(t *testing.T) {
 	pool := ownPlaybackPool(t)

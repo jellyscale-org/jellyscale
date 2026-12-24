@@ -56,6 +56,7 @@ func softPicks(request Request, each *candidate) {
 			picks.audio = track
 			if hintFits(request, trial, &picks) {
 				trial.picks = picks
+				trial.hintAudio = true
 			}
 		}
 	}
@@ -65,6 +66,7 @@ func softPicks(request Request, each *candidate) {
 			picks.subtitle = track
 			if hintFits(request, trial, &picks) {
 				trial.picks = picks
+				trial.hintSubtitle = true
 				if webVTT {
 					offered := trial
 					offered.offerWebVTT()
@@ -91,6 +93,7 @@ func softPicksConverted(request Request, each *candidate) {
 			picks.audio = track
 			if picks.bind(trial.copy) {
 				trial.picks = picks
+				trial.hintAudio = true
 			}
 		}
 	}
@@ -100,6 +103,7 @@ func softPicksConverted(request Request, each *candidate) {
 			picks.subtitle = track
 			if picks.bind(trial.copy) {
 				trial.picks = picks
+				trial.hintSubtitle = true
 				if webVTT {
 					offered := trial
 					offered.offerWebVTT()
@@ -369,4 +373,5 @@ func (each *candidate) clearHintSubtitle() {
 	each.picks.subtitleStream = media.Track{}
 	each.webVTT = nil
 	each.hintWebVTT = false
+	each.hintSubtitle = false
 }

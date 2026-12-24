@@ -268,6 +268,34 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 					SoundSent{}, ""),
 			},
 			[]int{1, 0}, "preserves-audio"},
+		{"E-AC-3 Atmos untouched beats 4K HDR10 re-encode with plain 5.1 E-AC-3",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{Sent: "as-it-is", Codec: "eac3", Channels: 6}, "a2"),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "preserves-audio"},
+		{"DTS:X untouched beats 4K HDR10 re-encode with lossy 5.1 E-AC-3",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160),
+					[]collection.Track{{ID: "a2", Kind: "audio", Codec: "eac3", Channels: 6, Default: true}},
+					SoundSent{Sent: "as-it-is", Codec: "eac3", Channels: 6}, "a2"),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "dts", Profile: "DTS-HD MA + DTS:X", Channels: 8, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "preserves-audio"},
+		{"silent 4K HDR10 re-encode loses to untouched copy with audio",
+			[]candidate{
+				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160), nil, SoundSent{Sent: "as-it-is"}, ""),
+				withAudio(playsAsItIs(sdr1080, "sdr"),
+					[]collection.Track{{ID: "a1", Kind: "audio", Codec: "aac", Channels: 2, Default: true}},
+					SoundSent{}, ""),
+			},
+			[]int{1, 0}, "preserves-audio"},
 		{"marginal picture downgrade reports marginal-fidelity rather than preserves-audio",
 			[]candidate{
 				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1280, 720),
@@ -319,7 +347,7 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 		}
 	}
 
-	// B1: a starved 4K HDR10 re-encode sorting ahead of a healthy 1080p HDR10
+	// A starved 4K HDR10 re-encode sorting ahead of a healthy 1080p HDR10
 	// re-encode must not mask the healthy 1080p HDR10 from beating untouched 1080p SDR.
 	kept1080SDR := playsAsItIs(withBitRate(h264SDR1080, 25_000_000), "sdr")
 	kept1080SDR.version.ID = "kept-1080-sdr"
@@ -345,6 +373,24 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 		if !slices.Equal(ids, want) {
 			t.Errorf("b1 perm %d: order %v, want %v", i, ids, want)
 		}
+	}
+	// Verify language hint preservation prevents an optional re-encode upgrade from dropping an honored track.
+	keptAudioHint := playsAsItIs(sdr1080, "sdr")
+	keptAudioHint.hintAudio = true
+	reencNoAudioHint := reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160)
+	if got := bestPictureFirst(device, []candidate{reencNoAudioHint, keptAudioHint}); !slices.Equal(got, []int{1, 0}) {
+		t.Errorf("audio hint preservation order %v, want [1 0]", got)
+	}
+	if reason := deliveredBy(device, keptAudioHint).decidedBy(deliveredBy(device, reencNoAudioHint)); reason != "preserves-language" {
+		t.Errorf("audio hint preservation reason = %q, want preserves-language", reason)
+	}
+	keptSubHint := playsAsItIs(sdr1080, "sdr")
+	keptSubHint.hintSubtitle = true
+	if got := bestPictureFirst(device, []candidate{reencNoAudioHint, keptSubHint}); !slices.Equal(got, []int{1, 0}) {
+		t.Errorf("subtitle hint preservation order %v, want [1 0]", got)
+	}
+	if reason := deliveredBy(device, keptSubHint).decidedBy(deliveredBy(device, reencNoAudioHint)); reason != "preserves-language" {
+		t.Errorf("subtitle hint preservation reason = %q, want preserves-language", reason)
 	}
 }
 
