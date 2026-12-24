@@ -28,7 +28,7 @@ import (
 //   - the column transcode_nodes.cores (a number, 0 for a row written by the
 //     release before, which has slots only) and Worker.Cores, which Present
 //     writes;
-//   - Jobs.Unavailable takes the spec, not its hash: the job's cost is not in a
+//   - Jobs.LookAt takes the spec, not its hash: the job's cost is not in a
 //     hash;
 //   - copyBound, the count of copies one worker holds before it takes no more;
 //   - the series jellyscale_transcode_cores, _cores_busy and _queue_cores, with
@@ -215,11 +215,11 @@ func (r *rig) unavailable(t *testing.T, spec playback.Spec) string {
 // of "device" (r.viewer's), are not counted against it.
 func (r *rig) unavailableTo(t *testing.T, spec playback.Spec, device string) string {
 	t.Helper()
-	reason, err := r.jobs(t).Unavailable(context.Background(), spec, r.user, device)
+	a, err := r.jobs(t).LookAt(context.Background(), spec, -1, r.user, device)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reason
+	return a.Text
 }
 
 func (r *rig) wantOffered(t *testing.T, spec playback.Spec) {

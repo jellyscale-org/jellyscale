@@ -92,7 +92,7 @@ func TestTwoWorkersThrottledToTheI5AreAdmittedTheFourKPlaySharedOnceConvergedAnd
 		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state IN ('queued', 'running')") == 0
 	})
 	shared := cheapOutput(t, r.costSpec(t, "hdr4k"))
-	admission, err := r.jobs(t).Admit(context.Background(), shared, r.user, deviceOf(2))
+	admission, err := r.jobs(t).LookAt(context.Background(), shared, -1, r.user, deviceOf(2))
 	if err != nil {
 		t.Fatal(err)
 	}

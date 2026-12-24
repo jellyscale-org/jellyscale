@@ -184,8 +184,8 @@ func TestAWorkerBeginsNoPutOnceTheLeaseRanOutWhateverMadeItLate(t *testing.T) {
 			}
 			// PlaybackInfo does not refuse the spec, and the viewer's next request starts a replacement at the first segment not stored.
 			r.noFailed(t)
-			if reason, err := s.jobs.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-				t.Errorf("PlaybackInfo would refuse the spec after the job was given up: %q %v", reason, err)
+			if got, err := s.jobs.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+				t.Errorf("PlaybackInfo would refuse the spec after the job was given up: %q %v", got.Text, err)
 			}
 			<-served // The first viewer's own wait ends one way or another.
 			if _, err := s.fetch(ctx, s.jobs, r.spec, psid(0), missing); err != nil {

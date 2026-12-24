@@ -869,7 +869,7 @@ func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
 		VALUES ('w-4g', 'worker', '', 4, 4, $1, $2, $3, now())`, int64(3296)*playback.MiB, int64(4)<<30, playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
-	admit, err = j.AdmitAt(ctx, fourKAV1, 0, "u1", "d1")
+	admit, err = j.LookAt(ctx, fourKAV1, 0, "u1", "d1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,7 +879,7 @@ func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
 
 	// Raising memory to 6 GiB on a single 4-core worker still refuses 4K AV1 HDR (6.0 > 4.0) with NoWorkerHoldsIt.
 	r.exec(t, `UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w-4g'`, int64(6)<<30)
-	admit, err = j.AdmitAt(ctx, fourKAV1, 0, "u1", "d1")
+	admit, err = j.LookAt(ctx, fourKAV1, 0, "u1", "d1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,7 +893,7 @@ func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
 		VALUES ('w-4g-2', 'worker', '', 4, 4, $1, $2, $3, now())`, int64(6)<<30, int64(4)<<30, playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
-	admit, err = j.AdmitAt(ctx, fourKAV1, 0, "u1", "d1")
+	admit, err = j.LookAt(ctx, fourKAV1, 0, "u1", "d1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +901,7 @@ func TestHDRLiveReencodeReserveRefusals(t *testing.T) {
 		t.Errorf("4K AV1 HDR on pair of 4-core 6 GiB workers = (%q, %q), want shared admission", admit.Reason, admit.How)
 	}
 	fourKHEVC := hdrLiveSpec(3840, 2160, 24, "hevc", "hevc", playback.PQ)
-	admit, err = j.AdmitAt(ctx, fourKHEVC, 0, "u1", "d1")
+	admit, err = j.LookAt(ctx, fourKHEVC, 0, "u1", "d1")
 	if err != nil {
 		t.Fatal(err)
 	}

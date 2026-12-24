@@ -109,8 +109,8 @@ func TestARequestStartsNoJobWhileAFailureIsRememberedHoweverManyAsk(t *testing.T
 	if _, err := r.fetchAt(t, replicas[0], psid(0), cutSegment, cutSegment); err != nil {
 		t.Errorf("the film replaced by another file is refused for the old one's failure: %v", err)
 	}
-	if reason, err := replicas[1].Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || reason != "" {
-		t.Errorf("PlaybackInfo refuses the replaced film: %q, %v", reason, err)
+	if got, err := replicas[1].LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+		t.Errorf("PlaybackInfo refuses the replaced film: %q, %v", got.Text, err)
 	}
 }
 
@@ -157,8 +157,8 @@ func TestASeeksJobKilledBySignalsIsMadeAgainAndNotRemembered(t *testing.T) {
 			if again := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed' AND again", r.hash); again != 2 {
 				t.Errorf("%d jobs ended failed as not the film's, want 2: %+v", again, r.jobsOf(t, r.hash))
 			}
-			if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || reason != "" {
-				t.Errorf("the film is refused after kills that were not its own: %q, %v", reason, err)
+			if got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+				t.Errorf("the film is refused after kills that were not its own: %q, %v", got.Text, err)
 			}
 		})
 		t.Run(c.name+" is killed every time", func(t *testing.T) {
@@ -193,8 +193,8 @@ func TestASeeksJobCutByAStoppingWorkerIsCancelledAndTheNextRequestRestartsIt(t *
 		t.Fatalf("the job of the worker that stopped is %+v, want cancelled", rows)
 	}
 	r.worker(t, nil)
-	if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || reason != "" {
-		t.Errorf("the film is refused after a worker stopped: %q, %v", reason, err)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+		t.Errorf("the film is refused after a worker stopped: %q, %v", got.Text, err)
 	}
 	if _, err := r.fetchAt(t, j, psid(0), 11, 9); err != nil {
 		t.Fatalf("the next request after the worker stopped: %v", err)

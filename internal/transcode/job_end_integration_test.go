@@ -260,8 +260,8 @@ func TestATranscodeStoreThatRefusesAPutFailsTheJobAndNamesTheStore(t *testing.T)
 	if states, _ := r.ends(t, r.hash); len(states) != 4 {
 		t.Errorf("%d jobs of the spec ran while the failure was remembered, want the 4 of the first request", len(states))
 	}
-	if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || !strings.Contains(reason, uri) {
-		t.Errorf("PlaybackInfo's refusal is %q %v, want the last attempt's error with %s", reason, err, uri)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || !strings.Contains(got.Text, uri) {
+		t.Errorf("PlaybackInfo's refusal is %q %v, want the last attempt's error with %s", got.Text, err, uri)
 	}
 	waitFor(t, "no ffmpeg to be left", 10*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
 	neverAway(t, "the worker", &workerLog, db.Of(w.Pool))
@@ -385,8 +385,8 @@ func TestPostgresGoingAwayAtAJobsOwnStatementNeverFailsIt(t *testing.T) {
 				t.Errorf("the viewer's requests were not served after the outage: %v", err)
 			}
 			r.noFailed(t)
-			if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || reason != "" {
-				t.Errorf("PlaybackInfo refuses the spec after the outage: %q %v", reason, err)
+			if got, err := j.LookAt(context.Background(), r.spec, -1, "", ""); err != nil || got.Text != "" {
+				t.Errorf("PlaybackInfo refuses the spec after the outage: %q %v", got.Text, err)
 			}
 		})
 	}
@@ -548,8 +548,8 @@ func TestASegmentCommitThatPostgresAbortsForADeadlockNeverFailsTheJob(t *testing
 			t.Errorf("no job of the spec recorded segment %d, which a deadlock aborted the commit of", v)
 		}
 	}
-	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
-		t.Errorf("PlaybackInfo refuses the spec after the deadlocks: %q %v", reason, err)
+	if got, err := j.LookAt(ctx, r.spec, -1, "", ""); err != nil || got.Text != "" {
+		t.Errorf("PlaybackInfo refuses the spec after the deadlocks: %q %v", got.Text, err)
 	}
 	t.Logf("deadlock victims: segments %v", victims)
 }

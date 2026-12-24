@@ -284,19 +284,19 @@ func TestNoHelperIsQueuedOnTheStrengthOfAnotherVersionsIdleCores(t *testing.T) {
 	}
 }
 
-// Unavailable refuses a viewer's job when every slot of its version is taken,
+// LookAt refuses a viewer's job when every slot of its version is taken,
 // though a worker of another version has slots free.
-func TestUnavailableCountsOnlySlotsOfTheViewersVersion(t *testing.T) {
+func TestLookAtCountsOnlySlotsOfTheViewersVersion(t *testing.T) {
 	r := newRig(t, nil)
 	r.insertNode(t, "own", 1, playback.OutputVersion)
 	r.insertNode(t, "other", 3, anotherVersion)
 	r.insertRunning(t, "specA", "own", playback.OutputVersion, false)
 	j := r.jobs(t)
-	reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device")
+	got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reason == "" {
+	if got.Text == "" {
 		t.Errorf("a transcode is offered with every slot of version %d taken and only another version's slots free; the viewer would wait queueTimeout for a 503", playback.OutputVersion)
 	}
 }

@@ -198,8 +198,8 @@ func TestACutReadIsNotReportedAsATrackWithNoPacket(t *testing.T) {
 				if err != nil {
 					t.Errorf("a seek whose read %d was cut: %v (jobs %+v, reasons %q)", k, err, got.jobs, got.reasons)
 				}
-				if reason, err := j.Unavailable(context.Background(), s.spec, s.user, "device"); err != nil || reason != "" {
-					t.Errorf("the film is refused after a read the store cut: %q, %v", reason, err)
+				if got, err := j.LookAt(context.Background(), s.spec, -1, s.user, "device"); err != nil || got.Text != "" {
+					t.Errorf("the film is refused after a read the store cut: %q, %v", got.Text, err)
 				}
 			})
 		}

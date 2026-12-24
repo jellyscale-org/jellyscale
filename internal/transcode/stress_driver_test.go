@@ -257,7 +257,7 @@ func (d *driver) clean() {
 func hashOf(spec int) string { return fmt.Sprintf("stress-%d", spec) }
 
 // viewer asks for a segment every viewerPeriod, as a player does: a Watch and a
-// Segment, and a PlaybackInfo (Unavailable) when it starts and every 30 s. Its
+// Segment, and a PlaybackInfo (LookAt) when it starts and every 30 s. Its
 // first request is anywhere in the first period.
 func (d *driver) viewer(load, ctx context.Context, i int) {
 	spec := i % d.cfg.Specs
@@ -285,12 +285,12 @@ func (d *driver) viewer(load, ctx context.Context, i int) {
 			})
 		}()
 		if n%8 == 0 {
-			d.rec.want("Unavailable")
+			d.rec.want("LookAt")
 			d.calls.Add(1)
 			go func() {
 				defer d.calls.Done()
-				d.rec.call(ctx, "Unavailable", callTimeout, func(ctx context.Context) error { //nolint:errcheck
-					_, err := d.jobs.Unavailable(ctx, d.specs[spec], stressUser, viewer.DeviceID)
+				d.rec.call(ctx, "LookAt", callTimeout, func(ctx context.Context) error { //nolint:errcheck
+					_, err := d.jobs.LookAt(ctx, d.specs[spec], -1, stressUser, viewer.DeviceID)
 					return err
 				})
 			}()

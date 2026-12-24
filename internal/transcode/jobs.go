@@ -41,7 +41,7 @@ var (
 	ErrOtherVersion = errors.New("no transcode worker of the job's output version is running")
 	// ErrTimeout: the segment didn't appear in time.
 	ErrTimeout = errors.New("timed out waiting for the segment")
-	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace AdmitAt waits.
+	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace Reserve waits.
 	ErrLockWaitExpired = errors.New("a worker's lock was not retaken within the wait")
 	// ErrSuperseded: the viewer's last ask is for a segment this request's job would not reach, so no job was
 	// started or joined for this request. It is not a cancellation: the client may still be waiting. A request is
@@ -95,7 +95,7 @@ type Jobs struct {
 const queueTimeout = 6 * time.Second
 
 // queueExpiredError is written when a queued unreserved job passes queueTimeout,
-// by expireQueued (sweep, Reserve, AdmitAt, place) or by a waiting request
+// by expireQueued (sweep, Reserve, place) or by a waiting request
 // (queuedTooLong), so every waiter treats queue expiry identically regardless of
 // which path cancelled the row first.
 const queueExpiredError = "no worker took the job"
@@ -149,16 +149,12 @@ func expireStale(ctx context.Context, pool *pgxpool.Pool, queue, reserve time.Du
 	return expireQueued(ctx, pool, queue, reserve)
 }
 
-// StoreMismatch says why the running processes can't share segments, or
+// storeMismatch says why the running processes can't share segments, or
 // returns "" if they can. Its reason is playback.TranscodeStoreMismatch. Every process records its roles and transcodeStore in
 // transcode_nodes, and this compares them, so a missing store and a different
 // one are found the same way. What a process records identifies where its store is and
 // holds no secret and no target, so it can be named. A process that is only a worker and has no store just extracts
 // subtitles: it shares no segments, so it doesn't count.
-func StoreMismatch(ctx context.Context, pool *pgxpool.Pool) (string, error) {
-	return storeMismatch(ctx, pool)
-}
-
 func storeMismatch(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) (string, error) {
@@ -348,37 +344,6 @@ const failureMemory = 30 * time.Second
 // quarter of it before it fails has moved its viewer on by as much.
 const workerFaultMemory = 5 * time.Minute
 
-// Unavailable says why a transcode of the spec can't be started right now, or
-// returns "" if it can: no worker of the viewer's output version has the spec's
-// cost in cores free. PlaybackInfo asks before offering a transcode: a client
-// given a stream that then fails asks again forever, while one refused shows an
-// error.
-//
-// The viewer's own jobs don't count as busy: jellyfin-web asks for the new stream
-// before it deletes the old one, which is about to free its cores. Helpers
-// don't either: a new viewer stops them (preemptHelpers). A queued job no worker
-// has claimed yet does, on the worker with the most cores free.
-func (j *Jobs) Unavailable(ctx context.Context, spec playback.Spec, userID, deviceID string) (text string, err error) {
-	_, text, err = j.Refusal(ctx, spec, userID, deviceID)
-	return text, err
-}
-
-// Refusal is Unavailable with the reason of the refusal beside its words: one of playback.NoWorkerRunning,
-// NoWorkerWithFreeCores, NoWorkerHoldsIt, StoreCannotKeepUp, WorkersAtCopyBound, TranscodeStoreMismatch and RememberedFailure, or ""
-// with no words where the transcode can start. The words may name a file (a failure's own text does); the reason never
-// does.
-func (j *Jobs) Refusal(ctx context.Context, spec playback.Spec, userID, deviceID string) (reason, text string, err error) {
-	a, err := j.Admit(ctx, spec, userID, deviceID)
-	return a.Reason, a.Text, err
-}
-
-// Admit is Refusal with how the play was judged: admitted on one worker or shared by two, and the cost and capacities
-// that were counted, or the most any worker had (Admission). A job that is joined, or that a failure or the stores refuse,
-// carries the cost and nothing more.
-func (j *Jobs) Admit(ctx context.Context, spec playback.Spec, userID, deviceID string) (admission Admission, err error) {
-	return j.AdmitAt(ctx, spec, -1, userID, deviceID)
-}
-
 // Replacement describes a live conversion on the same viewer's device that
 // this reservation replaces. PlaySessionID and SpecHash exclude the replaced
 // playback's own unshared jobs from counting as busy; Admitted (non-nil only
@@ -410,17 +375,125 @@ type Reservation struct {
 	GraceUntil time.Time
 }
 
+// priceCapJob builds the ledger representation of spec at segment start, or
+// returns the JobNotPriced refusal preserving cost, memory, and scratch.
+func priceCapJob(spec playback.Spec, start int) (capJob, Admission) {
+	job, err := capOf(spec)
+	job.Start = start
+	if err != nil {
+		return job, Admission{
+			Reason:  playback.JobNotPriced,
+			Text:    "the job cannot be priced: " + err.Error(),
+			Cost:    job.Cost,
+			Memory:  job.Memory,
+			Scratch: job.Scratch,
+		}
+	}
+	return job, Admission{Cost: job.Cost, Memory: job.Memory, Scratch: job.Scratch}
+}
+
+// judgeVerdict translates judgeInTx's raw counts and capacity judgement into
+// one Admission verdict, keeping job's cost/memory/scratch when no worker of
+// version was judged.
+func judgeVerdict(job capJob, judged Admission, workers, versionWorkers, version int, failure *string) Admission {
+	switch {
+	case failure != nil:
+		return Admission{
+			Reason:  playback.RememberedFailure,
+			Text:    "the last attempt failed: " + *failure,
+			Cost:    job.Cost,
+			Memory:  job.Memory,
+			Scratch: job.Scratch,
+		}
+	case workers == 0:
+		return Admission{
+			Reason:  playback.NoWorkerRunning,
+			Text:    "no transcode worker is running",
+			Cost:    job.Cost,
+			Memory:  job.Memory,
+			Scratch: job.Scratch,
+		}
+	case versionWorkers == 0:
+		return Admission{
+			Reason:  playback.NoWorkerOfThisOutputVersion,
+			Text:    fmt.Sprintf("no transcode worker of output version %d is running", version),
+			Cost:    job.Cost,
+			Memory:  job.Memory,
+			Scratch: job.Scratch,
+		}
+	default:
+		return judged
+	}
+}
+
+// waitsForLockless says whether a refusal should wait for a worker whose row
+// exists but whose liveness lock is momentarily absent. Remembered failures and
+// output-version mismatches are not changed by waiting on another worker's lock.
+func waitsForLockless(reason string) bool {
+	return reason != "" && reason != playback.RememberedFailure && reason != playback.NoWorkerOfThisOutputVersion
+}
+
+// finalizeAdmission checks store agreement and joining capacity for a
+// judgeInTx verdict inside the same transaction snapshot.
+func (j *Jobs) finalizeAdmission(ctx context.Context, tx pgx.Tx, hash string, version int, queue time.Duration, job capJob, verdict Admission) (Admission, error) {
+	if text, err := storeMismatch(ctx, tx); err != nil || text != "" {
+		return Admission{
+			Reason:  playback.TranscodeStoreMismatch,
+			Text:    text,
+			Cost:    job.Cost,
+			Memory:  job.Memory,
+			Scratch: job.Scratch,
+		}, err
+	}
+	if verdict.Reason != "" && verdict.Reason != playback.RememberedFailure {
+		joiningNow, err := joining(ctx, tx, hash, version, queue, false)
+		if err != nil {
+			return Admission{Cost: job.Cost, Memory: job.Memory, Scratch: job.Scratch}, err
+		}
+		verdict.Joining = joiningNow
+	}
+	return verdict, nil
+}
+
+// ensureVerdictError maps an admission verdict to the error place
+// returns when refusing to insert a job. While a lockless worker may still
+// retake its lock, only remembered failures and a slow store refuse.
+func ensureVerdictError(verdict Admission, lockless int) error {
+	switch verdict.Reason {
+	case "":
+		return nil
+	case playback.RememberedFailure, playback.StoreCannotKeepUp:
+		return FailedError{verdict.Text}
+	case playback.NoWorkerRunning:
+		if lockless == 0 {
+			return ErrNoWorker
+		}
+	case playback.NoWorkerOfThisOutputVersion:
+		if lockless == 0 {
+			return ErrOtherVersion
+		}
+	default:
+		if lockless == 0 {
+			return ErrBusy
+		}
+	}
+	return nil
+}
+
 // judgeInTx evaluates cluster workers, remembered failures, and capacity for
-// job of output version version within an open transaction. rehearseRestart
-// applies the restart GPU price to tone-map rehearsal checks (true for Play,
-// looks, and expired-reservation re-admission; false for early starts).
-func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob, replace *Replacement, rehearseRestart bool) (judged Admission, nodes []capNode, usedBasis bool, workers, versionWorkers, lockless int, failure *string, err error) {
+// job of output version version within an open transaction and returns the
+// translated Admission verdict. rehearseRestart applies the restart GPU price
+// to tone-map rehearsal checks (true for Play, looks, and expired-reservation
+// re-admission; false for early starts).
+func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob, replace *Replacement, rehearseRestart bool) (verdict Admission, nodes []capNode, usedBasis bool, lockless int, err error) {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
 	// Only the cores of this output version count: a worker of another version
 	// may not take the job. With no worker of the version at all the job is
 	// refused: it would wait queueTimeout and fail.
+	var workers, versionWorkers int
+	var failure *string
 	err = tx.QueryRow(ctx, `WITH counted AS (
 			SELECT id, output_version FROM transcode_nodes WHERE seen_at > now() - make_interval(secs => $2)
 				AND (slots > 0 OR cores > 0) AND (NOT locked OR `+lockHeld("id")+`))
@@ -438,8 +511,9 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 				AND locked AND NOT `+lockHeld("transcode_nodes.id")+`)`,
 		hash, liveTiming("counted").Seconds(), failureMemory.Seconds(), version, maxRestarts+1).Scan(&workers, &versionWorkers, &failure, &lockless)
 	if err != nil {
-		return judged, nil, false, 0, 0, 0, nil, err
+		return verdict, nil, false, 0, err
 	}
+	var judged Admission
 	if versionWorkers > 0 {
 		q := capQuery{Filter: "NOT locked OR " + lockHeld("id"), Queue: queue, Reserve: reserve, OutputVersion: version, UserID: userID, DeviceID: deviceID}
 		var basis *AdmittedBasis
@@ -449,12 +523,13 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		var jobs []capJob
 		nodes, jobs, err = readCapacity(ctx, tx, q)
 		if err != nil {
-			return judged, nil, false, 0, 0, 0, nil, err
+			return verdict, nil, false, 0, err
 		}
 		judged, usedBasis = judgeReplacementAt(nodes, jobs, job, basis, rehearseRestart)
 		judged = j.applySlow(ctx, tx, hash, judged)
 	}
-	return judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, nil
+	verdict = judgeVerdict(job, judged, workers, versionWorkers, version, failure)
+	return verdict, nodes, usedBasis, lockless, nil
 }
 
 // recordViewer inserts or refreshes a viewer's row for a reserved or joined job
@@ -473,21 +548,17 @@ func recordViewer(ctx context.Context, tx pgx.Tx, v Viewer, hash string, jobID i
 	return err
 }
 
-// Reserve is AdmitAt that holds the cluster placement lock and, on admission,
-// inserts a reserved transcode_jobs row (or joins an existing live job) in the
-// same transaction as onAdmit. Concurrent Plays serialize on the placement lock
-// so the second sees the first's reserved row and is refused before it answers.
+// Reserve holds the cluster placement lock and, on admission, inserts a
+// reserved transcode_jobs row (or joins an existing live job) in the same
+// transaction as onAdmit. Concurrent Plays serialize on the placement lock so
+// the second sees the first's reserved row and is refused before it answers.
 // A reserved row is promoted in place when the playback's first media request
 // arrives, kept alive by WatchFirst and live Reports, cancelled on End, or
 // expired after ReserveTimeout if abandoned.
 func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx.Tx, admission Admission) error) (admission Admission, err error) {
 	queue, reserve, hash := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout), req.Spec.Hash()
-	admission.Cost = req.Spec.Cost()
-	job, err := capOf(req.Spec)
-	job.Start = req.Start
-	admission.Memory, admission.Scratch = job.Memory, job.Scratch
-	if err != nil {
-		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
+	job, admission := priceCapJob(req.Spec, req.Start)
+	if admission.Reason != "" {
 		return admission, nil
 	}
 	raw, err := json.Marshal(req.Spec)
@@ -592,12 +663,12 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 				effectiveReplace = nil
 			}
 		}
-		judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true)
+		judged, nodes, usedBasis, lockless, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true)
 		if err != nil {
 			tx.Rollback(ctx) //nolint:errcheck
 			return admission, err
 		}
-		if failure == nil && (workers == 0 || judged.Text != "") && lockless > 0 && time.Now().Before(deadline) {
+		if waitsForLockless(judged.Reason) && lockless > 0 && time.Now().Before(deadline) {
 			tx.Rollback(ctx) //nolint:errcheck
 			select {
 			case <-ctx.Done():
@@ -606,43 +677,10 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			}
 			continue
 		}
-		if text, err := storeMismatch(ctx, tx); err != nil || text != "" {
+		judged, err = j.finalizeAdmission(ctx, tx, hash, playback.OutputVersion, queue, job, judged)
+		if err != nil || judged.Reason != "" {
 			tx.Rollback(ctx) //nolint:errcheck
-			admission.Reason, admission.Text = playback.TranscodeStoreMismatch, text
-			return admission, err
-		}
-		switch {
-		case failure != nil:
-			tx.Rollback(ctx) //nolint:errcheck
-			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
-			return admission, nil
-		case workers == 0:
-			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
-			tx.Rollback(ctx) //nolint:errcheck
-			if joinErr != nil {
-				return admission, joinErr
-			}
-			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
-			admission.Joining = joiningNow
-			return admission, nil
-		case versionWorkers == 0:
-			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
-			tx.Rollback(ctx) //nolint:errcheck
-			if joinErr != nil {
-				return admission, joinErr
-			}
-			admission.Reason = playback.NoWorkerOfThisOutputVersion
-			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
-			admission.Joining = joiningNow
-			return admission, nil
-		case judged.Reason != "":
-			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
-			tx.Rollback(ctx) //nolint:errcheck
-			if joinErr != nil {
-				return admission, joinErr
-			}
-			judged.Joining = joiningNow
-			return judged, nil
+			return judged, err
 		}
 		admittedJob := job
 		replacesSession := ""
@@ -711,98 +749,31 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 // only its first look can wait at all.
 func AdmissionGrace() time.Duration { return liveTiming("grace") }
 
-// AdmitAt is Admit for a play that starts at segment start: a live job is
-// joined only if it serves that segment, as the play's first request would join
-// it; otherwise the play needs room of its own.
-func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (Admission, error) {
-	return j.admissionAt(ctx, spec, start, userID, deviceID, true)
-}
-
-// LookAt is AdmitAt's answer at this moment: nothing is written, so queued jobs
-// that have waited too long are left where they are and count for nothing, and
-// no worker is waited for.
-func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (Admission, error) {
-	return j.admissionAt(ctx, spec, start, userID, deviceID, false)
-}
-
-func (j *Jobs) admissionAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string, admitting bool) (admission Admission, err error) {
-	// Only workers forget dead workers (lookForTheDead): a replica holds no
-	// liveness lock, so it may have missed an outage altogether, and would
-	// forget live workers still taking their lock again. It counts a worker
-	// only while its lock is held, and writes nothing.
+// LookAt reports Reserve's admission verdict at this moment without locking,
+// writing, expiring stale jobs, or waiting for workers whose lock is absent.
+// Only workers forget dead workers (lookForTheDead): a replica holds no
+// liveness lock, so it counts a worker only while its lock is held.
+func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
 	queue, reserve, hash := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout), spec.Hash()
-	admission.Cost = spec.Cost()
-	job, err := capOf(spec)
-	job.Start = start
-	admission.Memory, admission.Scratch = job.Memory, job.Scratch
+	job, admission := priceCapJob(spec, start)
+	if admission.Reason != "" {
+		return admission, nil
+	}
+	// One snapshot for the live-job check, worker count, capacity, store
+	// agreement, and joining check.
+	tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
-		return admission, nil
+		return admission, err
 	}
-	// A refusal that rests on a worker whose lock is gone is looked at again for
-	// a grace: it is either taking its lock again, or never will. A bare look
-	// has none: its zero deadline has passed.
-	var deadline time.Time
-	// Only a priceable job reaches the queue's expiry: what cannot be judged
-	// changes nothing.
-	if admitting {
-		if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
-			return admission, err
-		}
-		deadline = time.Now().Add(AdmissionGrace())
+	defer tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
+	if _, live, err := liveJobAtID(ctx, tx, hash, start, queue, reserve); err != nil || live {
+		return admission, err // A live job is joined, whatever failed before.
 	}
-	for {
-		// One snapshot for the live-job check and the count of cores: a replacement queued between two reads
-		// would be seen by the second and not the first, and refuse its own spec for the cores it will take.
-		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return admission, err
-		}
-		if _, live, err := liveJobAtID(ctx, tx, hash, start, queue, reserve); err != nil || live {
-			tx.Rollback(ctx)      //nolint:errcheck
-			return admission, err // A live job is joined, whatever failed before.
-		}
-		judged, _, _, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job, nil, true)
-		if err != nil {
-			tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
-			return admission, err
-		}
-		var joiningNow bool
-		if failure == nil && (workers == 0 || judged.Text != "" || versionWorkers == 0) {
-			joiningNow, err = joining(ctx, tx, hash, playback.OutputVersion, queue, false)
-			if err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-		}
-		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
-		if failure == nil && (workers == 0 || judged.Text != "") && lockless > 0 && time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-				return admission, fmt.Errorf("%w: %w", ErrLockWaitExpired, ctx.Err())
-			case <-time.After(liveTiming("refusalPoll")):
-			}
-			continue
-		}
-		if text, err := StoreMismatch(ctx, j.Pool); err != nil || text != "" {
-			admission.Reason, admission.Text = playback.TranscodeStoreMismatch, text
-			return admission, err
-		}
-		switch {
-		case failure != nil:
-			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
-		case workers == 0:
-			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
-		case versionWorkers > 0:
-			admission = judged
-		default:
-			// A job would wait for a worker of this output version and fail.
-			admission.Reason = playback.NoWorkerOfThisOutputVersion
-			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
-		}
-		admission.Joining = joiningNow && admission.Reason != ""
-		return admission, nil
+	verdict, _, _, _, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job, nil, true)
+	if err != nil {
+		return admission, err
 	}
+	return j.finalizeAdmission(ctx, tx, hash, playback.OutputVersion, queue, job, verdict)
 }
 
 // Stop ends a user's viewing: every spec of the play session, or, when the
@@ -1396,21 +1367,12 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 				if carriedAdmitted != nil {
 					rep = &Replacement{Admitted: carriedAdmitted}
 				}
-				judged, _, _, workers, versionWorkers, lockless, remembered, err := j.judgeInTx(ctx, tx, hash, version, queue, reserve, userID, deviceID, job, rep, !early)
+				verdict, _, _, lockless, err := j.judgeInTx(ctx, tx, hash, version, queue, reserve, userID, deviceID, job, rep, !early)
 				if err != nil {
 					return err
 				}
-				switch {
-				case remembered != nil:
-					return FailedError{"the last attempt failed: " + *remembered}
-				case workers == 0 && lockless == 0:
-					return ErrNoWorker
-				case workers > 0 && versionWorkers == 0 && lockless == 0:
-					return ErrOtherVersion
-				case versionWorkers > 0 && judged.Reason == playback.StoreCannotKeepUp:
-					return FailedError{judged.Text}
-				case versionWorkers > 0 && judged.Reason != "" && lockless == 0:
-					return ErrBusy
+				if err := ensureVerdictError(verdict, lockless); err != nil {
+					return err
 				}
 			}
 		}

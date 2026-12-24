@@ -24,7 +24,7 @@ import (
 // made again for the request that waited on it, whatever the job was (a re-encode, a copy, a burn-in), while a job
 // that fails for the file's own (ffmpeg refusing its data, its input ending early) is not (DOMAINS invariants 40, 45).
 //
-// These checks name nothing the build must add: they ask Jobs.Segment and Jobs.Unavailable, read transcode_jobs
+// These checks name nothing the build must add: they ask Jobs.Segment and Jobs.LookAt, read transcode_jobs
 // and the jobs-ended counter, and look at the ffmpeg command lines a shim wrote. A request waits at most
 // recoveryWait, which is below failureMemory (30 s) on purpose: a build that answers the retry by waiting out the
 // memory of the failure it just recorded gets ErrTimeout here, as it would hang the player's ten seconds. The time
@@ -297,8 +297,8 @@ func TestAFailureThatIsNotTheFilesIsMadeAgainForTheRequestThatWaited(t *testing.
 					t.Errorf("jellyscale_transcode_jobs_ended_total{result=\"failed\"} rose by %v, want 1: a recovered failure stays visible", got)
 				}
 				// PlaybackInfo asks this before it offers a transcode.
-				if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || reason != "" {
-					t.Errorf("PlaybackInfo refuses the spec after a recovered failure: %q, %v", reason, err)
+				if got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+					t.Errorf("PlaybackInfo refuses the spec after a recovered failure: %q, %v", got.Text, err)
 				}
 				if k.isCopy {
 					// Invariant 45: a copy is made again as a copy, and the index is kept.

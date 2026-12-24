@@ -193,7 +193,7 @@ func TestAViewerTakesThePrepareJobsWorker(t *testing.T) {
 			output_version, cost, helper, prepare)
 		VALUES ('rendition', '{}', 'prepare', 0, 0, 'running', $1, now() + interval '1 hour', $2, 4.5, true, true)`, node, playback.OutputVersion)
 	j := r.jobs(t)
-	admission, err := j.AdmitAt(context.Background(), r.spec, 0, r.user, "d")
+	admission, err := j.LookAt(context.Background(), r.spec, 0, r.user, "d")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1386,7 +1386,7 @@ func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.
 	// 3. New active playback arrives -> admission succeeds and preempts the running 4K HDR prepare job.
 	clock = clock.Add(10 * time.Second)
 	j := r.jobs(t)
-	admit, err := j.AdmitAt(ctx, r.spec, 0, r.user, "d-active")
+	admit, err := j.LookAt(ctx, r.spec, 0, r.user, "d-active")
 	if err != nil || admit.Reason != "" {
 		t.Fatalf("active playback refused beside 4K HDR prepare job: %+v (%v)", admit, err)
 	}

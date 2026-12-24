@@ -33,12 +33,12 @@ func TestAReplicaThatMissedTheOutageForgetsNoLiveWorker(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, 'retaking', 'worker', '', 2, true)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := j.Unavailable(ctx, playback.Spec{}, "u", "d"); err != nil {
+	if _, err := j.LookAt(ctx, playback.Spec{}, -1, "u", "d"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(1500 * time.Millisecond) // Past pgxpool's idle ping: the next acquire replaces the connection quietly.
 	proxy.Sever()
-	if _, err := j.Unavailable(ctx, playback.Spec{}, "u", "d"); err != nil {
+	if _, err := j.LookAt(ctx, playback.Spec{}, -1, "u", "d"); err != nil {
 		t.Fatal(err)
 	}
 	if r.count(t, "SELECT count(*) FROM transcode_nodes WHERE id = 'retaking'") != 1 {

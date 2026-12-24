@@ -94,7 +94,7 @@ func (s *stack) nothingWasForgotten(t *testing.T, nodes *nodeWatch, before []job
 }
 
 // A replica holds no lock, and the only thing it runs that reads nodes is
-// PlaybackInfo's Unavailable. In the moments the workers' connections end one
+// PlaybackInfo's LookAt. In the moments the workers' connections end one
 // after another and its own is still there, with no failure seen yet by its
 // pool, it forgets nobody and cuts no lease (no replica code path deletes a
 // transcode_nodes row: TestNoReplicaCodePathForgetsAWorker says so of the source).
@@ -124,7 +124,7 @@ func TestAReplicaForgetsNobodyWhileTheConnectionsEndOneByOne(t *testing.T) {
 
 			s.away(true, false, gone...)
 			for i := 0; i < 5; i++ { // Every look a replica makes in the moment, with its connection standing.
-				if _, err := s.jobs.Unavailable(ctx, r.spec, "", ""); err != nil {
+				if _, err := s.jobs.LookAt(ctx, r.spec, -1, "", ""); err != nil {
 					t.Fatal(err)
 				}
 			}

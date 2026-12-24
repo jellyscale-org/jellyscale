@@ -100,8 +100,8 @@ func TestASeeksJobEndedByTheStoreIsMadeAgainAndNotRemembered(t *testing.T) {
 				if len(rows) > 1+maxRestarts {
 					t.Errorf("%d jobs were made for the request, want at most %d: %+v", len(rows), 1+maxRestarts, rows)
 				}
-				if reason, err := j.Unavailable(context.Background(), s.spec, s.user, "device"); err != nil || reason != "" {
-					t.Errorf("the film is refused after reads the store failed: %q, %v (jobs %+v)", reason, err, rows)
+				if got, err := j.LookAt(context.Background(), s.spec, -1, s.user, "device"); err != nil || got.Text != "" {
+					t.Errorf("the film is refused after reads the store failed: %q, %v (jobs %+v)", got.Text, err, rows)
 				}
 			})
 		}

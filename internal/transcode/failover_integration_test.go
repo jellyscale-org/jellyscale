@@ -735,18 +735,19 @@ func TestAViewerIsRefusedWithinASecondAndAHalfOfTheLastWorkerBeingKilled(t *test
 	r := newRig(t, store.NewPosix(segments))
 	a := r.workerProcess(t, "worker-a", segments)
 	j := r.jobs(t)
-	if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || reason != "" {
-		t.Fatalf("with a worker up: %q, %v", reason, err)
+	if got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device"); err != nil || got.Text != "" {
+		t.Fatalf("with a worker up: %q, %v", got.Text, err)
 	}
 	a.Process.Kill() //nolint:errcheck
 	killed := time.Now()
 	var reason string
 	// The guarantee is 1.5 s; 3 s is the bound, with margin for a slow runner.
 	for ; time.Since(killed) < 3*time.Second; time.Sleep(50 * time.Millisecond) {
-		var err error
-		if reason, err = j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil {
+		got, err := j.LookAt(context.Background(), r.spec, -1, r.user, "device")
+		if err != nil {
 			t.Fatal(err)
 		}
+		reason = got.Text
 		if reason == "no transcode worker is running" {
 			break
 		}
