@@ -72,7 +72,7 @@ func TestHDRH264IsNotCopied(t *testing.T) {
 func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
 	makeSpec := func(source Source, copy bool) Spec {
 		s, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{
-			SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1,
+			SourceID: sourceID, AudioIndex: 1,
 			VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: copy,
 		}, source)
 		if err != nil {
@@ -116,7 +116,7 @@ func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
 // a new one is never offered for an HDR film (TestHDRH264IsNotCopied).
 func TestStreamReplicaServesAnOlderAPIsH264HDRCopy(t *testing.T) {
 	hdr := hdrFilm("h264", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) })
-	p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: true}
+	p := Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: true}
 	spec, err := NewSpec("11111111-2222-3333-4444-555555555555", p, hdr)
 	if err != nil {
 		t.Fatalf("an H.264 PQ copy is refused: %v", err)
@@ -165,7 +165,7 @@ func TestToneMappedReEncodeStreamInfIsSDR(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := hdrFilm("hevc", test.change)
-			p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
+			p := Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 			s, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
 			if err != nil {
 				t.Fatal(err)

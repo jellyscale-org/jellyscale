@@ -185,13 +185,11 @@ func audioCodecString(audio Stream) string {
 // menu choice.
 const unknownAudioBitrate = 6_000_000
 
-// copyAudio says whether a re-encode copies the audio the URL selects, and
-// returns that stream. The decision is made from the URL's own values and the
-// source, so every request for a segment reaches the same answer. The track is
-// copied when the client takes its codec (AudioCodecs), it has no more channels
-// than the client's limit, ffmpeg can name it in the master playlist, and it
-// takes no more than a quarter of the bitrate cap and than the URL can say (maxCopiedAudioBitrate), which is the sum of the
-// URL's video and audio bitrates. A copied video copies it too, then.
+// copyAudio says whether p copies the selected audio track, and returns that
+// stream. The track is copied when the device takes its codec (AudioCodecs), it
+// has no more channels than the device's limit, the playlist can name it, and
+// it takes no more than maxCopiedAudioBitrate and a quarter of the bitrate cap
+// (the sum of p's video and audio bitrates). A copied video copies it too, then.
 func (s Source) copyAudio(p Params) (Stream, bool) {
 	stream, ok := s.audio(p.AudioIndex)
 	if !ok || !CanCopyAudio(stream, p) {

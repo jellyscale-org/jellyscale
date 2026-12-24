@@ -166,17 +166,6 @@ func (s Source) SubtitleCodec(index int) string {
 	return ""
 }
 
-// Unreadable says whether subtitle track index is a file that was found not to
-// be readable (see library.MarkUnreadable).
-func (s Source) Unreadable(index int) bool {
-	for _, stream := range s.Streams {
-		if stream.Type == "Subtitle" && stream.Index == index {
-			return stream.Unreadable
-		}
-	}
-	return false
-}
-
 // SubtitleFingerprint is the fingerprint of the file that subtitle track index
 // is, or "" for a track inside the film or one that can't be read.
 func (s Source) SubtitleFingerprint(index int) string {

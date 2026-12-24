@@ -59,7 +59,7 @@ func TestAudioIsCopiedWhenTheURLListsItAndTheCapHoldsIt(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			source := test.source
-			params := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, AudioCodecs: test.client.codecs, MaxAudioChannels: test.client.channels,
+			params := Params{SourceID: sourceID, AudioIndex: 1, AudioCodecs: test.client.codecs, MaxAudioChannels: test.client.channels,
 				VideoBitrate: test.cap - test.audio, AudioBitrate: test.audio}
 			stream, copied := source.copyAudio(params)
 			if copied != test.copies {
@@ -83,7 +83,7 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 	source := audioSource("aac", "LC", 2, 128_000)
 	makeSpec := func(codecs []string, videoBitrate, audioBitrate int64) Spec {
 		s, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{
-			SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1,
+			SourceID: sourceID, AudioIndex: 1,
 			AudioCodecs: codecs, MaxAudioChannels: 2, VideoBitrate: videoBitrate, AudioBitrate: audioBitrate,
 		}, source)
 		if err != nil {
@@ -127,7 +127,7 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 func TestVideoCopyCopiesTheAudioTheURLLists(t *testing.T) {
 	source := copyable("mkv", "aac")
 	source.Streams[1].Profile, source.Streams[1].BitRate = "LC", 128_000
-	p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, Copy: true, AudioCodecs: []string{"aac", "flac"}, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
+	p := Params{SourceID: sourceID, AudioIndex: 1, Copy: true, AudioCodecs: []string{"aac", "flac"}, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 	spec, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestVideoCopyCopiesTheAudioTheURLLists(t *testing.T) {
 	if !spec.Copy || spec.AudioCopy != "aac" {
 		t.Fatalf("spec %+v", spec)
 	}
-	without := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, Copy: true, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
+	without := Params{SourceID: sourceID, AudioIndex: 1, Copy: true, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 	plain, _ := NewSpec("11111111-2222-3333-4444-555555555555", without, source)
 	if !plain.Copy || plain.AudioCopy != "" {
 		t.Fatalf("with no audio list the audio is re-encoded: %+v", plain)
@@ -176,7 +176,7 @@ func TestMasterNamesTheCopiedAudio(t *testing.T) {
 func TestEncodedAudioBitrateIsCapped(t *testing.T) {
 	// A copied bitrate above the encoder's ceiling is no reason to ask the encoder for it.
 	big := audioSource("ac3", "", 2, 192_000)
-	p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 900_000}
+	p := Params{SourceID: sourceID, AudioIndex: 1, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 900_000}
 	if spec, _ := NewSpec("11111111-2222-3333-4444-555555555555", p, big); spec.AudioBitrate != MaxAudioBitrate {
 		t.Errorf("encoded audio bitrate %d", spec.AudioBitrate)
 	}

@@ -31,7 +31,7 @@ func TestSpecHash(t *testing.T) {
 	source.ETag = "e1"
 	makeSpec := func(audioIndex int, videoBitrate, audioBitrate int64) Spec {
 		s, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{
-			SourceID: sourceID, PlaySessionID: "abc", AudioIndex: audioIndex,
+			SourceID: sourceID, AudioIndex: audioIndex,
 			VideoBitrate: videoBitrate, AudioBitrate: audioBitrate,
 		}, source)
 		if err != nil {
@@ -59,7 +59,7 @@ func TestSpecHash(t *testing.T) {
 	}
 	changed := source
 	changed.ETag = "e2"
-	p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
+	p := Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 	if s, _ := NewSpec("11111111-2222-3333-4444-555555555555", p, changed); s.Hash() == base.Hash() {
 		t.Error("a changed file must not reuse old segments")
 	}
@@ -114,6 +114,11 @@ func TestSegmentCount(t *testing.T) {
 			t.Errorf("%.3f s: %d segments, want %d", seconds, got, want)
 		}
 	}
+	// A tail under a second joins the segment before it.
+	joined := EncodedLayout(880_210_000)
+	if _, length := joined.Segment(joined.Count() - 1); length != 40_210_000 {
+		t.Errorf("last segment length = %d, want 40210000", length)
+	}
 }
 
 // withSubtitles adds a text track (10), a bitmap one that nothing draws (11), and
@@ -137,12 +142,21 @@ func TestSubtitleCodecIsOfASubtitleTrack(t *testing.T) {
 	}
 }
 
+func TestImageSubtitleIdentifiesImageTracks(t *testing.T) {
+	source := withSubtitles(film("mkv", "h264", "aac"))
+	for index, want := range map[int]bool{12: true, 13: true, 10: false, 1: false} {
+		if got := source.ImageSubtitle(index); got != want {
+			t.Errorf("track %d: ImageSubtitle %v, want %v", index, got, want)
+		}
+	}
+}
+
 func TestSubtitleIsInTheSpec(t *testing.T) {
 	source := withSubtitles(film("mkv", "h264", "aac"))
 	source.ETag = "e1"
 	makeSpec := func(subtitle *int) (Spec, error) {
 		return NewSpec("11111111-2222-3333-4444-555555555555", Params{
-			SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, Subtitle: subtitle,
+			SourceID: sourceID, AudioIndex: 1, Subtitle: subtitle,
 			VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000,
 		}, source)
 	}
@@ -258,8 +272,8 @@ func copyable(container string, audio ...string) Source {
 func TestCopySpecNeverMixesWithAnEncodedOne(t *testing.T) {
 	source := copyable("mkv", "ac3")
 	source.ID, source.ETag = "0123456789abcdef0123456789abcdef", "etag"
-	encoded := Params{SourceID: source.ID, PlaySessionID: "abc", AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
-	copied := Params{SourceID: source.ID, PlaySessionID: "abc", AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: true}
+	encoded := Params{SourceID: source.ID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
+	copied := Params{SourceID: source.ID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: true}
 	a, err := NewSpec("item", encoded, source)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +334,7 @@ func TestCopyWithABurntSubtitleIsRefused(t *testing.T) {
 	source := copyable("mkv", "ac3")
 	source.ID, source.ETag = "0123456789abcdef0123456789abcdef", "etag"
 	source.Streams = append(source.Streams, Stream{Index: 2, Type: "Subtitle", Codec: "subrip", IsTextSubtitleStream: true})
-	params := Params{SourceID: source.ID, PlaySessionID: "abc", AudioIndex: 1, Subtitle: media.Ptr(2), Copy: true, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
+	params := Params{SourceID: source.ID, AudioIndex: 1, Subtitle: media.Ptr(2), Copy: true, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 	if _, err := NewSpec("item", params, source); err == nil {
 		t.Error("a copy that also burns a subtitle was accepted")
 	}
@@ -349,7 +363,7 @@ func TestSubtitleFingerprintIsInTheSpec(t *testing.T) {
 	source.Streams = append(source.Streams, inside, beside)
 	makeSpec := func(src Source, index int) Spec {
 		s, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{
-			SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, Subtitle: &index,
+			SourceID: sourceID, AudioIndex: 1, Subtitle: &index,
 			VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000,
 		}, src)
 		if err != nil {

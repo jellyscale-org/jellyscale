@@ -28,44 +28,33 @@ const (
 	MaxHDRHeight = 2160
 	MaxHDRWidth  = 3840
 
-	MinVideoBitrate = 50_000
-	MinAudioBitrate = 32_000
-	// Unlimited is the bitrate cap of a client that sets none: the largest
+	// Unlimited is the bitrate cap of a caller that sets none: the largest
 	// 32-bit integer, which jellyfin-web sends as MaxStreamingBitrate for Auto.
 	Unlimited = 2147483647
 	// MaxAudioBitrate caps what the AAC encoder is asked for.
 	MaxAudioBitrate = 640_000
-	// maxCopiedAudioBitrate is the most a URL may say a copied track takes:
+	// maxCopiedAudioBitrate is the most a copied audio track may take:
 	// lossless 5.1 at high rates, with room.
 	maxCopiedAudioBitrate = 12_000_000
 
 	ticksPerSecond = 10_000_000
 )
 
-// Params are the transcode inputs a client controls, taken from the URL query.
-// They're the only client values a Spec is built from, and every request
-// parses them again, because clients can edit the URL.
+// Params are the caller-supplied inputs a Spec is built from.
 type Params struct {
 	SourceID     string // compact hex
-	AudioIndex   int    // -1 for none; set from the source when the URL omits it
-	Subtitle     *int   // The text track drawn into the picture; nil for none
+	AudioIndex   int    // -1 for none
+	Subtitle     *int   // The text or image track drawn into the picture; nil for none
 	VideoBitrate int64
 	AudioBitrate int64
-	// AudioCodecs are the codecs the client takes in fMP4 HLS (the URL's
-	// AudioCodec), and MaxAudioChannels its channel limit
-	// (TranscodingMaxAudioChannels). They decide whether the audio is copied
-	// (Source.copyAudio); a URL without them copies nothing.
+	// AudioCodecs are the codecs the device takes in fMP4 HLS, and
+	// MaxAudioChannels its channel limit. They decide whether the audio is
+	// copied (Source.copyAudio); empty AudioCodecs copies nothing.
 	AudioCodecs      []string
 	MaxAudioChannels int
-	// Copy: the video is copied from the source, not re-encoded. A client may
-	// ask for it, and the spec refuses it for a source that can't be copied.
-	Copy          bool
-	PlaySessionID string
-	DeviceID      string
-	// StartTicks is where the viewer starts, from PlaybackInfo's
-	// StartTimeTicks. It is no part of the spec: it only says where a job
-	// starts when the init segment, which comes first, is asked for.
-	StartTicks int64
+	// Copy requests the source's own video instead of a re-encode; NewSpec
+	// refuses it for a source that can't be copied.
+	Copy bool
 }
 
 // Spec identifies one transcode output. Two requests with equal specs share

@@ -9,8 +9,11 @@ import (
 )
 
 func TestDelayMovesCuesLater(t *testing.T) {
-	if got := Delay("Dialogue: 0,0:00:02.00,0:00:30.00,Default,,0,0,0,,x", 7.5); got != "Dialogue: 0,0:00:09.50,0:00:37.50,Default,,0,0,0,,x" {
-		t.Errorf("got %q", got)
+	if got, want := Delay("Dialogue: 0,0:00:02.00,0:00:30.00,Default,,0,0,0,,Line, with a clock 0:00:05.00", 7.5), "Dialogue: 0,0:00:09.50,0:00:37.50,Default,,0,0,0,,Line, with a clock 0:00:05.00"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := Delay("Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,x", -0.5), "Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,x"; got != want {
+		t.Errorf("clamped: got %q, want %q", got, want)
 	}
 }
 
