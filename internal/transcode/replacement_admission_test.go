@@ -59,8 +59,8 @@ func TestReplacementAdmissionLearnedCapacityFall(t *testing.T) {
 	}
 	basis := captureAdmittedBasis(initialNodes, first)
 
-	// Drive the real capacity estimator down below 3.6 * 0.65 = 2.34 via seven
-	// CPU-bound samples at 0.75x (E = 3.6 * 0.75 / 1.2 = 2.25).
+	// Drive the real capacity estimator below 3.6 * 0.65 = 2.34 by more than the noise a
+	// figure has, via seven CPU-bound samples at 0.65x (E = 3.6 * 0.65 / 1.2 = 1.95).
 	t0 := time.Date(2026, 12, 18, 6, 41, 0, 0, time.UTC)
 	est := newCapacityEstimator(2.6, sourceDeclared, defaultLease, t0)
 	est.Declare(2.6)
@@ -70,12 +70,12 @@ func TestReplacementAdmissionLearnedCapacityFall(t *testing.T) {
 			Allotment: 2.6,
 			Quota:     true,
 			Demand:    2.6,
-			Jobs:      []learnJob{{Price: first.Cost, Speed: 0.75, Age: 30 * time.Second, Class: first.Class}},
+			Jobs:      []learnJob{{Price: first.Cost, Speed: 0.65, Age: 30 * time.Second, Class: first.Class}},
 		})
 	}
 	learned := est.Figure()
-	if learned >= first.Cost*shareFraction {
-		t.Fatalf("learned figure = %g, want below shared share %g", learned, first.Cost*shareFraction)
+	if learned*(1+deadBand) >= first.Cost*shareFraction {
+		t.Fatalf("learned figure = %g, want below shared share %g by more than its noise", learned, first.Cost*shareFraction)
 	}
 
 	// Same workers after learned figures fell: normal admission refuses
@@ -284,11 +284,11 @@ func TestReplacementAdmissionRefusesRealCapacityLossAndReportsBusyHonestly(t *te
 	})
 
 	t.Run("different worker ID with the same cores gets no waiver", func(t *testing.T) {
-		// w3 has the same start_cores (2.6) and learned cores (2.25) as w2, but
+		// w3 has the same start_cores (2.6) and learned cores (1.95) as w1, but
 		// is a different worker ID not in basis.Workers, so it gets no waiver.
 		differentID := []capNode{
-			makeCapNode("w1", 2.6, 2.25, nil, map[string]float64{first.Class: 2.25}),
-			makeCapNode("w3", 2.6, 2.25, nil, map[string]float64{first.Class: 2.25}),
+			makeCapNode("w1", 2.6, 1.95, nil, map[string]float64{first.Class: 1.95}),
+			makeCapNode("w3", 2.6, 1.95, nil, map[string]float64{first.Class: 1.95}),
 		}
 		got, used := judgeReplacement(differentID, nil, switched, basis)
 		if got.Reason != playback.NoWorkerHoldsIt || used {

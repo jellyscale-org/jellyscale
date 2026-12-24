@@ -39,6 +39,33 @@ func TestAWorkerRegistrationPublishesAllClassRatings(t *testing.T) {
 	}
 }
 
+// A worker's row carries what its rehearsal and its unproven start say, and admission reads both from it.
+func TestAdmissionDoubtsWhatAWorkersRowSaysIsUnproven(t *testing.T) {
+	t.Run("a tone map rehearsal far below real time", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.learner(t, &fakeKernel{cpus: 16, demand: 0.25, rehearse: 0.5}, nil)
+		if reason, text := r.refusal(t, r.costSpec(t, "hdr4k"), "device-1"); reason != playback.NoWorkerHoldsIt {
+			t.Errorf("4K HDR tone map: reason %q (%s), want %s", reason, text, playback.NoWorkerHoldsIt)
+		}
+		if reason, text := r.refusal(t, r.costSpec(t, "sdr1080"), "device-1"); reason != "" {
+			t.Errorf("1080p SDR on the same worker is refused (%s): %s", reason, text)
+		}
+	})
+	t.Run("a start no job has supported", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.learner(t, idleKernelOn(16), nil) // It starts at 8 cores, room for two dearest jobs.
+		j := r.jobs(t)
+		for n, want := range []string{"", playback.NoWorkerWithFreeCores} {
+			spec := hdr4KReencodeSpec(n + 1)
+			got, err := j.Reserve(context.Background(), Reservation{Spec: spec, Segments: 100, UserID: r.user,
+				Viewer: Viewer{PlaySessionID: psid(n + 1), UserID: r.user, DeviceID: psid(n + 1), Item: spec.Item}}, nil)
+			if err != nil || got.Reason != want {
+				t.Errorf("4K HDR tone map %d: %+v err %v, want reason %q", n+1, got, err, want)
+			}
+		}
+	})
+}
+
 func TestAdmissionPricesAJobByItsClassRatingFromTheWorkerRow(t *testing.T) {
 	r := newRig(t, nil)
 	r.addNode(t, "a", 4, playback.OutputVersion)

@@ -127,10 +127,13 @@ func (w *Worker) SayCapacity() {
 	}
 	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment)), "quota", w.quota(), "bound", w.bound()}
 	w.capacity.mu.Lock()
-	probed, how, probeErr := w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr
+	probed, how, probeErr, rehearsed := w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr, w.capacity.rehearsed
 	w.capacity.mu.Unlock()
 	if probed > 0 {
 		attrs = append(attrs, "speed", w.cpuSpeed(), "probe", probed, "how", how)
+	}
+	if rehearsed > 0 {
+		attrs = append(attrs, "rehearsal", rehearsed)
 	}
 	if note != "" {
 		attrs = append(attrs, "note", note)
@@ -139,6 +142,10 @@ func (w *Worker) SayCapacity() {
 	if probeErr != nil {
 		w.Log.Warn("transcode capacity probe failed", "error", probeErr, "cores", cores,
 			"note", "the worker counts each CPU at the reference speed, which overstates a slower CPU, until its jobs show what it holds; the probe needs ffmpeg on PATH")
+	}
+	if film := rehearsed * rehearsalToFilm; film > 0 && film < 1 {
+		w.Log.Warn("transcode tone-map rehearsal below real time", "speed", film,
+			"note", "a 4K HDR tone map is not given to this worker alone, and is shared with a second or refused at Play, until a real one shows it can keep up")
 	}
 	if w.belowDearest() {
 		w.Log.Warn("transcode capacity below the dearest row", "cost", dearestRow, "cores", cores,

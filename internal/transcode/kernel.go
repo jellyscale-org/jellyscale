@@ -27,6 +27,9 @@ type Kernel interface {
 	// from its CPUs.
 	// how says how it ran (probeCPU).
 	Probe(ctx context.Context) (score float64, how string, err error)
+	// Rehearse is how many times real time the worker's CPUs tone map a generated 4K HDR picture (rehearsal.go). Asked
+	// when Probe is.
+	Rehearse(ctx context.Context) (speed float64, err error)
 	// CPUPressure is cgroup v2's cpu.pressure "some avg10", the percentage of the last ten seconds in which at
 	// least one task waited for a CPU; ok is false where PSI is not available, so the caller falls back to job speeds.
 	CPUPressure() (avg10 float64, ok bool)

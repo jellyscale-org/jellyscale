@@ -105,6 +105,23 @@ func probeRun(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (sc
 	return sum / (float64(n) * probeFrames / 24), nil, nil
 }
 
+// loneCPU is how much faster than it fills a probe on a CPU with no SMT sibling reads: the reference core is a saturated
+// pair, and real films cost 10 to 20% more CPU than such a probe says (docs/engine/workers.md).
+const loneCPU = 1.2
+
+// effectiveScore is a probe's score as the reference core would read it, so that readings taken two ways compare.
+func effectiveScore(perFilmSecond float64, how string) float64 {
+	if how == probePinnedOne {
+		return perFilmSecond * loneCPU
+	}
+	return perFilmSecond
+}
+
+// speedAt is speedOf a probe's score, run as how says.
+func speedAt(perFilmSecond float64, how string) float64 {
+	return speedOf(effectiveScore(perFilmSecond, how))
+}
+
 // speedOf is reference cores per CPU from a probe's CPU-seconds per film-second: never above one, so a CPU faster than
 // the reference, or the reference itself read a little fast, keeps today's start; one within the dead band counts as one.
 func speedOf(perFilmSecond float64) float64 {

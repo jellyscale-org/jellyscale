@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,8 @@ import (
 	"time"
 )
 
-// The probe's failures, with a stub on PATH in place of ffmpeg: a pin the system refuses, a run that stalls and one
-// that fails. The probe's reading of a real ffmpeg is the integration tier's (probe_integration_test.go).
+// The probe's and the rehearsal's readings, with a stub on PATH in place of ffmpeg: a pin the system refuses, a run that
+// stalls and one that fails. Their reading of a real ffmpeg is the integration tier's (probe_integration_test.go).
 
 // stubFFmpeg puts an ffmpeg on PATH that runs script.
 func stubFFmpeg(t *testing.T, script string) {
@@ -79,5 +80,28 @@ func TestAWorkerWhoseFFmpegFailsStartsAtTodaysStartAndSaysWhy(t *testing.T) {
 	w.SayCapacity()
 	if !strings.Contains(log.String(), "transcode capacity probe failed") {
 		t.Errorf("the failed probe is not in the log: %s", log.String())
+	}
+}
+
+func TestARehearsalReadsFFmpegsOwnClock(t *testing.T) {
+	stubFFmpeg(t, "echo 'bench: utime=1.200s stime=0.100s rtime=0.500s' >&2")
+	if speed, err := rehearse(context.Background(), 4, time.Minute); err != nil || speed != 4 {
+		t.Errorf("speed %v, err %v; want 2 s of film in 0.5 s, 4 times real time", speed, err)
+	}
+}
+
+func TestARehearsalCutAtItsBoundMadeItsFilmNoFasterThanThat(t *testing.T) {
+	stubFFmpeg(t, "exec sleep 600")
+	if speed, err := rehearse(context.Background(), 4, 200*time.Millisecond); err != nil || math.Abs(speed-10) > 1e-9 {
+		t.Errorf("speed %v, err %v; want 2 s of film in the 200 ms bound, 10", speed, err)
+	}
+}
+
+func TestARehearsalThatFailsOrTimesNothingReadsNothing(t *testing.T) {
+	for _, script := range []string{"echo broken >&2; exit 1", "exit 0"} {
+		stubFFmpeg(t, script)
+		if speed, err := rehearse(context.Background(), 4, time.Minute); err == nil {
+			t.Errorf("%q: speed %v and no error", script, speed)
+		}
 	}
 }

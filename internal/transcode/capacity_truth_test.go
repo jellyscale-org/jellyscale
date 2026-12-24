@@ -1,0 +1,335 @@
+package transcode
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	playback "jellyscale/internal/spec"
+)
+
+// Admission is truthful in both directions: it refuses nothing for a shortfall a learned figure cannot tell apart, gives
+// no worker a 4K HDR tone map its start-up rehearsal could not keep, and gives a worker whose start nothing has proven
+// one dearest job at a time.
+
+func toneMap4K(id int64) capJob {
+	return capJob{ID: id, Cost: 3.6, Class: "live-tonemap-4k", Memory: 1, Scratch: 1}
+}
+
+// gpuToneMap4K is the same job where a worker decodes HEVC Main10 on its GPU, at the measured prices.
+func gpuToneMap4K(id int64, start int) capJob {
+	job := toneMap4K(id)
+	job.Start, job.Decode, job.GPUCost, job.RestartGPUCost = start, "hevc10", 2.63, 3.28
+	return job
+}
+
+func jobOn(id int64, worker string, cost float64) capJob {
+	return capJob{ID: id, Worker: worker, Cost: cost, Memory: 1, Scratch: 1}
+}
+
+func gpuNode(n capNode) capNode {
+	n.GPU = []string{"hevc10"}
+	return n
+}
+
+// rehearsed is a worker whose row says its start-up rehearsal kept speed of real time.
+func rehearsed(n capNode, speed float64) capNode {
+	n.Classes = map[string]float64{"rehearsal": speed}
+	return n
+}
+
+// heldAtOne is a worker whose row says nothing has proven its start yet: one dearest job at a time.
+func heldAtOne(n capNode) capNode {
+	n.Classes = map[string]float64{"unconfirmed": 4}
+	return n
+}
+
+func everyJob(capJob) bool { return true }
+
+// claims says whether the worker takes the queued job, counting its own running jobs as the claim does.
+func claims(id string, nodes []capNode, jobs []capJob, queued capJob) bool {
+	mine := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == id })
+	return (&Worker{ID: id}).mayClaim(mine, nodes, jobs, queued)
+}
+
+func TestAShortfallTooSmallForALearnedFigureToTellRefusesNothing(t *testing.T) {
+	learned := func(id string, cores float64) capNode { return classNode(id, cores, 4, nil) }
+	cases := []struct {
+		name  string
+		nodes []capNode
+		job   capJob
+		how   string // "" when refused.
+	}{
+		{"a lone worker learned just under the cost", []capNode{learned("a", 3.31)}, toneMap4K(1), AdmittedOnOneWorker},
+		{"a pair short of its shares by thousandths", []capNode{learned("a", 2.334), learned("b", 2.31)}, toneMap4K(1), AdmittedShared},
+		{"a CPU worker beside a GPU one restarting the film", []capNode{learned("a", 2.33), gpuNode(learned("b", 1.95))}, gpuToneMap4K(1, 30), AdmittedShared},
+		{"a figure its jobs raised to just under the cost", []capNode{classNode("a", 3.3, 3, nil)}, toneMap4K(1), AdmittedOnOneWorker},
+		{"a pair a sixth short of a share", []capNode{learned("a", 2.33), learned("b", 1.95)}, toneMap4K(1), ""},
+		{"a pair far too slow", []capNode{learned("a", 1.5), learned("b", 1.5)}, toneMap4K(1), ""},
+		{"a start nothing moved is what the worker was given", []capNode{classNode("a", 2.334, 2.334, nil), classNode("b", 2.31, 2.31, nil)}, toneMap4K(1), ""},
+		{"no margin past the start the figure fell from", []capNode{classNode("a", 3.4, 3.5, nil)}, toneMap4K(1), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := judge(c.nodes, nil, c.job)
+			if c.how == "" {
+				if got.Reason != playback.NoWorkerHoldsIt {
+					t.Errorf("reason %q (%+v), want %s", got.Reason, got, playback.NoWorkerHoldsIt)
+				}
+				return
+			}
+			if got.Reason != "" || got.How != c.how {
+				t.Errorf("admitted %q, refused %q %s, want admitted %s", got.How, got.Reason, got.Text, c.how)
+			}
+		})
+	}
+}
+
+// What Play admits on the margin, the claim takes and asks no shared helper for on the same margin.
+func TestTheClaimTakesWhatPlayAdmittedOnTheSameMargin(t *testing.T) {
+	pair := []capNode{classNode("a", 2.334, 4, nil), classNode("b", 2.31, 4, nil)}
+	job := toneMap4K(1)
+	if !claims("a", pair, []capJob{job}, job) {
+		t.Error("the host of a shared play admitted on the margin does not claim it")
+	}
+	lone := []capNode{classNode("a", 3.31, 4, nil)}
+	if !claims("a", lone, []capJob{job}, job) {
+		t.Error("a lone worker does not claim the job it was admitted for on the margin")
+	}
+	if sharedSpec(lone, nil, job) {
+		t.Error("a play admitted on one worker is counted as shared")
+	}
+}
+
+func TestAWorkerRehearsedTooSlowForTheFourKRowIsNotGivenIt(t *testing.T) {
+	node := func(id string, speed float64) capNode { return rehearsed(classNode(id, 4, 4, nil), speed) }
+	hdToneMap := capJob{ID: 1, Cost: 2, Class: "live-tonemap-hd", Memory: 1, Scratch: 1}
+	cases := []struct {
+		name  string
+		nodes []capNode
+		job   capJob
+		how   string // "" when refused.
+	}{
+		{"a lone worker at 0.91x", []capNode{node("a", 0.91)}, toneMap4K(1), ""},
+		{"a lone worker at 1.1x", []capNode{node("a", 1.1)}, toneMap4K(1), AdmittedOnOneWorker},
+		{"two workers at 0.7x together", []capNode{node("a", 0.7), node("b", 0.7)}, toneMap4K(1), AdmittedShared},
+		{"two workers at 0.5x", []capNode{node("a", 0.5), node("b", 0.5)}, toneMap4K(1), ""},
+		{"a GPU worker at 0.8x from the start", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 0), AdmittedOnOneWorker},
+		{"a GPU worker at 0.8x after a seek", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 30), AdmittedOnOneWorker},
+		{"a 1080p tone map at 0.5x", []capNode{node("a", 0.5)}, hdToneMap, AdmittedOnOneWorker},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := judge(c.nodes, nil, c.job)
+			if c.how == "" {
+				if got.Reason != playback.NoWorkerHoldsIt || !strings.Contains(got.Text, "rehearsed") {
+					t.Errorf("reason %q %q, want %s saying what was rehearsed", got.Reason, got.Text, playback.NoWorkerHoldsIt)
+				}
+				return
+			}
+			if got.Reason != "" || got.How != c.how {
+				t.Errorf("admitted %q, refused %q %s, want admitted %s", got.How, got.Reason, got.Text, c.how)
+			}
+		})
+	}
+}
+
+func TestARehearsalSteersAJobToAFasterWorkerAndKeepsHelpersOffATooSlowOne(t *testing.T) {
+	node := func(id string, speed float64) capNode { return rehearsed(classNode(id, 4, 4, nil), speed) }
+	job := toneMap4K(1)
+	mixed := []capNode{node("a", 0.91), node("b", 1.1)}
+	if claims("a", mixed, []capJob{job}, job) {
+		t.Error("the worker rehearsed at 0.91x took a job a faster one holds")
+	}
+	if !claims("b", mixed, []capJob{job}, job) {
+		t.Error("the faster worker does not take the job")
+	}
+	// Admitted work is not stranded: a restart may rehearse slower than the Play it admitted.
+	if !claims("a", mixed[:1], []capJob{job}, job) {
+		t.Error("a lone worker leaves an admitted job unclaimed")
+	}
+	slow := []capNode{node("a", 0.7), node("b", 0.7)}
+	if !claims("a", slow, []capJob{job}, job) {
+		t.Error("a worker rehearsed at 0.7x does not host a shared play beside another")
+	}
+	// Play admitted it as shared, so the host's helpers are priced as shares and have somewhere to go.
+	if !sharedSpec(slow, nil, job) {
+		t.Error("a play no rehearsed worker holds alone is not counted as shared")
+	}
+	helper := toneMap4K(2)
+	helper.Helper, helper.Share = true, true
+	if _, ok := helperFits([]capNode{node("a", 0.5)}, nil, helper, nil, everyJob); ok {
+		t.Error("a helper is placed on a worker rehearsed at 0.5x, under its share")
+	}
+}
+
+// A play is shared where judge could not admit it on one worker, and a worker's GPU price is part of that: a viewer's
+// job is priced from its own row, at its own start, not at the helper's.
+func TestAPlayAGPUWorkerHoldsAloneIsNotCountedAsShared(t *testing.T) {
+	nodes := map[string]capNode{
+		"rehearsed at 0.8x on the CPU price": gpuNode(rehearsed(classNode("a", 4, 4, nil), 0.8)),
+		"with 3 cores":                       gpuNode(classNode("a", 3, 3, nil)),
+	}
+	for name, node := range nodes {
+		t.Run(name, func(t *testing.T) {
+			viewer := gpuToneMap4K(1, 0)
+			viewer.Spec = "s"
+			if got := judge([]capNode{node}, nil, viewer); got.How != AdmittedOnOneWorker {
+				t.Fatalf("Play admitted %q %s, want one worker", got.How, got.Text)
+			}
+			helper := viewer
+			helper.ID, helper.Helper, helper.Start = 2, true, 30
+			if sharedSpec([]capNode{node}, []capJob{viewer, helper}, helper) {
+				t.Error("an idle GPU worker that holds the queued play alone is counted as sharing it")
+			}
+			viewer.Worker = "a"
+			if sharedSpec([]capNode{node}, []capJob{viewer, helper}, helper) {
+				t.Error("the GPU worker running the play alone is counted as sharing it")
+			}
+		})
+	}
+	// After a seek the GPU price is the restart's, which 3 cores do not hold.
+	viewer := gpuToneMap4K(1, 30)
+	viewer.Spec, viewer.Worker = "s", "a"
+	helper := viewer
+	helper.ID, helper.Worker, helper.Helper = 2, "", true
+	if !sharedSpec([]capNode{gpuNode(classNode("a", 3, 3, nil))}, []capJob{viewer, helper}, helper) {
+		t.Error("a restarted play past the worker's cores is not counted as shared")
+	}
+}
+
+// A switch of audio is the same film on the same worker: the baseline that admitted it stands, whatever is rehearsed now.
+func TestARehearsalRefusesNoSwitchItsBaselineAdmitted(t *testing.T) {
+	nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.91)}
+	basis := &AdmittedBasis{Workers: []AdmittedWorker{{ID: "a", StartCores: 4, Capacity: 4}}}
+	if got, _ := judgeReplacement(nodes, nil, toneMap4K(1), basis); got.Reason != "" {
+		t.Errorf("the switch is refused: %s %s", got.Reason, got.Text)
+	}
+}
+
+func TestAWorkerWhoseStartNothingProvedTakesOneDearestJobAtATime(t *testing.T) {
+	held := heldAtOne(classNode("a", 16, 16, nil))
+	copyJob := capJob{ID: 1, Worker: "a", Cost: 0.05, Copy: true, Memory: 1, Scratch: 1}
+	newCopy := capJob{ID: 2, Cost: 0.05, Copy: true, Memory: 1, Scratch: 1}
+	sdr := capJob{ID: 2, Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+	hevc := capJob{ID: 2, Cost: 6, Memory: 1, Scratch: 1}
+	cases := []struct {
+		name    string
+		node    capNode
+		running []capJob
+		job     capJob
+		reason  string
+	}{
+		{"a second 4K tone map", held, []capJob{jobOn(1, "a", 3.6)}, toneMap4K(2), playback.NoWorkerWithFreeCores},
+		{"a dearer job alone", held, nil, hevc, ""},
+		{"a second small job", held, []capJob{jobOn(1, "a", 1.4)}, sdr, ""},
+		{"a copy beside the dearest", held, []capJob{jobOn(1, "a", 3.6)}, newCopy, ""},
+		{"a dearer job beside a copy", held, []capJob{copyJob}, hevc, ""},
+		{"a worker its samples supported", classNode("a", 16, 16, nil), []capJob{jobOn(1, "a", 3.6)}, toneMap4K(2), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := judge([]capNode{c.node}, c.running, c.job); got.Reason != c.reason {
+				t.Errorf("reason %q %s, want %q", got.Reason, got.Text, c.reason)
+			}
+		})
+	}
+}
+
+func TestARefusalUnderAHoldSaysWhatTheHoldLeavesFree(t *testing.T) {
+	got := judge([]capNode{heldAtOne(classNode("a", 16, 16, nil))}, []capJob{jobOn(1, "a", 3.6)}, toneMap4K(2))
+	if got.Reason != playback.NoWorkerWithFreeCores || !strings.Contains(got.Text, "has free is 0.4 ") {
+		t.Errorf("refused %q: %q, want the 0.4 cores the hold leaves free", got.Reason, got.Text)
+	}
+}
+
+// A row's doubt that is no positive figure says nothing: it neither refuses a job nor divides one.
+func TestADoubtThatIsNoFigureRestrictsNothing(t *testing.T) {
+	for _, figure := range []float64{0, -1, math.NaN()} {
+		node := classNode("a", 16, 16, map[string]float64{"rehearsal": figure, "unconfirmed": figure})
+		if got := judge([]capNode{node}, []capJob{jobOn(1, "a", 3.6)}, toneMap4K(2)); got.How != AdmittedOnOneWorker {
+			t.Errorf("a row that says %v: %q %s", figure, got.Reason, got.Text)
+		}
+	}
+	if speed, ok := rehearsed(classNode("a", 4, 4, nil), 0.5).rehearsal(capJob{Class: rehearsedClass}); ok {
+		t.Errorf("a job with no price was rehearsed at %v", speed)
+	}
+}
+
+func TestTheClaimLeavesAJobPastTheHoldToAWorkerWithinItsOwn(t *testing.T) {
+	nodes := []capNode{heldAtOne(classNode("a", 16, 16, nil)), heldAtOne(classNode("b", 16, 16, nil))}
+	queued := toneMap4K(2)
+	jobs := []capJob{jobOn(1, "a", 3.6), queued}
+	if claims("a", nodes, jobs, queued) {
+		t.Error("the worker already holding a dearest job took a job the idle one holds")
+	}
+	if !claims("b", nodes, jobs, queued) {
+		t.Error("the idle worker does not take the job")
+	}
+	// Admitted work is not stranded: with no other worker to take it, the busy one does.
+	if !claims("a", nodes[:1], jobs, queued) {
+		t.Error("a lone worker leaves an admitted job unclaimed")
+	}
+}
+
+func TestAHelperIsNotPlacedPastTheHold(t *testing.T) {
+	helper := toneMap4K(2)
+	helper.Helper, helper.Share = true, true
+	nodes := []capNode{heldAtOne(classNode("a", 16, 16, nil))}
+	if _, ok := helperFits(nodes, []capJob{jobOn(1, "a", 3.6)}, helper, nil, everyJob); ok {
+		t.Error("a helper is placed beside a dearest job on a worker nothing has proven")
+	}
+}
+
+// While a worker or a pair has room within what rehearsals and unproven starts say, no other worker takes the job; where
+// none has, the figures alone decide.
+func TestAClaimStaysWithTheWorkersNothingSpeaksAgainst(t *testing.T) {
+	node := func(id string, cores float64) capNode { return classNode(id, cores, 4, nil) }
+	slow := func(id string, cores, speed float64) capNode { return rehearsed(node(id, cores), speed) }
+	busy := []capJob{jobOn(1, "a", 3.6)}
+	helping := []capJob{{ID: 1, Worker: "a", Cost: 3.6, Helper: true, Share: true, Spec: "queued", Memory: 1, Scratch: 1}}
+	cases := []struct {
+		name    string
+		nodes   []capNode
+		running []capJob
+		takes   []string
+		leaves  []string
+	}{
+		{"a 0.5x worker too small alone, beside two at 0.7x", []capNode{slow("a", 3, 0.5), slow("b", 3, 0.7), slow("c", 3, 0.7)}, nil, []string{"b", "c"}, []string{"a"}},
+		{"a busy worker held at one job, beside an idle pair", []capNode{heldAtOne(classNode("a", 16, 16, nil)), node("b", 3), node("c", 3)}, busy, []string{"b", "c"}, []string{"a"}},
+		{"a 0.5x worker with room alone, beside a 0.7x host", []capNode{slow("a", 4, 0.5), slow("b", 4, 0.7), node("c", 3)}, nil, []string{"b", "c"}, []string{"a"}},
+		{"two 0.5x workers and nobody else", []capNode{slow("a", 3, 0.5), slow("b", 3, 0.5)}, nil, []string{"a", "b"}, nil},
+		// Nothing doubted: a host yields to a worker that holds the job beside the play's own helpers, which then hosts.
+		{"a worker running the play's helper, beside an idle pair", []capNode{node("a", 5), node("b", 3), node("c", 3)}, helping, []string{"a"}, []string{"b", "c"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			queued := toneMap4K(2)
+			queued.Spec = "queued"
+			jobs := append(slices.Clone(c.running), queued)
+			for _, id := range c.takes {
+				if !claims(id, c.nodes, jobs, queued) {
+					t.Errorf("worker %s does not take the job", id)
+				}
+			}
+			for _, id := range c.leaves {
+				if claims(id, c.nodes, jobs, queued) {
+					t.Errorf("worker %s took the job", id)
+				}
+			}
+		})
+	}
+}
+
+// The worker making the spec's own job never claims its helper, so no doubt about another worker leaves the helper to it.
+func TestAHelperIsNotLeftToTheWorkerThatMayNotClaimIt(t *testing.T) {
+	nodes := []capNode{classNode("a", 16, 16, nil), rehearsed(classNode("b", 4, 4, nil), 0.5)}
+	viewer := jobOn(1, "a", 3.6)
+	helper := toneMap4K(2)
+	helper.Helper, helper.Share = true, true
+	viewer.Spec, helper.Spec = "s", "s"
+	if !claims("b", nodes, []capJob{viewer, helper}, helper) {
+		t.Error("the only worker that may claim the helper leaves it unclaimed")
+	}
+}

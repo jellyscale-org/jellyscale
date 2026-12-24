@@ -509,3 +509,6 @@ type referenceCPU struct{ transcode.Kernel }
 
 // Probe reads inside the reference's 0.497 to 0.570.
 func (referenceCPU) Probe(context.Context) (float64, string, error) { return 0.5, "the rig's", nil }
+
+// Rehearse is fixed too, or a slow runner would be refused the 4K tone maps a fast one is given.
+func (referenceCPU) Rehearse(context.Context) (float64, error) { return 3, nil }

@@ -317,7 +317,7 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 // are returned as gaveWay. Under the helpers lock, so that helpers decided at once
 // do not each see the room the others take.
 func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int, shared bool) (fits, preempted, share bool, gaveWay []int64, err error) {
-	spec, cost := helper.Spec, helper.Cost
+	spec := helper.Spec
 	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve, OutputVersion: version})
 	if err != nil {
 		return false, false, false, nil, err
@@ -334,7 +334,7 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration,
 	// A play that runs on more than one worker needs only the share of the helper's cost free on its partner, and all
 	// of its memory and scratch. A helper for a slow job takes a full-cost place where one is free, and its share
 	// where none is, so it can get help before it stalls on a second worker without displacing another helper.
-	wanted.Share = sharedSpec(nodes, jobs, spec, cost, helper.Class)
+	wanted.Share = sharedSpec(nodes, jobs, helper)
 	if _, ok := helperFits(nodes, jobs, wanted, barred, func(capJob) bool { return true }); ok {
 		return true, false, wanted.Share, nil, nil
 	}
