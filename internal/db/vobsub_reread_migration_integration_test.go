@@ -45,20 +45,23 @@ func TestTheVobSubMigrationLeavesOnlyPairsToBeReadAgain(t *testing.T) {
 
 	original := migrationSource
 	t.Cleanup(func() { migrationSource = original })
-	older := fstest.MapFS{}
+	older, withVobSub := fstest.MapFS{}, fstest.MapFS{}
 	entries, err := fs.ReadDir(original, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0050" {
+		if entry.Name() >= "0051" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
 		if err != nil {
 			t.Fatal(err)
 		}
-		older["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+		withVobSub["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+		if entry.Name() < "0050" {
+			older["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+		}
 	}
 	migrationSource = older
 	pool, err := openDSN(ctx, address.String())
@@ -114,7 +117,7 @@ func TestTheVobSubMigrationLeavesOnlyPairsToBeReadAgain(t *testing.T) {
 	}
 	pool.Close()
 
-	migrationSource = original
+	migrationSource = withVobSub
 	pool, err = openDSN(ctx, address.String())
 	if err != nil {
 		t.Fatal(err)
