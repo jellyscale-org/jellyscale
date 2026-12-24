@@ -46,8 +46,8 @@ func TestMasterNamesTheRangeOfACopiedPlainHDRFile(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			variants := entry.PlaybackInfo["hdr10"].MasterVariants
 			source := plainHDRFilm(t, entry.Video)
-			text := Master(Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source, "q")
-			first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+			text := StreamInf(Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source)
+			first := text
 			got := map[string]string{}
 			for _, key := range []string{"VIDEO-RANGE", "CODECS", "SUPPLEMENTAL-CODECS"} {
 				if m := regexp.MustCompile(`[,:]` + key + `=("[^"]*"|[^,]*)`).FindStringSubmatch(":" + first); m != nil {
@@ -74,8 +74,8 @@ func TestStreamAcceptsTheCopyOfPlainHDR(t *testing.T) {
 	for file, entry := range capture.Files {
 		t.Run(file, func(t *testing.T) {
 			source := plainHDRFilm(t, entry.Video)
-			if !source.CanCopy() {
-				t.Fatal("CanCopy is false")
+			if !source.CanCopyPicture() {
+				t.Fatal("CanCopyPicture is false")
 			}
 			if _, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, source); err != nil {
 				t.Errorf("copy refused: %v", err)
@@ -84,7 +84,7 @@ func TestStreamAcceptsTheCopyOfPlainHDR(t *testing.T) {
 	}
 	unscanned := plainHDRFilm(t, capture.Files["Plain Pq Film (1991)"].Video)
 	unscanned.Streams[0].VideoRangeType = ""
-	if unscanned.CanCopy() {
+	if unscanned.CanCopyPicture() {
 		t.Error("a film whose range is not scanned yet is copied")
 	}
 }
@@ -96,12 +96,12 @@ func TestStreamServesEveryCopyTheAPIOffers(t *testing.T) {
 	for _, capture := range []dolbyVisionCapture{loadDolbyVisionCapture(t), loadHDRCopyCapture(t)} {
 		for file, entry := range capture.Files {
 			source := plainHDRFilm(t, entry.Video)
-			if !source.CanCopy() {
+			if !source.CanCopyPicture() {
 				continue
 			}
 			offered++
 			if _, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, source); err != nil {
-				t.Errorf("%s: CanCopy offers a copy and the spec refuses it: %v", file, err)
+				t.Errorf("%s: CanCopyPicture offers a copy and the spec refuses it: %v", file, err)
 			}
 		}
 	}

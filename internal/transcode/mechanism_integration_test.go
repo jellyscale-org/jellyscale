@@ -534,8 +534,8 @@ func TestCopyOf4KHDR10WithTrueHDDecodesNoVideoAndTakesTheSoundFromItsOwnInput(t 
 	if audio := source.Streams[1]; audio.Codec != "truehd" || audio.Channels != 6 {
 		t.Fatalf("the source's sound is %s with %d channels, so this test proves nothing", audio.Codec, audio.Channels)
 	}
-	if !source.CanCopy() {
-		t.Fatal("CanCopy is false for 4K HDR10")
+	if !source.CanCopyPicture() {
+		t.Fatal("CanCopyPicture is false for 4K HDR10")
 	}
 	layout := source.Layout(true)
 	video, audioStart := copyStart(source.Keyframes, layout, 0)

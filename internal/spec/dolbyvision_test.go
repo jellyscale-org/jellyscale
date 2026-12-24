@@ -77,8 +77,8 @@ func TestMasterNamesTheBaseLayerOfACopiedDolbyVisionFile(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			source := capturedFilm(t, entry.Video)
 			spec := Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}
-			text := Master(spec, source, "q")
-			first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+			text := StreamInf(spec, source)
+			first := text
 			got := map[string]string{}
 			for _, key := range []string{"VIDEO-RANGE", "CODECS", "SUPPLEMENTAL-CODECS"} {
 				if m := regexp.MustCompile(`[,:]` + key + `=("[^"]*"|[^,]*)`).FindStringSubmatch(":" + first); m != nil {
@@ -105,7 +105,7 @@ func TestMasterNamesTheBaseLayerOfACopiedDolbyVisionFile(t *testing.T) {
 func TestMasterOfAnEncodedDolbyVisionFileIsSDR(t *testing.T) {
 	capture := loadDolbyVisionCapture(t)
 	source := capturedFilm(t, capture.Files["Dolby Eight One Film (1996)"].Video)
-	text := Master(Spec{Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source, "q")
+	text := StreamInf(Spec{Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source)
 	for _, want := range []string{"VIDEO-RANGE=SDR", `CODECS="avc1.640033,mp4a.40.2"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("master lacks %s:\n%s", want, text)
@@ -140,8 +140,8 @@ func TestCopyOfDolbyVisionIsOnlyForABaseLayerThatIsAPicture(t *testing.T) {
 			if (err == nil) != copy {
 				t.Errorf("copy spec: %v, want allowed %v", err, copy)
 			}
-			if source.CanCopy() != copy {
-				t.Errorf("CanCopy %v, want %v", !copy, copy)
+			if got := source.CanCopyPicture(); got != copy {
+				t.Errorf("CanCopyPicture %v, want %v", got, copy)
 			}
 		})
 	}
@@ -174,8 +174,8 @@ func TestCopyOfDolbyVisionProfile10NeedsABaseLayerOfItsOwn(t *testing.T) {
 			if (err == nil) != test.copy {
 				t.Errorf("copy spec: %v, want allowed %v", err, test.copy)
 			}
-			if got := source.CanCopy(); got != test.copy {
-				t.Errorf("CanCopy %v, want %v", got, test.copy)
+			if got := source.CanCopyPicture(); got != test.copy {
+				t.Errorf("CanCopyPicture %v, want %v", got, test.copy)
 			}
 		})
 	}

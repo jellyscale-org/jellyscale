@@ -150,25 +150,20 @@ func Fill(ctx context.Context, src media.Source, films, assets store.Store, inde
 const DefaultStall = time.Minute
 
 // errLimit is what a run ended by the extraction limit or the stall limit is.
-// Only that starts the fallback of FillText or marks a track; a run the store
+// Only that starts the fallback of FillTextStalling or marks a track; a run the store
 // ended, a signal, a full disk or the worker shutting down is none of it.
 var errLimit = errors.New("the run was ended by a limit")
 
-// FillText reads every text track inside src's file in one run of ffmpeg and
+// FillTextStalling reads every text track inside src's file in one run of ffmpeg and
 // puts each in the asset store. When ffmpeg refuses the run it names the
 // streams it failed on, tracks the file lacks or ones it can't decode; those
 // are left out and the run is made again, so a film with any number of such
 // tracks costs two reads of the film and the others lose nothing. The caller hides the
 // tracks left unstored. A run that fails without naming a stream, such as a
 // file ffmpeg can't open, leaves nothing stored and nothing left out. Each run
-// has the whole timeout, as a track read of its own had, and the stall limit
-// DefaultStall. Only a worker calls it, through the film's pass job. A zero
-// timeout is DefaultTimeout.
-func FillText(ctx context.Context, src media.Source, films, assets store.Store, timeout time.Duration, log *slog.Logger) error {
-	return FillTextStalling(ctx, src, films, assets, timeout, DefaultStall, log)
-}
-
-// FillTextStalling is FillText with a stall limit of its own; zero is DefaultStall.
+// has the whole timeout, as a track read of its own had. Only a worker calls
+// it, through the film's pass job. A zero timeout is DefaultTimeout; a zero
+// stall is DefaultStall.
 //
 // A pass ended by a limit (see errLimit) is followed by one run per track not
 // yet stored, one at a time, so a track ffmpeg hangs on costs the film's other

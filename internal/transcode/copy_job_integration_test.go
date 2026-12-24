@@ -207,8 +207,10 @@ func TestCopiedStreamWithAWrongIndexFailsAndIsReEncoded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if (playback.Source{Keyframes: keyframes, VideoEnd: end, Streams: []playback.Stream{{Type: "Video", Codec: "h264", Width: 1280, Height: 720}}}).CanCopy() {
-		t.Error("the source can still be copied")
+	if len(keyframes) > 0 {
+		if _, ok := playback.CopyLayout(keyframes, end-keyframes[0]); ok {
+			t.Error("the source can still be copied")
+		}
 	}
 }
 

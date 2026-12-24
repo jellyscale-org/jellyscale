@@ -29,7 +29,7 @@ func TestFillTextBoundsTheStoreWritesByTheLimit(t *testing.T) {
 	dir, src := threeTrackFilm(t, 0)
 	done := make(chan error, 1)
 	go func() {
-		done <- FillText(context.Background(), src, store.NewPosix(dir), stalledPut{store.NewPosix(t.TempDir())}, 2*time.Second, slog.New(slog.DiscardHandler))
+		done <- FillTextStalling(context.Background(), src, store.NewPosix(dir), stalledPut{store.NewPosix(t.TempDir())}, 2*time.Second, 0, slog.New(slog.DiscardHandler))
 	}()
 	select {
 	case err := <-done:
@@ -55,7 +55,7 @@ func TestFillTextIgnoresStreamsNamedByTheFilePath(t *testing.T) {
 			src.Key, src.Size, src.ETag = name, 4, versionOf(t, dir, name)
 			done := make(chan error, 1)
 			go func() {
-				done <- FillText(context.Background(), src, store.NewPosix(dir), store.NewPosix(t.TempDir()), 0, slog.New(slog.DiscardHandler))
+				done <- FillTextStalling(context.Background(), src, store.NewPosix(dir), store.NewPosix(t.TempDir()), 0, 0, slog.New(slog.DiscardHandler))
 			}()
 			select {
 			case err := <-done:

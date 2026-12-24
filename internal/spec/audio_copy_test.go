@@ -1,8 +1,6 @@
 package spec
 
 import (
-	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,17 +59,13 @@ func TestAudioIsCopiedWhenTheURLListsItAndTheCapHoldsIt(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			source := test.source
-			params := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, AudioCodecs: test.client.codecs, MaxAudioChannels: test.client.channels,
+			params := Params{SourceID: sourceID, AudioIndex: 1, AudioCodecs: test.client.codecs, MaxAudioChannels: test.client.channels,
 				VideoBitrate: test.cap - test.audio, AudioBitrate: test.audio}
 			stream, copied := source.copyAudio(params)
 			if copied != test.copies {
 				t.Fatalf("copy %v, want %v", copied, test.copies)
 			}
-			query, err := parseQuery(Query(params, "tok", "etag"), source)
-			if err != nil {
-				t.Fatal(err)
-			}
-			spec, err := NewSpec("11111111-2222-3333-4444-555555555555", query, source)
+			spec, err := NewSpec("11111111-2222-3333-4444-555555555555", params, source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,33 +79,19 @@ func TestAudioIsCopiedWhenTheURLListsItAndTheCapHoldsIt(t *testing.T) {
 	}
 }
 
-// parseQuery reads a URL as a stream request does, with the keys lower case.
-func parseQuery(raw string, source Source) (Params, error) {
-	values, err := url.ParseQuery(raw)
-	if err != nil {
-		return Params{}, err
-	}
-	lower := url.Values{}
-	for key, v := range values {
-		lower[strings.ToLower(key)] = v
-	}
-	return ParseParams(lower, source)
-}
-
 func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 	source := audioSource("aac", "LC", 2, 128_000)
-	spec := func(query string) Spec {
-		p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&"+query, source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
+	makeSpec := func(codecs []string, videoBitrate, audioBitrate int64) Spec {
+		s, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{
+			SourceID: sourceID, AudioIndex: 1,
+			AudioCodecs: codecs, MaxAudioChannels: 2, VideoBitrate: videoBitrate, AudioBitrate: audioBitrate,
+		}, source)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
-	encoded, copied := spec(""), spec("audiocodec=aac,flac")
+	encoded, copied := makeSpec(nil, Unlimited-192_000, 192_000), makeSpec([]string{"aac", "flac"}, Unlimited-192_000, 192_000)
 	if encoded.AudioCopy != "" || copied.AudioCopy != "aac" {
 		t.Fatalf("specs %+v %+v", encoded, copied)
 	}
@@ -119,7 +99,7 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 		t.Error("a copied track and an encoded one must not share segments")
 	}
 	// A cap that changes nothing about the track doesn't make new segments.
-	if copied.Hash() != spec("audiocodec=aac&audiobitrate=999999&videobitrate=2147291647").Hash() {
+	if copied.Hash() != makeSpec([]string{"aac"}, 2147291647, 999999).Hash() {
 		t.Error("the URL's audio bitrate must not key a copy")
 	}
 	// Codecs of the same name family don't collide.
@@ -147,10 +127,7 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 func TestVideoCopyCopiesTheAudioTheURLLists(t *testing.T) {
 	source := copyable("mkv", "aac")
 	source.Streams[1].Profile, source.Streams[1].BitRate = "LC", 128_000
-	p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&videocodec=copy&audiocodec=aac,flac", source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := Params{SourceID: sourceID, AudioIndex: 1, Copy: true, AudioCodecs: []string{"aac", "flac"}, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 	spec, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +135,7 @@ func TestVideoCopyCopiesTheAudioTheURLLists(t *testing.T) {
 	if !spec.Copy || spec.AudioCopy != "aac" {
 		t.Fatalf("spec %+v", spec)
 	}
-	without, _ := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&videocodec=copy", source)
+	without := Params{SourceID: sourceID, AudioIndex: 1, Copy: true, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 	plain, _ := NewSpec("11111111-2222-3333-4444-555555555555", without, source)
 	if !plain.Copy || plain.AudioCopy != "" {
 		t.Fatalf("with no audio list the audio is re-encoded: %+v", plain)
@@ -166,7 +143,7 @@ func TestVideoCopyCopiesTheAudioTheURLLists(t *testing.T) {
 	if spec.Hash() == plain.Hash() {
 		t.Error("copying both streams must be its own output, apart from a video copy")
 	}
-	if !strings.Contains(Master(spec, source, "q"), `,mp4a.40.2"`) {
+	if !strings.Contains(StreamInf(spec, source), `,mp4a.40.2"`) {
 		t.Error("the copied audio is AAC LC")
 	}
 }
@@ -184,63 +161,24 @@ func TestMasterNamesTheCopiedAudio(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if master := Master(spec, source, "q"); !strings.Contains(master, `,`+c.want+`"`) {
-			t.Errorf("%s: %s", c.codec, master)
+		if inf := StreamInf(spec, source); !strings.Contains(inf, `,`+c.want+`"`) {
+			t.Errorf("%s: %s", c.codec, inf)
 		}
 	}
 	// An encoded track is AAC LC whatever the source was.
 	source := audioSource("ac3", "", 2, 192_000)
 	spec, _ := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, AudioCodecs: []string{"aac"}, MaxAudioChannels: 2, VideoBitrate: 1_000_000, AudioBitrate: 192_000}, source)
-	if !strings.Contains(Master(spec, source, "q"), `,mp4a.40.2"`) {
+	if !strings.Contains(StreamInf(spec, source), `,mp4a.40.2"`) {
 		t.Error("an encoded track is AAC")
 	}
 }
 
-// Only codecs that can be copied get through from the URL, and the channel
-// limit is a small integer.
-func TestAudioCodecListIsWhitelisted(t *testing.T) {
-	if got := AudioCodecList("AAC, flac,aac,truehd;-i x,opus,,mp2"); !reflect.DeepEqual(got, []string{"aac", "flac", "opus"}) {
-		t.Errorf("got %v", got)
-	}
-	source := audioSource("aac", "LC", 2, 128_000)
-	if p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&audiobitrate=13000000", source); err == nil {
-		t.Errorf("accepted %+v", p)
-	}
-	// A channel limit that is out of range or not a number is the default.
-	for _, q := range []string{"", "transcodingmaxaudiochannels=0", "transcodingmaxaudiochannels=9", "transcodingmaxaudiochannels=-1", "transcodingmaxaudiochannels=2%3B-i", "transcodingmaxaudiochannels=x"} {
-		p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&"+q, source)
-		if err != nil || p.MaxAudioChannels != 2 {
-			t.Errorf("%q: %+v %v", q, p, err)
-		}
-	}
-	if p, _ := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&transcodingmaxaudiochannels=6", source); p.MaxAudioChannels != 6 {
-		t.Errorf("six channels read as %d", p.MaxAudioChannels)
-	}
-	// A URL that edits the list can only ask for what the source is and the limits allow.
-	p, _ := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&audiocodec=flac,aac&transcodingmaxaudiochannels=1", audioSource("aac", "LC", 2, 128_000))
-	if spec, _ := NewSpec("11111111-2222-3333-4444-555555555555", p, audioSource("aac", "LC", 2, 128_000)); spec.AudioCopy != "" {
-		t.Error("two channels over a limit of one were copied")
-	}
+func TestEncodedAudioBitrateIsCapped(t *testing.T) {
 	// A copied bitrate above the encoder's ceiling is no reason to ask the encoder for it.
 	big := audioSource("ac3", "", 2, 192_000)
-	p, _ = params(t, "mediasourceid="+sourceID+"&playsessionid=abc&audiobitrate=900000", big)
+	p := Params{SourceID: sourceID, AudioIndex: 1, MaxAudioChannels: 2, VideoBitrate: Unlimited - 192_000, AudioBitrate: 900_000}
 	if spec, _ := NewSpec("11111111-2222-3333-4444-555555555555", p, big); spec.AudioBitrate != MaxAudioBitrate {
 		t.Errorf("encoded audio bitrate %d", spec.AudioBitrate)
-	}
-}
-
-// The URL carries the client's audio list with plain commas and the channel
-// limit, as Jellyfin's does, and the list round trips.
-func TestQueryCarriesTheAudioList(t *testing.T) {
-	source := audioSource("aac", "LC", 2, 128_000)
-	p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, AudioCodecs: []string{"aac", "opus", "flac"}, MaxAudioChannels: 6, VideoBitrate: 1_000_000, AudioBitrate: 128_000}
-	query := Query(p, "tok", "etag")
-	if !strings.Contains(query, "&AudioCodec=aac,opus,flac&") || !strings.Contains(query, "&TranscodingMaxAudioChannels=6&") {
-		t.Fatalf("query: %s", query)
-	}
-	back, err := parseQuery(query, source)
-	if err != nil || !reflect.DeepEqual(back.AudioCodecs, p.AudioCodecs) || back.MaxAudioChannels != 6 {
-		t.Errorf("round trip: %+v %v", back, err)
 	}
 }
 
@@ -254,8 +192,8 @@ func TestMasterBandwidthCountsAnUnknownCopiedTrack(t *testing.T) {
 			t.Fatalf("%+v %v", spec, err)
 		}
 		want += spec.VideoBitrate
-		if master := Master(spec, source, "q"); !strings.Contains(master, "BANDWIDTH="+strconv.FormatInt(want, 10)+",") {
-			t.Errorf("bitrate %d: want BANDWIDTH %d: %s", bitrate, want, master)
+		if inf := StreamInf(spec, source); !strings.Contains(inf, "BANDWIDTH="+strconv.FormatInt(want, 10)+",") {
+			t.Errorf("bitrate %d: want BANDWIDTH %d: %s", bitrate, want, inf)
 		}
 	}
 }

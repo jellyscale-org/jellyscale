@@ -12,7 +12,6 @@ import (
 
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv/servertest"
-	"jellyscale/internal/transcode"
 )
 
 // A viewer plays through pieces an earlier play of the film left stored (its jobs' rows
@@ -48,7 +47,7 @@ func TestAViewerPlayingThroughAStoredRunIsNotEndedAtItsEnd(t *testing.T) {
 	hash := deploy.reservedSpec()
 	pieces := store.NewPosix(deploy.madePath())
 	for n := 3; n < 19; n++ {
-		if err := pieces.Put(context.Background(), transcode.SegmentKey(hash, n), bytes.NewReader(bytes.Repeat([]byte("x"), 64))); err != nil {
+		if err := pieces.Put(context.Background(), fmt.Sprintf("segments/%s/%d.mp4", hash, n), bytes.NewReader(bytes.Repeat([]byte("x"), 64))); err != nil {
 			t.Fatal(err)
 		}
 	}

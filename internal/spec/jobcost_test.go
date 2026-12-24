@@ -3,7 +3,6 @@ package spec
 import (
 	"encoding/json"
 	"math"
-	"strings"
 	"testing"
 
 	"jellyscale/internal/media"
@@ -35,7 +34,7 @@ func costSource(height int, hdr bool) Source {
 func costOf(t *testing.T, source Source, copied bool, audio ...string) (Spec, float64) {
 	t.Helper()
 	spec, err := NewSpec(costItem, Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: 40_000_000, AudioBitrate: 192_000, Copy: copied,
-		AudioCodecs: AudioCodecList(strings.Join(audio, ",")), MaxAudioChannels: 2}, source)
+		AudioCodecs: audio, MaxAudioChannels: 2}, source)
 	if err != nil {
 		t.Fatal(err)
 	}

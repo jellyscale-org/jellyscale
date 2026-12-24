@@ -49,7 +49,7 @@ func TestExtractFromAFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vtt, _, _ := fromSRT.Render("vtt", 0)
+	vtt := shiftCues(fromSRT.VTT, 0)
 	if !strings.Contains(vtt, "00:00:02.000 --> 00:00:03.000\nOne") || !strings.Contains(vtt, "01:00:00.500 --> 01:00:04.000\nTwo") {
 		t.Errorf("vtt from SubRip:\n%s", vtt)
 	}
@@ -135,14 +135,14 @@ func TestExtractFileReadsTheCharacterSet(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if vtt, _, _ := track.Render("vtt", 0); !strings.Contains(vtt, "00:00:02.000 --> 00:00:03.000\n"+c.want) {
+		if vtt := shiftCues(track.VTT, 0); !strings.Contains(vtt, "00:00:02.000 --> 00:00:03.000\n"+c.want) {
 			t.Errorf("%s:\n%s", name, vtt)
 		}
 	}
 	// Icelandic in Windows-1252, which an earlier hand-tuned detector read as Turkish.
 	const icelandic = "\u00deetta er \u00fd\u00f0ing \u00e1 \u00edslensku, me\u00f0 fallegum or\u00f0um."
 	track, err := ExtractFile(context.Background(), bytes.NewReader(mustEncode(t, charmap.Windows1252, head+icelandic+"\n")), ".srt", "")
-	if vtt, _, _ := track.Render("vtt", 0); err != nil || !strings.Contains(vtt, icelandic) {
+	if vtt := shiftCues(track.VTT, 0); err != nil || !strings.Contains(vtt, icelandic) {
 		t.Errorf("Icelandic: %v\n%s", err, vtt)
 	}
 	ass, err := ExtractFile(context.Background(), strings.NewReader("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Loud,Arial,48\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Loud,,0,0,0,,Styled\n"), ".ssa", "")
@@ -199,7 +199,7 @@ func TestExtractFileToleratesStrayBytes(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if vtt, _, _ := track.Render("vtt", 0); !strings.Contains(vtt, c.want) {
+		if vtt := shiftCues(track.VTT, 0); !strings.Contains(vtt, c.want) {
 			t.Errorf("%s:\n%s", name, vtt)
 		}
 	}
@@ -495,8 +495,8 @@ func TestFillTextLeavesOutATrackFFmpegRefuses(t *testing.T) {
 	if _, err := ExtractAll(ctx, filepath.Join(dir, "film.mkv"), []int{1, 2, 3}); !errors.Is(err, ErrBadFile) {
 		t.Fatalf("the film's pass over all three: %v; want ErrBadFile, or this test proves nothing", err)
 	}
-	if err := FillText(ctx, src, store.NewPosix(dir), assets, 0, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatalf("FillText: %v", err)
+	if err := FillTextStalling(ctx, src, store.NewPosix(dir), assets, 0, 0, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("FillTextStalling: %v", err)
 	}
 	for index, want := range map[int]bool{1: true, 2: false, 3: true} {
 		_, found, err := Read(ctx, assets, Key(src, index))

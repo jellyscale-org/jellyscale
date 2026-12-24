@@ -48,7 +48,7 @@ func ImageTracks(src media.Source) []int {
 }
 
 // FillImages reads src's file once and puts each image track inside it in the
-// asset store (see ImageKey). As FillText does, it leaves out the tracks ffmpeg
+// asset store (see ImageKey). As FillTextStalling does, it leaves out the tracks ffmpeg
 // refuses (one the file lacks, one it can't decode) and reads the film again
 // without them, so a film with any number of such tracks costs two reads of it
 // and the others lose nothing; the tracks left out are returned. A run that

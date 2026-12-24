@@ -129,7 +129,7 @@ func TestASoundStepsDownOnlyToWhatTheDevicePlays(t *testing.T) {
 func cutOf(t *testing.T, source spec.Source) *copySource {
 	t.Helper()
 	layout, ok := spec.CopyLayout(source.Keyframes, source.VideoEnd-source.Keyframes[0])
-	if !ok || !source.CanCopy() {
+	if !ok || !source.CanCopyPicture() {
 		t.Fatal("the fixture's picture can't be copied")
 	}
 	return &copySource{source: source, keyframes: source.Keyframes, end: source.VideoEnd, layout: layout, shown: "sdr"}

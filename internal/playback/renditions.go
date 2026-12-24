@@ -43,19 +43,10 @@ func reencodedRenditionID(codec, shown string, width, height int) string {
 	return fmt.Sprintf("re-encoded-%s-%s-%dx%d", codec, shown, width, height)
 }
 
-// renditionsFor lists the actionable renditions for a version's present copy on
-// the declared device, best first, from the device statement and ready-copy
-// facts only: the film's own picture when the device can play or copy it, then
-// the distinct re-encode outputs below it, best first. When the film's own
-// picture cannot play, the largest re-encode the device takes is first, even at
-// the film's own size. A file that plays as-is but cannot be copied over HLS
-// also offers the same-size re-encode a track pick can fall back to.
-func renditionsFor(device Device, version collection.Version, found collection.Copy) []Rendition {
-	return renditionsForWithFailures(device, version, found, defaultReencodeFailures(device, version.ID))
-}
-
-// renditionsForWithFailures asks the gates the plan lists (gates.go), so what it
-// offers and what Play may take are the same ways of reaching the device.
+// renditionsForWithFailures lists the actionable renditions for a version's
+// present copy on the declared device, best first. It asks the gates the plan
+// lists (gates.go), so what it offers and what Play may take are the same ways
+// of reaching the device.
 func renditionsForWithFailures(device Device, version collection.Version, found collection.Copy, failures reencodeFailures) []Rendition {
 	picture := found.Reading.Picture
 	if picture == nil {

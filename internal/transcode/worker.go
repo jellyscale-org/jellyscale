@@ -377,10 +377,6 @@ func registeredIn(idExpr, sessionExpr string) string {
 // ffmpeg is running.
 const startup = 20 * time.Second
 
-func (w *Worker) claim(ctx context.Context) (claimed, bool, error) {
-	return w.claimIn(ctx, "")
-}
-
 // psiSomeAvg10Limit is the most CPU contention a worker with only a CPU request takes a new job under: PSI's
 // "some avg10" is the percentage of the last ten seconds in which at least one task waited for a CPU. A pod with
 // no CPU limit shares its node, so pressure above 10 says neighbours hold CPUs its request does not reserve.

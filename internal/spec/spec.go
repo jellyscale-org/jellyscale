@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 )
@@ -29,138 +28,33 @@ const (
 	MaxHDRHeight = 2160
 	MaxHDRWidth  = 3840
 
-	MinVideoBitrate = 50_000
-	MinAudioBitrate = 32_000
-	// Unlimited is the bitrate cap of a client that sets none: the largest
+	// Unlimited is the bitrate cap of a caller that sets none: the largest
 	// 32-bit integer, which jellyfin-web sends as MaxStreamingBitrate for Auto.
 	Unlimited = 2147483647
 	// MaxAudioBitrate caps what the AAC encoder is asked for.
 	MaxAudioBitrate = 640_000
-	// maxCopiedAudioBitrate is the most a URL may say a copied track takes:
+	// maxCopiedAudioBitrate is the most a copied audio track may take:
 	// lossless 5.1 at high rates, with room.
 	maxCopiedAudioBitrate = 12_000_000
 
 	ticksPerSecond = 10_000_000
-	// MaxStartTicks is a century, far past any film.
-	MaxStartTicks = 100 * 365 * 86400 * ticksPerSecond
 )
 
-// Params are the transcode inputs a client controls, taken from the URL query.
-// They're the only client values a Spec is built from, and every request
-// parses them again, because clients can edit the URL.
+// Params are the caller-supplied inputs a Spec is built from.
 type Params struct {
 	SourceID     string // compact hex
-	AudioIndex   int    // -1 for none; set from the source when the URL omits it
-	Subtitle     *int   // The text track drawn into the picture; nil for none
+	AudioIndex   int    // -1 for none
+	Subtitle     *int   // The text or image track drawn into the picture; nil for none
 	VideoBitrate int64
 	AudioBitrate int64
-	// AudioCodecs are the codecs the client takes in fMP4 HLS (the URL's
-	// AudioCodec), and MaxAudioChannels its channel limit
-	// (TranscodingMaxAudioChannels). They decide whether the audio is copied
-	// (Source.copyAudio); a URL without them copies nothing.
+	// AudioCodecs are the codecs the device takes in fMP4 HLS, and
+	// MaxAudioChannels its channel limit. They decide whether the audio is
+	// copied (Source.copyAudio); empty AudioCodecs copies nothing.
 	AudioCodecs      []string
 	MaxAudioChannels int
-	// Copy: the video is copied from the source, not re-encoded. A client may
-	// ask for it, and the spec refuses it for a source that can't be copied.
-	Copy          bool
-	PlaySessionID string
-	DeviceID      string
-	// StartTicks is where the viewer starts, from PlaybackInfo's
-	// StartTimeTicks. It is no part of the spec: it only says where a job
-	// starts when the init segment, which comes first, is asked for.
-	StartTicks int64
-}
-
-// StartSegment is the segment the viewer starts at.
-func (p Params) StartSegment(layout Layout) int { return layout.At(p.StartTicks) }
-
-// ParseParams validates the query. Keys must already be lowercase. The source
-// supplies the default audio stream and says which audio indexes exist.
-func ParseParams(query url.Values, source Source) (Params, error) {
-	p := Params{SourceID: strings.ReplaceAll(strings.ToLower(query.Get("mediasourceid")), "-", ""), AudioIndex: source.DefaultAudio()}
-	if len(p.SourceID) != 32 || !isHex(p.SourceID) {
-		return p, errors.New("invalid MediaSourceId")
-	}
-	if raw := query.Get("subtitlestreamindex"); raw != "" && raw != "-1" {
-		index, err := strconv.Atoi(raw)
-		switch {
-		case err == nil && source.Unreadable(index):
-			// A file a worker found it can't read, after this URL was made. The
-			// film plays without it, as it would for a client that asks again,
-			// rather than failing every segment for the rest of the session.
-		case err != nil || !source.Burnable(index):
-			return p, errors.New("SubtitleStreamIndex is not a subtitle stream that can be drawn")
-		default:
-			p.Subtitle = &index
-		}
-	}
-	if raw := query.Get("audiostreamindex"); raw != "" {
-		index, err := strconv.Atoi(raw)
-		if err != nil {
-			return p, errors.New("invalid AudioStreamIndex")
-		}
-		if _, ok := source.audio(index); !ok && !(index == -1 && source.DefaultAudio() == -1) {
-			return p, errors.New("AudioStreamIndex is not an audio stream")
-		}
-		p.AudioIndex = index
-	}
-	var err error
-	if p.VideoBitrate, err = bitrate(query, "videobitrate", Unlimited-192_000, MinVideoBitrate, Unlimited); err != nil {
-		return p, err
-	}
-	if p.AudioBitrate, err = bitrate(query, "audiobitrate", 192_000, MinAudioBitrate, maxCopiedAudioBitrate); err != nil {
-		return p, err
-	}
-	p.AudioCodecs = AudioCodecList(query.Get("audiocodec"))
-	p.MaxAudioChannels = channels(query.Get("transcodingmaxaudiochannels"))
-	if raw := query.Get("starttimeticks"); raw != "" {
-		ticks, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || ticks < 0 || ticks > MaxStartTicks {
-			return p, errors.New("invalid StartTimeTicks")
-		}
-		p.StartTicks = ticks
-	}
-	p.Copy = strings.EqualFold(query.Get("videocodec"), "copy")
-	p.PlaySessionID = query.Get("playsessionid")
-	if len(p.PlaySessionID) == 0 || len(p.PlaySessionID) > 64 || !isHex(p.PlaySessionID) {
-		return p, errors.New("invalid PlaySessionId")
-	}
-	// The device ID is free text and reaches only SQL parameters.
-	if p.DeviceID = query.Get("deviceid"); len(p.DeviceID) > 1024 {
-		return p, errors.New("invalid DeviceId")
-	}
-	return p, nil
-}
-
-// channels reads the channel limit; a missing, non-numeric or out-of-range
-// value is the default of 2, not a reason to refuse the stream.
-func channels(raw string) int {
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 || n > 8 {
-		return 2
-	}
-	return n
-}
-
-func bitrate(query url.Values, key string, fallback, low, high int64) (int64, error) {
-	raw := query.Get(key)
-	if raw == "" {
-		return fallback, nil
-	}
-	value, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || value < low || value > high {
-		return 0, fmt.Errorf("invalid %s", key)
-	}
-	return value, nil
-}
-
-func isHex(s string) bool {
-	for _, c := range s {
-		if !strings.ContainsRune("0123456789abcdef", c) {
-			return false
-		}
-	}
-	return s != ""
+	// Copy requests the source's own video instead of a re-encode; NewSpec
+	// refuses it for a source that can't be copied.
+	Copy bool
 }
 
 // Spec identifies one transcode output. Two requests with equal specs share
@@ -491,68 +385,6 @@ func sizeUnder(video Stream, bitrate int64, ceiling int) (int, int) {
 	return max(width, 2), height
 }
 
-// ParseSegment reads "-1.mp4" (the init segment, as -1) or "12.mp4" and
-// rejects numbers outside the playlist.
-func ParseSegment(name string, count int) (int, bool) {
-	number, ok := strings.CutSuffix(name, ".mp4")
-	if !ok {
-		return 0, false
-	}
-	if number == "-1" {
-		return -1, true
-	}
-	if number == "" || len(number) > 7 || strings.TrimLeft(number, "0123456789") != "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(number)
-	return n, err == nil && n < count
-}
-
-func videoCodec(p Params) string {
-	if p.Copy {
-		return "copy"
-	}
-	return "h264"
-}
-
-// Query renders parameters the way Jellyfin's TranscodingUrl does, in its
-// order. An empty apiKey leaves the ApiKey pair out.
-func Query(p Params, apiKey, tag string) string {
-	pairs := [][2]string{
-		{"DeviceId", p.DeviceID}, {"MediaSourceId", p.SourceID}, {"VideoCodec", videoCodec(p)}, {"AudioCodec", strings.Join(p.AudioCodecs, ",")},
-		{"AudioStreamIndex", strconv.Itoa(p.AudioIndex)},
-	}
-	if p.Subtitle != nil {
-		pairs = append(pairs, [2]string{"SubtitleStreamIndex", strconv.Itoa(*p.Subtitle)})
-	}
-	pairs = append(pairs, [][2]string{
-		{"VideoBitrate", strconv.FormatInt(p.VideoBitrate, 10)},
-		{"AudioBitrate", strconv.FormatInt(p.AudioBitrate, 10)}, {"AudioSampleRate", "48000"},
-		{"SegmentContainer", "mp4"}, {"MinSegments", "1"}, {"PlaySessionId", p.PlaySessionID}, {"ApiKey", apiKey},
-		{"TranscodingMaxAudioChannels", strconv.Itoa(max(p.MaxAudioChannels, 1))}, {"RequireAvc", "false"}, {"EnableAudioVbrEncoding", "true"}, {"Tag", tag},
-	}...)
-	var out strings.Builder
-	for _, pair := range pairs {
-		if pair[0] == "ApiKey" && apiKey == "" {
-			continue
-		}
-		if out.Len() > 0 {
-			out.WriteByte('&')
-		}
-		// Jellyfin writes the codec list with plain commas.
-		out.WriteString(pair[0] + "=" + strings.ReplaceAll(url.QueryEscape(pair[1]), "%2C", ","))
-	}
-	if p.StartTicks > 0 {
-		out.WriteString("&StartTimeTicks=" + strconv.FormatInt(p.StartTicks, 10))
-	}
-	return out.String()
-}
-
-// Master is the one-variant master playlist.
-func Master(spec Spec, source Source, query string) string {
-	return fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:%s\nmain.m3u8?%s\n", StreamInf(spec, source), query)
-}
-
 // StreamInf is what a multivariant playlist says of the spec's stream: its
 // bandwidth, range, codecs, size and frame rate.
 func StreamInf(spec Spec, source Source) string {
@@ -598,21 +430,6 @@ func StreamInf(spec Spec, source Source) string {
 	bandwidth := spec.VideoBitrate + audioBitrate
 	return fmt.Sprintf("BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,VIDEO-RANGE=%s,CODECS=\"%s,%s\"%s,RESOLUTION=%dx%d%s",
 		bandwidth, bandwidth, videoRange, codecs, audio, supplemental, spec.Width, spec.Height, rate)
-}
-
-// Main is the complete VOD playlist, known before any segment exists.
-func Main(layout Layout, query string) string {
-	var out strings.Builder
-	fmt.Fprintf(&out, "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n",
-		int(math.Ceil(max(float64(layout.longest())/ticksPerSecond, SegmentSeconds))))
-	fmt.Fprintf(&out, "#EXT-X-MAP:URI=\"hls1/main/-1.mp4?%s&runtimeTicks=0&actualSegmentLengthTicks=0\"\n", query)
-	for n := range layout.Count() {
-		start, length := layout.Segment(n)
-		fmt.Fprintf(&out, "#EXTINF:%.6f, nodesc\nhls1/main/%d.mp4?%s&runtimeTicks=%d&actualSegmentLengthTicks=%d\n",
-			float64(length)/ticksPerSecond, n, query, start, length)
-	}
-	out.WriteString("#EXT-X-ENDLIST\n")
-	return out.String()
 }
 
 // Playlist is a stream's complete VOD playlist, known before any segment
