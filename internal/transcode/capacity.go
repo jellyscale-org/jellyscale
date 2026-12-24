@@ -134,6 +134,10 @@ func (n capNode) rehearsal(job capJob) (speed float64, ok bool) {
 	if n.canDecode(job.Decode) {
 		price = job.GPUCost
 	}
+	// A row's figure or a price that is no positive number, NaN included, says nothing.
+	if !(speed > 0 && price > 0) {
+		return 0, false
+	}
 	return speed * rehearsedCost / price, true
 }
 
@@ -483,7 +487,7 @@ func readCapacity(ctx context.Context, q interface {
 	// A helper of a play that runs on more than one worker needs only its share free. A prepare job is no share of
 	// a play: it holds its whole worker (need).
 	for i, j := range jobs {
-		jobs[i].Share = j.Helper && !j.Prepare && (j.Shared || sharedSpec(nodes, jobs, j.Spec, j.Cost, j.Class))
+		jobs[i].Share = j.Helper && !j.Prepare && (j.Shared || sharedSpec(nodes, jobs, j))
 	}
 	return nodes, jobs, keepHelpers(ctx, q, jobs, c.ReplaceSession)
 }
@@ -690,10 +694,14 @@ func (l *ledger) fits(worker string, job capJob) bool {
 	return l.coresFree(worker, job) && (!job.Copy || l.copies[worker] < copyBound) && l.budgetsFit(worker, job)
 }
 
+// headroom is the cores left under what the worker is held to for job.
+func (l *ledger) headroom(worker string, job capJob) float64 {
+	return l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker]) - l.used[worker]
+}
+
 // coresFree says whether the worker has the cores for job free.
 func (l *ledger) coresFree(worker string, job capJob) bool {
-	limit := l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker])
-	return limit-l.used[worker] >= l.need(worker, job)-coresSlack
+	return l.headroom(worker, job) >= l.need(worker, job)-coresSlack
 }
 
 // limit is how far the worker's cores may be filled for job: the figure it is held against (admits), and, in a cautious
@@ -708,7 +716,7 @@ func (l *ledger) limit(worker string, job capJob, empty, loaded bool) float64 {
 	}
 	n := l.byID[worker]
 	figure := n.admits(job.Class)
-	if hold, held := n.Classes[unconfirmedKey]; held && l.cautious && loaded && !job.Copy {
+	if hold := n.Classes[unconfirmedKey]; hold > 0 && l.cautious && loaded && !job.Copy {
 		figure = min(figure, hold)
 	}
 	return figure
@@ -926,7 +934,7 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	for _, n := range l.nodes {
 		capacity := l.emptyCapacityFor(n.ID, job)
 		mostCores = max(mostCores, capacity)
-		mostFree = max(mostFree, l.freeFor(n.ID, job))
+		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		label, tooSlow := fmt.Sprintf("%g", capacity), l.cautious && n.tooSlow(job)
 		if tooSlow {
@@ -1120,26 +1128,25 @@ func (l *ledger) pair(job capJob) (host, partner string, ok bool) {
 	return host, partner, ok
 }
 
-// sharedSpec says whether a spec's play runs on helpers of other workers: its
-// viewer's job runs on a worker too small to hold it alone, or none runs and no
-// worker could.
-func sharedSpec(nodes []capNode, jobs []capJob, spec string, cost float64, class string) bool {
-	capacity := map[string]float64{}
-	most := 0.0
-	for _, n := range nodes {
-		holds := n.admits(class)
-		// A worker rehearsed too slow for the job holds it alone no more than a smaller worker does.
-		if n.tooSlow(capJob{Cost: cost, Class: class}) {
-			holds = 0
-		}
-		capacity[n.ID], most = holds, max(most, holds)
-	}
+// sharedSpec says whether a spec's play runs on helpers of other workers: its viewer's job runs on a worker too small to
+// hold it alone, or none runs and no worker could. As judge does, each worker prices and rehearses the viewer's job by
+// what it can decode, from the job's own row; job, a helper of the spec, stands in where the viewer has none.
+func sharedSpec(nodes []capNode, jobs []capJob, job capJob) bool {
+	viewer := job
+	viewer.Worker, viewer.Helper, viewer.Share = "", false, false
 	for _, j := range jobs {
-		if j.Spec == spec && !j.Helper && j.Worker != "" {
-			return capacity[j.Worker] < cost-coresSlack
+		if j.Spec == job.Spec && !j.Helper && viewer.Worker == "" {
+			viewer = j
 		}
 	}
-	return most < cost-coresSlack
+	// A worker rehearsed too slow for the job holds it alone no more than a smaller worker does.
+	alone := func(n capNode) bool {
+		return !n.tooSlow(viewer) && n.admits(viewer.Class) >= viewer.costFor(n)-coresSlack
+	}
+	if viewer.Worker != "" {
+		return !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == viewer.Worker && alone(n) })
+	}
+	return !slices.ContainsFunc(nodes, alone)
 }
 
 // judge says whether a viewer's new job is admitted. The asker's own jobs and

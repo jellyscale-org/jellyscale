@@ -34,12 +34,14 @@ func (k *osKernel) Rehearse(ctx context.Context) (float64, error) {
 	return rehearse(ctx, k.Allotment(), rehearsalTimeout)
 }
 
-func rehearse(ctx context.Context, cpus float64, timeout time.Duration) (float64, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func rehearse(parent context.Context, cpus float64, timeout time.Duration) (float64, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	res, err := mediatool.Run(ctx, "ffmpeg", rehearsalArgs(cpus), mediatool.Options{OfTranscode: true})
 	film := float64(rehearsalFrames) / 24
 	switch {
+	case parent.Err() != nil: // The caller's end is not the rehearsal's own: it measured nothing.
+		return 0, fmt.Errorf("the tone-map rehearsal was cut off: %w", parent.Err())
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return film / timeout.Seconds(), nil // It ran no faster than this.
 	case err != nil:

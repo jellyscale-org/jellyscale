@@ -284,11 +284,11 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept, keptHow := w.capacity.probed, w.capacity.probeHow
 	evidence := w.capacity.estimator.settled
-	if first || !evidence || score < kept {
+	if first || !evidence || effectiveScore(score, how) < effectiveScore(kept, keptHow) {
 		kept, keptHow = score, how
 	}
 	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedAt(kept, keptHow))
-	if kept == w.capacity.probed {
+	if effectiveScore(kept, keptHow) == effectiveScore(w.capacity.probed, w.capacity.probeHow) {
 		return
 	}
 	w.capacity.mu.Lock()
@@ -353,8 +353,8 @@ func (w *Worker) noteVoid(void string, now time.Time) {
 }
 
 // confirm raises the cores an unproven start is held to (unconfirmedKey) as far as its jobs' CPU supports, over
-// samplesToRise samples in a row: the CPUs it may use, times the price of the film they made, over the CPU that took. It
-// lets the hold go once they support nearly all of the start, or have moved or confirmed the figure itself.
+// samplesToRise samples in a row: the CPUs that start counted, times the price of the film they made, over the CPU that
+// took. It lets the hold go once they support nearly all of the start, or have moved or confirmed the figure itself.
 func (w *Worker) confirm(s learnSample) {
 	if w.capacity.hold == 0 {
 		return
@@ -368,7 +368,11 @@ func (w *Worker) confirm(s learnSample) {
 		}
 	}
 	if !s.Unreadable && !s.Extraction && voidOf(jobs, s.JobEnded) == "" && cpu > 0 && film >= pausedLeast {
-		if support := s.Allotment * work / cpu; support > w.capacity.hold {
+		cpus := s.Allotment // A declared request, where one is (sample).
+		if declared, _ := declaredCPU(w.kernel().Allotment()); declared <= 0 {
+			cpus, _ = startFigure(cpus, 0, w.kernel().Bound() != boundNone) // Half the processors where nothing bounds it.
+		}
+		if support := cpus * work / cpu; support > w.capacity.hold {
 			w.capacity.support.add(support)
 		} else {
 			w.capacity.support.reset()

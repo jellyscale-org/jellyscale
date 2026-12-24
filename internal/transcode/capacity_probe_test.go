@@ -297,6 +297,34 @@ func TestTheFirstProbeToRunAfterAFailedStartAppliesItsLowerStart(t *testing.T) {
 	wantNear(t, "the floor", w.capacity.estimator.floor, want/2/4, 1e-9)
 }
 
+// A lone CPU's probe reads loneCPU fast, so readings taken two ways are compared as the speeds they give.
+func TestALaterProbeIsComparedAsAFullCoreReadsIt(t *testing.T) {
+	cases := []struct {
+		name            string
+		settled         bool
+		first           float64
+		firstHow        string
+		next            float64
+		nextHow         string
+		speedAfterwards float64
+	}{
+		{"a lone CPU's lower score that is slower is not kept", true, 0.6, probePinnedPair, 0.55, probePinnedOne, probeReference / 0.6},
+		{"a pair's higher score that is faster is kept", true, 0.55, probePinnedOne, 0.6, probePinnedPair, probeReference / 0.6},
+		{"an unsettled start follows the same score read slower", false, 0.6, probePinnedPair, 0.6, probePinnedOne, probeReference / (0.6 * loneCPU)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			kernel := &fakeKernel{cpus: 4, bound: boundCPUSet, probe: c.first, probeHow: c.firstHow}
+			w := probedWorker(kernel, &bytes.Buffer{})
+			w.heldCapacity()
+			w.capacity.estimator.settled = c.settled
+			kernel.probe, kernel.probeHow = c.next, c.nextHow
+			w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
+			wantNear(t, "the speed", w.capacity.speed, c.speedAfterwards, 1e-9)
+		})
+	}
+}
+
 // notExtracting is a process that ran no extraction: the package's other tests may, and the check is process-wide.
 func notExtracting(time.Duration) bool { return false }
 

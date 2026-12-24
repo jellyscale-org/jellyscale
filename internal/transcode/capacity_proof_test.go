@@ -87,6 +87,26 @@ func TestTheHoldCountsNoMoreCPUsThanTheStartDid(t *testing.T) {
 	wantNear(t, "the hold after its samples", w.classFigures()["unconfirmed"], 5, 1e-9)
 }
 
+func TestTheHoldOfAnUnboundedWorkerCountsOnlyTheHalfItStartedWith(t *testing.T) {
+	// Nothing bounds it, so it starts at half of 32 processors. Films that cost twice their price show those 16 are worth
+	// 8 cores, not that the 32 are worth 16.
+	kernel := &fakeKernel{cpus: 32, demand: 0.25, cpu: map[int]float64{}}
+	w := doubtingWorker(kernel)
+	if got := w.heldClassCores()["unconfirmed"]; got != dearestRow {
+		t.Fatalf("a fresh worker's row holds it at %v, want %v", got, dearestRow)
+	}
+	working(w, kernel, 6, 7.2)
+	wantNear(t, "the hold after its samples", w.classFigures()["unconfirmed"], 8, 1e-9)
+}
+
+func TestARehearsalItsCallerCutOffIsNoReading(t *testing.T) {
+	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+	if speed, err := rehearse(expired, 4, time.Second); err == nil {
+		t.Errorf("a rehearsal cut off before it ran read %v times real time", speed)
+	}
+}
+
 func TestARestartedWorkerIsHeldAgain(t *testing.T) {
 	kernel := quotaKernel(16)
 	before := doubtingWorker(kernel)

@@ -77,10 +77,10 @@ func TestAdmissionUsesTheJobsClassRating(t *testing.T) {
 func TestASlowJobsHelperIsMarkedSharedAndChargesItsShare(t *testing.T) {
 	nodes := []capNode{classNode("a", 4, 4, map[string]float64{"live-tonemap-4k": 2.64})}
 	// A 4K HDR tone-map play on a worker rated 4 costs 3.6; once its class is learned below that it is shared.
-	if sharedSpec([]capNode{classNode("a", 4, 4, map[string]float64{"live-tonemap-4k": 4})}, nil, "s", 3.6, "live-tonemap-4k") {
+	if sharedSpec([]capNode{classNode("a", 4, 4, map[string]float64{"live-tonemap-4k": 4})}, nil, capJob{Cost: 3.6, Class: "live-tonemap-4k"}) {
 		t.Error("a worker rated 4 for the class needs no helper")
 	}
-	if !sharedSpec(nodes, nil, "s", 3.6, "live-tonemap-4k") {
+	if !sharedSpec(nodes, nil, capJob{Cost: 3.6, Class: "live-tonemap-4k"}) {
 		t.Error("a worker rated 2.64 for the class shares a 3.6 job")
 	}
 	helper := capJob{ID: 1, Worker: "a", Cost: 3.6, Helper: true, Share: true, Class: "live-tonemap-4k", Memory: 1, Scratch: 1}

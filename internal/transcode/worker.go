@@ -568,7 +568,8 @@ func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob) *
 // mayClaim says whether this worker takes the queued job. A helper goes where its cost, or its share of it when its play
 // runs on more than one worker, is free. A viewer's job goes to a worker that holds it alone; and only where none has
 // room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers.
-// A worker that cannot hold a job never takes it from one that can, whichever looks first.
+// A worker that cannot hold a job never takes it from one that can, whichever looks first. What rehearsals and unproven
+// starts say against a job comes first (cautiousClaim).
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
 	if queued.Prepare {
 		if !mine.fits(w.ID, queued) {
@@ -580,20 +581,13 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 		others.placeQueued(jobs, func(j capJob) bool { return !j.Prepare })
 		return others.fits(w.ID, queued)
 	}
+	if take, held := w.cautiousClaim(mine, nodes, jobs, queued); held {
+		return take
+	}
+	// No worker or pair has room without that doubt: the figures alone say who has, so no admitted job is stranded.
 	reserved := w.reservedLedger(nodes, jobs, queued)
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
-		// What this worker's rehearsal or unproven start says against a job leaves it to another that holds it without
-		// that doubt, and never leaves an admitted job with no worker.
-		within := *mine
-		within.cautious = true
-		if within.fits(w.ID, queued) {
-			return true
-		}
-		others := newLedger(nodes, jobs, func(j capJob) bool { return !(j.Helper && j.Spec == queued.Spec) })
-		others.cautious = true
-		return !slices.ContainsFunc(nodes, func(n capNode) bool {
-			return n.ID != w.ID && others.fits(n.ID, queued) && (reserved == nil || reserved.fits(n.ID, queued))
-		})
+		return true
 	}
 	if queued.Helper || !queued.shareable() || w.NoHelpers {
 		return false
@@ -621,6 +615,58 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 		partner = partner || others.fits(n.ID, helper)
 	}
 	return partner
+}
+
+// cautiousClaim is mayClaim with what rehearsals and unproven starts say counted: held, a worker or a pair of workers
+// still has room for the job; take, this worker is the one. Each worker is read as it reads itself, with every job it
+// runs, so held leaves no job to a worker that will not take it, and with nothing doubted take is as mayClaim's own.
+func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) (take, held bool) {
+	cautious := func(l *ledger) *ledger {
+		c := *l
+		c.cautious = true
+		return &c
+	}
+	own := cautious(mine)
+	all := cautious(newLedger(nodes, jobs, func(capJob) bool { return true }))
+	others := newLedger(nodes, jobs, func(j capJob) bool { return !(j.Helper && j.Spec == queued.Spec) })
+	reserved := w.reservedLedger(nodes, jobs, queued)
+	if reserved != nil {
+		others.placeQueued(jobs, func(j capJob) bool { return j.Reserved && j.ID < queued.ID })
+		reserved = cautious(reserved)
+	}
+	others = cautious(others)
+	room := func(id string, job capJob) bool {
+		l := all
+		if id == w.ID {
+			l = own
+		}
+		return l.fits(id, job) && (reserved == nil || reserved.fits(id, job))
+	}
+	alone := func(id string) bool {
+		// The worker making the spec's own job never claims its helper.
+		barred := queued.Helper && slices.ContainsFunc(jobs, func(j capJob) bool {
+			return j.Worker == id && !j.Helper && j.Spec == queued.Spec
+		})
+		return !barred && room(id, queued)
+	}
+	if alone(w.ID) {
+		return true, true
+	}
+	held = slices.ContainsFunc(nodes, func(n capNode) bool { return alone(n.ID) })
+	if queued.Helper || !queued.shareable() {
+		return false, held
+	}
+	share := queued
+	share.Share = true
+	helper := share
+	helper.Helper = true
+	partnered := func(host string) bool {
+		return slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != host && others.fits(n.ID, helper) })
+	}
+	held = held || slices.ContainsFunc(nodes, func(n capNode) bool { return room(n.ID, share) && partnered(n.ID) })
+	// A host yields to a worker that holds the job alone beside the play's own helpers, as mayClaim does.
+	yields := slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, queued) })
+	return !w.NoHelpers && !yields && room(w.ID, share) && partnered(w.ID), held
 }
 
 // failUndecodable ends the job this worker has just claimed, whose spec it cannot read.
