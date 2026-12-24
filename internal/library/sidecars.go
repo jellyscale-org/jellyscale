@@ -78,6 +78,7 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 	var name subtitleName
 	var title []string
 	hasLanguage := false
+	languageAt := -1
 	for i, word := range words {
 		switch lower := strings.ToLower(word); {
 		case lower == "commentary":
@@ -88,12 +89,13 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 			name.Default = true
 		case lower == "forced" || lower == "foreign":
 			name.Forced = true
-		case lower == "cc" || lower == "hi" || (lower == "sdh" && (i == 0 || media.IsSDHTitle(words[i-1]+" "+word))):
+		case lower == "cc" || lower == "hi" || (lower == "sdh" && (i == 0 || i-1 == languageAt || media.IsSDHTitle(words[i-1]+" "+word))):
 			name.Hears = true
 		case !hasLanguage:
 			if code, ok := parseLanguage(lower); ok {
 				name.Language = code
 				hasLanguage = true
+				languageAt = i
 				continue
 			}
 			title = append(title, word)

@@ -3,6 +3,7 @@ package playback
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
@@ -257,13 +258,23 @@ func languagePriority(track collection.Track, wanted string) (int, bool) {
 	}
 	if track.Kind == "subtitle" {
 		switch {
-		case track.Forced:
+		case track.Forced || hasForcedSubtitleWord(track.Title):
 			priority += 2
 		case track.HearingImpaired:
 			priority++
 		}
 	}
 	return priority, true
+}
+
+// hasForcedSubtitleWord keeps unflagged forced or signs-only subtitle tracks
+// ranked below full dialogue (including SDH) without changing published flags.
+func hasForcedSubtitleWord(title string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), func(word string) bool {
+		return strings.EqualFold(word, "forced") || strings.EqualFold(word, "signs")
+	})
 }
 
 // baseLanguage is the ISO 639-3 code before any script or region subtag.

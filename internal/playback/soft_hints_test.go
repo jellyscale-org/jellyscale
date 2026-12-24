@@ -457,14 +457,27 @@ func TestHintSubtitleRanking(t *testing.T) {
 		}
 	})
 
-	t.Run("derived non-SDH track beats SDH track when declared first", func(t *testing.T) {
+	t.Run("derived non-SDH track beats earlier SDH track", func(t *testing.T) {
 		request, each := newSubFixture([]collection.Track{
-			{Title: "English (non-SDH)", HearingImpaired: media.IsSDHTitle("English (non-SDH)")},
 			{Title: "English (SDH)", HearingImpaired: media.IsSDHTitle("English (SDH)")},
+			{Title: "English (non-SDH)", HearingImpaired: media.IsSDHTitle("English (non-SDH)")},
 		})
 		softPicks(request, &each)
-		if each.picks.subtitle.ID != "list.1" {
-			t.Errorf("picked %q, want non-SDH track list.1 over SDH track list.2", each.picks.subtitle.ID)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want non-SDH track list.2 over earlier SDH track list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("SDH full beats unflagged forced and signs tracks", func(t *testing.T) {
+		for _, secondTitle := range []string{"English (Forced)", "Signs & Songs"} {
+			request, each := newSubFixture([]collection.Track{
+				{Title: "English (SDH)", HearingImpaired: true},
+				{Title: secondTitle},
+			})
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.1" {
+				t.Errorf("%q: picked %q, want SDH full list.1", secondTitle, each.picks.subtitle.ID)
+			}
 		}
 	})
 }

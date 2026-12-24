@@ -45,23 +45,20 @@ func TestTheVobSubMigrationLeavesOnlyPairsToBeReadAgain(t *testing.T) {
 
 	original := migrationSource
 	t.Cleanup(func() { migrationSource = original })
-	older, withVobSub := fstest.MapFS{}, fstest.MapFS{}
+	older := fstest.MapFS{}
 	entries, err := fs.ReadDir(original, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0051" {
+		if entry.Name() >= "0050" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
 		if err != nil {
 			t.Fatal(err)
 		}
-		withVobSub["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
-		if entry.Name() < "0050" {
-			older["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
-		}
+		older["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
 	}
 	migrationSource = older
 	pool, err := openDSN(ctx, address.String())
@@ -71,20 +68,21 @@ func TestTheVobSubMigrationLeavesOnlyPairsToBeReadAgain(t *testing.T) {
 
 	// Each reading is what reader 6 left, but for the one an older reader left.
 	readings := []struct {
-		name, kind, state string
-		file, partner     string // The file that holds it and its .sub; no file for "".
-		reader, want      int
+		name, kind, container, state string
+		file, partner                string // The file that holds it and its .sub; no file for "".
+		reader, want                 int
 	}{
-		{"a film", "video", "read", "", "", 6, 7},
-		{"a film that could not be read", "video", "failed", "", "", 6, 7},
-		{"a text subtitle file", "subtitle", "read", "Film.en.srt", "", 6, 7},
-		{"a picture subtitle file", "subtitle", "read", "Film.es.sup", "", 6, 7},
-		{"a sound file", "audio", "read", "Film.it.mka", "", 6, 7},
-		{"a reading no file refers to", "subtitle", "read", "", "", 6, 7},
-		{"a VobSub pair", "subtitle", "read", "Film.idx", "Film.sub", 6, 6},
-		{"a VobSub pair that could not be read", "subtitle", "failed", "Film.de.idx", "Film.de.sub", 6, 6},
-		{"a VobSub pair of the reader before", "subtitle", "read", "Film.fr.idx", "Film.fr.sub", 5, 5},
-		{"a film of the reader before", "video", "read", "", "", 5, 5},
+		{"a film", "video", "mkv", "read", "", "", 6, 8},
+		{"an mp4 film", "video", "mp4", "read", "", "", 6, 7},
+		{"a film that could not be read", "video", "", "failed", "", "", 6, 8},
+		{"a text subtitle file", "subtitle", "", "read", "Film.en.srt", "", 6, 8},
+		{"a picture subtitle file", "subtitle", "", "read", "Film.es.sup", "", 6, 8},
+		{"a sound file", "audio", "", "read", "Film.it.mka", "", 6, 8},
+		{"a reading no file refers to", "subtitle", "", "read", "", "", 6, 8},
+		{"a VobSub pair", "subtitle", "", "read", "Film.idx", "Film.sub", 6, 6},
+		{"a VobSub pair that could not be read", "subtitle", "", "failed", "Film.de.idx", "Film.de.sub", 6, 6},
+		{"a VobSub pair of the reader before", "subtitle", "", "read", "Film.fr.idx", "Film.fr.sub", 5, 5},
+		{"a film of the reader before", "video", "mkv", "read", "", "", 5, 5},
 	}
 	const item, copyID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
 	idOf := func(at int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+at) }
@@ -97,8 +95,8 @@ func TestTheVobSubMigrationLeavesOnlyPairsToBeReadAgain(t *testing.T) {
 		{"INSERT INTO media_sources (id, item_id, store_key, size, object_etag) VALUES ($1::uuid, $2::uuid, 'Film.mkv', 1, 'etag')", []any{copyID, item}},
 	}
 	for at, each := range readings {
-		seed = append(seed, statement{`INSERT INTO readings (id, kind, media_source_id, token, state, reader, claimed_reader)
-			VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $6)`, []any{idOf(at), each.kind, copyID, fmt.Sprintf("token %d", at), each.state, each.reader}})
+		seed = append(seed, statement{`INSERT INTO readings (id, kind, media_source_id, token, container, state, reader, claimed_reader)
+			VALUES ($1::uuid, $2, $3::uuid, $4, NULLIF($5, ''), $6, $7, $7)`, []any{idOf(at), each.kind, copyID, fmt.Sprintf("token %d", at), each.container, each.state, each.reader}})
 		if each.file != "" {
 			seed = append(seed, statement{"INSERT INTO side_files (media_source_id, key, partner_key, reading_id) VALUES ($1::uuid, $2, $3, $4::uuid)",
 				[]any{copyID, each.file, each.partner, idOf(at)}})
@@ -117,7 +115,7 @@ func TestTheVobSubMigrationLeavesOnlyPairsToBeReadAgain(t *testing.T) {
 	}
 	pool.Close()
 
-	migrationSource = withVobSub
+	migrationSource = original
 	pool, err = openDSN(ctx, address.String())
 	if err != nil {
 		t.Fatal(err)

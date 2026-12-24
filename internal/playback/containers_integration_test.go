@@ -132,7 +132,7 @@ func TestFilmsReadBeforeAreReadAgainAndToldAsWhatTheyAre(t *testing.T) {
 		}
 	}
 	servertest.WaitUntil(t, "the films read again", func() bool {
-		return deploy.count("SELECT count(*) FROM readings WHERE kind = 'video' AND (reader = 2 OR worker IS NOT NULL)") == 0
+		return deploy.count("SELECT count(*) FROM readings WHERE kind = 'video' AND (reader < 8 OR worker IS NOT NULL)") == 0
 	})
 
 	if n := deploy.count(`SELECT count(*) FROM readings WHERE tracks->'picture'->>'sampleAspectRatio' = '2'`); n != 1 {

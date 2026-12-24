@@ -66,6 +66,7 @@ func TestSubtitleNamesParseLanguageTitleAndMarks(t *testing.T) {
 		{"en.non.sdh.srt", "subrip", "eng", "non sdh", false, false, false},
 		{"en.no.sdh.srt", "subrip", "eng", "no sdh", false, false, false},
 		{"en.without.sdh.srt", "subrip", "eng", "without sdh", false, false, false},
+		{"no.sdh.srt", "subrip", "nor", "", false, false, true},
 		{"es-lat.srt", "subrip", "", "es-lat", false, false, false},
 		{"spa-lat.srt", "subrip", "", "spa-lat", false, false, false},
 		{"pt-bra.srt", "subrip", "", "pt-bra", false, false, false},
