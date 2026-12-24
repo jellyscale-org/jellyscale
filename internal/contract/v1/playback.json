@@ -1016,7 +1016,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. While the device's selected profile differs from the profile the playback started under, a report writes no place or watched state for either profile and the playback keeps running unchanged. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the conversion is falling behind real time and the playback may end, and why, if it stays behind; a refusal can still come without one. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. While the device's selected profile differs from the profile the playback started under, a report writes no place or watched state for either profile and the playback keeps running unchanged. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the conversion is falling behind real time and the playback may end, and why, if it stays behind; a refusal can still come without one. A 204 may also carry Jellyscale-Delivery-Revision whenever the current delivered playback differs from what Play originally planned; it stays present on every report while delivery differs and increments on any further change, and the app may call getPlaybackDelivery to read the full current how without interrupting playback. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1075,6 +1075,14 @@
                 },
                 "example": "conversion-stopped",
                 "description": "Optional. A best-effort notice that converting the film is falling behind real time, so the playback may end with this reason: conversion-stopped. It can come well before the end, while film is still made ahead of the viewer, and says nothing of when the end comes: that comes only if the conversion is still behind once that film is spent. Its intended use is a quiet advance notice that playback may end, which never blocks or interrupts playing; what an app shows is the app's to decide. Pausing is not promised to prevent the end. The server sends it on each report while it finds the conversion falling behind. An app reporting every reportEveryMs usually gets a 204 with it before the end, but that is not guaranteed: the end comes as that reason's 410 when a report finds the conversion fallen behind and the film made ahead of the viewer spent, an earlier report having found it spent too, whether or not a notice came first, and a 204 can be lost on its way. An app handles the 410 as it would without this header. The notice can clear: a report without it carries no warning, as when the conversion recovers or the viewer pauses or seeks, which starts the measuring afresh. The value is one reason from the refusal list. An app treats an absent header, an unknown reason or a malformed value as no notice."
+              },
+              "Jellyscale-Delivery-Revision": {
+                "required": false,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "1",
+                "description": "Optional. Present whenever the current delivered playback differs from what Play originally planned (for example after a mid-play copy fallback to a re-encode). Omitted while delivery still matches Play's original plan. The value is a positive monotonic integer encoded as a decimal string (1, 2, ...), incrementing on each further change so a second change is distinguishable from the first. It stays present on every 204 response while delivery differs from the original plan. When present or changed from the last revision it saw, an app may call getPlaybackDelivery to read the full current how without interrupting playback; a failed read leaves playback running. An older app ignores this header."
               }
             }
           },
@@ -1129,6 +1137,214 @@
                   "service": "jellyscale",
                   "reason": "invalid-request",
                   "action": "update-app"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "not-signed-in",
+                  "action": "sign-in"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "wrong-origin",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "version-not-served",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/{version}/playbacks/{playbackId}/delivery": {
+      "get": {
+        "operationId": "getPlaybackDelivery",
+        "x-who-may-call": "signed-in-device",
+        "security": [
+          {
+            "deviceCredential": []
+          },
+          {
+            "webSessionCookie": [],
+            "webPageKey": []
+          }
+        ],
+        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 while delivery still matches Play's original plan; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode). Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "playbackId",
+            "in": "path",
+            "required": true,
+            "description": "The playback's id, a uuid in any letter case. It names the playback to its own device and opens nothing.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "film-changed",
+          "film-gone",
+          "conversion-stopped",
+          "not-signed-in",
+          "wrong-origin",
+          "version-not-served",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "200": {
+            "description": "The playback's current delivered state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackDelivery"
+                },
+                "example": {
+                  "revision": 1,
+                  "how": {
+                    "as": "converted",
+                    "picture": {
+                      "sent": "re-encoded",
+                      "codec": "hevc",
+                      "width": 1920,
+                      "height": 1080,
+                      "hdr": "hdr10",
+                      "shown": "hdr10",
+                      "rangePreservation": "base-layer-preservation",
+                      "filmCodec": "hevc",
+                      "filmWidth": 3840,
+                      "filmHeight": 2160
+                    },
+                    "sound": {
+                      "sent": "as-it-is",
+                      "codec": "eac3",
+                      "channels": 6,
+                      "filmCodec": "eac3",
+                      "filmChannels": 6
+                    },
+                    "container": {
+                      "sent": "converted"
+                    },
+                    "why": [
+                      "container-not-played",
+                      "fallback-re-encoded",
+                      "fewer-lines"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended, film-changed, film-gone, conversion-stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "playback-ended": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "playback-ended",
+                      "action": "play-again"
+                    }
+                  },
+                  "film-changed": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "film-changed",
+                      "action": "play-again"
+                    }
+                  },
+                  "film-gone": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "film-gone",
+                      "action": "reload"
+                    }
+                  },
+                  "conversion-stopped": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "conversion-stopped",
+                      "action": "play-again"
+                    }
+                  }
                 }
               }
             }
@@ -2723,7 +2939,7 @@
               },
               "rangePreservation": {
                 "type": "string",
-                "description": "What the delivery keeps of the film's own range, judged from the film's own picture and not from hdr, which names only the base layer once a Dolby Vision profile 7 film's Dolby Vision layers are removed. full-preservation: its range, HDR metadata and enhancement layers all arrive; an SDR film sent as SDR is this, re-encoded or not, and so is an HDR10 or HLG film re-encoded in 10-bit HDR10 or HLG. base-layer-preservation: the film's own compatible base layer arrives, and the HDR enhancements or metadata above it are lost or unavailable here: HDR10+ shown as HDR10, or a Dolby Vision film sent as its HDR10, HLG or SDR base layer (for profile 7, with its Dolby Vision layers removed), as the file, copied into HLS or re-encoded to that base layer. range-conversion: the range was transformed on the way, HDR tone mapped to SDR. unknown: preservation can't be established. It is separate from sent, which says how the picture is sent, and from shown, the range the player shows it in. It describes the delivery planned at Play, and in getTitlePlayability what choosing that rendition delivers, never what the player's screen rendered: a copy's fallback re-encode, started only if the copy's keyframe index proves wrong during playback, keeps the range but loses HDR10+ and Dolby Vision dynamic metadata, and this does not follow it. Absent, as from an older replica in a rolling upgrade, is unknown, never a claim of preservation. Open: an app reads a value it doesn't know as unknown."
+                "description": "What the delivery keeps of the film's own range, judged from the film's own picture and not from hdr, which names only the base layer once a Dolby Vision profile 7 film's Dolby Vision layers are removed. full-preservation: its range, HDR metadata and enhancement layers all arrive; an SDR film sent as SDR is this, re-encoded or not, and so is an HDR10 or HLG film re-encoded in 10-bit HDR10 or HLG. base-layer-preservation: the film's own compatible base layer arrives, and the HDR enhancements or metadata above it are lost or unavailable here: HDR10+ shown as HDR10, or a Dolby Vision film sent as its HDR10, HLG or SDR base layer (for profile 7, with its Dolby Vision layers removed), as the file, copied into HLS or re-encoded to that base layer. range-conversion: the range was transformed on the way, HDR tone mapped to SDR. unknown: preservation can't be established. It is separate from sent, which says how the picture is sent, and from shown, the range the player shows it in. In startPlayback it describes the delivery planned at Play, and in getTitlePlayability what choosing that rendition delivers, never what the player's screen rendered; if a copy's fallback re-encode runs mid-play (for example after a wrong keyframe index), reportPlayback emits Jellyscale-Delivery-Revision and getPlaybackDelivery returns the updated how, where rangePreservation reflects what the fallback actually preserves. Absent, as from an older replica in a rolling upgrade, is unknown, never a claim of preservation. Open: an app reads a value it doesn't know as unknown."
               },
               "filmCodec": {
                 "type": "string",
@@ -2784,7 +3000,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer's data cap changed what is delivered, so the picture is re-encoded to hold it, or is copied into an HLS stream where the device would have played the file, or the sound is converted, or stepped down to a smaller format, to hold it. A film sent as it is, or with the picture and sound it would have without the cap, has none. rendition-chosen, after data-cap when given: the viewer asked for an explicit re-encoded rendition, so the picture is re-encoded as chosen. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit, or its codec can't be copied over HLS. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. machines-too-slow: no machine here is fast enough to keep the film's HDR in a re-encode, so it is mapped to standard range instead. sound-did-not-start, first among the sound's reasons, after any data-cap, rendition-chosen, picture and container reasons: the app reported with cannotPlay reason sound-did-not-start the sound it was sent, the film's or the same-language track sent in its place, so the sound is converted, or another track replaces it. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. Beside a picture sent as it is, a film sound with six or more channels is encoded to the first surround format this device declared over HLS with six or more channels: eac3, then ac3, then aac; fewer channels, and nothing declared taking it, is stereo aac. The sound's codec and channels in how.sound say which. fewer-channels: the converted sound has fewer channels than the film's. HDR extras dropped from a picture are no reason of their own: how.picture.rangePreservation says what range was kept, whether or not anything is converted. Open: an app shows a value it doesn't know as converted, or by its action. An app looks for a reason in the list, never at a position such as why[0]."
+            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer's data cap changed what is delivered, so the picture is re-encoded to hold it, or is copied into an HLS stream where the device would have played the file, or the sound is converted, or stepped down to a smaller format, to hold it. A film sent as it is, or with the picture and sound it would have without the cap, has none. rendition-chosen, after data-cap when given: the viewer asked for an explicit re-encoded rendition, so the picture is re-encoded as chosen. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit, or its codec can't be copied over HLS. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fallback-re-encoded (additive): a mid-play copy fallback replaced the planned copied picture with a re-encode of the same codec (for example after the film's keyframe index proved wrong); older clients may safely treat this value as unknown. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. machines-too-slow: no machine here is fast enough to keep the film's HDR in a re-encode, so it is mapped to standard range instead. sound-did-not-start, first among the sound's reasons, after any data-cap, rendition-chosen, picture and container reasons: the app reported with cannotPlay reason sound-did-not-start the sound it was sent, the film's or the same-language track sent in its place, so the sound is converted, or another track replaces it. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. Beside a picture sent as it is, a film sound with six or more channels is encoded to the first surround format this device declared over HLS with six or more channels: eac3, then ac3, then aac; fewer channels, and nothing declared taking it, is stereo aac. The sound's codec and channels in how.sound say which. fewer-channels: the converted sound has fewer channels than the film's. HDR extras dropped from a picture are no reason of their own: how.picture.rangePreservation says what range was kept, whether or not anything is converted. Open: an app shows a value it doesn't know as converted, or by its action. An app looks for a reason in the list, never at a position such as why[0]."
           }
         }
       },
@@ -2905,6 +3121,24 @@
           "filmHeight": {
             "type": "integer",
             "description": "With sent re-encoded: the film's own height."
+          }
+        }
+      },
+      "PlaybackDelivery": {
+        "type": "object",
+        "required": [
+          "revision",
+          "how"
+        ],
+        "description": "The playback's current delivered state, returned by getPlaybackDelivery.",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0 while delivery still matches Play's original plan; increments monotonically (1, 2, ...) on each mid-play change, matching reportPlayback's Jellyscale-Delivery-Revision header."
+          },
+          "how": {
+            "$ref": "#/components/schemas/How"
           }
         }
       },

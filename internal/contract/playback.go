@@ -23,6 +23,7 @@ const machinesBusyRetry = 30 * time.Second
 func init() {
 	registerIn("playback.json", "startPlayback", (*Server).startPlayback)
 	registerIn("playback.json", "reportPlayback", (*Server).reportPlayback)
+	registerIn("playback.json", "getPlaybackDelivery", (*Server).getPlaybackDelivery)
 	registerIn("playback.json", "endPlayback", (*Server).endPlayback)
 	registerIn("playback.json", "getPlaybackFile", (*Server).sendPlaybackFile)
 	registerIn("playback.json", "headPlaybackFile", (*Server).sendPlaybackFile)
@@ -40,7 +41,7 @@ type playAnswer struct {
 	FileStartMs             int64           `json:"fileStartMs"`
 	StreamStartMs           *int64          `json:"streamStartMs,omitempty"`
 	StartMs                 int64           `json:"startMs"`
-	How                     how             `json:"how"`
+	How                     playback.How    `json:"how"`
 	Audio                   []trackAsked    `json:"audio"`
 	Subtitles               []trackAsked    `json:"subtitles"`
 	SelectedAudioTrackID    string          `json:"selectedAudioTrackId,omitempty"`
@@ -84,44 +85,6 @@ func renditionOf(rendition playback.Rendition) renditionAnswer {
 type chosenOne struct {
 	Asked   string `json:"asked"`
 	Because string `json:"because"`
-}
-
-type how struct {
-	As        string      `json:"as"`
-	Picture   pictureSent `json:"picture"`
-	Sound     soundSent   `json:"sound"`
-	Container partSent    `json:"container"`
-	Why       []string    `json:"why"`
-}
-
-type pictureSent struct {
-	Sent   string `json:"sent"`
-	Codec  string `json:"codec"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	HDR    string `json:"hdr"`
-	Shown  string `json:"shown"`
-	// FilmCodec, FilmWidth and FilmHeight are given when the picture is
-	// re-encoded, as sound gives the film's own codec and channels.
-	FilmCodec  string `json:"filmCodec,omitempty"`
-	FilmWidth  int    `json:"filmWidth,omitempty"`
-	FilmHeight int    `json:"filmHeight,omitempty"`
-
-	// RangePreservation is left out when a delivery says nothing, which is read as unknown.
-	RangePreservation string `json:"rangePreservation,omitempty"`
-}
-
-type partSent struct {
-	Sent string `json:"sent"`
-}
-
-// soundSent is how the sound is sent; with hls, also what it is and was.
-type soundSent struct {
-	Sent         string `json:"sent"`
-	Codec        string `json:"codec,omitempty"`
-	Channels     int    `json:"channels,omitempty"`
-	FilmCodec    string `json:"filmCodec,omitempty"`
-	FilmChannels int    `json:"filmChannels,omitempty"`
 }
 
 type trackAsked struct {
@@ -181,16 +144,6 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	writeJSON(writer, http.StatusCreated, playAnswerOf(started, strings.ToLower(params["version"]), server.deps.Playback))
 }
 
-// pictureSentOf is how the picture is sent: re-encoded when it is an encode of
-// the film's own, else as it is. A film's own picture in a converted stream is
-// still as it is.
-func pictureSentOf(started playback.Started) string {
-	if started.Picture.FilmCodec != "" {
-		return "re-encoded"
-	}
-	return "as-it-is"
-}
-
 // playableTitle is a film's or an episode's id and versions. A show or a season
 // has none.
 func playableTitle(details finding.Details) (string, []collection.Version, bool) {
@@ -206,21 +159,15 @@ func playableTitle(details finding.Details) (string, []collection.Version, bool)
 // playAnswerOf is the answer to Play. Its link is on the version the app asked in.
 func playAnswerOf(started playback.Started, version string, service *playback.Service) playAnswer {
 	folder := "/api/stream/" + version + "/playbacks/" + started.Secret
-	link, as, container := folder+"/film"+started.Extension, "as-it-is", "as-it-is"
+	link := folder + "/film" + started.Extension
 	if started.Delivery == "hls" {
-		link, as, container = folder+"/main.m3u8", "converted", "converted"
+		link = folder + "/main.m3u8"
 	}
-	sound := started.Sound
 	answer := playAnswer{
 		ID: started.ID, TitleID: started.TitleID, VersionID: started.VersionID,
 		Delivery: started.Delivery, Link: link,
 		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StreamStartMs: started.StreamStartMs, StartMs: started.StartMs,
-		How: how{As: as, Picture: pictureSent{Sent: pictureSentOf(started), Codec: started.Picture.Codec, Width: started.Picture.Width,
-			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
-			FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight,
-			RangePreservation: started.Picture.RangePreservation},
-			Sound:     soundSent{Sent: sound.Sent, Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.FilmCodec, FilmChannels: sound.FilmChannels},
-			Container: partSent{Sent: container}, Why: started.Why},
+		How:   playback.HowOf(started),
 		Audio: tracksAsked(started.Audio, folder), Subtitles: tracksAsked(started.Subtitles, folder),
 		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
 		Rendition:     renditionOf(started.Rendition),
@@ -261,15 +208,27 @@ func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.R
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	endsSoon, err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
+	notice, err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
 	if err != nil {
 		server.refusePlayback(writer, "reportPlayback", err)
 		return
 	}
-	if endsSoon != "" {
-		writer.Header().Set("Jellyscale-Ends-Soon", string(endsSoon))
+	if notice.EndsSoon != "" {
+		writer.Header().Set("Jellyscale-Ends-Soon", string(notice.EndsSoon))
+	}
+	if notice.DeliveryRevision > 0 {
+		writer.Header().Set("Jellyscale-Delivery-Revision", strconv.Itoa(notice.DeliveryRevision))
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (server *Server) getPlaybackDelivery(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	delivery, err := server.deps.Playback.Delivery(request.Context(), viewerOf(request).DeviceID, params["playbackId"])
+	if err != nil {
+		server.refusePlayback(writer, "getPlaybackDelivery", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, delivery)
 }
 
 func (server *Server) endPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {

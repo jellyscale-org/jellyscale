@@ -27,24 +27,24 @@ var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 // ended: the same statement records its end, so no later report revives it. A
 // position no film reaches is refused and changes nothing.
 //
-// endsSoon is the reason a live playback may end with (ConversionStopped while
-// its conversion is falling behind real time, which ends the playback if it
-// stays behind), or "" when none. It never holds back an end.
-func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) (endsSoon Refusal, err error) {
+// The returned ReportNotice carries optional additive notices: EndsSoon
+// (ConversionStopped while its conversion is falling behind real time) and
+// DeliveryRevision (positive while delivered playback differs from Play's plan).
+func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) (ReportNotice, error) {
 	if !idShape.MatchString(playbackID) {
-		return "", Ended
+		return ReportNotice{}, Ended
 	}
 	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var out reportOutcome
-	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var reportErr error
 		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, joinCheck)
 		return reportErr
 	})
 	if err != nil {
-		return "", err
+		return ReportNotice{}, err
 	}
 	if out.hold != nil {
 		// A sample that fell behind leaves the first transaction without writing:
@@ -66,7 +66,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 			return reportErr
 		})
 		if err != nil {
-			return "", err
+			return ReportNotice{}, err
 		}
 	}
 	countReport(out)
@@ -86,14 +86,14 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 		service.stopWork(ctx, playbackID, out.profileID, deviceID)
 	}
 	if out.refusal != "" {
-		return "", out.refusal
+		return ReportNotice{}, out.refusal
 	}
 	if service.Making != nil {
 		if err := service.Making.TouchReservation(ctx, playbackID); err != nil {
 			slog.Warn("refreshing an unfetched playback's reservation failed", "playback", playbackID, "error", err)
 		}
 	}
-	return out.endsSoon, nil
+	return ReportNotice{EndsSoon: out.endsSoon, DeliveryRevision: out.deliveryRevision}, nil
 }
 
 // reportOutcome is what one report found and wrote, after its transaction ends.
@@ -105,9 +105,10 @@ type reportOutcome struct {
 	profileID string
 	ended     *fellBehindEnd
 	notice    *fallBehindNotice
-	behind    *behindNotice
-	endsSoon  Refusal
-	hold      *madeSample
+	behind           *behindNotice
+	endsSoon         Refusal
+	deliveryRevision int
+	hold             *madeSample
 	sample    madeSample     // What the report judged of a re-encode, for the operator's figures.
 	forgiven  *time.Duration // The budget an incident had spent, when this report forgave it.
 }
@@ -144,15 +145,18 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var held, wasPaused bool
 	var reportedAt time.Time
 	var incidentBefore incidentColumns
+	var deliveryRevision int
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms,
 			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
 			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan,
 			made_ms, made_at, recovery_ms, recovery_at, spent_ms, spent_at, behind_warned_at,
-			COALESCE(held_at > reported_at, false), reported_at, paused, incident_used_ms, incident_at, healthy_since, healthy_from_ms
+			COALESCE(held_at > reported_at, false), reported_at, paused, incident_used_ms, incident_at, healthy_since, healthy_from_ms,
+			delivery_revision
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
 		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan,
 		&spanBefore.madeMs, &spanBefore.madeAt, &spanBefore.recoveryMs, &spanBefore.recoveryAt, &spanBefore.spentMs, &spanBefore.spentAt, &behindWarned, &held,
-		&reportedAt, &wasPaused, &incidentBefore.usedMs, &incidentBefore.at, &incidentBefore.healthy, &incidentBefore.fromMs)
+		&reportedAt, &wasPaused, &incidentBefore.usedMs, &incidentBefore.at, &incidentBefore.healthy, &incidentBefore.fromMs,
+		&deliveryRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -282,6 +286,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		if nearing {
 			out.endsSoon = ConversionStopped
 		}
+		out.deliveryRevision = deliveryRevision
 		return out, nil
 	}
 	if endedNow {
@@ -453,6 +458,9 @@ type Link struct {
 	PositionMs int64
 	// StoreFailing is whether its requests have found the made location failing.
 	StoreFailing bool
+	// DeliveryRevision is 0 while delivery still matches Play's plan and > 0
+	// once a mid-play change has been persisted.
+	DeliveryRevision int
 }
 
 // OpenLink is the playback the link secret opens: Ended unless it is live and
@@ -469,9 +477,9 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	var live, signedIn bool
 	err := service.readAgain(ctx, func() error {
 		err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
-				COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL
+				COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL, delivery_revision
 			FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
-			Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
+			Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing, &link.DeliveryRevision)
 		if err != nil || !live {
 			return err
 		}

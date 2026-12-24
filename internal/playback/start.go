@@ -165,6 +165,10 @@ type Plan struct {
 	// BoundedFallback marks the one bounded compatible SDR fallback allowed when
 	// a bare "re-encoded" failure report has no 7-day playback record remaining.
 	BoundedFallback bool `json:"boundedFallback,omitempty"`
+	// PlannedHow is the initial How answered by Play, kept so mid-play fallback
+	// disclosure and getPlaybackDelivery report Play's exact schema without
+	// reconstructing it from other fields.
+	PlannedHow *How `json:"how,omitempty"`
 }
 
 // PlanStream is one stream of a converted playback, as decided at Play and
@@ -201,6 +205,9 @@ type PlanStream struct {
 type PlanFallback struct {
 	Spec spec.Spec `json:"spec"`
 	Hash string    `json:"hash"`
+	// Source is the film's own picture facts at Play time so fallback disclosure
+	// computes exact range preservation and lost HDR/DV/resolution properties.
+	Source *media.Picture `json:"source,omitempty"`
 }
 
 // pictureStream is the name of the one stream a converted playback has now:
@@ -1121,6 +1128,8 @@ func planOf(chosen candidate, started Started) Plan {
 	}
 	converted := chosen.conversion
 	if converted == nil {
+		planned := HowOf(started)
+		plan.PlannedHow = &planned
 		return plan
 	}
 	if converted.made.HDRReencode() {
@@ -1137,10 +1146,12 @@ func planOf(chosen candidate, started Started) Plan {
 	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
 		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
 		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
+	planned := HowOf(started)
+	plan.PlannedHow = &planned
 	plan.Reencoded = converted.reencoded
 	plan.BoundedFallback = converted.boundedFallback
 	if converted.fallback != nil {
-		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash()}
+		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash(), Source: chosen.copy.Reading.Picture}
 	}
 	plan.Streams = map[string]PlanStream{pictureStream: stream}
 	return plan
