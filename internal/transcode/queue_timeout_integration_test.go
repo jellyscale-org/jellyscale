@@ -344,3 +344,19 @@ func TestQueuedJobBriefPostgresOutageServesAfterRecovery(t *testing.T) {
 		})
 	}
 }
+
+// A spec that cannot be priced is answered before anything is written: a queued
+// job that has waited too long is left where it is.
+func TestAdmitAtAnswersAnUnpriceableSpecWithoutExpiringTheQueue(t *testing.T) {
+	r := newRig(t, nil)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, created_at)
+		VALUES ('stale', '{}', 'other', 0, 0, 'queued', $1, now() - interval '1 hour')`, playback.OutputVersion)
+
+	admission, err := r.jobs(t).AdmitAt(context.Background(), playback.Spec{}, 0, r.user, psid(0))
+	if err != nil || admission.Reason != playback.JobNotPriced {
+		t.Fatalf("AdmitAt = %+v (%v); want %s", admission, err, playback.JobNotPriced)
+	}
+	if queued := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'queued'"); queued != 1 {
+		t.Errorf("%d jobs are still queued; want the one that waited too long left alone", queued)
+	}
+}

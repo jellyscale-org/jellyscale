@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -74,17 +75,15 @@ func runPlaybackSimulate(args []string) {
 		fmt.Println("Not started: name the configuration file with --config.")
 		os.Exit(1)
 	}
-	statement, err := os.ReadFile(*devicePath)
+	file, err := os.Open(*devicePath)
 	if err != nil {
 		fmt.Println("Not done: the --device file can't be read.")
 		os.Exit(1)
 	}
-	// A misspelled field would be weighed as though the device never stated it.
-	var device playback.Device
-	decoder := json.NewDecoder(bytes.NewReader(statement))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&device); err != nil {
-		fmt.Printf("Not done: the --device file is not a device statement: %v.\n", err)
+	defer file.Close()
+	device, err := readDevice(file)
+	if err != nil {
+		fmt.Printf("Not done: the --device file %v.\n", err)
 		os.Exit(1)
 	}
 	device.LearnFromUserAgent(*userAgent)
@@ -115,6 +114,34 @@ func runPlaybackSimulate(args []string) {
 		os.Exit(1)
 	}
 	printExplained("snapshot at "+at.Format(time.RFC3339), plays)
+}
+
+// maxDeviceStatement bounds the --device file; an app's statement is a few kilobytes.
+const maxDeviceStatement = 1 << 20
+
+// readDevice reads a device statement: the device object an app sends with a
+// Play. Its errors finish the sentence "the --device file ...".
+func readDevice(from io.Reader) (playback.Device, error) {
+	// The byte past the bound tells a file over it from one that fits.
+	statement, err := io.ReadAll(io.LimitReader(from, maxDeviceStatement+1))
+	if err != nil {
+		return playback.Device{}, errors.New("can't be read")
+	}
+	if len(statement) > maxDeviceStatement {
+		return playback.Device{}, errors.New("is larger than 1 MiB")
+	}
+	// A misspelled field would be weighed as though the device never stated it.
+	var device *playback.Device
+	decoder := json.NewDecoder(bytes.NewReader(statement))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&device); err != nil {
+		return playback.Device{}, fmt.Errorf("is not a device statement: %w", err)
+	}
+	// What followed the object would go unweighed too, and null states no device.
+	if _, err := decoder.Token(); device == nil || !errors.Is(err, io.EOF) {
+		return playback.Device{}, errors.New("is not a device statement: it must hold one JSON object and nothing else")
+	}
+	return *device, nil
 }
 
 // printExplained writes the answer as JSON; capacity labels a dry run's.

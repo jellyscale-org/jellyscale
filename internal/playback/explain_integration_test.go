@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,6 +156,53 @@ func TestDryRunSaysWhatItWouldSendWhenNoWorkerTakesIt(t *testing.T) {
 	}
 	if len(got.Versions) != 1 || got.Versions[0].Way != "audio-conversion" || got.Versions[0].Cause != "no_worker" {
 		t.Errorf("the version is explained as %+v; want the audio conversion it would send, refused for no_worker", got.Versions)
+	}
+}
+
+// looks counts the transactions begun on a pool: each look at capacity is one.
+type looks struct{ atomic.Int32 }
+
+func (l *looks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "begin") {
+		l.Add(1)
+	}
+	return ctx
+}
+
+func (*looks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A Play gives a worker that has lost its liveness lock a moment to take it
+// again. A simulation says what it sees and waits for none.
+func TestSimulateDoesNotWaitForAWorkerThatLostItsLock(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	title, versions := seedFilm(t, pool, seededPicture, dtsHDMA)
+	counted := &looks{}
+	config := pool.Config()
+	config.ConnConfig.Tracer = counted
+	capacity, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(capacity.Close)
+	service := explainService(pool)
+	service.Making = &transcode.Jobs{Pool: capacity}
+	looksOfOneSimulation := func() int32 {
+		before := counted.Load()
+		got, err := service.Simulate(ctx, Request{TitleID: title, Versions: versions, Device: mp4Browser()})
+		if err != nil || got.Refused != CannotConvertNow {
+			t.Fatalf("Simulate = %+v (%v); want a conversion no worker takes", got, err)
+		}
+		return counted.Load() - before
+	}
+
+	withNoWorker := looksOfOneSimulation() // There is nothing to wait for.
+	seedWorker(t, pool)
+	if _, err := pool.Exec(ctx, "UPDATE transcode_nodes SET locked = true"); err != nil {
+		t.Fatal(err)
+	}
+	if got := looksOfOneSimulation(); withNoWorker == 0 || got != withNoWorker {
+		t.Errorf("a simulation looked %d times beside a worker that lost its lock and %d times with no worker; want as many", got, withNoWorker)
 	}
 }
 
@@ -539,6 +587,15 @@ func TestKeptExplanationsAreBoundedAndGoWithTheirPlayback(t *testing.T) {
 	kept, err := KeptExplanations(ctx, pool, "Kept Tide")
 	if err != nil || len(kept) != 10 || kept[0].Playback != newest {
 		t.Fatalf("of eleven Plays %d are listed, %+v (%v); want the newest ten, newest first", len(kept), kept, err)
+	}
+
+	// A Play whose kept record is JSON null has nothing to say.
+	if _, err := pool.Exec(ctx, "UPDATE playbacks SET plan = jsonb_set(plan, '{explain}', 'null') WHERE id = $1::uuid", newest); err != nil {
+		t.Fatal(err)
+	}
+	kept, err = KeptExplanations(ctx, pool, "Kept Tide")
+	if err != nil || len(kept) != 10 || kept[0].Playback == newest {
+		t.Errorf("after the newest lost its record %d are listed, the newest of them %+v (%v); want ten older ones", len(kept), kept, err)
 	}
 
 	if _, err := pool.Exec(ctx, "UPDATE playbacks SET ended_at = now() - interval '8 days'"); err != nil {

@@ -35,7 +35,7 @@ func KeptExplanations(ctx context.Context, pool *pgxpool.Pool, title string) ([]
 	}
 	rows, err := pool.Query(ctx, `SELECT i.name, i.year, p.id::text, p.started_at, p.plan->'explain'
 		FROM playbacks p JOIN items i ON i.id = p.title_id
-		WHERE p.title_id = ANY($1::uuid[]) AND p.plan ? 'explain'
+		WHERE p.title_id = ANY($1::uuid[]) AND jsonb_typeof(p.plan->'explain') = 'object'
 		ORDER BY p.started_at DESC, p.id LIMIT $2`, ids, keptListed)
 	if err != nil {
 		return nil, err

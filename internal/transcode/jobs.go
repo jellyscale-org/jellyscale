@@ -721,15 +721,17 @@ func AdmissionGrace() time.Duration { return liveTiming("grace") }
 // joined only if it serves that segment, as the play's first request would join
 // it; otherwise the play needs room of its own.
 func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (Admission, error) {
-	if err := expireStale(ctx, j.Pool, orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)); err != nil {
-		return Admission{}, err
-	}
-	return j.LookAt(ctx, spec, start, userID, deviceID)
+	return j.admissionAt(ctx, spec, start, userID, deviceID, true)
 }
 
-// LookAt is AdmitAt's answer at this moment with nothing written: queued jobs
-// that have waited too long are left where they are, and count for nothing.
-func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
+// LookAt is AdmitAt's answer at this moment: nothing is written, so queued jobs
+// that have waited too long are left where they are and count for nothing, and
+// no worker is waited for.
+func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (Admission, error) {
+	return j.admissionAt(ctx, spec, start, userID, deviceID, false)
+}
+
+func (j *Jobs) admissionAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string, admitting bool) (admission Admission, err error) {
 	// Only workers forget dead workers (lookForTheDead): a replica holds no
 	// liveness lock, so it may have missed an outage altogether, and would
 	// forget live workers still taking their lock again. It counts a worker
@@ -744,8 +746,17 @@ func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID
 		return admission, nil
 	}
 	// A refusal that rests on a worker whose lock is gone is looked at again for
-	// a grace: it is either taking its lock again, or never will.
-	deadline := time.Now().Add(AdmissionGrace())
+	// a grace: it is either taking its lock again, or never will. A bare look
+	// has none: its zero deadline has passed.
+	var deadline time.Time
+	// Only a priceable job reaches the queue's expiry: what cannot be judged
+	// changes nothing.
+	if admitting {
+		if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
+			return admission, err
+		}
+		deadline = time.Now().Add(AdmissionGrace())
+	}
 	for {
 		// One snapshot for the live-job check and the count of cores: a replacement queued between two reads
 		// would be seen by the second and not the first, and refuse its own spec for the cores it will take.
