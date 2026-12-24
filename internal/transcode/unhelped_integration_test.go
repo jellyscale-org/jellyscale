@@ -142,3 +142,30 @@ func hasLabels(line string, pairs ...string) bool {
 	}
 	return true
 }
+
+// When another worker is already running a live helper for the same spec and no
+// third worker has room, askForHelp does not report the job as unhelped.
+func TestASlowJobWithALivePartnerIsNotReportedAsUnhelped(t *testing.T) {
+	r := newRig(t, nil)
+	r.addNode(t, "host", 4, playback.OutputVersion)
+	r.addNode(t, "partner", 4, playback.OutputVersion)
+	spec, parent := r.running(t, "hdr4k", "host")
+	r.watchedBy(t, spec, "device")
+	r.exec(t, "UPDATE transcode_viewers SET segment = 0 WHERE spec_hash = $1", spec.Hash())
+	w := &Worker{ID: "host", Pool: r.pool, Segments: r.segments, Cores: 4}
+	host := claimed{ID: parent, Hash: spec.Hash(), Spec: spec}
+	layout := playback.EncodedLayout(900_000_000)
+
+	// No helper running and partner holds another spec: no_room is real.
+	_, busy := r.running(t, "hdr4k", "partner")
+	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "no_room" {
+		t.Fatalf("with partner busy on another spec: reason=%q err=%v, want no_room", reason, err)
+	}
+
+	// Partner is instead running a live helper of this spec: not unhelped.
+	r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", busy)
+	r.addJob(t, spec, "running", "partner", true, 4)
+	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "" {
+		t.Fatalf("with partner already helping this spec: reason=%q err=%v, want empty", reason, err)
+	}
+}

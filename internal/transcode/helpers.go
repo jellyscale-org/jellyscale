@@ -80,6 +80,19 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 	if others == 0 {
 		return "lone_worker", nil
 	}
+	// Another live non-prepare job on the same spec means a partner is already
+	// helping this conversion; no third worker having room for the next chunk
+	// does not mean the job got no helper.
+	var helped bool
+	err = w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j
+		WHERE j.spec_hash = $1 AND j.id <> $2 AND NOT j.prepare AND `+live("j")+`)`,
+		job.Hash, job.ID).Scan(&helped)
+	if err != nil {
+		return "", err
+	}
+	if helped {
+		return "", nil
+	}
 	return "no_room", nil
 }
 

@@ -116,7 +116,8 @@ func TestAWorkerRehearsedTooSlowForTheFourKRowIsNotGivenIt(t *testing.T) {
 		{"two workers at 0.7x together", []capNode{node("a", 0.7), node("b", 0.7)}, toneMap4K(1), AdmittedShared},
 		{"two workers at 0.5x", []capNode{node("a", 0.5), node("b", 0.5)}, toneMap4K(1), ""},
 		{"a GPU worker at 0.8x from the start", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 0), AdmittedOnOneWorker},
-		{"a GPU worker at 0.8x after a seek", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 30), AdmittedOnOneWorker},
+		{"a GPU worker at 0.8x after a seek", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 30), ""},
+		{"two GPU workers at 0.8x after a seek", []capNode{gpuNode(node("a", 0.8)), gpuNode(node("b", 0.8))}, gpuToneMap4K(1, 30), AdmittedShared},
 		{"a 1080p tone map at 0.5x", []capNode{node("a", 0.5)}, hdToneMap, AdmittedOnOneWorker},
 	}
 	for _, c := range cases {
@@ -331,5 +332,27 @@ func TestAHelperIsNotLeftToTheWorkerThatMayNotClaimIt(t *testing.T) {
 	viewer.Spec, helper.Spec = "s", "s"
 	if !claims("b", nodes, []capJob{viewer, helper}, helper) {
 		t.Error("the only worker that may claim the helper leaves it unclaimed")
+	}
+}
+
+// A GPU worker whose rehearsal clears a from-start decode (0.73x cost) can still
+// fall below real time on a restart (0.91x cost); restarts must share or refuse
+// instead of admitting that worker alone.
+func TestARestartRehearsalUsesTheRestartGPUPrice(t *testing.T) {
+	first := gpuNode(rehearsed(classNode("a", 3.344, 3.344, nil), 0.739))
+	second := gpuNode(rehearsed(classNode("b", 3.031, 3.031, nil), 0.805))
+	start := gpuToneMap4K(1, 0)
+	start.GPUCost, start.RestartGPUCost = 2.628, 3.276
+	restart := gpuToneMap4K(2, 430)
+	restart.GPUCost, restart.RestartGPUCost = 2.628, 3.276
+
+	if got := judge([]capNode{first}, nil, start); got.How != AdmittedOnOneWorker {
+		t.Fatalf("from-start on single worker: got %q/%q, want %s", got.How, got.Reason, AdmittedOnOneWorker)
+	}
+	if got := judge([]capNode{first}, nil, restart); got.Reason != playback.NoWorkerHoldsIt || !strings.Contains(got.Text, "rehearsed") {
+		t.Fatalf("restart on single worker: got %q/%q %q, want %s saying what was rehearsed", got.How, got.Reason, got.Text, playback.NoWorkerHoldsIt)
+	}
+	if got := judge([]capNode{first, second}, nil, restart); got.How != AdmittedShared {
+		t.Fatalf("restart on pair: got %q/%q %q, want %s", got.How, got.Reason, got.Text, AdmittedShared)
 	}
 }

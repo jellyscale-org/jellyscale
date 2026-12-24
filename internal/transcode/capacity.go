@@ -130,10 +130,9 @@ func (n capNode) rehearsal(job capJob) (speed float64, ok bool) {
 	if _, admitted := job.Admitted.worker(n); !ok || admitted || job.Class != rehearsedClass || job.Prepare {
 		return 0, false
 	}
-	price := job.Cost // The price from the film's start: a rehearsal tells nothing of what a seek changes.
-	if n.canDecode(job.Decode) {
-		price = job.GPUCost
-	}
+	// Price the job as admission and claiming do (CPU, GPU from start, or GPU restart)
+	// so a seek/restart is not cleared by the cheaper from-start GPU decode price.
+	price := job.costFor(n)
 	// A row's figure or a price that is no positive number, NaN included, says nothing.
 	if !(speed > 0 && price > 0) {
 		return 0, false
