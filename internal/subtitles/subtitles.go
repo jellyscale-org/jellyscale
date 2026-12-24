@@ -124,61 +124,6 @@ func Decode(r io.Reader) (Track, error) {
 	return t, err
 }
 
-// Render returns the track in a format ("vtt", "srt", "ass" or "js") with every
-// cue moved earlier by shift ticks, none going below zero, as a client does to
-// start a track part-way in. ok is false for any other format.
-func (t Track) Render(format string, shift int64) (body, contentType string, ok bool) {
-	switch format {
-	case "vtt":
-		return shiftCues(t.VTT, shift), "text/vtt", true
-	case "srt":
-		return shiftCues(t.SRT, shift), "application/x-subrip", true
-	case "ass":
-		return shiftCues(t.ASS, shift), "text/x-ssa", true
-	case "js":
-		data, _ := json.Marshal(map[string]any{"TrackEvents": events(shiftCues(t.VTT, shift))})
-		return string(data), "application/json", true
-	}
-	return "", "", false
-}
-
-// Within is the track with only the cues that touch the window from start to
-// end ticks, both ends included as Jellyfin 12.4 does; end 0 is no end. The
-// ASS text, which only a burn-in reads, is left whole.
-func (t Track) Within(start, end int64) Track {
-	t.VTT, t.SRT = cuesWithin(t.VTT, start, end), cuesWithin(t.SRT, start, end)
-	return t
-}
-
-func cuesWithin(text string, start, end int64) string {
-	blocks := strings.Split(text, "\n\n")
-	kept := blocks[:0]
-	for _, block := range blocks {
-		for _, line := range strings.Split(block, "\n") {
-			times := clock.FindAllStringSubmatch(line, 2)
-			if !strings.Contains(line, "-->") || len(times) != 2 {
-				continue
-			}
-			from, ok1 := parseClock(times[0])
-			to, ok2 := parseClock(times[1])
-			if ok1 && ok2 && (to < start || end > 0 && from > end) {
-				block = ""
-			}
-			break
-		}
-		if block != "" {
-			kept = append(kept, block)
-		}
-	}
-	return strings.Join(kept, "\n\n")
-}
-
-// WithTimeMap adds to WebVTT the line that tells a player its times are the
-// video's, not counted from the start of the piece (what an HLS segment needs).
-func WithTimeMap(vtt string) string {
-	return strings.Replace(vtt, "WEBVTT\n", "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n", 1)
-}
-
 // Delay moves every cue of ASS text later by seconds.
 func Delay(ass string, seconds float64) string {
 	return shiftCues(ass, -int64(seconds*ticksPerSecond))
@@ -251,31 +196,4 @@ func pow10(n int) int64 {
 		result *= 10
 	}
 	return result
-}
-
-type event struct {
-	Id                                   string
-	Text                                 string
-	StartPositionTicks, EndPositionTicks int64
-}
-
-// events reads SubRip into the shape jellyfin-web renders: one per cue.
-func events(srt string) []event {
-	list := []event{}
-	for _, block := range strings.Split(strings.ReplaceAll(srt, "\r\n", "\n"), "\n\n") {
-		lines := strings.Split(strings.TrimSpace(block), "\n")
-		for i, line := range lines {
-			times := clock.FindAllStringSubmatch(line, 2)
-			if !strings.Contains(line, "-->") || len(times) != 2 {
-				continue
-			}
-			start, ok1 := parseClock(times[0])
-			end, ok2 := parseClock(times[1])
-			if ok1 && ok2 {
-				list = append(list, event{strconv.Itoa(len(list) + 1), strings.Join(lines[i+1:], "\n"), start, end})
-			}
-			break
-		}
-	}
-	return list
 }

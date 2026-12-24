@@ -98,8 +98,8 @@ func TestCopyOf4KHDR10WithTrueHDRunsWellAboveRealTimeOnTwoCPUs(t *testing.T) {
 	if got := source.Streams[0].VideoRangeType; got != "HDR10" || source.Streams[0].Width != 3840 {
 		t.Fatalf("the scan labels the picture %q, %d wide", got, source.Streams[0].Width)
 	}
-	if !source.CanCopy() {
-		t.Fatal("CanCopy is false for 4K HDR10")
+	if !source.CanCopyPicture() {
+		t.Fatal("CanCopyPicture is false for 4K HDR10")
 	}
 
 	layout := source.Layout(true)
@@ -156,8 +156,7 @@ func TestCopyOf4KHDR10WithTrueHDRunsWellAboveRealTimeOnTwoCPUs(t *testing.T) {
 	if strings.Contains(string(probed), "truehd") {
 		t.Errorf("the TrueHD was copied:\n%s", probed)
 	}
-	text := playback.Master(playback.Spec{Copy: true, Width: 3840, Height: 2160, VideoBitrate: 20_000_000, AudioBitrate: 128_000}, source, "q")
-	first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+	first := playback.StreamInf(playback.Spec{Copy: true, Width: 3840, Height: 2160, VideoBitrate: 20_000_000, AudioBitrate: 128_000}, source)
 	if !strings.Contains(first, "VIDEO-RANGE=PQ,") || !regexp.MustCompile(`CODECS="hvc1\.2\.\d+\.L\d+\.B0,mp4a\.40\.2"`).MatchString(first) {
 		t.Errorf("master: %s", first)
 	}
@@ -186,8 +185,8 @@ func TestCopyOfAV1HDR10KeepsPQInTheInitSegmentAndTheMaster(t *testing.T) {
 	if got := source.Streams[0].VideoRangeType; got != "HDR10" || source.Streams[0].Codec != "av1" {
 		t.Fatalf("the scan labels it %s %q, so this test proves nothing", source.Streams[0].Codec, got)
 	}
-	if !source.CanCopy() {
-		t.Fatal("CanCopy is false for AV1 HDR10")
+	if !source.CanCopyPicture() {
+		t.Fatal("CanCopyPicture is false for AV1 HDR10")
 	}
 	dir, layout := copySegments(t, input, source, 0)
 	init, err := os.ReadFile(filepath.Join(dir, "init.mp4"))
@@ -222,8 +221,7 @@ func TestCopyOfAV1HDR10KeepsPQInTheInitSegmentAndTheMaster(t *testing.T) {
 	if layout.Count() < 2 {
 		t.Fatalf("%d segments", layout.Count())
 	}
-	text := playback.Master(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source, "q")
-	first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+	first := playback.StreamInf(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source)
 	if !strings.Contains(first, "VIDEO-RANGE=PQ,") || !regexp.MustCompile(`CODECS="av01\.0\.\d+M\.10,mp4a\.40\.2"`).MatchString(first) {
 		t.Errorf("master: %s", first)
 	}
@@ -238,8 +236,8 @@ func TestCopyOfAV1DolbyVisionKeepsItsConfigurationBox(t *testing.T) {
 	if video.VideoRangeType != "DOVIWithHDR10" || video.Codec != "av1" {
 		t.Fatalf("the scan labels it %s %q, so this test proves nothing", video.Codec, video.VideoRangeType)
 	}
-	if !source.CanCopy() {
-		t.Fatal("CanCopy is false for AV1 Dolby Vision")
+	if !source.CanCopyPicture() {
+		t.Fatal("CanCopyPicture is false for AV1 Dolby Vision")
 	}
 	dir, _ := copySegments(t, input, source, 0)
 	init, err := os.ReadFile(filepath.Join(dir, "init.mp4"))
@@ -271,8 +269,7 @@ func TestCopyOfAV1DolbyVisionKeepsItsConfigurationBox(t *testing.T) {
 			t.Errorf("the copy lacks %s:\n%s", want, probed)
 		}
 	}
-	text := playback.Master(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source, "q")
-	first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+	first := playback.StreamInf(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source)
 	if !regexp.MustCompile(`SUPPLEMENTAL-CODECS="dav1\.10\.\d+/db1p"`).MatchString(first) {
 		t.Errorf("master: %s", first)
 	}

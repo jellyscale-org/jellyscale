@@ -203,23 +203,18 @@ func (j *Jobs) MakeSlowIn(ctx context.Context, q interface {
 	return recordSlow(ctx, q, hash, cause, ptr, j.storeFailing())
 }
 
-// MadeRun is the end, as a segment number, of the contiguous run of stored
-// pieces from segment from: a piece counts as stored if any job of the spec
-// recorded it (start_segment up to next_segment, or on to stored_to where the job
-// stopped at a run of pieces already stored; the film's own job and its helpers
-// alike), and the first gap ends the run. A job that made no segment recorded
-// nothing, whatever its stored_to says. ok is false when nothing covers from. It
-// reads no film and no store.
-func (j *Jobs) MadeRun(ctx context.Context, hash string, from int) (end int, ok bool, err error) {
-	return madeRun(ctx, j.Pool, hash, from)
-}
-
-// MadeRunIn is MadeRun in the caller's transaction so Report never opens a
-// second pool connection while holding a row lock. stepped says some job's film
-// is stored just past the run's end, starting within a chunk of it: another
-// worker's chunk of a shared pair, or another viewer's job. The run steps over it
-// once the job making its own film reaches it, so until then the run reads short
-// of the film stored.
+// MadeRunIn returns the end, as a segment number, of the contiguous run of stored
+// pieces from segment from in the caller's transaction so Report never opens a
+// second pool connection while holding a row lock. A piece counts as stored if
+// any job of the spec recorded it (start_segment up to next_segment, or on to
+// stored_to where the job stopped at a run of pieces already stored; the film's
+// own job and its helpers alike), and the first gap ends the run. A job that
+// made no segment recorded nothing, whatever its stored_to says. ok is false
+// when nothing covers from. It reads no film and no store. stepped says some
+// job's film is stored just past the run's end, starting within a chunk of it:
+// another worker's chunk of a shared pair, or another viewer's job. The run
+// steps over it once the job making its own film reaches it, so until then the
+// run reads short of the film stored.
 func (j *Jobs) MadeRunIn(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, hash string, from int) (end int, ok, stepped bool, err error) {

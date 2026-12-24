@@ -129,12 +129,12 @@ func TestNoPickCopiesAPlayableSameLanguageTrack(t *testing.T) {
 	if made.Hash() == encoded.Hash() {
 		t.Error("copying the chosen track has the same output identity as encoding the default")
 	}
-	master := spec.Master(made, source, "q")
-	if !strings.Contains(master, `ec-3`) {
-		t.Errorf("the master playlist %q does not name the copied eac3 track", master)
+	inf := spec.StreamInf(made, source)
+	if !strings.Contains(inf, `ec-3`) {
+		t.Errorf("the variant %q does not name the copied eac3 track", inf)
 	}
-	if strings.Contains(master, "EXT-X-MEDIA") || strings.Contains(master, "LANGUAGE=") {
-		t.Errorf("the master playlist %q has an audio rendition that could describe the default", master)
+	if strings.Contains(inf, "EXT-X-MEDIA") || strings.Contains(inf, "LANGUAGE=") {
+		t.Errorf("the variant %q has an audio rendition that could describe the default", inf)
 	}
 }
 

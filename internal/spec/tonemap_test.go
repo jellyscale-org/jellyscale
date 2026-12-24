@@ -59,8 +59,8 @@ func TestHDRH264IsNotCopied(t *testing.T) {
 		copy   bool
 	}{"hdr10": {hdr10, false}, "hlg": {hlg, false}, "range not scanned yet": {unscanned, false}, "sdr": {sdr, true}} {
 		t.Run(name, func(t *testing.T) {
-			if test.source.CanCopy() != test.copy {
-				t.Errorf("CanCopy %v", !test.copy)
+			if test.source.CanCopyPicture() != test.copy {
+				t.Errorf("CanCopyPicture %v", !test.copy)
 			}
 		})
 	}
@@ -70,12 +70,11 @@ func TestHDRH264IsNotCopied(t *testing.T) {
 // without it aren't served in its place, and absent from an SDR film's, so
 // none already stored is orphaned. It comes from the source and not the URL.
 func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
-	spec := func(source Source, query string) Spec {
-		p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&"+query, source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
+	makeSpec := func(source Source, copy bool) Spec {
+		s, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{
+			SourceID: sourceID, AudioIndex: 1,
+			VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: copy,
+		}, source)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,10 +83,10 @@ func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
 	sdr := hdrFilm("hevc", func(v *Stream) { v.VideoRangeType = "SDR" })
 	pq := hdrFilm("hevc", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) })
 	hlg := hdrFilm("hevc", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HLG", media.Ptr(HLG) })
-	if got := spec(pq, "").ToneMap; got != PQ {
+	if got := makeSpec(pq, false).ToneMap; got != PQ {
 		t.Errorf("an HDR10 film has ToneMap %q", got)
 	}
-	if got := spec(sdr, "").ToneMap; got != "" {
+	if got := makeSpec(sdr, false).ToneMap; got != "" {
 		t.Errorf("an SDR film has ToneMap %q", got)
 	}
 	// An SDR spec's hash has no tone map part, so it only changes with OutputVersion.
@@ -96,35 +95,28 @@ func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
 		t.Errorf("the hash of an SDR spec changed: %s, was %s", got, want)
 	}
 	hashes := map[string]bool{}
-	for name, s := range map[string]Spec{"sdr": spec(sdr, ""), "pq": spec(pq, ""), "hlg": spec(hlg, "")} {
+	for name, s := range map[string]Spec{"sdr": makeSpec(sdr, false), "pq": makeSpec(pq, false), "hlg": makeSpec(hlg, false)} {
 		if hashes[s.Hash()] {
 			t.Errorf("%s shares a hash with another kind of picture", name)
 		}
 		hashes[s.Hash()] = true
-	}
-	// A client can't turn it on or off by editing the URL.
-	if spec(pq, "tonemap=false&tonemapping=none").Hash() != spec(pq, "").Hash() || spec(sdr, "tonemap=smpte2084").Hash() != spec(sdr, "").Hash() {
-		t.Error("the URL changes the tone mapping")
 	}
 	// A copy is not tone mapped, and an HDR source can't be copied anyway.
 	if _, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, pq); err == nil {
 		t.Error("an HDR film was copied")
 	}
 	copied := hdrFilm("h264", func(v *Stream) { v.VideoRangeType = "SDR" })
-	if s := spec(copied, "videocodec=copy"); !s.Copy || s.ToneMap != "" {
+	if s := makeSpec(copied, true); !s.Copy || s.ToneMap != "" {
 		t.Errorf("a copy: %+v", s)
 	}
 }
 
-// A master URL that asks for a copy of an H.264 film in any range is served as
+// A request that asks for a copy of an H.264 film in any range is served as
 // a copy, so an older api replica's copy keeps playing during an upgrade, while
 // a new one is never offered for an HDR film (TestHDRH264IsNotCopied).
 func TestStreamReplicaServesAnOlderAPIsH264HDRCopy(t *testing.T) {
 	hdr := hdrFilm("h264", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) })
-	p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&videocodec=copy", hdr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000, Copy: true}
 	spec, err := NewSpec("11111111-2222-3333-4444-555555555555", p, hdr)
 	if err != nil {
 		t.Fatalf("an H.264 PQ copy is refused: %v", err)
@@ -132,8 +124,8 @@ func TestStreamReplicaServesAnOlderAPIsH264HDRCopy(t *testing.T) {
 	if !spec.Copy || spec.ToneMap != "" {
 		t.Errorf("not a copy: %+v", spec)
 	}
-	if !strings.Contains(Master(spec, hdr, "q"), "CODECS=\"avc1.") {
-		t.Errorf("master doesn't name the copied H.264:\n%s", Master(spec, hdr, "q"))
+	if !strings.Contains(StreamInf(spec, hdr), "CODECS=\"avc1.") {
+		t.Errorf("StreamInf doesn't name the copied H.264:\n%s", StreamInf(spec, hdr))
 	}
 }
 
@@ -173,10 +165,7 @@ func TestToneMappedReEncodeStreamInfIsSDR(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := hdrFilm("hevc", test.change)
-			p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc", source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			p := Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: Unlimited - 192_000, AudioBitrate: 192_000}
 			s, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
 			if err != nil {
 				t.Fatal(err)

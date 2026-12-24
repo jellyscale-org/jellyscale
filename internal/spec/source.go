@@ -136,16 +136,6 @@ func (s Source) audio(index int) (Stream, bool) {
 	return Stream{}, false
 }
 
-// TextSubtitle reports whether index is a subtitle track we can extract as text.
-func (s Source) TextSubtitle(index int) bool {
-	for _, stream := range s.Streams {
-		if stream.Type == "Subtitle" && stream.Index == index {
-			return stream.IsTextSubtitleStream && !stream.Unreadable
-		}
-	}
-	return false
-}
-
 // Stream returns the stream with this index, or nil.
 func (s Source) Stream(index int) *Stream {
 	for i := range s.Streams {
@@ -166,12 +156,6 @@ func (s Source) ImageSubtitle(index int) bool {
 	return false
 }
 
-// Burnable reports whether a transcode can draw subtitle track index into the
-// picture: a text track, or an image one.
-func (s Source) Burnable(index int) bool {
-	return s.TextSubtitle(index) || s.ImageSubtitle(index)
-}
-
 // SubtitleCodec is the codec of subtitle track index, or "" if there is none.
 func (s Source) SubtitleCodec(index int) string {
 	for _, stream := range s.Streams {
@@ -180,17 +164,6 @@ func (s Source) SubtitleCodec(index int) string {
 		}
 	}
 	return ""
-}
-
-// Unreadable says whether subtitle track index is a file that was found not to
-// be readable (see library.MarkUnreadable).
-func (s Source) Unreadable(index int) bool {
-	for _, stream := range s.Streams {
-		if stream.Type == "Subtitle" && stream.Index == index {
-			return stream.Unreadable
-		}
-	}
-	return false
 }
 
 // SubtitleFingerprint is the fingerprint of the file that subtitle track index

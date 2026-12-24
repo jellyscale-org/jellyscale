@@ -56,11 +56,6 @@ func boxesFor(codec string) []Box {
 	return outputBoxes
 }
 
-// Boxes are the engine's H.264 SDR re-encode boxes, largest first.
-func Boxes() []Box {
-	return BoxesFor("h264")
-}
-
 // BoxesFor are the engine's re-encode boxes for codec, largest first: up to
 // 3840×2160 for 10-bit HEVC and AV1 HDR, and up to 1920×1080 for H.264 SDR.
 func BoxesFor(codec string) []Box {

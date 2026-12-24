@@ -16,7 +16,7 @@ All of these must hold:
 
 Not copied: an H.264 film in HDR, which is re-encoded. Dolby Vision with no base layer of its own (profile 5, and AV1 profile 10 with compatibility 0) is neither copied nor re-encoded ([picture.md](picture.md#tone-mapping)): a device that lists its profile and plays the file's container is sent the file as it is, and Play refuses every other.
 
-A copy is never capped by the spec: with no cap it carries the file's whole bitrate and size, 4K included. A viewer's data cap is held another way ([A copy under a data cap](#a-copy-under-a-data-cap)). A playback's copy is decided at Play (`internal/playback`, from the device's statement and the stored reading) and its spec, hash and output version are stored with the playback; a request names only a stream and a segment, and a name or number the plan doesn't hold is refused. The query-string path (`ParseParams`, `Query`) is still in the tree and has no caller but its tests.
+A copy is never capped by the spec: with no cap it carries the file's whole bitrate and size, 4K included. A viewer's data cap is held another way ([A copy under a data cap](#a-copy-under-a-data-cap)). A playback's copy is decided at Play (`internal/playback`, from the device's statement and the stored reading) and its spec, hash and output version are stored with the playback; a request names only a stream and a segment, and a name or number the plan doesn't hold is refused.
 
 ## The keyframe index
 

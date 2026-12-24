@@ -244,9 +244,6 @@ func Register(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, id, rol
 	}
 }
 
-// SegmentKey names segment n of a spec at generation 0 in the transcode store, n -1 being the init segment.
-func SegmentKey(hash string, n int) string { return pieceKey(hash, 0, n) }
-
 // pieceKey names segment n of a spec at a generation (spec_generations). Generation 0 has the keys pieces had
 // before generations, so what was stored before them is its own.
 func pieceKey(hash string, generation, n int) string {
@@ -265,18 +262,13 @@ func currentGeneration(hash string) string {
 	return "COALESCE((SELECT generation FROM spec_generations WHERE spec_hash = " + hash + "), 0)"
 }
 
-// Watch records that the viewer asked for something on the spec. It returns
+// WatchFirst records that the viewer asked for something on the spec, returning
 // ErrStopped if the viewer was stopped, so a request still in flight when
 // playback ended can't start work again. segment is the one asked for, or
 // negative for a request that names none (a playlist, the init segment, or a
 // wait that goes on); the worker bounds a job by the segment each viewer asked
 // for last, so it rides on the write that was made anyway.
-func (j *Jobs) Watch(ctx context.Context, v Viewer, hash string, segment int) error {
-	_, _, err := j.WatchFirst(ctx, v, hash, segment)
-	return err
-}
-
-// WatchFirst is Watch, and says whether the viewer's first request for the spec is this one, so that
+// It also says whether the viewer's first request for the spec is this one, so that
 // something is counted once for a stream and not once for each of its requests. It gives the spec's
 // generation, the one whose pieces the request reads, under the spec's lock: shared with other viewers and
 // taken whole by a removal, so a removal that moves the spec on either sees this request and leaves the spec,
@@ -892,23 +884,14 @@ func (j *Jobs) Stored(ctx context.Context, hash string, generation, n int) (*Sto
 	return j.open(ctx, hash, generation, n)
 }
 
-// Segment returns segment n of a spec (-1 is the init segment): from the
+// PlanSegment returns segment n of a spec (-1 is the init segment): from the
 // store if it's there, else once the active job that will make it has, else
 // after starting a job at n. It gives up with an error rather than hang.
 // Any job's first segment brings the init segment with it, so a request for
 // the init joins a live job, or starts one at startAt, where the viewer
 // starts.
 // The caller sends the segment and closes it; the wait is over when it is found.
-// It records no segment asked for, as a replica that records none: a caller that bounds the job calls Watch first.
-func (j *Jobs) Segment(ctx context.Context, spec playback.Spec, hash string, viewer Viewer, n, startAt int) (*StoredSegment, error) {
-	_, generation, err := j.WatchFirst(ctx, viewer, hash, -1)
-	if err != nil {
-		return nil, err
-	}
-	return j.PlanSegment(ctx, spec, hash, generation, playback.OutputVersion, viewer, n, startAt)
-}
-
-// PlanSegment is Segment for a spec whose hash and output version were decided
+// It is for a spec whose hash and output version were decided
 // when its playback began, read at the generation the viewer's WatchFirst gave:
 // a job it starts is of that output version, which only a worker making that
 // output takes, whatever this build makes.
@@ -1230,18 +1213,13 @@ func orDefault(d, fallback time.Duration) time.Duration {
 	return fallback
 }
 
-// ensure returns the active job that will produce segment n, starting one at
+// ensureVersion returns the active job that will produce segment n, starting one at
 // start if there is none. The advisory lock makes check-then-insert atomic per
 // spec, so concurrent requests for one missing segment start one job. A
 // request replaces the same viewer's previous job, whether it joins another
 // viewer's job or starts its own; that one stops at its next heartbeat. Other
 // viewers' jobs, and any a viewer has lately used, are left running.
-func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner string, n, start int) (int64, bool, error) {
-	id, created, _, err := j.ensureVersion(ctx, spec, hash, playback.OutputVersion, owner, n, start, false)
-	return id, created, err
-}
-
-// ensureVersion is ensure for a job of the output version. An early start, one no ask is waiting on (KeepAhead's),
+// An early start, one no ask is waiting on (KeepAhead's),
 // joins no job, replaces none of the viewer's and is queued only where Play would admit it: the job that makes the
 // piece, the viewer's own or another's, is the one to leave running, and a job no worker can take is not worth
 // queueing for nobody.

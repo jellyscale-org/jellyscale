@@ -128,7 +128,7 @@ func TestVideoProfileNamesOnlyTheProvedShapes(t *testing.T) {
 // source outside the proved shapes carries none and keeps the CPU price.
 func TestNewSpecCarriesTheProvedProfile(t *testing.T) {
 	source := film("mkv", "h264")
-	params := Params{SourceID: strings.Repeat("a", 32), PlaySessionID: strings.Repeat("b", 32),
+	params := Params{SourceID: strings.Repeat("a", 32),
 		VideoBitrate: 2_000_000, AudioBitrate: 128_000}
 	made, err := NewSpec("item", params, source)
 	if err != nil {
