@@ -79,10 +79,6 @@ func audioDelivered(each candidate) audioQuality {
 		return audioQuality{present: true, channels: track.Channels, tier: audioTierOf(track)}
 	}
 	sent := each.conversion.sound
-	if sent.Sent == "" && sent.Channels == 0 && each.conversion.soundID == "" {
-		// Synthetic picture-only fixtures leave sound completely zeroed.
-		return audioQuality{}
-	}
 	if each.conversion.soundID == "" && sent.Channels == 0 {
 		return audioQuality{silent: true}
 	}

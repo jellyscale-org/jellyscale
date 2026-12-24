@@ -636,17 +636,156 @@ func TestSoftAudioHintRetriesWithoutHintWhenUnplayableOverHLS(t *testing.T) {
 	}
 	service := explainService(pool)
 	who := seedViewer(t, pool)
+
+	t.Run("automatic play retries default without hint", func(t *testing.T) {
+		started, err := service.Start(ctx, who, Request{
+			TitleID: title, Versions: versions, Device: device, PreferredAudioLanguage: "jpn",
+		})
+		if err != nil {
+			t.Fatalf("Play refused a soft audio hint instead of retrying default: %v", err)
+		}
+		if started.VersionID != versions[0].ID || started.Delivery != "hls" {
+			t.Fatalf("got %s (%s), want %s (hls)", started.VersionID, started.Delivery, versions[0].ID)
+		}
+		if started.SelectedAudioTrackID != "" {
+			t.Errorf("unplayable jpn hint remained selected: %q", started.SelectedAudioTrackID)
+		}
+		var audioIndex int
+		if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'p'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
+			t.Fatal(err)
+		}
+		if audioIndex != engAudio.Index {
+			t.Errorf("muxed AudioIndex = %d, want default eng index %d", audioIndex, engAudio.Index)
+		}
+	})
+
+	t.Run("automatic retry clears hintAudio so untouched lacking jpn does not skip upgrade", func(t *testing.T) {
+		// Copy candidate with untouched 1080p SDR lacking jpn must not be beaten
+		// by preserves-language when HDR's jpn hint failed conversion and fell back.
+		subTitle, _ := seedFilm(t, pool, seededPicture, engAudio)
+		hdrID := seedReencodeOnlyVersion(t, pool, subTitle, hdr4k, engAudio, jpnAudio)
+		subVersions := versionsOf(t, pool, subTitle, 2)
+		copies, _, err := collection.Copies(ctx, pool, subTitle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := service.candidates(ctx, who, Request{
+			TitleID: subTitle, Versions: subVersions, Device: device, PreferredAudioLanguage: "jpn",
+		}, copies, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, each := range all {
+			if each.version.ID == hdrID && each.hintAudio {
+				t.Errorf("automatic retry left hintAudio=true on %s after falling back to default audio", hdrID)
+			}
+		}
+	})
+
+	t.Run("explicit rendition retries default without hint", func(t *testing.T) {
+		rendID := "re-encoded-hevc-hdr10-1920x1080"
+		started, err := service.Start(ctx, who, Request{
+			TitleID: title, Versions: versions, VersionID: versions[0].ID,
+			RenditionID: &rendID, Device: device, PreferredAudioLanguage: "jpn",
+		})
+		if err != nil {
+			t.Fatalf("explicit rendition refused soft audio hint: %v", err)
+		}
+		if started.SelectedAudioTrackID != "" {
+			t.Errorf("explicit rendition kept unplayable jpn hint selected: %q", started.SelectedAudioTrackID)
+		}
+		var audioIndex int
+		if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'p'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
+			t.Fatal(err)
+		}
+		if audioIndex != engAudio.Index {
+			t.Errorf("explicit rendition muxed AudioIndex = %d, want default eng index %d", audioIndex, engAudio.Index)
+		}
+	})
+}
+
+// A default-audio-only player (file.choosesAudio == false) whose untouched copy
+// defaults to preferredAudioLanguage keeps the untouched copy (preserves-language)
+// rather than upgrading to a 4K HDR10 re-encode with only another language; with
+// no hint it still upgrades.
+func TestDefaultAudioOnlyPlayerPreservesPreferredLanguageOnUntouchedCopy(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	jpnDefault := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Default: true}
+	engDefault := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, _ := seedFilm(t, pool, seededPicture, jpnDefault)
+	keptID := mustVersions(t, pool, title)[0]
+	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, engDefault)
+	versions := versionsOf(t, pool, title, 2)
+	device := hdr4KClient()
+	device.File.ChoosesAudio = false
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+
 	started, err := service.Start(ctx, who, Request{
 		TitleID: title, Versions: versions, Device: device, PreferredAudioLanguage: "jpn",
 	})
 	if err != nil {
-		t.Fatalf("Play refused a soft audio hint instead of retrying default: %v", err)
+		t.Fatal(err)
 	}
-	if started.VersionID != versions[0].ID || started.Delivery != "hls" {
-		t.Fatalf("got %s (%s), want %s (hls)", started.VersionID, started.Delivery, versions[0].ID)
+	if started.VersionID != keptID || started.Delivery != "file" {
+		t.Fatalf("with hint: chose %s (%s), want untouched %s (file)", started.VersionID, started.Delivery, keptID)
 	}
 	if started.SelectedAudioTrackID != "" {
-		t.Errorf("unplayable jpn hint remained selected: %q", started.SelectedAudioTrackID)
+		t.Errorf("default-audio-only player should not switch/report selectedAudioTrackId, got %q", started.SelectedAudioTrackID)
+	}
+	explained, _ := keptExplanation(t, pool, started.ID)
+	if explained.Delivery == nil || explained.Delivery.Ranked != "preserves-language" {
+		t.Errorf("with hint: delivery = %+v, want ranked=preserves-language", explained.Delivery)
+	}
+	if other, ok := findVersionExplained(explained, hdrID); !ok || other.Below != "preserves-language" {
+		t.Errorf("with hint: HDR explained = %+v, want below=preserves-language", other)
+	}
+
+	upgraded, err := service.Start(ctx, who, Request{
+		TitleID: title, Versions: versions, Device: device,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.VersionID != hdrID || upgraded.Picture.Shown != "hdr10" {
+		t.Errorf("without hint: chose %s (%s), want upgraded HDR10 %s", upgraded.VersionID, upgraded.Picture.Shown, hdrID)
+	}
+}
+
+// A hinted WebVTT subtitle with no live worker leaves the subtitle unmet and
+// starts the file playback instead of refusing CannotConvertNow.
+func TestWebVTTHintedSubtitleWithoutWorkerStartsWithoutRefusing(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	jpnSub := media.Track{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "jpn"}
+	title, versions := seedFilm(t, pool, seededPicture, stereo, jpnSub)
+	device := mp4Browser()
+	device.File.Subtitles = []string{} // force WebVTT for subtitle
+	service := explainService(pool)
+	service.WorkerAlive = func(context.Context) (bool, error) { return false, nil }
+	who := seedViewer(t, pool)
+
+	started, err := service.Start(ctx, who, Request{
+		TitleID: title, Versions: versions, Device: device, PreferredSubtitleLanguage: "jpn",
+	})
+	if err != nil {
+		t.Fatalf("Play refused WebVTT subtitle hint without worker: %v", err)
+	}
+	if started.VersionID != versions[0].ID || started.Delivery != "file" {
+		t.Fatalf("got %s (%s), want %s (file)", started.VersionID, started.Delivery, versions[0].ID)
+	}
+	if started.SelectedSubtitleTrackID != "" {
+		t.Errorf("unmet WebVTT hint remained selected: %q", started.SelectedSubtitleTrackID)
+	}
+	for _, sub := range started.Subtitles {
+		if sub.Delivery == "webvtt" {
+			t.Errorf("unmet WebVTT hint still offered webvtt: %+v", sub)
+		}
 	}
 }
 

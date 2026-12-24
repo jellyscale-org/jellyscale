@@ -355,7 +355,7 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 	starved4kHDR.version.ID = "starved-4k-hdr"
 	healthy1080HDR := reencodedHDRCandidate(withBitRate(hdr1080, 18_000_000), "hevc", "hdr10", 1920, 1080)
 	healthy1080HDR.version.ID = "healthy-1080-hdr"
-	b1Perms := [][]candidate{
+	maskedCandidatePerms := [][]candidate{
 		{kept1080SDR, starved4kHDR, healthy1080HDR},
 		{kept1080SDR, healthy1080HDR, starved4kHDR},
 		{starved4kHDR, kept1080SDR, healthy1080HDR},
@@ -363,7 +363,7 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 		{healthy1080HDR, kept1080SDR, starved4kHDR},
 		{healthy1080HDR, starved4kHDR, kept1080SDR},
 	}
-	for i, perm := range b1Perms {
+	for i, perm := range maskedCandidatePerms {
 		order := bestPictureFirst(device, perm)
 		var ids []string
 		for _, idx := range order {
@@ -371,7 +371,7 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 		}
 		want := []string{"healthy-1080-hdr", "kept-1080-sdr", "starved-4k-hdr"}
 		if !slices.Equal(ids, want) {
-			t.Errorf("b1 perm %d: order %v, want %v", i, ids, want)
+			t.Errorf("masked candidate perm %d: order %v, want %v", i, ids, want)
 		}
 	}
 	// Verify language hint preservation prevents an optional re-encode upgrade from dropping an honored track.
@@ -391,6 +391,16 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 	}
 	if reason := deliveredBy(device, keptSubHint).decidedBy(deliveredBy(device, reencNoAudioHint)); reason != "preserves-language" {
 		t.Errorf("subtitle hint preservation reason = %q, want preserves-language", reason)
+	}
+	// Same-range 4x resolution upgrade is also skipped to preserve an honored language hint.
+	kept480Hint := playsAsItIs(sdr480, "sdr")
+	kept480Hint.hintAudio = true
+	reenc1080SDRNoHint := reencodedCandidate(sdr4k, 1920, 1080)
+	if got := bestPictureFirst(device, []candidate{reenc1080SDRNoHint, kept480Hint}); !slices.Equal(got, []int{1, 0}) {
+		t.Errorf("same-range language preservation order %v, want [1 0]", got)
+	}
+	if reason := deliveredBy(device, kept480Hint).decidedBy(deliveredBy(device, reenc1080SDRNoHint)); reason != "preserves-language" {
+		t.Errorf("same-range language preservation reason = %q, want preserves-language", reason)
 	}
 }
 

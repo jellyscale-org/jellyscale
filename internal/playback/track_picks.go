@@ -50,6 +50,9 @@ func softPicks(request Request, each *candidate) {
 	}
 	trial := *each
 	played, _ := defaultAudio(trial.version)
+	if request.AudioTrackID == nil && !request.Device.File.ChoosesAudio {
+		_, trial.hintAudio = languagePriority(played, request.PreferredAudioLanguage)
+	}
 	if request.AudioTrackID == nil && request.Device.File.ChoosesAudio && request.PreferredAudioLanguage != "" {
 		if track, ok := preferredAudio(request.Device, trial.version, played.ID, request.PreferredAudioLanguage); ok {
 			picks := trial.picks

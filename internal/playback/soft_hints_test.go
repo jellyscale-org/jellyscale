@@ -326,11 +326,21 @@ func TestHintSubtitleSkipsUnplayableTextWhenAppRefusesWebVTT(t *testing.T) {
 func TestConvertedSoftHintsSkipSpecialAndDerivedAndRespectExplicitPicks(t *testing.T) {
 	request, each := softFixture()
 	each.conversion = &conversion{reencoded: true}
-	each.version.Tracks = append(each.version.Tracks, collection.Track{
-		ID: "list.derived", Kind: "subtitle", Codec: "webvtt", Text: true, Language: "deu", Derived: true,
-	})
+	imageSource := collection.Track{ID: "list.11", Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "deu"}
+	derivedTrack, ok := collection.DerivedTrack(imageSource)
+	if !ok {
+		t.Fatal("DerivedTrack returned false for eligible German PGS subtitle")
+	}
+	if !(&trackPicks{subtitle: derivedTrack}).bind(collection.Copy{
+		TrackList: "list",
+		Reading:   media.Reading{Tracks: append(slices.Clone(each.copy.Reading.Tracks), media.Track{Index: 11, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true})},
+	}) {
+		t.Fatal("derived track fixture did not bind cleanly to copy")
+	}
+	each.version.Tracks = append(each.version.Tracks, imageSource, derivedTrack)
+	each.copy.Reading.Tracks = append(each.copy.Reading.Tracks, media.Track{Index: 11, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true})
 	request.PreferredAudioLanguage = "deu"    // only matches commentary list.5
-	request.PreferredSubtitleLanguage = "deu" // only matches derived list.derived
+	request.PreferredSubtitleLanguage = "deu" // only matches image list.11 and derived track
 	softPicks(request, &each)
 	if each.picks.audio.ID != "" || each.hintAudio {
 		t.Errorf("converted audio hint picked commentary track %q (hintAudio=%v)", each.picks.audio.ID, each.hintAudio)
