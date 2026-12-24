@@ -50,7 +50,7 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 
 		// Learned capacity falls on both workers below 3.6 * 0.65 = 2.34 while
 		// start_cores remains 2.6.
-		r.exec(t, `UPDATE transcode_nodes SET cores = 2.25, slots = 3, class_cores = '{"live-tonemap-4k": 2.25}'::jsonb`)
+		r.exec(t, `UPDATE transcode_nodes SET cores = 1.95, slots = 2, class_cores = '{"live-tonemap-4k": 1.95}'::jsonb`)
 
 		// Without Replacement, spec2 is refused NoWorkerHoldsIt.
 		refused, err := j.Reserve(ctx, Reservation{
@@ -271,7 +271,7 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 	t.Run("replaced playback room can be consumed at most once across overlapping and repeated Plays", func(t *testing.T) {
 		r := newRig(t, nil)
 		// Start high enough (5.0) that a naive double-waiver would fit TWO shared
-		// 2.34 jobs (4.68 <= 5.0), then learn down to 2.25 (< 2.34).
+		// 2.34 jobs (4.68 <= 5.0), then learn down to 1.95 (short of 2.34 by more than estimate noise).
 		r.addNode(t, "w1", 5.0, playback.OutputVersion)
 		r.addNode(t, "w2", 5.0, playback.OutputVersion)
 		r.exec(t, `UPDATE transcode_nodes SET start_cores = 5.0, class_cores = '{"live-tonemap-4k": 5.0}'::jsonb`)
@@ -290,7 +290,7 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 			t.Fatalf("first Reserve = (%+v, %v), want admitted", first, err)
 		}
 		// Learned capacity drops below one share on both workers.
-		r.exec(t, `UPDATE transcode_nodes SET cores = 2.25, slots = 3, class_cores = '{"live-tonemap-4k": 2.25}'::jsonb`)
+		r.exec(t, `UPDATE transcode_nodes SET cores = 1.95, slots = 2, class_cores = '{"live-tonemap-4k": 1.95}'::jsonb`)
 
 		// Two overlapping Plays both name psid(1) as their replaced playback.
 		// Under the admission lock, at most one may consume psid(1)'s room.
@@ -417,7 +417,7 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 		}
 
 		// Learned capacity falls below 2.34 on all four workers (even idle w3 and w4).
-		r.exec(t, `UPDATE transcode_nodes SET cores = 2.25, slots = 3, class_cores = '{"live-tonemap-4k": 2.25}'::jsonb`)
+		r.exec(t, `UPDATE transcode_nodes SET cores = 1.95, slots = 2, class_cores = '{"live-tonemap-4k": 1.95}'::jsonb`)
 
 		// Viewer B switches audio while Viewer A still watches spec1: releases
 		// zero capacity, so must NOT use the waiver on w3/w4 -> refused honestly.
@@ -476,10 +476,10 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 		}
 
 		// Learned capacity drops below 2.34 on all three workers while start_cores stays 3.5.
-		r.exec(t, `UPDATE transcode_nodes SET cores = 2.2, slots = 3, class_cores = '{"live-tonemap-4k": 2.2, "live-sdr-hd": 2.2}'::jsonb`)
+		r.exec(t, `UPDATE transcode_nodes SET cores = 1.95, slots = 2, class_cores = '{"live-tonemap-4k": 1.95, "live-sdr-hd": 1.95}'::jsonb`)
 
 		// Another viewer holds a 1.0-cost job on w3 (3.5 - 1.0 = 2.5 >= 2.34 if
-		// waiver applied on w3, but real free is 2.2 - 1.0 = 1.2 < 2.34).
+		// waiver applied on w3, but real free is 1.95 - 1.0 = 0.95 < 2.34).
 		otherJob := r.addJob(t, otherSpec, "running", "w3", false, 0)
 		r.exec(t, `UPDATE transcode_jobs SET cost = 1.0 WHERE id = $1`, otherJob)
 
@@ -518,8 +518,8 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 		}
 
 		// Restore idle w2: helper queues and w2 claims it cleanly, while w3 stays untouched.
-		r.addNode(t, "w2", 2.2, playback.OutputVersion)
-		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.5, class_cores = '{"live-tonemap-4k": 2.2}'::jsonb WHERE id = 'w2'`)
+		r.addNode(t, "w2", 1.95, playback.OutputVersion)
+		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.5, class_cores = '{"live-tonemap-4k": 1.95}'::jsonb WHERE id = 'w2'`)
 		if done, noRoom, err := w1.tryHelperWith(ctx, claimed2, 13, 52, true); err != nil || !done || noRoom {
 			t.Fatalf("tryHelperWith with idle w2 restored: done=%v noRoom=%v err=%v, want queued", done, noRoom, err)
 		}

@@ -30,6 +30,18 @@ func TestTheProbeRunsFFmpegAndCountsItsCPU(t *testing.T) {
 	}
 }
 
+// The rehearsal's tone map is one the pinned ffmpeg runs, and it times it. How fast depends on the machine.
+func TestTheRehearsalRunsFFmpegAndTimesIt(t *testing.T) {
+	testenv.FFmpeg(t)
+	speed, err := (&osKernel{}).Rehearse(context.Background())
+	if err != nil {
+		t.Fatalf("rehearse: %v", err)
+	}
+	if speed <= 0 || math.IsInf(speed, 0) || math.IsNaN(speed) {
+		t.Fatalf("the rehearsal read %v times real time, want a positive figure", speed)
+	}
+}
+
 func TestTheProbeFailsWithoutFFmpeg(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if _, _, err := (&osKernel{}).Probe(context.Background()); err == nil {

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	playback "jellyscale/internal/spec"
 )
 
 // Counters and histograms of events are package-level but not registered
@@ -253,8 +255,10 @@ func (w *Worker) collectCapacity(ch chan<- prometheus.Metric) {
 	cores, _ := w.registered()
 	source := w.capacitySource()
 	ch <- prometheus.MustNewConstMetric(coresDesc, prometheus.GaugeValue, cores)
-	for class, figure := range w.heldClassCores() {
-		ch <- prometheus.MustNewConstMetric(classCoresDesc, prometheus.GaugeValue, figure, class)
+	// The classes alone: the row also says what restricts them, which is no rating.
+	held := w.heldClassCores()
+	for _, class := range playback.CapacityClasses() {
+		ch <- prometheus.MustNewConstMetric(classCoresDesc, prometheus.GaugeValue, held[class], class)
 	}
 	ch <- prometheus.MustNewConstMetric(assumedDesc, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[source == sourceAssumed])
 	for _, name := range []string{sourceAssumed, sourceCeiling, sourceDeclared, sourceLearned} {

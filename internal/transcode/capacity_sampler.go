@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
 	"sync"
 	"time"
@@ -42,6 +43,11 @@ type capacityLearning struct {
 	probeHow      string // How the probe that gave probed ran (probeCPU).
 	probes        bool
 	probedAt      time.Time
+	// rehearsed is the fastest speed a rehearsal ran at (rehearsal.go), 0 before one has; under mu as speed is. hold is the
+	// cores an unproven start is held to (confirm), 0 where none is, and support the samples in a row that would raise it;
+	// both are the sampler's.
+	rehearsed, hold float64
+	support         streak
 
 	mu            sync.Mutex
 	held          float64
@@ -79,8 +85,9 @@ func (w *Worker) initCapacity() {
 			w.capacity.probed = 0
 		}
 		if w.capacity.probeErr == nil {
-			w.capacity.speed = speedOf(w.capacity.probed)
+			w.capacity.speed = speedAt(w.capacity.probed, w.capacity.probeHow)
 		}
+		w.rehearse(context.Background())
 	}
 	start, source := w.start()
 	newEstimator := func() *capacityEstimator {
@@ -97,11 +104,9 @@ func (w *Worker) initCapacity() {
 	}
 	w.capacity.estimator = newEstimator()
 	w.capacity.estimators = map[string]*capacityEstimator{}
-	w.capacity.heldClasses = map[string]float64{}
 	w.capacity.loggedClasses = map[string]float64{}
 	for _, class := range playback.CapacityClasses() {
 		w.capacity.estimators[class] = newEstimator()
-		w.capacity.heldClasses[class] = start
 		w.capacity.loggedClasses[class] = start
 	}
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
@@ -115,7 +120,31 @@ func (w *Worker) initCapacity() {
 			w.Log.Warn("transcode capacity cannot be learned", "error", err, "cores", start,
 				"note", "the kernel's scheduler figures cannot be read, so a slow CPU cannot be told from a slow store: the capacity stays what the worker started with; set worker.cores to what it holds")
 		}
+	} else if (source == sourceAssumed || source == sourceDeclared) && w.Cores <= 0 && w.Segments != nil {
+		// A start nothing has proven holds one dearest job until its jobs' CPU supports more (confirm). A configured
+		// capacity is the operator's word, and a worker that cannot read its jobs' CPU could never be released.
+		w.capacity.hold = dearestRow
 	}
+	w.capacity.heldClasses = w.classFigures()
+}
+
+// rehearse runs the rehearsal of a worker no setting caps, while its reading could still restrict it, and keeps the
+// fastest: load beside one only slows it.
+func (w *Worker) rehearse(ctx context.Context) {
+	learned := w.capacity.estimators[rehearsedClass] // None at the worker's start.
+	if w.Cores > 0 || w.capacity.rehearsed*rehearsalToFilm >= 1 || learned != nil && learned.tested() {
+		return
+	}
+	speed, err := w.kernel().Rehearse(ctx)
+	if err != nil {
+		if w.Log != nil {
+			w.Log.Warn("transcode tone-map rehearsal failed", "error", err)
+		}
+		return
+	}
+	w.capacity.mu.Lock()
+	defer w.capacity.mu.Unlock()
+	w.capacity.rehearsed = max(w.capacity.rehearsed, speed)
 }
 
 // heldCapacity is the figure the worker's row holds and where it comes from.
@@ -177,6 +206,7 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 		void := estimator.Observe(sample)
 		w.noteVoid(void, now)
 		w.observeClass(sample)
+		w.confirm(sample)
 		// A class rating's timed rise waits while the worker is busy with any
 		// counted sample, not only one of its own class: an evening of another
 		// class's plays must not release a lowered rating.
@@ -250,18 +280,19 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 		w.Log.Info("transcode capacity probe ignored", "probe", score, "kept", w.capacity.probed, "reason", "a job ran beside it")
 		return
 	}
+	w.rehearse(ctx)
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
-	kept := w.capacity.probed
+	kept, keptHow := w.capacity.probed, w.capacity.probeHow
 	evidence := w.capacity.estimator.settled
 	if first || !evidence || score < kept {
-		kept = score
+		kept, keptHow = score, how
 	}
-	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedOf(kept))
+	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedAt(kept, keptHow))
 	if kept == w.capacity.probed {
 		return
 	}
 	w.capacity.mu.Lock()
-	w.capacity.probed, w.capacity.probeErr, w.capacity.probeHow, w.capacity.speed = kept, nil, how, speedOf(kept)
+	w.capacity.probed, w.capacity.probeErr, w.capacity.probeHow, w.capacity.speed = kept, nil, keptHow, speedAt(kept, keptHow)
 	w.capacity.mu.Unlock()
 	start, _ := w.start()
 	least := w.least()
@@ -318,6 +349,37 @@ func (w *Worker) noteVoid(void string, now time.Time) {
 	}
 	for _, line := range spoke {
 		w.Log.Info("transcode capacity samples ignored", "reason", line.reason, "samples", line.count)
+	}
+}
+
+// confirm raises the cores an unproven start is held to (unconfirmedKey) as far as its jobs' CPU supports, over
+// samplesToRise samples in a row: the CPUs it may use, times the price of the film they made, over the CPU that took. It
+// lets the hold go once they support nearly all of the start, or have moved or confirmed the figure itself.
+func (w *Worker) confirm(s learnSample) {
+	if w.capacity.hold == 0 {
+		return
+	}
+	var jobs []learnJob
+	var cpu, film, work float64
+	for _, job := range s.Jobs {
+		if !job.Copy {
+			jobs = append(jobs, job)
+			cpu, film, work = cpu+job.CPU, film+job.Film, work+job.Price*job.Film
+		}
+	}
+	if !s.Unreadable && !s.Extraction && voidOf(jobs, s.JobEnded) == "" && cpu > 0 && film >= pausedLeast {
+		if support := s.Allotment * work / cpu; support > w.capacity.hold {
+			w.capacity.support.add(support)
+		} else {
+			w.capacity.support.reset()
+		}
+	}
+	if w.capacity.support.n >= samplesToRise {
+		w.capacity.hold = w.capacity.support.least
+		w.capacity.support.reset()
+	}
+	if e := w.capacity.estimator; e.tested() || w.capacity.hold >= (1-deadBand)*e.Figure() {
+		w.capacity.hold = 0
 	}
 }
 
@@ -400,13 +462,8 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	classes := w.classFigures()
 	w.capacity.mu.Lock()
 	held, wroteAt := w.capacity.held, w.capacity.wroteAt
-	classMoved := false
-	for class, value := range classes {
-		if w.capacity.heldClasses[class] != value {
-			classMoved = true
-			break
-		}
-	}
+	// A restriction that ends is a key that goes.
+	classMoved := !maps.Equal(w.capacity.heldClasses, classes)
 	w.capacity.mu.Unlock()
 	if (figure == held && !classMoved) || now.Sub(wroteAt) < orDefault(w.CapacityWriteEvery, writeEvery) {
 		return
@@ -436,13 +493,10 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 		before, after float64
 	}
 	var movedClasses []classMove
-	for class, value := range classes {
-		if w.capacity.heldClasses[class] == value {
-			continue
-		}
-		w.capacity.heldClasses[class] = value
-		logged, ok := w.capacity.loggedClasses[class]
-		if ok && logged > 0 && math.Abs(value-logged) > logged/5 {
+	w.capacity.heldClasses = classes
+	for _, class := range playback.CapacityClasses() {
+		value, logged := classes[class], w.capacity.loggedClasses[class]
+		if logged > 0 && math.Abs(value-logged) > logged/5 {
 			w.capacity.loggedClasses[class] = value
 			movedClasses = append(movedClasses, classMove{class: class, before: logged, after: value})
 		}
@@ -464,11 +518,18 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	}
 }
 
-// classFigures is every class estimator's current figure.
+// classFigures is every class estimator's current figure, and beside them what still restricts admission: the cores an
+// unproven start is held to, and a rehearsal that could not keep a 4K tone map until a real one has said otherwise.
 func (w *Worker) classFigures() map[string]float64 {
-	figures := make(map[string]float64, len(w.capacity.estimators))
+	figures := make(map[string]float64, len(w.capacity.estimators)+2)
 	for class, estimator := range w.capacity.estimators {
 		figures[class] = estimator.Figure()
+	}
+	if hold := w.capacity.hold; hold > 0 && w.capacity.estimator.Figure() > hold {
+		figures[unconfirmedKey] = hold
+	}
+	if film := w.capacity.rehearsed * rehearsalToFilm; film > 0 && film < 1 && !w.capacity.estimators[rehearsedClass].tested() {
+		figures[rehearsalKey] = film
 	}
 	return figures
 }

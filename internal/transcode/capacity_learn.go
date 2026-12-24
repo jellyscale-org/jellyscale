@@ -231,6 +231,9 @@ func (e *capacityEstimator) SetFirstGap(gap time.Duration) {
 
 func (e *capacityEstimator) Figure() float64 { return e.figure }
 
+// tested says whether the worker's jobs have moved the figure or confirmed it.
+func (e *capacityEstimator) tested() bool { return e.moved || e.settled }
+
 // Evidence is what the last move learned from when it was not the worker's whole demand, else "".
 func (e *capacityEstimator) Evidence() string { return e.evidence }
 

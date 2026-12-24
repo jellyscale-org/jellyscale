@@ -146,6 +146,7 @@ func helperFits(nodes []capNode, jobs []capJob, wanted capJob, barred map[string
 			used[worker] = true
 		}
 	}
+	l.cautious = true // The queued jobs were admitted; a helper is new work (judge).
 	worker, ok := l.placeOff(wanted, barred)
 	if ok {
 		used[worker] = true

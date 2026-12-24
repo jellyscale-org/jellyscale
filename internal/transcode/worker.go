@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -478,9 +479,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if queued.Worker != "" {
 			continue
 		}
-		threshold := mine.capacity(w.ID, queued.Class)
+		threshold := selfNode.admits(queued.Class)
 		if mine.waiverApplies(w.ID, queued) {
-			threshold = mine.capacityFor(w.ID, queued)
+			threshold = mine.emptyLimit(w.ID, queued)
 			if cost := queued.admittedCostFor(selfNode); cost > 0 && cost < queued.Cost {
 				threshold = threshold * queued.Cost / cost
 			}
@@ -491,7 +492,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if err != nil {
 		return job, false, err
 	}
-	fallbackRating := mine.capacity(w.ID, "")
+	fallbackRating := selfNode.admits("")
 	for _, queued := range jobs {
 		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
@@ -579,7 +580,18 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 	}
 	reserved := w.reservedLedger(nodes, jobs, queued)
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
-		return true
+		// What this worker's rehearsal or unproven start says against a job leaves it to another that holds it without
+		// that doubt, and never leaves an admitted job with no worker.
+		within := *mine
+		within.cautious = true
+		if within.fits(w.ID, queued) {
+			return true
+		}
+		others := newLedger(nodes, jobs, func(j capJob) bool { return !(j.Helper && j.Spec == queued.Spec) })
+		others.cautious = true
+		return !slices.ContainsFunc(nodes, func(n capNode) bool {
+			return n.ID != w.ID && others.fits(n.ID, queued) && (reserved == nil || reserved.fits(n.ID, queued))
+		})
 	}
 	if queued.Helper || !queued.shareable() || w.NoHelpers {
 		return false

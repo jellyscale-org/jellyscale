@@ -25,13 +25,29 @@ type fakeKernel struct {
 	// probe is the start-up probe's CPU-seconds per film-second, the reference's when 0; cpu is every process's time on a
 	// CPU, none read when nil. pressure is PSI's "some avg10", pressureOK false where PSI is missing.
 	probe      float64
+	probeHow   string // How the probe ran, on an SMT sibling pair when "".
 	probeErr   error
 	cpu        map[int]float64
 	pressure   float64
 	pressureOK bool
 	// during runs while a probe runs, as a job claimed beside it would.
 	during func()
+	// rehearse is the film-seconds a second the tone-map rehearsal made, a fast machine's when 0.
+	rehearse    float64
+	rehearseErr error
 }
+
+func (k *fakeKernel) Rehearse(context.Context) (float64, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.rehearse == 0 {
+		return fastRehearsal, k.rehearseErr
+	}
+	return k.rehearse, k.rehearseErr
+}
+
+// fastRehearsal is a tone map no rehearsal gate holds back.
+const fastRehearsal = 3.0
 
 func (k *fakeKernel) Probe(context.Context) (float64, string, error) {
 	if k.during != nil {
@@ -39,10 +55,14 @@ func (k *fakeKernel) Probe(context.Context) (float64, string, error) {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.probe == 0 {
-		return probeReference, probePinnedPair, k.probeErr
+	how := k.probeHow
+	if how == "" {
+		how = probePinnedPair
 	}
-	return k.probe, probePinnedPair, k.probeErr
+	if k.probe == 0 {
+		return probeReference, how, k.probeErr
+	}
+	return k.probe, how, k.probeErr
 }
 
 func (k *fakeKernel) CPU(pid int) (float64, bool) {
@@ -144,3 +164,6 @@ type referenceProbe struct{ Kernel }
 func (referenceProbe) Probe(context.Context) (float64, string, error) {
 	return probeReference, probePinnedPair, nil
 }
+
+// Rehearse is fixed too, or a slow runner would be refused the 4K tone maps a fast one is given.
+func (referenceProbe) Rehearse(context.Context) (float64, error) { return fastRehearsal, nil }
