@@ -470,7 +470,10 @@ func TestThePictureAheadNamesTheCriterionThatPutsItThere(t *testing.T) {
 		left, right delivered
 		want        string
 	}{
-		{"the film's own picture, though the other is larger", delivered{kept: true, pixels: 100}, delivered{pixels: 400}, "kept-picture"},
+		{"a re-encode at 4x pixel area beats the film's own picture", delivered{pixels: 400}, delivered{kept: true, pixels: 100}, "higher-fidelity-reencode"},
+		{"the film's own picture beats a marginally larger re-encode", delivered{kept: true, pixels: 100}, delivered{pixels: 225}, "marginal-fidelity"},
+		{"the film's own picture beats a same-size re-encode", delivered{kept: true, pixels: 100}, delivered{pixels: 100}, "kept-picture"},
+		{"a starved re-encode defers to the film's own picture", delivered{kept: true, pixels: 100, sourceBitRate: 15_000_000}, delivered{pixels: 400, sourceBitRate: 5_000_000}, "uncertain-fidelity"},
 		{"HDR, though the other is larger", delivered{hdr: true, pixels: 100}, delivered{pixels: 400}, "hdr-before-sdr"},
 		{"the larger picture", delivered{pixels: 400}, delivered{pixels: 100}, "larger-picture"},
 		{"the file as it is", delivered{kept: true, pixels: 100, asStored: true}, delivered{kept: true, pixels: 100}, "file-as-it-is"},

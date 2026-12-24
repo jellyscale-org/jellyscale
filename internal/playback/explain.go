@@ -91,7 +91,7 @@ func explanationOf(ctx context.Context, request Request, all []candidate, sent *
 	seen := notesOn(ctx)
 	explanation := Explanation{Refused: refused, MaxBitrate: request.MaxBitrate, Versions: []VersionExplained{}}
 	if sent != nil {
-		explanation.Delivery = seen.delivery(request, *sent, started)
+		explanation.Delivery = seen.delivery(request, *sent, all, started)
 		// The version sent comes first, so a long list never leaves it out.
 		rest := slices.DeleteFunc(slices.Clone(all), func(each candidate) bool { return each.version.ID == sent.version.ID })
 		all = append([]candidate{*sent}, rest...)
@@ -286,12 +286,18 @@ func (seen *notes) why(request Request, each candidate, option deliveryOption, f
 }
 
 // delivery is what is sent of the committed candidate, and what was done to it.
-func (seen *notes) delivery(request Request, sent candidate, started Started) *Delivery {
+func (seen *notes) delivery(request Request, sent candidate, all []candidate, started Started) *Delivery {
 	sends := rankOf(sent)
 	plan := planFor(request.Device, sent.version, sent.copy, sent.picks, seen.failures[sent.version.ID])
 	left := slices.DeleteFunc(plan.options, func(option deliveryOption) bool { return rankOfOption(option).compare(sends) < 0 })
+	ranked := rankedBecause(left)
+	if request.RenditionID == nil && !strings.EqualFold(sent.version.ID, request.VersionID) {
+		if across := versionRanked(request, sent, all); across != "" {
+			ranked = across
+		}
+	}
 	film := sent.copy.Reading.Picture
-	delivery := &Delivery{VersionID: started.VersionID, Way: wayName(sent.conversion), Ranked: rankedBecause(left),
+	delivery := &Delivery{VersionID: started.VersionID, Way: wayName(sent.conversion), Ranked: ranked,
 		Why: append([]string(nil), started.Why...),
 		Picture: DeliveredPicture{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
 			Height: started.Picture.Height, Shown: started.Picture.Shown},
@@ -322,6 +328,43 @@ func (seen *notes) delivery(request Request, sent candidate, started Started) *D
 		delivery.Subtitle = "webvtt"
 	}
 	return delivery
+}
+
+// versionRanked names the fidelity or sustainability reason when automatic
+// selection weighed an untouched picture against a re-encode of another
+// version, or "" to keep the winning version's own option ranking.
+func versionRanked(request Request, sent candidate, all []candidate) string {
+	sentDelivered := deliveredBy(request.Device, sent)
+	if sentDelivered.kept {
+		for _, other := range all {
+			if other.version.ID == sent.version.ID || other.copy.ID == "" {
+				continue
+			}
+			if other.refusal != MachinesBusy && other.refusal != MachinesTooSlow && other.refusal != CannotConvertNow {
+				continue
+			}
+			if other.conversion == nil || !other.conversion.reencoded {
+				continue
+			}
+			if beats, _ := reencodeBeatsKept(deliveredBy(request.Device, other), sentDelivered); beats {
+				return "unsustainable-reencode"
+			}
+		}
+	}
+	for _, other := range all {
+		if other.version.ID == sent.version.ID || other.refusal != "" || other.copy.ID == "" {
+			continue
+		}
+		otherDelivered := deliveredBy(request.Device, other)
+		if otherDelivered.kept == sentDelivered.kept {
+			continue
+		}
+		switch reason := sentDelivered.decidedBy(otherDelivered); reason {
+		case "higher-fidelity-reencode", "marginal-fidelity", "uncertain-fidelity":
+			return reason
+		}
+	}
+	return ""
 }
 
 func evidenceOf(each candidate) *Evidence {

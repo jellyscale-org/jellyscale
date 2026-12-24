@@ -725,6 +725,9 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 				return candidate{}, Started{}, "", err
 			}
 		}
+		if each.refusal != "" {
+			noteRefused(ctx, *each)
+		}
 	}
 	if asked != nil {
 		return candidate{}, Started{}, "", asked.refusal

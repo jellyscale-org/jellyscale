@@ -121,3 +121,113 @@ func TestBestPictureFirst(t *testing.T) {
 		})
 	}
 }
+
+func withBitRate(picture *media.Picture, bps int64) *media.Picture {
+	copied := *picture
+	copied.BitRate = bps
+	return &copied
+}
+
+func TestAutomaticFidelityRanking(t *testing.T) {
+	device := renditionDevice(renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10"))
+	sdr480, sdr720, sdr1080, sdr4k := hevcPicture(852, 480, ""), hevcPicture(1280, 720, ""), hevcPicture(1920, 1080, ""), hevcPicture(3840, 2160, "")
+	hdr720, hdr1080, hdr1440, hdr4k := hevcPicture(1280, 720, "smpte2084"), hevcPicture(1920, 1080, "smpte2084"), hevcPicture(2560, 1440, "smpte2084"), hevcPicture(3840, 2160, "smpte2084")
+
+	cases := []struct {
+		name       string
+		candidates []candidate
+		want       []int
+		wantReason string
+	}{
+		{"HDR10 1080p re-encode beats untouched 720p SDR",
+			[]candidate{playsAsItIs(sdr720, "sdr"), reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1920, 1080)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"HDR10 1080p re-encode beats untouched 1080p SDR",
+			[]candidate{playsAsItIs(sdr1080, "sdr"), reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1920, 1080)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"HDR10 4K re-encode beats untouched 1080p SDR",
+			[]candidate{playsAsItIs(sdr1080, "sdr"), reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"HDR10 720p re-encode loses to untouched 1080p SDR",
+			[]candidate{reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1280, 720), playsAsItIs(sdr1080, "sdr")},
+			[]int{1, 0}, "marginal-fidelity"},
+		{"HDR10 1080p re-encode loses to untouched 4K SDR",
+			[]candidate{reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1920, 1080), playsAsItIs(sdr4k, "sdr")},
+			[]int{1, 0}, "marginal-fidelity"},
+		{"upscaled HDR10 re-encode never beats untouched SDR",
+			[]candidate{reencodedHDRCandidate(hdr720, "hevc", "hdr10", 1920, 1080), playsAsItIs(sdr720, "sdr")},
+			[]int{1, 0}, "marginal-fidelity"},
+		{"same-range 1080p SDR re-encode beats untouched 480p SDR (5x pixels)",
+			[]candidate{playsAsItIs(sdr480, "sdr"), reencodedCandidate(sdr4k, 1920, 1080)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"same-range 4K SDR re-encode beats untouched 1080p SDR (4x pixels)",
+			[]candidate{playsAsItIs(sdr1080, "sdr"), reencodedCandidate(sdr4k, 3840, 2160)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"same-range 1080p SDR re-encode loses to untouched 720p SDR (2.25x marginal)",
+			[]candidate{reencodedCandidate(sdr1080, 1920, 1080), playsAsItIs(sdr720, "sdr")},
+			[]int{1, 0}, "marginal-fidelity"},
+		{"same-range 720p SDR re-encode loses to untouched 480p SDR (2.25x marginal)",
+			[]candidate{reencodedCandidate(sdr720, 1280, 720), playsAsItIs(sdr480, "sdr")},
+			[]int{1, 0}, "marginal-fidelity"},
+		{"same-range 1080p SDR re-encode loses to untouched 1080p SDR",
+			[]candidate{reencodedCandidate(sdr1080, 1920, 1080), playsAsItIs(sdr1080, "sdr")},
+			[]int{1, 0}, "kept-picture"},
+		{"same-range 4K HDR10 re-encode beats untouched 1080p HDR10 (4x pixels)",
+			[]candidate{playsAsItIs(hdr1080, "hdr10"), reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"same-range 4K HDR10 re-encode loses to untouched 1440p HDR10 (2.25x marginal)",
+			[]candidate{reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 3840, 2160), playsAsItIs(hdr1440, "hdr10")},
+			[]int{1, 0}, "marginal-fidelity"},
+		{"starved 4K SDR source defers to untouched 1080p SDR",
+			[]candidate{reencodedCandidate(withBitRate(sdr4k, 5_000_000), 3840, 2160), playsAsItIs(withBitRate(sdr1080, 15_000_000), "sdr")},
+			[]int{1, 0}, "uncertain-fidelity"},
+		{"starved 4K HDR10 source defers to untouched 1080p SDR",
+			[]candidate{reencodedHDRCandidate(withBitRate(hdr4k, 4_000_000), "hevc", "hdr10", 3840, 2160), playsAsItIs(withBitRate(sdr1080, 25_000_000), "sdr")},
+			[]int{1, 0}, "uncertain-fidelity"},
+		{"healthy 4K HDR10 WEB-DL beats higher-bitrate untouched 1080p SDR",
+			[]candidate{playsAsItIs(withBitRate(sdr1080, 30_000_000), "sdr"), reencodedHDRCandidate(withBitRate(hdr4k, 18_000_000), "hevc", "hdr10", 3840, 2160)},
+			[]int{1, 0}, "higher-fidelity-reencode"},
+		{"SDR re-encode loses to untouched HDR10 picture",
+			[]candidate{reencodedCandidate(sdr4k, 3840, 2160), playsAsItIs(hdr720, "hdr10")},
+			[]int{1, 0}, "hdr-before-sdr"},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			got := bestPictureFirst(device, each.candidates)
+			if !slices.Equal(got, each.want) {
+				t.Fatalf("order %v, want %v", got, each.want)
+			}
+			winner, loser := deliveredBy(device, each.candidates[got[0]]), deliveredBy(device, each.candidates[got[1]])
+			if reason := winner.decidedBy(loser); reason != each.wantReason {
+				t.Errorf("decidedBy = %q, want %q", reason, each.wantReason)
+			}
+		})
+	}
+
+	// Deterministic across all input permutations even with kept 4K SDR + kept 480p HDR + re-encoded 1080p HDR.
+	kept4kSDR := playsAsItIs(sdr4k, "sdr")
+	kept4kSDR.version.ID = "kept-4k-sdr"
+	kept480HDR := playsAsItIs(hevcPicture(852, 480, "smpte2084"), "hdr10")
+	kept480HDR.version.ID = "kept-480-hdr"
+	reenc1080HDR := reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1920, 1080)
+	reenc1080HDR.version.ID = "reenc-1080-hdr"
+	perms := [][]candidate{
+		{kept4kSDR, kept480HDR, reenc1080HDR},
+		{kept4kSDR, reenc1080HDR, kept480HDR},
+		{kept480HDR, kept4kSDR, reenc1080HDR},
+		{kept480HDR, reenc1080HDR, kept4kSDR},
+		{reenc1080HDR, kept4kSDR, kept480HDR},
+		{reenc1080HDR, kept480HDR, kept4kSDR},
+	}
+	for i, perm := range perms {
+		order := bestPictureFirst(device, perm)
+		var ids []string
+		for _, idx := range order {
+			ids = append(ids, perm[idx].version.ID)
+		}
+		want := []string{"reenc-1080-hdr", "kept-480-hdr", "kept-4k-sdr"}
+		if !slices.Equal(ids, want) {
+			t.Errorf("perm %d: order %v, want %v", i, ids, want)
+		}
+	}
+}

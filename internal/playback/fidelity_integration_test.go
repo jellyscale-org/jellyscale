@@ -1,0 +1,328 @@
+//go:build integration
+
+package playback
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
+)
+
+// seedReencodeOnlyVersion seeds a copy in an MKV container with no keyframe
+// index so a device that plays MP4 files and HLS cannot play or copy it
+// directly, leaving re-encoding as its only delivery way.
+func seedReencodeOnlyVersion(t *testing.T, pool *pgxpool.Pool, item string, picture media.Picture, tracks ...media.Track) string {
+	t.Helper()
+	before := map[string]bool{}
+	for _, id := range mustVersions(t, pool, item) {
+		before[id] = true
+	}
+	seedVersion(t, pool, item, picture, tracks...)
+	var added string
+	for _, id := range mustVersions(t, pool, item) {
+		if !before[id] {
+			added = id
+		}
+	}
+	if added == "" {
+		t.Fatal("failed to locate newly seeded version")
+	}
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE readings SET container = 'mkv', keyframe_state = 'none', keyframes = '{}' WHERE id = $1::uuid`, added); err != nil {
+		t.Fatal(err)
+	}
+	return added
+}
+
+func mustVersions(t *testing.T, pool *pgxpool.Pool, item string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `SELECT r.id::text FROM readings r JOIN media_sources m ON m.reading_id = r.id WHERE m.item_id = $1::uuid`, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func hdr4KClient() Device {
+	device := renditionDevice(
+		renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10"),
+		renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	device.File.Containers = []string{"mp4"}
+	return device
+}
+
+func findVersionExplained(explained Explanation, versionID string) (VersionExplained, bool) {
+	for _, v := range explained.Versions {
+		if v.VersionID == versionID {
+			return v, true
+		}
+	}
+	return VersionExplained{}, false
+}
+
+// When an untouched lower-fidelity SDR copy and a materially higher-fidelity
+// 4K HDR10 re-encode coexist, automatic Play picks the re-encode when capacity
+// is sustainable and records the reason in both Simulate and stored explain.
+// Explicit version and original-rendition picks still return the untouched copy.
+func TestAutomaticPickChoosesMateriallyHigherFidelityReencodeOverUntouchedCopy(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, _ := seedFilm(t, pool, seededPicture, stereo)
+	keptID := mustVersions(t, pool, title)[0]
+	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, stereo)
+	versions := versionsOf(t, pool, title, 2)
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	ctx := context.Background()
+	req := Request{TitleID: title, Versions: versions, Device: hdr4KClient()}
+
+	dry, err := service.Simulate(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.Delivery == nil || dry.Delivery.VersionID != hdrID || dry.Delivery.Way != "live" || dry.Delivery.Picture.Shown != "hdr10" {
+		t.Fatalf("Simulate chose %+v (refused %q); want live HDR10 version %s", dry.Delivery, dry.Refused, hdrID)
+	}
+	if dry.Delivery.Ranked != "higher-fidelity-reencode" {
+		t.Errorf("Simulate delivery.ranked = %q, want higher-fidelity-reencode", dry.Delivery.Ranked)
+	}
+	if kept, ok := findVersionExplained(dry, keptID); !ok || kept.Below != "higher-fidelity-reencode" {
+		t.Errorf("kept version explained = %+v (found %v), want below=higher-fidelity-reencode", kept, ok)
+	}
+
+	started, err := service.Start(ctx, who, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.VersionID != hdrID || started.Picture.Shown != "hdr10" {
+		t.Fatalf("Start chose version %s shown %q; want %s hdr10", started.VersionID, started.Picture.Shown, hdrID)
+	}
+	explained, _ := keptExplanation(t, pool, started.ID)
+	if explained.Delivery == nil || explained.Delivery.Ranked != "higher-fidelity-reencode" {
+		t.Errorf("stored explain delivery = %+v, want ranked=higher-fidelity-reencode", explained.Delivery)
+	}
+
+	// Explicit original rendition still picks the untouched copy unchanged.
+	orig := originalRenditionID
+	explicitOrig, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdr4KClient(), RenditionID: &orig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicitOrig.VersionID != keptID || explicitOrig.Delivery != "file" {
+		t.Errorf("explicit original picked %s (%s), want untouched %s (file)", explicitOrig.VersionID, explicitOrig.Delivery, keptID)
+	}
+
+	// Explicit version pick still picks the untouched copy unchanged.
+	explicitVer, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdr4KClient(), VersionID: keptID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicitVer.VersionID != keptID || explicitVer.Delivery != "file" {
+		t.Errorf("explicit version picked %s (%s), want untouched %s (file)", explicitVer.VersionID, explicitVer.Delivery, keptID)
+	}
+}
+
+// On an H.264-only SDR client (the permanent compatibility floor), a 4K HDR10
+// version tone-mapped to 1080p SDR loses to an untouched 720p SDR copy (2.25x
+// marginal) but beats an untouched 480p SDR copy (5.06x material).
+func TestAutomaticPickPreservesH264SDRFloorAndMarginalVsMaterial(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	sdr720 := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1280, Height: 720,
+		BitDepth: 8, FrameRate: 24, LengthMs: seededLengthMs}
+	sdr480 := media.Picture{Codec: "h264", Profile: "High", Level: 31, Width: 852, Height: 480,
+		BitDepth: 8, FrameRate: 24, LengthMs: seededLengthMs}
+	service := explainService(pool)
+	ctx := context.Background()
+
+	// Marginal: untouched 720p SDR vs re-encoded 1080p SDR (2.25x pixels).
+	margTitle, _ := seedFilm(t, pool, sdr720, stereo)
+	margKept := mustVersions(t, pool, margTitle)[0]
+	margReenc := seedReencodeOnlyVersion(t, pool, margTitle, hdr4k, stereo)
+	margGot, err := service.Simulate(ctx, Request{TitleID: margTitle, Versions: versionsOf(t, pool, margTitle, 2), Device: mp4Browser()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if margGot.Delivery == nil || margGot.Delivery.VersionID != margKept || margGot.Delivery.Way != "file" {
+		t.Fatalf("marginal: chose %+v (refused %q); want untouched %s", margGot.Delivery, margGot.Refused, margKept)
+	}
+	if margGot.Delivery.Ranked != "marginal-fidelity" {
+		t.Errorf("marginal: delivery.ranked = %q, want marginal-fidelity", margGot.Delivery.Ranked)
+	}
+	if other, ok := findVersionExplained(margGot, margReenc); !ok || other.Below != "marginal-fidelity" {
+		t.Errorf("marginal: re-encode explained = %+v, want below=marginal-fidelity", other)
+	}
+
+	// Material: untouched 480p SDR vs re-encoded 1080p SDR (5.06x pixels).
+	matTitle, _ := seedFilm(t, pool, sdr480, stereo)
+	matKept := mustVersions(t, pool, matTitle)[0]
+	matReenc := seedReencodeOnlyVersion(t, pool, matTitle, hdr4k, stereo)
+	matGot, err := service.Simulate(ctx, Request{TitleID: matTitle, Versions: versionsOf(t, pool, matTitle, 2), Device: mp4Browser()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matGot.Delivery == nil || matGot.Delivery.VersionID != matReenc || matGot.Delivery.Way != "live" || matGot.Delivery.Picture.Codec != "h264" || matGot.Delivery.Picture.Shown != "sdr" {
+		t.Fatalf("material: chose %+v (refused %q); want live H.264 SDR %s", matGot.Delivery, matGot.Refused, matReenc)
+	}
+	if matGot.Delivery.Ranked != "higher-fidelity-reencode" {
+		t.Errorf("material: delivery.ranked = %q, want higher-fidelity-reencode", matGot.Delivery.Ranked)
+	}
+	if other, ok := findVersionExplained(matGot, matKept); !ok || other.Below != "higher-fidelity-reencode" {
+		t.Errorf("material: kept explained = %+v, want below=higher-fidelity-reencode", other)
+	}
+}
+
+// When source bitrate proves the higher-resolution version is starved relative
+// to the untouched copy, fidelity gain is uncertain and Play keeps the untouched
+// copy with uncertain-fidelity in the explanation.
+func TestAutomaticPickDefersToUntouchedWhenSourceQualityIsUncertain(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	good1080 := seededPicture
+	good1080.BitRate = 25_000_000
+	starved4kHDR := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, BitRate: 4_000_000, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, _ := seedFilm(t, pool, good1080, stereo)
+	keptID := mustVersions(t, pool, title)[0]
+	reencID := seedReencodeOnlyVersion(t, pool, title, starved4kHDR, stereo)
+	versions := versionsOf(t, pool, title, 2)
+	service := explainService(pool)
+
+	got, err := service.Simulate(context.Background(), Request{TitleID: title, Versions: versions, Device: hdr4KClient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Delivery == nil || got.Delivery.VersionID != keptID || got.Delivery.Way != "file" {
+		t.Fatalf("uncertain: chose %+v (refused %q); want untouched %s", got.Delivery, got.Refused, keptID)
+	}
+	if got.Delivery.Ranked != "uncertain-fidelity" {
+		t.Errorf("uncertain: delivery.ranked = %q, want uncertain-fidelity", got.Delivery.Ranked)
+	}
+	if other, ok := findVersionExplained(got, reencID); !ok || other.Below != "uncertain-fidelity" {
+		t.Errorf("uncertain: re-encode explained = %+v, want below=uncertain-fidelity", other)
+	}
+}
+
+// When workers are busy (holding an existing playback) or absent, Play falls
+// back cleanly to the untouched copy without harming existing playbacks and
+// explains the fallback as unsustainable-reencode with the refusing cause.
+func TestAutomaticPickFallsBackToUntouchedWhenCapacityCannotSustainReencode(t *testing.T) {
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+
+	t.Run("no worker running", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		title, _ := seedFilm(t, pool, seededPicture, stereo)
+		keptID := mustVersions(t, pool, title)[0]
+		hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, stereo)
+		versions := versionsOf(t, pool, title, 2)
+		got, err := explainService(pool).Simulate(context.Background(), Request{TitleID: title, Versions: versions, Device: hdr4KClient()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Delivery == nil || got.Delivery.VersionID != keptID || got.Delivery.Way != "file" {
+			t.Fatalf("no worker: chose %+v (refused %q); want untouched %s", got.Delivery, got.Refused, keptID)
+		}
+		if got.Delivery.Ranked != "unsustainable-reencode" {
+			t.Errorf("no worker: delivery.ranked = %q, want unsustainable-reencode", got.Delivery.Ranked)
+		}
+		if other, ok := findVersionExplained(got, hdrID); !ok || other.Refused != CannotConvertNow || other.Cause != "no_worker" {
+			t.Errorf("no worker: HDR version explained = %+v, want refused cannot-convert-now cause no_worker", other)
+		}
+	})
+
+	t.Run("worker busy with existing playback", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		seedWorker(t, pool)
+		ctx := context.Background()
+		// Existing job consumes the worker's cores so a new 4K HDR re-encode would overcommit it.
+		if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET cores = 64, slots = 1, memory_budget = 1099511627776, scratch_budget = 1099511627776`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, worker, lease_expires_at, start_segment, next_segment, output_version, state, cost, memory, scratch)
+			VALUES ('existing-job', '{}', 'existing-owner', 'worker-1', now() + interval '1 minute', 0, 1, $1, 'running', 63, 1, 1)`, spec.OutputVersion); err != nil {
+			t.Fatal(err)
+		}
+		title, _ := seedFilm(t, pool, seededPicture, stereo)
+		keptID := mustVersions(t, pool, title)[0]
+		hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, stereo)
+		versions := versionsOf(t, pool, title, 2)
+		service := explainService(pool)
+		who := seedViewer(t, pool)
+
+		started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdr4KClient()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started.VersionID != keptID || started.Delivery != "file" {
+			t.Fatalf("busy worker: started %s (%s), want untouched %s (file)", started.VersionID, started.Delivery, keptID)
+		}
+		explained, _ := keptExplanation(t, pool, started.ID)
+		if explained.Delivery == nil || explained.Delivery.Ranked != "unsustainable-reencode" {
+			t.Errorf("busy worker: delivery = %+v, want ranked=unsustainable-reencode", explained.Delivery)
+		}
+		if other, ok := findVersionExplained(explained, hdrID); !ok || other.Refused != MachinesBusy || other.Cause != "workers_busy" {
+			t.Errorf("busy worker: HDR version explained = %+v, want refused machines-busy cause workers_busy", other)
+		}
+		// Existing playback job is untouched.
+		var state string
+		if err := pool.QueryRow(ctx, `SELECT state FROM transcode_jobs WHERE spec_hash = 'existing-job'`).Scan(&state); err != nil || state != "running" {
+			t.Errorf("existing job state = %q (%v), want running", state, err)
+		}
+	})
+}
+
+// When workers cannot hold 4K/1440p HDR10 but can sustain 1080p HDR10,
+// automatic Play steps down to 1080p HDR10 and still beats an untouched 1080p SDR copy.
+func TestAutomaticPickStepsDownBeforeFallingBackToUntouched(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	if _, err := pool.Exec(context.Background(), "UPDATE transcode_nodes SET cores = 8"); err != nil {
+		t.Fatal(err)
+	}
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, _ := seedFilm(t, pool, seededPicture, stereo)
+	keptID := mustVersions(t, pool, title)[0]
+	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, stereo)
+	versions := versionsOf(t, pool, title, 2)
+	got, err := explainService(pool).Simulate(context.Background(), Request{TitleID: title, Versions: versions, Device: hdr4KClient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Delivery == nil || got.Delivery.VersionID != hdrID || got.Delivery.Picture.Width != 1920 || got.Delivery.Picture.Shown != "hdr10" {
+		t.Fatalf("step-down: chose %+v (refused %q); want 1080p HDR10 %s", got.Delivery, got.Refused, hdrID)
+	}
+	if got.Delivery.Ranked != "higher-fidelity-reencode" {
+		t.Errorf("step-down: delivery.ranked = %q, want higher-fidelity-reencode", got.Delivery.Ranked)
+	}
+	if kept, ok := findVersionExplained(got, keptID); !ok || kept.Below != "higher-fidelity-reencode" {
+		t.Errorf("step-down: kept explained = %+v, want below=higher-fidelity-reencode", kept)
+	}
+}
