@@ -10,15 +10,45 @@ import (
 // Only the goroutine deciding writes them: lock them before versions are
 // weighed concurrently.
 type notes struct {
-	passed   map[[2]string]string        // why, by version and way
-	failures map[string]reencodeFailures // by version
+	passed          map[[2]string]string        // why, by version and way
+	failures        map[string]reencodeFailures // by version
+	capacityRefused map[string][]delivered      // re-encode deliveries refused for capacity, by version
 }
 
 type notesKey struct{}
 
 // explaining keeps the notes of the decision made on the context.
 func explaining(ctx context.Context) context.Context {
-	return context.WithValue(ctx, notesKey{}, &notes{passed: map[[2]string]string{}, failures: map[string]reencodeFailures{}})
+	return context.WithValue(ctx, notesKey{}, &notes{
+		passed:          map[[2]string]string{},
+		failures:        map[string]reencodeFailures{},
+		capacityRefused: map[string][]delivered{},
+	})
+}
+
+// noteCapacityRefused records a re-encode delivery refused for capacity before
+// automatic Play steps it down or swaps to a prepared fallback, so explanations
+// still report unsustainable-reencode when an untouched copy ends up winning.
+func noteCapacityRefused(ctx context.Context, device Device, each candidate) {
+	if !isCapacityRefusal(each.refusal) || each.conversion == nil || !each.conversion.reencoded {
+		return
+	}
+	if seen := notesOn(ctx); seen.capacityRefused != nil {
+		seen.capacityRefused[each.version.ID] = append(seen.capacityRefused[each.version.ID], deliveredBy(device, each))
+	}
+}
+
+func isCapacityRefusal(refusal Refusal) bool {
+	return refusal == MachinesBusy || refusal == MachinesTooSlow || refusal == CannotConvertNow
+}
+
+func (seen *notes) refusedBeating(versionID string, kept delivered) bool {
+	for _, tried := range seen.capacityRefused[versionID] {
+		if beats, _ := reencodeBeatsKept(tried, kept); beats {
+			return true
+		}
+	}
+	return false
 }
 
 // notesOn is the notes kept on the context, empty ones when none are.

@@ -50,6 +50,13 @@ func (budget *joinBudget) stop() {
 	}
 }
 
+// noJoinWait returns an already-spent budget so an optional fidelity upgrade
+// checks capacity once and falls back immediately without stalling on joining
+// workers or a lockless-worker grace period.
+func noJoinWait() *joinBudget {
+	return &joinBudget{grace: time.Now().Add(-time.Second)}
+}
+
 func (budget *joinBudget) done() bool {
 	return budget.polls <= 0 || (budget.ticker != nil && !time.Now().Before(budget.deadline))
 }
