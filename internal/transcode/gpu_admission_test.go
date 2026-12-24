@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -169,5 +170,63 @@ func TestRunningGPUJobReservesTheGPUPrice(t *testing.T) {
 	held.Worker = "cpu"
 	if got := judge([]capNode{cpu}, []capJob{held}, gpuPriceTestJob(t, 0)); got.Reason == "" {
 		t.Errorf("a second job fit beside a CPU job at the GPU price: %+v", got)
+	}
+}
+
+func TestCapJobApplySpecJSONMatchesCapOf(t *testing.T) {
+	hdr := playback.Spec{
+		SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080,
+		ToneMap: playback.PQ, VideoBitrate: 8_000_000, AudioBitrate: 128_000,
+		GPUDecode: playback.DecodeHEVC10,
+	}
+	want, err := capOf(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var fromJSON capJob
+	fromJSON.applySpecJSON(raw)
+	if fromJSON.Class != want.Class || fromJSON.Decode != want.Decode ||
+		!gpuPriceNear(fromJSON.GPUCost, want.GPUCost) || !gpuPriceNear(fromJSON.RestartGPUCost, want.RestartGPUCost) {
+		t.Fatalf("applySpecJSON got (%q, %q, %g, %g), want (%q, %q, %g, %g)",
+			fromJSON.Class, fromJSON.Decode, fromJSON.GPUCost, fromJSON.RestartGPUCost,
+			want.Class, want.Decode, want.GPUCost, want.RestartGPUCost)
+	}
+
+	// A Decode read from the row stays authoritative even when the JSON omits it.
+	noDecode := hdr
+	noDecode.GPUDecode = ""
+	noDecodeRaw, err := json.Marshal(noDecode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preset := capJob{Decode: playback.DecodeHEVC10}
+	preset.applySpecJSON(noDecodeRaw)
+	if preset.Decode != playback.DecodeHEVC10 || !gpuPriceNear(preset.GPUCost, want.GPUCost) || !gpuPriceNear(preset.RestartGPUCost, want.RestartGPUCost) {
+		t.Fatalf("preset Decode got (%q, %g, %g), want (%q, %g, %g)",
+			preset.Decode, preset.GPUCost, preset.RestartGPUCost,
+			playback.DecodeHEVC10, want.GPUCost, want.RestartGPUCost)
+	}
+
+	// A spec without GPUDecode leaves GPU prices zero while still setting Class.
+	plain, err := capOf(noDecode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Class != want.Class || plain.Decode != "" || plain.GPUCost != 0 || plain.RestartGPUCost != 0 {
+		t.Fatalf("capOf without GPUDecode got (%q, %q, %g, %g), want (%q, \"\", 0, 0)",
+			plain.Class, plain.Decode, plain.GPUCost, plain.RestartGPUCost, want.Class)
+	}
+
+	// An undecodable spec sets neither Class nor GPU prices.
+	var bad capJob
+	bad.applySpecJSON([]byte(`"not a spec"`))
+	if bad.Class != "" || bad.Decode != "" || bad.GPUCost != 0 || bad.RestartGPUCost != 0 {
+		t.Fatalf("applySpecJSON on bad JSON got (%q, %q, %g, %g), want all zero",
+			bad.Class, bad.Decode, bad.GPUCost, bad.RestartGPUCost)
 	}
 }

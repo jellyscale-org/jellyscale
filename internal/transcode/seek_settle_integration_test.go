@@ -702,7 +702,7 @@ func TestASeekSettlesThroughPostgresGoingAway(t *testing.T) {
 	s := &seeker{r: st.r, j: st.jobs, timers: timers}
 	s.runningJob(t, psid(0), 530)
 
-	cut := st.replica.SeverOn("owner = $4 AND NOT reserved")
+	cut := st.replica.SeverOn("owner = $3 AND NOT reserved")
 	a := s.ask(t, psid(0), 512)
 	s.settling(t, a) <- time.Now()
 	waitFor(t, "a job at the segment the viewer landed on", 30*time.Second, func() bool { return a.over() || s.jobsAt(t, psid(0), 512) == 1 })

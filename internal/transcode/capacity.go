@@ -463,8 +463,7 @@ func readCapacity(ctx context.Context, q interface {
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6 AND ($8 = '' OR w.play_session_id <> $8)),
 			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted
 		FROM transcode_jobs WHERE output_version = $1
-			AND (`+queuedLiveSQL("", "$2", "$7")+`
-				OR (state = 'running' AND lease_expires_at > now()))
+			AND `+liveJobSQL("", "$2", "$7")+`
 		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds(), c.ReplaceSession, c.ReplaceSpec)
 	if err != nil {
 		return nil, nil, err
@@ -486,14 +485,7 @@ func readCapacity(ctx context.Context, q interface {
 		job.Decode = playback.DecodeProfile(gpuProfile)
 		// A spec that does not decode is claimed and failed by the worker that
 		// takes it; it holds no GPU price or class here.
-		var priced playback.Spec
-		if err := json.Unmarshal(spec, &priced); err == nil {
-			job.Class = priced.CapacityClass()
-			if job.Decode != "" {
-				job.GPUCost = priced.GPUCost(job.Decode)
-				job.RestartGPUCost = priced.RestartGPUCost(job.Decode)
-			}
-		}
+		job.applySpecJSON(spec)
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {
 			continue
@@ -553,6 +545,29 @@ func keepHelpers(ctx context.Context, q interface {
 		}
 	}
 	return nil
+}
+
+// applySpec fills the job's capacity class and GPU decode fields from spec.
+// When j.Decode is already set from the stored row, it is kept.
+func (j *capJob) applySpec(spec playback.Spec) {
+	j.Class = spec.CapacityClass()
+	if j.Decode == "" {
+		j.Decode = spec.GPUDecode
+	}
+	if j.Decode != "" {
+		j.GPUCost = spec.GPUCost(j.Decode)
+		j.RestartGPUCost = spec.RestartGPUCost(j.Decode)
+	}
+}
+
+// applySpecJSON decodes a stored spec JSON into j's capacity class and GPU
+// decode fields. A spec that does not decode holds no class or GPU price.
+func (j *capJob) applySpecJSON(raw []byte) {
+	var spec playback.Spec
+	if json.Unmarshal(raw, &spec) != nil {
+		return
+	}
+	j.applySpec(spec)
 }
 
 // costOf is a job's cost: the one written beside the row, or, for a row queued
