@@ -3,6 +3,7 @@ package playback
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
@@ -242,22 +243,38 @@ func preferredSubtitle(device Device, version collection.Version, defaultAudioID
 	return track, webVTT, true
 }
 
-// languagePriority prefers an exact language to one that shares its base, and a
-// full subtitle to a forced or hearing-impaired one. Lower is better; the first
-// declared track wins a tie.
+// languagePriority prefers an exact language to one that shares its base, and
+// within each language tier prefers a plain full subtitle, then a
+// hearing-impaired full subtitle, then a forced subtitle. Lower is better; the
+// first declared track wins a tie.
 func languagePriority(track collection.Track, wanted string) (int, bool) {
 	priority := 0
 	switch {
 	case wanted != "" && track.Language == wanted:
 	case wanted != "" && track.Language != "" && baseLanguage(track.Language) == baseLanguage(wanted):
-		priority = 2
+		priority = 3
 	default:
 		return 0, false
 	}
-	if track.Kind == "subtitle" && (track.Forced || track.HearingImpaired) {
-		priority++
+	if track.Kind == "subtitle" {
+		switch {
+		case track.Forced || hasForcedSubtitleWord(track.Title):
+			priority += 2
+		case track.HearingImpaired:
+			priority++
+		}
 	}
 	return priority, true
+}
+
+// hasForcedSubtitleWord keeps unflagged forced or signs-only subtitle tracks
+// ranked below full dialogue (including SDH) without changing published flags.
+func hasForcedSubtitleWord(title string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), func(word string) bool {
+		return strings.EqualFold(word, "forced") || strings.EqualFold(word, "signs")
+	})
 }
 
 // baseLanguage is the ISO 639-3 code before any script or region subtag.

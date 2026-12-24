@@ -275,10 +275,15 @@ func tracksOf(trackList string, stored []media.Track) []Track {
 }
 
 func trackOf(trackList string, position int, track media.Track) Track {
+	// Combine the container flag, any name-derived SDH bit recorded by the
+	// probe (including MP4/MOV tags.name), and title-based derivation for rows
+	// read before that bit was stored, without altering stored track identities.
+	hearingImpaired := track.HearingImpaired || track.HearingImpairedFromTitle ||
+		(track.Kind == "subtitle" && media.IsSDHTitle(track.Title))
 	return Track{
 		ID: trackList + "." + strconv.Itoa(position), Kind: track.Kind, Codec: track.Codec, Profile: track.Profile, Channels: track.Channels,
 		Text: track.Text, Image: track.Image, Beside: track.Beside, Language: track.Language, Title: track.Title,
-		Default: track.Default, Forced: track.Forced, HearingImpaired: track.HearingImpaired,
+		Default: track.Default, Forced: track.Forced, HearingImpaired: hearingImpaired,
 		AudioDescription: track.AudioDescription, Commentary: track.Commentary,
 	}
 }

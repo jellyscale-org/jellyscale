@@ -360,3 +360,124 @@ func TestConvertedSoftHintsSkipSpecialAndDerivedAndRespectExplicitPicks(t *testi
 		t.Errorf("converted audio hint overrode explicit pick: got %q (hintAudio=%v)", each.picks.audio.ID, each.hintAudio)
 	}
 }
+
+func TestHintSubtitleRanking(t *testing.T) {
+	newSubFixture := func(subs []collection.Track) (Request, candidate) {
+		request, each := softFixture()
+		tracks := []collection.Track{each.version.Tracks[0]}
+		raw := []media.Track{each.copy.Reading.Tracks[0]}
+		for i, sub := range subs {
+			id := "list." + string(rune('1'+i))
+			sub.ID = id
+			if sub.Kind == "" {
+				sub.Kind = "subtitle"
+			}
+			if sub.Codec == "" {
+				sub.Codec = "subrip"
+			}
+			sub.Text = true
+			if sub.Language == "" {
+				sub.Language = "eng"
+			}
+			tracks = append(tracks, sub)
+			raw = append(raw, media.Track{Index: i + 1, Kind: "subtitle", Codec: sub.Codec, Text: true, Title: sub.Title})
+		}
+		each.version.Tracks = tracks
+		each.copy.Reading.Tracks = raw
+		request.PreferredSubtitleLanguage = "eng"
+		return request, each
+	}
+
+	t.Run("plain full beats earlier hearing-impaired full", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Title: "English (SDH)", HearingImpaired: true},
+			{Title: "English"},
+		})
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want plain full list.2 over SDH full list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("hearing-impaired full beats earlier forced track", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Title: "Forced", Forced: true},
+			{Title: "English (SDH)", HearingImpaired: true},
+		})
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want SDH full list.2 over forced list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("hearing-impaired full beats earlier forced-and-SDH track", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Title: "Forced SDH", Forced: true, HearingImpaired: true},
+			{Title: "English (SDH)", HearingImpaired: true},
+		})
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want SDH full list.2 over forced+SDH list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("exact forced beats base-language plain full", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Language: "eng", Title: "English"},
+			{Language: "eng-US", Title: "Forced", Forced: true},
+		})
+		request.PreferredSubtitleLanguage = "eng-US"
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want exact forced list.2 over base plain list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("converted playback ranks plain full before SDH full before forced", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Title: "Forced", Forced: true},
+			{Title: "English (SDH)", HearingImpaired: true},
+		})
+		each.conversion = &conversion{reencoded: true}
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("converted playback picked %q, want SDH full list.2 over forced list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("base-language SDH full beats earlier base-language forced", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Language: "eng", Title: "Forced", Forced: true},
+			{Language: "eng", Title: "English (SDH)", HearingImpaired: true},
+		})
+		request.PreferredSubtitleLanguage = "eng-GB"
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want base SDH full list.2 over base forced list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("derived non-SDH track beats earlier SDH track", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{
+			{Title: "English (SDH)", HearingImpaired: media.IsSDHTitle("English (SDH)")},
+			{Title: "English (non-SDH)", HearingImpaired: media.IsSDHTitle("English (non-SDH)")},
+		})
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want non-SDH track list.2 over earlier SDH track list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("SDH full beats unflagged forced and signs tracks", func(t *testing.T) {
+		for _, secondTitle := range []string{"English (Forced)", "Signs & Songs"} {
+			request, each := newSubFixture([]collection.Track{
+				{Title: "English (SDH)", HearingImpaired: true},
+				{Title: secondTitle},
+			})
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.1" {
+				t.Errorf("%q: picked %q, want SDH full list.1", secondTitle, each.picks.subtitle.ID)
+			}
+		}
+	})
+}
