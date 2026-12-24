@@ -212,8 +212,8 @@ func (e *disclosureEnv) startCopyPlayback(t *testing.T, titleName string, pictur
 		t.Fatalf("startPlayback %s: %d %s", titleName, status, raw)
 	}
 	var started struct {
-		ID   string       `json:"id"`
-		Link string       `json:"link"`
+		ID   string        `json:"id"`
+		Link string        `json:"link"`
 		How  playbacks.How `json:"how"`
 	}
 	if err := json.Unmarshal(raw, &started); err != nil {

@@ -101,16 +101,16 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 // end waits for joining capacity on the pool, and the verdict is written in a
 // fresh transaction.
 type reportOutcome struct {
-	refusal   Refusal
-	profileID string
-	ended     *fellBehindEnd
-	notice    *fallBehindNotice
+	refusal          Refusal
+	profileID        string
+	ended            *fellBehindEnd
+	notice           *fallBehindNotice
 	behind           *behindNotice
 	endsSoon         Refusal
 	deliveryRevision int
 	hold             *madeSample
-	sample    madeSample     // What the report judged of a re-encode, for the operator's figures.
-	forgiven  *time.Duration // The budget an incident had spent, when this report forgave it.
+	sample           madeSample     // What the report judged of a re-encode, for the operator's figures.
+	forgiven         *time.Duration // The budget an incident had spent, when this report forgave it.
 }
 
 // report is one of Report's short transactions. The device lock comes before
