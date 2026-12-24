@@ -411,8 +411,10 @@ type Reservation struct {
 }
 
 // judgeInTx evaluates cluster workers, remembered failures, and capacity for
-// job of output version version within an open transaction.
-func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob, replace *Replacement) (judged Admission, nodes []capNode, usedBasis bool, workers, versionWorkers, lockless int, failure *string, err error) {
+// job of output version version within an open transaction. rehearseRestart
+// applies the restart GPU price to tone-map rehearsal checks (true for Play,
+// looks, and expired-reservation re-admission; false for early starts).
+func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob, replace *Replacement, rehearseRestart bool) (judged Admission, nodes []capNode, usedBasis bool, workers, versionWorkers, lockless int, failure *string, err error) {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
@@ -449,7 +451,7 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		if err != nil {
 			return judged, nil, false, 0, 0, 0, nil, err
 		}
-		judged, usedBasis = judgeReplacement(nodes, jobs, job, basis)
+		judged, usedBasis = judgeReplacementAt(nodes, jobs, job, basis, rehearseRestart)
 		judged = j.applySlow(ctx, tx, hash, judged)
 	}
 	return judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, nil
@@ -590,7 +592,7 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 				effectiveReplace = nil
 			}
 		}
-		judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace)
+		judged, nodes, usedBasis, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true)
 		if err != nil {
 			tx.Rollback(ctx) //nolint:errcheck
 			return admission, err
@@ -760,7 +762,7 @@ func (j *Jobs) admissionAt(ctx context.Context, spec playback.Spec, start int, u
 			tx.Rollback(ctx)      //nolint:errcheck
 			return admission, err // A live job is joined, whatever failed before.
 		}
-		judged, _, _, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job, nil)
+		judged, _, _, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job, nil, true)
 		if err != nil {
 			tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 			return admission, err
@@ -1220,9 +1222,11 @@ func orDefault(d, fallback time.Duration) time.Duration {
 // viewer's job or starts its own; that one stops at its next heartbeat. Other
 // viewers' jobs, and any a viewer has lately used, are left running.
 // An early start, one no ask is waiting on (KeepAhead's),
-// joins no job, replaces none of the viewer's and is queued only where Play would admit it: the job that makes the
-// piece, the viewer's own or another's, is the one to leave running, and a job no worker can take is not worth
-// queueing for nobody.
+// joins no job, replaces none of the viewer's and is queued only where the
+// from-start rehearsal price admits it (matching preemption and claim, rather
+// than Play's restart rehearsal check): the job that makes the piece, the
+// viewer's own or another's, is the one to leave running, and a job no worker
+// can take is not worth queueing for nobody.
 func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early bool) (int64, bool, bool, error) {
 	return j.place(ctx, spec, hash, version, owner, n, start, early, false)
 }
@@ -1392,7 +1396,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 				if carriedAdmitted != nil {
 					rep = &Replacement{Admitted: carriedAdmitted}
 				}
-				judged, _, _, workers, versionWorkers, lockless, remembered, err := j.judgeInTx(ctx, tx, hash, version, queue, reserve, userID, deviceID, job, rep)
+				judged, _, _, workers, versionWorkers, lockless, remembered, err := j.judgeInTx(ctx, tx, hash, version, queue, reserve, userID, deviceID, job, rep, !early)
 				if err != nil {
 					return err
 				}

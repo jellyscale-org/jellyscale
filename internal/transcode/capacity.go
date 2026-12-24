@@ -126,13 +126,25 @@ var (
 // rehearsal is how many times real time the worker's rehearsal says it makes job by itself. ok is false for a job it
 // says nothing of: another kind, a prepared rendition, or a switch on the worker that admitted it.
 func (n capNode) rehearsal(job capJob) (speed float64, ok bool) {
+	return n.rehearsalAt(job, false)
+}
+
+// rehearsalAt is rehearsal, pricing a GPU-decoded job at its restart price when
+// restart is true. Play admission uses restart=true for both host and partner
+// because any play can seek; helper placement, preemption, early starts, and
+// claiming keep the from-start price so admission is never looser than placement
+// and doubts never strand or delay admitted work.
+func (n capNode) rehearsalAt(job capJob, restart bool) (speed float64, ok bool) {
 	speed, ok = n.Classes[rehearsalKey]
 	if _, admitted := job.Admitted.worker(n); !ok || admitted || job.Class != rehearsedClass || job.Prepare {
 		return 0, false
 	}
-	price := job.Cost // The price from the film's start: a rehearsal tells nothing of what a seek changes.
+	price := job.Cost
 	if n.canDecode(job.Decode) {
 		price = job.GPUCost
+		if restart && job.RestartGPUCost > 0 {
+			price = job.RestartGPUCost
+		}
 	}
 	// A row's figure or a price that is no positive number, NaN included, says nothing.
 	if !(speed > 0 && price > 0) {
@@ -143,7 +155,11 @@ func (n capNode) rehearsal(job capJob) (speed float64, ok bool) {
 
 // tooSlow says the worker's rehearsal shows it would not keep job at real time, or its share of it at shareFraction.
 func (n capNode) tooSlow(job capJob) bool {
-	speed, ok := n.rehearsal(job)
+	return n.tooSlowAt(job, false)
+}
+
+func (n capNode) tooSlowAt(job capJob, restart bool) bool {
+	speed, ok := n.rehearsalAt(job, restart)
 	if job.Share || job.Helper {
 		return ok && speed < shareFraction
 	}
@@ -565,6 +581,9 @@ type ledger struct {
 	// cautious counts what rehearsals and unproven starts say against a job too (judge). Without it a job goes where the
 	// figures alone say, so that a doubt never strands work already admitted.
 	cautious bool
+	// rehearseRestart prices GPU-decoded rehearsal checks at RestartGPUCost so
+	// Play admission judges both host and shared partner for seeks from the start.
+	rehearseRestart bool
 }
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
@@ -688,7 +707,7 @@ func (l *ledger) fits(worker string, job capJob) bool {
 	if job.Share && !job.Helper && l.noHelpers[worker] {
 		return false
 	}
-	if l.cautious && l.byID[worker].tooSlow(job) {
+	if l.cautious && l.byID[worker].tooSlowAt(job, l.rehearseRestart) {
 		return false
 	}
 	return l.coresFree(worker, job) && (!job.Copy || l.copies[worker] < copyBound) && l.budgetsFit(worker, job)
@@ -889,7 +908,7 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	for _, n := range l.nodes {
 		share := job
 		share.Share = true
-		if l.cautious && n.tooSlow(share) {
+		if l.cautious && n.tooSlowAt(share, l.rehearseRestart) {
 			continue
 		}
 		if l.emptyLimit(n.ID, job) < job.admittedCostFor(n)*shareFraction-coresSlack {
@@ -929,9 +948,9 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
-		label, tooSlow := fmt.Sprintf("%g", capacity), l.cautious && n.tooSlow(job)
+		label, tooSlow := fmt.Sprintf("%g", capacity), l.cautious && n.tooSlowAt(job, l.rehearseRestart)
 		if tooSlow {
-			speed, _ := n.rehearsal(job)
+			speed, _ := n.rehearsalAt(job, l.rehearseRestart)
 			label = fmt.Sprintf("%g rehearsed at %.2fx", capacity, speed)
 		}
 		caps = append(caps, label)
@@ -1145,10 +1164,18 @@ func sharedSpec(nodes []capNode, jobs []capJob, job capJob) bool {
 // judge says whether a viewer's new job is admitted. The asker's own jobs and
 // all helpers give way to a waiting viewer; other viewers' own jobs stay.
 func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
+	return judgeAt(nodes, jobs, job, true)
+}
+
+// judgeAt is judge with explicit control over whether GPU-decoded rehearsal
+// checks use RestartGPUCost (true for Play, looks, and expired-reservation
+// re-admission; false for KeepAhead's early start, matching preemption and claim).
+func judgeAt(nodes []capNode, jobs []capJob, job capJob, rehearseRestart bool) Admission {
 	free := newLedger(nodes, jobs, viewerJobs)
 	free.placeQueued(jobs, viewerJobs)
 	// The queued jobs were admitted: only the new one is held to what rehearsals and unproven starts say.
 	free.cautious = true
+	free.rehearseRestart = rehearseRestart
 	return free.admit(job)
 }
 
@@ -1158,14 +1185,18 @@ func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 // unchanged workers' admitted baseline. usedBasis is true when the baseline was
 // needed to admit the job.
 func judgeReplacement(nodes []capNode, jobs []capJob, job capJob, basis *AdmittedBasis) (judged Admission, usedBasis bool) {
-	normal := judge(nodes, jobs, job)
+	return judgeReplacementAt(nodes, jobs, job, basis, true)
+}
+
+func judgeReplacementAt(nodes []capNode, jobs []capJob, job capJob, basis *AdmittedBasis, rehearseRestart bool) (judged Admission, usedBasis bool) {
+	normal := judgeAt(nodes, jobs, job, rehearseRestart)
 	if normal.Reason == "" || basis == nil ||
 		(normal.Reason != playback.NoWorkerHoldsIt && normal.Reason != playback.NoWorkerWithFreeCores) {
 		return normal, false
 	}
 	replaced := job
 	replaced.Admitted = basis
-	admitted := judge(nodes, jobs, replaced)
+	admitted := judgeAt(nodes, jobs, replaced, rehearseRestart)
 	if admitted.Reason == "" {
 		return admitted, true
 	}
