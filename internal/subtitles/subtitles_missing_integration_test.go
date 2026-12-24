@@ -35,8 +35,8 @@ func TestFillTextServesGoodTracksWhateverTheFileLacksOrCannotDecode(t *testing.T
 			}
 			assets := store.NewPosix(t.TempDir())
 			ctx := context.Background()
-			if err := FillText(ctx, src, store.NewPosix(dir), assets, 0, slog.New(slog.DiscardHandler)); err != nil {
-				t.Fatalf("FillText: %v", err)
+			if err := FillTextStalling(ctx, src, store.NewPosix(dir), assets, 0, 0, slog.New(slog.DiscardHandler)); err != nil {
+				t.Fatalf("FillTextStalling: %v", err)
 			}
 			for _, index := range append([]int{1, 2, 3}, c.extra...) {
 				want := false
@@ -78,8 +78,8 @@ func TestFillTextWithEveryTrackBadStoresNothingAndSucceeds(t *testing.T) {
 			}
 			assets := store.NewPosix(t.TempDir())
 			ctx := context.Background()
-			if err := FillText(ctx, src, store.NewPosix(dir), assets, 0, slog.New(slog.DiscardHandler)); err != nil {
-				t.Fatalf("FillText: %v", err)
+			if err := FillTextStalling(ctx, src, store.NewPosix(dir), assets, 0, 0, slog.New(slog.DiscardHandler)); err != nil {
+				t.Fatalf("FillTextStalling: %v", err)
 			}
 			for _, index := range c.listed {
 				if _, found, err := Read(ctx, assets, Key(src, index)); err != nil || found {

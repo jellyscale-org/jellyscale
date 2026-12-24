@@ -103,8 +103,8 @@ func TestCopyOfHDRKeepsTheBaseLayerAndNamesItsRange(t *testing.T) {
 			if got := source.Streams[0].VideoRangeType; got != test.wantType {
 				t.Fatalf("the scan labels it %q, want %q", got, test.wantType)
 			}
-			if !source.CanCopy() {
-				t.Errorf("CanCopy is false for %s", test.wantType)
+			if !source.CanCopyPicture() {
+				t.Errorf("CanCopyPicture is false for %s", test.wantType)
 			}
 			dir, layout := copySegmentsSpec(t, input, source, 0, test.plan)
 			init, err := os.ReadFile(filepath.Join(dir, "init.mp4"))
@@ -167,8 +167,7 @@ func TestCopyOfHDRKeepsTheBaseLayerAndNamesItsRange(t *testing.T) {
 					t.Errorf("segment %d: %v", n, err)
 				}
 			}
-			text := playback.Master(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source, "q")
-			first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+			first := playback.StreamInf(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source)
 			if !strings.Contains(first, "VIDEO-RANGE="+test.wantMeta+",") || !regexp.MustCompile(`CODECS="hvc1\.2\.\d+\.L\d+\.B0,mp4a\.40\.2"`).MatchString(first) {
 				t.Errorf("master: %s", first)
 			}

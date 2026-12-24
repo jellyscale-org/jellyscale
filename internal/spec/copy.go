@@ -23,25 +23,14 @@ func (s Source) Copyable() bool {
 
 // CanCopyPicture reports whether the picture itself can be copied: a video of
 // at least 2x2 in a copyable codec whose profile and range the master playlist
-// can state. It is the static part of CanCopy, shared with Play's playability
-// answer so a copy is never offered without keyframes or refused after it.
+// can state. It is shared with Play's playability answer so a copy is never
+// offered without keyframes or refused after it.
 func (s Source) CanCopyPicture() bool {
 	video, ok := s.video()
 	return ok && video.Width >= 2 && video.Height >= 2 && s.Copyable() && s.codecs() != "" && s.copyableRange()
 }
 
-// CanCopy reports whether the video may be offered as it is: a copyable
-// picture (CanCopyPicture) with a keyframe layout, whose picture is SDR, HDR10,
-// HDR10+ or HLG, or a Dolby Vision file whose base layer is a picture of its
-// own. Whether the client can show the range is for the caller to decide. A
-// source scanned before the range was recorded is re-encoded until a rescan
-// fills it in, and so is H.264 in HDR, which the api never offered a copy of.
-func (s Source) CanCopy() bool {
-	_, cut := s.copyLayout()
-	return cut && s.CanCopyPicture()
-}
-
-// copyableRange is the range test of CanCopy.
+// copyableRange is the range test of CanCopyPicture.
 func (s Source) copyableRange() bool {
 	video, _ := s.video()
 	_, dolbyVision := baseLayer(video)
@@ -188,20 +177,6 @@ func audioCodecString(audio Stream) string {
 		return "fLaC"
 	}
 	return ""
-}
-
-// AudioCodecList keeps the entries of a comma-separated codec list that can be
-// copied, lower case and in order. A client's URL is the list's source, so
-// nothing else gets through.
-func AudioCodecList(list string) []string {
-	var codecs []string
-	for _, entry := range strings.Split(strings.ToLower(list), ",") {
-		entry = strings.TrimSpace(entry)
-		if audioCodecString(Stream{Codec: entry, Profile: "LC"}) != "" && !slices.Contains(codecs, entry) {
-			codecs = append(codecs, entry)
-		}
-	}
-	return codecs
 }
 
 // unknownAudioBitrate is what a track whose file doesn't say its bitrate is

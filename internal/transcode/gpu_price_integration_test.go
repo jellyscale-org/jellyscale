@@ -26,7 +26,7 @@ func gpuPriceSpec(t *testing.T, r *rig) playback.Spec {
 		Keyframes: fourSecondKeyframes(), VideoEnd: 900_000_000, Size: 22_500_000}
 	film, err := playback.NewSpec(r.spec.Item, playback.Params{SourceID: r.spec.Source, AudioIndex: 1,
 		VideoBitrate: 2_000_000, AudioBitrate: 64_000, Copy: false,
-		AudioCodecs: playback.AudioCodecList("aac"), MaxAudioChannels: 2}, source)
+		AudioCodecs: []string{"aac"}, MaxAudioChannels: 2}, source)
 	if err != nil {
 		t.Fatal(err)
 	}

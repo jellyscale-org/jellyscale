@@ -683,15 +683,6 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	return failures, nil
 }
 
-// reencodeFrame is the H.264 SDR picture a re-encode makes for this device.
-func (device Device) reencodeFrame(picture media.Picture, capWidth, capHeight int) (width, height, level int) {
-	width, height, level, ok := device.reencodeFrameFor(picture, capWidth, capHeight, "h264", "sdr")
-	if !ok {
-		return 0, 0, 0
-	}
-	return width, height, level
-}
-
 // reencodeFrameFor is the largest output any of the device's HLS entries for
 // (codec, shown) takes inside capWidth×capHeight (0 means no extra cap). ok is
 // false when no entry takes one (using ok avoids conflating AV1 level 2.0's

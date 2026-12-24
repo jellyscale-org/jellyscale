@@ -177,24 +177,14 @@ func (w *Worker) firstMissing(ctx context.Context, hash string, generation, from
 	return last, true
 }
 
-// insertHelper queues a helper that starts at segment start of the chunk. done
+// tryHelperWith queues a helper that starts at segment start of the chunk. done
 // is false if the chunk is taken, so the next may be tried, and true if the
 // helper was queued or nothing more should be: no viewer, or no cores to spare.
-// Under the lock that serializes every decision to take cores for a helper, as
-// ensure's serializes a spec's jobs.
-func (w *Worker) insertHelper(ctx context.Context, job claimed, chunk, start int) (done bool, err error) {
-	done, _, err = w.tryHelper(ctx, job, chunk, start)
-	return done, err
-}
-
-// tryHelper is insertHelper that also says whether the helper was not queued for want of room.
-func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
-	return w.tryHelperWith(ctx, job, chunk, start, false)
-}
-
-// tryHelperWith is tryHelper, marking the helper shared when shared is true: a
-// helper for a slow job only needs its share of the cost free, as a shared
-// play's partner does.
+// noRoom says whether the helper was not queued for want of room. When shared is
+// true, the helper is marked shared: a helper for a slow job only needs its
+// share of the cost free, as a shared play's partner does. Under the lock that
+// serializes every decision to take cores for a helper, as ensureVersion's
+// serializes a spec's jobs.
 func (w *Worker) tryHelperWith(ctx context.Context, job claimed, chunk, start int, shared bool) (done, noRoom bool, err error) {
 	return helperDesk{Pool: w.Pool, Log: w.logger(), Replica: w.ID, QueueTimeout: w.QueueTimeout, ReserveTimeout: w.ReserveTimeout,
 		Idle: w.idle(), Chunk: w.chunkSize(), Shared: shared}.try(ctx, job, chunk, start)

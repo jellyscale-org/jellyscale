@@ -94,8 +94,8 @@ func TestFillTextWithABrokenTrackReadsTheFilmAtMostTwice(t *testing.T) {
 			runs := countFFmpeg(t)
 			assets := store.NewPosix(t.TempDir())
 			ctx := context.Background()
-			if err := FillText(ctx, src, store.NewPosix(dir), assets, 0, slog.New(slog.DiscardHandler)); err != nil {
-				t.Fatalf("FillText: %v", err)
+			if err := FillTextStalling(ctx, src, store.NewPosix(dir), assets, 0, 0, slog.New(slog.DiscardHandler)); err != nil {
+				t.Fatalf("FillTextStalling: %v", err)
 			}
 			if n := runs(); n > 2 {
 				t.Errorf("%d reads of the film for one broken track, want at most 2", n)
@@ -124,7 +124,7 @@ func TestFillTextOnAFileFFmpegCannotOpenReadsItOnce(t *testing.T) {
 	runs := countFFmpeg(t)
 	assets := store.NewPosix(t.TempDir())
 	// Whether FillText reports the file as bad is not the check; what it reads is.
-	FillText(context.Background(), src, store.NewPosix(dir), assets, 0, slog.New(slog.DiscardHandler)) //nolint:errcheck
+	FillTextStalling(context.Background(), src, store.NewPosix(dir), assets, 0, 0, slog.New(slog.DiscardHandler)) //nolint:errcheck
 	if n := runs(); n != 1 {
 		t.Errorf("%d reads of a file ffmpeg can't open, want 1", n)
 	}

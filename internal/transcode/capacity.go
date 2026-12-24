@@ -874,13 +874,6 @@ func (l *ledger) countsSameSpecHelper(jobs []capJob, queued capJob, host string)
 // helpers give way to a waiting viewer.
 func viewerJobs(job capJob) bool { return job.Kept || !job.Helper && !job.Own }
 
-// room says whether a job of the cost fits on some worker, and if not, why, in
-// the words of a refusal.
-func (l *ledger) room(job capJob) (string, bool) {
-	_, text := l.why(job)
-	return text, text == ""
-}
-
 // pairCouldHold says whether two distinct workers in the cluster have total
 // capacity to share the job (each at least 0.65 of its cost, with one allowed
 // to ask for helpers), ignoring what is currently running on them.
