@@ -143,8 +143,10 @@ func hasLabels(line string, pairs ...string) bool {
 	return true
 }
 
-// When another worker is already running a live helper for the same spec and no
-// third worker has room, askForHelp does not report the job as unhelped.
+// askForHelp suppresses no_room only when another worker is running a helper
+// of the same spec inside this job's lead. It still reports no_room when the
+// other worker runs another spec, runs outside the lead, or holds only an
+// unclaimed reservation or a helper's own parent.
 func TestASlowJobWithALivePartnerIsNotReportedAsUnhelped(t *testing.T) {
 	r := newRig(t, nil)
 	r.addNode(t, "host", 4, playback.OutputVersion)
@@ -156,16 +158,95 @@ func TestASlowJobWithALivePartnerIsNotReportedAsUnhelped(t *testing.T) {
 	host := claimed{ID: parent, Hash: spec.Hash(), Spec: spec}
 	layout := playback.EncodedLayout(900_000_000)
 
-	// No helper running and partner holds another spec: no_room is real.
+	// Partner busy on another spec: no_room is real.
 	_, busy := r.running(t, "hdr4k", "partner")
 	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "no_room" {
 		t.Fatalf("with partner busy on another spec: reason=%q err=%v, want no_room", reason, err)
 	}
 
-	// Partner is instead running a live helper of this spec: not unhelped.
+	// Partner running a helper far outside this job's lead (200 segs away),
+	// with another non-helper job blocking displacement: still no_room.
 	r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", busy)
-	r.addJob(t, spec, "running", "partner", true, 4)
+	far := r.addJob(t, spec, "running", "partner", true, 0)
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 200, next_segment = 200 WHERE id = $1", far)
+	blocker := r.addJob(t, r.costSpec(t, "hdr4k"), "running", "partner", false, 0)
+	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "no_room" {
+		t.Fatalf("with helper outside lead: reason=%q err=%v, want no_room", reason, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = ANY($1)", []int64{far, blocker})
+
+	// Partner holding an unclaimed queued reservation on this spec: still no_room.
+	busy = r.addJob(t, r.costSpec(t, "hdr4k"), "running", "partner", false, 0)
+	reserved := r.addJob(t, spec, "queued", "", false, 0)
+	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "no_room" {
+		t.Fatalf("with unclaimed reservation on this spec: reason=%q err=%v, want no_room", reason, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = ANY($1)", []int64{busy, reserved})
+
+	// Partner running a live helper inside this job's lead: not unhelped.
+	helper := r.addJob(t, spec, "running", "partner", true, 0)
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 4, next_segment = 4 WHERE id = $1", helper)
 	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "" {
-		t.Fatalf("with partner already helping this spec: reason=%q err=%v, want empty", reason, err)
+		t.Fatalf("with partner helping inside lead: reason=%q err=%v, want empty", reason, err)
+	}
+
+	// From the slow helper's own side (with only the parent on host): still no_room.
+	hw := &Worker{ID: "partner", Pool: r.pool, Segments: r.segments, Cores: 4}
+	helperClaimed := claimed{ID: helper, Hash: spec.Hash(), Spec: spec, Helper: true, Start: 4}
+	if reason, err := hw.askForHelp(t.Context(), helperClaimed, true, 4, layout); err != nil || reason != "no_room" {
+		t.Fatalf("slow helper seeing only its parent: reason=%q err=%v, want no_room", reason, err)
+	}
+}
+
+// A from-start Play admitted shared on two GPU workers rehearsed above the
+// restart share threshold (0.62 -> 0.68x at restart price) gets its helper
+// queued; workers below it (0.59 -> 0.648x) are refused at Play up front.
+func TestAnAdmittedSharedGPUPairGetsItsHelperQueued(t *testing.T) {
+	r := newRig(t, nil)
+	spec := gpuHDRSpec(t, r)
+	r.addNode(t, "a", 4, playback.OutputVersion)
+	r.addNode(t, "b", 4, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, gpu_decode_profiles = '{hevc10}',
+		class_cores = '{"rehearsal": 0.59}'::jsonb`)
+
+	j := r.jobs(t)
+	refused, err := j.Reserve(t.Context(), Reservation{
+		Spec:     spec,
+		Start:    0,
+		Segments: 225,
+		Viewer:   Viewer{PlaySessionID: "ps-refused", UserID: r.user, DeviceID: "dev", Item: spec.Item},
+		UserID:   r.user,
+		DeviceID: "dev",
+	}, nil)
+	if err != nil || refused.Reason != playback.NoWorkerHoldsIt {
+		t.Fatalf("expected Play from start on 0.59 GPU pair to be refused %s, got %+v err=%v", playback.NoWorkerHoldsIt, refused, err)
+	}
+
+	r.exec(t, `UPDATE transcode_nodes SET class_cores = '{"rehearsal": 0.62}'::jsonb`)
+	admission, err := j.Reserve(t.Context(), Reservation{
+		Spec:     spec,
+		Start:    0,
+		Segments: 225,
+		Viewer:   Viewer{PlaySessionID: "ps-ok", UserID: r.user, DeviceID: "dev", Item: spec.Item},
+		UserID:   r.user,
+		DeviceID: "dev",
+	}, nil)
+	if err != nil || admission.Reason != "" || admission.How != AdmittedShared {
+		t.Fatalf("expected shared admission on 0.62 GPU pair (GPUCost=%v RestartGPUCost=%v), got %+v err=%v",
+			spec.GPUCost(spec.GPUDecode), spec.RestartGPUCost(spec.GPUDecode), admission, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'running', worker = 'a', reserved = false, lease_expires_at = now() + interval '30 seconds' WHERE id = $1", admission.JobID)
+	r.exec(t, "UPDATE transcode_viewers SET segment = 0 WHERE spec_hash = $1", spec.Hash())
+	w := &Worker{ID: "a", Pool: r.pool, Segments: r.segments, Cores: 4}
+	reason, err := w.askForHelp(t.Context(), claimed{ID: admission.JobID, Hash: spec.Hash(), Spec: spec}, true, 0, playback.EncodedLayout(900_000_000))
+	if err != nil || reason != "" {
+		t.Fatalf("askForHelp on admitted shared pair: reason=%q err=%v, want helper queued", reason, err)
+	}
+	var helpers int
+	if err := r.pool.QueryRow(t.Context(), "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND helper AND state = 'queued'", spec.Hash()).Scan(&helpers); err != nil {
+		t.Fatal(err)
+	}
+	if helpers != 1 {
+		t.Fatalf("queued helpers = %d, want 1", helpers)
 	}
 }

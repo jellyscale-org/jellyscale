@@ -115,9 +115,12 @@ func TestAWorkerRehearsedTooSlowForTheFourKRowIsNotGivenIt(t *testing.T) {
 		{"a lone worker at 1.1x", []capNode{node("a", 1.1)}, toneMap4K(1), AdmittedOnOneWorker},
 		{"two workers at 0.7x together", []capNode{node("a", 0.7), node("b", 0.7)}, toneMap4K(1), AdmittedShared},
 		{"two workers at 0.5x", []capNode{node("a", 0.5), node("b", 0.5)}, toneMap4K(1), ""},
-		{"a GPU worker at 0.8x from the start", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 0), AdmittedOnOneWorker},
+		{"a GPU worker at 0.8x from the start", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 0), ""},
 		{"a GPU worker at 0.8x after a seek", []capNode{gpuNode(node("a", 0.8))}, gpuToneMap4K(1, 30), ""},
+		{"two GPU workers at 0.8x from the start", []capNode{gpuNode(node("a", 0.8)), gpuNode(node("b", 0.8))}, gpuToneMap4K(1, 0), AdmittedShared},
 		{"two GPU workers at 0.8x after a seek", []capNode{gpuNode(node("a", 0.8)), gpuNode(node("b", 0.8))}, gpuToneMap4K(1, 30), AdmittedShared},
+		{"two GPU workers at 0.59x from the start", []capNode{gpuNode(node("a", 0.59)), gpuNode(node("b", 0.59))}, gpuToneMap4K(1, 0), ""},
+		{"two GPU workers at 0.62x from the start", []capNode{gpuNode(node("a", 0.62)), gpuNode(node("b", 0.62))}, gpuToneMap4K(1, 0), AdmittedShared},
 		{"a 1080p tone map at 0.5x", []capNode{node("a", 0.5)}, hdToneMap, AdmittedOnOneWorker},
 	}
 	for _, c := range cases {
@@ -169,8 +172,8 @@ func TestARehearsalSteersAJobToAFasterWorkerAndKeepsHelpersOffATooSlowOne(t *tes
 // job is priced from its own row, at its own start, not at the helper's.
 func TestAPlayAGPUWorkerHoldsAloneIsNotCountedAsShared(t *testing.T) {
 	nodes := map[string]capNode{
-		"rehearsed at 0.8x on the CPU price": gpuNode(rehearsed(classNode("a", 4, 4, nil), 0.8)),
-		"with 3 cores":                       gpuNode(classNode("a", 3, 3, nil)),
+		"rehearsed at 0.92x on the CPU price": gpuNode(rehearsed(classNode("a", 4, 4, nil), 0.92)),
+		"with 3 cores":                        gpuNode(classNode("a", 3, 3, nil)),
 	}
 	for name, node := range nodes {
 		t.Run(name, func(t *testing.T) {
@@ -335,10 +338,11 @@ func TestAHelperIsNotLeftToTheWorkerThatMayNotClaimIt(t *testing.T) {
 	}
 }
 
-// A GPU worker whose rehearsal clears a from-start decode (0.73x cost) can still
-// fall below real time on a restart (0.91x cost); restarts must share or refuse
-// instead of admitting that worker alone.
-func TestARestartRehearsalUsesTheRestartGPUPrice(t *testing.T) {
+// Play admission judges a GPU-decoded 4K HDR tone map at its restart price
+// (0.91x cost) even from segment 0, because any play can seek; helper placement
+// and preemption keep the from-start price so an admitted pair always gets its
+// helper and doubts never delay admitted work.
+func TestPlayAdmissionUsesTheRestartGPUPriceForRehearsals(t *testing.T) {
 	first := gpuNode(rehearsed(classNode("a", 3.344, 3.344, nil), 0.739))
 	second := gpuNode(rehearsed(classNode("b", 3.031, 3.031, nil), 0.805))
 	start := gpuToneMap4K(1, 0)
@@ -346,13 +350,19 @@ func TestARestartRehearsalUsesTheRestartGPUPrice(t *testing.T) {
 	restart := gpuToneMap4K(2, 430)
 	restart.GPUCost, restart.RestartGPUCost = 2.628, 3.276
 
-	if got := judge([]capNode{first}, nil, start); got.How != AdmittedOnOneWorker {
-		t.Fatalf("from-start on single worker: got %q/%q, want %s", got.How, got.Reason, AdmittedOnOneWorker)
+	for name, job := range map[string]capJob{"from start": start, "restart": restart} {
+		if got := judge([]capNode{first}, nil, job); got.Reason != playback.NoWorkerHoldsIt || !strings.Contains(got.Text, "rehearsed") {
+			t.Fatalf("%s on single worker: got %q/%q %q, want %s saying what was rehearsed", name, got.How, got.Reason, got.Text, playback.NoWorkerHoldsIt)
+		}
+		if got := judge([]capNode{first, second}, nil, job); got.How != AdmittedShared {
+			t.Fatalf("%s on pair: got %q/%q %q, want %s", name, got.How, got.Reason, got.Text, AdmittedShared)
+		}
 	}
-	if got := judge([]capNode{first}, nil, restart); got.Reason != playback.NoWorkerHoldsIt || !strings.Contains(got.Text, "rehearsed") {
-		t.Fatalf("restart on single worker: got %q/%q %q, want %s saying what was rehearsed", got.How, got.Reason, got.Text, playback.NoWorkerHoldsIt)
+	// Helper placement stays at the from-start price (not stricter than Play admission).
+	if speed, ok := first.rehearsal(restart); !ok || math.Abs(speed-0.739*3.6/2.628) > 1e-6 {
+		t.Fatalf("helper rehearsal speed on restart = %v (ok=%v), want from-start GPU speed %v", speed, ok, 0.739*3.6/2.628)
 	}
-	if got := judge([]capNode{first, second}, nil, restart); got.How != AdmittedShared {
-		t.Fatalf("restart on pair: got %q/%q %q, want %s", got.How, got.Reason, got.Text, AdmittedShared)
+	if first.tooSlow(restart) {
+		t.Fatal("tooSlow outside judge doubted a restart that from-start rehearsal clears")
 	}
 }

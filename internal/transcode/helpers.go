@@ -66,7 +66,7 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 	case !chunked:
 		return "not_chunked", nil
 	}
-	noRoom, err := w.startHelper(ctx, job, next, layout)
+	noRoom, limit, err := w.startHelper(ctx, job, next, layout)
 	if err != nil || !noRoom {
 		return "", err
 	}
@@ -80,13 +80,17 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 	if others == 0 {
 		return "lone_worker", nil
 	}
-	// Another live non-prepare job on the same spec means a partner is already
-	// helping this conversion; no third worker having room for the next chunk
-	// does not mean the job got no helper.
+	// A running helper on another worker inside this job's lead means the job
+	// already has a partner helping its lead. A slow helper itself, another
+	// viewer elsewhere, an unclaimed reservation, or a job on this worker still
+	// reports no_room when no worker has room for the next chunk.
 	var helped bool
 	err = w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j
-		WHERE j.spec_hash = $1 AND j.id <> $2 AND NOT j.prepare AND `+live("j")+`)`,
-		job.Hash, job.ID).Scan(&helped)
+		WHERE j.spec_hash = $1 AND j.id <> $2 AND j.helper AND NOT j.prepare
+			AND j.state = 'running' AND j.lease_expires_at > now()
+			AND j.worker IS NOT NULL AND j.worker <> $3
+			AND j.start_segment < $5 AND j.next_segment >= $4)`,
+		job.Hash, job.ID, w.ID, next, limit).Scan(&helped)
 	if err != nil {
 		return "", err
 	}
@@ -99,22 +103,22 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 // startHelper starts a helper job for the first chunk ahead of the job that is
 // not made, claimed or about to be, and within the lead. next is the job's
 // next segment. It starts none unless a worker has the helper's cost free; no
-// room is kept for a viewer who has not asked. noRoom says a chunk wanted a helper and no worker had room
-// for it.
-func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout playback.Layout) (noRoom bool, err error) {
+// room is kept for a viewer who has not asked. noRoom says a chunk wanted a
+// helper and no worker had room for it, and limit is the lead boundary used.
+func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout playback.Layout) (noRoom bool, limit int, err error) {
 	at, served, _, err := w.furthest(ctx, job, next)
 	if err != nil || !served {
-		return false, err
+		return false, 0, err
 	}
-	limit := min(limitFor(layout, at, w.lead()), layout.Count())
+	limit = min(limitFor(layout, at, w.lead()), layout.Count())
 	size := w.chunkSize()
 	firstChunk := next/size + 1
 	if firstChunk*size >= limit {
-		return false, nil
+		return false, limit, nil
 	}
 	taken, err := w.takenChunks(ctx, job.Hash, size)
 	if err != nil {
-		return false, err
+		return false, limit, err
 	}
 	for chunk := firstChunk; chunk*size < limit; chunk++ {
 		if taken[chunk] {
@@ -125,13 +129,13 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 			continue
 		}
 		if start >= limit {
-			return false, nil
+			return false, limit, nil
 		}
 		if done, noRoom, err := w.tryHelperWith(ctx, job, chunk, start, true); done || err != nil {
-			return noRoom, err
+			return noRoom, limit, err
 		}
 	}
-	return false, nil
+	return false, limit, nil
 }
 
 // takenChunks returns chunks already covered by a live job or a recently failed
