@@ -461,6 +461,9 @@ type Link struct {
 	// DeliveryRevision is 0 while delivery still matches Play's plan and > 0
 	// once a mid-play change has been persisted.
 	DeliveryRevision int
+	// FallbackRecorded is true once a copy fallback re-encode has been recorded
+	// in delivered_how (independent of earlier non-picture changes).
+	FallbackRecorded bool
 }
 
 // OpenLink is the playback the link secret opens: Ended unless it is live and
@@ -477,9 +480,10 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	var live, signedIn bool
 	err := service.readAgain(ctx, func() error {
 		err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
-				COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL, delivery_revision
-			FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
-			Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing, &link.DeliveryRevision)
+				COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL,
+				delivery_revision, COALESCE(delivered_how->'why' ? $3, false)
+			FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs(), fallbackWhyCode).
+			Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing, &link.DeliveryRevision, &link.FallbackRecorded)
 		if err != nil || !live {
 			return err
 		}

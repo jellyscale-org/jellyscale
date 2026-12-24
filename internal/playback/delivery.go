@@ -157,12 +157,19 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 	lost := lostProperties(source, fb, hasSource, inferredSource)
 	droppedRes := hasSource && resolutionDropped(source, fb)
 
+	hdr := deliveredRange
+	if hasSource {
+		hdr = source.HDR()
+	} else if base.Picture.HDR != "" {
+		hdr = base.Picture.HDR
+	}
+
 	picture := HowPicture{
 		Sent:              "re-encoded",
 		Codec:             cmp.Or(fb.Recode, base.Picture.Codec),
 		Width:             cmp.Or(fb.Width, base.Picture.Width),
 		Height:            cmp.Or(fb.Height, base.Picture.Height),
-		HDR:               deliveredRange,
+		HDR:               hdr,
 		Shown:             deliveredRange,
 		RangePreservation: kept,
 		FilmCodec:         cmp.Or(source.Codec, base.Picture.FilmCodec, base.Picture.Codec),
@@ -187,22 +194,14 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 		}
 	}
 
-	why := slices.Clone(base.Why)
-	if why == nil {
-		why = []string{}
-	}
-	appendUnique := func(code string) {
-		if !slices.Contains(why, code) {
-			why = append(why, code)
-		}
-	}
-	appendUnique(fallbackWhyCode)
+	addWhy := []string{fallbackWhyCode}
 	if droppedRes {
-		appendUnique("fewer-lines")
+		addWhy = append(addWhy, "fewer-lines")
 	}
 	if fb.ToneMap != "" {
-		appendUnique("standard-range")
+		addWhy = append(addWhy, "standard-range")
 	}
+	why := insertBeforeSoundReasons(base.Why, addWhy)
 
 	return fallbackInfo{
 		how: How{
@@ -297,30 +296,95 @@ func (service *Service) logFallback(stream PlanStream, playbackID string, info f
 	service.log().Warn("a stream sent with its picture as it is goes on as an encode of the same codec: its film's keyframe index proved wrong", attrs...)
 }
 
-// recordFallback persists the post-fallback delivered state once per playback
-// (WHERE delivery_revision = 0) so concurrent stream replicas handling the same
-// fallback do not double-increment the revision. A database error is logged and
-// never interrupts playback; the next segment request retries while
-// delivery_revision remains 0.
-func (service *Service) recordFallback(ctx context.Context, link Link, stream PlanStream) {
-	if service.Pool == nil || link.PlaybackID == "" || stream.Fallback == nil || link.DeliveryRevision > 0 {
-		return
+func isSoundReason(code string) bool {
+	switch code {
+	case "sound-did-not-start", "sound-not-played", "fewer-channels":
+		return true
 	}
-	info := fallbackDetails(stream, link.Plan.PlannedHow)
-	raw, err := json.Marshal(info.how)
-	if err != nil {
-		service.log().Warn("encoding fallback delivery state failed", "playback", link.PlaybackID, "error", err)
+	return false
+}
+
+// insertBeforeSoundReasons inserts picture-fallback reasons right before the
+// first sound reason so why preserves the published contract order.
+func insertBeforeSoundReasons(baseWhy, add []string) []string {
+	out := make([]string, 0, len(baseWhy)+len(add))
+	inserted := false
+	insert := func() {
+		if inserted {
+			return
+		}
+		inserted = true
+		for _, code := range add {
+			if !slices.Contains(baseWhy, code) && !slices.Contains(out, code) {
+				out = append(out, code)
+			}
+		}
+	}
+	for _, code := range baseWhy {
+		if isSoundReason(code) {
+			insert()
+		}
+		if !slices.Contains(out, code) {
+			out = append(out, code)
+		}
+	}
+	insert()
+	return out
+}
+
+// recordFallback persists the post-fallback delivered state once per playback
+// by keying idempotency on fallback-re-encoded inside delivered_how rather than
+// delivery_revision == 0, merging into any previously recorded delivered_how
+// (such as an earlier audio change). A database error is logged and never
+// interrupts playback; the next segment request retries until persisted.
+func (service *Service) recordFallback(ctx context.Context, link Link, stream PlanStream) {
+	if service.Pool == nil || link.PlaybackID == "" || stream.Fallback == nil || link.FallbackRecorded {
 		return
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	_, err = service.Pool.Exec(dbCtx, `UPDATE playbacks
-		SET delivery_revision = delivery_revision + 1,
-			delivered_how = $2::jsonb,
-			fallback_reason = $3,
-			fallback_lost = $4
-		WHERE id = $1::uuid AND delivery_revision = 0`,
-		link.PlaybackID, raw, fallbackReasonIndexWrong, info.lost)
+	err := pgx.BeginFunc(dbCtx, service.Pool, func(tx pgx.Tx) error {
+		var existingRaw []byte
+		var existingLost []string
+		var alreadyRecorded bool
+		err := tx.QueryRow(dbCtx, `SELECT delivered_how, fallback_lost,
+				COALESCE(delivered_how->'why' ? $2, false)
+			FROM playbacks WHERE id = $1::uuid FOR UPDATE`,
+			link.PlaybackID, fallbackWhyCode).Scan(&existingRaw, &existingLost, &alreadyRecorded)
+		if errors.Is(err, pgx.ErrNoRows) || alreadyRecorded {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		base := link.Plan.PlannedHow
+		if len(existingRaw) > 0 {
+			var existing How
+			if err := json.Unmarshal(existingRaw, &existing); err != nil {
+				return err
+			}
+			base = &existing
+		}
+		info := fallbackDetails(stream, base)
+		lost := slices.Clone(existingLost)
+		for _, item := range info.lost {
+			if !slices.Contains(lost, item) {
+				lost = append(lost, item)
+			}
+		}
+		raw, err := json.Marshal(info.how)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(dbCtx, `UPDATE playbacks
+			SET delivery_revision = delivery_revision + 1,
+				delivered_how = $2::jsonb,
+				fallback_reason = $3,
+				fallback_lost = $4
+			WHERE id = $1::uuid`,
+			link.PlaybackID, raw, fallbackReasonIndexWrong, lost)
+		return err
+	})
 	if err != nil {
 		service.log().Warn("recording fallback delivery state failed; the next segment retries it", "playback", link.PlaybackID, "error", err)
 	}

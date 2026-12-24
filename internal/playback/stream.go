@@ -43,7 +43,7 @@ func (service *Service) StreamPlaylist(ctx context.Context, link Link, name stri
 	if err != nil {
 		return "", err
 	}
-	if cut.fellBack && link.DeliveryRevision == 0 {
+	if cut.fellBack && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
 	return spec.Playlist(cut.layout), nil
@@ -93,7 +93,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if stream.Reencoded {
 		defer service.watchHold(ctx, link.PlaybackID)()
 	}
-	if cut.fellBack && link.DeliveryRevision == 0 {
+	if cut.fellBack && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
 	found, err := service.made(reading, stream, cut.fellBack, viewer, n, start)
@@ -101,7 +101,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if errors.As(err, &failed) && !cut.fellBack {
 		// The job that failed may have found the index wrong under this very request.
 		if now, known, cutErr := service.index(reading, stream); cutErr == nil && known && now.fellBack {
-			if link.DeliveryRevision == 0 {
+			if !link.FallbackRecorded {
 				service.recordFallback(ctx, link, stream)
 			}
 			found, err = service.made(reading, stream, true, viewer, n, start)

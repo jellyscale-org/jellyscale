@@ -300,7 +300,7 @@ func TestFallbackDisclosesAccurateStateAcrossReportDeliveryAndExplain(t *testing
 			ranges:          []string{"hdr10", "hdr10-plus"},
 			wantPlannedPres: "full-preservation",
 			wantAfterPres:   "base-layer-preservation",
-			wantAfterHDR:    "hdr10", wantAfterShown: "hdr10",
+			wantAfterHDR:    "hdr10-plus", wantAfterShown: "hdr10",
 			wantAfterWidth: 1920, wantAfterHeight: 1080,
 			wantLost: []string{"hdr10-plus", "resolution"},
 		},
@@ -312,7 +312,7 @@ func TestFallbackDisclosesAccurateStateAcrossReportDeliveryAndExplain(t *testing
 			dvProfiles:      []int{8},
 			wantPlannedPres: "full-preservation",
 			wantAfterPres:   "base-layer-preservation",
-			wantAfterHDR:    "hdr10", wantAfterShown: "hdr10",
+			wantAfterHDR:    "dolby-vision", wantAfterShown: "hdr10",
 			wantAfterWidth: 1920, wantAfterHeight: 1080,
 			wantLost: []string{"dolby-vision-rpu", "resolution"},
 		},
@@ -324,7 +324,7 @@ func TestFallbackDisclosesAccurateStateAcrossReportDeliveryAndExplain(t *testing
 			dvProfiles:      []int{7},
 			wantPlannedPres: "full-preservation",
 			wantAfterPres:   "base-layer-preservation",
-			wantAfterHDR:    "hdr10", wantAfterShown: "hdr10",
+			wantAfterHDR:    "dolby-vision", wantAfterShown: "hdr10",
 			wantAfterWidth: 1920, wantAfterHeight: 1080,
 			wantLost: []string{"dolby-vision-el", "dolby-vision-rpu", "resolution"},
 		},
@@ -458,7 +458,7 @@ func TestDeliveryRevisionIncrementsAndEnforcesOwnershipAndEnd(t *testing.T) {
 		As: "converted",
 		Picture: playbacks.HowPicture{
 			Sent: "re-encoded", Codec: "h264", Width: 1920, Height: 1080,
-			HDR: "sdr", Shown: "sdr", RangePreservation: "range-conversion",
+			HDR: "hdr10-plus", Shown: "sdr", RangePreservation: "range-conversion",
 			FilmCodec: "hevc", FilmWidth: 3840, FilmHeight: 2160,
 		},
 		Sound:     playbacks.HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2},
@@ -522,5 +522,93 @@ func TestDeliveryRevisionIncrementsAndEnforcesOwnershipAndEnd(t *testing.T) {
 	status, _, raw = env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
 	if status != http.StatusGone || !strings.Contains(string(raw), "playback-ended") {
 		t.Errorf("delivery after end: %d %s, want 410 playback-ended", status, raw)
+	}
+}
+
+func TestPictureFallbackRecordsAndMergesAfterEarlierNonPictureChange(t *testing.T) {
+	env := newDisclosureEnv(t)
+	picture := media.Picture{
+		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: spec.PQ, HDR10Plus: true, LengthMs: 600_000,
+	}
+	playbackID, secret, plannedHow := env.startCopyPlayback(t, "Audio First", picture, []string{"hdr10", "hdr10-plus"}, nil)
+
+	// Record an earlier non-picture change (for example, an audio change).
+	audioFirst := plannedHow
+	audioFirst.Sound = playbacks.HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2}
+	audioFirst.Why = append(slices.Clone(plannedHow.Why), "sound-not-played")
+	rev, err := env.playback.RecordDeliveryChange(context.Background(), playbackID, "audio-changed", []string{"audio-format"}, audioFirst)
+	if err != nil || rev != 1 {
+		t.Fatalf("RecordDeliveryChange=(%d, %v), want (1, nil)", rev, err)
+	}
+
+	// Trigger the copy fallback afterwards: it must still record (incrementing to 2),
+	// keep the prior audio reason/lost entry, and order picture reasons before sound reasons.
+	ctx := context.Background()
+	link, err := env.playback.OpenLink(ctx, secret)
+	if err != nil {
+		t.Fatalf("OpenLink before fallback: %v", err)
+	}
+	if link.DeliveryRevision != 1 || link.FallbackRecorded {
+		t.Fatalf("OpenLink state=%+v, want revision 1 and FallbackRecorded=false", link)
+	}
+	stream := link.Plan.Streams["p"]
+	if _, err := env.pool.Exec(ctx, `UPDATE readings SET keyframe_state = 'none', dropped_keyframes = keyframes, keyframes = '{}' WHERE id = $1::uuid`, stream.ReadingID); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"segments/" + stream.Hash + "/init.mp4", "segments/" + stream.Hash + "/0.mp4"} {
+		if err := env.playback.Making.Segments.Put(ctx, key, strings.NewReader("stored")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seg, err := env.playback.Segment(ctx, link, "p", "0")
+	if err != nil {
+		t.Fatalf("Segment after index drop: %v", err)
+	}
+	seg.Close()
+
+	// A second ask must be idempotent and keep revision at 2.
+	link2, err := env.playback.OpenLink(ctx, secret)
+	if err != nil {
+		t.Fatalf("second OpenLink: %v", err)
+	}
+	if link2.DeliveryRevision != 2 || !link2.FallbackRecorded {
+		t.Errorf("second OpenLink state=(rev=%d, recorded=%v), want (2, true)", link2.DeliveryRevision, link2.FallbackRecorded)
+	}
+	seg2, err := env.playback.Segment(ctx, link2, "p", "0")
+	if err != nil {
+		t.Fatalf("second Segment: %v", err)
+	}
+	seg2.Close()
+
+	status, headers, raw := env.do(t, "POST", "/api/v1/playbacks/"+playbackID+"/reports", env.token, map[string]any{"positionMs": 2000, "paused": false})
+	if status != http.StatusNoContent || headers.Get("Jellyscale-Delivery-Revision") != "2" {
+		t.Fatalf("report after merged fallback: %d rev=%q %s", status, headers.Get("Jellyscale-Delivery-Revision"), raw)
+	}
+	status, _, raw = env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("delivery after merged fallback: %d %s", status, raw)
+	}
+	var got playbacks.PlaybackDelivery
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != 2 || got.How.Picture.HDR != "hdr10-plus" || got.How.Picture.Shown != "hdr10" ||
+		got.How.Picture.RangePreservation != "base-layer-preservation" || got.How.Picture.Width != 1920 {
+		t.Errorf("merged delivery=%+v, want revision 2, hdr10-plus/hdr10 base-layer-preservation 1920px", got)
+	}
+	fbIdx := slices.Index(got.How.Why, "fallback-re-encoded")
+	sndIdx := slices.Index(got.How.Why, "sound-not-played")
+	if fbIdx < 0 || sndIdx < 0 || fbIdx >= sndIdx {
+		t.Errorf("why=%v, want fallback-re-encoded before sound-not-played", got.How.Why)
+	}
+	explained, err := playbacks.KeptExplanations(ctx, env.pool, "Audio First")
+	if err != nil || len(explained) != 1 || explained[0].Fallback == nil {
+		t.Fatalf("KeptExplanations=%+v (%v)", explained, err)
+	}
+	for _, wantLost := range []string{"audio-format", "hdr10-plus", "resolution"} {
+		if !slices.Contains(explained[0].Fallback.Lost, wantLost) {
+			t.Errorf("explain lost=%v missing %q", explained[0].Fallback.Lost, wantLost)
+		}
 	}
 }

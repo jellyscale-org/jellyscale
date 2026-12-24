@@ -1082,7 +1082,7 @@
                   "type": "string"
                 },
                 "example": "1",
-                "description": "Optional. Present whenever the current delivered playback differs from what Play originally planned (for example after a mid-play copy fallback to a re-encode). Omitted while delivery still matches Play's original plan. The value is a positive monotonic integer encoded as a decimal string (1, 2, ...), incrementing on each further change so a second change is distinguishable from the first. It stays present on every 204 response while delivery differs from the original plan. When present or changed from the last revision it saw, an app may call getPlaybackDelivery to read the full current how without interrupting playback; a failed read leaves playback running. An older app ignores this header."
+                "description": "Optional. Present once any change from Play's original plan has been recorded (for example after a mid-play copy fallback to a re-encode). Omitted before any change is recorded. The value is a positive monotonic integer encoded as a decimal string (1, 2, ...), scoped to this playback id (starting fresh on a new Play), and incrementing on each further change. Once any change is recorded, the header stays on every later 204 until playback ends (even if delivery later returns to Play's plan). An absent header says nothing and never undoes what an app has already read (for example when a report hits an older replica during a rolling upgrade). When present or changed from the last revision it saw, an app may call getPlaybackDelivery to read the full current how without interrupting playback and keeps the revision from that response body (which can be higher than the header that prompted it); a failed read leaves playback running. An older app ignores this header."
               }
             }
           },
@@ -1232,7 +1232,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 while delivery still matches Play's original plan; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode). Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 before any change is recorded; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode). how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen. Revisions belong to one playback id and start fresh on a new Play; an app keeps the revision from this response body, which can be higher than the Jellyscale-Delivery-Revision header that prompted the read. Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1282,7 +1282,7 @@
                       "codec": "hevc",
                       "width": 1920,
                       "height": 1080,
-                      "hdr": "hdr10",
+                      "hdr": "hdr10-plus",
                       "shown": "hdr10",
                       "rangePreservation": "base-layer-preservation",
                       "filmCodec": "hevc",
@@ -3130,12 +3130,12 @@
           "revision",
           "how"
         ],
-        "description": "The playback's current delivered state, returned by getPlaybackDelivery.",
+        "description": "The playback's current delivered state, returned by getPlaybackDelivery. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen.",
         "properties": {
           "revision": {
             "type": "integer",
             "minimum": 0,
-            "description": "0 while delivery still matches Play's original plan; increments monotonically (1, 2, ...) on each mid-play change, matching reportPlayback's Jellyscale-Delivery-Revision header."
+            "description": "0 before any change is recorded; increments monotonically (1, 2, ...) on each mid-play change for this playback id (starting fresh on a new Play), matching reportPlayback's Jellyscale-Delivery-Revision header. An app keeps the revision from this body, which can be higher than the header that prompted the read."
           },
           "how": {
             "$ref": "#/components/schemas/How"

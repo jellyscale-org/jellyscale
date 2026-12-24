@@ -82,7 +82,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "hdr10", wantShown: "hdr10",
+			wantHDR: "hdr10-plus", wantShown: "hdr10",
 			wantPreservation: "base-layer-preservation",
 			wantLost:         []string{"hdr10-plus", "resolution"},
 			wantWhyContains:  []string{"container-not-played", "fallback-re-encoded", "fewer-lines"},
@@ -104,7 +104,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "hdr10", wantShown: "hdr10",
+			wantHDR: "dolby-vision", wantShown: "hdr10",
 			wantPreservation: "base-layer-preservation",
 			wantLost:         []string{"dolby-vision-rpu", "resolution"},
 			wantWhyContains:  []string{"fallback-re-encoded", "fewer-lines"},
@@ -126,7 +126,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "hdr10", wantShown: "hdr10",
+			wantHDR: "dolby-vision", wantShown: "hdr10",
 			wantPreservation: "base-layer-preservation",
 			wantLost:         []string{"dolby-vision-el", "dolby-vision-rpu", "resolution"},
 			wantWhyContains:  []string{"fallback-re-encoded", "fewer-lines"},
@@ -148,7 +148,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "hdr10", wantShown: "hdr10",
+			wantHDR: "dolby-vision", wantShown: "hdr10",
 			wantPreservation: "base-layer-preservation",
 			wantLost:         []string{"dolby-vision-el", "dolby-vision-rpu", "resolution"},
 			wantWhyContains:  []string{"fallback-re-encoded", "fewer-lines"},
@@ -192,7 +192,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "sdr", wantShown: "sdr",
+			wantHDR: "hdr10", wantShown: "sdr",
 			wantPreservation: "range-conversion",
 			wantLost:         []string{"hdr", "resolution"},
 			wantWhyContains:  []string{"fallback-re-encoded", "fewer-lines", "standard-range"},
@@ -216,7 +216,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "hdr10", wantShown: "hdr10",
+			wantHDR: "hdr10-plus", wantShown: "hdr10",
 			wantPreservation: "base-layer-preservation",
 			wantLost:         []string{"hdr10-plus"},
 			wantWhyContains:  []string{"fallback-re-encoded"},
@@ -242,7 +242,7 @@ func TestFallbackDetailsReportAccurateRangeResolutionAndLosses(t *testing.T) {
 				Why:       []string{"container-not-played"},
 			},
 			wantWidth: 1920, wantHeight: 1080,
-			wantHDR: "sdr", wantShown: "sdr",
+			wantHDR: "dolby-vision", wantShown: "sdr",
 			wantPreservation: "base-layer-preservation",
 			wantLost:         []string{"dolby-vision-rpu"},
 			wantWhyContains:  []string{"fallback-re-encoded"},
@@ -354,5 +354,92 @@ func TestPlannedHowFromOlderRecordUsesUnknownPreservation(t *testing.T) {
 	}
 	if got.Container.Sent != "converted" || got.As != "converted" {
 		t.Errorf("as=%q container=%q, want converted/converted", got.As, got.Container.Sent)
+	}
+}
+
+func TestFallbackPictureMatchesPlayReencodePicture(t *testing.T) {
+	cases := []struct {
+		name        string
+		picture     media.Picture
+		recodeCodec string
+		toneMap     string
+		shown       string
+	}{
+		{
+			name: "HDR10+ to HDR10",
+			picture: media.Picture{Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+				BitDepth: 10, Transfer: spec.PQ, HDR10Plus: true},
+			recodeCodec: "hevc", toneMap: spec.PQ, shown: "hdr10",
+		},
+		{
+			name: "Dolby Vision 8.1 to HDR10",
+			picture: media.Picture{Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+				BitDepth: 10, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 1}},
+			recodeCodec: "hevc", toneMap: spec.PQ, shown: "hdr10",
+		},
+		{
+			name: "Dolby Vision 7 to HDR10",
+			picture: media.Picture{Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+				BitDepth: 10, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6}},
+			recodeCodec: "hevc", toneMap: spec.PQ, shown: "hdr10",
+		},
+		{
+			name: "static HDR10 to 1080p HDR10",
+			picture: media.Picture{Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+				BitDepth: 10, Transfer: spec.PQ},
+			recodeCodec: "hevc", toneMap: spec.PQ, shown: "hdr10",
+		},
+		{
+			name: "HDR10 tone-mapped to SDR",
+			picture: media.Picture{Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+				BitDepth: 10, Transfer: spec.PQ},
+			recodeCodec: "h264", toneMap: spec.PQ, shown: "sdr",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			version, found := ranged(tc.picture.Transfer, tc.picture.HDR10Plus, tc.picture.DolbyVision)
+			found.Reading.Picture = &tc.picture
+			chosen := candidate{version: version, copy: found, conversion: &conversion{
+				reencoded: true,
+				picture: PictureSent{
+					Codec: tc.recodeCodec, Width: 1920, Height: 1080,
+					HDR: tc.picture.HDR(), Shown: tc.shown,
+					FilmCodec: tc.picture.Codec, FilmWidth: tc.picture.Width, FilmHeight: tc.picture.Height,
+				},
+			}}
+			playHow := HowOf(answer(Request{TitleID: "title", Device: renditionDevice()}, chosen, nil, 0))
+			planned := How{
+				As:        "converted",
+				Picture:   HowPicture{Sent: "as-it-is", Codec: tc.picture.Codec, Width: tc.picture.Width, Height: tc.picture.Height, HDR: tc.picture.HDR(), Shown: tc.picture.HDR(), RangePreservation: "full-preservation"},
+				Sound:     HowSound{Sent: "as-it-is", Codec: "aac", Channels: 2},
+				Container: HowPart{Sent: "converted"},
+				Why:       []string{"container-not-played"},
+			}
+			fbHow := fallbackDetails(copyFallbackStream(tc.picture, tc.recodeCodec, tc.toneMap, "aac", "", 0), &planned).how
+			if !reflect.DeepEqual(fbHow.Picture, playHow.Picture) {
+				t.Errorf("fallback how.picture=%+v != Play re-encode how.picture=%+v", fbHow.Picture, playHow.Picture)
+			}
+		})
+	}
+}
+
+func TestFallbackDetailsPlacesPictureReasonsBeforeSoundReasons(t *testing.T) {
+	source := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, Transfer: spec.PQ, HDR10Plus: true}
+	planned := How{
+		As: "converted",
+		Picture: HowPicture{
+			Sent: "as-it-is", Codec: "hevc", Width: 3840, Height: 2160,
+			HDR: "hdr10-plus", Shown: "hdr10-plus", RangePreservation: "full-preservation",
+		},
+		Sound:     HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "dts", FilmChannels: 6},
+		Container: HowPart{Sent: "converted"},
+		Why:       []string{"container-not-played", "sound-did-not-start", "sound-not-played", "fewer-channels"},
+	}
+	got := fallbackDetails(copyFallbackStream(source, "h264", spec.PQ, "", "aac", 2), &planned).how.Why
+	want := []string{"container-not-played", "fallback-re-encoded", "fewer-lines", "standard-range", "sound-did-not-start", "sound-not-played", "fewer-channels"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("why=%v, want %v", got, want)
 	}
 }
