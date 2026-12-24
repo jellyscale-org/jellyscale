@@ -565,14 +565,13 @@ func costOf(cost *float64, raw []byte) (float64, error) {
 
 // ledger is what each worker has free.
 type ledger struct {
-	nodes     []capNode
-	byID      map[string]capNode
-	cores     map[string]float64
-	used      map[string]float64
-	free      map[string]float64
-	copies    map[string]int
-	busy      map[string]int
-	noHelpers map[string]bool
+	nodes  []capNode
+	byID   map[string]capNode
+	cores  map[string]float64
+	used   map[string]float64
+	free   map[string]float64
+	copies map[string]int
+	busy   map[string]int
 	// memory and scratch are what each worker has free of its budgets.
 	memory, scratch map[string]int64
 	// keepRunning says which running jobs this ledger counts, as newLedger
@@ -586,13 +585,67 @@ type ledger struct {
 	rehearseRestart bool
 }
 
+// workerRoom is a worker's held usage and remaining budgets as a fit check sees them.
+type workerRoom struct {
+	used            float64
+	busy, copies    int
+	memory, scratch int64
+}
+
+// emptyRoom is the room of a worker holding nothing.
+func (n capNode) emptyRoom() workerRoom {
+	return workerRoom{memory: n.Memory, scratch: n.Scratch}
+}
+
+// fitCheck is the outcome of checking whether a job fits a worker's room.
+type fitCheck struct {
+	tooSlow bool
+	cores   bool
+	copies  bool
+	memory  bool
+	scratch bool
+}
+
+func (f fitCheck) ok() bool {
+	return !f.tooSlow && f.cores && f.copies && f.memory && f.scratch
+}
+
+// sharedPair returns the host and partner variants of a shareable job.
+func sharedPair(job capJob) (host, partner capJob) {
+	host = job
+	host.Share, host.Helper = true, false
+	partner = host
+	partner.Helper = true
+	return host, partner
+}
+
+// hasPair reports whether two distinct workers satisfy canHost and canPartner.
+func hasPair(nodes []capNode, canHost, canPartner func(capNode) bool) bool {
+	hosts, partners := 0, 0
+	hostID, partnerID := "", ""
+	for _, n := range nodes {
+		if canHost(n) {
+			hosts++
+			hostID = n.ID
+		}
+		if canPartner(n) {
+			partners++
+			partnerID = n.ID
+		}
+	}
+	if hosts == 0 || partners == 0 {
+		return false
+	}
+	return hosts > 1 || partners > 1 || hostID != partnerID
+}
+
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{}, noHelpers: map[string]bool{},
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{},
 		memory: map[string]int64{}, scratch: map[string]int64{}, keepRunning: keep}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
-		l.cores[n.ID], l.free[n.ID], l.noHelpers[n.ID] = n.Cores, n.Cores, n.NoHelpers
+		l.cores[n.ID], l.free[n.ID] = n.Cores, n.Cores
 		l.memory[n.ID], l.scratch[n.ID] = n.Memory, n.Scratch
 	}
 	for _, job := range jobs {
@@ -699,18 +752,45 @@ func (l *ledger) take(worker string, job capJob) {
 	}
 }
 
+func (l *ledger) roomOf(worker string) workerRoom {
+	return workerRoom{
+		used:    l.used[worker],
+		busy:    l.busy[worker],
+		copies:  l.copies[worker],
+		memory:  l.memory[worker],
+		scratch: l.scratch[worker],
+	}
+}
+
 func (l *ledger) fits(worker string, job capJob) bool {
-	if job.Prepare && (l.busy[worker] > 0 || l.cores[worker] <= 0) {
-		return false
+	return l.checkRoom(worker, l.roomOf(worker), job).ok()
+}
+
+// checkRoom is the single fit rule across the ledger, refusal reasons, preemption,
+// and claiming.
+func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
+	return l.checkRoomWith(worker, r, job, true)
+}
+
+func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver bool) fitCheck {
+	n := l.byID[worker]
+	empty := r.used <= coresSlack
+	loaded := r.busy > r.copies
+	useWaiver := waiver && empty && !job.Prepare && job.Admitted != nil
+	need := l.realNeed(worker, job)
+	if useWaiver {
+		need = l.emptyNeed(worker, job)
 	}
+	prepareOK := !job.Prepare || (r.busy == 0 && l.cores[worker] > 0)
 	// The viewer's job of a shared play asks for the helpers, so it runs where they are asked for.
-	if job.Share && !job.Helper && l.noHelpers[worker] {
-		return false
+	hostOK := !job.Share || job.Helper || !n.NoHelpers
+	return fitCheck{
+		tooSlow: l.cautious && n.tooSlowAt(job, l.rehearseRestart),
+		cores:   prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
+		copies:  !job.Copy || r.copies < copyBound,
+		memory:  r.memory >= job.Memory,
+		scratch: r.scratch >= job.Scratch,
 	}
-	if l.cautious && l.byID[worker].tooSlowAt(job, l.rehearseRestart) {
-		return false
-	}
-	return l.coresFree(worker, job) && (!job.Copy || l.copies[worker] < copyBound) && l.budgetsFit(worker, job)
 }
 
 // headroom is the cores left under what the worker is held to for job.
@@ -718,19 +798,18 @@ func (l *ledger) headroom(worker string, job capJob) float64 {
 	return l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker]) - l.used[worker]
 }
 
-// coresFree says whether the worker has the cores for job free.
-func (l *ledger) coresFree(worker string, job capJob) bool {
-	return l.headroom(worker, job) >= l.need(worker, job)-coresSlack
-}
-
 // limit is how far the worker's cores may be filled for job: the figure it is held against (admits), and, in a cautious
 // ledger, no further than an unproven start is held to once a job that is no copy runs beside it. empty says the worker
 // runs nothing, loaded that it runs such a job.
 func (l *ledger) limit(worker string, job capJob, empty, loaded bool) float64 {
+	return l.limitWith(worker, job, empty, loaded, empty && !job.Prepare && job.Admitted != nil)
+}
+
+func (l *ledger) limitWith(worker string, job capJob, empty, loaded, useWaiver bool) float64 {
 	switch {
 	case job.Prepare:
 		return l.cores[worker]
-	case job.Admitted != nil && empty:
+	case useWaiver:
 		return l.emptyLimit(worker, job)
 	}
 	n := l.byID[worker]
@@ -749,9 +828,15 @@ func (l *ledger) emptyLimit(worker string, job capJob) float64 {
 	return max(l.emptyCapacityFor(worker, job), l.byID[worker].admits(job.Class))
 }
 
-// budgetsFit says whether the worker has the job's memory and scratch free.
-func (l *ledger) budgetsFit(worker string, job capJob) bool {
-	return l.memory[worker] >= job.Memory && l.scratch[worker] >= job.Scratch
+// bestFit returns the worker with the most cores free that fits job, excluding barred.
+func (l *ledger) bestFit(job capJob, barred map[string]bool) string {
+	best := ""
+	for _, n := range l.nodes {
+		if !barred[n.ID] && l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
+			best = n.ID
+		}
+	}
+	return best
 }
 
 // place takes the job on the worker with the most cores free that holds it.
@@ -759,12 +844,7 @@ func (l *ledger) place(job capJob) (string, bool) { return l.placeOff(job, nil) 
 
 // placeOff is place without the workers in barred.
 func (l *ledger) placeOff(job capJob, barred map[string]bool) (string, bool) {
-	best := ""
-	for _, n := range l.nodes {
-		if !barred[n.ID] && l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
-			best = n.ID
-		}
-	}
+	best := l.bestFit(job, barred)
 	if best == "" {
 		return "", false
 	}
@@ -780,40 +860,56 @@ func (l *ledger) placeOff(job capJob, barred map[string]bool) (string, bool) {
 // the free room; a reserved job reserves its pair — or its lone host share
 // where a blocker this ledger counts leaves no pair — because the
 // preemptible helpers blocking it are cancelled when its first media
-// request promotes it.
+// request promotes it. Queued reservations try cautious placement first so a
+// rehearsal or unproven-start doubt does not leave them on a slow worker,
+// falling back to uncautious placement so no admitted reservation is dropped.
 func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 	for _, job := range jobs {
 		if job.Worker != "" || !keep(job) {
 			continue
 		}
-		if _, ok := l.place(job); !ok && job.shareable() && !job.Helper {
-			// A reserved job is already a Play's promise: it reserves its
-			// pair, or a lone host share where a blocker this ledger counts
-			// leaves no pair, regardless of the preemptible helpers beside
-			// it. An unreserved job only reserves when a worker could claim
-			// it now.
-			if !job.Reserved && !l.claimable(jobs, job) {
+		if job.Reserved && !l.cautious {
+			l.cautious = true
+			placed := l.placeQueuedJob(jobs, job)
+			l.cautious = false
+			if placed {
 				continue
-			}
-			job.Share = true
-			if host, partner, ok := l.pair(job); ok {
-				helper := job
-				helper.Helper = true
-				l.take(host, job)
-				l.take(partner, helper)
-				continue
-			}
-			// No pair on this ledger. Count a lone share for a reserved
-			// job, whose host room promotion depends on, and for a play
-			// already running shared: a distinct worker holds a same-spec
-			// helper this ledger counts, which the claim rule excludes
-			// beside the host, so the host can still claim its share.
-			// An unreserved job with neither only blocks free room.
-			if host := l.shareHost(job); host != "" && (job.Reserved || l.countsSameSpecHelper(jobs, job, host)) {
-				l.take(host, job)
 			}
 		}
+		l.placeQueuedJob(jobs, job)
 	}
+}
+
+func (l *ledger) placeQueuedJob(jobs []capJob, job capJob) bool {
+	if _, ok := l.place(job); ok {
+		return true
+	}
+	if !job.shareable() || job.Helper {
+		return false
+	}
+	// A reserved job is already a Play's promise: it reserves its pair, or a
+	// lone host share where a blocker this ledger counts leaves no pair,
+	// regardless of the preemptible helpers beside it. An unreserved job only
+	// reserves when a worker could claim it now.
+	if !job.Reserved && !l.claimable(jobs, job) {
+		return false
+	}
+	share, helper := sharedPair(job)
+	if host, partner, ok := l.pair(job); ok {
+		l.take(host, share)
+		l.take(partner, helper)
+		return true
+	}
+	// No pair on this ledger. Count a lone share for a reserved job, whose
+	// host room promotion depends on, and for a play already running shared: a
+	// distinct worker holds a same-spec helper this ledger counts, which the
+	// claim rule excludes beside the host, so the host can still claim its
+	// share. An unreserved job with neither only blocks free room.
+	if host := l.bestFit(share, nil); host != "" && (job.Reserved || l.countsSameSpecHelper(jobs, share, host)) {
+		l.take(host, share)
+		return true
+	}
+	return false
 }
 
 // claimable says whether some worker could claim the unreserved queued job,
@@ -823,31 +919,15 @@ func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 // through the claim rule.
 func (l *ledger) claimable(jobs []capJob, queued capJob) bool {
 	claim := newLedger(l.nodes, jobs, func(j capJob) bool { return l.countsForClaim(j, queued) })
-	share := queued
-	share.Share = true
-	helper := share
-	helper.Helper = true
-	hosts, partners := 0, 0
-	hostID, partnerID := "", ""
-	for _, n := range l.nodes {
-		if claim.fits(n.ID, queued) {
-			return true // A worker holds it alone.
-		}
-		if claim.fits(n.ID, helper) {
-			partners++
-			partnerID = n.ID
-		}
-		if !n.NoHelpers && claim.fits(n.ID, share) {
-			hosts++
-			hostID = n.ID
-		}
+	claim.cautious = l.cautious
+	if slices.ContainsFunc(l.nodes, func(n capNode) bool { return claim.fits(n.ID, queued) }) {
+		return true // A worker holds it alone.
 	}
-	if hosts == 0 || partners == 0 {
+	if !queued.shareable() {
 		return false
 	}
-	// A host and a partner on distinct workers: with two of either, one is
-	// beside the other; with one of each, they must not be the same worker.
-	return hosts > 1 || partners > 1 || hostID != partnerID
+	share, helper := sharedPair(queued)
+	return hasPair(l.nodes, func(n capNode) bool { return claim.fits(n.ID, share) }, func(n capNode) bool { return claim.fits(n.ID, helper) })
 }
 
 // countsForClaim says whether a running job counts against the unreserved
@@ -863,18 +943,6 @@ func (l *ledger) countsForClaim(j capJob, queued capJob) bool {
 		return j.Spec != queued.Spec
 	}
 	return l.keepRunning(j)
-}
-
-// shareHost is the worker place would take the share job on, without
-// taking it: the one holding it with the most cores free.
-func (l *ledger) shareHost(job capJob) string {
-	best := ""
-	for _, n := range l.nodes {
-		if l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
-			best = n.ID
-		}
-	}
-	return best
 }
 
 // countsSameSpecHelper says whether a worker other than host runs a helper
@@ -904,28 +972,12 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	if !job.shareable() {
 		return false
 	}
-	hosts, partners := 0, 0
-	for _, n := range l.nodes {
-		share := job
-		share.Share = true
-		if l.cautious && n.tooSlowAt(share, l.rehearseRestart) {
-			continue
-		}
-		if l.emptyLimit(n.ID, job) < job.admittedCostFor(n)*shareFraction-coresSlack {
-			continue
-		}
-		if needMemory && n.Memory < job.Memory {
-			continue
-		}
-		if needScratch && n.Scratch < job.Scratch {
-			continue
-		}
-		partners++
-		if !n.NoHelpers {
-			hosts++
-		}
+	share, helper := sharedPair(job)
+	meets := func(n capNode, target capJob) bool {
+		f := l.checkRoom(n.ID, n.emptyRoom(), target)
+		return !f.tooSlow && f.cores && (!needMemory || f.memory) && (!needScratch || f.scratch)
 	}
-	return hosts >= 1 && partners >= 2
+	return hasPair(l.nodes, func(n capNode) bool { return meets(n, share) }, func(n capNode) bool { return meets(n, helper) })
 }
 
 // why is room's answer with the reason of the refusal beside its words:
@@ -948,24 +1000,22 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
-		label, tooSlow := fmt.Sprintf("%g", capacity), l.cautious && n.tooSlowAt(job, l.rehearseRestart)
-		if tooSlow {
+		empty := l.checkRoom(n.ID, n.emptyRoom(), job)
+		label := fmt.Sprintf("%g", capacity)
+		if empty.tooSlow {
 			speed, _ := n.rehearsalAt(job, l.rehearseRestart)
 			label = fmt.Sprintf("%g rehearsed at %.2fx", capacity, speed)
 		}
 		caps = append(caps, label)
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		hasCores := !tooSlow && l.emptyLimit(n.ID, job) >= l.emptyNeed(n.ID, job)-coresSlack && (!job.Prepare || capacity > 0) && (!job.Share || job.Helper || !n.NoHelpers)
-		hasMemory := n.Memory >= job.Memory
-		hasScratch := n.Scratch >= job.Scratch
-		if hasCores {
+		if !empty.tooSlow && empty.cores {
 			anyNodeWithCores = true
 			mostMemoryWithCores = max(mostMemoryWithCores, n.Memory)
-			if hasMemory {
+			if empty.memory {
 				anyNodeWithCoresAndMemory = true
 				mostScratchWithCores = max(mostScratchWithCores, n.Scratch)
-				if hasScratch {
+				if empty.scratch {
 					anyNodeCouldHold = true
 				}
 			}
@@ -973,16 +1023,17 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		// Only workers that could hold the job empty count toward temporary
 		// busy-memory/scratch checks so a mixed cluster's small-RAM worker
 		// cannot misclassify a busy large worker or a permanent shortage.
-		if !hasMemory || !hasScratch {
+		if !empty.memory || !empty.scratch {
 			continue
 		}
-		cores := !tooSlow && l.coresFree(n.ID, job) && (!job.Copy || l.copies[n.ID] < copyBound)
+		now := l.checkRoom(n.ID, l.roomOf(n.ID), job)
+		cores := !now.tooSlow && now.cores && now.copies
 		coresFit = coresFit || cores
 		if cores {
 			freeMemory = max(freeMemory, l.memory[n.ID])
-			memoryFit = memoryFit || l.memory[n.ID] >= job.Memory
+			memoryFit = memoryFit || now.memory
 		}
-		if cores && l.memory[n.ID] >= job.Memory {
+		if cores && now.memory {
 			freeScratch = max(freeScratch, l.scratch[n.ID])
 		}
 	}
@@ -1085,13 +1136,7 @@ func (l *ledger) admit(job capJob) Admission {
 		a.Most = max(a.Most, capacity)
 		a.Machines = append(a.Machines, Machine{Start: n.Start, Held: capacity})
 	}
-	best := ""
-	for _, n := range l.nodes {
-		if l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
-			best = n.ID
-		}
-	}
-	if best != "" {
+	if best := l.bestFit(job, nil); best != "" {
 		a.How = AdmittedOnOneWorker
 		a.Cost = job.costFor(l.byID[best])
 		a.Capacities = []float64{l.capacityFor(best, job)}
@@ -1102,8 +1147,7 @@ func (l *ledger) admit(job capJob) Admission {
 		a.How = AdmittedShared
 		a.Cost = job.costFor(l.byID[host])
 		a.Capacities = []float64{l.capacityFor(host, job), l.capacityFor(partner, job)}
-		helper := job
-		helper.Share, helper.Helper = true, true
+		_, helper := sharedPair(job)
 		a.Workers = []string{host}
 		for _, n := range l.nodes {
 			if n.ID != host && l.fits(n.ID, helper) {
@@ -1123,17 +1167,15 @@ func (l *ledger) pair(job capJob) (host, partner string, ok bool) {
 	if !job.shareable() {
 		return "", "", false
 	}
-	job.Share = true
-	helper := job
-	helper.Helper = true
+	share, helper := sharedPair(job)
 	best := 0.0
 	for _, h := range l.nodes {
-		if !l.fits(h.ID, job) {
+		if !l.fits(h.ID, share) {
 			continue
 		}
 		for _, p := range l.nodes {
-			if p.ID != h.ID && l.fits(p.ID, helper) && (!ok || l.freeFor(h.ID, job)+l.freeFor(p.ID, helper) > best) {
-				host, partner, ok, best = h.ID, p.ID, true, l.freeFor(h.ID, job)+l.freeFor(p.ID, helper)
+			if p.ID != h.ID && l.fits(p.ID, helper) && (!ok || l.freeFor(h.ID, share)+l.freeFor(p.ID, helper) > best) {
+				host, partner, ok, best = h.ID, p.ID, true, l.freeFor(h.ID, share)+l.freeFor(p.ID, helper)
 			}
 		}
 	}
@@ -1151,9 +1193,13 @@ func sharedSpec(nodes []capNode, jobs []capJob, job capJob) bool {
 			viewer = j
 		}
 	}
-	// A worker rehearsed too slow for the job holds it alone no more than a smaller worker does.
+	l := newLedger(nodes, nil, nil)
+	l.cautious = true
+	// sharedSpec checks cores and rehearsal against current ratings, not
+	// memory/scratch budgets (callers may omit them) or the replacement waiver.
 	alone := func(n capNode) bool {
-		return !n.tooSlow(viewer) && n.admits(viewer.Class) >= viewer.costFor(n)-coresSlack
+		f := l.checkRoomWith(n.ID, n.emptyRoom(), viewer, false)
+		return !f.tooSlow && f.cores
 	}
 	if viewer.Worker != "" {
 		return !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == viewer.Worker && alone(n) })
@@ -1240,23 +1286,15 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {
-		used, busy, copies, memory, scratch := l.used[n.ID], l.busy[n.ID], l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
-		fits := func() bool {
-			need, empty := l.realNeed(n.ID, target), used <= coresSlack
-			if target.Admitted != nil && empty && !target.Prepare {
-				need = l.emptyNeed(n.ID, target)
-			}
-			return !(l.cautious && n.tooSlow(target)) && l.limit(n.ID, target, empty, busy > copies)-used >= need-coresSlack &&
-				(!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
-		}
+		r := l.roomOf(n.ID)
 		for _, helper := range helpersByWorker[n.ID] {
-			if fits() {
+			if l.checkRoom(n.ID, r, target).ok() {
 				break
 			}
-			used, busy = max(0, used-l.realNeed(n.ID, helper)), busy-1
-			memory, scratch, stop = memory+helper.Memory, scratch+helper.Scratch, append(stop, helper.ID)
+			r.used, r.busy = max(0, r.used-l.realNeed(n.ID, helper)), r.busy-1
+			r.memory, r.scratch, stop = r.memory+helper.Memory, r.scratch+helper.Scratch, append(stop, helper.ID)
 		}
-		return stop, fits()
+		return stop, l.checkRoom(n.ID, r, target).ok()
 	}
 	// The plan that stops fewest helpers wins, and of equal ones the one that stops the viewers with the most film ahead.
 	ahead := map[int64]int{}
@@ -1279,10 +1317,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		}
 	}
 	if cancel == nil && job.shareable() {
-		share := job
-		share.Share = true
-		helper := share
-		helper.Helper = true
+		share, helper := sharedPair(job)
 		type partnerPlan struct {
 			id   string
 			stop []int64
@@ -1304,9 +1339,6 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 			}
 		}
 		for _, h := range nodes {
-			if h.NoHelpers {
-				continue
-			}
 			hostStop, hostOK := plan(h, share)
 			if !hostOK {
 				continue

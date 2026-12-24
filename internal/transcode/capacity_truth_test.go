@@ -366,3 +366,74 @@ func TestPlayAdmissionUsesTheRestartGPUPriceForRehearsals(t *testing.T) {
 		t.Fatal("tooSlow outside judge doubted a restart that from-start rehearsal clears")
 	}
 }
+
+func TestQueuedReservationRespectsDoubt(t *testing.T) {
+	t.Run("rehearsed slow worker does not leave reserved 4K play exposed to SDR claim", func(t *testing.T) {
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.5), classNode("b", 4, 4, nil)}
+		reserved4K := toneMap4K(1)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		sdr := capJob{ID: 2, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		jobs := []capJob{reserved4K, sdr}
+
+		if claims("b", nodes, jobs, sdr) {
+			t.Error("healthy worker b claimed live-sdr-hd, leaving reserved live-tonemap-4k on slow worker a")
+		}
+		if !claims("a", nodes, jobs, sdr) {
+			t.Error("worker a did not claim live-sdr-hd even though the reservation belongs on healthy worker b")
+		}
+		if got := judge(nodes, []capJob{reserved4K}, sdr); got.Reason != "" || !slices.Equal(got.Workers, []string{"a"}) {
+			t.Errorf("judge(sdr) beside reserved 4K = %+v, want admitted on worker a", got)
+		}
+		second4K := toneMap4K(3)
+		second4K.Spec = "hdr4k-2"
+		if got := judge(nodes, []capJob{reserved4K}, second4K); got.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("judge(second 4K) beside reserved 4K = %+v, want %s", got, playback.NoWorkerWithFreeCores)
+		}
+	})
+
+	t.Run("unproven start hold keeps reserved 4K play off busy held worker", func(t *testing.T) {
+		nodes := []capNode{heldAtOne(classNode("a", 20, 20, nil)), heldAtOne(classNode("b", 16, 16, nil))}
+		running := jobOn(1, "a", 2.0)
+		reserved4K := toneMap4K(2)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		sdr := capJob{ID: 3, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		jobs := []capJob{running, reserved4K, sdr}
+
+		if claims("b", nodes, jobs, sdr) {
+			t.Error("idle worker b claimed live-sdr-hd, pushing reserved live-tonemap-4k past worker a's hold")
+		}
+		if !claims("a", nodes, jobs, sdr) {
+			t.Error("worker a did not claim live-sdr-hd even though it fits under its hold while b holds the reservation")
+		}
+	})
+
+	t.Run("rehearsed 0.7x pair keeps reserved 4K off 0.5x worker", func(t *testing.T) {
+		slow := func(id string, cores, speed float64) capNode {
+			return rehearsed(classNode(id, cores, cores, nil), speed)
+		}
+		nodes := []capNode{slow("a", 4, 0.5), slow("b", 3, 0.7), slow("c", 3, 0.7)}
+		reserved4K := toneMap4K(1)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		sdr := capJob{ID: 2, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		jobs := []capJob{reserved4K, sdr}
+
+		if claims("b", nodes, jobs, sdr) || claims("c", nodes, jobs, sdr) {
+			t.Error("a 0.7x worker claimed live-sdr-hd, stealing the pair reserved for live-tonemap-4k")
+		}
+		if !claims("a", nodes, jobs, sdr) {
+			t.Error("worker a did not claim live-sdr-hd even though b and c hold the reserved 4K pair")
+		}
+	})
+
+	t.Run("reserved 4K still protects its room when every worker is doubted", func(t *testing.T) {
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.5)}
+		reserved4K := toneMap4K(1)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		sdr := capJob{ID: 2, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		jobs := []capJob{reserved4K, sdr}
+
+		if claims("a", nodes, jobs, sdr) {
+			t.Error("worker a claimed live-sdr-hd, dropping the reservation for live-tonemap-4k")
+		}
+	})
+}
