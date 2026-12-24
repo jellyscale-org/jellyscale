@@ -436,4 +436,78 @@ func TestQueuedReservationRespectsDoubt(t *testing.T) {
 			t.Error("worker a claimed live-sdr-hd, dropping the reservation for live-tonemap-4k")
 		}
 	})
+
+	t.Run("cautious pass does not settle for a lone share and strand a reserved 4K play", func(t *testing.T) {
+		// a can hold a 0.65 share (2.34) of 4K but not 4K alone; b is busy with 3.0.
+		// Falling through to a lone share on a would leave 1.66 free for SDR and strand 4K.
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.7), classNode("b", 4, 4, nil)}
+		runningOnB := jobOn(1, "b", 3.0)
+		reserved4K := toneMap4K(2)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		sdr := capJob{ID: 3, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		jobs := []capJob{runningOnB, reserved4K, sdr}
+
+		if claims("a", nodes, jobs, sdr) || claims("b", nodes, jobs, sdr) {
+			t.Error("a worker claimed live-sdr-hd, stranding the reserved 4K job on a lone 0.65 share")
+		}
+		if got := judge(nodes, []capJob{runningOnB, reserved4K}, sdr); got.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("judge(sdr) beside reserved 4K on lone-share fallback = %+v, want %s", got, playback.NoWorkerWithFreeCores)
+		}
+	})
+
+	t.Run("helperFits places queued reservations cautiously to match claiming", func(t *testing.T) {
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.5), classNode("b", 3, 3, nil), classNode("c", 4, 4, nil)}
+		sharedViewer := toneMap4K(1)
+		sharedViewer.Spec, sharedViewer.Worker, sharedViewer.Share = "shared", "b", true
+		reserved4K := toneMap4K(2)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		helper := toneMap4K(3)
+		helper.Spec, helper.Helper, helper.Share = "shared", true, true
+		jobs := []capJob{sharedViewer, reserved4K}
+		barred := map[string]bool{"b": true}
+
+		if _, ok := helperFits(nodes, jobs, helper, barred, everyJob); ok {
+			t.Error("helperFits placed reserved 4K on slow worker a instead of c, falsely reporting room for the helper")
+		}
+	})
+
+	t.Run("older queued SDR does not steal healthy worker from newer reserved 4K", func(t *testing.T) {
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.5), classNode("b", 4, 4, nil)}
+		sdr := capJob{ID: 1, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		reserved4K := toneMap4K(2)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		jobs := []capJob{sdr, reserved4K}
+
+		if claims("b", nodes, jobs, sdr) {
+			t.Error("healthy worker b claimed older live-sdr-hd, leaving newer reserved live-tonemap-4k on slow worker a")
+		}
+		if !claims("a", nodes, jobs, sdr) {
+			t.Error("worker a did not claim older live-sdr-hd while healthy worker b holds newer reserved 4K")
+		}
+	})
+
+	t.Run("cautious-first applies only to reserved jobs, not unreserved queued jobs", func(t *testing.T) {
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.5), classNode("b", 4, 4, nil)}
+		unreserved4K := toneMap4K(1)
+		unreserved4K.Spec = "hdr4k"
+		sdr := capJob{ID: 2, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+
+		if got := judge(nodes, []capJob{unreserved4K}, sdr); got.Reason != "" || !slices.Equal(got.Workers, []string{"b"}) {
+			t.Errorf("judge(sdr) beside unreserved queued 4K = %+v, want admitted on worker b", got)
+		}
+	})
+
+	t.Run("claimOthers places reservations cautiously on the healthy worker", func(t *testing.T) {
+		nodes := []capNode{rehearsed(classNode("a", 4, 4, nil), 0.5), classNode("b", 4, 4, nil)}
+		reserved4K := toneMap4K(1)
+		reserved4K.Spec, reserved4K.Reserved = "hdr4k", true
+		queued := capJob{ID: 2, Spec: "other", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		others := (&Worker{ID: "a"}).claimOthers(nodes, []capJob{reserved4K, queued}, queued, true, true)
+		if others.free["b"] >= 1.4 {
+			t.Errorf("claimOthers left %g free on healthy worker b; expected reserved 4K on b", others.free["b"])
+		}
+		if others.free["a"] < 4-coresSlack {
+			t.Errorf("claimOthers used cores on slow worker a (free=%g); expected reserved 4K on healthy worker b", others.free["a"])
+		}
+	})
 }

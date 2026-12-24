@@ -135,14 +135,20 @@ func helperFits(nodes []capNode, jobs []capJob, wanted capJob, barred map[string
 		if j.Worker != "" || j.Prepare || !keep(j) {
 			continue
 		}
-		var worker string
-		var ok bool
-		if j.Helper && j.Spec == wanted.Spec {
-			worker, ok = l.placeOff(j, barred)
-		} else {
-			worker, ok = l.place(j)
+		var placed []string
+		switch {
+		case j.Reserved:
+			placed = l.placeReserved(jobs, j)
+		case j.Helper && j.Spec == wanted.Spec:
+			if worker, ok := l.placeOff(j, barred); ok {
+				placed = []string{worker}
+			}
+		default:
+			if worker, ok := l.place(j); ok {
+				placed = []string{worker}
+			}
 		}
-		if ok {
+		for _, worker := range placed {
 			used[worker] = true
 		}
 	}

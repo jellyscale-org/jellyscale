@@ -23,9 +23,12 @@ import (
 // ffmpeg holds the whole frame and filter state. A queued job that fits on one worker counts on the worker with the most
 // cores free; a queued shareable job that fits only on a pair reserves its
 // 0.65 share once on each of the two workers it will use. An unreserved job
-// no worker could claim reserves no share; a reserved job reserves its pair
-// (preemptible helpers blocking it are cancelled at promotion), or a lone
-// host share where a blocker it counts leaves no pair.
+// no worker could claim reserves no share; a reserved job tries cautious
+// placement first (whole or pair, so rehearsals and unproven starts keep it
+// off a slow worker without stranding it on a lone share), falling back to
+// uncautious placement for its pair (preemptible helpers blocking it are
+// cancelled at promotion) or a lone host share where a blocker it counts
+// leaves no pair.
 const (
 	// copyBound is how many copies one worker holds, whatever they cost: a copy
 	// takes almost no cores but still reads, remuxes and writes a stream.
@@ -656,12 +659,18 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 	return l
 }
 
-// waiverApplies reports whether job's replacement baseline may apply on worker
-// right now: only when job carries a baseline for an unchanged worker and that
-// worker holds no other counted work, so a replacement or its helper can never
-// use the waiver to over-commit a worker running another viewer's job.
+// waiverAppliesFor reports whether job's replacement baseline may apply when
+// a worker holds used cores: only when job carries a baseline for an unchanged
+// worker and that worker holds no other counted work, so a replacement or its
+// helper can never use the waiver to over-commit a worker running another
+// viewer's job.
+func (l *ledger) waiverAppliesFor(used float64, job capJob) bool {
+	return !job.Prepare && job.Admitted != nil && used <= coresSlack
+}
+
+// waiverApplies is waiverAppliesFor against this ledger's held cores for worker.
 func (l *ledger) waiverApplies(worker string, job capJob) bool {
-	return !job.Prepare && job.Admitted != nil && l.used[worker] <= coresSlack
+	return l.waiverAppliesFor(l.used[worker], job)
 }
 
 // realNeed is the real cores a running or reserved job consumes on worker,
@@ -776,7 +785,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 	n := l.byID[worker]
 	empty := r.used <= coresSlack
 	loaded := r.busy > r.copies
-	useWaiver := waiver && empty && !job.Prepare && job.Admitted != nil
+	useWaiver := waiver && l.waiverAppliesFor(r.used, job)
 	need := l.realNeed(worker, job)
 	if useWaiver {
 		need = l.emptyNeed(worker, job)
@@ -802,7 +811,7 @@ func (l *ledger) headroom(worker string, job capJob) float64 {
 // ledger, no further than an unproven start is held to once a job that is no copy runs beside it. empty says the worker
 // runs nothing, loaded that it runs such a job.
 func (l *ledger) limit(worker string, job capJob, empty, loaded bool) float64 {
-	return l.limitWith(worker, job, empty, loaded, empty && !job.Prepare && job.Admitted != nil)
+	return l.limitWith(worker, job, empty, loaded, l.waiverAppliesFor(l.used[worker], job))
 }
 
 func (l *ledger) limitWith(worker string, job capJob, empty, loaded, useWaiver bool) float64 {
@@ -857,59 +866,70 @@ func (l *ledger) placeOff(job capJob, barred map[string]bool) (string, bool) {
 // two workers it will use, so a newcomer sees both shares taken. An
 // unreserved job no worker could claim now (its pair blocked by the jobs
 // running) reserves no helper share, so it cannot refuse a play that fits
-// the free room; a reserved job reserves its pair — or its lone host share
-// where a blocker this ledger counts leaves no pair — because the
-// preemptible helpers blocking it are cancelled when its first media
-// request promotes it. Queued reservations try cautious placement first so a
-// rehearsal or unproven-start doubt does not leave them on a slow worker,
-// falling back to uncautious placement so no admitted reservation is dropped.
+// the free room; a reserved job tries cautious placement first (whole or pair,
+// never a lone share under doubt) and falls back to uncautious placement (pair
+// or lone host share) so no admitted reservation is dropped or stranded.
 func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 	for _, job := range jobs {
 		if job.Worker != "" || !keep(job) {
 			continue
 		}
-		if job.Reserved && !l.cautious {
-			l.cautious = true
-			placed := l.placeQueuedJob(jobs, job)
-			l.cautious = false
-			if placed {
-				continue
-			}
+		if job.Reserved {
+			l.placeReserved(jobs, job)
+			continue
 		}
 		l.placeQueuedJob(jobs, job)
 	}
 }
 
-func (l *ledger) placeQueuedJob(jobs []capJob, job capJob) bool {
-	if _, ok := l.place(job); ok {
-		return true
+// placeReserved places a queued reservation cautious-first (accepting only a
+// whole placement or a pair under doubt so a lone share never strands it) and
+// falls back to uncautious placement when no cautious placement fits. Returns
+// the workers that took the reservation.
+func (l *ledger) placeReserved(jobs []capJob, job capJob) []string {
+	if !l.cautious {
+		l.cautious = true
+		placed := l.placeQueuedJob(jobs, job)
+		l.cautious = false
+		if len(placed) > 0 {
+			return placed
+		}
+	}
+	return l.placeQueuedJob(jobs, job)
+}
+
+func (l *ledger) placeQueuedJob(jobs []capJob, job capJob) []string {
+	if worker, ok := l.place(job); ok {
+		return []string{worker}
 	}
 	if !job.shareable() || job.Helper {
-		return false
+		return nil
 	}
 	// A reserved job is already a Play's promise: it reserves its pair, or a
 	// lone host share where a blocker this ledger counts leaves no pair,
-	// regardless of the preemptible helpers beside it. An unreserved job only
+	// regardless of the preemptible helpers beside it. Under a cautious pass
+	// only a whole placement or pair counts, so a lone share never suppresses
+	// the uncautious fallback and strands the play. An unreserved job only
 	// reserves when a worker could claim it now.
 	if !job.Reserved && !l.claimable(jobs, job) {
-		return false
+		return nil
 	}
 	share, helper := sharedPair(job)
 	if host, partner, ok := l.pair(job); ok {
 		l.take(host, share)
 		l.take(partner, helper)
-		return true
+		return []string{host, partner}
 	}
-	// No pair on this ledger. Count a lone share for a reserved job, whose
-	// host room promotion depends on, and for a play already running shared: a
-	// distinct worker holds a same-spec helper this ledger counts, which the
-	// claim rule excludes beside the host, so the host can still claim its
-	// share. An unreserved job with neither only blocks free room.
-	if host := l.bestFit(share, nil); host != "" && (job.Reserved || l.countsSameSpecHelper(jobs, share, host)) {
+	// No pair on this ledger. Count a lone share (only outside a cautious pass)
+	// for a reserved job, whose host room promotion depends on, and for a play
+	// already running shared: a distinct worker holds a same-spec helper this
+	// ledger counts, which the claim rule excludes beside the host, so the host
+	// can still claim its share. An unreserved job with neither only blocks free room.
+	if host := l.bestFit(share, nil); host != "" && !l.cautious && (job.Reserved || l.countsSameSpecHelper(jobs, share, host)) {
 		l.take(host, share)
-		return true
+		return []string{host}
 	}
-	return false
+	return nil
 }
 
 // claimable says whether some worker could claim the unreserved queued job,
@@ -919,7 +939,6 @@ func (l *ledger) placeQueuedJob(jobs []capJob, job capJob) bool {
 // through the claim rule.
 func (l *ledger) claimable(jobs []capJob, queued capJob) bool {
 	claim := newLedger(l.nodes, jobs, func(j capJob) bool { return l.countsForClaim(j, queued) })
-	claim.cautious = l.cautious
 	if slices.ContainsFunc(l.nodes, func(n capNode) bool { return claim.fits(n.ID, queued) }) {
 		return true // A worker holds it alone.
 	}
