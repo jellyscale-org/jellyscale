@@ -86,31 +86,28 @@ func TestTheScalingSignalRisesForAViewerWhoWaitsBeforeItsPlaybackEnds(t *testing
 }
 
 // workersAskedFor is how many workers more the autoscaler's query asks for
-// because of the playback: its answer less its answer with the playback ended
-// inside a rolled-back transaction, so both reads share one transaction clock.
+// because of the playback: its answer less its answer with the playback left
+// out. One statement reads both from a single snapshot and clock with no row
+// locks, so concurrent live reports cannot race the check.
 func (deploy *rig) workersAskedFor(playbackID string) float64 {
 	deploy.t.Helper()
 	query := autoscalingQuery(deploy.t)
 	conn := servertest.Connect(deploy.t, deploy.db.Name)
 	defer conn.Close(context.Background())
 	ctx := context.Background()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		deploy.t.Fatalf("begin scaling signal check: %v", err)
+	var viewDef string
+	if err := conn.QueryRow(ctx, `SELECT pg_get_viewdef('worker_scale_demand'::regclass)`).Scan(&viewDef); err != nil {
+		deploy.t.Fatalf("read worker_scale_demand definition: %v", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM playbacks WHERE id = $1::uuid FOR UPDATE`, playbackID); err != nil {
-		deploy.t.Fatalf("lock playback row: %v", err)
+	viewDef = strings.TrimSuffix(strings.TrimSpace(viewDef), ";")
+	const head = "WITH worker_cores AS"
+	if !strings.HasPrefix(viewDef, head) {
+		deploy.t.Fatalf("worker_scale_demand definition starts %.40q, want %q", viewDef, head)
 	}
+	without := "WITH playbacks AS (SELECT * FROM public.playbacks WHERE id <> $1::uuid), worker_cores AS" + strings.TrimPrefix(viewDef, head)
 	var with, left float64
-	if err := tx.QueryRow(ctx, query).Scan(&with); err != nil {
+	if err := conn.QueryRow(ctx, "SELECT ("+query+"), ("+without+")", playbackID).Scan(&with, &left); err != nil {
 		deploy.t.Fatalf("the autoscaling query: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = now() WHERE id = $1::uuid AND ended_at IS NULL`, playbackID); err != nil {
-		deploy.t.Fatalf("hide playback row: %v", err)
-	}
-	if err := tx.QueryRow(ctx, query).Scan(&left); err != nil {
-		deploy.t.Fatalf("the autoscaling query without playback: %v", err)
 	}
 	return with - left
 }

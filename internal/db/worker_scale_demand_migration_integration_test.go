@@ -24,8 +24,21 @@ func TestWorkerScaleDemandMigrationIsAdditive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(admin.Close)
 	const name = "worker_scale_demand_upgrade"
+	// Create jellyscale_scaler before the migration runs so we verify the
+	// conditional grant. Register cleanup before database cleanup (LIFO) so
+	// the database and its grants are dropped before the role.
+	var createdRole bool
+	if err := admin.QueryRow(ctx, "SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'jellyscale_scaler')").Scan(&createdRole); err != nil {
+		t.Fatal(err)
+	}
+	if createdRole {
+		if _, err := admin.Exec(ctx, "CREATE ROLE jellyscale_scaler LOGIN"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { admin.Exec(context.Background(), "DROP ROLE IF EXISTS jellyscale_scaler") }) //nolint:errcheck
+	}
 	for _, statement := range []string{"DROP DATABASE IF EXISTS " + name, "CREATE DATABASE " + name} {
 		if _, err := admin.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
@@ -86,6 +99,13 @@ func TestWorkerScaleDemandMigrationIsAdditive(t *testing.T) {
 	}
 	if desired != 2 {
 		t.Errorf("empty database desired_workers = %v, want 2", desired)
+	}
+	var granted bool
+	if err := pool.QueryRow(ctx, "SELECT has_table_privilege('jellyscale_scaler', 'worker_scale_demand', 'SELECT')").Scan(&granted); err != nil {
+		t.Fatalf("check conditional grant: %v", err)
+	}
+	if !granted {
+		t.Error("migration did not grant SELECT on worker_scale_demand to existing jellyscale_scaler role")
 	}
 	migrationSource = older
 	if old, err := openDSN(ctx, address.String()); err != nil {

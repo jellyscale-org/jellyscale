@@ -211,18 +211,23 @@ func TestWorkerScaleDemandSignals(t *testing.T) {
 		},
 	}
 
+	if _, err := pool.Exec(ctx, `TRUNCATE transcode_jobs, transcode_nodes, playbacks, transcode_viewers, spec_generations, playback_failures`); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := pool.Exec(ctx, `TRUNCATE transcode_jobs, transcode_nodes, playbacks, transcode_viewers, spec_generations, playback_failures`); err != nil {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
 				t.Fatal(err)
 			}
+			defer tx.Rollback(ctx) //nolint:errcheck
 			if tc.setup != "" {
-				if _, err := pool.Exec(ctx, tc.setup); err != nil {
+				if _, err := tx.Exec(ctx, tc.setup); err != nil {
 					t.Fatalf("setup: %v", err)
 				}
 			}
 			var got float64
-			if err := pool.QueryRow(ctx, query).Scan(&got); err != nil {
+			if err := tx.QueryRow(ctx, query).Scan(&got); err != nil {
 				t.Fatalf("query: %v", err)
 			}
 			if int(got) != tc.want {

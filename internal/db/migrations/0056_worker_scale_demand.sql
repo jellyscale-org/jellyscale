@@ -4,6 +4,10 @@
 -- (security_invoker false) let jellyscale_scaler read desired_workers without
 -- direct table or column grants on the underlying tables.
 --
+-- Future changes must use CREATE OR REPLACE VIEW so existing grants persist;
+-- never DROP VIEW without re-granting SELECT to jellyscale_scaler when the
+-- role exists.
+--
 -- Additive and forward-only; minimum_revision is not raised.
 CREATE OR REPLACE VIEW worker_scale_demand AS
 WITH worker_cores AS (
@@ -12,6 +16,8 @@ WITH worker_cores AS (
   WHERE seen_at > now() - interval '10 seconds' AND (slots > 0 OR cores > 0)
 ), demand AS (
   SELECT
+    -- 4.8 is the highest measured 4K CPU price for legacy rows without stored cost.
+    -- Prepared rendition jobs are excluded because they wait for spare room.
     (SELECT COALESCE(SUM(COALESCE(cost::float8, 4.8)), 0) FROM transcode_jobs
       WHERE NOT prepare AND ((state = 'queued' AND created_at > now() - interval '6 seconds')
         OR (state = 'running' AND lease_expires_at > now())))
@@ -33,3 +39,9 @@ WITH worker_cores AS (
 )
 SELECT 2 + CEIL(demand.cores / (SELECT cores FROM worker_cores)) AS desired_workers
 FROM demand;
+
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'jellyscale_scaler') THEN
+    GRANT SELECT ON worker_scale_demand TO jellyscale_scaler;
+  END IF;
+END $$;
