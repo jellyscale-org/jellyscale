@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/spec"
 )
 
 // materialGainPixels is the minimum pixel-area multiple (2x linear = 4x area)
@@ -64,13 +65,16 @@ func deliveredBy(device Device, each candidate) delivered {
 		upscaled:        upscaled,
 		sourceCodec:     sourceCodec,
 		sourceBitRate:   sourceBitRate,
-		audio:           audioDelivered(each),
+		audio:           audioDelivered(device, each),
 		audioHintMet:    each.hintAudio,
 		subtitleHintMet: each.hintSubtitle,
 	}
 }
 
-func audioDelivered(each candidate) audioQuality {
+func audioDelivered(device Device, each candidate) audioQuality {
+	if each.hintAudio {
+		return unhintedAudioDelivered(device, each)
+	}
 	if each.conversion == nil {
 		track, ok := each.picks.sound(each.version)
 		if !ok || track.ID == "" {
@@ -90,6 +94,50 @@ func audioDelivered(each candidate) audioQuality {
 		return audioQuality{present: true, channels: track.Channels, tier: audioTierOf(track)}
 	}
 	return audioQuality{present: true, channels: sent.Channels, tier: audioLossy}
+}
+
+// unhintedAudioDelivered evaluates the audio quality the unhinted Play would
+// deliver so a soft language hint never alters degradesAudio (leaving
+// preserves-language as the sole hint veto).
+func unhintedAudioDelivered(device Device, each candidate) audioQuality {
+	if each.conversion == nil {
+		played, ok := defaultAudio(each.version)
+		if !defaultSkipOriginal(device, each.version) {
+			if orig, hasOrig := originalAudio(each.version); hasOrig && orig.ID != played.ID {
+				if playable, hasPlayable := fileOriginalAudio(device, each.version, played.ID, orig); hasPlayable {
+					played, ok = playable, true
+				}
+			}
+		}
+		if !ok || played.ID == "" {
+			return audioQuality{}
+		}
+		return audioQuality{present: true, channels: played.Channels, tier: audioTierOf(played)}
+	}
+	unhinted := trackPicks{skipOriginal: defaultSkipOriginal(device, each.version)}
+	source := spec.Source{Streams: each.copy.Reading.Streams()}
+	capWidth := 0
+	if each.conversion.reencoded && slices.Contains(each.conversion.why, "data-cap") {
+		capWidth = max(each.conversion.picture.Width, 1)
+	}
+	if each.conversion.reencoded && (each.conversion.prepared || capWidth > 0) {
+		track, _, has := selectedAudio(each.version, each.copy, unhinted, source.DefaultAudio())
+		if !has || track.ID == "" {
+			return audioQuality{silent: true}
+		}
+		if each.conversion.prepared && each.conversion.made.AudioCopy != "" {
+			return audioQuality{present: true, channels: track.Channels, tier: audioTierOf(track)}
+		}
+		return audioQuality{present: true, channels: min(track.Channels, convertedAudioChannels), tier: audioLossy}
+	}
+	choice := device.soundToSend(each.version, each.copy, unhinted, source.DefaultAudio(), capWidth)
+	if choice.track.ID == "" {
+		return audioQuality{silent: true}
+	}
+	if choice.copied && capWidth == 0 {
+		return audioQuality{present: true, channels: choice.track.Channels, tier: audioTierOf(choice.track)}
+	}
+	return audioQuality{present: true, channels: choice.encodeChannels, tier: audioLossy}
 }
 
 func isImmersiveAudio(track collection.Track) bool {

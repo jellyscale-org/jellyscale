@@ -204,10 +204,6 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		}
 		if each.webVTT == nil {
 			each.offerWebVTT()
-			if each.refusal == TrackUnavailable && each.hintSubtitle && request.SubtitleTrackID == nil {
-				each.refusal = ""
-				each.clearHintSubtitle()
-			}
 		}
 		return true, nil
 	case fileFits:

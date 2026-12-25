@@ -465,11 +465,15 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 	if err != nil {
 		return err
 	}
-	if converted == nil && hinted.hintAudio && request.AudioTrackID == nil {
-		hinted.clearHintAudio()
-		converted, fallbacks, err = service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, hinted.picks, request.MaxBitrate)
+	if converted != nil && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
+		fallback := hinted
+		fallback.clearHintAudio()
+		plain, plainFallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, fallback.picks, request.MaxBitrate)
 		if err != nil {
 			return err
+		}
+		if plain != nil && plain.prepared {
+			hinted, converted, fallbacks = fallback, plain, plainFallbacks
 		}
 	}
 	if converted == nil {
@@ -494,10 +498,6 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 	applyReencodeAudio(request, each)
 	if each.webVTT == nil {
 		each.offerWebVTT()
-		if each.refusal == TrackUnavailable && each.hintSubtitle && request.SubtitleTrackID == nil {
-			each.refusal = ""
-			each.clearHintSubtitle()
-		}
 	}
 	return nil
 }
@@ -685,7 +685,9 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		if each.hintAudio && request.AudioTrackID == nil {
 			// A soft audio hint must never refuse Play: retry with the default track.
 			each.clearHintAudio()
-			each.picks.skipOriginal = !shouldUseOriginal(request, each.version)
+			if request.MaxBitrate == 0 {
+				each.picks.skipOriginal = defaultSkipOriginal(device, each.version)
+			}
 			fallbackConv, err := service.converts(ctx, device, each.version, each.copy, each.picks)
 			if err != nil {
 				return err
@@ -800,12 +802,16 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 	if err != nil {
 		return err
 	}
-	if !matchesChosenRendition(converted, *chosen) && hinted.hintAudio && request.AudioTrackID == nil {
-		hinted.clearHintAudio()
-		converted, err = service.reencodes(ctx, who, request.Device, each.version, each.copy, hinted.picks,
+	if matchesChosenRendition(converted, *chosen) && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
+		fallback := hinted
+		fallback.clearHintAudio()
+		plain, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, fallback.picks,
 			chosen.box.Width, chosen.box.Height, request.MaxBitrate, true, target)
 		if err != nil {
 			return err
+		}
+		if matchesChosenRendition(plain, *chosen) && plain.prepared {
+			hinted, converted = fallback, plain
 		}
 	}
 	if !matchesChosenRendition(converted, *chosen) {
@@ -824,10 +830,6 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 	}
 	if each.webVTT == nil {
 		each.offerWebVTT()
-		if each.refusal == TrackUnavailable && each.hintSubtitle && request.SubtitleTrackID == nil {
-			each.refusal = ""
-			each.clearHintSubtitle()
-		}
 	}
 	return nil
 }
