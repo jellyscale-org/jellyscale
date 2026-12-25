@@ -734,8 +734,8 @@ func TestDefaultAudioOnlyPlayerPreservesPreferredLanguageOnUntouchedCopy(t *test
 	if started.VersionID != keptID || started.Delivery != "file" {
 		t.Fatalf("with hint: chose %s (%s), want untouched %s (file)", started.VersionID, started.Delivery, keptID)
 	}
-	if started.SelectedAudioTrackID != "" {
-		t.Errorf("default-audio-only player should not switch/report selectedAudioTrackId, got %q", started.SelectedAudioTrackID)
+	if started.SelectedAudioTrackID != versions[0].Tracks[0].ID {
+		t.Errorf("default-audio-only player matching hint should report default selectedAudioTrackId %q, got %q", versions[0].Tracks[0].ID, started.SelectedAudioTrackID)
 	}
 	explained, _ := keptExplanation(t, pool, started.ID)
 	if explained.Delivery == nil || explained.Delivery.Ranked != "preserves-language" {

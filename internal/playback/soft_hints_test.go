@@ -242,8 +242,8 @@ func TestASoftHintNeverNamesATrackTheCheckedCopyLacks(t *testing.T) {
 	}
 }
 
-// Hints are ignored on a refused candidate and under a data cap, and honored
-// on a converted candidate without refusing Play.
+// Hints are ignored on a refused candidate, and honored on both converted and
+// capped candidates without refusing Play.
 func TestASoftHintNeverStartsAConversion(t *testing.T) {
 	for _, item := range []struct {
 		name      string
@@ -255,7 +255,7 @@ func TestASoftHintNeverStartsAConversion(t *testing.T) {
 	}{
 		{"a refused candidate", DeviceCannotPlay, 0, false, "", ""},
 		{"a converted candidate", "", 0, true, "list.1", "list.3"},
-		{"a capped Play", "", 1000000, false, "", ""},
+		{"a capped Play", "", 1000000, false, "list.1", "list.3"},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			request, each := softFixture()
@@ -480,4 +480,143 @@ func TestHintSubtitleRanking(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Every honored audio hint names selectedAudioTrackId, including when the
+// matched track is the container's default (for both choosesAudio true and
+// false), while special default tracks (commentary / audio description) are
+// never hinted.
+func TestHonoredDefaultAudioHintReportsSelectedTrackID(t *testing.T) {
+	for _, choosesAudio := range []bool{true, false} {
+		name := "choosesAudio=true"
+		if !choosesAudio {
+			name = "choosesAudio=false"
+		}
+		t.Run(name, func(t *testing.T) {
+			request, each := softFixture()
+			request.Device.File.ChoosesAudio = choosesAudio
+			request.PreferredAudioLanguage = "eng"
+			softPicks(request, &each)
+			if !each.hintAudio {
+				t.Fatalf("expected hintAudio=true when default eng track matches")
+			}
+			started := answer(request, each, nil, 0)
+			if started.SelectedAudioTrackID != "list.0" {
+				t.Errorf("SelectedAudioTrackID = %q, want default list.0", started.SelectedAudioTrackID)
+			}
+		})
+	}
+	t.Run("commentary default is not hinted on choosesAudio=false", func(t *testing.T) {
+		request, each := softFixture()
+		request.Device.File.ChoosesAudio = false
+		each.version.Tracks[0].Commentary = true
+		request.PreferredAudioLanguage = "eng"
+		softPicks(request, &each)
+		if each.hintAudio {
+			t.Fatalf("expected hintAudio=false for commentary default track")
+		}
+		if started := answer(request, each, nil, 0); started.SelectedAudioTrackID != "" {
+			t.Errorf("SelectedAudioTrackID = %q, want empty for commentary default", started.SelectedAudioTrackID)
+		}
+	})
+}
+
+// Under a data cap, softPicksConverted honors preferredAudioLanguage (even when
+// it matches the default track or beats a marked original) and
+// preferredSubtitleLanguage, while explicit picks win.
+func TestCappedSoftHintsAndOriginalPrecedence(t *testing.T) {
+	t.Run("capped default match reports SelectedAudioTrackID", func(t *testing.T) {
+		request, version, found := originalFixture()
+		request.MaxBitrate = 4_000_000
+		request.PreferredAudioLanguage = "eng"
+		request.Device.File.ChoosesAudio = false
+		each := assess(request, version, []collection.Copy{found})
+		if !each.picks.skipOriginal {
+			t.Fatalf("expected skipOriginal=true when preferredAudioLanguage matches eng")
+		}
+		softPicks(request, &each)
+		started := answer(request, each, nil, 0)
+		if started.SelectedAudioTrackID != "list.0" {
+			t.Errorf("capped default-only SelectedAudioTrackID = %q, want list.0", started.SelectedAudioTrackID)
+		}
+	})
+
+	t.Run("capped converted honors non-default audio and skips marked original", func(t *testing.T) {
+		request, version, found := originalFixture()
+		isDub := false
+		version.Tracks = append(version.Tracks, collection.Track{
+			ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub,
+		})
+		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+			Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub,
+		})
+		request.MaxBitrate = 4_000_000
+		request.PreferredAudioLanguage = "fra"
+		each := assess(request, version, []collection.Copy{found})
+		each.conversion = &conversion{reencoded: true, soundID: "list.3"}
+		softPicks(request, &each)
+		if each.picks.audio.ID != "list.3" || !each.hintAudio {
+			t.Fatalf("got audio=%q hintAudio=%v, want list.3 (true)", each.picks.audio.ID, each.hintAudio)
+		}
+		started := answer(request, each, nil, 0)
+		if started.SelectedAudioTrackID != "list.3" {
+			t.Errorf("SelectedAudioTrackID = %q, want fra list.3 over original jpn", started.SelectedAudioTrackID)
+		}
+	})
+
+	t.Run("explicit pick wins over hint under a cap", func(t *testing.T) {
+		request, version, found := originalFixture()
+		explicit := "list.0"
+		request.AudioTrackID = &explicit
+		request.MaxBitrate = 4_000_000
+		request.PreferredAudioLanguage = "jpn"
+		each := assess(request, version, []collection.Copy{found})
+		softPicks(request, &each)
+		if each.picks.audio.ID != "list.0" || each.hintAudio {
+			t.Fatalf("got audio=%q hintAudio=%v, want explicit list.0 (false)", each.picks.audio.ID, each.hintAudio)
+		}
+	})
+}
+
+// Under a cap, a hinted unrated track steps down to stereo AAC when allowed,
+// and otherwise returns nil so keeps() falls back to the unhinted track rather
+// than forcing a re-encode.
+func TestKeepsFallsBackWhenHintedAudioExceedsCap(t *testing.T) {
+	eng := collection.Track{ID: "t.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}
+	fra := collection.Track{ID: "t.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "fra"}
+	version, found, source := soundFixture(eng, fra)
+	found.Container = "mkv"
+	found.Keyframes = source.Keyframes
+	found.VideoEndTicks = source.VideoEnd
+	// Exact peak where video (8 Mbps) + stereo AAC (192 kbps) * 1.25 = 10,240,000 fits,
+	// while unrated fra copied as-is falls back to peak.Bps (20 Mbps).
+	found.Peak = media.Peak{Bps: 20_000_000, VideoBps: 8_000_000, Exact: true, InitBytes: 100}
+	source.Streams[1].BitRate = 192_000
+	source.Streams[2].BitRate = 0
+	device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"aac", 2})
+	device.File = FileCapability{Containers: []string{"mkv"}}
+	cut := cutOf(t, source)
+	ask := capAsk{maxBitrate: 10_240_000, capWidth: 1280, peak: found.Peak}
+	hintedPick := trackPicks{audio: fra, audioIndex: 2}
+	if got, err := cut.under(device, version, found, hintedPick, ask); err != nil || got == nil || got.sound.Sent != "converted" || got.soundID != "t.1" {
+		t.Fatalf("expected hinted fra to step down to stereo AAC under cap, got %+v err=%v", got, err)
+	}
+	noAAC := soundDevice(AudioCapability{"eac3", 6})
+	if got, err := cut.under(noAAC, version, found, hintedPick, ask); err != nil || got != nil {
+		t.Fatalf("expected unrated fra without AAC step-down to return nil, got %+v err=%v", got, err)
+	}
+}
+
+// softPicksConverted still offers WebVTT for a matching subtitle hint when the
+// direct-play candidate carried DeviceCannotPlay (as capped HLS copy and
+// capped re-encode do for incompatible containers).
+func TestSoftPicksConvertedOffersWebVTTDespiteDirectPlayRefusal(t *testing.T) {
+	request, each := softFixture()
+	each.refusal = DeviceCannotPlay
+	request.PreferredSubtitleLanguage = "fra"
+	softPicksConverted(request, &each)
+	if each.picks.subtitle.ID != "list.4" || !each.hintSubtitle || !each.hintWebVTT || each.webVTT == nil || *each.webVTT != 4 {
+		t.Fatalf("got subtitle=%q hintSub=%v hintWebVTT=%v webVTT=%v, want list.4 offered via WebVTT",
+			each.picks.subtitle.ID, each.hintSubtitle, each.hintWebVTT, each.webVTT)
+	}
 }

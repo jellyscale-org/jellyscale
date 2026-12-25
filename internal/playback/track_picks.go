@@ -197,15 +197,16 @@ func selectedAudio(version collection.Version, found collection.Copy, picks trac
 }
 
 // softPicks applies a preference to a version that plays as it is or converted
-// (including re-encoded playbacks). Each kind is guarded by its own explicit
-// pick and checked on its own, so one hint that cannot bind never drops the
-// other. It chooses only a declared track the device can have, and the answer
-// names it as the honored track. Anything else keeps the default: a hint never
-// refuses Play and never starts a picture conversion. A subtitle hint may be
-// delivered as WebVTT, as an explicit pick is, but worker liveness is checked
-// only once, on the chosen version.
+// (including capped and re-encoded playbacks). Each kind is guarded by its own
+// explicit pick and checked on its own, so one hint that cannot bind never
+// drops the other. It chooses only a declared track the device can have, and
+// the answer names it as the honored track (including when it is the container
+// default). Anything else keeps the default: a hint never refuses Play and
+// never starts a picture conversion. A subtitle hint may be delivered as
+// WebVTT, as an explicit pick is, but worker liveness is checked only once, on
+// the chosen version.
 func softPicks(request Request, each *candidate) {
-	if each.refusal != "" || request.MaxBitrate > 0 ||
+	if each.refusal != "" ||
 		(request.PreferredAudioLanguage == "" && request.PreferredSubtitleLanguage == "") {
 		return
 	}
@@ -214,8 +215,8 @@ func softPicks(request Request, each *candidate) {
 		return
 	}
 	trial := *each
-	played, _ := defaultAudio(trial.version)
-	if request.AudioTrackID == nil && !request.Device.File.ChoosesAudio {
+	played, hasDefault := defaultAudio(trial.version)
+	if request.AudioTrackID == nil && !request.Device.File.ChoosesAudio && hasDefault && !specialSound(played) {
 		_, trial.hintAudio = languagePriority(played, request.PreferredAudioLanguage)
 	}
 	if request.AudioTrackID == nil && request.Device.File.ChoosesAudio && request.PreferredAudioLanguage != "" {
@@ -237,6 +238,7 @@ func softPicks(request Request, each *candidate) {
 				trial.hintSubtitle = true
 				if webVTT {
 					offered := trial
+					offered.refusal = ""
 					offered.offerWebVTT()
 					if offered.refusal == "" {
 						trial = offered
@@ -274,6 +276,7 @@ func softPicksConverted(request Request, each *candidate) {
 				trial.hintSubtitle = true
 				if webVTT {
 					offered := trial
+					offered.refusal = ""
 					offered.offerWebVTT()
 					if offered.refusal == "" {
 						trial = offered
@@ -548,6 +551,14 @@ func (each *candidate) offerWebVTT() {
 	}
 	track := each.picks.subtitleStream
 	each.webVTT = &track.Index
+}
+
+// clearHintAudio leaves a hint's audio unmet when it cannot be delivered
+// without refusing Play or forcing a re-encode.
+func (each *candidate) clearHintAudio() {
+	each.picks.audio = collection.Track{}
+	each.picks.audioIndex = 0
+	each.hintAudio = false
 }
 
 // clearHintSubtitle leaves a hint's subtitle unmet when its WebVTT cannot be
