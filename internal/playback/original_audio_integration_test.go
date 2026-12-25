@@ -83,6 +83,21 @@ func markedOriginalAC3(t *testing.T) []byte {
 		"-disposition:a:0", "default", "-disposition:a:1", "original")
 }
 
+// markedOriginalEngAC3 is a 2 s 320x180 H.264 MKV with English AC-3 (440 Hz) as
+// the default track, and Japanese AAC (880 Hz) marked original second.
+func markedOriginalEngAC3(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a:0", "ac3", "-c:a:1", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
+
 // markedOriginalAC3WithJPNAAC adds a non-original Japanese AAC (880 Hz) track.
 func markedOriginalAC3WithJPNAAC(t *testing.T) []byte {
 	t.Helper()
@@ -180,6 +195,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		"Marked No Index (2004).mkv":  markedOriginalNoIndex(t),
 		"Marked AV1 (2004).mkv":       markedOriginalAV1(t),
 		"Marked AC3 (2004).mkv":       markedOriginalAC3(t),
+		"Marked Eng AC3 (2004).mkv":   markedOriginalEngAC3(t),
 		"Marked AC3 Copy (2004).mkv":  markedOriginalAC3WithJPNAAC(t),
 		"Marked Comment (2004).mkv":   markedCommentaryOriginal(t),
 		"Unmarked Film (2004).mkv":    unmarkedDub(t),
@@ -234,6 +250,15 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 	for _, track := range ac3Ver.Tracks {
 		if track.Language == "jpn" {
 			ac3Jpn = track.ID
+		}
+	}
+
+	engAC3ID := deploy.filmID("Marked Eng AC3")
+	engAC3Ver := deploy.onlyVersion(engAC3ID)
+	var engAC3Track string
+	for _, track := range engAC3Ver.Tracks {
+		if track.Language == "eng" {
+			engAC3Track = track.ID
 		}
 	}
 
@@ -480,6 +505,54 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}), http.StatusCreated, &got)
 		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
 			t.Fatalf("AV1 under data cap with jpn hint = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+
+		// Default-only player where the English default is reported cannotPlay
+		// falls back to the Japanese original when eng is hinted.
+		engCannotPlay := with(noChooser, "cannotPlay", []map[string]any{
+			{"versionId": marked.ID, "trackId": engTrack},
+		})
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                markedID,
+			"device":                 engCannotPlay,
+			"preferredAudioLanguage": "eng",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "hls" || got.SelectedAudioTrackID != jpnTrack {
+			t.Fatalf("default-only with cannotPlay eng default = delivery %q selected %q, want hls with %q", got.Delivery, got.SelectedAudioTrackID, jpnTrack)
+		}
+		if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings < 700 {
+			t.Fatalf("default-only with cannotPlay eng default streamed wrong tone: %d positive crossings/s (want ~880 jpn)", crossings)
+		}
+	})
+
+	// Choosing player with English AC-3 default + Japanese AAC original, playing
+	// AAC only: hinting "eng" delivers English converted over HLS (never Direct
+	// Play Japanese), both uncapped, capped, and with renditionId="original".
+	t.Run("choosing player with unplayable default matching hint converts default over HLS", func(t *testing.T) {
+		aacOnly := with(phone(), "delivery", []string{"file", "hls"})
+		aacOnly = with(aacOnly, "audio", []map[string]any{{"codec": "aac", "maxChannels": 2}})
+		for _, tc := range []struct {
+			name  string
+			extra map[string]any
+		}{
+			{"uncapped", map[string]any{"preferredAudioLanguage": "eng"}},
+			{"capped", map[string]any{"preferredAudioLanguage": "eng", "maxBitrate": int64(20_000_000)}},
+			{"rendition original", map[string]any{"preferredAudioLanguage": "eng", "renditionId": "original"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := map[string]any{"titleId": engAC3ID, "device": aacOnly}
+				for k, v := range tc.extra {
+					req[k] = v
+				}
+				var got origPlayResp
+				deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+				if got.Delivery != "hls" || got.SelectedAudioTrackID != engAC3Track {
+					t.Fatalf("%s = delivery %q selected %q, want hls with %q", tc.name, got.Delivery, got.SelectedAudioTrackID, engAC3Track)
+				}
+				if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings > 600 {
+					t.Fatalf("%s streamed wrong tone: %d positive crossings/s (want ~440 eng)", tc.name, crossings)
+				}
+			})
 		}
 	})
 
