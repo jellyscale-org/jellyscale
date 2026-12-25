@@ -17,15 +17,18 @@ import (
 // left out as a zero value is.
 func TestATrackAnswersWhetherItsSoundIsOriginalOnlyWhenTheVersionSays(t *testing.T) {
 	for _, each := range []struct {
-		name  string
-		track collection.Track
-		said  bool
-		value bool
+		name   string
+		track  collection.Track
+		said   bool
+		value  bool
+		source string
 	}{
-		{"original by the file", collection.Track{Kind: "audio", Original: media.Ptr(true), OriginalSource: "file"}, true, true},
-		{"not original by the file", collection.Track{Kind: "audio", Original: media.Ptr(false), OriginalSource: "file"}, true, false},
-		{"nothing says", collection.Track{Kind: "audio", Codec: "aac"}, false, false},
-		{"a subtitle track", collection.Track{Kind: "subtitle", Codec: "subrip"}, false, false},
+		{"original by the file", collection.Track{Kind: "audio", Original: media.Ptr(true), OriginalSource: "file"}, true, true, "file"},
+		{"not original by the file", collection.Track{Kind: "audio", Original: media.Ptr(false), OriginalSource: "file"}, true, false, "file"},
+		{"original by the provider", collection.Track{Kind: "audio", Original: media.Ptr(true), OriginalSource: "provider"}, true, true, "provider"},
+		{"not original by the provider", collection.Track{Kind: "audio", Original: media.Ptr(false), OriginalSource: "provider"}, true, false, "provider"},
+		{"nothing says", collection.Track{Kind: "audio", Codec: "aac"}, false, false, ""},
+		{"a subtitle track", collection.Track{Kind: "subtitle", Codec: "subrip"}, false, false, ""},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			answer := JSONOf(t, trackOf(each.track))
@@ -34,8 +37,8 @@ func TestATrackAnswersWhetherItsSoundIsOriginalOnlyWhenTheVersionSays(t *testing
 			if hasOriginal != each.said || hasSource != each.said {
 				t.Fatalf("original present %v and its source present %v, want both %v: %v", hasOriginal, hasSource, each.said, answer)
 			}
-			if each.said && (original != each.value || source != "file") {
-				t.Errorf("the track says original %v from %v, want %v from file", original, source, each.value)
+			if each.said && (original != each.value || source != each.source) {
+				t.Errorf("the track says original %v from %v, want %v from %s", original, source, each.value, each.source)
 			}
 		})
 	}

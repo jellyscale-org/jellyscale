@@ -2,7 +2,16 @@
 
 package finding_test
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/testenv/servertest"
+)
 
 // threeSounds is a film of the container the extension names with three sound
 // tracks, written with the options given.
@@ -59,5 +68,79 @@ func TestAFilmsDetailsSayWhichSoundIsOriginalFromItsMatroskaFileOnly(t *testing.
 			t.Fatalf("%s has %d versions, want one", each.name, len(versions))
 		}
 		same(t, each.name+"'s sound tracks", whichSoundIsOriginal(t, versions[0]), each.want)
+	}
+}
+
+// getTitle falls back to cached provider originalLanguage when a film's file
+// leaves its audio tracks unmarked, matches nor/nob/nno and zho/cmn, keeps
+// ambiguous provider values ("xx", "cn") and untagged tracks unknown, never
+// overrides a file's own mark, and leaves track IDs unchanged.
+func TestGetTitleFallsBackToProviderOriginalLanguageForSilentFiles(t *testing.T) {
+	ctx := context.Background()
+	deploy := started(t)
+	deploy.putContent("Silent Lantern (2005).mkv", threeSounds(t, ".mkv",
+		"-metadata:s:a:0", "language=cmn", "-metadata:s:a:1", "language=eng", "-metadata:s:a:2", "language=und"))
+	deploy.putContent("Marked Lantern (2005).mkv", threeSounds(t, ".mkv",
+		"-disposition:a:0", "original",
+		"-metadata:s:a:0", "language=fra", "-metadata:s:a:1", "language=eng", "-metadata:s:a:2", "language=deu"))
+	deploy.putContent("Ambiguous Lantern (2005).mkv", threeSounds(t, ".mkv",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fra", "-metadata:s:a:2", "language=deu"))
+	deploy.scan()
+	deploy.awaitReading()
+
+	silentID := deploy.titleID("films", "Silent Lantern", "")
+	markedID := deploy.titleID("films", "Marked Lantern", "")
+	ambiguousID := deploy.titleID("films", "Ambiguous Lantern", "")
+	idsBefore := deploy.collectionTrackIDs(silentID)
+
+	host, port := servertest.PostgresAddress(t)
+	pool, err := pgxpool.New(ctx, fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable",
+		deploy.db.User, deploy.db.Password, host, port, deploy.db.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	for _, row := range []struct{ id, lang string }{
+		{silentID, "zho"},
+		{markedID, "eng"},
+		{ambiguousID, "xx"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO title_enrichment (item_id, provider, facts, fetched_at)
+			VALUES ($1::uuid, 'tmdb', jsonb_build_object('originalLanguage', $2::text), now())`, row.id, row.lang); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	providerTrue := `{"original":true,"originalSource":"provider"}`
+	providerFalse := `{"original":false,"originalSource":"provider"}`
+	fileTrue := `{"original":true,"originalSource":"file"}`
+	fileFalse := `{"original":false,"originalSource":"file"}`
+
+	for _, each := range []struct{ name, id, want string }{
+		{"Silent Lantern", silentID, "[" + providerTrue + "," + providerFalse + ",{}]"},
+		{"Marked Lantern", markedID, "[" + fileTrue + "," + fileFalse + "," + fileFalse + "]"},
+		{"Ambiguous Lantern (xx)", ambiguousID, "[{},{},{}]"},
+	} {
+		versions := objects(t, deploy.details(each.id), "versions")
+		if len(versions) != 1 {
+			t.Fatalf("%s has %d versions, want one", each.name, len(versions))
+		}
+		same(t, each.name+"'s sound tracks", whichSoundIsOriginal(t, versions[0]), each.want)
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE title_enrichment SET facts = '{"originalLanguage":"cn"}'::jsonb WHERE item_id = $1::uuid`, ambiguousID); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "Ambiguous Lantern (cn)", whichSoundIsOriginal(t, objects(t, deploy.details(ambiguousID), "versions")[0]), "[{},{},{}]")
+
+	idsAfter := deploy.collectionTrackIDs(silentID)
+	if len(idsAfter) != len(idsBefore) {
+		t.Fatalf("track ID versions changed: %v vs %v", idsAfter, idsBefore)
+	}
+	for versionID, before := range idsBefore {
+		if !slices.Equal(idsAfter[versionID], before) {
+			t.Errorf("version %s track IDs changed: got %v, want %v", versionID, idsAfter[versionID], before)
+		}
 	}
 }
