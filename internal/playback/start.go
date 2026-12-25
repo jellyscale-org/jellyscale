@@ -388,6 +388,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
 					// A soft audio hint must never refuse Play: retry with the default track.
 					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex, each.hintAudio = "", cause{}, collection.Track{}, 0, false
+					each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
 					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
 						each.clearHintSubtitle()
 					}
@@ -602,7 +603,8 @@ func (service *Service) withRendition(ctx context.Context, who Who, request Requ
 func (service *Service) originalRendition(ctx context.Context, request Request, each *candidate) error {
 	device := request.Device
 	played, _ := defaultAudio(each.version)
-	shown, plays := device.playsAsItIs(each.version, each.copy, each.picks.audio)
+	shown, fileWhy := device.fileFor(each.version, each.copy, each.picks)
+	plays := fileWhy == ""
 	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.picks.audio, played.ID) == ""
 	if plays && audioPlayable {
 		each.shown = shown
@@ -642,6 +644,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		if each.hintAudio && request.AudioTrackID == nil {
 			// A soft audio hint must never refuse Play: retry with the default track.
 			each.picks.audio, each.picks.audioIndex, each.hintAudio = collection.Track{}, 0, false
+			each.picks.skipOriginal = defaultSkipOriginal(device, each.version)
 			fallbackConv, err := service.converts(ctx, device, each.version, each.copy, each.picks)
 			if err != nil {
 				return err
@@ -699,6 +702,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		if each.hintAudio && request.AudioTrackID == nil {
 			// A soft audio hint must never refuse Play: retry with the default track.
 			each.picks.audio, each.picks.audioIndex, each.hintAudio = collection.Track{}, 0, false
+			each.picks.skipOriginal = defaultSkipOriginal(request.Device, each.version)
 			fallbackConv, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
 				chosen.box.Width, chosen.box.Height, 0, true, target)
 			if err != nil {
@@ -1128,7 +1132,7 @@ func lengthOf(version collection.Version) int64 {
 // picture as it is and the rest converted.
 func answer(request Request, chosen candidate, asked *Chosen, start int64) Started {
 	selectedAudioID := chosen.picks.audio.ID
-	if selectedAudioID == "" && chosen.conversion != nil && chosen.conversion.soundID != "" {
+	if selectedAudioID == "" && !chosen.picks.skipOriginal && chosen.conversion != nil && chosen.conversion.soundID != "" {
 		if orig, ok := originalAudio(chosen.version); ok {
 			played, _ := defaultAudio(chosen.version)
 			if orig.ID != played.ID {

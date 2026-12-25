@@ -2750,7 +2750,7 @@
               "string",
               "null"
             ],
-            "description": "null reports the whole version, whatever reason says: the server then stops sending it as it is or copying its picture. An audio track's id, as getTitle gives it, reports that track. For reason sound-did-not-start it is the track that played: for a stream, the answer's audio entry that is in-stream; for a file, its in-file entry that played, at its fileOrder, or the file's default when the player picks none. selectedAudioTrackId names it only when a pick or a preferred language did, so an app that does not know which track played must not send that reason with trackId null."
+            "description": "null reports the whole version, whatever reason says: the server then stops sending it as it is or copying its picture. An audio track's id, as getTitle gives it, reports that track. For reason sound-did-not-start it is the track that played: for a stream, the answer's audio entry that is in-stream; for a file, its in-file entry that played, at its fileOrder, or the file's default when the player picks none. selectedAudioTrackId names it when an explicit pick, an honored preferredAudioLanguage, or a non-default original audio track did, so an app that does not know which track played must not send that reason with trackId null."
           },
           "picture": {
             "type": "string",

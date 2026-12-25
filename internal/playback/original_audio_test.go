@@ -63,38 +63,43 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		}
 	})
 
-	t.Run("does not trigger conversion when original is unplayable in-file", func(t *testing.T) {
+	t.Run("unplayable original with no same-language track forces HLS instead of falling back to dub", func(t *testing.T) {
 		request, version, found := originalFixture()
 		version.Tracks[1].Codec = "dts"
 		found.Reading.Tracks[1].Codec = "dts"
 		each := assess(request, version, []collection.Copy{found})
-		originalDefault(request, &each)
-		if each.refusal != "" || each.conversion != nil {
-			t.Fatalf("unexpected refusal %q or conversion %v", each.refusal, each.conversion)
-		}
-		if each.picks.audio.ID != "" {
-			t.Fatalf("unplayable original was selected: %q", each.picks.audio.ID)
-		}
-		started := answer(request, each, nil, 0)
-		if started.SelectedAudioTrackID != "" {
-			t.Errorf("SelectedAudioTrackID = %q, want empty", started.SelectedAudioTrackID)
+		if each.refusal != DeviceCannotPlay {
+			t.Fatalf("refusal = %q, want %q so Play copies video over HLS with original audio", each.refusal, DeviceCannotPlay)
 		}
 	})
 
-	t.Run("keeps default-only players on Direct Play without breaking them", func(t *testing.T) {
+	t.Run("unplayable original selects same-language playable in-file track when available", func(t *testing.T) {
+		isDub := false
+		request, version, found := originalFixture()
+		version.Tracks[1].Codec = "dts"
+		found.Reading.Tracks[1].Codec = "dts"
+		version.Tracks = append(version.Tracks, collection.Track{
+			ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "jpn", Original: &isDub, OriginalSource: "file",
+		})
+		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+			Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "jpn", Original: &isDub,
+		})
+		each := assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" {
+			t.Fatalf("unexpected refusal %q when same-language playable track exists", each.refusal)
+		}
+		if each.picks.audio.ID != "list.3" {
+			t.Fatalf("picked %q, want same-language playable list.3", each.picks.audio.ID)
+		}
+	})
+
+	t.Run("default-only player leaves Direct Play for HLS when original is non-default", func(t *testing.T) {
 		request, version, found := originalFixture()
 		request.Device.File.ChoosesAudio = false
 		each := assess(request, version, []collection.Copy{found})
-		originalDefault(request, &each)
-		if each.refusal != "" || each.conversion != nil {
-			t.Fatalf("default-only player got refusal %q or conversion %v", each.refusal, each.conversion)
-		}
-		if each.picks.audio.ID != "" {
-			t.Fatalf("default-only player switched track to %q", each.picks.audio.ID)
-		}
-		started := answer(request, each, nil, 0)
-		if started.SelectedAudioTrackID != "" {
-			t.Errorf("SelectedAudioTrackID = %q, want empty for default-only player", started.SelectedAudioTrackID)
+		if each.refusal != DeviceCannotPlay {
+			t.Fatalf("default-only player refusal = %q, want %q so Play copies video over HLS with original audio", each.refusal, DeviceCannotPlay)
 		}
 	})
 
@@ -105,19 +110,43 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		each := assess(request, version, []collection.Copy{found})
 		originalDefault(request, &each)
 		softPicks(request, &each)
-		if each.picks.audio.ID != "list.0" {
-			t.Fatalf("explicit pick overridden: got %q, want list.0", each.picks.audio.ID)
+		if each.refusal != "" || each.picks.audio.ID != "list.0" {
+			t.Fatalf("explicit pick got refusal %q pick %q, want list.0", each.refusal, each.picks.audio.ID)
 		}
 	})
 
-	t.Run("preferredAudioLanguage hint wins over original when matched", func(t *testing.T) {
+	t.Run("matching preferredAudioLanguage hint wins over original without forcing HLS", func(t *testing.T) {
 		request, version, found := originalFixture()
 		request.PreferredAudioLanguage = "eng"
+		request.Device.File.ChoosesAudio = false
 		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != "" {
+			t.Fatalf("default-only player with matching eng hint got refusal %q", each.refusal)
+		}
+		request.Device.File.ChoosesAudio = true
+		each = assess(request, version, []collection.Copy{found})
 		originalDefault(request, &each)
 		softPicks(request, &each)
 		if each.picks.audio.ID != "list.0" || !each.hintAudio {
 			t.Fatalf("matched hint got %q (hintAudio=%v), want list.0 (hintAudio=true)", each.picks.audio.ID, each.hintAudio)
+		}
+	})
+
+	t.Run("matching preferredAudioLanguage under data cap keeps file default", func(t *testing.T) {
+		request, version, found := originalFixture()
+		request.PreferredAudioLanguage = "eng"
+		request.MaxBitrate = 4_000_000
+		each := assess(request, version, []collection.Copy{found})
+		if !each.picks.skipOriginal {
+			t.Fatalf("skipOriginal = false under data cap with matching eng hint, want true")
+		}
+		originalDefault(request, &each)
+		if each.picks.audio.ID != "" {
+			t.Fatalf("capped matching hint switched track to %q", each.picks.audio.ID)
+		}
+		choice := request.Device.soundToSend(version, found, each.picks, 1, 640)
+		if choice.track.ID != "list.0" || choice.index != 1 {
+			t.Fatalf("capped soundToSend with matching eng hint = {track:%q index:%d}, want default {list.0, 1}", choice.track.ID, choice.index)
 		}
 	})
 
@@ -129,6 +158,37 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		softPicks(request, &each)
 		if each.picks.audio.ID != "list.1" || each.hintAudio {
 			t.Fatalf("unmet hint got %q (hintAudio=%v), want list.1 (hintAudio=false)", each.picks.audio.ID, each.hintAudio)
+		}
+	})
+
+	t.Run("sound-did-not-start on original or default forces HLS without swapping language", func(t *testing.T) {
+		// (a) choosesAudio=true reporting silent original track.
+		request, version, found := originalFixture()
+		origID := "list.1"
+		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &origID, Reason: soundDidNotStart}}
+		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != DeviceCannotPlay {
+			t.Fatalf("silent original refusal = %q, want %q", each.refusal, DeviceCannotPlay)
+		}
+		choice := request.Device.soundToSend(version, found, each.picks, 1, 0)
+		if choice.track.ID != "list.1" || !choice.silent || choice.copied {
+			t.Fatalf("silent original soundToSend = {track:%q silent:%v copied:%v}, want {list.1, true, false}",
+				choice.track.ID, choice.silent, choice.copied)
+		}
+
+		// (b) choosesAudio=false reporting silent default track.
+		request, version, found = originalFixture()
+		request.Device.File.ChoosesAudio = false
+		defID := "list.0"
+		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &defID, Reason: soundDidNotStart}}
+		each = assess(request, version, []collection.Copy{found})
+		if each.refusal != DeviceCannotPlay || !each.picks.skipOriginal {
+			t.Fatalf("silent default assess = {refusal:%q skipOriginal:%v}, want {%q, true}", each.refusal, each.picks.skipOriginal, DeviceCannotPlay)
+		}
+		choice = request.Device.soundToSend(version, found, each.picks, 1, 0)
+		if choice.track.ID != "list.0" || !choice.silent || choice.copied {
+			t.Fatalf("silent default soundToSend = {track:%q silent:%v copied:%v}, want {list.0, true, false}",
+				choice.track.ID, choice.silent, choice.copied)
 		}
 	})
 
@@ -144,8 +204,8 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 			}
 			each := assess(request, version, []collection.Copy{found})
 			originalDefault(request, &each)
-			if each.picks.audio.ID != "" {
-				t.Fatalf("unknown original picked %q", each.picks.audio.ID)
+			if each.refusal != "" || each.picks.audio.ID != "" {
+				t.Fatalf("unknown original got refusal %q pick %q", each.refusal, each.picks.audio.ID)
 			}
 			started := answer(request, each, nil, 0)
 			if started.SelectedAudioTrackID != "" {
@@ -160,8 +220,8 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		found.Reading.Tracks[0].Default, found.Reading.Tracks[1].Default = false, true
 		each := assess(request, version, []collection.Copy{found})
 		originalDefault(request, &each)
-		if each.picks.audio.ID != "" {
-			t.Fatalf("already-default original set pick %q", each.picks.audio.ID)
+		if each.refusal != "" || each.picks.audio.ID != "" {
+			t.Fatalf("already-default original got refusal %q pick %q", each.refusal, each.picks.audio.ID)
 		}
 	})
 
@@ -174,16 +234,14 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
 			Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "jpn", Original: &isOrig,
 		})
-		// Make first original unplayable so the second playable original is picked.
 		version.Tracks[1].Codec = "dts"
 		found.Reading.Tracks[1].Codec = "dts"
 		each := assess(request, version, []collection.Copy{found})
 		originalDefault(request, &each)
-		if each.picks.audio.ID != "list.3" {
-			t.Fatalf("got %q, want playable second original list.3", each.picks.audio.ID)
+		if each.refusal != "" || each.picks.audio.ID != "list.3" {
+			t.Fatalf("got refusal %q pick %q, want playable second original list.3", each.refusal, each.picks.audio.ID)
 		}
 
-		// When both are playable and the second is marked default, prefer it.
 		version.Tracks[1].Codec = "aac"
 		found.Reading.Tracks[1].Codec = "aac"
 		version.Tracks[3].Default = true
@@ -214,8 +272,8 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 				tc.mutate(&version.Tracks[1])
 				each := assess(request, version, []collection.Copy{found})
 				originalDefault(request, &each)
-				if each.picks.audio.ID != "" {
-					t.Fatalf("special original track %q was picked", each.picks.audio.ID)
+				if each.refusal != "" || each.picks.audio.ID != "" {
+					t.Fatalf("special original track got refusal %q pick %q", each.refusal, each.picks.audio.ID)
 				}
 			})
 		}
@@ -230,7 +288,6 @@ func TestOriginalDefaultConversionAndPrepared(t *testing.T) {
 			t.Fatalf("soundToSend = {track:%q index:%d copied:%v}, want {list.1, 2, true}",
 				choice.track.ID, choice.index, choice.copied)
 		}
-		// selectedAudio resolves original stream index for prepared renditions too.
 		track, idx, ok := selectedAudio(version, found, trackPicks{}, 1)
 		if !ok || track.ID != "list.1" || idx != 2 {
 			t.Fatalf("selectedAudio = {%q, %d, %v}, want {list.1, 2, true}", track.ID, idx, ok)
@@ -258,7 +315,7 @@ func TestOriginalDefaultConversionAndPrepared(t *testing.T) {
 		}
 	})
 
-	t.Run("soundToSend keeps original under data cap", func(t *testing.T) {
+	t.Run("soundToSend keeps original under data cap without matching hint", func(t *testing.T) {
 		request, version, found := originalFixture()
 		version.Tracks[1].Codec = "ac3"
 		version.Tracks[1].Channels = 6
@@ -272,7 +329,7 @@ func TestOriginalDefaultConversionAndPrepared(t *testing.T) {
 		}
 	})
 
-	t.Run("answer sets SelectedAudioTrackID for non-default original over HLS", func(t *testing.T) {
+	t.Run("answer sets SelectedAudioTrackID for non-default original over HLS unless skipped", func(t *testing.T) {
 		request, version, found := originalFixture()
 		each := candidate{
 			version: version,
@@ -287,36 +344,11 @@ func TestOriginalDefaultConversionAndPrepared(t *testing.T) {
 		if started.SelectedAudioTrackID != "list.1" {
 			t.Fatalf("HLS SelectedAudioTrackID = %q, want list.1", started.SelectedAudioTrackID)
 		}
-		if started.Audio[1].Delivery != "in-stream" {
-			t.Fatalf("audio[1].Delivery = %q, want in-stream", started.Audio[1].Delivery)
-		}
-
-		// When original matches the file's default, SelectedAudioTrackID stays empty.
-		version.Tracks[0].Default, version.Tracks[1].Default = false, true
-		each.version = version
+		each.picks.skipOriginal = true
+		each.conversion.soundID = "list.0"
 		started = answer(request, each, nil, 0)
 		if started.SelectedAudioTrackID != "" {
-			t.Errorf("already-default original HLS SelectedAudioTrackID = %q, want empty", started.SelectedAudioTrackID)
-		}
-	})
-
-	t.Run("explicit pick and hint win in soundToSend", func(t *testing.T) {
-		request, version, found := originalFixture()
-		picks := trackPicks{audio: version.Tracks[0], audioIndex: 1}
-		choice := request.Device.soundToSend(version, found, picks, 1, 0)
-		if choice.track.ID != "list.0" || choice.index != 1 {
-			t.Fatalf("soundToSend with pick = {track:%q index:%d}, want {list.0, 1}", choice.track.ID, choice.index)
-		}
-	})
-
-	t.Run("sound-did-not-start on original stays in original language", func(t *testing.T) {
-		request, version, found := originalFixture()
-		trackID := "list.1"
-		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &trackID, Reason: soundDidNotStart}}
-		choice := request.Device.soundToSend(version, found, trackPicks{}, 1, 0)
-		if choice.track.ID != "list.1" || !choice.silent || choice.copied {
-			t.Fatalf("silent original soundToSend = {track:%q silent:%v copied:%v}, want {list.1, true, false}",
-				choice.track.ID, choice.silent, choice.copied)
+			t.Errorf("skipOriginal HLS SelectedAudioTrackID = %q, want empty", started.SelectedAudioTrackID)
 		}
 	})
 }

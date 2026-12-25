@@ -170,11 +170,13 @@ func soundSentOf(sound collection.Track, copied, encodeCodec string, encodeChann
 }
 
 // soundToSend decides a conversion's sound. An explicit pick always wins. With
-// no pick, a default the device cannot play as-is is replaced by the best
-// same-language in-file track the device plays as-is with at least the channels
-// conversion would deliver. Nothing here changes a language without a pick.
-// A playback whose sound will be encoded anyway, as under a data cap, keeps
-// the default and does not substitute a track.
+// no pick, selectedAudio chooses the non-special original track when allowed
+// and known (picks.skipOriginal is false), else the file's default; a default
+// sound the device cannot play as-is is replaced by the best same-language
+// in-file track the device plays as-is with at least the channels conversion
+// would deliver. Nothing here changes a language without a pick. A playback
+// whose sound will be encoded anyway, as under a data cap, keeps that default
+// and does not substitute a track.
 func (device Device) soundToSend(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex, capWidth int) soundChoice {
 	sound, index, hasSound := selectedAudio(version, found, picks, defaultIndex)
 	if !hasSound {
