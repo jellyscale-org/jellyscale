@@ -176,15 +176,12 @@ func soundSentOf(sound collection.Track, copied, encodeCodec string, encodeChann
 // A playback whose sound will be encoded anyway, as under a data cap, keeps
 // the default and does not substitute a track.
 func (device Device) soundToSend(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex, capWidth int) soundChoice {
-	sound, hasSound := picks.sound(version)
+	sound, index, hasSound := selectedAudio(version, found, picks, defaultIndex)
 	if !hasSound {
 		return soundChoice{index: defaultIndex, encodeCodec: "aac", encodeChannels: convertedAudioChannels, encodeBitrate: convertedAudioBitrate}
 	}
-	index := defaultIndex
 	silent := device.silent(version.ID, sound.ID)
-	if picks.audio.ID != "" {
-		index = picks.audioIndex
-	} else if capWidth == 0 && (device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound)) {
+	if picks.audio.ID == "" && capWidth == 0 && (device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound)) {
 		other, at, passedOver := device.copiedSound(version, found, sound)
 		silent = silent || passedOver
 		if at >= 0 {

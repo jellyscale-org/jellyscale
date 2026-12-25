@@ -2855,7 +2855,7 @@
           },
           "selectedAudioTrackId": {
             "type": "string",
-            "description": "The honored audio pick, present only when an explicit audioTrackId or an honored preferredAudioLanguage named it. For in-file the app must select its fileOrder; for in-stream it is the audio the server muxed. This is the planned track, not a device playback measurement, and this answer's selected ids are authoritative over any hint or label.",
+            "description": "The honored audio pick, present when an explicit audioTrackId, an honored preferredAudioLanguage, or a non-default original audio track (when no pick or hint matched) named it. For in-file the app must select its fileOrder; for in-stream it is the audio the server muxed. This is the planned track, not a device playback measurement, and this answer's selected ids are authoritative over any hint or label.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.1"
           },
           "selectedSubtitleTrackId": {

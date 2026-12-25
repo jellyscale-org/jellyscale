@@ -32,6 +32,98 @@ func picksFor(request Request, version collection.Version) (trackPicks, bool) {
 	return trackPicks{audio: audio, subtitle: subtitle}, audioFound && subtitleFound
 }
 
+// originalAudio returns the non-special in-file audio track marked original
+// when the version settles it. Among multiple qualifying original tracks, one
+// marked default wins; else the first declared.
+func originalAudio(version collection.Version) (collection.Track, bool) {
+	var first *collection.Track
+	for index, track := range version.Tracks {
+		if track.Kind != "audio" || track.Beside || specialSound(track) {
+			continue
+		}
+		if track.Original == nil || !*track.Original {
+			continue
+		}
+		if track.Default {
+			return track, true
+		}
+		if first == nil {
+			first = &version.Tracks[index]
+		}
+	}
+	if first == nil {
+		return collection.Track{}, false
+	}
+	return *first, true
+}
+
+// preferredOriginalAudio returns the playable non-special original in-file
+// audio track for Direct Play, preferring one marked default if multiple match.
+func preferredOriginalAudio(device Device, version collection.Version, defaultAudioID string) (collection.Track, bool) {
+	var first *collection.Track
+	for index, track := range version.Tracks {
+		if track.Kind != "audio" || track.Beside || specialSound(track) {
+			continue
+		}
+		if track.Original == nil || !*track.Original {
+			continue
+		}
+		if unavailableBecause(device, version.ID, track, defaultAudioID) != "" {
+			continue
+		}
+		if track.Default {
+			return track, true
+		}
+		if first == nil {
+			first = &version.Tracks[index]
+		}
+	}
+	if first == nil {
+		return collection.Track{}, false
+	}
+	return *first, true
+}
+
+// originalDefault selects the playable non-special original in-file audio
+// track for Direct Play when no explicit audio pick was sent and the player
+// can choose audio tracks inside a file. It never triggers a conversion and
+// leaves hintAudio false because no preferredAudioLanguage hint matched.
+func originalDefault(request Request, each *candidate) {
+	if each.refusal != "" || each.conversion != nil ||
+		request.AudioTrackID != nil || !request.Device.File.ChoosesAudio {
+		return
+	}
+	played, _ := defaultAudio(each.version)
+	track, ok := preferredOriginalAudio(request.Device, each.version, played.ID)
+	if !ok || track.ID == played.ID {
+		return
+	}
+	picks := each.picks
+	picks.audio = track
+	if hintFits(request, *each, &picks) {
+		each.picks = picks
+	}
+}
+
+// selectedAudio returns the audio track and copy stream index for a conversion
+// or prepared rendition: the explicit or hinted pick when set, else the
+// non-special original in-file track when known and present in found, else the
+// file's default audio track with defaultIndex.
+func selectedAudio(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex int) (collection.Track, int, bool) {
+	if picks.audio.ID != "" {
+		return picks.audio, picks.audioIndex, true
+	}
+	if track, ok := originalAudio(version); ok {
+		if stream, bound := copyTrack(found, track); bound {
+			return track, stream.Index, true
+		}
+	}
+	if track, ok := defaultAudio(version); ok {
+		return track, defaultIndex, true
+	}
+	return collection.Track{}, defaultIndex, false
+}
+
 // softPicks applies a preference to a version that plays as it is or converted
 // (including re-encoded playbacks). Each kind is guarded by its own explicit
 // pick and checked on its own, so one hint that cannot bind never drops the

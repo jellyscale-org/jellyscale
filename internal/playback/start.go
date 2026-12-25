@@ -347,11 +347,15 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			continue
 		}
 		if each.refusal == "" && request.MaxBitrate == 0 {
+			originalDefault(request, &each)
 			softPicks(request, &each)
 		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
 			if err := service.capped(ctx, who, request, &each); err != nil {
 				return nil, err
+			}
+			if each.refusal == "" && each.conversion == nil {
+				originalDefault(request, &each)
 			}
 			all = append(all, each)
 			continue
@@ -606,6 +610,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 			each.offerWebVTT()
 		}
 		if request.MaxBitrate == 0 {
+			originalDefault(request, each)
 			softPicks(request, each)
 		}
 		return nil
@@ -1122,12 +1127,21 @@ func lengthOf(version collection.Version) int64 {
 // answer is how the chosen version plays: every part sent as it is, or its
 // picture as it is and the rest converted.
 func answer(request Request, chosen candidate, asked *Chosen, start int64) Started {
+	selectedAudioID := chosen.picks.audio.ID
+	if selectedAudioID == "" && chosen.conversion != nil && chosen.conversion.soundID != "" {
+		if orig, ok := originalAudio(chosen.version); ok {
+			played, _ := defaultAudio(chosen.version)
+			if orig.ID != played.ID {
+				selectedAudioID = chosen.conversion.soundID
+			}
+		}
+	}
 	started := Started{
 		TitleID: request.TitleID, VersionID: chosen.version.ID, Chosen: asked, Delivery: "file",
 		LengthMs: lengthOf(chosen.version), FileStartMs: chosen.copy.StartMs, StartMs: start,
 		Picture: pictureSent(request.Device, chosen),
 		Sound:   SoundSent{Sent: "as-it-is"}, Why: []string{},
-		SelectedAudioTrackID: chosen.picks.audio.ID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
+		SelectedAudioTrackID: selectedAudioID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
 	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)

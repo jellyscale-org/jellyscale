@@ -400,11 +400,13 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	}
 	prepared := option.whole
 	if prepared {
-		// The whole prepared rendition carries the selected track (the explicit pick, else the default), as stereo
-		// AAC: copied if already that and converted otherwise. Report that track and its actual sound rather than a
-		// compatibility track soundToSend may have picked. An on-demand candidate derives its own sound below,
-		// leaving the live fallback's sound untouched.
-		sound, hasSound = picks.sound(version)
+		// The whole prepared rendition carries the selected track (the explicit pick,
+		// else the original track when known, else the default), as stereo AAC: copied
+		// if already that and converted otherwise. Report that track and its actual
+		// sound rather than a compatibility track soundToSend may have picked. An
+		// on-demand candidate derives its own sound below, leaving the live fallback's
+		// sound untouched.
+		sound, _, hasSound = selectedAudio(version, found, picks, source.DefaultAudio())
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		streamStartMs: start / ticksPerMs, reencoded: true,
@@ -468,7 +470,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		candidate.prepared = false
 		candidate.why = slices.Clone(pictureWhy)
 		candidate.sound, candidate.soundID = SoundSent{Sent: "as-it-is"}, ""
-		if selectedSound, has := picks.sound(version); has {
+		if selectedSound, _, has := selectedAudio(version, found, picks, source.DefaultAudio()); has {
 			candidate.sound = soundSentOf(selectedSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
 			candidate.soundID = selectedSound.ID
 			candidate.why = soundWhy(candidate.why, choice.silent, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
@@ -531,18 +533,19 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	var option preparedOption
 	var rendition spec.Spec
 	var ok bool
+	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, picks, -1)
 	isHDR := made.HDRReencode()
 	switch {
-	case isHDR && picks.audio.ID != "":
-		rendition, ok = transcode.PreparedHDRSpecForAudio(version.ID, found, lengthTicks, measured, picks.audioIndex, made.VideoCodec)
-		if ok && rendition.AudioIndex != picks.audioIndex {
+	case isHDR && selectedIndex >= 0:
+		rendition, ok = transcode.PreparedHDRSpecForAudio(version.ID, found, lengthTicks, measured, selectedIndex, made.VideoCodec)
+		if ok && rendition.AudioIndex != selectedIndex {
 			ok = false
 		}
 	case isHDR:
 		rendition, ok = transcode.PreparedHDRSpec(version.ID, found, lengthTicks, measured, made.VideoCodec)
-	case picks.audio.ID != "":
-		rendition, ok = transcode.PreparedSpecForAudio(version.ID, found, lengthTicks, measured, picks.audioIndex)
-		if ok && rendition.AudioIndex != picks.audioIndex {
+	case selectedIndex >= 0:
+		rendition, ok = transcode.PreparedSpecForAudio(version.ID, found, lengthTicks, measured, selectedIndex)
+		if ok && rendition.AudioIndex != selectedIndex {
 			ok = false
 		}
 	default:
@@ -555,7 +558,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
 			return option, nil
 		}
-		if selectedTrack, ok := picks.sound(version); ok && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
+		if hasSelected && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
 			return option, nil
 		}
 	}
