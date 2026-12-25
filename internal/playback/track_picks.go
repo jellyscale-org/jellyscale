@@ -250,7 +250,7 @@ func softPicks(request Request, each *candidate) {
 		}
 	}
 	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
-		if track, webVTT, ok := preferredSubtitle(request.Device, trial.version, trial.bitmap, played.ID, request.PreferredSubtitleLanguage); ok {
+		if track, webVTT, ok := preferredSubtitle(request.Device, trial.version, trial.copy, trial.bitmap, played.ID, request.PreferredSubtitleLanguage, true); ok {
 			picks := trial.picks
 			picks.subtitle = track
 			if hintFits(request, trial, &picks) {
@@ -288,7 +288,7 @@ func softPicksConverted(request Request, each *candidate) {
 		}
 	}
 	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
-		if track, webVTT, ok := preferredConvertedSubtitle(request.Device, trial.version, trial.bitmap, request.PreferredSubtitleLanguage); ok {
+		if track, webVTT, ok := preferredConvertedSubtitle(request.Device, trial.version, trial.copy, trial.bitmap, request.PreferredSubtitleLanguage, true); ok {
 			picks := trial.picks
 			picks.subtitle = track
 			if picks.bind(trial.copy) {
@@ -331,7 +331,15 @@ func preferredConvertedAudio(device Device, version collection.Version, wanted s
 	return version.Tracks[best], true
 }
 
-func preferredConvertedSubtitle(device Device, version collection.Version, bitmap map[string]int, wanted string) (collection.Track, bool, bool) {
+func webVTTDeliverable(device Device, copy collection.Copy, track collection.Track) bool {
+	if !track.Text || device.refusesWebVTT() {
+		return false
+	}
+	stream, ok := copyTrack(copy, track)
+	return ok && stream.Text && !stream.Unreadable
+}
+
+func preferredConvertedSubtitle(device Device, version collection.Version, copy collection.Copy, bitmap map[string]int, wanted string, allowWebVTT bool) (collection.Track, bool, bool) {
 	best, bestPriority := -1, 0
 	for index, track := range version.Tracks {
 		if track.Kind != "subtitle" || track.Derived || track.Beside || commentarySubtitle(track) {
@@ -342,7 +350,7 @@ func preferredConvertedSubtitle(device Device, version collection.Version, bitma
 			continue
 		}
 		_, cues := bitmap[track.ID]
-		if !cues && (!track.Text || device.refusesWebVTT()) {
+		if !cues && (!allowWebVTT || !webVTTDeliverable(device, copy, track)) {
 			continue
 		}
 		if best < 0 || priority < bestPriority {
@@ -408,13 +416,14 @@ func commentarySubtitle(track collection.Track) bool {
 	return track.Commentary || commentary
 }
 
-// preferredSubtitle ranks every declared non-commentary subtitle of the
-// language by languagePriority before choosing how it is delivered: a text
-// subtitle the player cannot show joins that same ranking as a WebVTT
-// candidate, and a readable picture subtitle joins as a bitmap-cues candidate
-// when the app declares bitmap-cue support, so an exact language never loses
-// to a base-language in-file track.
-func preferredSubtitle(device Device, version collection.Version, bitmap map[string]int, defaultAudioID, wanted string) (collection.Track, bool, bool) {
+// preferredSubtitle ranks every declared deliverable non-commentary subtitle
+// of the language by languagePriority before choosing how it is delivered: a
+// readable text subtitle the player cannot show joins that same ranking as a
+// WebVTT candidate when allowWebVTT is true, and a readable picture subtitle
+// joins as a bitmap-cues candidate when the app declares bitmap-cue support,
+// so an exact language never loses to a base-language in-file track and an
+// unreadable text track never blocks a deliverable picture subtitle.
+func preferredSubtitle(device Device, version collection.Version, copy collection.Copy, bitmap map[string]int, defaultAudioID, wanted string, allowWebVTT bool) (collection.Track, bool, bool) {
 	best, bestPriority := -1, 0
 	for index, track := range version.Tracks {
 		if track.Kind != "subtitle" || track.Derived || track.Beside || commentarySubtitle(track) {
@@ -427,7 +436,7 @@ func preferredSubtitle(device Device, version collection.Version, bitmap map[str
 		_, cues := bitmap[track.ID]
 		if !cues {
 			reason := unavailableBecause(device, version.ID, track, defaultAudioID)
-			if reason != "" && (reason != "player-cannot-show" || !track.Text || device.refusesWebVTT()) {
+			if reason != "" && (reason != "player-cannot-show" || !allowWebVTT || !webVTTDeliverable(device, copy, track)) {
 				continue
 			}
 		}
@@ -600,4 +609,34 @@ func (each *candidate) clearHintSubtitle() {
 	each.webVTT = nil
 	each.hintWebVTT = false
 	each.hintSubtitle = false
+}
+
+// fallbackHintSubtitleWithoutWebVTT replaces an undeliverable WebVTT subtitle
+// hint with the best matching subtitle track that needs no WebVTT worker
+// (in-file or bitmap cues), leaving the hint unmet only when none exists.
+func (each *candidate) fallbackHintSubtitleWithoutWebVTT(request Request) {
+	each.clearHintSubtitle()
+	if request.SubtitleTrackID != nil || request.PreferredSubtitleLanguage == "" {
+		return
+	}
+	if each.conversion != nil {
+		if track, _, ok := preferredConvertedSubtitle(request.Device, each.version, each.copy, each.bitmap, request.PreferredSubtitleLanguage, false); ok {
+			picks := each.picks
+			picks.subtitle = track
+			if picks.bind(each.copy) {
+				each.picks = picks
+				each.hintSubtitle = true
+			}
+		}
+		return
+	}
+	played, _ := defaultAudio(each.version)
+	if track, _, ok := preferredSubtitle(request.Device, each.version, each.copy, each.bitmap, played.ID, request.PreferredSubtitleLanguage, false); ok {
+		picks := each.picks
+		picks.subtitle = track
+		if hintFits(request, *each, &picks) {
+			each.picks = picks
+			each.hintSubtitle = true
+		}
+	}
 }

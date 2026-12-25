@@ -284,7 +284,7 @@ func TestHintsOnADefaultAudioOnlyPlayer(t *testing.T) {
 		t.Errorf("a default-only player's audio hint picked %q", each.picks.audio.ID)
 	}
 	played, _ := defaultAudio(each.version)
-	track, webVTT, ok := preferredSubtitle(request.Device, each.version, each.bitmap, played.ID, "fra")
+	track, webVTT, ok := preferredSubtitle(request.Device, each.version, each.copy, each.bitmap, played.ID, "fra", true)
 	if !ok || !webVTT || track.ID != "list.4" {
 		t.Fatalf("the WebVTT candidate is %+v (webVTT %v, ok %v), want list.4", track, webVTT, ok)
 	}
@@ -600,6 +600,131 @@ func TestHintSubtitleRanking(t *testing.T) {
 				if each2.picks.subtitle.ID != "list.2" {
 					t.Errorf("converted=%v %s with full: picked %q, want full list.2", converted, tc.name, each2.picks.subtitle.ID)
 				}
+			}
+		}
+	})
+
+	t.Run("plain full picture beats text SDH on direct and converted playback", func(t *testing.T) {
+		for _, converted := range []bool{false, true} {
+			request, each := softFixture()
+			sdhText := collection.Track{ID: "list.1", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English (SDH)", HearingImpaired: true}
+			fullPic := collection.Track{ID: "list.2", Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng", Title: "English"}
+			rawSDH := media.Track{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Title: "English (SDH)", HearingImpaired: true}
+			rawPic := media.Track{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Title: "English"}
+			each.version.Tracks = []collection.Track{each.version.Tracks[0], sdhText, fullPic}
+			each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawSDH, rawPic}
+			each.bitmap = map[string]int{"list.2": 2}
+			request.Device.File.Subtitles = []string{"subrip", "hdmv_pgs_subtitle"}
+			request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
+			request.PreferredSubtitleLanguage = "eng"
+			if converted {
+				each.conversion = &conversion{reencoded: true}
+			}
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.2" {
+				t.Errorf("converted=%v: picked %q, want plain full picture list.2 ahead of text SDH list.1", converted, each.picks.subtitle.ID)
+			}
+		}
+	})
+
+	t.Run("unreadable WebVTT text falls back to deliverable picture subtitle", func(t *testing.T) {
+		for _, converted := range []bool{false, true} {
+			request, each := softFixture()
+			pic := collection.Track{ID: "list.1", Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"}
+			unreadableText := collection.Track{ID: "list.2", Kind: "subtitle", Codec: "ass", Text: true, Language: "eng"}
+			rawPic := media.Track{Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}
+			rawText := media.Track{Index: 2, Kind: "subtitle", Codec: "ass", Text: true, Unreadable: true}
+			each.version.Tracks = []collection.Track{each.version.Tracks[0], pic, unreadableText}
+			each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawPic, rawText}
+			each.bitmap = map[string]int{"list.1": 1}
+			request.Device.File.Subtitles = []string{}
+			request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
+			request.PreferredSubtitleLanguage = "eng"
+			if converted {
+				each.conversion = &conversion{reencoded: true}
+			}
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.1" || each.hintWebVTT {
+				t.Errorf("converted=%v: picked %q (hintWebVTT=%v), want picture list.1 via bitmap cues", converted, each.picks.subtitle.ID, each.hintWebVTT)
+			}
+		}
+	})
+
+	t.Run("fallbackHintSubtitleWithoutWebVTT picks deliverable picture subtitle", func(t *testing.T) {
+		for _, converted := range []bool{false, true} {
+			request, each := softFixture()
+			pic := collection.Track{ID: "list.1", Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"}
+			text := collection.Track{ID: "list.2", Kind: "subtitle", Codec: "ass", Text: true, Language: "eng"}
+			rawPic := media.Track{Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}
+			rawText := media.Track{Index: 2, Kind: "subtitle", Codec: "ass", Text: true}
+			each.version.Tracks = []collection.Track{each.version.Tracks[0], pic, text}
+			each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawPic, rawText}
+			each.bitmap = map[string]int{"list.1": 1}
+			request.Device.File.Subtitles = []string{}
+			request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
+			request.PreferredSubtitleLanguage = "eng"
+			if converted {
+				each.conversion = &conversion{reencoded: true}
+			}
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.2" || !each.hintWebVTT {
+				t.Fatalf("converted=%v: initial pick = %q (hintWebVTT=%v), want readable text list.2", converted, each.picks.subtitle.ID, each.hintWebVTT)
+			}
+			each.fallbackHintSubtitleWithoutWebVTT(request)
+			if each.picks.subtitle.ID != "list.1" || each.hintWebVTT || each.webVTT != nil || !each.hintSubtitle {
+				t.Errorf("converted=%v: fallback pick = %q (hintSubtitle=%v hintWebVTT=%v webVTT=%v), want picture list.1",
+					converted, each.picks.subtitle.ID, each.hintSubtitle, each.hintWebVTT, each.webVTT)
+			}
+		}
+	})
+
+	t.Run("preferredSubtitle skips derived tracks", func(t *testing.T) {
+		request, each := softFixture()
+		imageSource := collection.Track{ID: "list.1", Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "deu"}
+		derivedTrack, ok := collection.DerivedTrack(imageSource)
+		if !ok {
+			t.Fatal("DerivedTrack returned false for eligible German PGS subtitle")
+		}
+		each.version.Tracks = []collection.Track{each.version.Tracks[0], derivedTrack}
+		each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], {Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}}
+		request.Device.File.Subtitles = []string{"subrip"}
+		request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}}
+		played, _ := defaultAudio(each.version)
+		if track, webVTT, found := preferredSubtitle(request.Device, each.version, each.copy, nil, played.ID, "deu", true); found {
+			t.Fatalf("preferredSubtitle picked derived track %+v (webVTT=%v), want none", track, webVTT)
+		}
+	})
+
+	t.Run("negated commentary title is not excluded", func(t *testing.T) {
+		request, each := newSubFixture([]collection.Track{{Title: "English (No Commentary)"}})
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.1" {
+			t.Errorf("picked %q, want English (No Commentary) list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("compound full and SDH titles are not demoted as signs", func(t *testing.T) {
+		for _, title := range []string{"SDH + Songs", "English SDH, Signs & Songs", "Dialogues & Signs", "Subtitles + Signs", "Subs + Signs", "English (all text, Signs)", "English + Signs", "English w/ Signs", "Signs included", "English plus Signs", "English (w/ Signs & Songs)"} {
+			request, each := newSubFixture([]collection.Track{
+				{Title: title, HearingImpaired: media.IsSDHTitle(title)},
+				{Title: "Signs & Songs"},
+			})
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.1" {
+				t.Errorf("%q: picked %q, want %q ahead of Signs & Songs", title, each.picks.subtitle.ID, "list.1")
+			}
+		}
+	})
+
+	t.Run("signs-only titles mentioning full or dialogue stay demoted below plain full", func(t *testing.T) {
+		for _, title := range []string{"Signs only (no full dialogue)", "Signs & Songs (without full dialogue)", "Signs & Songs (English Dialogue)", "Signs & Songs (for dubbed dialogue)", "Signs (Dialogue-free)", "Songs & Signs - Complete", "Full Signs & Songs", "Complete Signs/Songs", "Signs & Songs [Full]"} {
+			request, each := newSubFixture([]collection.Track{
+				{Title: title},
+				{Title: "English"},
+			})
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.2" {
+				t.Errorf("%q: picked %q, want full list.2", title, each.picks.subtitle.ID)
 			}
 		}
 	})

@@ -193,6 +193,114 @@ func TestSubtitleRankingAndSignsAndSongsOnPlay(t *testing.T) {
 			t.Errorf("selected commentary subtitle %q, want none", started.SelectedSubtitleTrackID)
 		}
 	})
+
+	t.Run("plain full picture beats text SDH on direct and converted playback", func(t *testing.T) {
+		title, versions := seedFilm(t, pool, pic, engAudio,
+			media.Track{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Title: "English (SDH)", HearingImpaired: true},
+			media.Track{Index: 3, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng", Title: "English"},
+		)
+		fullPicID := versions[0].Tracks[2].ID
+		for _, tc := range []struct {
+			name   string
+			device Device
+		}{
+			{"direct play", device},
+			{"converted hls", Device{
+				Delivery:  []string{"hls"},
+				Video:     device.Video,
+				Audio:     device.Audio,
+				Subtitles: device.Subtitles,
+			}},
+		} {
+			started, err := service.Start(ctx, who, Request{
+				TitleID:                   title,
+				Versions:                  versions,
+				Device:                    tc.device,
+				PreferredSubtitleLanguage: "eng",
+			})
+			if err != nil {
+				t.Fatalf("%s: Start failed: %v", tc.name, err)
+			}
+			if started.SelectedSubtitleTrackID != fullPicID || subtitleDelivery(started, fullPicID) != "bitmap-cues" {
+				t.Errorf("%s: selected %q (%s), want plain full picture %q (bitmap-cues)",
+					tc.name, started.SelectedSubtitleTrackID, subtitleDelivery(started, fullPicID), fullPicID)
+			}
+		}
+	})
+
+	t.Run("unreadable text subtitle falls back to drawable picture subtitle", func(t *testing.T) {
+		title, versions := seedFilm(t, pool, pic, engAudio,
+			media.Track{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"},
+			media.Track{Index: 3, Kind: "subtitle", Codec: "ass", Text: true, Language: "eng", Unreadable: true},
+		)
+		pgsID := versions[0].Tracks[1].ID
+		for _, tc := range []struct {
+			name   string
+			device Device
+		}{
+			{"direct play", device},
+			{"converted hls", Device{
+				Delivery:  []string{"hls"},
+				Video:     device.Video,
+				Audio:     device.Audio,
+				Subtitles: device.Subtitles,
+			}},
+		} {
+			started, err := service.Start(ctx, who, Request{
+				TitleID:                   title,
+				Versions:                  versions,
+				Device:                    tc.device,
+				PreferredSubtitleLanguage: "eng",
+			})
+			if err != nil {
+				t.Fatalf("%s: Start failed: %v", tc.name, err)
+			}
+			if started.SelectedSubtitleTrackID != pgsID || subtitleDelivery(started, pgsID) != "bitmap-cues" {
+				t.Errorf("%s: selected %q (%s), want fallback picture %q (bitmap-cues)",
+					tc.name, started.SelectedSubtitleTrackID, subtitleDelivery(started, pgsID), pgsID)
+			}
+		}
+	})
+}
+
+// When WebVTT worker liveness fails on a readable text track that needs WebVTT,
+// Play falls back to a drawable picture subtitle on the same version instead of
+// clearing the hint and leaving the viewer without subtitles.
+func TestWebVTTWorkerDownFallsBackToDrawablePictureSubtitle(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	service := explainService(pool)
+	service.WorkerAlive = func(context.Context) (bool, error) { return false, nil }
+	who := seedViewer(t, pool)
+
+	pic := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAudio := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	title, versions := seedFilm(t, pool, pic, engAudio,
+		media.Track{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"},
+		media.Track{Index: 3, Kind: "subtitle", Codec: "ass", Text: true, Language: "eng"},
+	)
+	pgsID := versions[0].Tracks[1].ID
+	device := Device{
+		Delivery:  []string{"file", "hls"},
+		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{}},
+		Video:     []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}},
+	}
+	started, err := service.Start(ctx, who, Request{
+		TitleID:                   title,
+		Versions:                  versions,
+		Device:                    device,
+		PreferredSubtitleLanguage: "eng",
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if started.Delivery != "file" || started.SelectedSubtitleTrackID != pgsID || subtitleDelivery(started, pgsID) != "bitmap-cues" {
+		t.Fatalf("got delivery=%q selected=%q subDelivery=%q, want file, %q, bitmap-cues",
+			started.Delivery, started.SelectedSubtitleTrackID, subtitleDelivery(started, pgsID), pgsID)
+	}
 }
 
 // preferredSubtitleLanguage turns on a drawable picture (bitmap-cue) subtitle

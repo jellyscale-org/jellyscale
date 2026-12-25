@@ -443,7 +443,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 					each.offerWebVTT()
 					if each.refusal == TrackUnavailable && hinted.hintWebVTT {
 						each.refusal = ""
-						each.clearHintSubtitle()
+						each.fallbackHintSubtitleWithoutWebVTT(request)
 					}
 				}
 			}
@@ -747,7 +747,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
 			each.refusal = ""
-			each.clearHintSubtitle()
+			each.fallbackHintSubtitleWithoutWebVTT(request)
 		}
 	}
 	return nil
@@ -806,7 +806,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
 			each.refusal = ""
-			each.clearHintSubtitle()
+			each.fallbackHintSubtitleWithoutWebVTT(request)
 		}
 	}
 	return nil
@@ -1142,8 +1142,9 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		noDelivery := !alive || err != nil
 		if noDelivery && each.hintWebVTT {
 			// A hint never refuses: without a worker, or with its liveness
-			// unreadable, the subtitle hint is simply unmet.
-			each.clearHintSubtitle()
+			// unreadable, fall back to the next deliverable non-WebVTT track
+			// (in-file or bitmap cues), leaving the hint unmet only if none exists.
+			each.fallbackHintSubtitleWithoutWebVTT(request)
 		} else if noDelivery {
 			*all = []candidate{{version: each.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, "", false, CannotConvertNow

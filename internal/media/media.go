@@ -151,9 +151,17 @@ func transferVideoRangeType(transfer string, hdr10Plus bool) string {
 
 // TitleFlags reports whether a track title names the track as commentary or
 // as audio description, for files that give no disposition flag for it.
+// Negated forms such as "no commentary" or "non-commentary" are excluded.
 func TitleFlags(title string) (commentary, audioDescription bool) {
+	words := subtitleWords(title)
+	for i, word := range words {
+		if word == "commentary" && !(i > 0 && isNegator(words[i-1])) {
+			commentary = true
+			break
+		}
+	}
 	name := strings.ReplaceAll(strings.ToLower(title), "-", " ")
-	return strings.Contains(name, "commentary"),
+	return commentary,
 		strings.Contains(name, "audio description") || strings.Contains(name, "audio descriptive")
 }
 
@@ -200,40 +208,210 @@ func isNegator(word string) bool {
 
 func isInclusive(word string) bool {
 	switch word {
-	case "with", "including", "incl":
+	case "with", "including", "incl", "plus":
 		return true
 	}
 	return false
 }
 
-// IsSignsAndSongsTitle reports whether a subtitle track title names a
-// signs-and-songs, signs-only, or songs-only track, excluding negated forms
-// (such as "no signs" or "without signs & songs"), inclusive forms (such as
-// "with signs & songs"), and compound full-dialogue titles (such as
-// "Dialogue & Signs", "Full + Signs", or "Full (with Signs)").
-func IsSignsAndSongsTitle(title string) bool {
-	words := subtitleWords(title)
-	for i, word := range words {
-		if (word == "full" || word == "dialogue" || word == "dialog" || word == "complete") && !(i > 0 && isNegator(words[i-1])) {
-			return false
-		}
-	}
-	exclude := false
-	for _, word := range words {
-		switch {
-		case isNegator(word) || isInclusive(word):
-			exclude = true
-		case word == "signs" || word == "songs":
-			if !exclude {
-				return true
+func isSignsOrSongsWord(word string) bool {
+	return word == "signs" || word == "songs"
+}
+
+func isDialogueWord(word string) bool {
+	return word == "dialogue" || word == "dialogues" || word == "dialog"
+}
+
+// normalizeWithSlash replaces standalone "w/" with "with " so titles like
+// "English w/ Signs" or "English (w/ Signs & Songs)" follow the inclusive rule.
+func normalizeWithSlash(title string) string {
+	runes := []rune(strings.ToLower(title))
+	var b strings.Builder
+	b.Grow(len(title) + 4)
+	for i := 0; i < len(runes); i++ {
+		if runes[i] == 'w' && i+1 < len(runes) && runes[i+1] == '/' {
+			if i == 0 || (!unicode.IsLetter(runes[i-1]) && !unicode.IsDigit(runes[i-1])) {
+				b.WriteString("with ")
+				i++
+				continue
 			}
-		case word == "and" || word == "or":
-			// Preserve exclude across phrases like "with Signs and Songs" or "no Signs or Songs".
-		default:
-			exclude = false
+		}
+		b.WriteRune(runes[i])
+	}
+	return b.String()
+}
+
+// hasPlusCompound reports whether title joins another label before signs or
+// songs with "+", such as "Full + Signs", "Subs + Signs", or "English + Signs",
+// while allowing "Signs + Songs", "Songs + Signs", and "Forced + Signs".
+func hasPlusCompound(normalized string) bool {
+	for i := 0; i < len(normalized); i++ {
+		if normalized[i] != '+' {
+			continue
+		}
+		left := subtitleWords(normalized[:i])
+		right := subtitleWords(normalized[i+1:])
+		if len(left) == 0 || len(right) == 0 || !isSignsOrSongsWord(right[0]) {
+			continue
+		}
+		prev := left[len(left)-1]
+		if !isSignsOrSongsWord(prev) && prev != "forced" {
+			return true
 		}
 	}
 	return false
+}
+
+// splitTitleWords tokenizes normalized into lowercase words while tracking
+// whether each word sits inside parentheses/brackets and which group index it
+// belongs to (0 = outside any group).
+type titleWord struct {
+	text  string
+	group int
+}
+
+func parseTitleWords(normalized string) []titleWord {
+	var out []titleWord
+	var buf strings.Builder
+	depth := 0
+	nextGroup := 0
+	group := 0
+	flush := func() {
+		if buf.Len() > 0 {
+			out = append(out, titleWord{text: buf.String(), group: group})
+			buf.Reset()
+		}
+	}
+	for _, r := range normalized {
+		switch {
+		case r == '(' || r == '[':
+			flush()
+			depth++
+			nextGroup++
+			group = nextGroup
+		case r == ')' || r == ']':
+			flush()
+			if depth > 0 {
+				depth--
+			}
+			if depth == 0 {
+				group = 0
+			}
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			buf.WriteRune(r)
+		default:
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+func followedByIncluded(words []titleWord, i int) bool {
+	for j := i + 1; j < len(words); j++ {
+		w := words[j].text
+		if w == "included" {
+			return true
+		}
+		if w != "and" && w != "or" && !isSignsOrSongsWord(w) {
+			return false
+		}
+	}
+	return false
+}
+
+// IsSignsAndSongsTitle reports whether a subtitle track title names a
+// signs-and-songs, signs-only, or songs-only track, excluding SDH tracks,
+// negated or inclusive forms (such as "no signs", "with signs & songs",
+// "w/ signs", "plus signs", or "signs included"), and compound full-dialogue
+// titles (such as "Dialogue & Signs", "Dialogues & Signs", "Full + Signs",
+// "Subtitles + Signs", "English + Signs", or "English (all text, Signs)").
+func IsSignsAndSongsTitle(title string) bool {
+	if IsSDHTitle(title) {
+		return false
+	}
+	normalized := normalizeWithSlash(title)
+	if hasPlusCompound(normalized) {
+		return false
+	}
+	words := parseTitleWords(normalized)
+	if len(words) == 0 {
+		return false
+	}
+
+	// Track which words are covered by a leading negator/inclusor across a
+	// short phrase (e.g. "with Signs and Songs", "no full dialogue").
+	negated := make([]bool, len(words))
+	excluded := make([]bool, len(words))
+	activeNeg := false
+	activeInc := false
+	for i, tw := range words {
+		w := tw.text
+		switch {
+		case isNegator(w):
+			activeNeg, activeInc = true, false
+			negated[i], excluded[i] = true, true
+		case isInclusive(w):
+			activeNeg, activeInc = false, true
+			excluded[i] = true
+		case activeNeg && (w == "full" || w == "complete" || isDialogueWord(w) || isSignsOrSongsWord(w) || w == "and" || w == "or"):
+			negated[i], excluded[i] = true, true
+		case activeInc && (isSignsOrSongsWord(w) || w == "and" || w == "or"):
+			excluded[i] = true
+		default:
+			activeNeg, activeInc = false, false
+		}
+	}
+
+	firstSigns := -1
+	signsOutside := false
+	groupHasSigns := map[int]bool{}
+	for i, tw := range words {
+		if !isSignsOrSongsWord(tw.text) || excluded[i] || followedByIncluded(words, i) {
+			continue
+		}
+		if firstSigns < 0 {
+			firstSigns = i
+		}
+		if tw.group == 0 {
+			signsOutside = true
+		}
+		groupHasSigns[tw.group] = true
+	}
+	if firstSigns < 0 {
+		return false
+	}
+
+	for i, tw := range words {
+		w := tw.text
+		if negated[i] {
+			continue
+		}
+		if w == "all" && i+1 < len(words) && words[i+1].text == "text" {
+			return false
+		}
+		if isDialogueWord(w) {
+			if i+1 < len(words) && words[i+1].text == "free" {
+				continue
+			}
+			// Parenthetical dialogue notes after a primary signs-and-songs label
+			// (e.g. "Signs & Songs (English Dialogue)" or "(for dubbed dialogue)")
+			// describe the audio track the signs accompany, not full dialogue subtitles.
+			if tw.group > 0 && signsOutside && !groupHasSigns[tw.group] {
+				continue
+			}
+			return false
+		}
+		if w == "full" || w == "complete" {
+			// "Full Signs & Songs", "Complete Signs/Songs", "Songs & Signs - Complete",
+			// and "Signs & Songs [Full]" all modify the signs/songs track itself.
+			if i > firstSigns || (i+1 < len(words) && isSignsOrSongsWord(words[i+1].text)) {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // IsForcedTitle reports whether a subtitle track title names forced as its own
