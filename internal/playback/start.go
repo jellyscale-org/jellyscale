@@ -347,11 +347,15 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			continue
 		}
 		if each.refusal == "" && request.MaxBitrate == 0 {
+			originalDefault(request, &each)
 			softPicks(request, &each)
 		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
 			if err := service.capped(ctx, who, request, &each); err != nil {
 				return nil, err
+			}
+			if each.refusal == "" && each.conversion == nil {
+				originalDefault(request, &each)
 			}
 			all = append(all, each)
 			continue
@@ -384,6 +388,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
 					// A soft audio hint must never refuse Play: retry with the default track.
 					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex, each.hintAudio = "", cause{}, collection.Track{}, 0, false
+					each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
 					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
 						each.clearHintSubtitle()
 					}
@@ -553,7 +558,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	device := request.Device
-	shown, why := device.fileFor(version, each.copy, each.picks)
+	shown, why := fileForRequest(request, version, each.copy, each.picks)
 	if why != "" {
 		each.refusal = DeviceCannotPlay
 		return each
@@ -593,12 +598,30 @@ func (service *Service) withRendition(ctx context.Context, who Who, request Requ
 	return service.reencodedRendition(ctx, who, request, each)
 }
 
+// fileForRequest is device.fileFor, treating an AV1 picture under a data cap
+// as having no HLS copy so a Direct Play that holds the cap stays on the file's
+// default rather than refusing or re-encoding solely for audio.
+func fileForRequest(request Request, version collection.Version, found collection.Copy, picks trackPicks) (shown, why string) {
+	shown, why = request.Device.fileFor(version, found, picks)
+	if why == "sound-not-played" && request.MaxBitrate > 0 &&
+		found.Reading.Picture != nil && found.Reading.Picture.Codec == "av1" &&
+		picks.audio.ID == "" && !picks.skipOriginal {
+		fallback := picks
+		fallback.skipOriginal = true
+		if s, w := request.Device.fileFor(version, found, fallback); w == "" {
+			return s, ""
+		}
+	}
+	return shown, why
+}
+
 // originalRendition delivers the film's own picture, as the file or with its
 // picture copied over HLS. It never falls back to a re-encode.
 func (service *Service) originalRendition(ctx context.Context, request Request, each *candidate) error {
 	device := request.Device
 	played, _ := defaultAudio(each.version)
-	shown, plays := device.playsAsItIs(each.version, each.copy, each.picks.audio)
+	shown, fileWhy := fileForRequest(request, each.version, each.copy, each.picks)
+	plays := fileWhy == ""
 	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.picks.audio, played.ID) == ""
 	if plays && audioPlayable {
 		each.shown = shown
@@ -606,6 +629,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 			each.offerWebVTT()
 		}
 		if request.MaxBitrate == 0 {
+			originalDefault(request, each)
 			softPicks(request, each)
 		}
 		return nil
@@ -637,6 +661,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		if each.hintAudio && request.AudioTrackID == nil {
 			// A soft audio hint must never refuse Play: retry with the default track.
 			each.picks.audio, each.picks.audioIndex, each.hintAudio = collection.Track{}, 0, false
+			each.picks.skipOriginal = defaultSkipOriginal(device, each.version)
 			fallbackConv, err := service.converts(ctx, device, each.version, each.copy, each.picks)
 			if err != nil {
 				return err
@@ -694,6 +719,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		if each.hintAudio && request.AudioTrackID == nil {
 			// A soft audio hint must never refuse Play: retry with the default track.
 			each.picks.audio, each.picks.audioIndex, each.hintAudio = collection.Track{}, 0, false
+			each.picks.skipOriginal = defaultSkipOriginal(request.Device, each.version)
 			fallbackConv, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
 				chosen.box.Width, chosen.box.Height, 0, true, target)
 			if err != nil {
@@ -1122,12 +1148,21 @@ func lengthOf(version collection.Version) int64 {
 // answer is how the chosen version plays: every part sent as it is, or its
 // picture as it is and the rest converted.
 func answer(request Request, chosen candidate, asked *Chosen, start int64) Started {
+	selectedAudioID := chosen.picks.audio.ID
+	if selectedAudioID == "" && !chosen.picks.skipOriginal && chosen.conversion != nil && chosen.conversion.soundID != "" {
+		if orig, ok := originalAudio(chosen.version); ok {
+			played, _ := defaultAudio(chosen.version)
+			if orig.ID != played.ID {
+				selectedAudioID = chosen.conversion.soundID
+			}
+		}
+	}
 	started := Started{
 		TitleID: request.TitleID, VersionID: chosen.version.ID, Chosen: asked, Delivery: "file",
 		LengthMs: lengthOf(chosen.version), FileStartMs: chosen.copy.StartMs, StartMs: start,
 		Picture: pictureSent(request.Device, chosen),
 		Sound:   SoundSent{Sent: "as-it-is"}, Why: []string{},
-		SelectedAudioTrackID: chosen.picks.audio.ID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
+		SelectedAudioTrackID: selectedAudioID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
 	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)

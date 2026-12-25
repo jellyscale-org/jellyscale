@@ -13,9 +13,10 @@ import (
 // the same gates, so they try the ways the plan permits and no others.
 
 // fileFor is the range the device shows the copy in when it plays the copy as
-// it is with the tracks picked, else why it does not.
+// it is with the tracks picked (or the version's marked original track when
+// picks allow it), else why it does not.
 func (device Device) fileFor(version collection.Version, found collection.Copy, picks trackPicks) (shown, why string) {
-	shown, why = device.fileFact(version, found, picks.audio)
+	shown, why = device.fileFactWith(version, found, picks.audio, !picks.skipOriginal)
 	if why != "" || picks.audio.ID == "" {
 		return shown, why
 	}
@@ -27,9 +28,14 @@ func (device Device) fileFor(version collection.Version, found collection.Copy, 
 }
 
 // fileFact is playsAsItIs with its reason: the range the device shows the copy
-// in when it plays the copy as it is with sound (the default when none), else
-// why it does not.
+// in when it plays the copy as it is with sound (the original when known and
+// not skipped by a silent default report, else the file's default), else why it
+// does not.
 func (device Device) fileFact(version collection.Version, found collection.Copy, sound collection.Track) (shown, why string) {
+	return device.fileFactWith(version, found, sound, !defaultSkipOriginal(device, version))
+}
+
+func (device Device) fileFactWith(version collection.Version, found collection.Copy, sound collection.Track, useOriginal bool) (shown, why string) {
 	switch {
 	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
 		return "", "container-not-played"
@@ -41,7 +47,19 @@ func (device Device) fileFact(version collection.Version, found collection.Copy,
 		return "", "player-misreads-file"
 	}
 	if sound.ID == "" {
-		sound, _ = defaultAudio(version)
+		played, _ := defaultAudio(version)
+		if useOriginal {
+			if orig, ok := originalAudio(version); ok && orig.ID != played.ID {
+				if playable, ok := fileOriginalAudio(device, version, played.ID, orig); ok {
+					sound = playable
+				} else if _, copyWhy := device.copyFact(version, found); copyWhy == "" {
+					return "", "sound-not-played"
+				}
+			}
+		}
+		if sound.ID == "" {
+			sound = played
+		}
 	}
 	if sound.ID != "" && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
 		return "", "sound-not-played"
@@ -114,7 +132,7 @@ func copySourceOf(version collection.Version, found collection.Copy, shown strin
 // asks the engine only whether the sound is copied: the conversion's digest and
 // spec cost a pass over every keyframe, and the plan has no use for them.
 func (cut *copySource) soundKind(device Device, version collection.Version, found collection.Copy) deliveryKind {
-	choice := device.soundToSend(version, found, trackPicks{}, cut.source.DefaultAudio(), 0)
+	choice := device.soundToSend(version, found, trackPicks{skipOriginal: defaultSkipOriginal(device, version)}, cut.source.DefaultAudio(), 0)
 	if choice.track.ID != "" && !cut.source.CopiesAudio(choice.copyParams(compact(found.ID))) {
 		return deliverAudio
 	}

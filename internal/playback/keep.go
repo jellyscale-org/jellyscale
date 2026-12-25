@@ -237,6 +237,9 @@ func (service *Service) cappedOriginal(ctx context.Context, request Request, eac
 		return err
 	}
 	if kept, err := service.keeps(ctx, request, each, capWidth, each.conversion == nil); err != nil || kept {
+		if err == nil && kept && each.refusal == "" && each.conversion == nil {
+			originalDefault(request, each)
+		}
 		return err
 	}
 	each.shown, each.webVTT, each.conversion = "", nil, nil
