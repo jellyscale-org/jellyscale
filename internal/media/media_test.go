@@ -53,9 +53,20 @@ func TestTitleFlags(t *testing.T) {
 		{"Director commentary", true, false},
 		{"Commentary", true, false},
 		{"COMMENTARY", true, false},
+		{"Commentary1", true, false},
+		{"Commentary2", true, false},
+		{"DirectorsCommentary", true, false},
+		{"AudioCommentary", true, false},
+		{"DVDCommentary", true, false},
+		{"解説Commentary", true, false},
 		{"Audio Description", false, true},
 		{"Audio-Description", false, true},
 		{"English audio descriptive", false, true},
+		{"English (No Commentary)", false, false},
+		{"Non-Commentary", false, false},
+		{"Without Commentary", false, false},
+		{"Not Commentary", false, false},
+		{"No Commentary (Commentary)", true, false},
 	}
 	for _, tc := range cases {
 		commentary, described := TitleFlags(tc.title)
@@ -108,6 +119,130 @@ func TestIsSDHTitle(t *testing.T) {
 	for _, tc := range cases {
 		if got := IsSDHTitle(tc.title); got != tc.want {
 			t.Errorf("IsSDHTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
+func TestIsSignsAndSongsTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"", false},
+		{"English", false},
+		{"English (SDH)", false},
+		{"Forced", false},
+		{"English (Forced)", false},
+		{"English (Non-Forced)", false},
+		{"Unforced", false},
+		{"Commentary", false},
+		{"Sign Language", false},
+		{"Designs", false},
+		{"Assigns", false},
+		{"Ensigns", false},
+		{"Songbird", false},
+		{"Signs & Songs", true},
+		{"signs and songs", true},
+		{"Signs/Songs", true},
+		{"Signs + Songs", true},
+		{"Signs-Songs", true},
+		{"Signs only", true},
+		{"English (Signs Only)", true},
+		{"Songs & Signs", true},
+		{"Songs/Signs", true},
+		{"Signs", true},
+		{"Songs", true},
+		{"Forced / Signs", true},
+		{"English (Forced) [Signs & Songs]", true},
+		{"English (Non-Forced) (Signs)", true},
+		{"Signs Only (No Dialogue)", true},
+		{"No Dialogue - Signs & Songs", true},
+		{"No Dialogue (Signs)", true},
+		{"Without Dialogue - Signs", true},
+		{"Non-Dialogue Signs", true},
+		{"Signs only (no full dialogue)", true},
+		{"Signs & Songs (without full dialogue)", true},
+		{"Signs & Songs (English Dialogue)", true},
+		{"Signs & Songs (for dubbed dialogue)", true},
+		{"Signs (Dialogue-free)", true},
+		{"Songs & Signs - Complete", true},
+		{"Full Signs & Songs", true},
+		{"Complete Signs/Songs", true},
+		{"Signs & Songs [Full]", true},
+		{"Karaoke + Signs", true},
+		{"Lyrics + Songs", true},
+		{"OP/ED + Signs", true},
+		{"Typeset + Signs", true},
+		{"Signs & Songs (Non-Forced)", true},
+		{"English - Signs", true},
+		{"English (Songs)", true},
+		{"SDH + Songs", false},
+		{"English SDH, Signs & Songs", false},
+		{"Dialogue & Signs", false},
+		{"Dialogues & Signs", false},
+		{"Signs & Dialogue", false},
+		{"Subtitles + Signs", false},
+		{"Subs + Signs", false},
+		{"English (all text, Signs)", false},
+		{"English + Signs", false},
+		{"English w/ Signs", false},
+		{"Signs included", false},
+		{"English plus Signs", false},
+		{"English (w/ Signs & Songs)", false},
+		{"Full + Signs", false},
+		{"Full & Signs", false},
+		{"Full (Signs & Songs)", false},
+		{"Full / Signs", false},
+		{"Full - Signs", false},
+		{"Signs & Full Subtitles", false},
+		{"Signs and Full", false},
+		{"Full (with Signs)", false},
+		{"Full (with Signs & Songs)", false},
+		{"Full Subtitles (Signs)", false},
+		{"Full dialogue + songs", false},
+		{"Complete + Signs", false},
+		{"English (with Signs)", false},
+		{"English (with Signs & Songs)", false},
+		{"English (with Signs and Songs)", false},
+		{"English (including Signs)", false},
+		{"English (incl. Songs)", false},
+		{"Non-Signs", false},
+		{"No Signs", false},
+		{"English (No Signs)", false},
+		{"Without Signs", false},
+		{"No Signs or Songs", false},
+		{"Without Signs & Songs", false},
+		{"Non-Songs", false},
+	}
+	for _, tc := range cases {
+		if got := IsSignsAndSongsTitle(tc.title); got != tc.want {
+			t.Errorf("IsSignsAndSongsTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
+func TestIsForcedTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"", false},
+		{"English", false},
+		{"Forced", true},
+		{"English (Forced)", true},
+		{"Forced / Signs", true},
+		{"English (Non-Forced)", false},
+		{"Non-Forced", false},
+		{"No Forced", false},
+		{"Without Forced", false},
+		{"Not Forced", false},
+		{"English (non-forced) (forced)", true},
+		{"Unforced", false},
+		{"Enforced", false},
+	}
+	for _, tc := range cases {
+		if got := IsForcedTitle(tc.title); got != tc.want {
+			t.Errorf("IsForcedTitle(%q) = %v, want %v", tc.title, got, tc.want)
 		}
 	}
 }

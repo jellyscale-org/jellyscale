@@ -304,21 +304,30 @@ func TestAPlanOfBitmapCuesIsOfARevisionOlderBuildsWaitOn(t *testing.T) {
 	}
 }
 
-// A language the viewer prefers chooses a picture subtitle only where it did: one
-// the player shows from the file, which an app that listed cues is given as cues.
-// A picture subtitle the player could not show is never chosen for the viewer.
-func TestALanguageHintChoosesAPictureSubtitleOnlyWhereItDid(t *testing.T) {
+// A language the viewer prefers chooses a drawable picture subtitle wherever an
+// explicit bitmap-cue pick works (including Direct Play on a text-only player
+// that declares bitmap-cues-png), and never when the app did not declare
+// bitmap-cue support and the player cannot show the picture subtitle in-file.
+func TestALanguageHintChoosesADrawablePictureSubtitle(t *testing.T) {
+	inFileText := TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}
 	for _, test := range []struct {
 		name     string
+		listed   LinkedSubtitles
 		shown    []string
 		selected string
-		text     TrackSent
+		wantSubs []TrackSent
 	}{
-		{"a player of text subtitles", textOnly, "", TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}},
-		{"a player of picture subtitles", pictures, "list.3", TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}},
+		{"cues declared, player of text subtitles", cuesAndText, textOnly, "list.3", cued(inFileText)},
+		{"cues declared, player of picture subtitles", cuesAndText, pictures, "list.3", cued(inFileText)},
+		{"cues not declared, player of text subtitles", LinkedSubtitles{}, textOnly, "", []TrackSent{
+			inFileText,
+			{TrackID: "list.2", Delivery: "unavailable", FileOrder: media.Ptr(1), Reason: "player-cannot-show"},
+			{TrackID: "list.3", Delivery: "unavailable", FileOrder: media.Ptr(2), Reason: "player-cannot-show"},
+			{TrackID: "list.4", Delivery: "unavailable", FileOrder: media.Ptr(3), Reason: "player-cannot-show"},
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request, version, copy := drawing(cuesAndText, "", test.shown...)
+			request, version, copy := drawing(test.listed, "", test.shown...)
 			request.PreferredSubtitleLanguage = "spa"
 			each := assess(request, version, []collection.Copy{copy})
 			softPicks(request, &each)
@@ -326,9 +335,54 @@ func TestALanguageHintChoosesAPictureSubtitleOnlyWhereItDid(t *testing.T) {
 			if each.refusal != "" || each.webVTT != nil || started.SelectedSubtitleTrackID != test.selected {
 				t.Errorf("the hint is refused %q with WebVTT %v and selects %q, want %q", each.refusal, each.webVTT, started.SelectedSubtitleTrackID, test.selected)
 			}
-			if !reflect.DeepEqual(started.Subtitles, cued(test.text)) {
-				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, cued(test.text))
+			if !reflect.DeepEqual(started.Subtitles, test.wantSubs) {
+				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, test.wantSubs)
 			}
 		})
+	}
+}
+
+// On both Direct Play and converted playback for an app that declares
+// bitmap-cues-png, a text subtitle beats a picture subtitle of the same
+// language and kind regardless of track order.
+func TestBitmapCueHintPrefersTextOverPictureInBothOrders(t *testing.T) {
+	for _, converted := range []bool{false, true} {
+		for _, pictureFirst := range []bool{false, true} {
+			name := "direct"
+			if converted {
+				name = "converted"
+			}
+			if pictureFirst {
+				name += "_picture_first"
+			} else {
+				name += "_text_first"
+			}
+			t.Run(name, func(t *testing.T) {
+				request, version, copy := drawing(cuesAndText, "", textOnly...)
+				text := collection.Track{ID: "list.1", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}
+				pic := collection.Track{ID: "list.2", Kind: "subtitle", Codec: pictureCodec, Image: true, Language: "eng"}
+				rawText := media.Track{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true}
+				rawPic := media.Track{Index: 3, Kind: "subtitle", Codec: pictureCodec, Image: true}
+				if pictureFirst {
+					text.ID, pic.ID = "list.2", "list.1"
+					rawText.Index, rawPic.Index = 3, 2
+					version.Tracks = []collection.Track{version.Tracks[0], pic, text}
+					copy.Reading.Tracks = []media.Track{copy.Reading.Tracks[0], rawPic, rawText}
+				} else {
+					version.Tracks = []collection.Track{version.Tracks[0], text, pic}
+					copy.Reading.Tracks = []media.Track{copy.Reading.Tracks[0], rawText, rawPic}
+				}
+				request.PreferredSubtitleLanguage = "eng"
+				each := assess(request, version, []collection.Copy{copy})
+				if converted {
+					each.conversion = &conversion{reencoded: true}
+				}
+				softPicks(request, &each)
+				started := answer(request, each, nil, 0)
+				if started.SelectedSubtitleTrackID != text.ID {
+					t.Errorf("picked %q, want text track %q over picture track %q", started.SelectedSubtitleTrackID, text.ID, pic.ID)
+				}
+			})
+		}
 	}
 }
