@@ -217,15 +217,15 @@ const pictureStream = "p"
 // candidate is one version and whether it plays now on this device: as it is,
 // or, with a conversion, its picture as it is and the rest converted.
 type candidate struct {
-	version    collection.Version
-	copy       collection.Copy
-	refusal    Refusal // "" when it plays.
-	cause      cause   // Why it is refused, for the operator, when its reason alone doesn't say.
-	shown      string
-	conversion *conversion
-	fallbacks  []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow.
-	hdrTooSlow bool             // An automatic HDR keep for this candidate got MachinesTooSlow.
-	picks      trackPicks
+	version     collection.Version
+	copy        collection.Copy
+	refusal     Refusal // "" when it plays.
+	cause       cause   // Why it is refused, for the operator, when its reason alone doesn't say.
+	shown       string
+	conversion  *conversion
+	fallbacks   []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow or MachinesBusy.
+	hdrFallback Refusal          // Refusal that stepped an automatic HDR keep down (MachinesTooSlow or MachinesBusy).
+	picks       trackPicks
 	// unavailableAudio and unavailableSubtitle name the server-resolved picked
 	// track(s) refused with TrackUnavailable, for the operator's log.
 	unavailableAudio    string
@@ -1168,6 +1168,10 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			if _, err := service.advanceFallback(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
+		} else if each.canStepDownBusy() && len(each.fallbacks) > 0 {
+			if _, err := service.advanceBusySDR(ctx, who, request, each); err != nil {
+				return candidate{}, Started{}, "", err
+			}
 		} else if each.refusal != "" && len(each.fallbacks) > 0 {
 			if _, err := service.advancePreparedReady(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
@@ -1210,6 +1214,8 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 		var advanced bool
 		if asked.canStepDown() {
 			advanced, err = service.advanceFallback(ctx, *who, request, asked)
+		} else if asked.canStepDownBusy() {
+			advanced, err = service.advanceBusySDR(ctx, *who, request, asked)
 		} else {
 			advanced, err = service.advancePreparedReady(ctx, *who, request, asked)
 		}
@@ -1241,7 +1247,7 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 	}
 	for _, opt := range fallbacks {
 		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
-			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, false)
+			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, "")
 		if err != nil {
 			return false, err
 		}
@@ -1250,7 +1256,7 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 			fb, plain, _, ok, err := readyPreparedFallback(request, *each,
 				func(p trackPicks) (*conversion, []reencodeOption, error) {
 					c, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, p,
-						opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, false)
+						opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, "")
 					return c, nil, err
 				},
 				func(*conversion) bool { return true })
@@ -1285,12 +1291,63 @@ func (each candidate) canStepDown() bool {
 		(each.refusal == CannotConvertNow && (each.cause.code == "no_worker_has_memory" || each.cause.code == "no_worker_has_scratch"))
 }
 
+// canStepDownBusy reports whether an automatic HDR keep refused purely for
+// busy room (not joining capacity or an unconfirmed start-up rehearsal) should
+// check ready prepared renditions and otherwise step down to the SDR tone-map.
+func (each candidate) canStepDownBusy() bool {
+	return each.refusal == MachinesBusy &&
+		each.conversion != nil && each.conversion.made.HDRReencode() &&
+		each.cause.code != capacityJoining.code &&
+		each.cause.code != rehearsalUnconfirmed.code
+}
+
+// advanceBusySDR serves a ready prepared rendition if one exists, else tries
+// the SDR tone-map option (recording MachinesBusy in how.why) and clears
+// remaining fallbacks so Play never cascades to a lower resolution on overload.
+// When neither applies it leaves each's MachinesBusy refusal untouched.
+func (service *Service) advanceBusySDR(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
+	fallbacks := each.fallbacks
+	if ok, err := service.advancePreparedReady(ctx, who, request, each); err != nil || ok {
+		return ok, err
+	}
+	for _, opt := range fallbacks {
+		if opt.target != sdrTarget {
+			continue
+		}
+		failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, request.Device, each.version.ID)
+		if err != nil {
+			return false, err
+		}
+		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
+			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, MachinesBusy)
+		if err != nil {
+			return false, err
+		}
+		if converted == nil {
+			return false, nil
+		}
+		probe := *each
+		probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
+		probe.fallbacks, probe.hdrFallback = nil, MachinesBusy
+		applyReencodeAudio(request, &probe)
+		if probe.refusal != "" {
+			noteRefused(ctx, probe)
+			return false, nil
+		}
+		noteRefused(ctx, *each)
+		noteCapacityRefused(ctx, request.Device, *each)
+		*each = probe
+		return true, nil
+	}
+	return false, nil
+}
+
 // advanceFallback builds the next automatic re-encode option for each after
 // admission refused because no current worker (or pair) can hold it even empty
 // with no capacity joining, clearing each.refusal so ranking can re-weigh it.
 func (service *Service) advanceFallback(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
 	if each.refusal == MachinesTooSlow && each.conversion != nil && each.conversion.made.HDRReencode() {
-		each.hdrTooSlow = true
+		each.hdrFallback = MachinesTooSlow
 	}
 	noteRefused(ctx, *each)
 	noteCapacityRefused(ctx, request.Device, *each)
@@ -1302,7 +1359,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 			return false, err
 		}
 		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
-			next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrTooSlow)
+			next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrFallback)
 		if err != nil {
 			return false, err
 		}
@@ -1314,7 +1371,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 			fb, plain, _, ok, err := readyPreparedFallback(request, *each,
 				func(p trackPicks) (*conversion, []reencodeOption, error) {
 					c, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, p,
-						next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrTooSlow)
+						next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrFallback)
 					return c, nil, err
 				},
 				func(*conversion) bool { return true })

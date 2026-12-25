@@ -241,7 +241,7 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 		return nil, nil, nil
 	}
 	converted, err := service.reencodesWithFailures(ctx, device, version, found, picks,
-		options[0].boxWidth, options[0].boxHeight, maxBitrate, false, options[0].target, failures, false)
+		options[0].boxWidth, options[0].boxHeight, maxBitrate, false, options[0].target, failures, "")
 	if err != nil || converted == nil {
 		return nil, nil, err
 	}
@@ -256,7 +256,7 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 				break
 			}
 			alt, err := service.reencodesWithFailures(ctx, device, version, found, picks,
-				options[i].boxWidth, options[i].boxHeight, maxBitrate, false, options[i].target, failures, false)
+				options[i].boxWidth, options[i].boxHeight, maxBitrate, false, options[i].target, failures, "")
 			if err != nil {
 				return nil, nil, err
 			}
@@ -295,10 +295,10 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	if err != nil {
 		return nil, err
 	}
-	return service.reencodesWithFailures(ctx, device, version, found, picks, boxWidth, boxHeight, maxBitrate, chosen, target, failures, false)
+	return service.reencodesWithFailures(ctx, device, version, found, picks, boxWidth, boxHeight, maxBitrate, chosen, target, failures, "")
 }
 
-func (service *Service) reencodesWithFailures(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool, target reencodeTarget, failures reencodeFailures, hdrTooSlow bool) (*conversion, error) {
+func (service *Service) reencodesWithFailures(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool, target reencodeTarget, failures reencodeFailures, hdrFallback Refusal) (*conversion, error) {
 	capped := maxBitrate > 0
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
@@ -442,8 +442,8 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	}
 	if made.ToneMap != "" {
 		converted.why = append(converted.why, "standard-range")
-		if hdrTooSlow {
-			converted.why = append(converted.why, string(MachinesTooSlow))
+		if hdrFallback != "" {
+			converted.why = append(converted.why, string(hdrFallback))
 		}
 	}
 	capBoxHeight := 0

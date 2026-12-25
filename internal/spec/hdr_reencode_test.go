@@ -198,8 +198,8 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 	}{
 		{"hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1920, 1080, 4.2, 1 * GiB},
 		{"hevc HLG 1080p->1080p", "hevc", HLG, 1080, 1920, 1080, 4.2, 1 * GiB},
-		{"hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 4.5, 19 * GiB / 10},
-		{"hevc HLG 4K->1080p", "hevc", HLG, 2160, 1920, 1080, 4.5, 19 * GiB / 10},
+		{"hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 7.2, 19 * GiB / 10},
+		{"hevc HLG 4K->1080p", "hevc", HLG, 2160, 1920, 1080, 7.2, 19 * GiB / 10},
 		{"hevc PQ 4K->1440p", "hevc", PQ, 2160, 2560, 1440, 8.2, 23 * GiB / 10},
 		{"hevc HLG 4K->1440p", "hevc", HLG, 2160, 2560, 1440, 8.2, 23 * GiB / 10},
 		{"hevc PQ 4K scope->1440p box", "hevc", PQ, 1606, 2560, 1070, 8.2, 23 * GiB / 10},
@@ -282,7 +282,7 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		wantMemory int64
 	}{
 		{"prepared hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1920, 1080, 5.25, 11 * GiB / 10},
-		{"prepared hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 5.625, 19 * GiB / 10},
+		{"prepared hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 9.0, 19 * GiB / 10},
 		{"prepared hevc PQ 4K->1440p", "hevc", PQ, 2160, 2560, 1440, 10.25, 23 * GiB / 10},
 		{"prepared hevc PQ 4K->4K", "hevc", PQ, 2160, 3840, 2160, 20.0, 36 * GiB / 10},
 		{"prepared hevc HLG 4K->4K", "hevc", HLG, 2160, 3840, 2160, 20.0, 36 * GiB / 10},

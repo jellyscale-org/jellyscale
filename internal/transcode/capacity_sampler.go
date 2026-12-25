@@ -60,6 +60,7 @@ type capacityLearning struct {
 	loggedClasses map[string]float64
 	source        string
 	wroteAt       time.Time
+	pendingStart  bool
 	logged        float64
 	// voidReason is the last void reason sampled, voidCount the samples of it taken since the log last spoke of
 	// ignored samples, and voidAt when it last did.
@@ -591,8 +592,13 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 
 func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateStart bool) {
 	figure := w.capacity.estimator.Figure()
+	start := w.capacity.estimator.start
 	classes := w.classFigures()
 	w.capacity.mu.Lock()
+	if updateStart {
+		w.capacity.pendingStart = true
+	}
+	updateStart = w.capacity.pendingStart
 	held, wroteAt := w.capacity.held, w.capacity.wroteAt
 	// A restriction that ends is a key that goes.
 	classMoved := !maps.Equal(w.capacity.heldClasses, classes)
@@ -612,12 +618,15 @@ func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateS
 	defer cancel()
 	// A string, not []byte: pgx's simple protocol sends []byte as bytea hex, which is not jsonb.
 	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, start_cores = CASE WHEN $6 THEN GREATEST(start_cores, $5) ELSE start_cores END, class_cores = $7 WHERE id = $1 AND session = $2`,
-		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), w.capacity.estimator.start, updateStart, string(raw))
+		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), start, updateStart, string(raw))
 	if err != nil || tag.RowsAffected() == 0 {
 		return
 	}
 	source := w.capacity.estimator.Source()
 	w.capacity.mu.Lock()
+	if updateStart && start == w.capacity.estimator.start {
+		w.capacity.pendingStart = false
+	}
 	before := w.capacity.logged
 	w.capacity.held, w.capacity.source, w.capacity.wroteAt = figure, source, now
 	type classMove struct {
