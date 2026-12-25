@@ -46,11 +46,12 @@ func picksFor(request Request, version collection.Version) (trackPicks, bool) {
 // On a player that cannot choose audio inside a file, skip the original only
 // when the container's default track itself matches and can play in-file. On a
 // player that can choose audio inside a file, skip the original when the best
-// matching non-special in-file track (preferring tracks playable in-file over
-// unplayable ones) is not the original itself, including when that track needs
-// audio conversion over HLS or keeps the file default without forcing a
-// conversion.
-func preferredAudioSkipsOriginal(device Device, version collection.Version, orig collection.Track, wanted string) bool {
+// matching non-special in-file track (preferring playable tracks only when no
+// HLS copy can be made, or when the playable track keeps the same language tier
+// and at least the channels conversion would deliver) is not the original
+// itself, including when that track needs audio conversion over HLS or keeps
+// the file default without forcing a conversion.
+func preferredAudioSkipsOriginal(device Device, version collection.Version, orig collection.Track, wanted string, copyable bool) bool {
 	if wanted == "" {
 		return false
 	}
@@ -64,6 +65,17 @@ func preferredAudioSkipsOriginal(device Device, version collection.Version, orig
 		}
 		return !device.cannot(version.ID, played.ID) && device.playsAudio(played)
 	}
+	best, ok := bestAudioHintTrack(device, version, wanted, copyable, true)
+	return ok && best.ID != orig.ID
+}
+
+// bestAudioHintTrack returns the best non-special in-file audio track matching
+// wanted. When copyable is false (no HLS copy can be made without picture work
+// or refusal), any playable track beats an unplayable one. When copyable is
+// true, a playable track beats an unplayable one only when it keeps the same
+// language tier (exact before base) and at least the channels HLS conversion
+// would deliver.
+func bestAudioHintTrack(device Device, version collection.Version, wanted string, copyable, includeCannot bool) (collection.Track, bool) {
 	best, bestPriority, bestPlayable := -1, 0, false
 	for index, track := range version.Tracks {
 		if track.Kind != "audio" || track.Beside || specialSound(track) {
@@ -73,12 +85,51 @@ func preferredAudioSkipsOriginal(device Device, version collection.Version, orig
 		if !matches {
 			continue
 		}
-		playable := !device.cannot(version.ID, track.ID) && device.playsAudio(track)
-		if best < 0 || (playable && !bestPlayable) || (playable == bestPlayable && priority < bestPriority) {
+		cannot := device.cannot(version.ID, track.ID)
+		if !includeCannot && cannot {
+			continue
+		}
+		playable := !cannot && device.playsAudio(track)
+		if best < 0 {
 			best, bestPriority, bestPlayable = index, priority, playable
+			continue
+		}
+		if !copyable {
+			if (playable && !bestPlayable) || (playable == bestPlayable && priority < bestPriority) {
+				best, bestPriority, bestPlayable = index, priority, playable
+			}
+			continue
+		}
+		if priority < bestPriority {
+			best, bestPriority, bestPlayable = index, priority, playable
+			continue
+		}
+		if priority == bestPriority && playable && !bestPlayable {
+			_, wantChannels, _ := device.convertedSound(version.Tracks[best])
+			if track.Channels >= min(version.Tracks[best].Channels, wantChannels) {
+				best, bestPriority, bestPlayable = index, priority, playable
+			}
 		}
 	}
-	return best >= 0 && version.Tracks[best].ID != orig.ID
+	if best < 0 {
+		return collection.Track{}, false
+	}
+	return version.Tracks[best], true
+}
+
+// audioTrackMatchesHint reports whether soundID names a declared non-special
+// in-file audio track of version that matches wanted.
+func audioTrackMatchesHint(version collection.Version, soundID, wanted string) bool {
+	if soundID == "" || wanted == "" {
+		return false
+	}
+	for _, track := range version.Tracks {
+		if track.ID == soundID && track.Kind == "audio" && !track.Beside && !specialSound(track) {
+			_, matches := languagePriority(track, wanted)
+			return matches
+		}
+	}
+	return false
 }
 
 // defaultSkipOriginal reports whether a no-request evaluation (such as
@@ -100,6 +151,10 @@ func defaultSkipOriginal(device Device, version collection.Version) bool {
 // shouldUseOriginal reports whether a no-pick selection for request should use
 // version's marked original audio track rather than the file's default.
 func shouldUseOriginal(request Request, version collection.Version) bool {
+	return shouldUseOriginalWithCopy(request, version, true)
+}
+
+func shouldUseOriginalWithCopy(request Request, version collection.Version, copyable bool) bool {
 	if request.AudioTrackID != nil {
 		return false
 	}
@@ -107,7 +162,7 @@ func shouldUseOriginal(request Request, version collection.Version) bool {
 	if !ok {
 		return false
 	}
-	if preferredAudioSkipsOriginal(request.Device, version, orig, request.PreferredAudioLanguage) {
+	if preferredAudioSkipsOriginal(request.Device, version, orig, request.PreferredAudioLanguage, copyable) {
 		return false
 	}
 	return !defaultSkipOriginal(request.Device, version)
@@ -324,8 +379,15 @@ func preferredConvertedAudio(device Device, version collection.Version, wanted s
 			continue
 		}
 		playable := device.playsOverHLS(track)
-		if best < 0 || priority < bestPriority || (priority == bestPriority && playable && !bestPlayable) {
+		if best < 0 || priority < bestPriority {
 			best, bestPriority, bestPlayable = index, priority, playable
+			continue
+		}
+		if priority == bestPriority && playable && !bestPlayable {
+			_, wantChannels, _ := device.convertedSound(version.Tracks[best])
+			if track.Channels >= min(version.Tracks[best].Channels, wantChannels) {
+				best, bestPriority, bestPlayable = index, priority, playable
+			}
 		}
 	}
 	if best < 0 {

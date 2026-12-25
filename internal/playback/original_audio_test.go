@@ -861,4 +861,140 @@ func TestPreferredAudioHintNeverTurnsPlayableFilmIntoRefusal(t *testing.T) {
 			t.Fatalf("explicit unplayable pick refusal = %q, want %q", each.refusal, DeviceCannotPlay)
 		}
 	})
+
+	t.Run("preserves surround channels when HLS copy is available", func(t *testing.T) {
+		isDub := false
+		for _, isOrig := range []bool{true, false} {
+			name := "alternate"
+			if isOrig {
+				name = "original"
+			}
+			t.Run(name, func(t *testing.T) {
+				makeCase := func(delivery []string, maxCh int, altCh int) (Request, collection.Version, collection.Copy) {
+					req, ver, found := engAC3Fixture()
+					req.Device.Delivery = delivery
+					req.Device.Audio = []AudioCapability{{Codec: "aac", MaxChannels: maxCh}}
+					if isOrig {
+						ver.Tracks[1].Language, ver.Tracks[1].Channels = "eng", altCh
+						found.Reading.Tracks[1].Language, found.Reading.Tracks[1].Channels = "eng", altCh
+					} else {
+						ver.Tracks = append(ver.Tracks, collection.Track{
+							ID: "list.3", Kind: "audio", Codec: "aac", Channels: altCh, Language: "eng", Original: &isDub, OriginalSource: "file",
+						})
+						found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+							Index: 4, Kind: "audio", Codec: "aac", Channels: altCh, Language: "eng", Original: &isDub,
+						})
+					}
+					return req, ver, found
+				}
+
+				// HLS player with 6ch AAC: stereo substitute must NOT beat 5.1 AC3.
+				req, ver, found := makeCase([]string{"file", "hls"}, 6, 2)
+				each := assess(req, ver, []collection.Copy{found})
+				if each.refusal != DeviceCannotPlay {
+					t.Fatalf("6ch HLS player got refusal=%q, want %q so 5.1 AC3 converts to 5.1 AAC", each.refusal, DeviceCannotPlay)
+				}
+				each.refusal = ""
+				softPicksConverted(req, &each)
+				if each.picks.audio.ID != "list.0" {
+					t.Fatalf("6ch HLS softPicksConverted picked %q, want 5.1 AC3 list.0", each.picks.audio.ID)
+				}
+
+				// HLS player with 2ch AAC: stereo substitute keeps all deliverable channels.
+				req, ver, found = makeCase([]string{"file", "hls"}, 2, 2)
+				each = assess(req, ver, []collection.Copy{found})
+				if each.refusal != "" {
+					t.Fatalf("2ch HLS player got refusal=%q, want Direct Play", each.refusal)
+				}
+				softPicks(req, &each)
+				wantID := "list.3"
+				if isOrig {
+					wantID = "list.1"
+				}
+				if each.picks.audio.ID != wantID {
+					t.Fatalf("2ch HLS player picked %q, want %q", each.picks.audio.ID, wantID)
+				}
+
+				// File-only player with 6ch AAC: stereo substitute avoids refusal.
+				req, ver, found = makeCase([]string{"file"}, 6, 2)
+				each = assess(req, ver, []collection.Copy{found})
+				if each.refusal != "" {
+					t.Fatalf("file-only 6ch player got refusal=%q, want Direct Play", each.refusal)
+				}
+				softPicks(req, &each)
+				if each.picks.audio.ID != wantID {
+					t.Fatalf("file-only 6ch player picked %q, want %q", each.picks.audio.ID, wantID)
+				}
+
+				// HLS player with 6ch AAC and 5.1 AAC substitute: Direct Plays 5.1 AAC.
+				req, ver, found = makeCase([]string{"file", "hls"}, 6, 6)
+				each = assess(req, ver, []collection.Copy{found})
+				if each.refusal != "" {
+					t.Fatalf("6ch HLS player with 5.1 AAC got refusal=%q, want Direct Play", each.refusal)
+				}
+				softPicks(req, &each)
+				if each.picks.audio.ID != wantID {
+					t.Fatalf("6ch HLS player with 5.1 AAC picked %q, want %q", each.picks.audio.ID, wantID)
+				}
+			})
+		}
+	})
+
+	t.Run("exact language beats base-language in-file track when HLS copy is available", func(t *testing.T) {
+		isDub := false
+		for _, isOrig := range []bool{true, false} {
+			name := "alternate"
+			if isOrig {
+				name = "original"
+			}
+			t.Run(name, func(t *testing.T) {
+				makeCase := func(delivery []string) (Request, collection.Version, collection.Copy) {
+					req, ver, found := engAC3Fixture()
+					req.PreferredAudioLanguage = "por-BR"
+					req.Device.Delivery = delivery
+					ver.Tracks[0].Language = "por-BR"
+					found.Reading.Tracks[0].Language = "por-BR"
+					if isOrig {
+						ver.Tracks[1].Language = "por"
+						found.Reading.Tracks[1].Language = "por"
+					} else {
+						ver.Tracks = append(ver.Tracks, collection.Track{
+							ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "por", Original: &isDub, OriginalSource: "file",
+						})
+						found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+							Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "por", Original: &isDub,
+						})
+					}
+					return req, ver, found
+				}
+
+				// HLS-capable player keeps exact por-BR over HLS.
+				req, ver, found := makeCase([]string{"file", "hls"})
+				each := assess(req, ver, []collection.Copy{found})
+				if each.refusal != DeviceCannotPlay {
+					t.Fatalf("HLS player got refusal=%q, want %q so por-BR plays over HLS", each.refusal, DeviceCannotPlay)
+				}
+				each.refusal = ""
+				softPicksConverted(req, &each)
+				if each.picks.audio.ID != "list.0" {
+					t.Fatalf("HLS softPicksConverted picked %q, want exact por-BR list.0", each.picks.audio.ID)
+				}
+
+				// File-only player falls back to base-language por AAC.
+				req, ver, found = makeCase([]string{"file"})
+				each = assess(req, ver, []collection.Copy{found})
+				if each.refusal != "" {
+					t.Fatalf("file-only player got refusal=%q, want Direct Play on por AAC", each.refusal)
+				}
+				softPicks(req, &each)
+				wantID := "list.3"
+				if isOrig {
+					wantID = "list.1"
+				}
+				if each.picks.audio.ID != wantID {
+					t.Fatalf("file-only player picked %q, want %q", each.picks.audio.ID, wantID)
+				}
+			})
+		}
+	})
 }

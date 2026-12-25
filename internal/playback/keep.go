@@ -284,6 +284,9 @@ func (service *Service) cappedOriginal(ctx context.Context, request Request, eac
 		}
 		return err
 	}
+	if fallbackToUnhintedDirectPlay(request, each) {
+		return nil
+	}
 	each.shown, each.webVTT, each.conversion = "", nil, nil
 	each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
 	switch each.capReason {

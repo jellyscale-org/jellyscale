@@ -548,3 +548,314 @@ func TestKeepsPathHintDoesNotRefuseWhenNeitherSoundPlayable(t *testing.T) {
 		t.Fatalf("got delivery=%q picture=%+v, want hls copy", started.Delivery, started.Picture)
 	}
 }
+
+// On an uncapped 4K film with a ready prepared 1080p rendition for one audio
+// track, a soft audio hint serves that ready rendition (setting
+// selectedAudioTrackId when it matches the hinted language) instead of starting
+// a new encode or returning 503 cannot-convert-now.
+func TestUncappedPlayServesReadyPreparedRenditionWithAudioHint(t *testing.T) {
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 8,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true}
+	engAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng"}
+	jpnAAC := media.Track{Index: 3, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn"}
+	device := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	for _, tc := range []struct {
+		name        string
+		preparedIdx int
+		hint        string
+		explicit    bool
+		worker      bool
+		wantLang    string
+	}{
+		{"auto matching eng default no worker", 1, "eng", false, false, "eng"},
+		{"auto matching eng default with worker", 1, "eng", false, true, "eng"},
+		{"auto unmet jpn no worker", 1, "jpn", false, false, ""},
+		{"auto unmet jpn with worker", 1, "jpn", false, true, ""},
+		{"explicit matching eng default no worker", 1, "eng", true, false, "eng"},
+		{"explicit unmet jpn no worker", 1, "jpn", true, false, ""},
+		{"mirror only hinted jpn prepared", 3, "jpn", false, false, "jpn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			ctx := context.Background()
+			if tc.worker {
+				seedWorker(t, pool)
+			}
+			title, versions := seedFilm(t, pool, uhd, engAC3, engAAC, jpnAAC)
+			copies, _, err := collection.Copies(ctx, pool, title)
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("copies = %v (%v)", copies, err)
+			}
+			_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendition, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, tc.preparedIdx)
+			if !ok {
+				t.Fatalf("PreparedSpecForAudio returned false for stream %d", tc.preparedIdx)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+				VALUES ($1, 's', 0, 1, 1, now(), now() - interval '20 days')`, rendition.Hash()); err != nil {
+				t.Fatal(err)
+			}
+			wantSelected := ""
+			if tc.wantLang != "" {
+				for _, tr := range versions[0].Tracks {
+					if tr.Kind == "audio" && tr.Language == tc.wantLang {
+						if tc.preparedIdx == 1 && tr.Default {
+							wantSelected = tr.ID
+						} else if tc.preparedIdx == 3 && tr.Language == "jpn" {
+							wantSelected = tr.ID
+						}
+					}
+				}
+			}
+			service := explainService(pool)
+			who := seedViewer(t, pool)
+			req := Request{
+				TitleID:                title,
+				Versions:               versions,
+				Device:                 device,
+				PreferredAudioLanguage: tc.hint,
+			}
+			if tc.explicit {
+				rendID := "re-encoded-1920x1080"
+				req.VersionID = versions[0].ID
+				req.RenditionID = &rendID
+			}
+			started, err := service.Start(ctx, who, req)
+			if err != nil {
+				t.Fatalf("Start failed (expected ready prepared rendition): %v", err)
+			}
+			if started.SelectedAudioTrackID != wantSelected {
+				t.Fatalf("SelectedAudioTrackID = %q, want %q", started.SelectedAudioTrackID, wantSelected)
+			}
+			var rawPlan []byte
+			if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+				t.Fatal(err)
+			}
+			var stored Plan
+			if err := json.Unmarshal(rawPlan, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !stored.Streams[pictureStream].Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			}
+			var jobs int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs`).Scan(&jobs); err != nil {
+				t.Fatal(err)
+			}
+			if jobs != 0 {
+				t.Fatalf("expected 0 transcode_jobs, got %d", jobs)
+			}
+		})
+	}
+}
+
+// Under a data cap with an uncounted Cues-bound peak, a soft audio hint falls
+// back to unhinted Direct Play when the bound holds the cap, and never serves
+// the file as-is when the peak exceeds the cap.
+func TestCappedCuesBoundPeakHintFallbackAndCapEnforcement(t *testing.T) {
+	isDub, isOrig := false, true
+	pic := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, Original: &isDub}
+	jpnAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Original: &isOrig}
+	device := Device{
+		Delivery: []string{"file", "hls"},
+		File:     FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	setup := func(t *testing.T, peakBps int64, exact bool) (*Service, Who, string, []collection.Version, string) {
+		t.Helper()
+		pool := ownPlaybackPool(t)
+		ctx := context.Background()
+		title, versions := seedFilm(t, pool, pic, engAC3, jpnAAC)
+		if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = $1, video_peak_bps = $1, init_bytes = 100, peak_exact = $2`, peakBps, exact); err != nil {
+			t.Fatal(err)
+		}
+		var jpnID string
+		for _, tr := range versions[0].Tracks {
+			if tr.Language == "jpn" {
+				jpnID = tr.ID
+			}
+		}
+		return explainService(pool), seedViewer(t, pool), title, versions, jpnID
+	}
+
+	t.Run("bound within cap falls back to Direct Play on auto and original rendition", func(t *testing.T) {
+		// With peak_exact=false, peak_bps=4M, video_peak_bps=4M, and maxBitrate=5M,
+		// unhinted Direct Play fits the cap (4M*1.25 <= 5M), while hinted HLS copy
+		// converting AC3 to AAC exceeds it ((4M+192k)*1.25 > 5M) and exits keeps()
+		// with capCounting.
+		service, who, title, versions, jpnID := setup(t, 4_000_000, false)
+		ctx := context.Background()
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 device,
+			MaxBitrate:             5_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if err != nil {
+			t.Fatalf("auto capped cues-bound Start failed: %v", err)
+		}
+		if started.Delivery != "file" || started.SelectedAudioTrackID != jpnID {
+			t.Fatalf("auto got delivery=%q selected=%q, want file with %q", started.Delivery, started.SelectedAudioTrackID, jpnID)
+		}
+		rendID := "original"
+		origStarted, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			VersionID:              versions[0].ID,
+			RenditionID:            &rendID,
+			Device:                 device,
+			MaxBitrate:             5_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if err != nil {
+			t.Fatalf("rendition=original capped cues-bound Start failed: %v", err)
+		}
+		if origStarted.Delivery != "file" || origStarted.SelectedAudioTrackID != jpnID {
+			t.Fatalf("original got delivery=%q selected=%q, want file with %q", origStarted.Delivery, origStarted.SelectedAudioTrackID, jpnID)
+		}
+	})
+
+	t.Run("peak over cap never falls back to Direct Play", func(t *testing.T) {
+		service, who, title, versions, _ := setup(t, 8_000_000, false)
+		if _, err := service.Pool.Exec(context.Background(), `INSERT INTO copy_failures (copy_id, token, failure, attempts, failed_at)
+			SELECT id, checked_token, 'failed', 10, now() FROM media_sources`); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 device,
+			MaxBitrate:             5_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if err == nil && started.Delivery == "file" {
+			t.Fatalf("auto over-cap fallback served file directly under 5M cap: %+v", started)
+		}
+		rendID := "original"
+		origStarted, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			VersionID:              versions[0].ID,
+			RenditionID:            &rendID,
+			Device:                 device,
+			MaxBitrate:             5_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if !errors.Is(err, DataCapNotMet) {
+			t.Fatalf("original over-cap got started=%+v err=%v, want DataCapNotMet", origStarted, err)
+		}
+	})
+}
+
+// When admission refuses a hinted HLS audio copy (no worker or busy worker),
+// Play falls back to unhinted Direct Play instead of returning 503 — unless
+// doing so would violate the viewer's data cap.
+func TestHintedHLSCopyAdmissionRefusalFallsBackToDirectPlay(t *testing.T) {
+	isDub, isOrig := false, true
+	pic := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, Original: &isDub}
+	jpnAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Original: &isOrig}
+	device := Device{
+		Delivery: []string{"file", "hls"},
+		File:     FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+
+	t.Run("no worker uncapped falls back to Direct Play", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		ctx := context.Background()
+		title, versions := seedFilm(t, pool, pic, engAC3, jpnAAC)
+		var jpnID string
+		for _, tr := range versions[0].Tracks {
+			if tr.Language == "jpn" {
+				jpnID = tr.ID
+			}
+		}
+		service := explainService(pool)
+		who := seedViewer(t, pool)
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 device,
+			PreferredAudioLanguage: "eng",
+		})
+		if err != nil {
+			t.Fatalf("Start failed with no worker on hinted HLS copy: %v", err)
+		}
+		if started.Delivery != "file" || started.SelectedAudioTrackID != jpnID {
+			t.Fatalf("got delivery=%q selected=%q, want file with %q", started.Delivery, started.SelectedAudioTrackID, jpnID)
+		}
+	})
+
+	t.Run("busy worker uncapped falls back to Direct Play", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		seedWorker(t, pool)
+		ctx := context.Background()
+		if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET slots = 0, cores = 0, locked = false`); err != nil {
+			t.Fatal(err)
+		}
+		title, versions := seedFilm(t, pool, pic, engAC3, jpnAAC)
+		var jpnID string
+		for _, tr := range versions[0].Tracks {
+			if tr.Language == "jpn" {
+				jpnID = tr.ID
+			}
+		}
+		service := explainService(pool)
+		who := seedViewer(t, pool)
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 device,
+			PreferredAudioLanguage: "eng",
+		})
+		if err != nil {
+			t.Fatalf("Start failed with busy worker on hinted HLS copy: %v", err)
+		}
+		if started.Delivery != "file" || started.SelectedAudioTrackID != jpnID {
+			t.Fatalf("got delivery=%q selected=%q, want file with %q", started.Delivery, started.SelectedAudioTrackID, jpnID)
+		}
+	})
+
+	t.Run("capped over-cap film without worker does not bypass cap", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		ctx := context.Background()
+		title, versions := seedFilm(t, pool, pic, engAC3, jpnAAC)
+		if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = 8000000, video_peak_bps = 4000000, init_bytes = 100, peak_exact = true`); err != nil {
+			t.Fatal(err)
+		}
+		service := explainService(pool)
+		who := seedViewer(t, pool)
+		rendID := "original"
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			VersionID:              versions[0].ID,
+			RenditionID:            &rendID,
+			Device:                 device,
+			MaxBitrate:             6_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if err == nil && started.Delivery == "file" {
+			t.Fatalf("over-cap no-worker fallback served file directly: %+v", started)
+		}
+		if !errors.Is(err, CannotConvertNow) {
+			t.Fatalf("got started=%+v err=%v, want CannotConvertNow", started, err)
+		}
+	})
+}
