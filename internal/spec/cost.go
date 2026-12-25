@@ -80,6 +80,9 @@ func (s Spec) hdrBand() hdrOutputBand {
 // MaxHeight lines; a spec stored before the source's height was recorded is
 // priced by its output's.
 func (s Spec) Cost() float64 {
+	if s.AudioOnly {
+		return s.audioOnlyCost()
+	}
 	extra := s.audioEncodeCost()
 	if s.Copy {
 		return CopyCost + extra
@@ -153,7 +156,7 @@ func (s Spec) Cost() float64 {
 // covers HDR-preserving re-encodes), 4K or HD. A copy, a fallback re-encode or
 // a provisional price has no class: its speed teaches no rating.
 func (s Spec) CapacityClass() string {
-	if s.Copy || s.Recode != "" || s.Provisional() {
+	if s.AudioOnly || s.Copy || s.Recode != "" || s.Provisional() {
 		return ""
 	}
 	kind, tone, size := "live", "sdr", "hd"
@@ -330,6 +333,9 @@ const (
 // Price is the memory and the scratch space, in bytes, a job of the spec holds on a worker, or why it cannot be
 // priced: a job whose price is unknown is refused, never admitted on a guess.
 func (s Spec) Price() (memory, scratch int64, err error) {
+	if s.AudioOnly {
+		return s.audioOnlyPrice()
+	}
 	if s.Copy {
 		bitrate := s.VideoBitrate // The whole file's, its sound included.
 		if bitrate <= 0 {

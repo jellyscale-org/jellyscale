@@ -90,12 +90,15 @@ type Jobs struct {
 
 }
 
-// jobKindMuxed is the rendition kind produced by combined audio and video jobs.
-const jobKindMuxed = "muxed"
+// Rendition kinds stored in transcode_jobs.kind.
+const (
+	jobKindMuxed = playback.RenditionMuxed
+	jobKindAudio = playback.RenditionAudio
+)
 
 // knownJobKinds lists the transcode_jobs.kind values this build understands
 // and may claim.
-var knownJobKinds = []string{jobKindMuxed}
+var knownJobKinds = []string{jobKindMuxed, jobKindAudio}
 
 // knownJobKind reports whether this build understands and may claim kind.
 func knownJobKind(kind string) bool {
@@ -104,7 +107,9 @@ func knownJobKind(kind string) bool {
 
 // jobKindOf returns the transcode_jobs.kind value for spec.
 func jobKindOf(spec playback.Spec) string {
-	_ = spec
+	if spec.AudioOnly {
+		return jobKindAudio
+	}
 	return jobKindMuxed
 }
 
@@ -1192,7 +1197,16 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 // capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
 func capOf(spec playback.Spec) (capJob, error) {
 	memory, scratch, err := spec.Price()
-	job := capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch}
+	job := capJob{
+		Cost:    spec.Cost(),
+		Copy:    spec.Copy,
+		Audio:   spec.AudioOnly,
+		Whole:   spec.Recode != "" || spec.AudioOnly,
+		Spec:    spec.Hash(),
+		Kind:    jobKindOf(spec),
+		Memory:  memory,
+		Scratch: scratch,
+	}
 	job.applySpec(spec)
 	return job, err
 }

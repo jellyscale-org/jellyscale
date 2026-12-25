@@ -33,6 +33,9 @@ const (
 	// copyBound is how many copies one worker holds, whatever they cost: a copy
 	// takes almost no cores but still reads, remuxes and writes a stream.
 	copyBound = 32
+	// audioBound is how many independent audio-only jobs one worker holds at
+	// once, bounding concurrent paced source-store reads alongside video work.
+	audioBound = 8
 	// coresSlack makes 5 x 0.8 fit in 4.0, which floats do not add up to.
 	coresSlack = 1e-9
 	// shareFraction is how much of a job's cost a worker must have free to take
@@ -319,6 +322,7 @@ type capJob struct {
 	Worker string // "" while it is queued.
 	Cost   float64
 	Copy   bool
+	Audio  bool
 	Helper bool
 	Own    bool // The asking viewer's.
 	Spec   string
@@ -506,6 +510,10 @@ func readCapacity(ctx context.Context, q interface {
 			job.applySpec(decoded)
 			job.HashMismatch = decoded.Hash() != job.Spec
 		}
+		if job.Kind == jobKindAudio {
+			job.Audio = true
+			job.Whole = true
+		}
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {
 			continue
@@ -609,6 +617,7 @@ type ledger struct {
 	used   map[string]float64
 	free   map[string]float64
 	copies map[string]int
+	audio  map[string]int
 	busy   map[string]int
 	// memory and scratch are what each worker has free of its budgets.
 	memory, scratch map[string]int64
@@ -627,6 +636,7 @@ type ledger struct {
 type workerRoom struct {
 	used            float64
 	busy, copies    int
+	audio           int
 	memory, scratch int64
 }
 
@@ -640,12 +650,13 @@ type fitCheck struct {
 	tooSlow bool
 	cores   bool
 	copies  bool
+	audio   bool
 	memory  bool
 	scratch bool
 }
 
 func (f fitCheck) ok() bool {
-	return !f.tooSlow && f.cores && f.copies && f.memory && f.scratch
+	return !f.tooSlow && f.cores && f.copies && f.audio && f.memory && f.scratch
 }
 
 // sharedPair returns the host and partner variants of a shareable job.
@@ -679,7 +690,7 @@ func hasPair(nodes []capNode, canHost, canPartner func(capNode) bool) bool {
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{},
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, audio: map[string]int{}, busy: map[string]int{},
 		memory: map[string]int64{}, scratch: map[string]int64{}, keepRunning: keep}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
@@ -794,6 +805,9 @@ func (l *ledger) take(worker string, job capJob) {
 	if job.Copy {
 		l.copies[worker]++
 	}
+	if job.Audio {
+		l.audio[worker]++
+	}
 }
 
 func (l *ledger) roomOf(worker string) workerRoom {
@@ -801,6 +815,7 @@ func (l *ledger) roomOf(worker string) workerRoom {
 		used:    l.used[worker],
 		busy:    l.busy[worker],
 		copies:  l.copies[worker],
+		audio:   l.audio[worker],
 		memory:  l.memory[worker],
 		scratch: l.scratch[worker],
 	}
@@ -832,6 +847,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 		tooSlow: l.cautious && n.tooSlowAt(job, l.rehearseRestart),
 		cores:   prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
 		copies:  !job.Copy || r.copies < copyBound,
+		audio:   !job.Audio || r.audio < audioBound,
 		memory:  r.memory >= job.Memory,
 		scratch: r.scratch >= job.Scratch,
 	}
@@ -1076,7 +1092,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 			return "", "", false
 		}
 	}
-	mostCores, mostFree, atBound := 0.0, 0.0, true
+	mostCores, mostFree, atBound, atAudioBound := 0.0, 0.0, true, true
 	var mostMemory, mostScratch, mostMemoryWithCores, mostScratchWithCores, freeMemory, freeScratch int64
 	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory bool
 	coresFit, memoryFit := false, false
@@ -1086,6 +1102,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
+		atAudioBound = atAudioBound && l.audio[n.ID] >= audioBound
 		empty := l.checkRoom(n.ID, n.emptyRoom(), job)
 		label := fmt.Sprintf("%g", capacity)
 		if empty.tooSlow {
@@ -1116,7 +1133,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 			continue
 		}
 		now := l.checkRoom(n.ID, l.roomOf(n.ID), job)
-		cores := !now.tooSlow && now.cores && now.copies
+		cores := !now.tooSlow && now.cores && now.copies && now.audio
 		coresFit = coresFit || cores
 		if cores {
 			freeMemory = max(freeMemory, l.memory[n.ID])
@@ -1171,6 +1188,8 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 			job.Scratch/playback.MiB, max(freeScratch, 0)/playback.MiB, playback.OutputVersion), false
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion), false
+	case job.Audio && atAudioBound:
+		return playback.NoWorkerWithFreeCores, fmt.Sprintf("every worker holds %d audio jobs, the most its network pacing allows (output version %d)", audioBound, playback.OutputVersion), false
 	}
 	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion), false
 }

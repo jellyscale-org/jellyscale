@@ -409,7 +409,7 @@ func (w *Worker) jobsAtRealTime() bool {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
-		if job.progress == nil || job.copied || job.prepare {
+		if job.progress == nil || job.copied || job.prepare || job.audio {
 			continue
 		}
 		if speed, ok := job.progress.speed(); ok && speed < 1 {
@@ -468,10 +468,11 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, memory, scratch, live := w.holding()
+	local, copies, audio, memory, scratch, live := w.holding()
 	mine.used[w.ID] = max(mine.used[w.ID], local)
 	mine.free[w.ID] = mine.cores[w.ID] - mine.used[w.ID]
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
+	mine.audio[w.ID] = max(mine.audio[w.ID], audio)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	var selfNode capNode
@@ -534,6 +535,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
 					AND q.memory <= $8 AND q.scratch <= $9))
+				-- An independent audio job waits while a claimable muxed viewer job is queued so audio never delays video startup.
+				AND (kind <> 'audio' OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+					AND q.kind = 'muxed' AND NOT q.id = ANY($12)
+					AND q.created_at > now() - make_interval(secs => $4)
+					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
+						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
+					AND q.memory <= $8 AND q.scratch <= $9))
 				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
 				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
@@ -558,7 +566,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			job = claimed{}
 			continue
 		}
-		if !knownJobKind(job.Kind) || job.Spec.Hash() != job.Hash {
+		if !knownJobKind(job.Kind) || job.Kind != jobKindOf(job.Spec) || job.Spec.Hash() != job.Hash {
 			w.releaseUnknown(ctx, job.ID, job.Kind, job.Hash, job.Spec.Hash())
 			job = claimed{}
 			continue
@@ -967,6 +975,9 @@ var errWaiting = errors.New("waiting for Postgres")
 // the job is over for a good reason: the file ended, it caught up with stored
 // segments, or it was stopped because nobody needs it. No ffmpeg outlives it.
 func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
+	if job.Kind == jobKindAudio || job.Spec.AudioOnly {
+		return w.encodeAudio(ctx, job, log)
+	}
 	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)
