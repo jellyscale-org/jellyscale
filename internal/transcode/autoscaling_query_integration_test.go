@@ -5,7 +5,6 @@ package transcode
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -17,37 +16,25 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// scaleQuery is the folded query of the optional KEDA component. Reading the
-// example keeps one definition of the signal: a query that stops counting
-// running jobs fails the test below.
+// scaleQuery reads the single-line query from the optional KEDA component.
+// Reading the manifest keeps one definition of what KEDA executes.
 func scaleQuery(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile("../../deploy/kustomize/components/autoscaling/scaledobject.yaml")
 	if err != nil {
 		t.Fatalf("read the autoscaling example: %v", err)
 	}
-	lines := strings.Split(string(raw), "\n")
-	start := 0
-	for index, line := range lines {
-		if strings.TrimSpace(line) == "query: >-" {
-			start = index + 1
-			break
+	for _, line := range strings.Split(string(raw), "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "query:"); ok {
+			query := strings.Trim(strings.TrimSpace(value), `"`)
+			if query == "" || query == ">-" || query == "|" {
+				t.Fatalf("the autoscaling example's query must be a non-empty inline string, got %q", value)
+			}
+			return query
 		}
 	}
-	if start == 0 {
-		t.Fatal("the autoscaling example has no query")
-	}
-	var parts []string
-	for _, line := range lines[start:] {
-		if !strings.HasPrefix(line, "          ") {
-			break
-		}
-		parts = append(parts, strings.TrimSpace(line))
-	}
-	if len(parts) == 0 {
-		t.Fatal("the autoscaling example's query is empty")
-	}
-	return strings.Join(parts, " ")
+	t.Fatal("the autoscaling example has no query")
+	return ""
 }
 
 // Scale-down must not take a worker that running, admitted jobs occupy. Three
@@ -90,17 +77,171 @@ func TestTheScalingQueryKeepsBusyWorkers(t *testing.T) {
 	}
 }
 
+// Each demand term in worker_scale_demand contributes as documented, and terms
+// outside their decay windows or caused by the store add nothing.
+func TestWorkerScaleDemandSignals(t *testing.T) {
+	pool, err := dbtest.OpenDSN(context.Background(), ownDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	ctx := context.Background()
+	query := scaleQuery(t)
+
+	cases := []struct {
+		name  string
+		setup string
+		want  int
+	}{
+		{
+			name: "idle with no live workers uses fallback cores",
+			want: 2,
+		},
+		{
+			name: "queued non-prepare job within window adds demand",
+			setup: `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, cost, created_at)
+				VALUES ('q', '{}', 'a', 0, 0, 'queued', 2, now() - interval '2 seconds')`,
+			want: 3,
+		},
+		{
+			name: "queued job outside 6s window adds nothing",
+			setup: `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, cost, created_at)
+				VALUES ('q', '{}', 'a', 0, 0, 'queued', 2, now() - interval '10 seconds')`,
+			want: 2,
+		},
+		{
+			name: "prepare job adds nothing",
+			setup: `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, cost, prepare, helper, created_at)
+				VALUES ('p', '{}', 'a', 0, 0, 'queued', 4, true, true, now())`,
+			want: 2,
+		},
+		{
+			name: "legacy running job with null cost falls back to 4.8 cores over 4-core default",
+			setup: `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, cost)
+				VALUES ('r', '{}', 'a', 0, 0, 'running', 'a', now() + interval '1 hour', NULL)`,
+			want: 4, // 2 + ceil(4.8 / 4)
+		},
+		{
+			name: "running job with expired lease adds nothing",
+			setup: `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, cost)
+				VALUES ('r', '{}', 'a', 0, 0, 'running', 'a', now() - interval '1 second', 4)`,
+			want: 2,
+		},
+		{
+			name: "waiting playback adds one worker",
+			setup: `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, made_at, spent_at, held_at)
+				VALUES ('00000000-0000-0000-0000-000000000001', '\x01', '00000000-0000-0000-0000-000000000010',
+				        '00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000030',
+				        '00000000-0000-0000-0000-000000000040', '{}', 0,
+				        now() - interval '5 seconds', now() - interval '2 seconds', now() - interval '2 seconds')`,
+			want: 3,
+		},
+		{
+			name: "held ask without spent film adds nothing",
+			setup: `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, made_at, spent_at, held_at)
+				VALUES ('00000000-0000-0000-0000-000000000001', '\x01', '00000000-0000-0000-0000-000000000010',
+				        '00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000030',
+				        '00000000-0000-0000-0000-000000000040', '{}', 0,
+				        now() - interval '2 seconds', now() - interval '5 seconds', now() - interval '2 seconds')`,
+			want: 2,
+		},
+		{
+			name: "waiting playback with failing store adds nothing",
+			setup: `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, made_at, spent_at, held_at, store_failing_since)
+				VALUES ('00000000-0000-0000-0000-000000000001', '\x01', '00000000-0000-0000-0000-000000000010',
+				        '00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000030',
+				        '00000000-0000-0000-0000-000000000040', '{}', 0,
+				        now() - interval '5 seconds', now() - interval '2 seconds', now() - interval '2 seconds', now() - interval '10 seconds')`,
+			want: 2,
+		},
+		{
+			name: "waiting playback with recently ended store-slow job adds nothing",
+			setup: `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, made_at, spent_at, held_at)
+				VALUES ('00000000-0000-0000-0000-000000000001', '\x01', '00000000-0000-0000-0000-000000000010',
+				        '00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000030',
+				        '00000000-0000-0000-0000-000000000040', '{}', 0,
+				        now() - interval '5 seconds', now() - interval '2 seconds', now() - interval '2 seconds');
+				INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id)
+				VALUES ('00000000-0000-0000-0000-000000000001', 's1', '00000000-0000-0000-0000-000000000020', 'dev');
+				INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, slow_cause, ended_at)
+				VALUES ('s1', '{}', 'a', 0, 0, 'failed', 'store', now() - interval '10 seconds')`,
+			want: 2,
+		},
+		{
+			name: "waiting playback after store-slow job ended over 20s ago adds one worker",
+			setup: `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, made_at, spent_at, held_at)
+				VALUES ('00000000-0000-0000-0000-000000000001', '\x01', '00000000-0000-0000-0000-000000000010',
+				        '00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000030',
+				        '00000000-0000-0000-0000-000000000040', '{}', 0,
+				        now() - interval '5 seconds', now() - interval '2 seconds', now() - interval '2 seconds');
+				INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id)
+				VALUES ('00000000-0000-0000-0000-000000000001', 's1', '00000000-0000-0000-0000-000000000020', 'dev');
+				INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, slow_cause, ended_at)
+				VALUES ('s1', '{}', 'a', 0, 0, 'failed', 'store', now() - interval '25 seconds')`,
+			want: 3,
+		},
+		{
+			name: "machine-caused fall-behind record adds one worker",
+			setup: `INSERT INTO spec_generations (spec_hash, generation, slow_cause, slow_at)
+				VALUES ('m', 1, 'machine', now() - interval '10 seconds')`,
+			want: 3,
+		},
+		{
+			name: "store-caused fall-behind record adds nothing",
+			setup: `INSERT INTO spec_generations (spec_hash, generation, slow_cause, slow_at)
+				VALUES ('s', 1, 'store', now() - interval '10 seconds')`,
+			want: 2,
+		},
+		{
+			name: "refused capacity playback failures add one worker each",
+			setup: `INSERT INTO playback_failures (kind, title_id, reason, cause, at) VALUES
+				('refused', '00000000-0000-0000-0000-000000000030', 'machines-busy', 'capacity', now() - interval '10 seconds'),
+				('refused', '00000000-0000-0000-0000-000000000030', 'machines-too-slow', 'machine', now() - interval '10 seconds'),
+				('refused', '00000000-0000-0000-0000-000000000030', 'cannot-convert-now', 'store', now() - interval '10 seconds'),
+				('ended', '00000000-0000-0000-0000-000000000030', 'machines-busy', 'capacity', now() - interval '10 seconds'),
+				('refused', '00000000-0000-0000-0000-000000000030', 'machines-busy', 'capacity', now() - interval '90 seconds')`,
+			want: 4,
+		},
+		{
+			name: "live worker cores scale job demand",
+			setup: `INSERT INTO transcode_nodes (id, cores, seen_at) VALUES ('a', 8, now());
+				INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, cost)
+				VALUES ('j1', '{}', 'a', 0, 0, 'running', 'a', now() + interval '1 hour', 4.8)`,
+			want: 3, // 2 + ceil(4.8 / 8)
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := pool.Exec(ctx, `TRUNCATE transcode_jobs, transcode_nodes, playbacks, transcode_viewers, spec_generations, playback_failures`); err != nil {
+				t.Fatal(err)
+			}
+			if tc.setup != "" {
+				if _, err := pool.Exec(ctx, tc.setup); err != nil {
+					t.Fatalf("setup: %v", err)
+				}
+			}
+			var got float64
+			if err := pool.QueryRow(ctx, query).Scan(&got); err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if int(got) != tc.want {
+				t.Errorf("desired_workers = %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // KEDA logs in as jellyscale_scaler, never as the database owner. With only the
 // grants of scaler-grants.sql, on a database whose PUBLIC may neither connect nor
 // use the schema (CloudNativePG revokes CONNECT on the databases it makes), the
-// role runs the query and gets the warm floor; every column it holds is one the
-// query needs; and it can write nothing and read nothing else.
+// role reads only worker_scale_demand, previous direct table/column grants are
+// revoked on upgrade, and it can write nothing and read no underlying table.
 func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 	ctx := context.Background()
 	shared := testenv.DatabaseURL(t)
 	// Roles belong to the server, so this one is made before the test's database
 	// and dropped after the database's cleanup has removed its grants.
-	// The role the component's DatabaseRole makes; scaler-grants.sql names it too.
 	role := pgx.Identifier{scalerRole(t)}.Sanitize()
 	superuser(t, shared, "CREATE ROLE "+role+" LOGIN PASSWORD 'scaler'")
 	t.Cleanup(func() { superuser(t, shared, "DROP ROLE "+role) })
@@ -119,18 +260,26 @@ func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 	}
 	exec("DO $$ BEGIN EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database()); END $$")
 	exec("REVOKE USAGE ON SCHEMA public FROM PUBLIC")
+
+	// Simulate an upgraded database that still holds the old column-level grants.
+	exec(`GRANT SELECT (cores, slots, seen_at) ON transcode_nodes TO jellyscale_scaler`)
+	exec(`GRANT SELECT (cost, state, created_at, lease_expires_at, ended_at, prepare, spec_hash, slow_cause) ON transcode_jobs TO jellyscale_scaler`)
+	exec(`GRANT SELECT (id, ended_at, made_at, held_at, spent_at, store_failing_since, behind_warned_at) ON playbacks TO jellyscale_scaler`)
+	exec(`GRANT SELECT (spec_hash, play_session_id) ON transcode_viewers TO jellyscale_scaler`)
+	exec(`GRANT SELECT (slow_cause, slow_at) ON spec_generations TO jellyscale_scaler`)
+	exec(`GRANT SELECT (kind, reason, at) ON playback_failures TO jellyscale_scaler`)
+
 	grants, err := os.ReadFile("../../deploy/kustomize/components/autoscaling/scaler-grants.sql")
 	if err != nil {
 		t.Fatalf("read the scaler's grants: %v", err)
 	}
 	exec(string(grants))
-	exec(string(grants)) // The operator runs it again after upgrades.
+	exec(string(grants)) // Idempotent when re-run after upgrades.
 
 	config, err := pgx.ParseConfig(own)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The user the trigger logs in as, which the manifest test ties to the role.
 	config.User, config.Password = scalerRole(t), "scaler"
 	scaler, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
@@ -163,43 +312,40 @@ func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 		_, err := scaler.Exec(ctx, write)
 		denied(write, err)
 	}
-	for _, read := range []string{`SELECT * FROM transcode_jobs`, `SELECT count(*) FROM profiles`} {
+	for _, read := range []string{
+		`SELECT * FROM transcode_nodes`,
+		`SELECT * FROM transcode_jobs`,
+		`SELECT * FROM playbacks`,
+		`SELECT * FROM transcode_viewers`,
+		`SELECT * FROM spec_generations`,
+		`SELECT * FROM playback_failures`,
+		`SELECT count(*) FROM profiles`,
+	} {
 		_, err := scaler.Exec(ctx, read)
 		denied(read, err)
 	}
 
-	// Nothing beyond column SELECTs: no table-wide right and no membership.
-	var extra int
+	// Exactly one table-level SELECT grant (on worker_scale_demand), no column
+	// grants on any other relation, no non-SELECT grants, and no memberships.
+	var viewSelects, extraTable, extraColumn, memberships int
 	if err := owner.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM information_schema.table_privileges WHERE grantee = 'jellyscale_scaler')
-		+ (SELECT count(*) FROM information_schema.column_privileges WHERE grantee = 'jellyscale_scaler' AND privilege_type <> 'SELECT')
-		+ (SELECT count(*) FROM pg_auth_members WHERE member = 'jellyscale_scaler'::regrole)`).Scan(&extra); err != nil {
+		(SELECT count(*) FROM information_schema.table_privileges
+			WHERE grantee = 'jellyscale_scaler' AND table_name = 'worker_scale_demand' AND privilege_type = 'SELECT'),
+		(SELECT count(*) FROM information_schema.table_privileges
+			WHERE grantee = 'jellyscale_scaler' AND NOT (table_name = 'worker_scale_demand' AND privilege_type = 'SELECT')),
+		(SELECT count(*) FROM information_schema.column_privileges
+			WHERE grantee = 'jellyscale_scaler' AND NOT (table_name = 'worker_scale_demand' AND privilege_type = 'SELECT')),
+		(SELECT count(*) FROM pg_auth_members WHERE member = 'jellyscale_scaler'::regrole)`).Scan(&viewSelects, &extraTable, &extraColumn, &memberships); err != nil {
 		t.Fatal(err)
 	}
-	if extra != 0 {
-		t.Errorf("the scaler role holds %d rights beyond column SELECTs", extra)
+	if viewSelects != 1 || extraTable != 0 || extraColumn != 0 || memberships != 0 {
+		t.Errorf("scaler grants: viewSelects=%d extraTable=%d extraColumn=%d memberships=%d, want 1, 0, 0, 0",
+			viewSelects, extraTable, extraColumn, memberships)
 	}
-	// Each column it may read is one the query needs: without it the query fails.
-	rows, err := owner.Query(ctx, `SELECT table_name, column_name FROM information_schema.column_privileges
-		WHERE grantee = 'jellyscale_scaler' ORDER BY table_name, column_name`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var column [2]string
-		return column, row.Scan(&column[0], &column[1])
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(columns) == 0 {
-		t.Fatal("the scaler role holds no column")
-	}
-	for _, column := range columns {
-		on := fmt.Sprintf("(%s) ON %s", pgx.Identifier{column[1]}.Sanitize(), pgx.Identifier{column[0]}.Sanitize())
-		exec("REVOKE SELECT " + on + " FROM jellyscale_scaler")
-		_, err := scaler.Exec(ctx, query)
-		denied("the query without "+column[0]+"."+column[1], err)
-		exec("GRANT SELECT " + on + " TO jellyscale_scaler")
-	}
+
+	// Without SELECT on the view itself, the query fails with permission denied.
+	exec("REVOKE SELECT ON worker_scale_demand FROM jellyscale_scaler")
+	_, err = scaler.Exec(ctx, query)
+	denied("the query without SELECT on worker_scale_demand", err)
+	exec("GRANT SELECT ON worker_scale_demand TO jellyscale_scaler")
 }
