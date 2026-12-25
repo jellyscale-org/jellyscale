@@ -246,15 +246,15 @@ func (d *driver) clean() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, statement := range []string{
-		"DELETE FROM transcode_viewers WHERE spec_hash LIKE 'stress-%'",
-		"DELETE FROM transcode_jobs WHERE spec_hash LIKE 'stress-%'",
+		"DELETE FROM transcode_viewers WHERE play_session_id LIKE 'stress-%'",
+		"DELETE FROM transcode_jobs WHERE owner LIKE 'stress-%'",
 		"DELETE FROM transcode_nodes WHERE id LIKE 'stress-%'",
 	} {
 		d.pool.Exec(ctx, statement) //nolint:errcheck
 	}
 }
 
-func hashOf(spec int) string { return fmt.Sprintf("stress-%d", spec) }
+func (d *driver) hashOf(spec int) string { return d.specs[spec].Hash() }
 
 // viewer asks for a segment every viewerPeriod, as a player does: a Watch and a
 // Segment, and a PlaybackInfo (LookAt) when it starts and every 30 s. Its
@@ -274,13 +274,13 @@ func (d *driver) viewer(load, ctx context.Context, i int) {
 		go func() {
 			defer d.calls.Done()
 			err := d.rec.call(ctx, "Watch", callTimeout, func(ctx context.Context) error {
-				return d.jobs.Watch(ctx, viewer, hashOf(spec), n)
+				return d.jobs.Watch(ctx, viewer, d.hashOf(spec), n)
 			})
 			if err != nil {
 				return
 			}
 			d.rec.callIntended(ctx, "Segment", 12*time.Second, segmentIntended, func(ctx context.Context) error { //nolint:errcheck
-				_, err := bytesOf(d.jobs.Segment(ctx, d.specs[spec], hashOf(spec), viewer, n, 0))
+				_, err := bytesOf(d.jobs.Segment(ctx, d.specs[spec], d.hashOf(spec), viewer, n, 0))
 				return err
 			})
 		}()

@@ -1022,7 +1022,7 @@ func TestAWorkerWithoutItsRowRenewsClaimsAndStoresNothing(t *testing.T) {
 		VALUES ('h', '{}', 'o', 0, 0, 'running', 'worker-x', now() + interval '10 seconds', `+strconv.Itoa(playback.OutputVersion)+`) RETURNING id`).Scan(&running); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version) VALUES ('h2', '{}', 'o2', 0, 0, `+strconv.Itoa(playback.OutputVersion)+`)`); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version) VALUES ($1, $2, 'o2', 0, 0, $3)`, r.hash, mustSpecJSON(t, r), playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
 	w := &Worker{ID: "worker-x", Pool: r.pool, Log: r.log, Lease: 10 * time.Second}
