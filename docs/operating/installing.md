@@ -4,7 +4,7 @@ Deploy jellyscale with the Kustomize manifests in `deploy/kustomize/`. For syste
 
 ## Prerequisites
 
-- **Identity provider:** set up PocketID `2.19.3+` (v2 only) on its own `https://` origin first, with redirect URI `https://<your host>/api/v1/sign-in/return` ([sign-in.md](sign-in.md)).
+- **Identity provider:** set up any standard OIDC provider (tested with PocketID `2.19.3+`, Keycloak `26.8.2`, and Zitadel `v4.22.0`) on its own `https://` origin first, with redirect URI `https://<your host>/api/v1/sign-in/return` ([sign-in.md](sign-in.md)).
 - **CloudNativePG `1.31.0`** (runs the single Postgres `18.4` instance; not HA):
 
   ```sh

@@ -1,6 +1,6 @@
 # Alpha status and expectations
 
-This is a **pre-release alpha** intended for technically competent early adopters operating Kubernetes who can provision Postgres (CloudNativePG), an OIDC identity provider (PocketID), HTTPS ingress, and read-only media storage, and who are comfortable reading logs and running CLI operator commands. It makes no claim of continuous availability or production readiness.
+This is a **pre-release alpha** intended for technically competent early adopters operating Kubernetes who can provision Postgres (CloudNativePG), a standard OIDC identity provider (tested with PocketID `2.19.3+`, Keycloak `26.8.2`, and Zitadel `v4.22.0`), HTTPS ingress, and read-only media storage, and who are comfortable reading logs and running CLI operator commands. It makes no claim of continuous availability or production readiness.
 
 ## Supported capabilities
 
@@ -14,8 +14,8 @@ This is a **pre-release alpha** intended for technically competent early adopter
 
 ## Tested clients and versions
 
-- **Identity provider:** PocketID `2.19.3` (version 2 only; `2.19.3` or later supported).
-- **Browsers (sign-in, TV approval, reference player):** browsers must send `Sec-Fetch-Site` (Chrome 76+, Firefox 90+, Safari 16.4+). Tested against PocketID `2.19.3` with Chromium 156 (virtual authenticator) and Firefox (virtual passkeys), and Android 16 emulator Chrome 133 (one-time login code, not passkey).
+- **Identity providers:** any standard OIDC provider meeting the [sign-in requirements](sign-in.md#what-your-provider-must-offer). Tested with PocketID `2.19.3+` (v2, in CI), Keycloak `26.8.2` (Playwright; refresh-token renewal not separately run), and Zitadel `v4.22.0` (Playwright; refresh-token renewal not separately run, embedded Login V1 lacks native consent and group claims). See the [tested identity providers table](sign-in.md#tested-identity-providers).
+- **Browsers (sign-in, TV approval, reference player):** browsers must send `Sec-Fetch-Site` (Chrome 76+, Firefox 90+, Safari 16.4+). Tested against PocketID `2.19.3` with Chromium 156 (virtual authenticator) and Firefox (virtual passkeys), Android 16 emulator Chrome 133 (one-time login code, not passkey), and Keycloak `26.8.2` and Zitadel `v4.22.0` with Playwright.
 - **Kubernetes dependencies:** CloudNativePG `1.31.0`, Postgres `18.4` (`ghcr.io/cloudnative-pg/postgresql:18.4-minimal-trixie`), and optional KEDA `2.21.1` (with pgx `5.13`).
 - **Image media toolchain:** FFmpeg/FFprobe `9.1`, Tesseract `5.5.6`, Leptonica `1.87.0`.
 - **Object storage measured:** single-node SeaweedFS `4.50` and Garage `2.1.0`.

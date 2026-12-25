@@ -10,7 +10,7 @@ A self-hosted, horizontally scalable, video-only streaming server for private co
 
 Prerequisites:
 - Kubernetes with a default HTTPS ingress controller and **CloudNativePG `1.31.0`** (`kubectl apply --server-side -f https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml`).
-- **PocketID `2.19.3+`** (v2) with redirect URI `https://<your-host>/api/v1/sign-in/return` ([sign-in setup](docs/operating/sign-in.md)).
+- **Any standard OIDC identity provider** (tested with PocketID `2.19.3+`, Keycloak `26.8.2`, and Zitadel `v4.22.0`) with redirect URI `https://<your-host>/api/v1/sign-in/return` ([sign-in setup](docs/operating/sign-in.md)).
 - Read-only `films` storage plus read-write-delete `made` storage (`filesystem` or `s3`), and a release image digest pinned in your copied `deploy/kustomize/` overlay ([installing guide](docs/operating/installing.md)).
 - Placeholders replaced in `deploy/kustomize/base/ingress.yaml`, your overlay's `jellyscale.conf`, and `kustomization.yaml`.
 
