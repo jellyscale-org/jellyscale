@@ -342,7 +342,7 @@ func webVTTDeliverable(device Device, copy collection.Copy, track collection.Tra
 func preferredConvertedSubtitle(device Device, version collection.Version, copy collection.Copy, bitmap map[string]int, wanted string, allowWebVTT bool) (collection.Track, bool, bool) {
 	best, bestPriority := -1, 0
 	for index, track := range version.Tracks {
-		if track.Kind != "subtitle" || track.Derived || track.Beside || commentarySubtitle(track) {
+		if track.Kind != "subtitle" || track.Beside || commentarySubtitle(track) {
 			continue
 		}
 		priority, matches := languagePriority(track, wanted)
@@ -426,7 +426,10 @@ func commentarySubtitle(track collection.Track) bool {
 func preferredSubtitle(device Device, version collection.Version, copy collection.Copy, bitmap map[string]int, defaultAudioID, wanted string, allowWebVTT bool) (collection.Track, bool, bool) {
 	best, bestPriority := -1, 0
 	for index, track := range version.Tracks {
-		if track.Kind != "subtitle" || track.Derived || track.Beside || commentarySubtitle(track) {
+		if track.Kind != "subtitle" || commentarySubtitle(track) {
+			continue
+		}
+		if stream, ok := copyTrack(copy, track); !ok || stream.Unreadable {
 			continue
 		}
 		priority, matches := languagePriority(track, wanted)

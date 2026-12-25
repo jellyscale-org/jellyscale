@@ -695,6 +695,35 @@ func TestHintSubtitleRanking(t *testing.T) {
 		}
 	})
 
+	t.Run("unreadable SRT falls back to working PGS when player supports both", func(t *testing.T) {
+		request, each := softFixture()
+		unreadableSRT := collection.Track{ID: "list.1", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}
+		pgs := collection.Track{ID: "list.2", Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"}
+		rawSRT := media.Track{Index: 1, Kind: "subtitle", Codec: "subrip", Text: true, Unreadable: true}
+		rawPGS := media.Track{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}
+		each.version.Tracks = []collection.Track{each.version.Tracks[0], unreadableSRT, pgs}
+		each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawSRT, rawPGS}
+		request.Device.File.Subtitles = []string{"subrip", "hdmv_pgs_subtitle"}
+		request.PreferredSubtitleLanguage = "eng"
+		softPicks(request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("picked %q, want working PGS list.2 over unreadable SRT list.1", each.picks.subtitle.ID)
+		}
+	})
+
+	t.Run("commentary subtitles including joined names are skipped", func(t *testing.T) {
+		for _, title := range []string{"Commentary1", "AudioCommentary"} {
+			request, each := newSubFixture([]collection.Track{
+				{Title: title},
+				{Title: "English"},
+			})
+			softPicks(request, &each)
+			if each.picks.subtitle.ID != "list.2" {
+				t.Errorf("%q: picked %q, want English list.2", title, each.picks.subtitle.ID)
+			}
+		}
+	})
+
 	t.Run("negated commentary title is not excluded", func(t *testing.T) {
 		request, each := newSubFixture([]collection.Track{{Title: "English (No Commentary)"}})
 		softPicks(request, &each)

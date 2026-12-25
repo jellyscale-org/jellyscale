@@ -155,7 +155,7 @@ func transferVideoRangeType(transfer string, hdr10Plus bool) string {
 func TitleFlags(title string) (commentary, audioDescription bool) {
 	words := subtitleWords(title)
 	for i, word := range words {
-		if word == "commentary" && !(i > 0 && isNegator(words[i-1])) {
+		if strings.Contains(word, "commentary") && !(i > 0 && isNegator(words[i-1])) {
 			commentary = true
 			break
 		}
@@ -241,9 +241,19 @@ func normalizeWithSlash(title string) string {
 	return b.String()
 }
 
+func isSignsCompanionWord(word string) bool {
+	switch word {
+	case "signs", "songs", "forced", "karaoke", "lyrics", "op", "ed", "typeset":
+		return true
+	}
+	return false
+}
+
 // hasPlusCompound reports whether title joins another label before signs or
 // songs with "+", such as "Full + Signs", "Subs + Signs", or "English + Signs",
-// while allowing "Signs + Songs", "Songs + Signs", and "Forced + Signs".
+// while allowing companions such as "Signs + Songs", "Songs + Signs",
+// "Forced + Signs", "Karaoke + Signs", "Lyrics + Songs", "OP/ED + Signs", and
+// "Typeset + Signs".
 func hasPlusCompound(normalized string) bool {
 	for i := 0; i < len(normalized); i++ {
 		if normalized[i] != '+' {
@@ -254,43 +264,47 @@ func hasPlusCompound(normalized string) bool {
 		if len(left) == 0 || len(right) == 0 || !isSignsOrSongsWord(right[0]) {
 			continue
 		}
-		prev := left[len(left)-1]
-		if !isSignsOrSongsWord(prev) && prev != "forced" {
+		if !isSignsCompanionWord(left[len(left)-1]) {
 			return true
 		}
 	}
 	return false
 }
 
-// splitTitleWords tokenizes normalized into lowercase words while tracking
-// whether each word sits inside parentheses/brackets and which group index it
-// belongs to (0 = outside any group).
+// titleWord is one lowercased word token with its byte range in normalized and
+// the parenthetical/bracket group index it belongs to (0 = outside any group).
 type titleWord struct {
 	text  string
 	group int
+	start int
+	end   int
 }
 
+// parseTitleWords tokenizes normalized into titleWords while tracking byte
+// spans and parenthetical/bracket group nesting.
 func parseTitleWords(normalized string) []titleWord {
 	var out []titleWord
 	var buf strings.Builder
 	depth := 0
 	nextGroup := 0
 	group := 0
-	flush := func() {
+	tokenStart := -1
+	flush := func(end int) {
 		if buf.Len() > 0 {
-			out = append(out, titleWord{text: buf.String(), group: group})
+			out = append(out, titleWord{text: buf.String(), group: group, start: tokenStart, end: end})
 			buf.Reset()
+			tokenStart = -1
 		}
 	}
-	for _, r := range normalized {
+	for i, r := range normalized {
 		switch {
 		case r == '(' || r == '[':
-			flush()
+			flush(i)
 			depth++
 			nextGroup++
 			group = nextGroup
 		case r == ')' || r == ']':
-			flush()
+			flush(i)
 			if depth > 0 {
 				depth--
 			}
@@ -298,13 +312,27 @@ func parseTitleWords(normalized string) []titleWord {
 				group = 0
 			}
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			if tokenStart < 0 {
+				tokenStart = i
+			}
 			buf.WriteRune(r)
 		default:
-			flush()
+			flush(i)
 		}
 	}
-	flush()
+	flush(len(normalized))
 	return out
+}
+
+func spaceOnlyBetween(normalized string, a, b titleWord) bool {
+	return strings.Trim(normalized[a.end:b.start], " \t") == ""
+}
+
+func joinedByConj(normalized string, prev, curr titleWord) bool {
+	if prev.text == "and" {
+		return true
+	}
+	return strings.Contains(normalized[prev.end:curr.start], "&")
 }
 
 func followedByIncluded(words []titleWord, i int) bool {
@@ -354,7 +382,11 @@ func IsSignsAndSongsTitle(title string) bool {
 		case isInclusive(w):
 			activeNeg, activeInc = false, true
 			excluded[i] = true
-		case activeNeg && (w == "full" || w == "complete" || isDialogueWord(w) || isSignsOrSongsWord(w) || w == "and" || w == "or"):
+		case activeNeg && isDialogueWord(w):
+			// End dialogue negation here so "No Dialogue - Signs" still matches Signs.
+			negated[i], excluded[i] = true, true
+			activeNeg = false
+		case activeNeg && (w == "full" || w == "complete" || isSignsOrSongsWord(w) || w == "and" || w == "or"):
 			negated[i], excluded[i] = true, true
 		case activeInc && (isSignsOrSongsWord(w) || w == "and" || w == "or"):
 			excluded[i] = true
@@ -403,10 +435,19 @@ func IsSignsAndSongsTitle(title string) bool {
 			return false
 		}
 		if w == "full" || w == "complete" {
-			// "Full Signs & Songs", "Complete Signs/Songs", "Songs & Signs - Complete",
-			// and "Signs & Songs [Full]" all modify the signs/songs track itself.
-			if i > firstSigns || (i+1 < len(words) && isSignsOrSongsWord(words[i+1].text)) {
+			// "Full Signs & Songs" and "Complete Signs/Songs" (space-only before
+			// signs/songs) modify the signs track; "Full & Signs", "Full (Signs &
+			// Songs)", "Full / Signs", and "Full - Signs" are compounds.
+			if i+1 < len(words) && isSignsOrSongsWord(words[i+1].text) && spaceOnlyBetween(normalized, tw, words[i+1]) {
 				continue
+			}
+			// Trailing modifiers like "Songs & Signs - Complete" or "Signs & Songs [Full]"
+			// stay signs-and-songs, while "Signs & Full Subtitles" and "Signs and Full" do not.
+			if i > firstSigns {
+				followedBySubs := i+1 < len(words) && (words[i+1].text == "subtitles" || words[i+1].text == "subs")
+				if !followedBySubs && !joinedByConj(normalized, words[i-1], tw) {
+					continue
+				}
 			}
 			return false
 		}

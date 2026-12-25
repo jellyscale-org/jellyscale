@@ -443,7 +443,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 					each.offerWebVTT()
 					if each.refusal == TrackUnavailable && hinted.hintWebVTT {
 						each.refusal = ""
-						each.fallbackHintSubtitleWithoutWebVTT(request)
+						each.clearHintSubtitle()
 					}
 				}
 			}
@@ -747,7 +747,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
 			each.refusal = ""
-			each.fallbackHintSubtitleWithoutWebVTT(request)
+			each.clearHintSubtitle()
 		}
 	}
 	return nil
@@ -806,7 +806,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
 			each.refusal = ""
-			each.fallbackHintSubtitleWithoutWebVTT(request)
+			each.clearHintSubtitle()
 		}
 	}
 	return nil

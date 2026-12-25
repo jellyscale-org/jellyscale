@@ -239,6 +239,13 @@ func TestSubtitleRankingAndSignsAndSongsOnPlay(t *testing.T) {
 			device Device
 		}{
 			{"direct play", device},
+			{"direct play supporting both SRT and PGS", Device{
+				Delivery:  []string{"file", "hls"},
+				File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"ass", "hdmv_pgs_subtitle"}},
+				Video:     device.Video,
+				Audio:     device.Audio,
+				Subtitles: device.Subtitles,
+			}},
 			{"converted hls", Device{
 				Delivery:  []string{"hls"},
 				Video:     device.Video,
