@@ -130,3 +130,37 @@ func TestConfirmedSlowRehearsalAndShortBudgetsRefuseImmediately(t *testing.T) {
 		}
 	})
 }
+
+func TestSlowerReprobeNeverLowersStartCores(t *testing.T) {
+	r := newRig(t, nil)
+	kernel := &fakeKernel{cpus: 8, bound: boundQuota, probe: 0.53, demand: 0.25, rehearse: 3.0}
+	w, _ := r.learner(t, kernel, func(worker *Worker) {
+		worker.Heartbeat = 50 * time.Millisecond
+		worker.CapacityWriteEvery = 10 * time.Millisecond
+		worker.ReprobeEvery = 100 * time.Millisecond
+	})
+	waitFor(t, "worker registers with start_cores=8", learnHang, func() bool {
+		cores, _, _, found := r.nodeRow(t, w.ID)
+		return found && math.Abs(cores-8) < 1e-6
+	})
+
+	// A slower idle probe lowers cores to 4 (8 * 0.53 / 1.06), but must never lower start_cores.
+	kernel.mu.Lock()
+	kernel.probe = 1.06
+	kernel.mu.Unlock()
+	waitFor(t, "slower reprobe lowers cores while keeping start_cores", learnHang, func() bool {
+		var cores, startCores float64
+		err := r.pool.QueryRow(context.Background(), "SELECT cores::float8, start_cores::float8 FROM transcode_nodes WHERE id = $1", w.ID).Scan(&cores, &startCores)
+		return err == nil && math.Abs(cores-4) < 1e-6 && math.Abs(startCores-8) < 1e-6
+	})
+
+	// A faster reading restores cores back to 8 without lowering start_cores.
+	kernel.mu.Lock()
+	kernel.probe = 0.53
+	kernel.mu.Unlock()
+	waitFor(t, "faster reprobe restores cores with start_cores preserved", learnHang, func() bool {
+		var cores, startCores float64
+		err := r.pool.QueryRow(context.Background(), "SELECT cores::float8, start_cores::float8 FROM transcode_nodes WHERE id = $1", w.ID).Scan(&cores, &startCores)
+		return err == nil && math.Abs(cores-8) < 1e-6 && math.Abs(startCores-8) < 1e-6
+	})
+}

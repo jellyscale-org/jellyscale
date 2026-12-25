@@ -40,7 +40,8 @@ func TestARestrictingStartupRehearsalConfirmsFastAndFallsBackToHourly(t *testing
 		t.Fatal("rehearsal confirmed before reprobeConfirm elapsed")
 	}
 
-	// Once idle past reprobeConfirm, reprobe updates to the settled reading and clears unconfirmed.
+	// Once idle past reprobeConfirm, pass 1 updates to the settled 0.753x reading
+	// (still < 1.0x, so passes continue up to maxRehearsalConfirmPasses before confirming).
 	kernel.mu.Lock()
 	kernel.rehearse = 0.753 / rehearsalToFilm
 	kernel.mu.Unlock()
@@ -48,12 +49,23 @@ func TestARestrictingStartupRehearsalConfirmsFastAndFallsBackToHourly(t *testing
 	w.reprobe(context.Background(), confirmAt, notExtracting)
 
 	classes = w.classFigures()
-	wantNear(t, "confirmed rehearsal", classes[rehearsalKey], 0.753, 1e-9)
-	if _, stillUnconfirmed := classes[rehearsalUnconfirmedKey]; stillUnconfirmed {
-		t.Fatalf("class figures still carry %s after confirmation: %v", rehearsalUnconfirmedKey, classes)
+	wantNear(t, "updated rehearsal on pass 1", classes[rehearsalKey], 0.753, 1e-9)
+	if classes[rehearsalUnconfirmedKey] != 1 {
+		t.Fatalf("still-restricting reading cleared %s after only 1 pass: %v", rehearsalUnconfirmedKey, classes)
 	}
 	if !strings.Contains(log.String(), "transcode tone-map rehearsal updated") {
 		t.Errorf("expected rehearsal updated log line, got:\n%s", log.String())
+	}
+
+	// Remaining bounded passes settle below real time and clear unconfirmed.
+	for i := 2; i <= maxRehearsalConfirmPasses; i++ {
+		confirmAt = confirmAt.Add(reprobeConfirm)
+		w.reprobe(context.Background(), confirmAt, notExtracting)
+	}
+	classes = w.classFigures()
+	wantNear(t, "confirmed rehearsal", classes[rehearsalKey], 0.753, 1e-9)
+	if _, stillUnconfirmed := classes[rehearsalUnconfirmedKey]; stillUnconfirmed {
+		t.Fatalf("class figures still carry %s after %d passes: %v", rehearsalUnconfirmedKey, maxRehearsalConfirmPasses, classes)
 	}
 
 	// After confirmation, reprobe falls back to the hourly interval.
@@ -69,14 +81,56 @@ func TestARestrictingStartupRehearsalConfirmsFastAndFallsBackToHourly(t *testing
 	}
 }
 
+func TestContentionClearingOnLaterEarlyPassConfirmsImmediately(t *testing.T) {
+	kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
+	w := probedWorker(kernel, &bytes.Buffer{})
+	w.heldClassCores()
+	at := w.capacity.probedAt
+
+	// Pass 1 still sees startup contention (0.58x); stays unconfirmed for another pass.
+	at = at.Add(reprobeConfirm)
+	w.reprobe(context.Background(), at, notExtracting)
+	if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
+		t.Fatalf("pass 1 should remain unconfirmed while still restricting: %v", w.classFigures())
+	}
+	if got := w.reprobeInterval(); got != reprobeConfirm {
+		t.Fatalf("reprobeInterval after pass 1 = %v, want %v", got, reprobeConfirm)
+	}
+
+	// Pass 2 sees contention cleared (>= 1.0x); clears restriction and falls back to hourly immediately.
+	kernel.mu.Lock()
+	kernel.rehearse = 1.1 / rehearsalToFilm
+	kernel.mu.Unlock()
+	at = at.Add(reprobeConfirm)
+	w.reprobe(context.Background(), at, notExtracting)
+	classes := w.classFigures()
+	if _, restricted := classes[rehearsalKey]; restricted {
+		t.Fatalf("expected pass 2 to clear %s: %v", rehearsalKey, classes)
+	}
+	if _, unconfirmed := classes[rehearsalUnconfirmedKey]; unconfirmed {
+		t.Fatalf("expected pass 2 to clear %s: %v", rehearsalUnconfirmedKey, classes)
+	}
+	if got := w.reprobeInterval(); got != reprobeEvery {
+		t.Fatalf("reprobeInterval after pass 2 recovery = %v, want hourly %v", got, reprobeEvery)
+	}
+}
+
 func TestAConfirmationRehearsalStillSlowClearsUnconfirmed(t *testing.T) {
 	kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
 	var log bytes.Buffer
 	w := probedWorker(kernel, &log)
 	w.heldClassCores()
-	start := w.capacity.probedAt
+	at := w.capacity.probedAt
 
-	w.reprobe(context.Background(), start.Add(reprobeConfirm), notExtracting)
+	for i := 1; i < maxRehearsalConfirmPasses; i++ {
+		at = at.Add(reprobeConfirm)
+		w.reprobe(context.Background(), at, notExtracting)
+		if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
+			t.Fatalf("pass %d cleared %s early: %v", i, rehearsalUnconfirmedKey, w.classFigures())
+		}
+	}
+	at = at.Add(reprobeConfirm)
+	w.reprobe(context.Background(), at, notExtracting)
 	classes := w.classFigures()
 	wantNear(t, "confirmed slow rehearsal", classes[rehearsalKey], 0.58, 1e-9)
 	if _, stillUnconfirmed := classes[rehearsalUnconfirmedKey]; stillUnconfirmed {
@@ -88,49 +142,169 @@ func TestAConfirmationRehearsalStillSlowClearsUnconfirmed(t *testing.T) {
 }
 
 func TestADisturbedConfirmationRehearsalStaysUnconfirmed(t *testing.T) {
-	kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
-	var log bytes.Buffer
-	w := probedWorker(kernel, &log)
-	w.heldClassCores()
-	start := w.capacity.probedAt
+	t.Run("extraction starts beside rehearsal", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
+		var log bytes.Buffer
+		w := probedWorker(kernel, &log)
+		w.heldClassCores()
+		start := w.capacity.probedAt
 
-	// Mark an extraction starting while the rehearsal runs (second extracting call).
-	calls := 0
-	disturbed := func(time.Duration) bool {
-		calls++
-		return calls >= 3
-	}
-	w.reprobe(context.Background(), start.Add(reprobeConfirm), disturbed)
-	classes := w.classFigures()
-	if classes[rehearsalUnconfirmedKey] != 1 {
-		t.Fatalf("disturbed rehearsal cleared unconfirmed flag: %v", classes)
-	}
-	if !strings.Contains(log.String(), "transcode tone-map rehearsal ignored") {
-		t.Errorf("expected ignored rehearsal log line, got:\n%s", log.String())
-	}
-	// Because it was disturbed, the worker still retries on the short interval.
-	if got := w.reprobeInterval(); got != reprobeConfirm {
-		t.Fatalf("reprobeInterval after disturbed rehearsal = %v, want %v", got, reprobeConfirm)
-	}
+		calls := 0
+		disturbed := func(time.Duration) bool {
+			calls++
+			return calls >= 3
+		}
+		w.reprobe(context.Background(), start.Add(reprobeConfirm), disturbed)
+		if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
+			t.Fatalf("disturbed rehearsal cleared unconfirmed flag: %v", w.classFigures())
+		}
+		if !strings.Contains(log.String(), "transcode tone-map rehearsal ignored") {
+			t.Errorf("expected ignored rehearsal log line, got:\n%s", log.String())
+		}
+		if got := w.reprobeInterval(); got != reprobeConfirm {
+			t.Fatalf("reprobeInterval after disturbed rehearsal = %v, want %v", got, reprobeConfirm)
+		}
+	})
+
+	t.Run("job starts beside rehearsal", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
+		var log bytes.Buffer
+		w := probedWorker(kernel, &log)
+		w.heldClassCores()
+		start := w.capacity.probedAt
+
+		kernel.duringRehearse = func() {
+			w.liveMu.Lock()
+			w.live = map[int64]liveJob{1: {}}
+			w.liveMu.Unlock()
+		}
+		w.reprobe(context.Background(), start.Add(reprobeConfirm), notExtracting)
+		if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
+			t.Fatalf("rehearsal beside a running job cleared unconfirmed flag: %v", w.classFigures())
+		}
+		if !strings.Contains(log.String(), "transcode tone-map rehearsal ignored") {
+			t.Errorf("expected ignored rehearsal log line, got:\n%s", log.String())
+		}
+		if w.capacity.rehearsalConfirmPasses != 0 {
+			t.Fatalf("disturbed rehearsal consumed a confirmation pass: got %d", w.capacity.rehearsalConfirmPasses)
+		}
+	})
 }
 
 func TestAFailingConfirmationRehearsalFallsBackToHourly(t *testing.T) {
-	kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
-	var log bytes.Buffer
-	w := probedWorker(kernel, &log)
-	w.heldClassCores()
-	start := w.capacity.probedAt
+	t.Run("repeated rehearsal errors clear unconfirmed after bounded passes", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
+		var log bytes.Buffer
+		w := probedWorker(kernel, &log)
+		w.heldClassCores()
+		at := w.capacity.probedAt
 
-	kernel.mu.Lock()
-	kernel.rehearseErr = errors.New("ffmpeg unavailable")
-	kernel.mu.Unlock()
-	w.reprobe(context.Background(), start.Add(reprobeConfirm), notExtracting)
+		kernel.mu.Lock()
+		kernel.rehearseErr = errors.New("ffmpeg unavailable")
+		kernel.mu.Unlock()
+		for i := 1; i < maxRehearsalConfirmPasses; i++ {
+			at = at.Add(reprobeConfirm)
+			w.reprobe(context.Background(), at, notExtracting)
+			if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
+				t.Fatalf("pass %d cleared %s before exhausting bounded passes", i, rehearsalUnconfirmedKey)
+			}
+			if got := w.reprobeInterval(); got != reprobeConfirm {
+				t.Fatalf("pass %d reprobeInterval = %v, want %v", i, got, reprobeConfirm)
+			}
+		}
+		at = at.Add(reprobeConfirm)
+		w.reprobe(context.Background(), at, notExtracting)
+		if _, stillUnconfirmed := w.classFigures()[rehearsalUnconfirmedKey]; stillUnconfirmed {
+			t.Fatalf("exhausted rehearsal errors left %s set: %v", rehearsalUnconfirmedKey, w.classFigures())
+		}
+		if got := w.reprobeInterval(); got != reprobeEvery {
+			t.Fatalf("reprobeInterval after exhausted rehearsal errors = %v, want hourly %v", got, reprobeEvery)
+		}
+	})
 
-	if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
-		t.Fatalf("failed confirmation cleared %s: %v", rehearsalUnconfirmedKey, w.classFigures())
+	t.Run("repeated probe errors clear unconfirmed after bounded passes", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 4, bound: boundQuota, rehearse: 0.58 / rehearsalToFilm}
+		var log bytes.Buffer
+		w := probedWorker(kernel, &log)
+		w.heldClassCores()
+		at := w.capacity.probedAt
+
+		kernel.mu.Lock()
+		kernel.probeErr = errors.New("probe failed")
+		kernel.mu.Unlock()
+		for i := 1; i < maxRehearsalConfirmPasses; i++ {
+			at = at.Add(reprobeConfirm)
+			w.reprobe(context.Background(), at, notExtracting)
+			if w.classFigures()[rehearsalUnconfirmedKey] != 1 {
+				t.Fatalf("pass %d cleared %s before exhausting bounded passes", i, rehearsalUnconfirmedKey)
+			}
+		}
+		at = at.Add(reprobeConfirm)
+		w.reprobe(context.Background(), at, notExtracting)
+		if _, stillUnconfirmed := w.classFigures()[rehearsalUnconfirmedKey]; stillUnconfirmed {
+			t.Fatalf("exhausted probe errors left %s set: %v", rehearsalUnconfirmedKey, w.classFigures())
+		}
+		if !w.capacity.probeConfirmed {
+			t.Fatal("probe failure did not mark probeConfirmed")
+		}
+		if got := w.reprobeInterval(); got != reprobeEvery {
+			t.Fatalf("reprobeInterval after exhausted probe errors = %v, want hourly %v", got, reprobeEvery)
+		}
+	})
+}
+
+func TestRehearsalOnlyEarlyPassDoesNotLowerCores(t *testing.T) {
+	// Start-up CPU probe is healthy (4.0 cores), start-up rehearsal is slow (0.58x).
+	kernel := &fakeKernel{cpus: 4, bound: boundQuota, probe: 0.53, rehearse: 0.58 / rehearsalToFilm}
+	w := probedWorker(kernel, &bytes.Buffer{})
+	w.heldCapacity()
+	if !w.capacity.probeConfirmed {
+		t.Fatal("healthy start-up probe should already be confirmed")
 	}
+	at := w.capacity.probedAt
+
+	// During the early rehearsal-only confirmation pass, a busy CPU probe reading
+	// (1.06, half speed) must NOT halve the worker's cores.
+	kernel.mu.Lock()
+	kernel.probe = 1.06
+	kernel.mu.Unlock()
+	at = at.Add(reprobeConfirm)
+	w.reprobe(context.Background(), at, notExtracting)
+	if w.capacity.probed != 0.53 {
+		t.Fatalf("early rehearsal-only pass lowered probed score from 0.53 to %v", w.capacity.probed)
+	}
+	if got := w.capacity.estimator.Figure(); math.Abs(got-4) > 1e-9 {
+		t.Fatalf("early rehearsal-only pass lowered cores from 4 to %v", got)
+	}
+
+	// A faster probe reading during the early pass is still adopted.
+	kernel.mu.Lock()
+	kernel.probe = 0.50
+	kernel.mu.Unlock()
+	at = at.Add(reprobeConfirm)
+	w.reprobe(context.Background(), at, notExtracting)
+	if w.capacity.probed != 0.50 {
+		t.Fatalf("early rehearsal-only pass ignored faster probe 0.50: kept %v", w.capacity.probed)
+	}
+}
+
+func TestTestedClassStopsEarlyReprobes(t *testing.T) {
+	kernel := &fakeKernel{cpus: 4, bound: boundQuota, probe: 0.53, rehearse: 0.58 / rehearsalToFilm}
+	w := probedWorker(kernel, &bytes.Buffer{})
+	w.heldClassCores()
+	if got := w.reprobeInterval(); got != reprobeConfirm {
+		t.Fatalf("expected early confirmation interval before class is tested, got %v", got)
+	}
+	w.capacity.estimators[rehearsedClass].settled = true
 	if got := w.reprobeInterval(); got != reprobeEvery {
-		t.Fatalf("reprobeInterval after failed confirmation = %v, want hourly %v", got, reprobeEvery)
+		t.Fatalf("expected hourly interval once %s is tested, got %v", rehearsedClass, got)
+	}
+	classes := w.classFigures()
+	if _, ok := classes[rehearsalKey]; ok {
+		t.Fatalf("expected %s to clear once class is tested: %v", rehearsalKey, classes)
+	}
+	if _, ok := classes[rehearsalUnconfirmedKey]; ok {
+		t.Fatalf("expected %s to clear once class is tested: %v", rehearsalUnconfirmedKey, classes)
 	}
 }
 
