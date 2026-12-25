@@ -357,3 +357,195 @@ func TestUncappedOriginalRenditionKeepsMarkedOriginalWhenHintAudioUnplayable(t *
 		t.Fatalf("got delivery=%q selectedAudio=%q, want hls with marked original %q", started.Delivery, started.SelectedAudioTrackID, jpnID)
 	}
 }
+
+// Under a data cap where a 1080p SDR HLS copy steps its 5.1/TrueHD audio down
+// to stereo AAC, hinting the film's own default or alternate language must not
+// make degradesAudio think the copy kept 5.1/TrueHD and drop a higher-quality
+// HDR re-encode.
+func TestCappedSteppedDownCopyWithHintStillUpgradesToHDRReencode(t *testing.T) {
+	for _, lang := range []string{"eng", "jpn"} {
+		t.Run("hint_"+lang, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			seedWorker(t, pool)
+			ctx := context.Background()
+			sdr1080 := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+				FrameRate: 24, LengthMs: seededLengthMs}
+			hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+				BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+			eng51 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 640_000, SampleRate: 48000, Language: "eng", Default: true}
+			jpn51 := media.Track{Index: 2, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 640_000, SampleRate: 48000, Language: "jpn"}
+			title, _ := seedFilm(t, pool, sdr1080, eng51, jpn51)
+			sdrID := mustVersions(t, pool, title)[0]
+			hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, eng51, jpn51)
+			// (15_500_000 + 640_000) * 1.25 = 20_175_000 > 20M (steps down to stereo AAC),
+			// (15_500_000 + 192_000) * 1.25 = 19_615_000 <= 20M (fits as HLS copy).
+			if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = 16500000, video_peak_bps = 15500000, init_bytes = 100, peak_exact = true WHERE id = $1::uuid`, sdrID); err != nil {
+				t.Fatal(err)
+			}
+			versions := versionsOf(t, pool, title, 2)
+			device := Device{
+				Delivery: []string{"file", "hls"},
+				File:     FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true},
+				Video: []VideoCapability{
+					{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}},
+					{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
+				},
+				Audio: []AudioCapability{{Codec: "ac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}},
+			}
+			service := explainService(pool)
+			who := seedViewer(t, pool)
+			started, err := service.Start(ctx, who, Request{
+				TitleID:                title,
+				Versions:               versions,
+				Device:                 device,
+				MaxBitrate:             20_000_000,
+				PreferredAudioLanguage: lang,
+			})
+			if err != nil {
+				t.Fatalf("Start failed: %v", err)
+			}
+			if started.VersionID != hdrID || started.Picture.Shown != "hdr10" {
+				t.Fatalf("hint %q chose version %s (shown=%q), want HDR re-encode %s", lang, started.VersionID, started.Picture.Shown, hdrID)
+			}
+		})
+	}
+}
+
+// On an uncapped title with a 480p file carrying TrueHD or DTS 5.1 default
+// and a 4K re-encode delivering stereo AAC, hinting the default language keeps
+// the 480p file instead of swapping to the re-encode.
+func TestUncappedHintMatchingLosslessOrSurroundDefaultKeeps480pFile(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		codec    string
+		channels int
+	}{
+		{"truehd default", "truehd", 8},
+		{"dts 5.1 default", "dts", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			seedWorker(t, pool)
+			ctx := context.Background()
+			sdr480 := media.Picture{Codec: "h264", Profile: "High", Level: 31, Width: 854, Height: 480,
+				FrameRate: 24, LengthMs: seededLengthMs}
+			uhd4k := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160,
+				FrameRate: 24, LengthMs: seededLengthMs}
+			engRich := media.Track{Index: 1, Kind: "audio", Codec: tc.codec, Channels: tc.channels, SampleRate: 48000, Language: "eng", Default: true}
+			engAAC := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+			title, _ := seedFilm(t, pool, sdr480, engRich)
+			v480 := mustVersions(t, pool, title)[0]
+			seedReencodeOnlyVersion(t, pool, title, uhd4k, engAAC)
+			versions := versionsOf(t, pool, title, 2)
+			device := Device{
+				Delivery: []string{"file", "hls"},
+				File:     FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true},
+				Video: []VideoCapability{
+					{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
+				},
+				Audio: []AudioCapability{
+					{Codec: tc.codec, MaxChannels: tc.channels},
+					{Codec: "aac", MaxChannels: 2},
+				},
+			}
+			service := explainService(pool)
+			who := seedViewer(t, pool)
+			started, err := service.Start(ctx, who, Request{
+				TitleID:                title,
+				Versions:               versions,
+				Device:                 device,
+				PreferredAudioLanguage: "eng",
+			})
+			if err != nil {
+				t.Fatalf("Start failed: %v", err)
+			}
+			if started.VersionID != v480 || started.Delivery != "file" {
+				t.Fatalf("got version %s (%s), want 480p file %s", started.VersionID, started.Delivery, v480)
+			}
+			if started.SelectedAudioTrackID == "" {
+				t.Fatalf("expected SelectedAudioTrackID to name matched default track")
+			}
+		})
+	}
+}
+
+// On the keeps() HLS copy path itself (measured peak fitting under the cap),
+// an explicit unplayable audio pick with a bitmap-cue subtitle hint still
+// refuses track-unavailable (422).
+func TestKeepsPathExplicitAudioRefusalPreservedWithBitmapHint(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	pic := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAAC := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	fraAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "fra"}
+	fraPGS := media.Track{Index: 3, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "fra"}
+	title, versions := seedFilm(t, pool, pic, engAAC, fraAAC, fraPGS)
+	if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = 9000000, video_peak_bps = 8000000, init_bytes = 100, peak_exact = true`); err != nil {
+		t.Fatal(err)
+	}
+	var fraID string
+	for _, tr := range versions[0].Tracks {
+		if tr.Kind == "audio" && tr.Language == "fra" {
+			fraID = tr.ID
+		}
+	}
+	device := Device{
+		Delivery:  []string{"hls"},
+		Video:     []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:     []AudioCapability{{Codec: "ac3", MaxChannels: 6}},
+		Subtitles: LinkedSubtitles{ExternalBitmap: []string{bitmapCuesPNG}},
+	}
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	_, err := service.Start(ctx, who, Request{
+		TitleID:                   title,
+		Versions:                  versions,
+		Device:                    device,
+		MaxBitrate:                12_000_000,
+		AudioTrackID:              &fraID,
+		PreferredSubtitleLanguage: "fra",
+	})
+	if !errors.Is(err, TrackUnavailable) {
+		t.Fatalf("err = %v, want TrackUnavailable", err)
+	}
+}
+
+// On the keeps() HLS copy path, when neither the default track nor the hinted
+// alternate track is declared playable over HLS, a soft audio hint must still
+// start playback (201) rather than refusing TrackUnavailable (422).
+func TestKeepsPathHintDoesNotRefuseWhenNeitherSoundPlayable(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	pic := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 640_000, SampleRate: 48000, Language: "eng", Default: true}
+	fraFLAC := media.Track{Index: 2, Kind: "audio", Codec: "flac", Channels: 2, SampleRate: 48000, Language: "fra"}
+	title, versions := seedFilm(t, pool, pic, engAC3, fraFLAC)
+	if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = 9000000, video_peak_bps = 8000000, init_bytes = 100, peak_exact = true`); err != nil {
+		t.Fatal(err)
+	}
+	device := Device{
+		Delivery: []string{"file", "hls"},
+		File:     FileCapability{Containers: []string{"mp4"}},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "opus", MaxChannels: 2}},
+	}
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	started, err := service.Start(ctx, who, Request{
+		TitleID:                title,
+		Versions:               versions,
+		Device:                 device,
+		MaxBitrate:             20_000_000,
+		PreferredAudioLanguage: "fra",
+	})
+	if err != nil {
+		t.Fatalf("Start failed when neither sound playable with soft hint: %v", err)
+	}
+	if started.Delivery != "hls" || started.Picture.FilmCodec != "" {
+		t.Fatalf("got delivery=%q picture=%+v, want hls copy", started.Delivery, started.Picture)
+	}
+}

@@ -441,6 +441,7 @@ func TestAudioHintDoesNotChangeDegradesAudioRanking(t *testing.T) {
 			{Index: 1, Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true},
 			{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
 		}
+		recordUnhintedDirectAudio(device, &kept)
 		kept.picks.audio = fraAAC
 		kept.hintAudio = true
 
@@ -478,6 +479,7 @@ func TestAudioHintDoesNotChangeDegradesAudioRanking(t *testing.T) {
 			{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
 			{Index: 2, Kind: "audio", Codec: "truehd", Channels: 8, Language: "fra"},
 		}
+		recordUnhintedDirectAudio(device, &kept)
 		kept.picks.audio = fraTrueHD
 		kept.hintAudio = true
 
