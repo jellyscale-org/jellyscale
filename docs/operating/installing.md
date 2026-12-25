@@ -14,7 +14,7 @@ Deploy jellyscale with the Kustomize manifests in `deploy/kustomize/`. For syste
 - **HTTPS ingress:** a hostname for jellyscale, its TLS certificate, and a default ingress class that does not rewrite paths, does not cache `/api`, and passes the headers listed in [sign-in.md](sign-in.md#addresses-https-and-reverse-proxies).
 - **Compute capacity:** `base/worker.yaml` requests and limits 4 CPUs and 4 GiB memory per replica × 2 replicas (8 CPUs and 8 GiB RAM for workers alone, plus ~300m CPU and 1.5 GiB across `api`, `stream`, and Postgres). Lower `replicas` or resource requests in your copied overlay if needed.
 - **Server image:** pin `ghcr.io/jellyscale-org/jellyscale` by index digest from `release.json`, or build and push your own from a commit ([configuration.md](configuration.md#the-server-image)).
-- **Web UI (optional):** these manifests do not serve Octave Web; serve it separately at `/` on the same origin ([configuration.md](configuration.md#routing)).
+- **Web UI (optional):** these manifests do not bundle a web client; serve a web client (such as Octave Web) separately at `/` on the same origin ([configuration.md](configuration.md#routing)).
 
 ## Choose an overlay
 
@@ -66,7 +66,7 @@ kubectl -n jellyscale exec deploy/jellyscale-worker -- jellyscale scan report --
 curl -fsS https://<your host>/api                       # 200, with "service":"jellyscale"
 ```
 
-Sign in on Octave Web, open Films and Shows, and confirm an unpermitted person cannot sign in. When a film converts, logs show `a conversion job was queued` on `stream` and `transcode started` on `worker`.
+Sign in with a web client (such as Octave Web), open Films and Shows, and confirm an unpermitted person cannot sign in. When a film converts, logs show `a conversion job was queued` on `stream` and `transcode started` on `worker`.
 
 > **Metrics network access:** `metricsListen` (default port `9091`) is unauthenticated and never exposed by the Ingress. Restricting who can scrape it is opt-in: on a CNI that enforces NetworkPolicy, apply `deploy/networkpolicy-metrics.yaml` (allows port `9091` only from namespace label `kubernetes.io/metadata.name: monitoring` while keeping client port `8420` open). See [metrics.md](metrics.md).
 
@@ -114,4 +114,4 @@ kubectl patch pv jellyscale-films --type json -p '[{"op":"remove","path":"/spec/
 - [scaling-and-gpu.md](scaling-and-gpu.md) — optional GPU decode and KEDA worker autoscaling.
 - [metrics.md](metrics.md) — Prometheus `/metrics` listener and metric tables.
 - [backup-restore-and-removal.md](backup-restore-and-removal.md) — backups, restores, and full removal procedures.
-- [alpha-status.md](alpha-status.md) — capabilities, tested versions, limitations, and replacing the earlier server.
+- [alpha-status.md](alpha-status.md) — capabilities, tested versions, known limitations, and upgrade expectations.

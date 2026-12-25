@@ -8,7 +8,7 @@ Every replica runs the same container image, started in one of three roles. Role
 
 ```mermaid
 flowchart LR
-    Client["Octave Clients"] --> Ingress["HTTPS Ingress"]
+    Client["Clients (e.g. Octave)"] --> Ingress["HTTPS Ingress"]
     Ingress -- "/api" --> API["api role (requests)"]
     Ingress -- "/api/stream/" --> Stream["stream role (bandwidth)"]
 
@@ -65,7 +65,7 @@ Because roles never call each other, playback coordination stays durable and hor
 
 ```mermaid
 sequenceDiagram
-    participant C as Octave Client
+    participant C as Client
     participant A as api
     participant P as Postgres
     participant S as stream

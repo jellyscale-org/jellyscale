@@ -15,7 +15,7 @@ jellyscale stream --config FILE
 
 ## Routing
 
-Apps reach `api` and `stream` at one address. Send every path under `/api/stream/` to `stream`, and every other path under `/api` to `api`, behind every address apps are given; paths outside `/api` go to Octave Web if your proxy serves it (see [sign-in.md](sign-in.md)). `api` answers `not-offered` for a film's or a poster's link, and `stream` for anything else.
+Apps reach `api` and `stream` at one address. Send every path under `/api/stream/` to `stream`, and every other path under `/api` to `api`, behind every address apps are given; paths outside `/api` go to your web client (such as Octave Web) if your proxy serves one (see [sign-in.md](sign-in.md)). `api` answers `not-offered` for a film's or a poster's link, and `stream` for anything else.
 
 `stream` must be reached at the server's own address: it never redirects, and a player is never sent to object storage. Every link the server gives is a path, which apps use at the address they reached the server at, so a proxy that ends HTTPS or rewrites the host needs nothing more.
 
@@ -57,7 +57,7 @@ The `api` role reads the setting when it starts: a change applies to Plays asked
 
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent, and with it what its Play kept of [why it chose its delivery](#why-a-play-chose-its-delivery). Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. A Play refused `machines-too-slow` also keeps what it counted when it decided — the workers with the cores each held and had started with, the conversion's cost and a summary of the conversion asked for, none of it naming a file, place, viewer or device — in the same record, for the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
+A playback's record is deleted seven days after it ended, or fell silent, and with it what its Play kept of [why it chose its delivery](#why-a-play-chose-its-delivery). Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. A Play refused `machines-too-slow` also keeps what it counted when it decided — the workers with the cores each held and had started with, the conversion's cost and a summary of the conversion asked for, none of it naming a file, place, viewer or device — in the same record, for the same seven days. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
 
 ## Watching playbacks
 
