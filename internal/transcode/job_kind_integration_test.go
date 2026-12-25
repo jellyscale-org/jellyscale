@@ -5,6 +5,8 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,7 +180,8 @@ func TestWorkerSkipsJobWithMismatchedSpecHashWithoutFailingIt(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil)
 	r.addNode(t, "w", 4, playback.OutputVersion)
-	w := &Worker{Pool: r.pool, ID: "w", Cores: 4, Log: r.log}
+	buf := new(logBuffer)
+	w := &Worker{Pool: r.pool, ID: "w", Cores: 4, Log: buf.logger()}
 
 	spec := r.costSpec(t, "sdr1080")
 	raw, err := json.Marshal(spec)
@@ -211,6 +214,14 @@ func TestWorkerSkipsJobWithMismatchedSpecHashWithoutFailingIt(t *testing.T) {
 		t.Fatalf("worker claimed job with mismatched spec hash: (%+v, %v, %v)", got, ok, err)
 	}
 	assertQueuedUntouched(mismatchedID)
+	// A second claim must not repeat the warning for the same queued job.
+	if got, ok, err := w.claim(ctx); err != nil || ok {
+		t.Fatalf("worker claimed job with mismatched spec hash on second look: (%+v, %v, %v)", got, ok, err)
+	}
+	wantLog := fmt.Sprintf("job=%d", mismatchedID)
+	if count := strings.Count(buf.String(), "spec_hash mismatch"); count != 1 || !strings.Contains(buf.String(), wantLog) {
+		t.Errorf("mismatch warning log = %q (count=%d), want 1 warning naming %s and spec_hash mismatch", buf.String(), count, wantLog)
+	}
 
 	validSpec := r.costSpec(t, "sdr1080")
 	validID := r.addJob(t, validSpec, "queued", "", false, 0)
@@ -219,6 +230,125 @@ func TestWorkerSkipsJobWithMismatchedSpecHashWithoutFailingIt(t *testing.T) {
 		t.Fatalf("claim = (%+v, %v, %v), want valid job %d", got, ok, err, validID)
 	}
 	assertQueuedUntouched(mismatchedID)
+}
+
+// A queued or reserved job with a mismatched spec_hash must not block a helper,
+// prepare claim, or valid viewer job on a tight worker with room for only one job.
+func TestMismatchedQueuedJobDoesNotBlockTightWorkerClaims(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name          string
+		mismatchHelp  bool
+		mismatchResv  bool
+		targetHelper  bool
+		targetPrepare bool
+	}{
+		{"unreserved mismatch viewer does not block helper", false, false, true, false},
+		{"unreserved mismatch helper does not block prepare", true, false, true, true},
+		{"unreserved mismatch viewer does not block valid viewer", false, false, false, false},
+		{"reserved mismatch viewer does not block valid viewer", false, true, false, false},
+		{"reserved mismatch viewer does not block helper", false, true, true, false},
+		{"reserved mismatch viewer does not block prepare", false, true, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			spec := r.costSpec(t, "sdr1080")
+			cores := spec.Cost() // Exact room for one job only.
+			r.addNode(t, "w", cores, playback.OutputVersion)
+			buf := new(logBuffer)
+			w := &Worker{Pool: r.pool, ID: "w", Cores: cores, Log: buf.logger()}
+
+			raw, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mismatchedID int64
+			if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, reserved, output_version, cost, kind, created_at)
+				VALUES ('foreign-spec-hash', $1, 'foreign-owner', 0, 0, $2, $3, $4, $5, 'muxed', now() - interval '2 seconds') RETURNING id`,
+				raw, tc.mismatchHelp, tc.mismatchResv, playback.OutputVersion, spec.Cost()).Scan(&mismatchedID); err != nil {
+				t.Fatal(err)
+			}
+
+			validSpec := r.costSpec(t, "sdr1080")
+			validRaw, err := json.Marshal(validSpec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var validID int64
+			if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version, cost, kind)
+				VALUES ($1, $2, 'valid-owner', 0, 0, $3, $4, $5, $6, 'muxed') RETURNING id`,
+				validSpec.Hash(), validRaw, tc.targetHelper, tc.targetPrepare, playback.OutputVersion, validSpec.Cost()).Scan(&validID); err != nil {
+				t.Fatal(err)
+			}
+
+			got, ok, err := w.claim(ctx)
+			if err != nil || !ok || got.ID != validID {
+				t.Fatalf("claim = (%+v, %v, %v), want valid job %d", got, ok, err, validID)
+			}
+			var state string
+			var worker, errText *string
+			var lease *time.Time
+			if err := r.pool.QueryRow(ctx, `SELECT state, worker, lease_expires_at, error FROM transcode_jobs WHERE id = $1`, mismatchedID).
+				Scan(&state, &worker, &lease, &errText); err != nil {
+				t.Fatal(err)
+			}
+			if state != "queued" || worker != nil || lease != nil || errText != nil {
+				t.Errorf("mismatched job %d = (state=%q worker=%v lease=%v error=%v), want untouched queued row",
+					mismatchedID, state, worker, lease, errText)
+			}
+		})
+	}
+}
+
+// A queued unknown-kind helper row must not block a muxed prepare claim on an
+// idle worker (prepare-waits subquery filters by known kinds).
+func TestPrepareClaimIgnoresQueuedUnknownKindHelper(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	spec := r.costSpec(t, "sdr1080")
+	cores := spec.Cost()
+	r.addNode(t, "w", cores, playback.OutputVersion)
+	w := &Worker{Pool: r.pool, ID: "w", Cores: cores, Log: r.log}
+
+	audioSpec := r.costSpec(t, "sdr1080")
+	audioRaw, err := json.Marshal(audioSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audioHelperID int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version, cost, kind)
+		VALUES ($1, $2, 'audio-helper', 0, 0, true, false, $3, 0.2, 'audio') RETURNING id`,
+		audioSpec.Hash(), audioRaw, playback.OutputVersion).Scan(&audioHelperID); err != nil {
+		t.Fatal(err)
+	}
+
+	prepSpec := r.costSpec(t, "sdr1080")
+	prepSpec.Prepared = true
+	prepRaw, err := json.Marshal(prepSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prepID int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version, cost, kind)
+		VALUES ($1, $2, 'prepare', 0, 0, true, true, $3, $4, 'muxed') RETURNING id`,
+		prepSpec.Hash(), prepRaw, playback.OutputVersion, prepSpec.Cost()).Scan(&prepID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok, err := w.claim(ctx)
+	if err != nil || !ok || got.ID != prepID || !got.Prepare {
+		t.Fatalf("claim = (%+v, %v, %v), want prepare job %d", got, ok, err, prepID)
+	}
+	var state string
+	var worker, errText *string
+	if err := r.pool.QueryRow(ctx, `SELECT state, worker, error FROM transcode_jobs WHERE id = $1`, audioHelperID).
+		Scan(&state, &worker, &errText); err != nil {
+		t.Fatal(err)
+	}
+	if state != "queued" || worker != nil || errText != nil {
+		t.Errorf("audio helper %d = (state=%q worker=%v error=%v), want untouched queued row", audioHelperID, state, worker, errText)
+	}
 }
 
 // releaseUnknown returns a claimed row to queued with no worker, lease, error,

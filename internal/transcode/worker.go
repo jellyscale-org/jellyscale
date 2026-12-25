@@ -161,7 +161,11 @@ type Worker struct {
 	lastMadeAt time.Time
 	made       map[string]map[int]time.Time
 
-	idOnce sync.Once
+	// idOnce initializes ID; warnedMu guards warnedMismatch so a queued job
+	// with a mismatched spec hash is logged once while it stays queued.
+	idOnce         sync.Once
+	warnedMu       sync.Mutex
+	warnedMismatch map[int64]struct{}
 	// folder is the worker's own in Scratch, and folderLock its lock, held while the process lives (scratch.go).
 	folderMu   sync.Mutex
 	folder     string
@@ -443,6 +447,21 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// carrying an admitted baseline still uses its admitted price on an
 	// otherwise-empty unchanged worker).
 	w.liveGPUProfiles(nodes)
+	// Queued jobs whose stored spec_hash disagrees with Spec.Hash() belong to
+	// another build. Exclude them from this worker's claim view so they never
+	// block helpers, prepare claims, or valid viewer jobs; admission
+	// readCapacity stays conservative so mixed rollouts do not over-admit.
+	mismatched := []int64{}
+	var mismatchedJobs []capJob
+	jobs = slices.DeleteFunc(jobs, func(j capJob) bool {
+		if j.Worker == "" && j.HashMismatch {
+			mismatched = append(mismatched, j.ID)
+			mismatchedJobs = append(mismatchedJobs, j)
+			return true
+		}
+		return false
+	})
+	w.warnMismatched(mismatchedJobs)
 	// What the worker holds is what its rows say, and what it still runs: a job
 	// someone cancelled keeps its cores until ffmpeg is gone.
 	mine := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == w.ID })
@@ -496,7 +515,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	}
 	fallbackRating := selfNode.admits("")
 	for _, queued := range jobs {
-		if queued.Worker != "" || queued.Reserved || queued.HashMismatch || !w.mayClaim(mine, nodes, jobs, queued) {
+		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
 		}
 		var raw, admittedRaw []byte
@@ -510,7 +529,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- whatever this worker read earlier. Reserved rows are already protected on the capacity ledger in mayClaim, so they do not
 				-- delay a live playback's helper on a worker that has room for both.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
-					AND q.kind = ANY($11)
+					AND q.kind = ANY($11) AND NOT q.id = ANY($12)
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -518,12 +537,12 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
 				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
-						AND q.kind = ANY($11)
+						AND q.kind = ANY($11) AND NOT q.id = ANY($12)
 						AND q.created_at > now() - make_interval(secs => $4)
 						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
 			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted, kind`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
-			budgetMemory, budgetScratch, fallbackRating, knownJobKinds).
+			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, mismatched).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw, &job.Kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
@@ -673,6 +692,27 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 	// A host yields to a worker that holds the job alone beside the play's own helpers, as mayClaim does.
 	yields := slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, queued) })
 	return !w.NoHelpers && !yields && room(w.ID, share) && partnered(w.ID), held
+}
+
+// warnMismatched logs each newly observed queued job whose spec hash disagrees
+// with Spec.Hash() once while it remains queued, pruning IDs that have left.
+func (w *Worker) warnMismatched(mismatched []capJob) {
+	w.warnedMu.Lock()
+	defer w.warnedMu.Unlock()
+	if len(mismatched) == 0 {
+		clear(w.warnedMismatch)
+		return
+	}
+	log := w.logger()
+	keep := make(map[int64]struct{}, len(mismatched))
+	for _, j := range mismatched {
+		keep[j.ID] = struct{}{}
+		if _, seen := w.warnedMismatch[j.ID]; !seen {
+			log.Warn("skipping queued transcode job whose spec hash does not match",
+				"job", j.ID, "spec", j.Spec, "reason", "spec_hash mismatch")
+		}
+	}
+	w.warnedMismatch = keep
 }
 
 // releaseUnknown returns a job this worker cannot understand (unknown kind or
