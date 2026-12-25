@@ -87,52 +87,47 @@ func TestTheScalingSignalRisesForAViewerWhoWaitsBeforeItsPlaybackEnds(t *testing
 
 // workersAskedFor is how many workers more the autoscaler's query asks for
 // because of the playback: its answer less its answer with the playback left
-// out. One statement reads both, so they see the same jobs, workers and clock
-// as the playback's row is written.
+// out. One statement reads both from a single snapshot and clock with no row
+// locks, so concurrent live reports cannot race the check.
 func (deploy *rig) workersAskedFor(playbackID string) float64 {
 	deploy.t.Helper()
-	const head = "WITH worker_cores AS"
 	query := autoscalingQuery(deploy.t)
-	if !strings.HasPrefix(query, head) {
-		deploy.t.Fatalf("the autoscaling query starts %.40q, want %q", query, head)
-	}
-	without := "WITH playbacks AS (SELECT * FROM public.playbacks WHERE id <> $1::uuid), worker_cores AS" + strings.TrimPrefix(query, head)
 	conn := servertest.Connect(deploy.t, deploy.db.Name)
 	defer conn.Close(context.Background())
+	ctx := context.Background()
+	var viewDef string
+	if err := conn.QueryRow(ctx, `SELECT pg_get_viewdef('worker_scale_demand'::regclass)`).Scan(&viewDef); err != nil {
+		deploy.t.Fatalf("read worker_scale_demand definition: %v", err)
+	}
+	viewDef = strings.TrimSuffix(strings.TrimSpace(viewDef), ";")
+	const head = "WITH worker_cores AS"
+	if !strings.HasPrefix(viewDef, head) {
+		deploy.t.Fatalf("worker_scale_demand definition starts %.40q, want %q", viewDef, head)
+	}
+	without := "WITH playbacks AS (SELECT * FROM public.playbacks WHERE id <> $1::uuid), worker_cores AS" + strings.TrimPrefix(viewDef, head)
 	var with, left float64
-	if err := conn.QueryRow(context.Background(), "SELECT ("+query+"), ("+without+")", playbackID).Scan(&with, &left); err != nil {
+	if err := conn.QueryRow(ctx, "SELECT ("+query+"), ("+without+")", playbackID).Scan(&with, &left); err != nil {
 		deploy.t.Fatalf("the autoscaling query: %v", err)
 	}
 	return with - left
 }
 
-// autoscalingQuery is the query the kustomize component gives the autoscaler, on one line.
+// autoscalingQuery is the query the kustomize component gives the autoscaler.
 func autoscalingQuery(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile("../../deploy/kustomize/components/autoscaling/scaledobject.yaml")
 	if err != nil {
 		t.Fatalf("read the autoscaling example: %v", err)
 	}
-	lines := strings.Split(string(raw), "\n")
-	start := 0
-	for index, line := range lines {
-		if strings.TrimSpace(line) == "query: >-" {
-			start = index + 1
-			break
+	for _, line := range strings.Split(string(raw), "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "query:"); ok {
+			query := strings.Trim(strings.TrimSpace(value), `"`)
+			if query == "" || query == ">-" || query == "|" {
+				t.Fatalf("the autoscaling example's query must be a non-empty inline string, got %q", value)
+			}
+			return query
 		}
 	}
-	if start == 0 {
-		t.Fatal("the autoscaling example has no query")
-	}
-	var parts []string
-	for _, line := range lines[start:] {
-		if !strings.HasPrefix(line, "          ") {
-			break
-		}
-		parts = append(parts, strings.TrimSpace(line))
-	}
-	if len(parts) == 0 {
-		t.Fatal("the autoscaling example's query is empty")
-	}
-	return strings.Join(parts, " ")
+	t.Fatal("the autoscaling example has no query")
+	return ""
 }
