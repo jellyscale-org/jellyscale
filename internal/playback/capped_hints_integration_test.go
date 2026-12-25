@@ -432,10 +432,9 @@ func TestUncappedHintMatchingLosslessOrSurroundDefaultKeeps480pFile(t *testing.T
 			uhd4k := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160,
 				FrameRate: 24, LengthMs: seededLengthMs}
 			engRich := media.Track{Index: 1, Kind: "audio", Codec: tc.codec, Channels: tc.channels, SampleRate: 48000, Language: "eng", Default: true}
-			engAAC := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
 			title, _ := seedFilm(t, pool, sdr480, engRich)
 			v480 := mustVersions(t, pool, title)[0]
-			seedReencodeOnlyVersion(t, pool, title, uhd4k, engAAC)
+			seedReencodeOnlyVersion(t, pool, title, uhd4k, engRich)
 			versions := versionsOf(t, pool, title, 2)
 			device := Device{
 				Delivery: []string{"file", "hls"},
