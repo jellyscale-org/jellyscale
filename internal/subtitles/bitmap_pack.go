@@ -46,6 +46,10 @@ type ImageTrackOptions struct {
 	// with the retained packets and the decoder reserve. 0 bounds the window
 	// only by MaxWindowDecodedBytes. DecodeAll ignores it.
 	SlotBytes int64
+	// SaveImageCues, when non-nil, persists verified cue metadata refreshed
+	// from the file when the stored reading lacked HasRelativePos. Errors are
+	// logged without failing decoding.
+	SaveImageCues func(ctx context.Context, src media.Source, cues library.ImageCues) error
 }
 
 // ImageTrackReader decodes image subtitle cues from one embedded subtitle track.
@@ -92,11 +96,20 @@ func OpenImageTrack(ctx context.Context, films, assets store.Store, src media.So
 	// for streamIndex, the scan already confirmed the file has no Cues for this
 	// track, so skip re-reading the head and go straight to the stored fallback.
 	if cues == nil || len(existing.Points) > 0 {
-		track, usable, err := library.EnsureImageTrackMetadata(ctx, films, filmObj, streamIndex, existing)
+		track, refreshed, usable, err := library.RefreshImageTrackMetadata(ctx, films, filmObj, streamIndex, existing)
 		if err != nil {
 			return nil, err
 		}
 		if usable {
+			if refreshed != nil && opts.SaveImageCues != nil {
+				if err := opts.SaveImageCues(ctx, src, refreshed); err != nil {
+					log := opts.Logger
+					if log == nil {
+						log = slog.Default()
+					}
+					log.Warn("persisting verified image cue metadata failed", "source", src.ID, "error", err)
+				}
+			}
 			return &ImageTrackReader{
 				store:          films,
 				object:         filmObj,

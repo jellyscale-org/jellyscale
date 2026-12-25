@@ -94,6 +94,26 @@ func (sources *Sources) ImageCues(ctx context.Context, mediaSourceID string) (Im
 	return cues, err
 }
 
+// SaveImageCues persists verified image cue metadata onto an existing read
+// cue index without touching track identities, reading state, or reader version.
+// It updates only when mediaSourceID still matches etag.
+func (sources *Sources) SaveImageCues(ctx context.Context, mediaSourceID, etag string, cues ImageCues) (bool, error) {
+	if len(cues) == 0 {
+		return false, nil
+	}
+	readingID, err := sources.checkedReading(ctx, mediaSourceID)
+	if err != nil || readingID == "" {
+		return false, err
+	}
+	tag, err := sources.Pool.Exec(ctx, `UPDATE readings SET image_cues = $2
+		WHERE id = $1::uuid AND state = 'read' AND cue_state = 'read'
+			AND jsonb_typeof(image_cues) = 'object'
+			AND EXISTS (SELECT 1 FROM media_sources m
+				WHERE m.reading_id = readings.id AND m.id = $3::uuid AND m.object_etag = $4)`,
+		readingID, cues, mediaSourceID, etag)
+	return tag.RowsAffected() > 0, err
+}
+
 // DropKeyframes marks a file's index as unusable, keeping the old one for
 // playlists already cut from it. It reports whether a row changed.
 func (sources *Sources) DropKeyframes(ctx context.Context, mediaSourceID, etag string) (bool, error) {

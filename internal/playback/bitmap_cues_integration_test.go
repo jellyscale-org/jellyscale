@@ -729,3 +729,78 @@ func TestACappedCopyWithASoundToConvertDeliversAPickedPictureAsBitmapCuesWithout
 	deploy.end(deploy.credential, without.ID)
 	deploy.end(deploy.credential, playing.ID)
 }
+
+// A viewer who starts at 0:00 without subtitles, watches into window 1 (even if
+// only reported_position_ms advanced), and picks a picture subtitle mid-film gets
+// window 1 seeded in the job when the manifest is opened. Starting or resuming
+// mid-film with a picture subtitle selected does not touch subtitle_jobs on api
+// (which has no asset store), seeds window 1 on the first manifest open on
+// stream, and leaves already-read tracks done even when replayed past failure
+// memory with no worker running.
+func TestMidFilmBitmapPickSeedsCurrentWindowFirst(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Mid Pick (2004).mkv":   twoWindowBitmap(t),
+		"Mid Resume (2004).mkv": twoWindowBitmap(t),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 2}))
+	deploy.worker.Terminate()
+	deploy.waitForNoWorker()
+
+	// 1. Start at 0:00 with no subtitle picked, advance reported_position_ms into window 1.
+	pickTitle := deploy.filmID("Mid Pick")
+	pickPGS := deploy.subtitleTrack(pickTitle, "hdmv_pgs_subtitle", "eng")
+	playing := deploy.bitmapPlayed(map[string]any{
+		"titleId": pickTitle, "device": declaredBitmap(phone()), "startMs": 0,
+	})
+	if n := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND kind = 'track' AND key LIKE '%.bitmap.json'`, pickTitle); n != 0 {
+		t.Fatalf("%d bitmap jobs queued with no subtitle selected, want 0", n)
+	}
+	if got := deploy.report(deploy.credential, playing.ID, 301_000); got.status != http.StatusNoContent {
+		t.Fatalf("report to 301000 ms: status %d %s, want 204", got.status, got.body)
+	}
+	// Simulate a playback where position_ms stayed at window 0 (e.g. switched profile)
+	// while reported_position_ms advanced into window 1.
+	deploy.sql(`UPDATE playbacks SET position_ms = 0 WHERE id = $1::uuid`, playing.ID)
+	wantBitmapWait(t, "mid-film manifest", fetch(t, deploy.base, bitmapManifestLink(playing, pickPGS), nil))
+	if got := bitmapWanted(t, deploy, pickTitle); !slices.Equal(got, []int32{1}) {
+		t.Errorf("after mid-film manifest open the job wants %v, want [1]", got)
+	}
+	deploy.end(deploy.credential, playing.ID)
+
+	// 2. Start/resume mid-film with a picture subtitle selected: api does not queue
+	// on Play, and the first manifest open on stream seeds window 1.
+	resumeTitle := deploy.filmID("Mid Resume")
+	resumePGS := deploy.subtitleTrack(resumeTitle, "hdmv_pgs_subtitle", "eng")
+	resumed := deploy.bitmapPlayed(map[string]any{
+		"titleId": resumeTitle, "subtitleTrackId": resumePGS, "device": declaredBitmap(phone()), "startMs": 301_000,
+	})
+	if job := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND kind = 'track' AND key LIKE '%.bitmap.json'`, resumeTitle); job != 0 {
+		t.Fatalf("%d bitmap jobs queued on api at Play, want 0", job)
+	}
+	wantBitmapWait(t, "resumed manifest", fetch(t, deploy.base, bitmapManifestLink(resumed, resumePGS), nil))
+	if got := bitmapWanted(t, deploy, resumeTitle); !slices.Equal(got, []int32{1}) {
+		t.Errorf("after resumed manifest open the job wants %v, want [1]", got)
+	}
+
+	worker := deploy.anotherWorker(workerOptions{cores: 2, maxProcs: 2})
+	servertest.WaitUntil(t, "both picture subtitles to finish", func() bool {
+		return deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id IN ($1, $2) AND kind = 'track' AND state = 'done' AND key LIKE '%.bitmap.json'`, pickTitle, resumeTitle) == 2
+	})
+	manifest := wantBitmapManifest(t, "resumed manifest", fetch(t, deploy.base, bitmapManifestLink(resumed, resumePGS), nil))
+	wantBitmapShape(t, "resumed manifest", manifest, 2, []int{0, 1}, true, subtitles.BitmapCanvas{Width: 1280, Height: 720})
+	deploy.end(deploy.credential, resumed.ID)
+
+	// 3. Re-playing an already-read track past failure memory with no worker running
+	// leaves its completed job done with attempts == 1.
+	worker.Terminate()
+	deploy.waitForNoWorker()
+	deploy.sql(`UPDATE subtitle_jobs SET ended_at = now() - interval '10 minutes' WHERE item_id = $1 AND key LIKE '%.bitmap.json'`, resumeTitle)
+	again := deploy.bitmapPlayed(map[string]any{
+		"titleId": resumeTitle, "subtitleTrackId": resumePGS, "device": declaredBitmap(phone()), "startMs": 301_000,
+	})
+	wantBitmapShape(t, "replayed manifest", wantBitmapManifest(t, "replayed manifest", fetch(t, deploy.base, bitmapManifestLink(again, resumePGS), nil)),
+		2, []int{0, 1}, true, subtitles.BitmapCanvas{Width: 1280, Height: 720})
+	if state := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND key LIKE '%.bitmap.json' AND state = 'done' AND attempts = 1`, resumeTitle); state != 1 {
+		t.Errorf("already-read bitmap job is not done with 1 attempt after replay (matched %d rows)", state)
+	}
+	deploy.end(deploy.credential, again.ID)
+}

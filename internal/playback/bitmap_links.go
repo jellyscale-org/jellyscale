@@ -19,7 +19,7 @@ func (service *Service) BitmapManifest(ctx context.Context, link Link, trackID s
 	if err != nil {
 		return nil, err
 	}
-	body, err := service.Making.OpenBitmapManifest(ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, stream)
+	body, err := service.Making.OpenBitmapManifestAt(ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, stream, link.PositionMs)
 	return body, bitmapRefusal(ctx, err)
 }
 
