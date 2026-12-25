@@ -13,7 +13,8 @@ func TestPlayTreatsUnconfirmedSlowStartupRehearsalAsBusy(t *testing.T) {
 	titleID := deploy.filmID("Steep Tide")
 
 	// Unconfirmed slow startup rehearsal on a capable worker answers temporary machines-busy, never lasting machines-too-slow.
-	deploy.sql(`UPDATE transcode_nodes SET class_cores = '{"live-tonemap-4k": 4, "rehearsal": 0.58, "rehearsal_unconfirmed": 1}'::jsonb WHERE roles = 'worker'`)
+	// Set cores/start_cores explicitly so the test does not depend on host CPU count (on a 4-core runner, workerCores: 4 is not below the processors).
+	deploy.sql(`UPDATE transcode_nodes SET cores = 4, slots = 4, start_cores = 4, class_cores = '{"live-tonemap-4k": 4, "rehearsal": 0.58, "rehearsal_unconfirmed": 1}'::jsonb WHERE roles = 'worker'`)
 	got := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
 	wantRefused(t, "unconfirmed slow startup rehearsal", got, http.StatusServiceUnavailable, "machines-busy", "retry")
 	if got.header.Get("Retry-After") == "" {
