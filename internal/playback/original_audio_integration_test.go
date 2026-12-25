@@ -411,6 +411,78 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
+	// Default-only player honors preferredAudioLanguage for the marked original
+	// (HLS copy), for the default dub (Direct Play), and leaves unmet hints
+	// identical to no hint across uncapped, capped, and renditionId="original".
+	t.Run("default-only player with language hints", func(t *testing.T) {
+		noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false})
+		noChooser = with(noChooser, "delivery", []string{"file", "hls"})
+		for _, tc := range []struct {
+			name, wantDelivery, wantTrack string
+			wantHighTone                  bool
+			extra                         map[string]any
+		}{
+			{"no hint", "hls", jpnTrack, true, nil},
+			{"jpn hint uncapped", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "jpn"}},
+			{"jpn hint capped", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "jpn", "maxBitrate": int64(20_000_000)}},
+			{"jpn hint rendition original", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "jpn", "renditionId": "original"}},
+			{"jpn hint rendition original capped", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "jpn", "renditionId": "original", "maxBitrate": int64(20_000_000)}},
+			{"eng hint uncapped", "file", engTrack, false, map[string]any{"preferredAudioLanguage": "eng"}},
+			{"eng hint capped", "file", engTrack, false, map[string]any{"preferredAudioLanguage": "eng", "maxBitrate": int64(20_000_000)}},
+			{"eng hint rendition original", "file", engTrack, false, map[string]any{"preferredAudioLanguage": "eng", "renditionId": "original"}},
+			{"eng hint rendition original capped", "file", engTrack, false, map[string]any{"preferredAudioLanguage": "eng", "renditionId": "original", "maxBitrate": int64(20_000_000)}},
+			{"unmet fra hint uncapped", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "fra"}},
+			{"unmet fra hint capped", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "fra", "maxBitrate": int64(20_000_000)}},
+			{"unmet fra hint rendition original", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "fra", "renditionId": "original"}},
+			{"unmet fra hint rendition original capped", "hls", jpnTrack, true, map[string]any{"preferredAudioLanguage": "fra", "renditionId": "original", "maxBitrate": int64(20_000_000)}},
+			{"explicit eng wins over jpn hint", "file", engTrack, false, map[string]any{"audioTrackId": engTrack, "preferredAudioLanguage": "jpn"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := map[string]any{"titleId": markedID, "device": noChooser}
+				for k, v := range tc.extra {
+					req[k] = v
+				}
+				var got origPlayResp
+				deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+				if got.Delivery != tc.wantDelivery {
+					t.Fatalf("%s delivery = %q, want %q", tc.name, got.Delivery, tc.wantDelivery)
+				}
+				if got.SelectedAudioTrackID != tc.wantTrack {
+					t.Fatalf("%s selectedAudioTrackId = %q, want %q", tc.name, got.SelectedAudioTrackID, tc.wantTrack)
+				}
+				if tc.wantDelivery == "hls" {
+					if got.How.Picture.Sent != "as-it-is" {
+						t.Fatalf("%s picture = %q, want as-it-is", tc.name, got.How.Picture.Sent)
+					}
+					if crossings := soundCrossings(t, deploy.whole(got.converted)); tc.wantHighTone && crossings < 700 {
+						t.Fatalf("%s streamed wrong tone: %d positive crossings/s (want ~880 jpn)", tc.name, crossings)
+					}
+				}
+			})
+		}
+
+		// Where no HLS copy can be made (no index or AV1 under a data cap), a
+		// jpn hint keeps Direct Play on the file default without refusing or re-encoding.
+		var got origPlayResp
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                noIndexID,
+			"device":                 noChooser,
+			"preferredAudioLanguage": "jpn",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("uncopyable video with jpn hint = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                av1ID,
+			"device":                 noChooser,
+			"maxBitrate":             int64(20_000_000),
+			"preferredAudioLanguage": "jpn",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("AV1 under data cap with jpn hint = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+	})
+
 	// choosesAudio: true device that cannot decode AC-3 gets consistent
 	// Japanese original audio across default Play (HLS remux copying video),
 	// renditionId="original", lower quality, and data cap.

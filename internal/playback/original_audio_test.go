@@ -433,3 +433,210 @@ func TestOriginalDefaultConversionAndPrepared(t *testing.T) {
 		}
 	})
 }
+
+func TestOriginalHintOnDefaultOnlyAndUnplayableTracks(t *testing.T) {
+	t.Run("default-only player asking for original language keeps original path", func(t *testing.T) {
+		for _, capRate := range []int64{0, 20_000_000} {
+			name := "uncapped"
+			if capRate > 0 {
+				name = "capped"
+			}
+			t.Run(name, func(t *testing.T) {
+				request, version, found := originalFixture()
+				request.Device.File.ChoosesAudio = false
+				request.PreferredAudioLanguage = "jpn"
+				request.MaxBitrate = capRate
+				each := assess(request, version, []collection.Copy{found})
+				if each.picks.skipOriginal {
+					t.Fatalf("skipOriginal = true, want false when hint matches non-default original on choosesAudio=false")
+				}
+				if each.refusal != DeviceCannotPlay {
+					t.Fatalf("refusal = %q, want %q so Play copies video over HLS with original audio", each.refusal, DeviceCannotPlay)
+				}
+				hinted := each
+				hinted.refusal = ""
+				softPicksConverted(request, &hinted)
+				if !hinted.hintAudio || hinted.picks.audio.ID != "list.1" {
+					t.Fatalf("softPicksConverted = {hintAudio:%v audio:%q}, want {true, list.1}", hinted.hintAudio, hinted.picks.audio.ID)
+				}
+				hinted.conversion = &conversion{
+					sound:   SoundSent{Sent: "as-it-is", Codec: "aac", Channels: 2},
+					soundID: "list.1",
+					why:     []string{"sound-not-played"},
+				}
+				started := answer(request, hinted, nil, 0)
+				if started.SelectedAudioTrackID != "list.1" {
+					t.Errorf("SelectedAudioTrackID = %q, want list.1", started.SelectedAudioTrackID)
+				}
+			})
+		}
+	})
+
+	t.Run("default-only player asking for default dub keeps Direct Play", func(t *testing.T) {
+		for _, capRate := range []int64{0, 20_000_000} {
+			request, version, found := originalFixture()
+			request.Device.File.ChoosesAudio = false
+			request.PreferredAudioLanguage = "eng"
+			request.MaxBitrate = capRate
+			each := assess(request, version, []collection.Copy{found})
+			if !each.picks.skipOriginal || each.refusal != "" {
+				t.Fatalf("cap=%d assess = {skipOriginal:%v refusal:%q}, want {true, \"\"}", capRate, each.picks.skipOriginal, each.refusal)
+			}
+			softPicks(request, &each)
+			started := answer(request, each, nil, 0)
+			if !each.hintAudio || started.SelectedAudioTrackID != "list.0" {
+				t.Fatalf("cap=%d got hintAudio=%v selected=%q, want {true, list.0}", capRate, each.hintAudio, started.SelectedAudioTrackID)
+			}
+		}
+	})
+
+	t.Run("default-only player with unmet hint keeps original path", func(t *testing.T) {
+		isDub := false
+		for _, tc := range []struct {
+			name   string
+			mutate func(*Request, *collection.Version, *collection.Copy)
+		}{
+			{"language not present", func(req *Request, _ *collection.Version, _ *collection.Copy) {
+				req.PreferredAudioLanguage = "fra"
+			}},
+			{"non-default declared playable track", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "fra"
+				ver.Tracks = append(ver.Tracks, collection.Track{ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub})
+				found.Reading.Tracks = append(found.Reading.Tracks, media.Track{Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub})
+			}},
+			{"non-default declared unplayable track", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "fra"
+				ver.Tracks = append(ver.Tracks, collection.Track{ID: "list.3", Kind: "audio", Codec: "dts", Channels: 6, Language: "fra", Original: &isDub})
+				found.Reading.Tracks = append(found.Reading.Tracks, media.Track{Index: 4, Kind: "audio", Codec: "dts", Channels: 6, Language: "fra", Original: &isDub})
+			}},
+			{"non-default declared cannotPlay track", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "fra"
+				ver.Tracks = append(ver.Tracks, collection.Track{ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub})
+				found.Reading.Tracks = append(found.Reading.Tracks, media.Track{Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub})
+				fraID := "list.3"
+				req.Device.CannotPlay = []CannotPlay{{VersionID: ver.ID, TrackID: &fraID}}
+			}},
+			{"default track is commentary", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "eng"
+				ver.Tracks[0].Commentary = true
+				found.Reading.Tracks[0].Commentary = true
+			}},
+			{"default track is unplayable codec", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "eng"
+				ver.Tracks[0].Codec = "dts"
+				found.Reading.Tracks[0].Codec = "dts"
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				request, version, found := originalFixture()
+				request.Device.File.ChoosesAudio = false
+				tc.mutate(&request, &version, &found)
+				each := assess(request, version, []collection.Copy{found})
+				if each.picks.skipOriginal || each.refusal != DeviceCannotPlay {
+					t.Fatalf("assess = {skipOriginal:%v refusal:%q}, want {false, %q}", each.picks.skipOriginal, each.refusal, DeviceCannotPlay)
+				}
+			})
+		}
+	})
+
+	t.Run("default-only player with original hint on file-only or uncopyable video stays Direct Play on default", func(t *testing.T) {
+		request, version, found := originalFixture()
+		request.Device.Delivery = []string{"file"}
+		request.Device.File.ChoosesAudio = false
+		request.PreferredAudioLanguage = "jpn"
+		each := assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" || each.hintAudio {
+			t.Fatalf("file-only got refusal=%q pick=%q hintAudio=%v, want Direct Play default", each.refusal, each.picks.audio.ID, each.hintAudio)
+		}
+
+		request, version, found = originalFixture()
+		request.Device.File.ChoosesAudio = false
+		request.PreferredAudioLanguage = "jpn"
+		found.Keyframes = nil
+		found.VideoEndTicks = 0
+		each = assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" || each.hintAudio {
+			t.Fatalf("uncopyable got refusal=%q pick=%q hintAudio=%v, want Direct Play default", each.refusal, each.picks.audio.ID, each.hintAudio)
+		}
+	})
+
+	t.Run("choosesAudio true with unplayable hinted track keeps original", func(t *testing.T) {
+		isDub := false
+		for _, tc := range []struct {
+			name   string
+			mutate func(*Request, *collection.Version, *collection.Copy)
+		}{
+			{"unplayable fra codec", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "fra"
+				ver.Tracks = append(ver.Tracks, collection.Track{ID: "list.3", Kind: "audio", Codec: "dts", Channels: 6, Language: "fra", Original: &isDub})
+				found.Reading.Tracks = append(found.Reading.Tracks, media.Track{Index: 4, Kind: "audio", Codec: "dts", Channels: 6, Language: "fra", Original: &isDub})
+			}},
+			{"cannotPlay fra track", func(req *Request, ver *collection.Version, found *collection.Copy) {
+				req.PreferredAudioLanguage = "fra"
+				ver.Tracks = append(ver.Tracks, collection.Track{ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub})
+				found.Reading.Tracks = append(found.Reading.Tracks, media.Track{Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra", Original: &isDub})
+				fraID := "list.3"
+				req.Device.CannotPlay = []CannotPlay{{VersionID: ver.ID, TrackID: &fraID}}
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				request, version, found := originalFixture()
+				tc.mutate(&request, &version, &found)
+				each := assess(request, version, []collection.Copy{found})
+				if each.picks.skipOriginal {
+					t.Fatalf("skipOriginal = true, want false for unplayable hint")
+				}
+				originalDefault(request, &each)
+				softPicks(request, &each)
+				if each.refusal != "" || each.picks.audio.ID != "list.1" || each.hintAudio {
+					t.Fatalf("got refusal=%q pick=%q hintAudio=%v, want list.1 (false)", each.refusal, each.picks.audio.ID, each.hintAudio)
+				}
+			})
+		}
+	})
+
+	t.Run("choosesAudio true matching original keeps skipOriginal false", func(t *testing.T) {
+		request, version, found := originalFixture()
+		request.PreferredAudioLanguage = "jpn"
+		each := assess(request, version, []collection.Copy{found})
+		if each.picks.skipOriginal {
+			t.Fatalf("skipOriginal = true, want false when hint matches original track itself")
+		}
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "list.1" || !each.hintAudio {
+			t.Fatalf("got refusal=%q pick=%q hintAudio=%v, want list.1 (true)", each.refusal, each.picks.audio.ID, each.hintAudio)
+		}
+	})
+
+	t.Run("explicit audioTrackId wins over original hint on default-only player", func(t *testing.T) {
+		request, version, found := originalFixture()
+		request.Device.File.ChoosesAudio = false
+		explicit := "list.0"
+		request.AudioTrackID = &explicit
+		request.PreferredAudioLanguage = "jpn"
+		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != "" || each.picks.audio.ID != "list.0" {
+			t.Fatalf("got refusal=%q pick=%q, want Direct Play explicit list.0", each.refusal, each.picks.audio.ID)
+		}
+		softPicks(request, &each)
+		if each.hintAudio {
+			t.Fatalf("explicit pick must not set hintAudio=true")
+		}
+	})
+
+	t.Run("unplayable original codec with matching hint on choosesAudio true forces HLS instead of dub", func(t *testing.T) {
+		request, version, found := originalFixture()
+		version.Tracks[1].Codec = "dts"
+		found.Reading.Tracks[1].Codec = "dts"
+		request.PreferredAudioLanguage = "jpn"
+		each := assess(request, version, []collection.Copy{found})
+		if each.picks.skipOriginal || each.refusal != DeviceCannotPlay {
+			t.Fatalf("got skipOriginal=%v refusal=%q, want {false, %q}", each.picks.skipOriginal, each.refusal, DeviceCannotPlay)
+		}
+	})
+}

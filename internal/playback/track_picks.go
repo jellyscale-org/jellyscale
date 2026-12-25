@@ -40,21 +40,26 @@ func picksFor(request Request, version collection.Version) (trackPicks, bool) {
 	}, audioFound && subtitleFound
 }
 
-// preferredAudioMatches reports whether wanted matches any declared non-special
-// in-file audio track of version.
-func preferredAudioMatches(version collection.Version, wanted string) bool {
+// preferredAudioInFile reports whether wanted matches a non-special in-file
+// audio track other than orig that the device can play directly inside the
+// file (on a player that cannot choose audio inside a file, only the
+// container's default track).
+func preferredAudioInFile(device Device, version collection.Version, orig collection.Track, wanted string) bool {
 	if wanted == "" {
 		return false
 	}
-	for _, track := range version.Tracks {
-		if track.Kind != "audio" || track.Beside || specialSound(track) {
-			continue
+	played, hasDefault := defaultAudio(version)
+	if !device.File.ChoosesAudio {
+		if !hasDefault || played.ID == orig.ID || specialSound(played) {
+			return false
 		}
-		if _, matches := languagePriority(track, wanted); matches {
-			return true
+		if _, matches := languagePriority(played, wanted); !matches {
+			return false
 		}
+		return !device.cannot(version.ID, played.ID) && device.playsAudio(played)
 	}
-	return false
+	track, ok := preferredAudio(device, version, played.ID, wanted)
+	return ok && track.ID != orig.ID && !device.cannot(version.ID, track.ID) && device.playsAudio(track)
 }
 
 // defaultSkipOriginal reports whether a no-request evaluation (such as
@@ -79,13 +84,15 @@ func shouldUseOriginal(request Request, version collection.Version) bool {
 	if request.AudioTrackID != nil {
 		return false
 	}
-	if _, ok := originalAudio(version); !ok {
+	orig, ok := originalAudio(version)
+	if !ok {
 		return false
 	}
-	// A matching preferredAudioLanguage hint always takes precedence over the
-	// marked original track (uncapped via softPicks, and under a data cap by
-	// keeping the file default rather than replacing the matching hint).
-	if preferredAudioMatches(version, request.PreferredAudioLanguage) {
+	// Skip the marked original only when a matching preferredAudioLanguage hint
+	// names another track that can actually be delivered inside the file (on a
+	// default-only player, the container's default track). When the hint matches
+	// the original itself or cannot be delivered in-file, keep the original path.
+	if preferredAudioInFile(request.Device, version, orig, request.PreferredAudioLanguage) {
 		return false
 	}
 	return !defaultSkipOriginal(request.Device, version)
