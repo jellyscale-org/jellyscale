@@ -1252,3 +1252,153 @@ func TestHDRStepDownWithAudioHintUsesReadySDRPreparedRendition(t *testing.T) {
 		t.Fatalf("expected ready prepared SDR spec, got %+v", stored.Streams[pictureStream].Spec)
 	}
 }
+
+// On three-track files where both the default and marked original have ready
+// prepared renditions or servable capped copies, a better-matching default
+// track wins over a non-matching (or base-language) marked original, while an
+// exact-language marked original still beats a base-language default.
+func TestThreeTrackHintPrefersBetterMatchingDefaultOverOriginal(t *testing.T) {
+	isDub, isOrig := false, true
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 8,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	hd := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	device := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+
+	t.Run("ready renditions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			tracks   []media.Track
+			hint     string
+			wantLang string
+			capRate  int64
+		}{
+			{
+				name: "por default beats jpn original for por-BR hint",
+				tracks: []media.Track{
+					{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "por", Default: true, Original: &isDub},
+					{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "por-BR", Original: &isDub},
+					{Index: 3, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Original: &isOrig},
+				},
+				hint: "por-BR", wantLang: "por", capRate: 16_000_000,
+			},
+			{
+				name: "eng AC3 default beats jpn original for eng hint",
+				tracks: []media.Track{
+					{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, Original: &isDub},
+					{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Original: &isDub},
+					{Index: 3, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Original: &isOrig},
+				},
+				hint: "eng", wantLang: "eng", capRate: 0,
+			},
+			{
+				name: "exact por-BR original beats base por default for por-BR hint",
+				tracks: []media.Track{
+					{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "por", Default: true, Original: &isDub},
+					{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "por-BR", Original: &isDub},
+					{Index: 3, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "por-BR", Original: &isOrig},
+				},
+				hint: "por-BR", wantLang: "por-BR", capRate: 16_000_000,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := ownPlaybackPool(t)
+				ctx := context.Background()
+				title, versions := seedFilm(t, pool, uhd, tc.tracks...)
+				if tc.capRate > 0 {
+					if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				copies, _, err := collection.Copies(ctx, pool, title)
+				if err != nil || len(copies) != 1 {
+					t.Fatalf("copies = %v (%v)", copies, err)
+				}
+				_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, idx := range []int{1, 3} {
+					rendition, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, idx)
+					if !ok {
+						t.Fatalf("PreparedSpecForAudio returned false for stream %d", idx)
+					}
+					if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+						VALUES ($1, 's', 0, 1, 1, now(), now() - interval '20 days')`, rendition.Hash()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var wantID string
+				for _, tr := range versions[0].Tracks {
+					if tr.Kind == "audio" && tr.Language == tc.wantLang && (tr.Default || tr.Original != nil && *tr.Original) {
+						wantID = tr.ID
+						break
+					}
+				}
+				service := explainService(pool)
+				who := seedViewer(t, pool)
+				started, err := service.Start(ctx, who, Request{
+					TitleID:                title,
+					Versions:               versions,
+					Device:                 device,
+					MaxBitrate:             tc.capRate,
+					PreferredAudioLanguage: tc.hint,
+				})
+				if err != nil {
+					t.Fatalf("Start failed: %v", err)
+				}
+				if started.SelectedAudioTrackID != wantID {
+					t.Fatalf("SelectedAudioTrackID = %q, want %q (%s)", started.SelectedAudioTrackID, wantID, tc.wantLang)
+				}
+			})
+		}
+	})
+
+	t.Run("capped HLS copy picks por default over jpn original for por-BR hint", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		seedWorker(t, pool)
+		ctx := context.Background()
+		porRated := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 192_000, SampleRate: 48000, Language: "por", Default: true, Original: &isDub}
+		porBRUnrated := media.Track{Index: 2, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 0, SampleRate: 48000, Language: "por-BR", Original: &isDub}
+		jpnRated := media.Track{Index: 3, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 192_000, SampleRate: 48000, Language: "jpn", Original: &isOrig}
+		title, versions := seedFilm(t, pool, hd, porRated, porBRUnrated, jpnRated)
+		if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = 7500000, video_peak_bps = 6968000, init_bytes = 100, peak_exact = true`); err != nil {
+			t.Fatal(err)
+		}
+		var porID string
+		for _, tr := range versions[0].Tracks {
+			if tr.Kind == "audio" && tr.Default {
+				porID = tr.ID
+			}
+		}
+		// No stereo AAC step-down: unrated por-BR falls back to peak.Bps (7.5M*1.25 =
+		// 9.375M > 8.95M), while rated por default and jpn original fit ((6.968M+192k)*1.25 = 8.95M).
+		copyDevice := Device{
+			Delivery: []string{"hls"},
+			Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+			Audio:    []AudioCapability{{Codec: "ac3", MaxChannels: 6}},
+		}
+		service := explainService(pool)
+		who := seedViewer(t, pool)
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 copyDevice,
+			MaxBitrate:             8_950_000,
+			PreferredAudioLanguage: "por-BR",
+		})
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		if started.Delivery != "hls" || started.SelectedAudioTrackID != porID {
+			t.Fatalf("got delivery=%q selected=%q, want hls with default por %q", started.Delivery, started.SelectedAudioTrackID, porID)
+		}
+		if len(started.Audio) < 1 || started.Audio[0].Delivery != "in-stream" {
+			t.Fatalf("audio = %+v, want default por track 0 in-stream", started.Audio)
+		}
+	})
+}

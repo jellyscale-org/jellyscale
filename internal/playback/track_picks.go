@@ -132,6 +132,29 @@ func audioTrackMatchesHint(version collection.Version, soundID, wanted string) b
 	return false
 }
 
+// defaultBeatsOriginalForHint reports whether the file's non-special default
+// audio track matches wanted more closely than its marked original track
+// (matching beats unmet, and exact language beats base language).
+func defaultBeatsOriginalForHint(version collection.Version, wanted string) bool {
+	if wanted == "" {
+		return false
+	}
+	def, hasDef := defaultAudio(version)
+	if !hasDef || specialSound(def) {
+		return false
+	}
+	defPrio, defOK := languagePriority(def, wanted)
+	if !defOK {
+		return false
+	}
+	orig, hasOrig := originalAudio(version)
+	if !hasOrig || orig.ID == def.ID {
+		return false
+	}
+	origPrio, origOK := languagePriority(orig, wanted)
+	return !origOK || defPrio < origPrio
+}
+
 // defaultSkipOriginal reports whether a no-request evaluation (such as
 // playability or soundKind) must keep the file's default track because the
 // device reported sound-did-not-start on the default track alone.

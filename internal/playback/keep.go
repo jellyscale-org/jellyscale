@@ -174,18 +174,38 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	var unhintedAudio *audioQuality
 	if hinted.hintAudio && request.AudioTrackID == nil {
 		// Record what the unhinted copy actually delivers under the cap (including
-		// any audio step-down or engine conversion), and fall back to it if the
-		// hinted track cannot fit or play over HLS.
+		// any audio step-down or engine conversion), and fall back to it (or to a
+		// better-matching default track that fits the cap) if the hinted track
+		// cannot fit or play over HLS.
+		unhintedSkip := defaultSkipOriginal(request.Device, hinted.version)
 		fallback := hinted
 		fallback.clearHintAudio()
-		fallback.picks.skipOriginal = defaultSkipOriginal(request.Device, fallback.version)
+		fallback.picks.skipOriginal = unhintedSkip
 		plain, err := cut.under(request.Device, each.version, each.copy, fallback.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
 		if err != nil {
 			return false, err
 		}
-		if (copied == nil || !copied.soundPlays(request.Device)) && plain != nil && (copied == nil || plain.soundPlays(request.Device)) {
-			hinted, copied = fallback, plain
-		} else if plain != nil {
+		if copied == nil || !copied.soundPlays(request.Device) {
+			defTried := false
+			if !unhintedSkip && defaultBeatsOriginalForHint(hinted.version, request.PreferredAudioLanguage) {
+				defFallback := hinted
+				defFallback.clearHintAudio()
+				defFallback.picks.skipOriginal = true
+				defConv, err := cut.under(request.Device, each.version, each.copy, defFallback.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
+				if err != nil {
+					return false, err
+				}
+				if defConv != nil && (copied == nil || defConv.soundPlays(request.Device)) {
+					defFallback.hintAudio = audioTrackMatchesHint(each.version, defConv.soundID, request.PreferredAudioLanguage)
+					hinted, copied = defFallback, defConv
+					defTried = true
+				}
+			}
+			if !defTried && plain != nil && (copied == nil || plain.soundPlays(request.Device)) {
+				hinted, copied = fallback, plain
+			}
+		}
+		if plain != nil && copied != plain {
 			q := audioDelivered(candidate{version: each.version, copy: each.copy, conversion: plain})
 			unhintedAudio = &q
 		}

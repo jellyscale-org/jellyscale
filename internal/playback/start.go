@@ -814,13 +814,23 @@ func readyPreparedFallback(request Request, hinted candidate,
 		return fallback, plain, plainFallbacks, true, nil
 	}
 	unhintedSkip := defaultSkipOriginal(request.Device, hinted.version)
+	defMatches := false
+	if !unhintedSkip {
+		if def, hasDef := defaultAudio(hinted.version); hasDef && audioTrackMatchesHint(hinted.version, def.ID, request.PreferredAudioLanguage) {
+			defMatches = true
+		}
+	}
+	if defMatches && defaultBeatsOriginalForHint(hinted.version, request.PreferredAudioLanguage) {
+		if fb, plain, fbs, ok, err := check(true); err != nil || ok {
+			return fb, plain, fbs, ok, err
+		}
+		return check(unhintedSkip)
+	}
 	if fb, plain, fbs, ok, err := check(unhintedSkip); err != nil || ok {
 		return fb, plain, fbs, ok, err
 	}
-	if !unhintedSkip {
-		if def, hasDef := defaultAudio(hinted.version); hasDef && audioTrackMatchesHint(hinted.version, def.ID, request.PreferredAudioLanguage) {
-			return check(true)
-		}
+	if defMatches {
+		return check(true)
 	}
 	return candidate{}, nil, nil, false, nil
 }
