@@ -1174,10 +1174,10 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			if advanced, err := service.advanceBusySDR(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			} else if advanced && each.conversion != nil && !each.conversion.prepared {
-				// If another candidate (such as an untouched 1080p SDR copy)
+				// If a direct file (such as an untouched 1080p SDR copy)
 				// already outranks the live SDR fallback, keep this candidate's
 				// original MachinesBusy refusal and cause for the explanation.
-				if next := bestPictureFirst(request.Device, candidates); len(next) > 0 && next[0] != order[0] {
+				if next := bestPictureFirst(request.Device, candidates); len(next) > 0 && next[0] != order[0] && candidates[next[0]].conversion == nil {
 					prev.fallbacks = nil
 					*each = prev
 				}

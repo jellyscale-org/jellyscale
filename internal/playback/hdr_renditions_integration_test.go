@@ -1788,4 +1788,38 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 		}
 		deploy.end(viewer1, fill.ID)
 	})
+
+	t.Run("multi-version 4K and 1080p HDR on busy 5.0 worker still steps down to SDR", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Multi (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+			"Busy Multi Fill (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.put("Busy Multi (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+		deploy.rescan()
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		// Occupy 2.0 cores (3.0 free): neither 4K HDR (7.2) nor 1080p HDR (4.2)
+		// fits now, while a 1080p SDR tone-map (2.0) of the 1080p version fits.
+		sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+		viewer1 := deploy.signIn()
+		var fill converted
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Multi Fill"), "device": sdrOnly,
+		}), http.StatusCreated, &fill)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+
+		viewer2 := deploy.signIn()
+		var got playAnswer
+		deploy.decode(deploy.play(viewer2, map[string]any{
+			"titleId": deploy.filmID("Busy Multi"), "device": hevcDevice,
+		}), http.StatusCreated, &got)
+		if got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
+			t.Errorf("multi-version busy Play = %v, want h264 sdr", got.How.Picture)
+		}
+		if !slices.Contains(got.How.Why, "standard-range") || !slices.Contains(got.How.Why, "machines-busy") {
+			t.Errorf("multi-version busy Play why = %v, want standard-range and machines-busy", got.How.Why)
+		}
+		deploy.end(viewer2, got.ID)
+		deploy.end(viewer1, fill.ID)
+	})
 }
