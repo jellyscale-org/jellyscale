@@ -109,12 +109,14 @@ func (n capNode) admits(class string) float64 {
 	return figure * (1 + deadBand)
 }
 
-// Beside its classes a worker's class_cores carries two figures, each written only while it restricts admission
+// Beside its classes a worker's class_cores carries figures written only while they restrict admission
 // (capacity_sampler.go): rehearsalKey, how many times real time its start-up rehearsal says it makes a 4K HDR tone map,
-// and unconfirmedKey, the cores its start is held to until its jobs' CPU supports more.
+// rehearsalUnconfirmedKey while that reading has not yet been confirmed by an undisturbed post-startup rehearsal, and
+// unconfirmedKey, the cores its start is held to until its jobs' CPU supports more.
 const (
-	rehearsalKey   = "rehearsal"
-	unconfirmedKey = "unconfirmed"
+	rehearsalKey            = "rehearsal"
+	rehearsalUnconfirmedKey = "rehearsal_unconfirmed"
+	unconfirmedKey          = "unconfirmed"
 	// rehearsedClass is the one kind of job the rehearsal stands for.
 	rehearsedClass = "live-tonemap-4k"
 )
@@ -154,6 +156,12 @@ func (n capNode) rehearsalAt(job capJob, restart bool) (speed float64, ok bool) 
 		return 0, false
 	}
 	return speed * rehearsedCost / price, true
+}
+
+// unconfirmedRehearsal reports whether n's restricting rehearsal reading has
+// not yet been confirmed by a settled post-startup re-rehearsal.
+func (n capNode) unconfirmedRehearsal() bool {
+	return n.Classes[rehearsalUnconfirmedKey] > 0
 }
 
 // tooSlow says the worker's rehearsal shows it would not keep job at real time, or its share of it at shareFraction.
@@ -1014,14 +1022,46 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	return hasPair(l.nodes, func(n capNode) bool { return meets(n, share) }, func(n capNode) bool { return meets(n, helper) })
 }
 
+// heldWithoutUnconfirmedRehearsal reports whether some worker or shareable pair
+// has the cores, memory, and scratch to hold job if unconfirmed startup
+// rehearsals are ignored.
+func (l *ledger) heldWithoutUnconfirmedRehearsal(job capJob) bool {
+	if !l.cautious {
+		return false
+	}
+	if !slices.ContainsFunc(l.nodes, func(n capNode) bool { return n.unconfirmedRehearsal() && n.tooSlowAt(job, l.rehearseRestart) }) {
+		return false
+	}
+	fitsUnconfirmed := func(n capNode, target capJob) bool {
+		f := l.checkRoom(n.ID, n.emptyRoom(), target)
+		if f.tooSlow && n.unconfirmedRehearsal() {
+			f.tooSlow = false
+		}
+		return f.ok()
+	}
+	if slices.ContainsFunc(l.nodes, func(n capNode) bool { return fitsUnconfirmed(n, job) }) {
+		return true
+	}
+	if !job.shareable() {
+		return false
+	}
+	share, helper := sharedPair(job)
+	return hasPair(l.nodes,
+		func(n capNode) bool { return fitsUnconfirmed(n, share) },
+		func(n capNode) bool { return fitsUnconfirmed(n, helper) },
+	)
+}
+
 // why is room's answer with the reason of the refusal beside its words:
 // playback.NoWorkerWithFreeCores, NoWorkerWithFreeMemory, NoWorkerWithFreeScratch, NoWorkerHoldsIt,
 // NoWorkerHasTheMemory, NoWorkerHasTheScratch or WorkersAtCopyBound.
-// Both are empty where the job fits on one worker.
-func (l *ledger) why(job capJob) (reason, text string) {
+// unconfirmed is true when NoWorkerHoldsIt is caused solely by an unconfirmed
+// start-up rehearsal on workers that otherwise hold the job's cores, memory,
+// and scratch. Both reason and text are empty where the job fits on one worker.
+func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 	for _, n := range l.nodes {
 		if l.fits(n.ID, job) {
-			return "", ""
+			return "", "", false
 		}
 	}
 	mostCores, mostFree, atBound := 0.0, 0.0, true
@@ -1039,6 +1079,9 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		if empty.tooSlow {
 			speed, _ := n.rehearsalAt(job, l.rehearseRestart)
 			label = fmt.Sprintf("%g rehearsed at %.2fx", capacity, speed)
+			if n.unconfirmedRehearsal() {
+				label += ", unconfirmed"
+			}
 		}
 		caps = append(caps, label)
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
@@ -1072,44 +1115,52 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		}
 	}
 	if !anyNodeCouldHold && !l.pairCouldHold(job) {
+		if l.heldWithoutUnconfirmedRehearsal(job) {
+			if job.shareable() {
+				return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores (%.2f per worker shared) and an unconfirmed start-up rehearsal holds it back (workers: %s; most: %g; output version %d)",
+					job.Cost, job.Cost*shareFraction, strings.Join(caps, ", "), mostCores, playback.OutputVersion), true
+			}
+			return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and an unconfirmed start-up rehearsal holds it back (workers: %s; most: %g; output version %d)",
+				job.Cost, strings.Join(caps, ", "), mostCores, playback.OutputVersion), true
+		}
 		switch {
 		case job.Memory > mostMemory:
 			return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
-				job.Memory/playback.MiB, mostMemory/playback.MiB, playback.OutputVersion)
+				job.Memory/playback.MiB, mostMemory/playback.MiB, playback.OutputVersion), false
 		case job.Scratch > mostScratch:
 			return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
-				job.Scratch/playback.MiB, mostScratch/playback.MiB, playback.OutputVersion)
+				job.Scratch/playback.MiB, mostScratch/playback.MiB, playback.OutputVersion), false
 		case anyNodeWithCores && !anyNodeWithCoresAndMemory:
 			return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker with the cores has is %d MiB (output version %d)",
-				job.Memory/playback.MiB, mostMemoryWithCores/playback.MiB, playback.OutputVersion)
+				job.Memory/playback.MiB, mostMemoryWithCores/playback.MiB, playback.OutputVersion), false
 		case anyNodeWithCores:
 			return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker with the cores and memory has is %d MiB (output version %d)",
-				job.Scratch/playback.MiB, mostScratchWithCores/playback.MiB, playback.OutputVersion)
+				job.Scratch/playback.MiB, mostScratchWithCores/playback.MiB, playback.OutputVersion), false
 		case job.shareable() && l.pairMeets(job, false, false) && !l.pairMeets(job, true, false):
 			return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB on each worker of a shared pair (output version %d)",
-				job.Memory/playback.MiB, playback.OutputVersion)
+				job.Memory/playback.MiB, playback.OutputVersion), false
 		case job.shareable() && l.pairMeets(job, false, false):
 			return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB on each worker of a shared pair (output version %d)",
-				job.Scratch/playback.MiB, playback.OutputVersion)
+				job.Scratch/playback.MiB, playback.OutputVersion), false
 		case job.shareable():
 			return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores (%.2f per worker shared) and no worker or pair can hold it (workers: %s; most: %g; output version %d)",
-				job.Cost, job.Cost*shareFraction, strings.Join(caps, ", "), mostCores, playback.OutputVersion)
+				job.Cost, job.Cost*shareFraction, strings.Join(caps, ", "), mostCores, playback.OutputVersion), false
 		default:
 			return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)",
-				job.Cost, mostCores, playback.OutputVersion)
+				job.Cost, mostCores, playback.OutputVersion), false
 		}
 	}
 	switch {
 	case coresFit && !memoryFit:
 		return playback.NoWorkerWithFreeMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most free on a worker with the cores is %d MiB (output version %d)",
-			job.Memory/playback.MiB, max(freeMemory, 0)/playback.MiB, playback.OutputVersion)
+			job.Memory/playback.MiB, max(freeMemory, 0)/playback.MiB, playback.OutputVersion), false
 	case coresFit:
 		return playback.NoWorkerWithFreeScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most free on a worker with the cores and memory is %d MiB (output version %d)",
-			job.Scratch/playback.MiB, max(freeScratch, 0)/playback.MiB, playback.OutputVersion)
+			job.Scratch/playback.MiB, max(freeScratch, 0)/playback.MiB, playback.OutputVersion), false
 	case job.Copy && atBound:
-		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
+		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion), false
 	}
-	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion)
+	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion), false
 }
 
 // Admission is how a viewer's new job was judged: admitted on one worker or
@@ -1140,6 +1191,10 @@ type Admission struct {
 	// Joining says this refusal has no placement now but capacity is known to
 	// be joining, so a bounded wait may change the answer.
 	Joining bool
+	// UnconfirmedRehearsal says this refusal is only because a worker's slow
+	// start-up tone-map rehearsal has not yet been confirmed while idle; the
+	// worker or pair has the cores, memory, and scratch to hold the job.
+	UnconfirmedRehearsal bool
 	// SlowPair says the refusal is the spec's record of a pair of workers that fell
 	// behind real time, not what the machines counted could hold: Machines may
 	// hold the job.
@@ -1190,7 +1245,7 @@ func (l *ledger) admit(job capJob) Admission {
 		}
 		return a
 	}
-	a.Reason, a.Text = l.why(job)
+	a.Reason, a.Text, a.UnconfirmedRehearsal = l.why(job)
 	return a
 }
 

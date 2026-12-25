@@ -116,9 +116,10 @@ type Worker struct {
 	// (default 6) for a worker; an unfetched Play reservation waits
 	// ReserveTimeout (default 30) for its first media request or live report.
 	Lease, Heartbeat, QueueTimeout, ReserveTimeout time.Duration
-	// RiseGap and CapacityWriteEvery are optional test seams for timed capacity
-	// rises and row updates; zero uses production defaults (30 * lease, 15 s).
-	RiseGap, CapacityWriteEvery time.Duration
+	// RiseGap, CapacityWriteEvery, ReprobeEvery, and ReprobeConfirmEvery are
+	// optional test seams for timed capacity rises, row updates, and idle
+	// reprobe intervals; zero uses production defaults (30 * lease, 15 s, 1 h, 90 s).
+	RiseGap, CapacityWriteEvery, ReprobeEvery, ReprobeConfirmEvery time.Duration
 	// Stall is how long ffmpeg may go without finishing a segment before the
 	// job fails (default 30 seconds). The lease alone can't tell a hung ffmpeg
 	// from a working one, and viewers would wait on it for good.

@@ -37,17 +37,22 @@ type capacityLearning struct {
 	unreadable bool
 	// speed is reference cores per CPU, from the lowest probe score seen (probed, CPU-seconds per film-second); 0 until a
 	// probe has run, and while none could, which probeErr says. probes says the worker probes at all, and probedAt when
-	// it last did. speed is under mu once the worker runs; the rest is the sampler's.
-	speed, probed float64
-	probeErr      error
-	probeHow      string // How the probe that gave probed ran (probeCPU).
-	probes        bool
-	probedAt      time.Time
-	// rehearsed is the fastest speed a rehearsal ran at (rehearsal.go), 0 before one has; under mu as speed is. hold is the
-	// cores an unproven start is held to (confirm), 0 where none is, and support the samples in a row that would raise it;
-	// both are the sampler's.
-	rehearsed, hold float64
-	support         streak
+	// it last did. probeConfirmed is set once an undisturbed post-startup idle reprobe has run (or when the start-up
+	// probe neither failed nor lowered speed below 1). speed is under mu once the worker runs; the rest is the sampler's.
+	speed, probed  float64
+	probeErr       error
+	probeHow       string // How the probe that gave probed ran (probeCPU).
+	probes         bool
+	probeConfirmed bool
+	probedAt       time.Time
+	// rehearsed is the fastest speed a rehearsal ran at (rehearsal.go), 0 before one has; under mu as speed is.
+	// rehearsalConfirmed is set once the bounded post-startup confirmation passes finish (or a pass reads >= 1.0x, or the
+	// start-up rehearsal did not restrict admission). hold is the cores an unproven start is held to (confirm), 0 where
+	// none is, and support the samples in a row that would raise it; both are the sampler's.
+	rehearsed, hold        float64
+	rehearsalConfirmed     bool
+	rehearsalConfirmPasses int
+	support                streak
 
 	mu            sync.Mutex
 	held          float64
@@ -87,7 +92,9 @@ func (w *Worker) initCapacity() {
 		if w.capacity.probeErr == nil {
 			w.capacity.speed = speedAt(w.capacity.probed, w.capacity.probeHow)
 		}
+		w.capacity.probeConfirmed = w.capacity.probeErr == nil && w.capacity.speed >= 1
 		w.rehearse(context.Background())
+		w.capacity.rehearsalConfirmed = !w.rehearsalRestricts()
 	}
 	start, source := w.start()
 	newEstimator := func() *capacityEstimator {
@@ -128,6 +135,13 @@ func (w *Worker) initCapacity() {
 	w.capacity.heldClasses = w.classFigures()
 }
 
+// rehearsalRestricts reports whether the worker's rehearsal reading currently
+// restricts 4K HDR tone-map admission.
+func (w *Worker) rehearsalRestricts() bool {
+	film := w.capacity.rehearsed * rehearsalToFilm
+	return w.Cores <= 0 && film > 0 && film < 1
+}
+
 // rehearse runs the rehearsal of a worker no setting caps, while its reading could still restrict it, and keeps the
 // fastest: load beside one only slows it.
 func (w *Worker) rehearse(ctx context.Context) {
@@ -145,6 +159,78 @@ func (w *Worker) rehearse(ctx context.Context) {
 	w.capacity.mu.Lock()
 	defer w.capacity.mu.Unlock()
 	w.capacity.rehearsed = max(w.capacity.rehearsed, speed)
+}
+
+// recordFailedRehearsalConfirm counts a failed early confirmation attempt and
+// clears the unconfirmed flag once the bounded pass count is exhausted so a
+// worker never stays rehearsal_unconfirmed indefinitely.
+func (w *Worker) recordFailedRehearsalConfirm() bool {
+	if w.capacity.rehearsalConfirmed {
+		return false
+	}
+	w.capacity.rehearsalConfirmPasses++
+	if w.capacity.rehearsalConfirmPasses < maxRehearsalConfirmPasses {
+		return false
+	}
+	w.capacity.mu.Lock()
+	w.capacity.rehearsalConfirmed = true
+	w.capacity.mu.Unlock()
+	if w.Log != nil {
+		w.Log.Warn("transcode tone-map rehearsal confirmation exhausted after errors; keeping start-up reading",
+			"speed", w.capacity.rehearsed*rehearsalToFilm)
+	}
+	return true
+}
+
+// confirmRehearsal re-runs the rehearsal during an idle reprobe, ignores
+// readings disturbed by a job or extraction starting beside it, and reports
+// whether the published rehearsal or confirmation state changed.
+func (w *Worker) confirmRehearsal(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) bool {
+	learned := w.capacity.estimators[rehearsedClass]
+	if w.Cores > 0 || w.capacity.rehearsed*rehearsalToFilm >= 1 || learned != nil && learned.tested() {
+		return false
+	}
+	before := w.capacity.rehearsed
+	wasConfirmed := w.capacity.rehearsalConfirmed
+	speed, err := w.kernel().Rehearse(ctx)
+	if err != nil {
+		cleared := w.recordFailedRehearsalConfirm()
+		if w.Log != nil {
+			w.Log.Warn("transcode tone-map rehearsal failed", "error", err)
+		}
+		return cleared
+	}
+	w.liveMu.Lock()
+	disturbed := len(w.live) > 0 || w.endedAt.After(now) || extracting(time.Since(now))
+	w.liveMu.Unlock()
+	if disturbed {
+		if w.Log != nil {
+			w.Log.Info("transcode tone-map rehearsal ignored", "speed", speed*rehearsalToFilm, "reason", "a job ran beside it")
+		}
+		return false
+	}
+	w.capacity.mu.Lock()
+	w.capacity.rehearsed = max(w.capacity.rehearsed, speed)
+	after := w.capacity.rehearsed
+	film := after * rehearsalToFilm
+	if !wasConfirmed {
+		w.capacity.rehearsalConfirmPasses++
+		if film >= 1 || w.capacity.rehearsalConfirmPasses >= maxRehearsalConfirmPasses {
+			w.capacity.rehearsalConfirmed = true
+		}
+	}
+	nowConfirmed := w.capacity.rehearsalConfirmed
+	w.capacity.mu.Unlock()
+	if w.Log != nil {
+		if after > before {
+			w.Log.Info("transcode tone-map rehearsal updated", "before", before*rehearsalToFilm, "speed", film)
+		}
+		if film < 1 && !wasConfirmed && nowConfirmed {
+			w.Log.Warn("transcode tone-map rehearsal confirmed below real time", "speed", film,
+				"note", "a 4K HDR tone map is not given to this worker alone, and is shared with a second or refused at Play, until a real one shows it can keep up")
+		}
+	}
+	return after != before || nowConfirmed != wasConfirmed
 }
 
 // heldCapacity is the figure the worker's row holds and where it comes from.
@@ -245,21 +331,43 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 	w.publishCapacity(ctx, now)
 }
 
-// Load beside a probe only makes it read slow, so the worker probes again while it is idle and keeps the lowest score:
-// at most once an hour, and only when it runs no job and has run none for a minute, so it takes no job's CPU.
+// Load beside a probe or rehearsal only makes it read slow, so the worker runs
+// them again while idle: up to maxRehearsalConfirmPasses short passes when
+// startup contention left a restricting reading (or failed probe), and at most
+// once an hour thereafter, only when it runs no job and has run none for a
+// minute so it takes no job's CPU.
 const (
-	reprobeEvery = time.Hour
-	reprobeIdle  = time.Minute
+	reprobeEvery              = time.Hour
+	reprobeConfirm            = 90 * time.Second
+	reprobeIdle               = time.Minute
+	maxRehearsalConfirmPasses = 3
 )
+
+// reprobeInterval is the wait before the next idle reprobe: short while an
+// unconfirmed restricting start-up rehearsal or probe still needs confirmation,
+// hourly thereafter.
+func (w *Worker) reprobeInterval() time.Duration {
+	learned := w.capacity.estimators[rehearsedClass]
+	needRehearseConfirm := w.rehearsalRestricts() && !w.capacity.rehearsalConfirmed && w.capacity.rehearsalConfirmPasses < maxRehearsalConfirmPasses && (learned == nil || !learned.tested())
+	needProbeConfirm := !w.capacity.probeConfirmed && (w.capacity.probeErr != nil || (w.capacity.speed > 0 && w.capacity.speed < 1))
+	if needRehearseConfirm || needProbeConfirm {
+		return orDefault(w.ReprobeConfirmEvery, reprobeConfirm)
+	}
+	return orDefault(w.ReprobeEvery, reprobeEvery)
+}
 
 // reprobe probes the worker's CPUs again if it is due and the worker is idle, and moves its start to what the reading
 // shows: a start no job has confirmed or settled follows the newest reading, slower or faster; jobs' evidence then
-// keeps the fastest reading, so a busy neighbour cannot undo what they showed. extracting says whether the process
-// ran an extraction within a window (mediatool.Extracting).
+// keeps the fastest reading, so a busy neighbour cannot undo what they showed. When an early pass runs solely to
+// confirm a restricting start-up rehearsal (probeConfirmed is already true), a slower CPU probe is not adopted so
+// transient contention cannot halve the worker's cores. extracting says whether the process ran an extraction within a
+// window (mediatool.Extracting).
 func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) {
-	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < reprobeEvery {
+	interval := w.reprobeInterval()
+	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < interval {
 		return
 	}
+	early := w.capacity.probeConfirmed && interval < orDefault(w.ReprobeEvery, reprobeEvery)
 	w.liveMu.Lock()
 	idle := len(w.live) == 0 && now.Sub(w.endedAt) >= reprobeIdle
 	w.liveMu.Unlock()
@@ -269,7 +377,12 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	w.capacity.probedAt = now
 	score, how, err := w.kernel().Probe(ctx)
 	if err != nil {
+		w.capacity.probeConfirmed = true
+		clearedRehearsal := w.recordFailedRehearsalConfirm()
 		w.Log.Warn("transcode capacity probe failed", "error", err, "kept", w.capacity.probed)
+		if clearedRehearsal {
+			w.publishCapacityWith(ctx, now, false)
+		}
 		return
 	}
 	// A job claimed while the probe ran took CPU beside it, so its reading is slow and would be kept as the lowest.
@@ -280,27 +393,31 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 		w.Log.Info("transcode capacity probe ignored", "probe", score, "kept", w.capacity.probed, "reason", "a job ran beside it")
 		return
 	}
-	w.rehearse(ctx)
+	w.capacity.probeConfirmed = true
+	rehearsalChanged := w.confirmRehearsal(ctx, now, extracting)
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept, keptHow := w.capacity.probed, w.capacity.probeHow
 	evidence := w.capacity.estimator.settled
-	if first || !evidence || effectiveScore(score, how) < effectiveScore(kept, keptHow) {
+	faster := effectiveScore(score, how) < effectiveScore(kept, keptHow)
+	if first || (!evidence && !early) || faster {
 		kept, keptHow = score, how
 	}
 	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedAt(kept, keptHow))
-	if effectiveScore(kept, keptHow) == effectiveScore(w.capacity.probed, w.capacity.probeHow) {
-		return
+	probeChanged := effectiveScore(kept, keptHow) != effectiveScore(w.capacity.probed, w.capacity.probeHow)
+	if probeChanged {
+		w.capacity.mu.Lock()
+		w.capacity.probed, w.capacity.probeErr, w.capacity.probeHow, w.capacity.speed = kept, nil, keptHow, speedAt(kept, keptHow)
+		w.capacity.mu.Unlock()
+		start, _ := w.start()
+		least := w.least()
+		w.capacity.estimator.Restart(start, least, first)
+		for _, class := range w.capacity.estimators {
+			class.Restart(start, least, first)
+		}
 	}
-	w.capacity.mu.Lock()
-	w.capacity.probed, w.capacity.probeErr, w.capacity.probeHow, w.capacity.speed = kept, nil, keptHow, speedAt(kept, keptHow)
-	w.capacity.mu.Unlock()
-	start, _ := w.start()
-	least := w.least()
-	w.capacity.estimator.Restart(start, least, first)
-	for _, class := range w.capacity.estimators {
-		class.Restart(start, least, first)
+	if probeChanged || rehearsalChanged {
+		w.publishCapacityWith(ctx, now, probeChanged)
 	}
-	w.publishCapacity(ctx, now)
 }
 
 // noteVoid says in the log why capacity samples are being ignored, without a line a sample: one line when the reason
@@ -469,6 +586,10 @@ func (w *Worker) usedSince(kernel Kernel, ids []int64, pids []int, films []float
 // stays forgotten, and registers again with the figure it holds (DOMAINS 25). The figure counts for the metrics, the log and
 // the claim only once the row has it, so that all three say what the other replicas count.
 func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
+	w.publishCapacityWith(ctx, now, false)
+}
+
+func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateStart bool) {
 	figure := w.capacity.estimator.Figure()
 	classes := w.classFigures()
 	w.capacity.mu.Lock()
@@ -476,7 +597,7 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	// A restriction that ends is a key that goes.
 	classMoved := !maps.Equal(w.capacity.heldClasses, classes)
 	w.capacity.mu.Unlock()
-	if (figure == held && !classMoved) || now.Sub(wroteAt) < orDefault(w.CapacityWriteEvery, writeEvery) {
+	if (!updateStart && figure == held && !classMoved) || now.Sub(wroteAt) < orDefault(w.CapacityWriteEvery, writeEvery) {
 		return
 	}
 	jobCtx, ok := w.jobContext()
@@ -490,8 +611,8 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	writeCtx, cancel := context.WithTimeout(jobCtx, w.lease())
 	defer cancel()
 	// A string, not []byte: pgx's simple protocol sends []byte as bytea hex, which is not jsonb.
-	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, class_cores = $5 WHERE id = $1 AND session = $2`,
-		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), string(raw))
+	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, start_cores = CASE WHEN $6 THEN GREATEST(start_cores, $5) ELSE start_cores END, class_cores = $7 WHERE id = $1 AND session = $2`,
+		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), w.capacity.estimator.start, updateStart, string(raw))
 	if err != nil || tag.RowsAffected() == 0 {
 		return
 	}
@@ -541,6 +662,9 @@ func (w *Worker) classFigures() map[string]float64 {
 	}
 	if film := w.capacity.rehearsed * rehearsalToFilm; film > 0 && film < 1 && !w.capacity.estimators[rehearsedClass].tested() {
 		figures[rehearsalKey] = film
+		if !w.capacity.rehearsalConfirmed {
+			figures[rehearsalUnconfirmedKey] = 1
+		}
 	}
 	return figures
 }

@@ -145,7 +145,7 @@ func (w *Worker) SayCapacity() {
 	}
 	if film := rehearsed * rehearsalToFilm; film > 0 && film < 1 {
 		w.Log.Warn("transcode tone-map rehearsal below real time", "speed", film,
-			"note", "a 4K HDR tone map is not given to this worker alone, and is shared with a second or refused at Play, until a real one shows it can keep up")
+			"note", "will be confirmed while idle; until then a 4K HDR tone map is not given to this worker alone and Play treats the reading as temporary unless cores, memory or scratch fall short")
 	}
 	if w.belowDearest() {
 		w.Log.Warn("transcode capacity below the dearest row", "cost", dearestRow, "cores", cores,

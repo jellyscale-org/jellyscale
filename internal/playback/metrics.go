@@ -107,6 +107,7 @@ var causeCodes = map[string]struct{}{
 	"role_cannot_convert":         {},
 	"workers_busy":                {},
 	"capacity_joining":            {},
+	"rehearsal_unconfirmed":       {},
 	"machines_too_slow":           {},
 	"store_slow":                  {},
 	"last_failed":                 {},

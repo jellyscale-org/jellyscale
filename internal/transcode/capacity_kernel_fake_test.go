@@ -31,13 +31,18 @@ type fakeKernel struct {
 	pressure   float64
 	pressureOK bool
 	// during runs while a probe runs, as a job claimed beside it would.
-	during func()
+	// duringRehearse runs while a rehearsal runs.
+	during         func()
+	duringRehearse func()
 	// rehearse is the film-seconds a second the tone-map rehearsal made, a fast machine's when 0.
 	rehearse    float64
 	rehearseErr error
 }
 
 func (k *fakeKernel) Rehearse(context.Context) (float64, error) {
+	if k.duringRehearse != nil {
+		k.duringRehearse()
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.rehearse == 0 {
