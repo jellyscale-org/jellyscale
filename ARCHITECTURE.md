@@ -1,6 +1,6 @@
 # Architecture
 
-What the server looks like and why. [DOMAINS.md](DOMAINS.md) gives the domain rules, and [docs/engine/](docs/engine/README.md) documents the video engine's technical invariants. Where the code departs from this file, either the code is wrong or this file changes with a reason.
+What the server looks like and why. For a visual overview with diagrams, see [How It Works](docs/how-it-works.md). [DOMAINS.md](DOMAINS.md) gives the domain rules, and [docs/engine/](docs/engine/README.md) documents the video engine's technical invariants. Where the code departs from this file, either the code is wrong or this file changes with a reason.
 
 ## Shape
 

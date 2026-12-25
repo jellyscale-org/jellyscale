@@ -194,7 +194,7 @@ The `check` column says whether removals and operator status at the provider are
 
 ## Removed people
 
-Any signed-in device of an account can remove a person from it. The person is hidden from every list and picker, not deleted: their name, language choices, kept track picks and places stay kept until you purge them. Until then the name stays taken in the account, and they count toward the most people an account keeps (four times [`people.profileLimit`](installing.md), removed ones included) but no longer toward `people.profileLimit` itself. A playback of theirs that is running keeps running and keeps moving their place, and devices that acted as them act as the account's earliest remaining person.
+Any signed-in device of an account can remove a person from it. The person is hidden from every list and picker, not deleted: their name, language choices, kept track picks and places stay kept until you purge them. Until then the name stays taken in the account, and they count toward the most people an account keeps (four times [`people.profileLimit`](configuration.md#configuration), removed ones included) but no longer toward `people.profileLimit` itself. A playback of theirs that is running keeps running and keeps moving their place, and devices that acted as them act as the account's earliest remaining person.
 
 These run from the deployment like the account commands: they write the database only, work with the provider down, and need `JELLYSCALE_DATABASE_PASSWORD` and neither identity secret.
 
