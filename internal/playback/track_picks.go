@@ -3,7 +3,6 @@ package playback
 import (
 	"slices"
 	"strings"
-	"unicode"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
@@ -251,7 +250,7 @@ func softPicks(request Request, each *candidate) {
 		}
 	}
 	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
-		if track, webVTT, ok := preferredSubtitle(request.Device, trial.version, played.ID, request.PreferredSubtitleLanguage); ok {
+		if track, webVTT, ok := preferredSubtitle(request.Device, trial.version, trial.bitmap, played.ID, request.PreferredSubtitleLanguage); ok {
 			picks := trial.picks
 			picks.subtitle = track
 			if hintFits(request, trial, &picks) {
@@ -335,7 +334,7 @@ func preferredConvertedAudio(device Device, version collection.Version, wanted s
 func preferredConvertedSubtitle(device Device, version collection.Version, bitmap map[string]int, wanted string) (collection.Track, bool, bool) {
 	best, bestPriority := -1, 0
 	for index, track := range version.Tracks {
-		if track.Kind != "subtitle" || track.Derived || track.Beside {
+		if track.Kind != "subtitle" || track.Derived || track.Beside || commentarySubtitle(track) {
 			continue
 		}
 		priority, matches := languagePriority(track, wanted)
@@ -401,23 +400,36 @@ func specialSound(track collection.Track) bool {
 	return track.Commentary || track.AudioDescription || commentary || audioDescription
 }
 
-// preferredSubtitle ranks every declared subtitle of the language by
-// languagePriority before choosing how it is delivered: a text subtitle the
-// player cannot show joins that same ranking as a WebVTT candidate, so an exact
-// language never loses to a base-language in-file track.
-func preferredSubtitle(device Device, version collection.Version, defaultAudioID, wanted string) (collection.Track, bool, bool) {
+// commentarySubtitle keeps a commentary subtitle track out of automatic
+// subtitle selection. Published flags decide; the title is the fallback for a
+// file read before the reader published that flag.
+func commentarySubtitle(track collection.Track) bool {
+	commentary, _ := media.TitleFlags(track.Title)
+	return track.Commentary || commentary
+}
+
+// preferredSubtitle ranks every declared non-commentary subtitle of the
+// language by languagePriority before choosing how it is delivered: a text
+// subtitle the player cannot show joins that same ranking as a WebVTT
+// candidate, and a readable picture subtitle joins as a bitmap-cues candidate
+// when the app declares bitmap-cue support, so an exact language never loses
+// to a base-language in-file track.
+func preferredSubtitle(device Device, version collection.Version, bitmap map[string]int, defaultAudioID, wanted string) (collection.Track, bool, bool) {
 	best, bestPriority := -1, 0
 	for index, track := range version.Tracks {
-		if track.Kind != "subtitle" {
+		if track.Kind != "subtitle" || track.Derived || track.Beside || commentarySubtitle(track) {
 			continue
 		}
 		priority, matches := languagePriority(track, wanted)
 		if !matches {
 			continue
 		}
-		reason := unavailableBecause(device, version.ID, track, defaultAudioID)
-		if reason != "" && (reason != "player-cannot-show" || !track.Text || device.refusesWebVTT()) {
-			continue
+		_, cues := bitmap[track.ID]
+		if !cues {
+			reason := unavailableBecause(device, version.ID, track, defaultAudioID)
+			if reason != "" && (reason != "player-cannot-show" || !track.Text || device.refusesWebVTT()) {
+				continue
+			}
 		}
 		if best < 0 || priority < bestPriority {
 			best, bestPriority = index, priority
@@ -427,42 +439,40 @@ func preferredSubtitle(device Device, version collection.Version, defaultAudioID
 		return collection.Track{}, false, false
 	}
 	track := version.Tracks[best]
-	webVTT := unavailableBecause(device, version.ID, track, defaultAudioID) == "player-cannot-show"
+	_, cues := bitmap[track.ID]
+	webVTT := !cues && unavailableBecause(device, version.ID, track, defaultAudioID) == "player-cannot-show"
 	return track, webVTT, true
 }
 
 // languagePriority prefers an exact language to one that shares its base, and
-// within each language tier prefers a plain full subtitle, then a
-// hearing-impaired full subtitle, then a forced subtitle. Lower is better; the
-// first declared track wins a tie.
+// for subtitles within each language tier prefers plain full dialogue, then
+// hearing-impaired (SDH), then title-word forced or signs-and-songs, then
+// disposition-flagged forced, preferring text over picture subtitles within
+// the same language and kind. Lower is better; the first declared track wins
+// a tie.
 func languagePriority(track collection.Track, wanted string) (int, bool) {
 	priority := 0
 	switch {
 	case wanted != "" && track.Language == wanted:
 	case wanted != "" && track.Language != "" && baseLanguage(track.Language) == baseLanguage(wanted):
-		priority = 3
+		priority = 8
 	default:
 		return 0, false
 	}
 	if track.Kind == "subtitle" {
 		switch {
-		case track.Forced || hasForcedSubtitleWord(track.Title):
-			priority += 2
+		case track.Forced:
+			priority += 6
+		case media.IsSignsAndSongsTitle(track.Title) || media.IsForcedTitle(track.Title):
+			priority += 4
 		case track.HearingImpaired:
+			priority += 2
+		}
+		if !track.Text {
 			priority++
 		}
 	}
 	return priority, true
-}
-
-// hasForcedSubtitleWord keeps unflagged forced or signs-only subtitle tracks
-// ranked below full dialogue (including SDH) without changing published flags.
-func hasForcedSubtitleWord(title string) bool {
-	return slices.ContainsFunc(strings.FieldsFunc(title, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), func(word string) bool {
-		return strings.EqualFold(word, "forced") || strings.EqualFold(word, "signs")
-	})
 }
 
 // baseLanguage is the ISO 639-3 code before any script or region subtag.

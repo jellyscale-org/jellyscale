@@ -179,6 +179,76 @@ func IsSDHTitle(title string) bool {
 	return false
 }
 
+func subtitleWords(title string) []string {
+	raw := strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	words := make([]string, len(raw))
+	for i, word := range raw {
+		words[i] = strings.ToLower(word)
+	}
+	return words
+}
+
+func isNegator(word string) bool {
+	switch word {
+	case "non", "no", "without", "not":
+		return true
+	}
+	return false
+}
+
+func isInclusive(word string) bool {
+	switch word {
+	case "with", "including", "incl":
+		return true
+	}
+	return false
+}
+
+// IsSignsAndSongsTitle reports whether a subtitle track title names a
+// signs-and-songs, signs-only, or songs-only track, excluding negated forms
+// (such as "no signs" or "without signs & songs"), inclusive forms (such as
+// "with signs & songs"), and compound full-dialogue titles (such as
+// "Dialogue & Signs", "Full + Signs", or "Full (with Signs)").
+func IsSignsAndSongsTitle(title string) bool {
+	words := subtitleWords(title)
+	for i, word := range words {
+		if (word == "full" || word == "dialogue" || word == "dialog" || word == "complete") && !(i > 0 && isNegator(words[i-1])) {
+			return false
+		}
+	}
+	exclude := false
+	for _, word := range words {
+		switch {
+		case isNegator(word) || isInclusive(word):
+			exclude = true
+		case word == "signs" || word == "songs":
+			if !exclude {
+				return true
+			}
+		case word == "and" || word == "or":
+			// Preserve exclude across phrases like "with Signs and Songs" or "no Signs or Songs".
+		default:
+			exclude = false
+		}
+	}
+	return false
+}
+
+// IsForcedTitle reports whether a subtitle track title names forced as its own
+// word, excluding negated forms such as "non-forced", "no forced", or
+// "without forced".
+func IsForcedTitle(title string) bool {
+	words := subtitleWords(title)
+	for i, word := range words {
+		if word == "forced" && !(i > 0 && isNegator(words[i-1])) {
+			return true
+		}
+	}
+	return false
+}
+
 // Track is one stored audio or subtitle track of a reading: inside a film, or
 // from a file beside it.
 type Track struct {

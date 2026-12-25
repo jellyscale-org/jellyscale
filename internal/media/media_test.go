@@ -112,6 +112,94 @@ func TestIsSDHTitle(t *testing.T) {
 	}
 }
 
+func TestIsSignsAndSongsTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"", false},
+		{"English", false},
+		{"English (SDH)", false},
+		{"Forced", false},
+		{"English (Forced)", false},
+		{"English (Non-Forced)", false},
+		{"Commentary", false},
+		{"Sign Language", false},
+		{"Designs", false},
+		{"Assigns", false},
+		{"Ensigns", false},
+		{"Songbird", false},
+		{"Signs & Songs", true},
+		{"signs and songs", true},
+		{"Signs/Songs", true},
+		{"Signs + Songs", true},
+		{"Signs-Songs", true},
+		{"Signs only", true},
+		{"English (Signs Only)", true},
+		{"Songs & Signs", true},
+		{"Songs/Signs", true},
+		{"Signs", true},
+		{"Songs", true},
+		{"Forced / Signs", true},
+		{"English (Forced) [Signs & Songs]", true},
+		{"English (Non-Forced) (Signs)", true},
+		{"Signs Only (No Dialogue)", true},
+		{"Signs & Songs (Non-Forced)", true},
+		{"English - Signs", true},
+		{"English (Songs)", true},
+		{"Dialogue & Signs", false},
+		{"Signs & Dialogue", false},
+		{"Full + Signs", false},
+		{"Full (with Signs)", false},
+		{"Full (with Signs & Songs)", false},
+		{"Full Subtitles (Signs)", false},
+		{"Full dialogue + songs", false},
+		{"Complete + Signs", false},
+		{"English (with Signs)", false},
+		{"English (with Signs & Songs)", false},
+		{"English (with Signs and Songs)", false},
+		{"English (including Signs)", false},
+		{"English (incl. Songs)", false},
+		{"Non-Signs", false},
+		{"No Signs", false},
+		{"Without Signs", false},
+		{"No Signs or Songs", false},
+		{"Without Signs & Songs", false},
+		{"Non-Songs", false},
+	}
+	for _, tc := range cases {
+		if got := IsSignsAndSongsTitle(tc.title); got != tc.want {
+			t.Errorf("IsSignsAndSongsTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
+func TestIsForcedTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"", false},
+		{"English", false},
+		{"Forced", true},
+		{"English (Forced)", true},
+		{"Forced / Signs", true},
+		{"English (Non-Forced)", false},
+		{"Non-Forced", false},
+		{"No Forced", false},
+		{"Without Forced", false},
+		{"Not Forced", false},
+		{"English (non-forced) (forced)", true},
+		{"Unforced", false},
+		{"Enforced", false},
+	}
+	for _, tc := range cases {
+		if got := IsForcedTitle(tc.title); got != tc.want {
+			t.Errorf("IsForcedTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
 func TestReadingJSONAndStreams(t *testing.T) {
 	beside, err := json.Marshal(Reading{})
 	if err != nil {

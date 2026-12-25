@@ -7,6 +7,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
+	"jellyscale/internal/media"
 )
 
 // The details of each kind of title.
@@ -123,6 +124,7 @@ type trackAnswer struct {
 	Default          bool    `json:"default"`
 	Forced           bool    `json:"forced"`
 	HearingImpaired  bool    `json:"hearingImpaired"`
+	SignsAndSongs    bool    `json:"signsAndSongs,omitempty"`
 	AudioDescription bool    `json:"audioDescription"`
 	Commentary       bool    `json:"commentary"`
 	Derived          bool    `json:"derived,omitempty"`
@@ -238,6 +240,9 @@ func trackOf(track collection.Track) trackAnswer {
 			atmos := true
 			answer.Atmos = &atmos
 		}
+	}
+	if track.Kind == "subtitle" && media.IsSignsAndSongsTitle(track.Title) {
+		answer.SignsAndSongs = true
 	}
 	if track.Language != "" {
 		answer.Language = &track.Language
