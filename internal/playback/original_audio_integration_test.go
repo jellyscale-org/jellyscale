@@ -767,3 +767,252 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 }
+
+func markedOriginalEngAC3AV1(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=maroon:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libsvtav1", "-preset", "10",
+		"-c:a:0", "ac3", "-c:a:1", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
+
+func markedOriginalEngAC3WithEngAAC(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=purple:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a:0", "ac3", "-c:a:1", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=eng",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
+
+func markedOriginalEngAC3WithAltEngAAC(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=brown:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=660:duration=2",
+		"-map", "0", "-map", "1", "-map", "2", "-map", "3",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a:0", "ac3", "-c:a:1", "aac", "-c:a:2", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn", "-metadata:s:a:2", "language=eng",
+		"-disposition:a:0", "default", "-disposition:a:1", "original", "-disposition:a:2", "0")
+}
+
+func markedOriginalEngAC3CopyFailed(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=darkgreen:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a:0", "ac3", "-c:a:1", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
+
+func TestPreferredAudioHintNeverRefusesPlayableFilm(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Eng AC3 Jpn Orig (2004).mkv":     markedOriginalEngAC3(t),
+		"Eng AC3 AV1 Jpn Orig (2004).mkv": markedOriginalEngAC3AV1(t),
+		"Eng AC3 Eng Orig (2004).mkv":     markedOriginalEngAC3WithEngAAC(t),
+		"Eng AC3 Alt Eng AAC (2004).mkv":  markedOriginalEngAC3WithAltEngAAC(t),
+		"Eng AC3 Copy Failed (2004).mkv":  markedOriginalEngAC3CopyFailed(t),
+	}, withOptions(rigOptions{workerCores: 1, maxProcs: 1}))
+
+	engAC3ID := deploy.filmID("Eng AC3 Jpn Orig")
+	engAC3Ver := deploy.onlyVersion(engAC3ID)
+	var engAC3Track, jpnOrigTrack string
+	for _, tr := range engAC3Ver.Tracks {
+		if tr.Language == "eng" {
+			engAC3Track = tr.ID
+		}
+		if tr.Language == "jpn" {
+			jpnOrigTrack = tr.ID
+		}
+	}
+
+	av1ID := deploy.filmID("Eng AC3 AV1 Jpn Orig")
+	av1Ver := deploy.onlyVersion(av1ID)
+	var av1JpnTrack string
+	for _, tr := range av1Ver.Tracks {
+		if tr.Language == "jpn" {
+			av1JpnTrack = tr.ID
+		}
+	}
+
+	engOrigID := deploy.filmID("Eng AC3 Eng Orig")
+	engOrigVer := deploy.onlyVersion(engOrigID)
+	var engOrigAAC string
+	for _, tr := range engOrigVer.Tracks {
+		if tr.Language == "eng" && !tr.Default {
+			engOrigAAC = tr.ID
+		}
+	}
+
+	altID := deploy.filmID("Eng AC3 Alt Eng AAC")
+	altVer := deploy.onlyVersion(altID)
+	var altEngAAC string
+	for _, tr := range altVer.Tracks {
+		if tr.Language == "eng" && !tr.Default {
+			altEngAAC = tr.ID
+		}
+	}
+
+	copyFailedID := deploy.filmID("Eng AC3 Copy Failed")
+	copyFailedVer := deploy.onlyVersion(copyFailedID)
+	var copyFailedJpn string
+	for _, tr := range copyFailedVer.Tracks {
+		if tr.Language == "jpn" {
+			copyFailedJpn = tr.ID
+		}
+	}
+	deploy.sql(`INSERT INTO copy_failures (copy_id, token, failure, attempts, failed_at)
+		SELECT id, checked_token, 'failed', 10, now() FROM media_sources WHERE reading_id = $1::uuid`, copyFailedVer.ID)
+
+	fileOnlyAAC := with(phone(), "delivery", []string{"file"})
+	fileOnlyAAC = with(fileOnlyAAC, "audio", []map[string]any{{"codec": "aac", "maxChannels": 2}})
+	hlsAAC := with(phone(), "delivery", []string{"file", "hls"})
+	hlsAAC = with(hlsAAC, "audio", []map[string]any{{"codec": "aac", "maxChannels": 2}})
+
+	// 1. File-only player, uncapped and capped: plays Japanese AAC original, never 422.
+	t.Run("file-only uncapped and capped plays jpn original", func(t *testing.T) {
+		for _, capRate := range []int64{0, 20_000_000} {
+			req := map[string]any{"titleId": engAC3ID, "device": fileOnlyAAC, "preferredAudioLanguage": "eng"}
+			if capRate > 0 {
+				req["maxBitrate"] = capRate
+			}
+			var got origPlayResp
+			deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+			if got.Delivery != "file" || got.SelectedAudioTrackID != jpnOrigTrack {
+				t.Fatalf("cap=%d got delivery=%q selected=%q, want file with %q", capRate, got.Delivery, got.SelectedAudioTrackID, jpnOrigTrack)
+			}
+			if got.Audio[0].Delivery != "unavailable" || got.Audio[1].Delivery != "in-file" {
+				t.Fatalf("cap=%d audio = %+v, want track 0 unavailable and track 1 in-file", capRate, got.Audio)
+			}
+		}
+	})
+
+	// 2. AV1 picture under 20 Mbit/s cap (with 1-core worker unable to re-encode): plays Japanese AAC original, no re-encode.
+	t.Run("AV1 under 20M cap plays jpn original without re-encode", func(t *testing.T) {
+		var got origPlayResp
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                av1ID,
+			"device":                 hlsAAC,
+			"maxBitrate":             int64(20_000_000),
+			"preferredAudioLanguage": "eng",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != av1JpnTrack {
+			t.Fatalf("AV1 capped got delivery=%q selected=%q, want file with %q", got.Delivery, got.SelectedAudioTrackID, av1JpnTrack)
+		}
+		if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs`); jobs != 0 {
+			t.Fatalf("AV1 capped created %d transcode_jobs, want 0", jobs)
+		}
+	})
+
+	// 3. AV1 picture, file-only: plays Japanese AAC original, never 422.
+	t.Run("AV1 file-only plays jpn original", func(t *testing.T) {
+		var got origPlayResp
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                av1ID,
+			"device":                 fileOnlyAAC,
+			"preferredAudioLanguage": "eng",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != av1JpnTrack {
+			t.Fatalf("AV1 file-only got delivery=%q selected=%q, want file with %q", got.Delivery, got.SelectedAudioTrackID, av1JpnTrack)
+		}
+	})
+
+	// 4. Marked original is English AAC, file-only and file+hls: Direct Plays English AAC.
+	t.Run("eng AAC marked original Direct Plays without refusal or conversion", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			device  map[string]any
+			capRate int64
+		}{
+			{"file-only uncapped", fileOnlyAAC, 0},
+			{"file-only capped", fileOnlyAAC, 20_000_000},
+			{"file+hls uncapped", hlsAAC, 0},
+			{"file+hls capped", hlsAAC, 20_000_000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := map[string]any{"titleId": engOrigID, "device": tc.device, "preferredAudioLanguage": "eng"}
+				if tc.capRate > 0 {
+					req["maxBitrate"] = tc.capRate
+				}
+				var got origPlayResp
+				deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+				if got.Delivery != "file" || got.SelectedAudioTrackID != engOrigAAC {
+					t.Fatalf("%s got delivery=%q selected=%q, want file with %q", tc.name, got.Delivery, got.SelectedAudioTrackID, engOrigAAC)
+				}
+			})
+		}
+	})
+
+	// 5. Playable English AAC alternate alongside English AC3 default and Japanese original.
+	t.Run("playable eng AAC alternate Direct Plays instead of converting AC3", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			device  map[string]any
+			capRate int64
+		}{
+			{"file-only uncapped", fileOnlyAAC, 0},
+			{"file+hls uncapped", hlsAAC, 0},
+			{"file+hls capped", hlsAAC, 20_000_000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := map[string]any{"titleId": altID, "device": tc.device, "preferredAudioLanguage": "eng"}
+				if tc.capRate > 0 {
+					req["maxBitrate"] = tc.capRate
+				}
+				var got origPlayResp
+				deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+				if got.Delivery != "file" || got.SelectedAudioTrackID != altEngAAC {
+					t.Fatalf("%s got delivery=%q selected=%q, want file with %q", tc.name, got.Delivery, got.SelectedAudioTrackID, altEngAAC)
+				}
+			})
+		}
+	})
+
+	// 6. Copy failure in Postgres falls back to Direct Play on Japanese original instead of re-encoding.
+	t.Run("copy failure falls back to Direct Play on jpn original", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			capRate int64
+		}{
+			{"uncapped", 0},
+			{"capped", 20_000_000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := map[string]any{"titleId": copyFailedID, "device": hlsAAC, "preferredAudioLanguage": "eng"}
+				if tc.capRate > 0 {
+					req["maxBitrate"] = tc.capRate
+				}
+				var got origPlayResp
+				deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+				if got.Delivery != "file" || got.SelectedAudioTrackID != copyFailedJpn {
+					t.Fatalf("%s got delivery=%q selected=%q, want file with %q", tc.name, got.Delivery, got.SelectedAudioTrackID, copyFailedJpn)
+				}
+			})
+		}
+	})
+
+	// 7. Explicit audioTrackId pointing at unplayable English AC3 still refuses on file-only.
+	t.Run("explicit unplayable pick still refuses on file-only", func(t *testing.T) {
+		wantRefused(t, "explicit eng AC3 on file-only", deploy.play(deploy.credential, map[string]any{
+			"titleId":      engAC3ID,
+			"device":       fileOnlyAAC,
+			"audioTrackId": engAC3Track,
+		}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	})
+}

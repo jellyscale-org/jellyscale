@@ -417,7 +417,7 @@ func TestFileDeliveryNamesInFileTracksWithTheirOrder(t *testing.T) {
 	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}
 	other := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
 	version := collection.Version{Tracks: []collection.Track{def, other}}
-	device := Device{File: FileCapability{ChoosesAudio: false}}
+	device := Device{File: FileCapability{ChoosesAudio: false}, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}}
 	audio, _ := tracksSent(device, version, trackPicks{}, false)
 	if len(audio) != 2 {
 		t.Fatalf("audio delivery has %d entries, want 2", len(audio))
