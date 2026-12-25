@@ -13,12 +13,13 @@ import (
 // Facts are what TMDB adds to a locally found title. They never replace a fact
 // read from the file or its name; an absent fact is omitted.
 type Facts struct {
-	Description *string  `json:"description,omitempty"`
-	Genres      []string `json:"genres,omitempty"`
-	Director    *string  `json:"director,omitempty"`
-	Cast        []string `json:"cast,omitempty"`
-	Rating      *float64 `json:"rating,omitempty"`
-	Studio      *string  `json:"studio,omitempty"`
+	Description      *string  `json:"description,omitempty"`
+	Genres           []string `json:"genres,omitempty"`
+	Director         *string  `json:"director,omitempty"`
+	Cast             []string `json:"cast,omitempty"`
+	Rating           *float64 `json:"rating,omitempty"`
+	Studio           *string  `json:"studio,omitempty"`
+	OriginalLanguage *string  `json:"originalLanguage,omitempty"`
 }
 
 // Enrichment is a title's cached enrichment: the facts TMDB gave, and for an

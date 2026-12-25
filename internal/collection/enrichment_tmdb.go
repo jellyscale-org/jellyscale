@@ -384,6 +384,7 @@ type searchAnswer struct {
 type movieDetails struct {
 	ID                  int64        `json:"id"`
 	Overview            string       `json:"overview"`
+	OriginalLanguage    string       `json:"original_language"`
 	PosterPath          string       `json:"poster_path"`
 	BackdropPath        string       `json:"backdrop_path"`
 	Genres              []named      `json:"genres"`
@@ -400,6 +401,7 @@ type movieCredits struct {
 type showDetails struct {
 	ID                  int64       `json:"id"`
 	Overview            string      `json:"overview"`
+	OriginalLanguage    string      `json:"original_language"`
 	PosterPath          string      `json:"poster_path"`
 	BackdropPath        string      `json:"backdrop_path"`
 	Genres              []named     `json:"genres"`
@@ -642,6 +644,14 @@ func ratingOf(value *float64) *float64 {
 	return &rounded
 }
 
+func originalLanguagePointer(raw string) *string {
+	code := normalizedOriginalLanguage(raw)
+	if code == "" {
+		return nil
+	}
+	return &code
+}
+
 func (client *tmdbClient) movie(ctx context.Context, name string, year int) (providerResult, error) {
 	if strings.TrimSpace(name) == "" {
 		return providerResult{NoMatch: true}, nil
@@ -672,12 +682,13 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	}
 	return providerResult{
 		Facts: Facts{
-			Description: textPointer(details.Overview),
-			Genres:      namesOf(details.Genres, maxGenreCount),
-			Director:    directorOf(details.Credits.Crew),
-			Cast:        namesOfCast(details.Credits.Cast, maxCastCount),
-			Rating:      ratingOf(details.VoteAverage),
-			Studio:      studioOf(details.ProductionCompanies),
+			Description:      textPointer(details.Overview),
+			Genres:           namesOf(details.Genres, maxGenreCount),
+			Director:         directorOf(details.Credits.Crew),
+			Cast:             namesOfCast(details.Credits.Cast, maxCastCount),
+			Rating:           ratingOf(details.VoteAverage),
+			Studio:           studioOf(details.ProductionCompanies),
+			OriginalLanguage: originalLanguagePointer(details.OriginalLanguage),
 		},
 		ProviderID:   &providerID,
 		PosterPath:   details.PosterPath,
@@ -712,11 +723,12 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	}
 	return providerResult{
 		Facts: Facts{
-			Description: textPointer(details.Overview),
-			Genres:      namesOf(details.Genres, maxGenreCount),
-			Cast:        namesOfCast(details.AggregateCredits.Cast, maxCastCount),
-			Rating:      ratingOf(details.VoteAverage),
-			Studio:      studioOf(details.ProductionCompanies, details.Networks),
+			Description:      textPointer(details.Overview),
+			Genres:           namesOf(details.Genres, maxGenreCount),
+			Cast:             namesOfCast(details.AggregateCredits.Cast, maxCastCount),
+			Rating:           ratingOf(details.VoteAverage),
+			Studio:           studioOf(details.ProductionCompanies, details.Networks),
+			OriginalLanguage: originalLanguagePointer(details.OriginalLanguage),
 		},
 		ProviderID:   &providerID,
 		PosterPath:   details.PosterPath,
@@ -758,6 +770,10 @@ func mergeShowFacts(episode, show Facts) Facts {
 	if episode.Studio == nil && show.Studio != nil {
 		value := *show.Studio
 		episode.Studio = &value
+	}
+	if episode.OriginalLanguage == nil && show.OriginalLanguage != nil {
+		value := *show.OriginalLanguage
+		episode.OriginalLanguage = &value
 	}
 	seen := map[string]bool{}
 	var cast []string

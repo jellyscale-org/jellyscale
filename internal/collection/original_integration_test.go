@@ -4,12 +4,20 @@ package collection_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/testenv/servertest"
 )
 
 const originalSoundsKey = "Marked (2001).mkv"
@@ -131,5 +139,177 @@ func TestAFilmReadBeforeMarksWereKeptSaysNothingUntilItIsReadAgain(t *testing.T)
 	}
 	if got := answers(t, deploy, title); !slices.Equal(got, saidWithMarks) {
 		t.Errorf("the film read again says\n%q\nwant\n%q", got, saidWithMarks)
+	}
+}
+
+// When a film's file leaves its audio tracks unmarked, cached provider enrichment
+// supplies the original language with source "provider" while leaving untagged
+// tracks, beside files and subtitles unknown, and keeping every track ID stable.
+// A file mark always wins even when it contradicts the provider.
+func TestProviderOriginalLanguageFillsSilentFilesWithoutOverridingFileMarks(t *testing.T) {
+	ctx := context.Background()
+	silentKey := "Silent Harbour (2008).mkv"
+	markedKey := "Marked Harbour (2008).mkv"
+	cues := madeText(t, "cues.srt", "1\n00:00:00,100 --> 00:00:01,500\nsynthetic\n")
+	silentFilm := madeFilm(t, ".mkv", slices.Concat(picture("320x180", "2"), tone("2"), tone("2"), []string{"-i", cues,
+		"-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a", "aac", "-c:s", "srt",
+		"-metadata:s:a:0", "language=nob", "-metadata:s:a:1", "language=fra", "-metadata:s:s:0", "language=nor"})...)
+	markedFilm := madeFilm(t, ".mkv", slices.Concat(picture("320x180", "2"), tone("2"), tone("2"), []string{
+		"-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a", "aac", "-disposition:a:0", "original",
+		"-metadata:s:a:0", "language=fra", "-metadata:s:a:1", "language=eng"})...)
+	beside := madeFilm(t, ".mka", slices.Concat(tone("1"), []string{"-c:a", "ac3", "-metadata:s:a:0", "language=nor"})...)
+
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", silentKey, silentFilm)
+	deploy.put("films", markedKey, markedFilm)
+	deploy.put("films", "Silent Harbour (2008).no.mka", beside)
+	deploy.startOn()
+	deploy.awaitRead("films", silentKey)
+	deploy.awaitRead("films", markedKey)
+	deploy.sidesChecked(1)
+
+	pool := deploy.pool("", "")
+	var silentID, markedID string
+	if err := pool.QueryRow(ctx, `SELECT item_id::text FROM media_sources WHERE store_key = $1`, silentKey).Scan(&silentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT item_id::text FROM media_sources WHERE store_key = $1`, markedKey).Scan(&markedID); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeVersions, err := collection.Versions(ctx, pool, silentID)
+	if err != nil || len(beforeVersions) != 1 {
+		t.Fatalf("versions before enrichment = %+v (%v)", beforeVersions, err)
+	}
+	var idsBefore []string
+	for _, track := range beforeVersions[0].Tracks {
+		idsBefore = append(idsBefore, track.ID)
+	}
+	wantUnenriched := []string{
+		"audio beside false: unknown",
+		"audio beside false: unknown",
+		"subtitle beside false: unknown",
+		"audio beside true: unknown",
+	}
+	if got := answers(t, deploy, silentID); !slices.Equal(got, wantUnenriched) {
+		t.Fatalf("unenriched silent film says %q, want %q", got, wantUnenriched)
+	}
+
+	// Run the real enricher against a stubbed TMDB endpoint returning original_language.
+	tmdb := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/movie":
+			switch request.URL.Query().Get("query") {
+			case "Silent Harbour":
+				io.WriteString(writer, `{"results":[{"id":71,"title":"Silent Harbour","release_date":"2008-01-01"}]}`)
+			case "Marked Harbour":
+				io.WriteString(writer, `{"results":[{"id":72,"title":"Marked Harbour","release_date":"2008-01-01"}]}`)
+			default:
+				io.WriteString(writer, `{"results":[]}`)
+			}
+		case "/3/movie/71":
+			io.WriteString(writer, `{"id":71,"original_language":"no"}`)
+		case "/3/movie/72":
+			io.WriteString(writer, `{"id":72,"original_language":"en"}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer tmdb.Close()
+
+	enrichCtx, stopEnrich := context.WithCancel(ctx)
+	enricher := &collection.Enricher{
+		Pool: pool, Key: "fake-operator-key",
+		APIBase: tmdb.URL, ImageBase: tmdb.URL + "/image", BackdropBase: tmdb.URL + "/backdrop",
+		HTTPClient: tmdb.Client(), Now: func() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) },
+		Poll: 20 * time.Millisecond, MinInterval: time.Nanosecond, RequestTimeout: 5 * time.Second,
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		enricher.Run(enrichCtx)
+	}()
+	defer func() {
+		stopEnrich()
+		<-done
+	}()
+
+	servertest.WaitUntil(t, "both films enriched", func() bool {
+		var count int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM title_enrichment WHERE fetched_at IS NOT NULL`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count == 2
+	})
+
+	wantEnriched := []string{
+		"audio beside false: original true from provider",
+		"audio beside false: original false from provider",
+		"subtitle beside false: unknown",
+		"audio beside true: unknown",
+	}
+	if got := answers(t, deploy, silentID); !slices.Equal(got, wantEnriched) {
+		t.Errorf("enriched silent film says\n%q\nwant\n%q", got, wantEnriched)
+	}
+
+	afterVersions, err := collection.Versions(ctx, pool, silentID)
+	if err != nil || len(afterVersions) != 1 {
+		t.Fatalf("versions after enrichment = %+v (%v)", afterVersions, err)
+	}
+	var idsAfter []string
+	for _, track := range afterVersions[0].Tracks {
+		idsAfter = append(idsAfter, track.ID)
+	}
+	if !slices.Equal(idsAfter, idsBefore) {
+		t.Errorf("track IDs changed after enrichment: got %q, want %q", idsAfter, idsBefore)
+	}
+	for _, track := range afterVersions[0].Tracks {
+		lookedUp, err := collection.LookUpTrack(ctx, pool, silentID, track.ID)
+		if err != nil {
+			t.Fatalf("LookUpTrack(%s) failed: %v", track.ID, err)
+		}
+		if lookedUp.OriginalSource != track.OriginalSource || (lookedUp.Original == nil) != (track.Original == nil) ||
+			(lookedUp.Original != nil && *lookedUp.Original != *track.Original) {
+			t.Errorf("LookUpTrack(%s) gave (%v, %q), Versions gave (%v, %q)",
+				track.ID, lookedUp.Original, lookedUp.OriginalSource, track.Original, track.OriginalSource)
+		}
+	}
+
+	wantMarked := []string{
+		"audio beside false: original true from file",
+		"audio beside false: original false from file",
+	}
+	if got := answers(t, deploy, markedID); !slices.Equal(got, wantMarked) {
+		t.Errorf("marked film contradicting provider says\n%q\nwant\n%q", got, wantMarked)
+	}
+
+	// Ambiguous provider values ("xx", "cn") yield unknown even when tracks are tagged.
+	for _, ambiguous := range []string{"xx", "cn", "sh", "hbs"} {
+		deploy.exec(`UPDATE title_enrichment SET facts = jsonb_build_object('originalLanguage', $2::text) WHERE item_id = $1::uuid`, silentID, ambiguous)
+		if got := answers(t, deploy, silentID); !slices.Equal(got, wantUnenriched) {
+			t.Errorf("provider originalLanguage %q gave\n%q\nwant\n%q", ambiguous, got, wantUnenriched)
+		}
+	}
+
+	// Database errors reading title_enrichment must propagate from both Versions
+	// and LookUpTrack instead of silently dropping original and originalSource.
+	role, password := servertest.NewRole(t)
+	deploy.exec(fmt.Sprintf(`GRANT SELECT ON checked_sources, media_sources, readings, side_files TO %s`, servertest.Quote(role)))
+	t.Cleanup(func() {
+		deploy.exec(fmt.Sprintf(`REVOKE SELECT ON checked_sources, media_sources, readings, side_files FROM %s`, servertest.Quote(role)))
+	})
+	restricted := deploy.pool(role, password)
+	if _, err := collection.Versions(ctx, restricted, silentID); err == nil {
+		t.Error("Versions swallowed title_enrichment permission error")
+	} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Errorf("Versions error = %v, want SQLSTATE 42501", err)
+	}
+	if _, err := collection.LookUpTrack(ctx, restricted, silentID, idsAfter[0]); err == nil {
+		t.Error("LookUpTrack swallowed title_enrichment permission error")
+	} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Errorf("LookUpTrack error = %v, want SQLSTATE 42501", err)
 	}
 }

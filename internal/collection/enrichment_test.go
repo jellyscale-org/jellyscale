@@ -1135,3 +1135,85 @@ func TestABackdropIsWiderThanTallAsItIsShown(t *testing.T) {
 		t.Errorf("a JPEG stored wide and turned upright gave %v, want a bad response that is not a missing one", err)
 	}
 }
+
+// Movie and show responses persist normalized ISO 639-3 original languages,
+// episodes inherit the show's original language, and ambiguous codes such as
+// xx, cn, mul, mis and zxx are dropped.
+func TestEnrichmentStoresNormalizedOriginalLanguageAndDropsAmbiguousCodes(t *testing.T) {
+	lang := "en"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/movie":
+			io.WriteString(writer, `{"results":[{"id":10,"title":"Sample","release_date":"2020-01-01"}]}`)
+		case "/3/movie/10":
+			io.WriteString(writer, `{"id":10,"original_language":"`+lang+`"}`)
+		case "/3/search/tv":
+			io.WriteString(writer, `{"results":[{"id":20,"name":"Sample Show","first_air_date":"2020-01-01"}]}`)
+		case "/3/tv/20":
+			io.WriteString(writer, `{"id":20,"original_language":"`+lang+`"}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := newEnricherForTest(server, "key").client
+
+	for _, each := range []struct {
+		raw  string
+		want string
+	}{
+		{"en", "eng"},
+		{"no", "nor"},
+		{"nb", "nob"},
+		{"nn", "nno"},
+		{"zh", "zho"},
+		{"cmn", "cmn"},
+		{"pt-BR", "por"},
+		{"xx", ""},
+		{"cn", ""},
+		{"sh", ""},
+		{"sh-Latn", ""},
+		{"hbs", ""},
+		{"", ""},
+		{"und", ""},
+		{"mul", ""},
+		{"mis", ""},
+		{"zxx", ""},
+		{"qaa", ""},
+	} {
+		lang = each.raw
+		movie, err := client.movie(context.Background(), "Sample", 2020)
+		if err != nil {
+			t.Fatalf("movie(%q): %v", each.raw, err)
+		}
+		got := ""
+		if movie.Facts.OriginalLanguage != nil {
+			got = *movie.Facts.OriginalLanguage
+		}
+		if got != each.want {
+			t.Errorf("movie original_language %q stored %q, want %q", each.raw, got, each.want)
+		}
+		if each.want != "" && factsEmpty(movie.Facts) {
+			t.Errorf("movie with only original_language %q was treated as empty facts", each.raw)
+		}
+		show, err := client.show(context.Background(), "Sample Show", 2020)
+		if err != nil {
+			t.Fatalf("show(%q): %v", each.raw, err)
+		}
+		gotShow := ""
+		if show.Facts.OriginalLanguage != nil {
+			gotShow = *show.Facts.OriginalLanguage
+		}
+		if gotShow != each.want {
+			t.Errorf("show original_language %q stored %q, want %q", each.raw, gotShow, each.want)
+		}
+		merged := mergeShowFacts(Facts{}, show.Facts)
+		gotMerged := ""
+		if merged.OriginalLanguage != nil {
+			gotMerged = *merged.OriginalLanguage
+		}
+		if gotMerged != each.want {
+			t.Errorf("merged episode original_language %q = %q, want %q", each.raw, gotMerged, each.want)
+		}
+	}
+}

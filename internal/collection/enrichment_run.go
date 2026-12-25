@@ -698,7 +698,8 @@ func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result 
 
 func factsEmpty(facts Facts) bool {
 	return facts.Description == nil && len(facts.Genres) == 0 && facts.Director == nil &&
-		len(facts.Cast) == 0 && facts.Rating == nil && facts.Studio == nil
+		len(facts.Cast) == 0 && facts.Rating == nil && facts.Studio == nil &&
+		facts.OriginalLanguage == nil
 }
 
 func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint string, now time.Time) error {

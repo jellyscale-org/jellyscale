@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 )
 
@@ -64,7 +66,7 @@ type Track struct {
 	// Original says whether the sound is in the film's original language, nil when
 	// nothing says; OriginalSource is who says so, empty when nothing does.
 	Original       *bool
-	OriginalSource string // file.
+	OriginalSource string // file or provider.
 	// Derived marks the text track read from a picture subtitle (see DerivedTrack),
 	// and DerivedFrom is that picture subtitle's identity.
 	Derived     bool
@@ -81,6 +83,11 @@ const listedSQL = `item_id = $1::uuid AND state IN ('present', 'held')`
 // Versions are the versions of a title's checked copies, the earliest added
 // first.
 func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Version, error) {
+	enrichment, err := EnrichmentOf(ctx, pool, titleID)
+	if err != nil {
+		return nil, err
+	}
+	providerLanguage := media.Val(enrichment.Facts.OriginalLanguage)
 	rows, err := pool.Query(ctx, `SELECT reading_id::text, reading_state, COALESCE(reading_reason, ''),
 			COALESCE(track_list_id::text, ''), length_ms, tracks, chapters
 		FROM (SELECT DISTINCT ON (reading_id) * FROM checked_sources WHERE `+listedSQL+`
@@ -97,7 +104,7 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.State, &found.Reason, &trackList, &length, &tracks, &chapters}, func() error {
 		version := Version{ID: found.ID, State: found.State, Reason: found.Reason}
 		if version.State == "read" {
-			version = readVersion(found.ID, trackList, length, tracks, chapters)
+			version = readVersionWithOriginal(found.ID, trackList, length, tracks, chapters, providerLanguage)
 		}
 		versions = append(versions, version)
 		length = nil
@@ -112,6 +119,10 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 // readVersion is a version that was read. Each is decoded on its own, so that
 // one whose stored facts do not decode is a failed one and hides no other.
 func readVersion(id, trackList string, length *int64, tracks, chapters []byte) Version {
+	return readVersionWithOriginal(id, trackList, length, tracks, chapters, "")
+}
+
+func readVersionWithOriginal(id, trackList string, length *int64, tracks, chapters []byte, providerLanguage string) Version {
 	reading, found, err := decodeFacts(tracks, chapters)
 	if err != nil {
 		slog.Warn("a film's stored facts do not decode", "reading", id, "error", err)
@@ -121,7 +132,7 @@ func readVersion(id, trackList string, length *int64, tracks, chapters []byte) V
 	if reading.Picture != nil {
 		version.Picture = pictureOf(*reading.Picture)
 	}
-	version.Tracks = tracksOf(trackList, reading.Tracks)
+	version.Tracks = tracksOf(trackList, reading.Tracks, providerLanguage)
 	return version
 }
 
@@ -185,7 +196,7 @@ func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, ve
 			slog.Warn("the stored tracks of a file beside a film do not decode", "reading", versionID, "error", err)
 			return nil
 		}
-		versions[at].Tracks = append(versions[at].Tracks, tracksOf(trackList, reading.Tracks)...)
+		versions[at].Tracks = append(versions[at].Tracks, tracksOf(trackList, reading.Tracks, "")...)
 		return nil
 	})
 	return err
@@ -213,7 +224,16 @@ func LookUpTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackID strin
 	case reading == nil || position >= len(reading.Tracks):
 		return Track{}, ErrTrackGone
 	}
-	track := tracksOf(trackList, reading.Tracks)[position]
+	providerLanguage := ""
+	target := reading.Tracks[position]
+	if !derived && target.Kind == "audio" && !target.Beside && target.Original == nil {
+		enrichment, err := EnrichmentOf(ctx, pool, titleID)
+		if err != nil {
+			return Track{}, err
+		}
+		providerLanguage = media.Val(enrichment.Facts.OriginalLanguage)
+	}
+	track := tracksOf(trackList, reading.Tracks, providerLanguage)[position]
 	if !derived {
 		return track, nil
 	}
@@ -253,14 +273,63 @@ func pictureOf(picture media.Picture) Picture {
 	}
 }
 
+func isAmbiguousOriginalLanguage(code string) bool {
+	switch code {
+	case "", "xx", "cn", "sh", "hbs", "und", "mul", "mis", "zxx":
+		return true
+	}
+	return false
+}
+
+// normalizedOriginalLanguage reduces a provider or track language value to a
+// lower-case ISO 639-3 base code, or "" when absent, undetermined, invalid, or
+// ambiguous (TMDB's "xx" and "cn", Serbo-Croatian "sh"/"hbs" which x/text
+// otherwise folds to Serbian, and non-single-language codes "mul", "mis" and
+// "zxx").
+func normalizedOriginalLanguage(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	rawBase, _, _ := strings.Cut(lower, "-")
+	if isAmbiguousOriginalLanguage(rawBase) {
+		return ""
+	}
+	base, _, _ := strings.Cut(library.NormalizeLanguage(lower), "-")
+	if isAmbiguousOriginalLanguage(base) {
+		return ""
+	}
+	return base
+}
+
+// originalLanguageBase normalizes a track or provider language to the base
+// ISO 639-3 code used to match original audio tracks. Subtags are stripped,
+// nob/nno fold to nor, and cmn folds to zho so equivalent codes match without
+// crossing distinct languages such as Cantonese (yue). Ambiguous, undetermined,
+// and non-single-language codes return "".
+func originalLanguageBase(raw string) string {
+	base := normalizedOriginalLanguage(raw)
+	switch base {
+	case "nob", "nno":
+		return "nor"
+	case "cmn":
+		return "zho"
+	}
+	return base
+}
+
 // tracksOf are the tracks one reading lists, each named by the list and its
 // place in it. The film's own marks say which sound is original: a track it
 // marks original is, one it marks a dub is not, and once it marks one track
-// original, the sound tracks it leaves unmarked are not.
-func tracksOf(trackList string, stored []media.Track) []Track {
+// original, the sound tracks it leaves unmarked are not. When the film marks
+// no audio track original, a valid provider original language answers for
+// unmarked single-language audio tracks inside the film, excluding commentary
+// and audio-description tracks.
+func tracksOf(trackList string, stored []media.Track, providerLanguage string) []Track {
 	marked := slices.ContainsFunc(stored, func(track media.Track) bool {
 		return track.Kind == "audio" && track.Original != nil && *track.Original
 	})
+	providerBase := ""
+	if !marked {
+		providerBase = originalLanguageBase(providerLanguage)
+	}
 	var tracks []Track
 	for position, track := range stored {
 		listed := trackOf(trackList, position, track)
@@ -268,6 +337,10 @@ func tracksOf(trackList string, stored []media.Track) []Track {
 			listed.Original, listed.OriginalSource = track.Original, "file"
 		} else if marked && track.Kind == "audio" {
 			listed.Original, listed.OriginalSource = media.Ptr(false), "file"
+		} else if providerBase != "" && track.Kind == "audio" && !track.Beside && !track.Commentary && !track.AudioDescription {
+			if trackBase := originalLanguageBase(track.Language); trackBase != "" {
+				listed.Original, listed.OriginalSource = media.Ptr(trackBase == providerBase), "provider"
+			}
 		}
 		tracks = append(tracks, listed)
 	}
