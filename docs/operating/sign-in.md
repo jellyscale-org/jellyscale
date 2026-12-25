@@ -231,5 +231,5 @@ What PocketID 2.19.3 allows:
 |---|---|
 | Client secret | Update `JELLYSCALE_IDENTITY_CLIENT_SECRET` and restart. Checks resume. |
 | Client ID | Nobody is signed out. Removals don't reach older devices until each person signs in again; `account sign-out --all` ends them at once. |
-| Seal key changed or lost | Nobody is signed out. Removals don't reach the older devices until each person signs in again. |
+| Seal key changed or lost | Nobody is signed out. Removals don't reach the older devices, and operator status from provider groups drops, until each person signs in again. |
 | `publicAddress` or issuer | The redirect breaks until the provider and jellyscale match. |
