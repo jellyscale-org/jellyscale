@@ -59,7 +59,7 @@ func TestWorkerScaleDemandMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0056" {
+		if entry.Name() >= "0057" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())

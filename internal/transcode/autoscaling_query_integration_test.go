@@ -247,7 +247,7 @@ func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 	shared := testenv.DatabaseURL(t)
 	// Register role cleanup before ownDatabase (LIFO) so the cloned database and
 	// its grants are dropped before the role, and create the role after
-	// ownDatabase so migration 0056 does not grant on the shared template DB.
+	// ownDatabase so migration 0057 does not grant on the shared template DB.
 	role := pgx.Identifier{scalerRole(t)}.Sanitize()
 	t.Cleanup(func() { superuser(t, shared, "DROP ROLE IF EXISTS "+role) })
 	own := ownDatabase(t)
