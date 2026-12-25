@@ -651,9 +651,9 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare,
-				output_version, cost, memory, scratch, generation)
-			VALUES ($1, $2, 'prepare', $3, $3, true, true, $4, $5, $6, $7, $8) RETURNING id`,
-			hash, raw, start, playback.OutputVersion, made.Cost(), priced.Memory, priced.Scratch, gen).Scan(&job); err != nil {
+				output_version, cost, memory, scratch, generation, kind)
+			VALUES ($1, $2, 'prepare', $3, $3, true, true, $4, $5, $6, $7, $8, $9) RETURNING id`,
+			hash, raw, start, playback.OutputVersion, made.Cost(), priced.Memory, priced.Scratch, gen, jobKindOf(made)).Scan(&job); err != nil {
 			return err
 		}
 		outcome = prepareQueued

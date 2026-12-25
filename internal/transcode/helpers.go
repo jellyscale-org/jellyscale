@@ -275,8 +275,8 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 		}
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
-		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation, shared, admitted)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`, $8, $9::jsonb) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch, share, rowAdmitted).Scan(&helper)
+		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation, shared, admitted, kind)
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`, $8, $9::jsonb, $10) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch, share, rowAdmitted, jobKindOf(job.Spec)).Scan(&helper)
 	})
 	if err == nil && preempted {
 		Notify(ctx, d.Pool, preemptHint)

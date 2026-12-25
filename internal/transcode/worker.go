@@ -262,6 +262,8 @@ type claimed struct {
 	Generation int
 	// OutputVersion is the plan's output version from the job row; helpers carry it too.
 	OutputVersion int
+	// Kind is the rendition kind recorded in transcode_jobs.kind.
+	Kind string
 	// Helper says the job is a helper (helpers.go): it belongs to all the
 	// spec's viewers, and its limit follows the furthest of them.
 	Helper bool
@@ -424,7 +426,8 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// Most looks find nothing queued, and read one indexed row to say so.
 	var waiting bool
 	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE state = 'queued' AND NOT reserved AND output_version = $1
-		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds()).Scan(&waiting); err != nil || !waiting {
+		AND kind = ANY($3)
+		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds(), knownJobKinds).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
 	}
 	if _, from := declaredCPU(w.kernel().Allotment()); from == "request" && w.kernel().Bound() == boundNone && !w.admissionGuard() {
@@ -493,13 +496,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	}
 	fallbackRating := selfNode.admits("")
 	for _, queued := range jobs {
-		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
+		if queued.Worker != "" || queued.Reserved || queued.HashMismatch || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
 		}
 		var raw, admittedRaw []byte
 		err := w.Pool.QueryRow(ctx, `UPDATE transcode_jobs SET state = 'running', worker = $1,
 				lease_expires_at = now() + make_interval(secs => $2)
-			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND NOT reserved AND created_at > now() - make_interval(secs => $4)
+			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND NOT reserved AND kind = ANY($11) AND created_at > now() - make_interval(secs => $4)
 				AND (NOT helper OR (NOT EXISTS (SELECT 1 FROM transcode_jobs v WHERE v.spec_hash = transcode_jobs.spec_hash AND v.worker = $1 AND v.state = 'running' AND NOT v.helper)
 					AND (created_at < now() - make_interval(secs => 1)
 						OR NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.spec_hash = transcode_jobs.spec_hash AND o.worker = $1 AND o.state = 'running'))))
@@ -507,6 +510,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- whatever this worker read earlier. Reserved rows are already protected on the capacity ledger in mayClaim, so they do not
 				-- delay a live playback's helper on a worker that has room for both.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+					AND q.kind = ANY($11)
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -514,12 +518,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
 				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+						AND q.kind = ANY($11)
 						AND q.created_at > now() - make_interval(secs => $4)
 						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
-			budgetMemory, budgetScratch, fallbackRating).
-			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw)
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted, kind`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
+			budgetMemory, budgetScratch, fallbackRating, knownJobKinds).
+			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw, &job.Kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
 		}
@@ -531,6 +536,11 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if err := json.Unmarshal(raw, &job.Spec); err != nil {
 			// No worker could run it, and its lease would only lapse: end it here, and go on to the next.
 			w.failUndecodable(ctx, job.ID, err)
+			job = claimed{}
+			continue
+		}
+		if !knownJobKind(job.Kind) || job.Spec.Hash() != job.Hash {
+			w.releaseUnknown(ctx, job.ID, job.Kind, job.Hash, job.Spec.Hash())
 			job = claimed{}
 			continue
 		}
@@ -663,6 +673,20 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 	// A host yields to a worker that holds the job alone beside the play's own helpers, as mayClaim does.
 	yields := slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, queued) })
 	return !w.NoHelpers && !yields && room(w.ID, share) && partnered(w.ID), held
+}
+
+// releaseUnknown returns a job this worker cannot understand (unknown kind or
+// mismatched spec hash) to the queue without failing it or recording an error.
+func (w *Worker) releaseUnknown(ctx context.Context, id int64, kind, stored, computed string) {
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	log := w.logger()
+	log.Warn("releasing a claimed transcode job this worker does not understand",
+		"job", id, "kind", kind, "stored_hash", stored, "computed_hash", computed)
+	if _, err := w.Pool.Exec(finish, `UPDATE transcode_jobs SET state = 'queued', worker = NULL, lease_expires_at = NULL
+		WHERE id = $1 AND state = 'running' AND worker = $2`, id, w.ID); err != nil {
+		log.Error("releasing an unsupported transcode job failed", "job", id, "error", err)
+	}
 }
 
 // failUndecodable ends the job this worker has just claimed, whose spec it cannot read.
