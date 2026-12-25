@@ -19,10 +19,12 @@ func originalFixture() (Request, collection.Version, collection.Copy) {
 		},
 	}
 	found := collection.Copy{
-		ID:        "copy-orig",
-		VersionID: version.ID,
-		TrackList: "list",
-		Container: "mkv",
+		ID:            "copy-orig",
+		VersionID:     version.ID,
+		TrackList:     "list",
+		Container:     "mkv",
+		Keyframes:     []int64{0, 40_000_000},
+		VideoEndTicks: 80_000_000,
 		Reading: media.Reading{
 			Picture: &media.Picture{Codec: "h264", Width: 1280, Height: 720, FrameRate: 24},
 			Tracks: []media.Track{
@@ -162,7 +164,7 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 	})
 
 	t.Run("sound-did-not-start on original or default forces HLS without swapping language", func(t *testing.T) {
-		// (a) choosesAudio=true reporting silent original track.
+		// choosesAudio=true reporting silent original track.
 		request, version, found := originalFixture()
 		origID := "list.1"
 		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &origID, Reason: soundDidNotStart}}
@@ -176,7 +178,7 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 				choice.track.ID, choice.silent, choice.copied)
 		}
 
-		// (b) choosesAudio=false reporting silent default track.
+		// Default-only player reporting silent default track keeps default language.
 		request, version, found = originalFixture()
 		request.Device.File.ChoosesAudio = false
 		defID := "list.0"
@@ -189,6 +191,52 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		if choice.track.ID != "list.0" || !choice.silent || choice.copied {
 			t.Fatalf("silent default soundToSend = {track:%q silent:%v copied:%v}, want {list.0, true, false}",
 				choice.track.ID, choice.silent, choice.copied)
+		}
+
+		// choosesAudio=true player reporting silent default still picks playable original in-file.
+		request, version, found = originalFixture()
+		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &defID, Reason: soundDidNotStart}}
+		each = assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" || each.picks.skipOriginal || each.picks.audio.ID != "list.1" {
+			t.Fatalf("choosesAudio=true silent default = {refusal:%q skipOriginal:%v pick:%q}, want {\"\", false, list.1}",
+				each.refusal, each.picks.skipOriginal, each.picks.audio.ID)
+		}
+	})
+
+	t.Run("file-only player and uncopyable video keep Direct Play on file default", func(t *testing.T) {
+		// File-only player with choosesAudio=false stays on file default.
+		request, version, found := originalFixture()
+		request.Device.Delivery = []string{"file"}
+		request.Device.File.ChoosesAudio = false
+		each := assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" {
+			t.Fatalf("file-only default-only got refusal %q pick %q, want Direct Play default", each.refusal, each.picks.audio.ID)
+		}
+
+		// Uncopyable video (no keyframe index) stays on file default without forcing re-encode.
+		request, version, found = originalFixture()
+		request.Device.File.ChoosesAudio = false
+		found.Keyframes = nil
+		found.VideoEndTicks = 0
+		each = assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" {
+			t.Fatalf("uncopyable video got refusal %q pick %q, want Direct Play default", each.refusal, each.picks.audio.ID)
+		}
+	})
+
+	t.Run("default-only player with matching audio and subtitle hints keeps subtitle", func(t *testing.T) {
+		request, version, found := originalFixture()
+		request.Device.File.ChoosesAudio = false
+		request.PreferredAudioLanguage = "eng"
+		request.PreferredSubtitleLanguage = "eng"
+		each := assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.refusal != "" || each.picks.subtitle.ID != "list.2" {
+			t.Fatalf("got refusal %q subtitle %q, want list.2 kept", each.refusal, each.picks.subtitle.ID)
 		}
 	})
 

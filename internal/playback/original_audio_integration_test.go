@@ -4,9 +4,24 @@ package playback_test
 
 import (
 	"net/http"
+	"path/filepath"
 	"slices"
 	"testing"
 )
+
+// markedOriginalNoIndex is a distinct video so the scanner gives it its own
+// readings row before clearing its keyframe index.
+func markedOriginalNoIndex(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=navy:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
 
 // markedOriginalDub is a 2 s H.264 MKV with English (440 Hz) declared first as
 // the default track, and Japanese (880 Hz) marked original second.
@@ -19,6 +34,23 @@ func markedOriginalDub(t *testing.T) []byte {
 		"-map", "0", "-map", "1", "-map", "2",
 		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
 		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
+
+// markedOriginalSubtitled adds an English SubRip subtitle track.
+func markedOriginalSubtitled(t *testing.T) []byte {
+	t.Helper()
+	srt := filepath.Join(t.TempDir(), "eng.srt")
+	writeText(t, srt, "1\n00:00:00,100 --> 00:00:01,500\nhello\n")
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-i", srt,
+		"-map", "0", "-map", "1", "-map", "2", "-map", "3",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-metadata:s:s:0", "language=eng",
 		"-disposition:a:0", "default", "-disposition:a:1", "original")
 }
 
@@ -81,8 +113,9 @@ func unmarkedDub(t *testing.T) []byte {
 
 type origPlayResp struct {
 	converted
-	SelectedAudioTrackID string `json:"selectedAudioTrackId"`
-	Audio                []struct {
+	SelectedAudioTrackID    string `json:"selectedAudioTrackId"`
+	SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+	Audio                   []struct {
 		TrackID   string `json:"trackId"`
 		Delivery  string `json:"delivery"`
 		FileOrder *int   `json:"fileOrder"`
@@ -95,34 +128,46 @@ type origPlayResp struct {
 	} `json:"how"`
 }
 
-func firstLowerReencodeID(t *testing.T, deploy *rig, titleID string, device map[string]any) string {
+func playabilityRenditions(t *testing.T, deploy *rig, titleID string, device map[string]any) []struct {
+	ID       string `json:"id"`
+	Delivery string `json:"delivery"`
+} {
 	t.Helper()
 	var body struct {
 		Versions []struct {
 			PlayableHere struct {
 				Renditions []struct {
-					ID string `json:"id"`
+					ID       string `json:"id"`
+					Delivery string `json:"delivery"`
 				} `json:"renditions"`
 			} `json:"playableHere"`
 		} `json:"versions"`
 	}
 	deploy.decode(deploy.send(http.MethodPost, "/api/v1/titles/"+titleID+"/playability", deploy.credential, map[string]any{"device": device}), http.StatusOK, &body)
-	for _, r := range body.Versions[0].PlayableHere.Renditions {
+	return body.Versions[0].PlayableHere.Renditions
+}
+
+func firstLowerReencodeID(t *testing.T, deploy *rig, titleID string, device map[string]any) string {
+	t.Helper()
+	renditions := playabilityRenditions(t, deploy, titleID, device)
+	for _, r := range renditions {
 		if r.ID != "original" {
 			return r.ID
 		}
 	}
-	t.Fatalf("no lower re-encoded rendition offered: %+v", body)
+	t.Fatalf("no lower re-encoded rendition offered: %+v", renditions)
 	return ""
 }
 
 func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Marked Film (2004).mkv":     markedOriginalDub(t),
-		"Marked AC3 (2004).mkv":      markedOriginalAC3(t),
-		"Marked AC3 Copy (2004).mkv": markedOriginalAC3WithJPNAAC(t),
-		"Marked Comment (2004).mkv":  markedCommentaryOriginal(t),
-		"Unmarked Film (2004).mkv":   unmarkedDub(t),
+		"Marked Film (2004).mkv":      markedOriginalDub(t),
+		"Marked Subtitled (2004).mkv": markedOriginalSubtitled(t),
+		"Marked No Index (2004).mkv":  markedOriginalNoIndex(t),
+		"Marked AC3 (2004).mkv":       markedOriginalAC3(t),
+		"Marked AC3 Copy (2004).mkv":  markedOriginalAC3WithJPNAAC(t),
+		"Marked Comment (2004).mkv":   markedCommentaryOriginal(t),
+		"Unmarked Film (2004).mkv":    unmarkedDub(t),
 	})
 	markedID := deploy.filmID("Marked Film")
 	marked := deploy.onlyVersion(markedID)
@@ -138,6 +183,25 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 	if engTrack == "" || jpnTrack == "" {
 		t.Fatalf("missing expected tracks: %+v", marked.Tracks)
 	}
+
+	subID := deploy.filmID("Marked Subtitled")
+	subVer := deploy.onlyVersion(subID)
+	var engSub string
+	for _, track := range subVer.Tracks {
+		if track.Kind == "subtitle" && track.Language == "eng" {
+			engSub = track.ID
+		}
+	}
+	if engSub == "" {
+		t.Fatalf("missing English subtitle: %+v", subVer.Tracks)
+	}
+
+	noIndexID := deploy.filmID("Marked No Index")
+	noIndexVer := deploy.onlyVersion(noIndexID)
+	if noIndexVer.ID == marked.ID {
+		t.Fatal("Marked No Index unexpectedly shared readings row with Marked Film")
+	}
+	deploy.sql(`UPDATE readings SET keyframes = '{}', keyframe_state = 'none' WHERE id::text = $1`, noIndexVer.ID)
 
 	ac3ID := deploy.filmID("Marked AC3")
 	ac3Ver := deploy.onlyVersion(ac3ID)
@@ -169,13 +233,82 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
-	// B3: choosesAudio: false gets the exact same Japanese original audio across
+	// Capped Direct Play with no hint selects the Japanese original track, both
+	// automatically and with renditionId="original".
+	t.Run("capped direct play selects original", func(t *testing.T) {
+		for _, extra := range []map[string]any{
+			{},
+			{"renditionId": "original"},
+		} {
+			req := map[string]any{"titleId": markedID, "device": phone(), "maxBitrate": int64(20_000_000)}
+			for k, v := range extra {
+				req[k] = v
+			}
+			var got origPlayResp
+			deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+			if got.Delivery != "file" || got.SelectedAudioTrackID != jpnTrack {
+				t.Fatalf("capped direct play (%v) = delivery %q selected %q, want file with %q", extra, got.Delivery, got.SelectedAudioTrackID, jpnTrack)
+			}
+		}
+	})
+
+	// File-only players and uncopyable videos keep Direct Play on the file's
+	// default rather than refusing or re-encoding the picture just for audio.
+	t.Run("file-only player and uncopyable video stay direct play on default", func(t *testing.T) {
+		fileOnlyNoChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false})
+		var got origPlayResp
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": markedID, "device": fileOnlyNoChooser}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("file-only default-only = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+		if rends := playabilityRenditions(t, deploy, markedID, fileOnlyNoChooser); len(rends) == 0 || rends[0].ID != "original" || rends[0].Delivery != "file" {
+			t.Fatalf("playability for file-only default-only = %+v, want original as file", rends)
+		}
+
+		fileOnlyAAC := with(phone(), "audio", []map[string]any{{"codec": "aac", "maxChannels": 2}})
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": ac3ID, "device": fileOnlyAAC}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("file-only unsupported original = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+
+		hlsNoChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false})
+		hlsNoChooser = with(hlsNoChooser, "delivery", []string{"file", "hls"})
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": noIndexID, "device": hlsNoChooser}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("uncopyable video = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+		if rends := playabilityRenditions(t, deploy, noIndexID, hlsNoChooser); len(rends) == 0 || rends[0].ID != "original" || rends[0].Delivery != "file" {
+			t.Fatalf("playability for uncopyable video = %+v, want original as file", rends)
+		}
+	})
+
+	// Default-only player with matching audio and subtitle hints keeps both
+	// Direct Play on the default audio and the honored subtitle track.
+	t.Run("default-only player keeps subtitle hint with matching audio hint", func(t *testing.T) {
+		noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{"subrip"}})
+		noChooser = with(noChooser, "delivery", []string{"file", "hls"})
+		var got origPlayResp
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                   subID,
+			"device":                    noChooser,
+			"preferredAudioLanguage":    "eng",
+			"preferredSubtitleLanguage": "eng",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" || got.SelectedSubtitleTrackID != engSub {
+			t.Fatalf("got delivery=%q audio=%q subtitle=%q, want file, empty audio, and subtitle %q",
+				got.Delivery, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID, engSub)
+		}
+	})
+
+	// Default-only player gets the exact same Japanese original audio across
 	// default Play (copying video over HLS), renditionId="original", lower quality,
-	// and data cap.
+	// and data cap, matching playability's announcement.
 	t.Run("default-only player gets consistent original audio across qualities and cap", func(t *testing.T) {
 		noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false})
 		noChooser = with(noChooser, "delivery", []string{"file", "hls"})
-		// Lower resolution rendition uses 720p source (Marked AC3) so a smaller box is offered.
+		if rends := playabilityRenditions(t, deploy, markedID, noChooser); len(rends) == 0 || rends[0].ID != "original" || rends[0].Delivery != "hls" {
+			t.Fatalf("playability for default-only copyable film = %+v, want original as hls", rends)
+		}
 		lowerID := firstLowerReencodeID(t, deploy, ac3ID, noChooser)
 		for _, tc := range []struct {
 			name, title, wantTrack, wantPicture string
@@ -183,6 +316,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}{
 			{"default", markedID, jpnTrack, "as-it-is", nil},
 			{"rendition original", markedID, jpnTrack, "as-it-is", map[string]any{"renditionId": "original"}},
+			{"rendition original capped", markedID, jpnTrack, "as-it-is", map[string]any{"renditionId": "original", "maxBitrate": int64(20_000_000)}},
 			{"lower quality", ac3ID, ac3Jpn, "re-encoded", map[string]any{"renditionId": lowerID}},
 			{"data cap", markedID, jpnTrack, "as-it-is", map[string]any{"maxBitrate": int64(20_000_000)}},
 		} {
@@ -206,7 +340,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
-	// B3: choosesAudio: true device that cannot decode AC-3 gets consistent
+	// choosesAudio: true device that cannot decode AC-3 gets consistent
 	// Japanese original audio across default Play (HLS remux copying video),
 	// renditionId="original", lower quality, and data cap.
 	t.Run("unsupported original codec gets consistent original audio across qualities and cap", func(t *testing.T) {
@@ -219,6 +353,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}{
 			{"default", "as-it-is", nil},
 			{"rendition original", "as-it-is", map[string]any{"renditionId": "original"}},
+			{"rendition original capped", "as-it-is", map[string]any{"renditionId": "original", "maxBitrate": int64(20_000_000)}},
 			{"lower quality", "re-encoded", map[string]any{"renditionId": lowerID}},
 			{"data cap", "as-it-is", map[string]any{"maxBitrate": int64(20_000_000)}},
 		} {
@@ -242,8 +377,8 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
-	// B3: when a same-language playable track exists beside an unplayable
-	// original track, Direct Play selects it in-file.
+	// When a same-language playable track exists beside an unplayable original
+	// track, Direct Play selects it in-file.
 	t.Run("same-language playable track selected in-file", func(t *testing.T) {
 		aacOnly := with(phone(), "delivery", []string{"file", "hls"})
 		aacOnly = with(aacOnly, "audio", []map[string]any{{"codec": "aac", "maxChannels": 2}})
@@ -254,7 +389,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
-	// B1: under a data cap, a matching preferredAudioLanguage is never replaced
+	// Under a data cap, a matching preferredAudioLanguage is never replaced
 	// with the original (on both capped Direct Play and capped HLS copy).
 	t.Run("data cap preserves matching preferredAudioLanguage", func(t *testing.T) {
 		var cappedDirect origPlayResp
@@ -285,7 +420,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
-	// B2(a): choosesAudio: true reporting silent Japanese AC-3 original stays on
+	// choosesAudio: true reporting silent Japanese AC-3 original stays on
 	// Japanese over HLS and reports sound-did-not-start in how.why.
 	t.Run("sound-did-not-start on original stays in original language", func(t *testing.T) {
 		droppedAC3 := with(phone(), "delivery", []string{"file", "hls"})
@@ -296,16 +431,16 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		var got origPlayResp
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": ac3ID, "device": droppedAC3}), http.StatusCreated, &got)
 		if got.Delivery != "hls" || got.SelectedAudioTrackID != ac3Jpn || !slices.Contains(got.How.Why, "sound-did-not-start") {
-			t.Fatalf("B2(a) got delivery=%q selected=%q why=%v, want hls with %q and sound-did-not-start",
+			t.Fatalf("silent original got delivery=%q selected=%q why=%v, want hls with %q and sound-did-not-start",
 				got.Delivery, got.SelectedAudioTrackID, got.How.Why, ac3Jpn)
 		}
 		if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings < 700 {
-			t.Fatalf("B2(a) streamed wrong tone: %d positive crossings/s (want ~880 jpn)", crossings)
+			t.Fatalf("silent original streamed wrong tone: %d positive crossings/s (want ~880 jpn)", crossings)
 		}
 	})
 
-	// B2(b): choosesAudio: false reporting silent English default stays on
-	// English over HLS and reports sound-did-not-start in how.why.
+	// choosesAudio: false reporting silent English default stays on English
+	// over HLS and reports sound-did-not-start in how.why.
 	t.Run("sound-did-not-start on default stays in default language", func(t *testing.T) {
 		silentDefault := with(phone(), "delivery", []string{"file", "hls"})
 		silentDefault = with(silentDefault, "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false})
@@ -315,18 +450,32 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		var got origPlayResp
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": markedID, "device": silentDefault}), http.StatusCreated, &got)
 		if got.Delivery != "hls" || got.SelectedAudioTrackID != "" || !slices.Contains(got.How.Why, "sound-did-not-start") {
-			t.Fatalf("B2(b) got delivery=%q selected=%q why=%v, want hls with empty selection (eng) and sound-did-not-start",
+			t.Fatalf("silent default got delivery=%q selected=%q why=%v, want hls with empty selection (eng) and sound-did-not-start",
 				got.Delivery, got.SelectedAudioTrackID, got.How.Why)
 		}
 		if got.Audio[0].Delivery != "in-stream" {
-			t.Fatalf("B2(b) audio inventory = %+v, want eng track 0 in-stream", got.Audio)
+			t.Fatalf("silent default audio inventory = %+v, want eng track 0 in-stream", got.Audio)
 		}
 		if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings > 600 {
-			t.Fatalf("B2(b) streamed wrong tone: %d positive crossings/s (want ~440 eng)", crossings)
+			t.Fatalf("silent default streamed wrong tone: %d positive crossings/s (want ~440 eng)", crossings)
 		}
 	})
 
-	// N2: commentary track marked original is skipped on a converted HLS path.
+	// choosesAudio: true reporting silent English default still selects the
+	// playable Japanese original in-file instead of converting English.
+	t.Run("choosesAudio true with silent default still picks playable original", func(t *testing.T) {
+		silentDefault := with(phone(), "delivery", []string{"file", "hls"})
+		silentDefault = with(silentDefault, "cannotPlay", []map[string]any{
+			{"versionId": marked.ID, "trackId": engTrack, "reason": "sound-did-not-start"},
+		})
+		var got origPlayResp
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": markedID, "device": silentDefault}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != jpnTrack {
+			t.Fatalf("got delivery=%q selected=%q, want file with playable original %q", got.Delivery, got.SelectedAudioTrackID, jpnTrack)
+		}
+	})
+
+	// Commentary track marked original is skipped on a converted HLS path.
 	t.Run("commentary original skipped on converted path", func(t *testing.T) {
 		commentID := deploy.filmID("Marked Comment")
 		var got origPlayResp

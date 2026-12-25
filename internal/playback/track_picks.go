@@ -65,6 +65,9 @@ func defaultSkipOriginal(device Device, version collection.Version) bool {
 	if !ok {
 		return true
 	}
+	if device.File.ChoosesAudio {
+		return false
+	}
 	played, hasDefault := defaultAudio(version)
 	return hasDefault && played.ID != orig.ID &&
 		device.silent(version.ID, played.ID) && !device.silent(version.ID, orig.ID)
@@ -332,13 +335,13 @@ func preferredConvertedSubtitle(device Device, version collection.Version, bitma
 }
 
 // hintFits says whether one hint's pick binds to the checked copy and the
-// version still plays as it is with that pick.
+// version still plays as it is with that pick (honoring picks.skipOriginal).
 func hintFits(request Request, each candidate, picks *trackPicks) bool {
 	if !picks.bind(each.copy) {
 		return false
 	}
-	_, plays := request.Device.playsAsItIs(each.version, each.copy, picks.audio)
-	return plays
+	_, why := request.Device.fileFor(each.version, each.copy, *picks)
+	return why == ""
 }
 
 // preferredAudio is the best declared audio track of the language this device

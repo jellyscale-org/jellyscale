@@ -51,10 +51,16 @@ func (device Device) fileFactWith(version collection.Version, found collection.C
 		if useOriginal {
 			if orig, ok := originalAudio(version); ok && orig.ID != played.ID {
 				playable, ok := fileOriginalAudio(device, version, played.ID, orig)
-				if !ok {
+				switch {
+				case ok:
+					sound = playable
+				case device.silent(version.ID, orig.ID):
 					return "", "sound-not-played"
+				default:
+					if _, copyWhy := device.copyFact(version, found); copyWhy == "" {
+						return "", "sound-not-played"
+					}
 				}
-				sound = playable
 			}
 		}
 		if sound.ID == "" {
