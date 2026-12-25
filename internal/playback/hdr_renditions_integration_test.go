@@ -851,7 +851,8 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 
 	// 4. Cluster busy: 5-core worker can hold HEVC HDR (4.2 cores) when empty,
 	// but 2 cores occupied by an SDR playback leave 3 free (enough for live SDR
-	// 2.0, not HEVC HDR 4.2). Automatic Play must stay truthful machines-busy.
+	// 2.0, not HEVC HDR 4.2). Automatic Play steps down to SDR with
+	// standard-range and machines-busy in how.why (never machines-too-slow).
 	busyDeploy := started(t, map[string][]byte{
 		"Busy HDR (2020).mp4":  hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 		"Busy Fill (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -865,13 +866,23 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 	// Hold the job in running state so its 2.0 cores stay reserved while we test.
 	busyDeploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
 
-	busyRes := busyDeploy.play(busyDeploy.signIn(), map[string]any{
+	var busyGot playAnswer
+	busyDeploy.decode(busyDeploy.play(busyDeploy.signIn(), map[string]any{
 		"titleId": busyDeploy.filmID("Busy HDR"), "device": hevcDevice,
-	})
-	wantRefused(t, "busy cluster stays truthful machines-busy", busyRes, http.StatusServiceUnavailable, "machines-busy", "retry")
+	}), http.StatusCreated, &busyGot)
+	if busyGot.How.Picture["codec"] != "h264" || busyGot.How.Picture["shown"] != "sdr" {
+		t.Errorf("busy cluster automatic Play = %v, want h264 sdr", busyGot.How.Picture)
+	}
+	if !slices.Contains(busyGot.How.Why, "standard-range") || !slices.Contains(busyGot.How.Why, "machines-busy") {
+		t.Errorf("busy cluster automatic Play why = %v, want standard-range and machines-busy", busyGot.How.Why)
+	}
+	if slices.Contains(busyGot.How.Why, "machines-too-slow") {
+		t.Errorf("busy cluster automatic Play why = %v, unexpected machines-too-slow", busyGot.How.Why)
+	}
+	busyDeploy.end(busyDeploy.credential, busyGot.ID)
 	busyDeploy.end(busyDeploy.credential, occupying.ID)
 
-	// 5. Multi-version: Version 1 (4K HDR, HEVC 4.5 cores) + Version 2 (1080p
+	// 5. Multi-version: Version 1 (4K HDR, HEVC 7.2 cores) + Version 2 (1080p
 	// HDR, HEVC 4.2 cores) on a 4.3-core worker picks Version 2 in 10-bit HDR
 	// rather than downgrading Version 1 to SDR.
 	multi := started(t, map[string][]byte{
@@ -1096,11 +1107,23 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 		"titleId": busyTitle, "versionId": busyVersion, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "machines-busy", "retry")
 
-	// Delete ready prepared row on busyTitle: now busy cluster refuses 503 machines-busy truthfully.
+	// Delete ready prepared row on busyTitle: automatic Play now steps down to
+	// live SDR with standard-range and machines-busy in how.why (not machines-too-slow).
 	busyPrep.sql("DELETE FROM prepared_renditions")
-	wantRefused(t, "unprepared HDR device on busy cluster", busyPrep.play(busyPrep.signIn(), map[string]any{
+	var liveBusy playAnswer
+	busyPrep.decode(busyPrep.play(busyPrep.signIn(), map[string]any{
 		"titleId": busyTitle, "device": hevcDevice,
-	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+	}), http.StatusCreated, &liveBusy)
+	if liveBusy.How.Picture["codec"] != "h264" || liveBusy.How.Picture["shown"] != "sdr" {
+		t.Errorf("unprepared busy-cluster HDR device = %v, want h264 sdr", liveBusy.How.Picture)
+	}
+	if !slices.Contains(liveBusy.How.Why, "standard-range") || !slices.Contains(liveBusy.How.Why, "machines-busy") {
+		t.Errorf("unprepared busy-cluster HDR why = %v, want standard-range and machines-busy", liveBusy.How.Why)
+	}
+	if slices.Contains(liveBusy.How.Why, "machines-too-slow") {
+		t.Errorf("unprepared busy-cluster HDR why = %v, unexpected machines-too-slow", liveBusy.How.Why)
+	}
+	busyPrep.end(busyPrep.credential, liveBusy.ID)
 	busyPrep.end(busyPrep.credential, occupying.ID)
 }
 
@@ -1242,17 +1265,30 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	}
 	big.end(big.credential, cap1440.ID)
 
-	// Occupy 3.6 cores on the 8-core worker (leaving 4.4 free: enough for 1440p AV1,
-	// not 6.0 for 4K AV1): automatic Play must stay truthful 503 machines-busy.
+	// Occupy 3.6 cores on the 8-core worker (leaving 4.4 free: enough for 1080p SDR
+	// tone-map 3.6, not 6.0 for 4K AV1): automatic Play steps down to 1080p SDR
+	// with standard-range and machines-busy in how.why (never machines-too-slow).
 	sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
 	var busyFill converted
 	big.decode(big.play(big.credential, map[string]any{
 		"titleId": big.filmID("UHD Busy"), "device": sdrOnly,
 	}), http.StatusCreated, &busyFill)
 	big.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
-	wantRefused(t, "busy 8c worker stays truthful machines-busy", big.play(big.signIn(), map[string]any{
+	var busy4K playAnswer
+	big.decode(big.play(big.signIn(), map[string]any{
 		"titleId": bigTitle, "device": fourKDevice,
-	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+	}), http.StatusCreated, &busy4K)
+	if busy4K.Rendition["id"] != "re-encoded-1920x1080" ||
+		busy4K.How.Picture["codec"] != "h264" || busy4K.How.Picture["shown"] != "sdr" {
+		t.Errorf("busy 8c worker automatic Play = %v %v, want h264 sdr 1920x1080", busy4K.Rendition, busy4K.How.Picture)
+	}
+	if !slices.Contains(busy4K.How.Why, "standard-range") || !slices.Contains(busy4K.How.Why, "machines-busy") {
+		t.Errorf("busy 8c worker why = %v, want standard-range and machines-busy", busy4K.How.Why)
+	}
+	if slices.Contains(busy4K.How.Why, "machines-too-slow") {
+		t.Errorf("busy 8c worker why = %v, unexpected machines-too-slow", busy4K.How.Why)
+	}
+	big.end(big.credential, busy4K.ID)
 	big.end(big.credential, busyFill.ID)
 
 	// 2. 8-core / 3.2 GiB-budget worker (default 4 GiB pod): 4K AV1 (3.7 GiB)
@@ -1308,7 +1344,7 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	defaultPod.end(defaultPod.credential, step1080.ID)
 
 	// 4. 3.6-core / 8 GiB worker on HEVC-only 4K device: 4K HEVC (16.0) -> 1440p HEVC (8.2)
-	// -> 1080p HEVC (4.5) -> H.264 SDR 1080p (3.6, revision 2) with standard-range + machines-too-slow.
+	// -> 1080p HEVC (7.2) -> H.264 SDR 1080p (3.6, revision 2) with standard-range + machines-too-slow.
 	sdrFall := started(t, map[string][]byte{
 		"UHD SDRFall (2020).mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 3.6, workerMemory: 8 << 30, maxProcs: 8}))
@@ -1544,4 +1580,246 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	// Stop the viewer before fetching any segment: background idle preparation completes the demanded HEVC row.
 	deploy.end(deploy.credential, regen.ID)
 	deploy.waitForPrepared(1)
+}
+
+// On a shared worker pair, automatic Play picks 1080p HDR10 HEVC when the pair
+// holds its 7.2-core cost (0.65 * 7.2 = 4.68 <= 5.0), falls back to 1080p SDR
+// tone-map (0.65 * 3.6 = 2.34 <= 3.0) with standard-range + machines-too-slow
+// on a 3.0 + 3.5 pair while keeping explicit HEVC HDR picks strict, and refuses
+// machines-too-slow on a 2.0 + 2.0 pair that holds neither.
+func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
+	hevcDevice := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	type playAnswer struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+
+	t.Run("5.0 and 5.0 pair keeps 1080p HEVC HDR10", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Shared HDR (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 5.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		var got playAnswer
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": deploy.filmID("Shared HDR"), "device": hevcDevice,
+		}), http.StatusCreated, &got)
+		if got.Rendition["id"] != "re-encoded-hevc-hdr10-1920x1080" ||
+			got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
+			t.Errorf("5.0+5.0 pair = %v %v, want hevc hdr10 1920x1080", got.Rendition, got.How.Picture)
+		}
+		if slices.Contains(got.How.Why, "standard-range") || slices.Contains(got.How.Why, "machines-too-slow") {
+			t.Errorf("5.0+5.0 pair why = %v, unexpected fallback", got.How.Why)
+		}
+		deploy.end(deploy.credential, got.ID)
+	})
+
+	t.Run("3.0 and 3.5 pair falls back to 1080p SDR tone-map and refuses explicit HDR10 pick", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Shared Fallback (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 3.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 3.5, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+		titleID := deploy.filmID("Shared Fallback")
+		versionID := deploy.onlyVersion(titleID).ID
+
+		wantRefused(t, "explicit 1080p HEVC HDR10 on 3.0+3.5 pair", deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-1920x1080", "device": hevcDevice,
+		}), http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+
+		var got playAnswer
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "device": hevcDevice,
+		}), http.StatusCreated, &got)
+		if got.Rendition["id"] != "re-encoded-1920x1080" ||
+			got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
+			t.Errorf("3.0+3.5 pair = %v %v, want h264 sdr 1920x1080", got.Rendition, got.How.Picture)
+		}
+		for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-too-slow"} {
+			if !slices.Contains(got.How.Why, wantWhy) {
+				t.Errorf("3.0+3.5 pair fallback why = %v, missing %q", got.How.Why, wantWhy)
+			}
+		}
+		deploy.end(deploy.credential, got.ID)
+	})
+
+	t.Run("2.0 and 2.0 pair refuses both", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Shared Slow (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 2.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 2.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		wantRefused(t, "2.0+2.0 pair refuses both HDR10 and SDR tone-map", deploy.play(deploy.credential, map[string]any{
+			"titleId": deploy.filmID("Shared Slow"), "device": hevcDevice,
+		}), http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+	})
+
+	t.Run("busy 5.0 and 5.0 pair steps automatic Play down to 1080p SDR only", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Fill (2020).mp4": hdr4k(t, "pq", 2),
+			"Busy HDR (2020).mp4":  hdr4k(t, "pq", 2),
+			"Busy Full (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 5.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		// Viewer 1 takes a 1080p SDR tone-map (3.6 cores -> 2.34 shared per
+		// worker, leaving 2.66 free: room for one more SDR tone-map, not for
+		// the 7.2-core HEVC HDR10 keep at 4.68 shared).
+		sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+		viewer1 := deploy.signIn()
+		var fill converted
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Fill"), "device": sdrOnly,
+		}), http.StatusCreated, &fill)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+
+		// Explicit HDR10 pick stays strict 503 machines-busy.
+		hdrTitle := deploy.filmID("Busy HDR")
+		hdrVersion := deploy.onlyVersion(hdrTitle).ID
+		viewer2 := deploy.signIn()
+		wantRefused(t, "explicit HDR10 pick on busy 5.0+5.0 pair", deploy.play(viewer2, map[string]any{
+			"titleId": hdrTitle, "versionId": hdrVersion, "renditionId": "re-encoded-hevc-hdr10-1920x1080", "device": hevcDevice,
+		}), http.StatusServiceUnavailable, "machines-busy", "retry")
+
+		// Automatic Play steps down to 1080p SDR tone-map with standard-range + machines-busy.
+		var got playAnswer
+		deploy.decode(deploy.play(viewer2, map[string]any{
+			"titleId": hdrTitle, "device": hevcDevice,
+		}), http.StatusCreated, &got)
+		if got.Rendition["id"] != "re-encoded-1920x1080" ||
+			got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
+			t.Errorf("busy 5.0+5.0 automatic Play = %v %v, want h264 sdr 1920x1080", got.Rendition, got.How.Picture)
+		}
+		for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-busy"} {
+			if !slices.Contains(got.How.Why, wantWhy) {
+				t.Errorf("busy 5.0+5.0 automatic Play why = %v, missing %q", got.How.Why, wantWhy)
+			}
+		}
+		if slices.Contains(got.How.Why, "machines-too-slow") {
+			t.Errorf("busy 5.0+5.0 automatic Play why = %v, unexpected machines-too-slow", got.How.Why)
+		}
+
+		// With both workers now holding 4.68 cores (0.32 free), even 1080p SDR
+		// is busy: automatic Play returns 503 machines-busy without falling down to 720p.
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+		viewer3 := deploy.signIn()
+		wantRefused(t, "fully busy 5.0+5.0 pair stays machines-busy", deploy.play(viewer3, map[string]any{
+			"titleId": deploy.filmID("Busy Full"), "device": hevcDevice,
+		}), http.StatusServiceUnavailable, "machines-busy", "retry")
+
+		deploy.end(viewer2, got.ID)
+		deploy.end(viewer1, fill.ID)
+	})
+
+	t.Run("busy 5.0 and 5.0 pair with confirmed 0.60x rehearsal keeps machines-busy", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Keep (2020).mp4":   hdr4k(t, "pq", 2),
+			"Busy Keep 2 (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 5.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+		deploy.sql(`UPDATE transcode_nodes SET start_cores = 5.0, class_cores = '{"rehearsal": 0.60}'::jsonb`)
+
+		viewer1 := deploy.signIn()
+		var keep playAnswer
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Keep"), "device": hevcDevice,
+		}), http.StatusCreated, &keep)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+
+		// A busy HDR keep whose SDR fallback fails a confirmed slow rehearsal
+		// must keep returning 503 machines-busy (never 422 machines-too-slow).
+		titleID := deploy.filmID("Busy Keep 2")
+		versionID := deploy.onlyVersion(titleID).ID
+		viewer2 := deploy.signIn()
+		wantRefused(t, "busy keep with confirmed 0.60x rehearsal", deploy.play(viewer2, map[string]any{
+			"titleId": titleID, "device": hevcDevice,
+		}), http.StatusServiceUnavailable, "machines-busy", "retry")
+		wantRefused(t, "busy keep with versionId and confirmed 0.60x rehearsal", deploy.play(viewer2, map[string]any{
+			"titleId": titleID, "versionId": versionID, "device": hevcDevice,
+		}), http.StatusServiceUnavailable, "machines-busy", "retry")
+		deploy.end(viewer1, keep.ID)
+	})
+
+	t.Run("busy 5.0 and 5.0 pair with joining worker stays machines-busy", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Join Fill (2020).mp4": hdr4k(t, "pq", 2),
+			"Busy Join HDR (2020).mp4":  hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 5.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+		viewer1 := deploy.signIn()
+		var fill converted
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Join Fill"), "device": sdrOnly,
+		}), http.StatusCreated, &fill)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+		deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+			VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+
+		hdrTitle := deploy.filmID("Busy Join HDR")
+		hdrVersion := deploy.onlyVersion(hdrTitle).ID
+		viewer2 := deploy.signIn()
+		res := deploy.play(viewer2, map[string]any{
+			"titleId": hdrTitle, "device": hevcDevice,
+		})
+		wantRefused(t, "busy keep with joining worker", res, http.StatusServiceUnavailable, "machines-busy", "retry")
+		if res.header.Get("Retry-After") == "" {
+			t.Error("busy+joining refusal missing Retry-After")
+		}
+		resV := deploy.play(viewer2, map[string]any{
+			"titleId": hdrTitle, "versionId": hdrVersion, "device": hevcDevice,
+		})
+		wantRefused(t, "busy keep with versionId and joining worker", resV, http.StatusServiceUnavailable, "machines-busy", "retry")
+		if resV.header.Get("Retry-After") == "" {
+			t.Error("busy+joining refusal with versionId missing Retry-After")
+		}
+		deploy.end(viewer1, fill.ID)
+	})
+
+	t.Run("multi-version 4K and 1080p HDR on busy 5.0 worker still steps down to SDR", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Multi (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+			"Busy Multi Fill (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.put("Busy Multi (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+		deploy.rescan()
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		// Occupy 2.0 cores (3.0 free): neither 4K HDR (7.2) nor 1080p HDR (4.2)
+		// fits now, while a 1080p SDR tone-map (2.0) of the 1080p version fits.
+		sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+		viewer1 := deploy.signIn()
+		var fill converted
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Multi Fill"), "device": sdrOnly,
+		}), http.StatusCreated, &fill)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+
+		viewer2 := deploy.signIn()
+		var got playAnswer
+		deploy.decode(deploy.play(viewer2, map[string]any{
+			"titleId": deploy.filmID("Busy Multi"), "device": hevcDevice,
+		}), http.StatusCreated, &got)
+		if got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
+			t.Errorf("multi-version busy Play = %v, want h264 sdr", got.How.Picture)
+		}
+		if !slices.Contains(got.How.Why, "standard-range") || !slices.Contains(got.How.Why, "machines-busy") {
+			t.Errorf("multi-version busy Play why = %v, want standard-range and machines-busy", got.How.Why)
+		}
+		deploy.end(viewer2, got.ID)
+		deploy.end(viewer1, fill.ID)
+	})
 }

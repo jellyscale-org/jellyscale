@@ -40,7 +40,7 @@ const (
 	maxHDRHeight = 2176
 
 	hdrHEVCCostHD    = 4.2
-	hdrHEVCCost4K    = 4.5
+	hdrHEVCCost4K    = 7.2
 	hdrHEVCCostQHD   = 8.2
 	hdrHEVCCost4KOut = 16.0
 	hdrAV1CostHD     = 1.8
