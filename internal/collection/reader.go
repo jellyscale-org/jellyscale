@@ -30,7 +30,7 @@ const (
 	// older reader concluded is then read again. A change that reaches only some
 	// readings ships a migration that records the others as read by the new
 	// version.
-	readerVersion = 7
+	readerVersion = 8
 )
 
 var errCrashed = errors.New("reading the film crashed")

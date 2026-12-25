@@ -123,7 +123,7 @@ func TestFilmsReadBeforeAreReadAgainAndToldAsWhatTheyAre(t *testing.T) {
 		length_ms = CASE WHEN container = 'mkv' AND start_ms > 1000 THEN length_ms + start_ms ELSE length_ms END,
 		tracks = jsonb_set(tracks, '{picture}', (tracks->'picture') - 'sampleAspectRatio')
 		WHERE kind = 'video'`)
-	servertest.RunSQL(t, deploy.db.Name, `UPDATE readings SET reader = 7, claimed_reader = 7,
+	servertest.RunSQL(t, deploy.db.Name, `UPDATE readings SET reader = 8, claimed_reader = 8,
 		tracks = tracks || '{"kept":"yes"}'::jsonb
 		WHERE media_source_id IN (SELECT id FROM media_sources WHERE store_key LIKE 'Current Tide%')`)
 	for _, name := range names {
@@ -132,7 +132,7 @@ func TestFilmsReadBeforeAreReadAgainAndToldAsWhatTheyAre(t *testing.T) {
 		}
 	}
 	servertest.WaitUntil(t, "the films read again", func() bool {
-		return deploy.count("SELECT count(*) FROM readings WHERE kind = 'video' AND (reader = 2 OR worker IS NOT NULL)") == 0
+		return deploy.count("SELECT count(*) FROM readings WHERE kind = 'video' AND (reader < 8 OR worker IS NOT NULL)") == 0
 	})
 
 	if n := deploy.count(`SELECT count(*) FROM readings WHERE tracks->'picture'->>'sampleAspectRatio' = '2'`); n != 1 {
