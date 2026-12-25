@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -257,11 +258,17 @@ func TestALocksConnectionEndedOverAndOverCostsNoQueuedJobItsClaim(t *testing.T) 
 		}
 	}()
 	for round := range rounds {
-		hash := fmt.Sprintf("relock-%03d", round)
+		spec := r.spec
+		spec.AudioBitrate += int64(round)
+		hash := spec.Hash()
+		raw, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// The job starts in a state no worker claims, and becomes queued only once its viewer's row
 		// exists: a worker's ticker that claimed it between the two inserts would see no viewer and cancel it.
 		job := r.insertJob(t, hash, psid(round), "done", false)
-		r.exec(t, "UPDATE transcode_jobs SET spec = $2 WHERE id = $1", job, mustSpecJSON(t, r))
+		r.exec(t, "UPDATE transcode_jobs SET spec = $2 WHERE id = $1", job, raw)
 		r.viewerRow(t, psid(round), hash, job, false, "0s")
 		r.exec(t, "UPDATE transcode_jobs SET state = 'queued' WHERE id = $1", job)
 		Notify(context.Background(), r.pool, jobHint)

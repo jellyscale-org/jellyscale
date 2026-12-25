@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +88,24 @@ type Jobs struct {
 
 	Log *slog.Logger // Optional.
 
+}
+
+// jobKindMuxed is the rendition kind produced by combined audio and video jobs.
+const jobKindMuxed = "muxed"
+
+// knownJobKinds lists the transcode_jobs.kind values this build understands
+// and may claim.
+var knownJobKinds = []string{jobKindMuxed}
+
+// knownJobKind reports whether this build understands and may claim kind.
+func knownJobKind(kind string) bool {
+	return slices.Contains(knownJobKinds, kind)
+}
+
+// jobKindOf returns the transcode_jobs.kind value for spec.
+func jobKindOf(spec playback.Spec) string {
+	_ = spec
+	return jobKindMuxed
 }
 
 // queueTimeout is the default for a job's wait in the queue, which workers
@@ -723,9 +742,9 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 		} else {
 			startSeg := max(req.Start, 0)
 			var jobID int64
-			err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved, admitted, replaces)
-				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true, $9::jsonb, $10) RETURNING id`,
-				hash, raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch, rowAdmitted, replacesSession).Scan(&jobID)
+			err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved, admitted, replaces, kind)
+				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true, $9::jsonb, $10, $11) RETURNING id`,
+				hash, raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch, rowAdmitted, replacesSession, jobKindOf(req.Spec)).Scan(&jobID)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
@@ -1421,8 +1440,8 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			return err
 		}
 		// The spec's generation, which a removal moves on only under the lock this holds.
-		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, admitted, replaces)
-			VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, $9::jsonb, $10) RETURNING id`, hash, raw, owner, start, version, spec.Cost(), job.Memory, job.Scratch, rowAdmitted, carriedReplaces).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, admitted, replaces, kind)
+			VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, $9::jsonb, $10, $11) RETURNING id`, hash, raw, owner, start, version, spec.Cost(), job.Memory, job.Scratch, rowAdmitted, carriedReplaces, jobKindOf(spec)).Scan(&id)
 		if err != nil {
 			return err
 		}

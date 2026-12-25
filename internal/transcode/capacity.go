@@ -360,6 +360,12 @@ type capJob struct {
 	// Shared: the helper is charged only its share of its cost, kept on the row
 	// so every read counts a slow job's helper as a shared play's partner.
 	Shared bool
+	// Kind is the rendition kind recorded in transcode_jobs.kind.
+	Kind string
+	// HashMismatch is true when spec decoded cleanly into playback.Spec but its
+	// recomputed Spec.Hash() differs from the stored spec_hash, so this worker
+	// must leave the row untouched for a build that understands it.
+	HashMismatch bool
 	// Admitted is the unchanged-worker capacity baseline carried by a job
 	// admitted as a replacement of a live playback on the same viewer's device.
 	// Nil for normal jobs.
@@ -469,10 +475,11 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6 AND ($8 = '' OR w.play_session_id <> $8)),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted, kind
 		FROM transcode_jobs WHERE output_version = $1
+			AND kind = ANY($10)
 			AND `+liveJobSQL("", "$2", "$7")+`
-		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds(), c.ReplaceSession, c.ReplaceSpec)
+		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds(), c.ReplaceSession, c.ReplaceSpec, knownJobKinds)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -483,7 +490,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -492,8 +499,13 @@ func readCapacity(ctx context.Context, q interface {
 		job.Admitted = unmarshalAdmittedBasis(admitted)
 		job.Decode = playback.DecodeProfile(gpuProfile)
 		// A spec that does not decode is claimed and failed by the worker that
-		// takes it; it holds no GPU price or class here.
-		job.applySpecJSON(spec)
+		// takes it; it holds no GPU price or class here. A spec that decodes
+		// with a different hash is left queued for a build that understands it.
+		var decoded playback.Spec
+		if json.Unmarshal(spec, &decoded) == nil {
+			job.applySpec(decoded)
+			job.HashMismatch = decoded.Hash() != job.Spec
+		}
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {
 			continue

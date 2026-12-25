@@ -29,8 +29,8 @@ func (r *rig) insertQueued(t *testing.T, version int, age time.Duration, helper 
 	t.Helper()
 	var id int64
 	err := r.pool.QueryRow(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, created_at)
-		VALUES ($1, '{}', $2, 0, 0, $3, $4, now() - make_interval(secs => $5)) RETURNING id`,
-		r.hash, fmt.Sprintf("owner-%d-%d", version, time.Now().UnixNano()), helper, version, age.Seconds()).Scan(&id)
+		VALUES ($1, $2, $3, 0, 0, $4, $5, now() - make_interval(secs => $6)) RETURNING id`,
+		r.hash, mustSpecJSON(t, r), fmt.Sprintf("owner-%d-%d", version, time.Now().UnixNano()), helper, version, age.Seconds()).Scan(&id)
 	if err != nil {
 		t.Fatal(err)
 	}
