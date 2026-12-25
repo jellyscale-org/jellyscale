@@ -1,6 +1,6 @@
 # Backing up, restoring and removing an instance
 
-For the pilot operator: how to back up the state jellyscale needs, restore it, and remove an instance without touching the original library. The supported pilot server is the image built from commit `6f02f48f4600e70c24a3520319260d623221a3c3` (below). This page covers pilot instances only; it implies no production deployment.
+For the operator: how to back up the state jellyscale needs, restore it, and remove an instance without touching the original library. This page covers alpha and pilot instances; it implies no claim of continuous availability or zero data loss.
 
 ## What state there is
 
@@ -9,20 +9,20 @@ For the pilot operator: how to back up the state jellyscale needs, restore it, a
 | Titles, readings, watch progress and played marks, profiles, accounts and devices, sealed provider grants, jobs and playback records | Postgres | The database dump |
 | Made films and assets: segments, extracted tracks and subtitles, fonts, chapter pictures | The made location (`made.location`) | Copying the whole made location |
 | Addresses, the identity provider's issuer and client id, database and location settings — no secrets, by construction | The configuration file | Copying the file |
-| The seal key (`JELLYSCALE_IDENTITY_SEAL_KEY`), the provider client secret, the database password, location credentials | The environment and your secret store | **Never in a backup.** Kept separately (below) |
+| The seal key (`JELLYSCALE_IDENTITY_SEAL_KEY`), the provider client secret, the database password, location credentials, and the optional TMDB key (`JELLYSCALE_TMDB_API_KEY`, if used) | The environment and your secret store | **Never in a backup.** Kept separately (below) |
 | The original films, and pictures kept beside them | The films locations | Not jellyscale's backup: the server never writes there |
 
 A database dump alone holds progress, played marks, accounts and devices, and the sealed bytes of provider grants. It holds no made bytes, and no key that opens those seals. A restore therefore needs the dump, the made copy, the configuration file, and the same seal key put back separately.
 
-## The pilot image and its digest
+## The image and its digest
 
-Build the supported image from that commit and record its digest with the deployment — in the backup metadata below, and pinned by digest wherever you deploy it, so every node runs the same image:
+For a published release, record the image index digest from `release.json` ([installing.md](installing.md#the-server-image)). When running from a commit without a release, build the image from that commit and record its digest with the deployment — in the backup metadata below, and pinned by digest wherever you deploy it, so every node runs the same image:
 
 ```sh
-git checkout 6f02f48f4600e70c24a3520319260d623221a3c3
-docker build -t <your-registry>/jellyscale:pilot .
-docker push <your-registry>/jellyscale:pilot   # prints the digest it pushed, sha256:...
-docker image inspect --format '{{index .RepoDigests 0}}' <your-registry>/jellyscale:pilot
+git checkout <commit>
+docker build -t <your-registry>/jellyscale:<tag> .
+docker push <your-registry>/jellyscale:<tag>   # prints the digest it pushed, sha256:...
+docker image inspect --format '{{index .RepoDigests 0}}' <your-registry>/jellyscale:<tag>
 # -> <your-registry>/jellyscale@sha256:<digest>; pin deployments by this reference
 printf '%s\n' '<your-registry>/jellyscale@sha256:<digest>' > image.txt
 ```
@@ -60,7 +60,7 @@ rclone sync :s3:<location.made.bucket>[/<location.made.prefix>] <backup-dir>/mad
   --s3-secret-access-key "$JELLYSCALE_LOCATION_<MADE>_SECRET_ACCESS_KEY"
 ```
 
-Everything made can be made again from the originals, so this copy can be skipped at a price: after a restore, viewers wait while workers re-make segments and assets, and the originals are read again to do it. Films and history are unaffected. Copy it anyway where you can — it is the difference between resuming playback and re-encoding.
+Everything made can be made again from the originals, so this copy can be skipped at a price: after a restore, viewers wait while workers re-make segments and assets, and the originals are read again to do it. Films and history are unaffected. **Prepared versions restored without the made copy are not remade automatically**, because Postgres still records them as ready. Copy the made location anyway where you can — it is the difference between resuming playback and re-encoding.
 
 3. **The configuration file and the image record** (the config copied is the one the dump was taken with):
 
@@ -103,7 +103,7 @@ rclone sync <backup-dir>/made-<stamp>/ :s3:<location.made.bucket>[/<location.mad
   --s3-secret-access-key "$JELLYSCALE_LOCATION_<MADE>_SECRET_ACCESS_KEY"
 ```
 
-3. **The secrets**, recreated in the environment from your secret store — separately from the backup, as they were kept: the **same seal key** (a new one if the backed-up server still runs: [below](#sign-ins-after-a-restore)), the client secret (it may instead be rotated at the provider and the new value set here), the database password, and location credentials for the target endpoints.
+3. **The secrets**, recreated in the environment from your secret store — separately from the backup, as they were kept: the **same seal key** (a new one if the backed-up server still runs: [below](#sign-ins-after-a-restore)), the client secret (it may instead be rotated at the provider and the new value set here), the database password, location credentials for the target endpoints, and `JELLYSCALE_TMDB_API_KEY` if you use TMDB enrichment.
 
 4. **Start the roles** with the recorded image ([installing.md](installing.md)), then check:
 
