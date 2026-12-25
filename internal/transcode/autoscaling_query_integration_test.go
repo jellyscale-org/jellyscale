@@ -245,12 +245,13 @@ func TestWorkerScaleDemandSignals(t *testing.T) {
 func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 	ctx := context.Background()
 	shared := testenv.DatabaseURL(t)
-	// Roles belong to the server, so this one is made before the test's database
-	// and dropped after the database's cleanup has removed its grants.
+	// Register role cleanup before ownDatabase (LIFO) so the cloned database and
+	// its grants are dropped before the role, and create the role after
+	// ownDatabase so migration 0056 does not grant on the shared template DB.
 	role := pgx.Identifier{scalerRole(t)}.Sanitize()
-	superuser(t, shared, "CREATE ROLE "+role+" LOGIN PASSWORD 'scaler'")
-	t.Cleanup(func() { superuser(t, shared, "DROP ROLE "+role) })
+	t.Cleanup(func() { superuser(t, shared, "DROP ROLE IF EXISTS "+role) })
 	own := ownDatabase(t)
+	superuser(t, shared, "CREATE ROLE "+role+" LOGIN PASSWORD 'scaler'")
 
 	owner, err := pgx.Connect(ctx, own)
 	if err != nil {
