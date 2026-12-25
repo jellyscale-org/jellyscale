@@ -10,6 +10,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
 
@@ -758,6 +759,37 @@ func TestCappedCuesBoundPeakHintFallbackAndCapEnforcement(t *testing.T) {
 			t.Fatalf("original over-cap got started=%+v err=%v, want DataCapNotMet", origStarted, err)
 		}
 	})
+
+	t.Run("unmeasured peak never falls back to Direct Play", func(t *testing.T) {
+		service, who, title, versions, _ := setup(t, 1, false)
+		ctx := context.Background()
+		if _, err := service.Pool.Exec(ctx, `UPDATE readings SET peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL`); err != nil {
+			t.Fatal(err)
+		}
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 device,
+			MaxBitrate:             5_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if err == nil && started.Delivery == "file" {
+			t.Fatalf("auto unmeasured-peak fallback served file directly under 5M cap: %+v", started)
+		}
+		rendID := "original"
+		origStarted, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			VersionID:              versions[0].ID,
+			RenditionID:            &rendID,
+			Device:                 device,
+			MaxBitrate:             5_000_000,
+			PreferredAudioLanguage: "eng",
+		})
+		if !errors.Is(err, DataCapNotMet) {
+			t.Fatalf("original unmeasured-peak got started=%+v err=%v, want DataCapNotMet", origStarted, err)
+		}
+	})
 }
 
 // When admission refuses a hinted HLS audio copy (no worker or busy worker),
@@ -858,4 +890,365 @@ func TestHintedHLSCopyAdmissionRefusalFallsBackToDirectPlay(t *testing.T) {
 			t.Fatalf("got started=%+v err=%v, want CannotConvertNow", started, err)
 		}
 	})
+}
+
+// A hinted explicit rendition under maxBitrate never falls back to a ready
+// prepared rendition whose own rate ceiling exceeds the viewer's data cap.
+func TestCappedExplicitRenditionHintNeverServesOverCapPreparedRendition(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 8,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	// Unrated stereo AAC is copied into the prepared 1080p rendition, so its
+	// SoundBitrate() uses unknownAudioBitrate and exceeds maxBitrate (16M) while
+	// renditionFitsCap(re-encoded-1920x1080, 16M) passes (15.792M <= 16M).
+	engAAC := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, BitRate: 0, SampleRate: 48000, Language: "eng", Default: true}
+	fraAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, BitRate: 192_000, SampleRate: 48000, Language: "fra"}
+	title, versions := seedFilm(t, pool, uhd, engAAC, fraAAC)
+	if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendition, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 1)
+	if !ok {
+		t.Fatal("PreparedSpecForAudio returned false")
+	}
+	if spec.CapHolds(16_000_000, rendition.VideoBitrate+rendition.SoundBitrate()) {
+		t.Fatalf("test fixture precondition failed: prepared spec fits 16M cap (video=%d sound=%d)",
+			rendition.VideoBitrate, rendition.SoundBitrate())
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, 's', 0, 1, 1, now(), now() - interval '20 days')`, rendition.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	// Make the prepared rendition's rate ceiling exceed maxBitrate (16M) while
+	// renditionFitsCap(re-encoded-1920x1080, 16M) remains true (15.792M <= 16M).
+	device := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}, {Codec: "ac3", MaxChannels: 6}},
+	}
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	rendID := "re-encoded-1920x1080"
+	started, err := service.Start(ctx, who, Request{
+		TitleID:                title,
+		Versions:               versions,
+		VersionID:              versions[0].ID,
+		RenditionID:            &rendID,
+		Device:                 device,
+		MaxBitrate:             16_000_000,
+		PreferredAudioLanguage: "fra",
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	var rawPlan []byte
+	if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+		t.Fatal(err)
+	}
+	var stored Plan
+	if err := json.Unmarshal(rawPlan, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Streams[pictureStream].Spec.Prepared {
+		t.Fatalf("capped explicit rendition bypassed cap with prepared spec: %+v", stored.Streams[pictureStream].Spec)
+	}
+}
+
+// Clearing a soft audio hint restores skipOriginal so a ready prepared
+// rendition for a marked original is still used when the hint matches the
+// default track.
+func TestPreparedRenditionFallbackResetsSkipOriginal(t *testing.T) {
+	isDub, isOrig := false, true
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 8,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAAC := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, Original: &isDub}
+	jpnAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Original: &isOrig}
+	device := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	for _, tc := range []struct {
+		name     string
+		capRate  int64
+		explicit bool
+	}{
+		{"uncapped auto", 0, false},
+		{"uncapped explicit", 0, true},
+		{"capped auto", 16_000_000, false},
+		{"capped explicit", 16_000_000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			ctx := context.Background()
+			title, versions := seedFilm(t, pool, uhd, engAAC, jpnAAC)
+			if tc.capRate > 0 {
+				if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			copies, _, err := collection.Copies(ctx, pool, title)
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("copies = %v (%v)", copies, err)
+			}
+			_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendition, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 2)
+			if !ok {
+				t.Fatal("PreparedSpecForAudio returned false for jpn original")
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+				VALUES ($1, 's', 0, 1, 1, now(), now() - interval '20 days')`, rendition.Hash()); err != nil {
+				t.Fatal(err)
+			}
+			service := explainService(pool)
+			who := seedViewer(t, pool)
+			req := Request{
+				TitleID:                title,
+				Versions:               versions,
+				Device:                 device,
+				MaxBitrate:             tc.capRate,
+				PreferredAudioLanguage: "eng",
+			}
+			if tc.explicit {
+				rendID := "re-encoded-1920x1080"
+				req.VersionID = versions[0].ID
+				req.RenditionID = &rendID
+			}
+			var jpnID string
+			for _, tr := range versions[0].Tracks {
+				if tr.Kind == "audio" && tr.Language == "jpn" {
+					jpnID = tr.ID
+				}
+			}
+			started, err := service.Start(ctx, who, req)
+			if err != nil {
+				t.Fatalf("Start failed (expected ready jpn prepared rendition): %v", err)
+			}
+			if started.SelectedAudioTrackID != jpnID {
+				t.Fatalf("SelectedAudioTrackID = %q, want marked original %q", started.SelectedAudioTrackID, jpnID)
+			}
+			var rawPlan []byte
+			if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+				t.Fatal(err)
+			}
+			var stored Plan
+			if err := json.Unmarshal(rawPlan, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !stored.Streams[pictureStream].Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			}
+		})
+	}
+}
+
+// When the default track matches the hinted language and has a ready prepared
+// rendition while a marked same-language AAC original does not, Play uses the
+// ready default rendition instead of returning 503 or starting a new encode.
+func TestUncappedPlayUsesReadyDefaultRenditionWhenEngOriginalNotReady(t *testing.T) {
+	isDub, isOrig := false, true
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 8,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, Original: &isDub}
+	engAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Original: &isOrig}
+	device := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	for _, tc := range []struct {
+		name     string
+		explicit bool
+	}{
+		{"auto", false},
+		{"explicit rendition", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			ctx := context.Background()
+			title, versions := seedFilm(t, pool, uhd, engAC3, engAAC)
+			copies, _, err := collection.Copies(ctx, pool, title)
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("copies = %v (%v)", copies, err)
+			}
+			_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendition, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 1)
+			if !ok {
+				t.Fatal("PreparedSpecForAudio returned false for default AC3 track")
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+				VALUES ($1, 's', 0, 1, 1, now(), now() - interval '20 days')`, rendition.Hash()); err != nil {
+				t.Fatal(err)
+			}
+			var engAC3ID string
+			for _, tr := range versions[0].Tracks {
+				if tr.Kind == "audio" && tr.Default {
+					engAC3ID = tr.ID
+				}
+			}
+			service := explainService(pool)
+			who := seedViewer(t, pool)
+			req := Request{
+				TitleID:                title,
+				Versions:               versions,
+				Device:                 device,
+				PreferredAudioLanguage: "eng",
+			}
+			if tc.explicit {
+				rendID := "re-encoded-1920x1080"
+				req.VersionID = versions[0].ID
+				req.RenditionID = &rendID
+			}
+			started, err := service.Start(ctx, who, req)
+			if err != nil {
+				t.Fatalf("Start failed (expected ready eng default rendition): %v", err)
+			}
+			if started.SelectedAudioTrackID != engAC3ID {
+				t.Fatalf("SelectedAudioTrackID = %q, want default %q", started.SelectedAudioTrackID, engAC3ID)
+			}
+			var rawPlan []byte
+			if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+				t.Fatal(err)
+			}
+			var stored Plan
+			if err := json.Unmarshal(rawPlan, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !stored.Streams[pictureStream].Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			}
+			var jobs int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs`).Scan(&jobs); err != nil {
+				t.Fatal(err)
+			}
+			if jobs != 0 {
+				t.Fatalf("expected 0 transcode_jobs, got %d", jobs)
+			}
+		})
+	}
+}
+
+// When no worker can serve WebVTT and an explicit in-file subtitle pick is
+// paired with a soft audio hint on a film that Direct Plays unhinted, Play
+// falls back to Direct Play instead of returning 503.
+func TestExplicitInFileSubtitleWithAudioHintWithoutWorkerDirectPlays(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	isDub, isOrig := false, true
+	pic := media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+		FrameRate: 24, LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, Original: &isDub}
+	jpnAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn", Original: &isOrig}
+	engSub := media.Track{Index: 3, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}
+	title, versions := seedFilm(t, pool, pic, engAC3, jpnAAC, engSub)
+	var jpnID, subID string
+	for _, tr := range versions[0].Tracks {
+		if tr.Kind == "audio" && tr.Language == "jpn" {
+			jpnID = tr.ID
+		}
+		if tr.Kind == "subtitle" {
+			subID = tr.ID
+		}
+	}
+	device := Device{
+		Delivery: []string{"file", "hls"},
+		File:     FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	service := explainService(pool)
+	service.WorkerAlive = func(context.Context) (bool, error) { return false, nil }
+	who := seedViewer(t, pool)
+	started, err := service.Start(ctx, who, Request{
+		TitleID:                title,
+		Versions:               versions,
+		Device:                 device,
+		SubtitleTrackID:        &subID,
+		PreferredAudioLanguage: "eng",
+	})
+	if err != nil {
+		t.Fatalf("Start failed with explicit in-file subtitle and soft audio hint: %v", err)
+	}
+	if started.Delivery != "file" || started.SelectedAudioTrackID != jpnID || started.SelectedSubtitleTrackID != subID {
+		t.Fatalf("got delivery=%q audio=%q subtitle=%q, want file with %q and %q",
+			started.Delivery, started.SelectedAudioTrackID, started.SelectedSubtitleTrackID, jpnID, subID)
+	}
+}
+
+// When an HDR re-encode steps down to SDR with no worker and only the default
+// audio's SDR prepared rendition is ready, an unmet soft audio hint still uses
+// that ready SDR prepared rendition instead of refusing.
+func TestHDRStepDownWithAudioHintUsesReadySDRPreparedRendition(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	engAC3 := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true}
+	jpnAAC := media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "jpn"}
+	title, versions := seedFilm(t, pool, hdr4k, engAC3, jpnAAC)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendition, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 1)
+	if !ok {
+		t.Fatal("PreparedSpecForAudio returned false for default track")
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, 's', 0, 1, 1, now(), now() - interval '20 days')`, rendition.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	device := Device{
+		Delivery: []string{"hls"},
+		Video: []VideoCapability{
+			{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}},
+			{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
+		},
+		Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	started, err := service.Start(ctx, who, Request{
+		TitleID:                title,
+		Versions:               versions,
+		Device:                 device,
+		PreferredAudioLanguage: "jpn",
+	})
+	if err != nil {
+		t.Fatalf("Start failed (expected ready eng SDR prepared rendition on HDR step-down): %v", err)
+	}
+	if started.SelectedAudioTrackID != "" {
+		t.Fatalf("SelectedAudioTrackID = %q, want empty (unmet jpn hint)", started.SelectedAudioTrackID)
+	}
+	var rawPlan []byte
+	if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+		t.Fatal(err)
+	}
+	var stored Plan
+	if err := json.Unmarshal(rawPlan, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Streams[pictureStream].Spec.Prepared {
+		t.Fatalf("expected ready prepared SDR spec, got %+v", stored.Streams[pictureStream].Spec)
+	}
 }

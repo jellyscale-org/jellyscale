@@ -402,22 +402,18 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if err != nil {
 					return nil, err
 				}
-				if converted != nil && converted.reencoded && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
-					fallback := hinted
-					fallback.clearHintAudio()
-					plain, plainFallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, fallback.picks, 0)
+				if converted != nil && converted.reencoded && !converted.prepared {
+					fb, plain, plainFallbacks, ok, err := readyPreparedFallback(request, hinted,
+						func(p trackPicks) (*conversion, []reencodeOption, error) {
+							return service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, p, 0)
+						},
+						func(*conversion) bool { return true })
 					if err != nil {
 						return nil, err
 					}
-					if plain != nil && plain.prepared {
-						probe := fallback
-						probe.conversion, probe.fallbacks = plain, plainFallbacks
-						applyReencodeAudio(request, &probe)
-						if probe.refusal == "" {
-							fallback.hintAudio = audioTrackMatchesHint(version, plain.soundID, request.PreferredAudioLanguage)
-							hinted, converted, fallbacks = fallback, plain, plainFallbacks
-							picks = hinted.picks
-						}
+					if ok {
+						hinted, converted, fallbacks = fb, plain, plainFallbacks
+						picks = hinted.picks
 					}
 				}
 			}
@@ -550,16 +546,17 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 	if err != nil {
 		return err
 	}
-	if converted != nil && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
-		fallback := hinted
-		fallback.clearHintAudio()
-		plain, plainFallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, fallback.picks, request.MaxBitrate)
+	if converted != nil && !converted.prepared {
+		fb, plain, plainFallbacks, ok, err := readyPreparedFallback(request, hinted,
+			func(p trackPicks) (*conversion, []reencodeOption, error) {
+				return service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, p, request.MaxBitrate)
+			},
+			func(*conversion) bool { return true })
 		if err != nil {
 			return err
 		}
-		if plain != nil && plain.prepared {
-			fallback.hintAudio = audioTrackMatchesHint(each.version, plain.soundID, request.PreferredAudioLanguage)
-			hinted, converted, fallbacks = fallback, plain, plainFallbacks
+		if ok {
+			hinted, converted, fallbacks = fb, plain, plainFallbacks
 		}
 	}
 	if converted == nil {
@@ -784,6 +781,50 @@ func directPlayAudioFallback(request Request, version collection.Version, found 
 	return picks, "", false
 }
 
+// readyPreparedFallback checks whether leaving the soft audio hint unmet
+// (or falling back to the file's default track when it matches the hint)
+// yields a ready whole prepared rendition instead of starting a new encode.
+// The caller's try function must keep any active data cap and rendition bounds.
+func readyPreparedFallback(request Request, hinted candidate,
+	try func(trackPicks) (*conversion, []reencodeOption, error),
+	accept func(*conversion) bool,
+) (candidate, *conversion, []reencodeOption, bool, error) {
+	if !hinted.hintAudio || request.AudioTrackID != nil {
+		return candidate{}, nil, nil, false, nil
+	}
+	check := func(skipOriginal bool) (candidate, *conversion, []reencodeOption, bool, error) {
+		fallback := hinted
+		fallback.refusal, fallback.cause, fallback.inputs = "", cause{}, nil
+		fallback.clearHintAudio()
+		fallback.picks.skipOriginal = skipOriginal
+		plain, plainFallbacks, err := try(fallback.picks)
+		if err != nil {
+			return candidate{}, nil, nil, false, err
+		}
+		if plain == nil || !plain.prepared || !accept(plain) {
+			return candidate{}, nil, nil, false, nil
+		}
+		probe := fallback
+		probe.conversion, probe.fallbacks = plain, plainFallbacks
+		applyReencodeAudio(request, &probe)
+		if probe.refusal != "" {
+			return candidate{}, nil, nil, false, nil
+		}
+		fallback.hintAudio = audioTrackMatchesHint(hinted.version, plain.soundID, request.PreferredAudioLanguage)
+		return fallback, plain, plainFallbacks, true, nil
+	}
+	unhintedSkip := defaultSkipOriginal(request.Device, hinted.version)
+	if fb, plain, fbs, ok, err := check(unhintedSkip); err != nil || ok {
+		return fb, plain, fbs, ok, err
+	}
+	if !unhintedSkip {
+		if def, hasDef := defaultAudio(hinted.version); hasDef && audioTrackMatchesHint(hinted.version, def.ID, request.PreferredAudioLanguage) {
+			return check(true)
+		}
+	}
+	return candidate{}, nil, nil, false, nil
+}
+
 // fallbackToUnhintedDirectPlay switches a hinted HLS copy candidate back to
 // unhinted Direct Play when the copy cannot be served (e.g. cap refusal or
 // missing/busy worker) and the file itself fits any active data cap.
@@ -933,22 +974,19 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		each.refusal = RenditionUnavailable
 		return nil
 	}
-	if hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
-		fallback := hinted
-		fallback.clearHintAudio()
-		plain, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, fallback.picks,
-			chosen.box.Width, chosen.box.Height, 0, true, target)
+	if !converted.prepared {
+		fb, plain, _, ok, err := readyPreparedFallback(request, hinted,
+			func(p trackPicks) (*conversion, []reencodeOption, error) {
+				c, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, p,
+					chosen.box.Width, chosen.box.Height, 0, true, target)
+				return c, nil, err
+			},
+			func(c *conversion) bool { return matchesChosenRendition(c, *chosen) })
 		if err != nil {
 			return err
 		}
-		if matchesChosenRendition(plain, *chosen) && plain.prepared {
-			probe := fallback
-			probe.conversion = plain
-			applyReencodeAudio(request, &probe)
-			if probe.refusal == "" {
-				fallback.hintAudio = audioTrackMatchesHint(each.version, plain.soundID, request.PreferredAudioLanguage)
-				hinted, converted = fallback, plain
-			}
+		if ok {
+			hinted, converted = fb, plain
 		}
 	}
 	each.picks = hinted.picks
@@ -1019,40 +1057,24 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 	if err != nil {
 		return err
 	}
-	if matchesChosenRendition(converted, *chosen) && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
-		fallback := hinted
-		fallback.clearHintAudio()
-		plain, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, fallback.picks,
-			chosen.box.Width, chosen.box.Height, request.MaxBitrate, true, target)
+	if matchesChosenRendition(converted, *chosen) && !converted.prepared {
+		fb, plain, _, ok, err := readyPreparedFallback(request, hinted,
+			func(p trackPicks) (*conversion, []reencodeOption, error) {
+				c, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, p,
+					chosen.box.Width, chosen.box.Height, request.MaxBitrate, true, target)
+				return c, nil, err
+			},
+			func(c *conversion) bool { return matchesChosenRendition(c, *chosen) })
 		if err != nil {
 			return err
 		}
-		if matchesChosenRendition(plain, *chosen) && plain.prepared {
-			fallback.hintAudio = audioTrackMatchesHint(each.version, plain.soundID, request.PreferredAudioLanguage)
-			hinted, converted = fallback, plain
+		if ok {
+			hinted, converted = fb, plain
 		}
 	}
 	if !matchesChosenRendition(converted, *chosen) {
 		each.refusal = RenditionUnavailable
 		return nil
-	}
-	if hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
-		fallback := hinted
-		fallback.clearHintAudio()
-		plain, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, fallback.picks,
-			chosen.box.Width, chosen.box.Height, 0, true, target)
-		if err != nil {
-			return err
-		}
-		if matchesChosenRendition(plain, *chosen) && plain.prepared {
-			probe := fallback
-			probe.conversion = plain
-			applyReencodeAudio(request, &probe)
-			if probe.refusal == "" {
-				fallback.hintAudio = audioTrackMatchesHint(each.version, plain.soundID, request.PreferredAudioLanguage)
-				hinted, converted = fallback, plain
-			}
-		}
 	}
 	each.picks = hinted.picks
 	each.hintAudio, each.hintSubtitle = hinted.hintAudio, hinted.hintSubtitle
@@ -1213,11 +1235,24 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 		if err != nil {
 			return false, err
 		}
-		if converted == nil || !converted.prepared {
-			passedOver(ctx, each.version.ID, liveWay(opt.target.codec, opt.target.shown, opt.width, opt.height), "not-prepared")
-			continue
-		}
 		probe := *each
+		if converted == nil || !converted.prepared {
+			fb, plain, _, ok, err := readyPreparedFallback(request, *each,
+				func(p trackPicks) (*conversion, []reencodeOption, error) {
+					c, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, p,
+						opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, false)
+					return c, nil, err
+				},
+				func(*conversion) bool { return true })
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				passedOver(ctx, each.version.ID, liveWay(opt.target.codec, opt.target.shown, opt.width, opt.height), "not-prepared")
+				continue
+			}
+			probe, converted = fb, plain
+		}
 		probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
 		applyReencodeAudio(request, &probe)
 		if probe.refusal != "" {
@@ -1264,12 +1299,29 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 		if converted == nil {
 			continue
 		}
-		each.refusal, each.cause, each.inputs, each.conversion = "", cause{}, nil, converted
-		applyReencodeAudio(request, each)
-		if each.refusal == "" {
+		probe := *each
+		if !converted.prepared {
+			fb, plain, _, ok, err := readyPreparedFallback(request, *each,
+				func(p trackPicks) (*conversion, []reencodeOption, error) {
+					c, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, p,
+						next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrTooSlow)
+					return c, nil, err
+				},
+				func(*conversion) bool { return true })
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				probe, converted = fb, plain
+			}
+		}
+		probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
+		applyReencodeAudio(request, &probe)
+		if probe.refusal == "" {
+			*each = probe
 			return true, nil
 		}
-		noteRefused(ctx, *each)
+		noteRefused(ctx, probe)
 	}
 	return false, nil
 }
@@ -1340,6 +1392,9 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			// (in-file or bitmap cues), leaving the hint unmet only if none exists.
 			each.fallbackHintSubtitleWithoutWebVTT(request)
 		} else if noDelivery {
+			if fallbackToUnhintedDirectPlay(request, each) {
+				return service.commitFor(ctx, who, request, each, asked, all, join)
+			}
 			*all = []candidate{{version: each.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, "", false, CannotConvertNow
 		}

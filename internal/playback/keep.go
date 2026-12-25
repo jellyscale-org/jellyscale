@@ -178,26 +178,16 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		// hinted track cannot fit or play over HLS.
 		fallback := hinted
 		fallback.clearHintAudio()
+		fallback.picks.skipOriginal = defaultSkipOriginal(request.Device, fallback.version)
 		plain, err := cut.under(request.Device, each.version, each.copy, fallback.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
 		if err != nil {
 			return false, err
 		}
 		if (copied == nil || !copied.soundPlays(request.Device)) && plain != nil && (copied == nil || plain.soundPlays(request.Device)) {
 			hinted, copied = fallback, plain
-		} else {
-			unhintedConv := plain
-			if wantSkip := defaultSkipOriginal(request.Device, each.version); wantSkip != fallback.picks.skipOriginal {
-				unhintedPicks := fallback.picks
-				unhintedPicks.skipOriginal = wantSkip
-				unhintedConv, err = cut.under(request.Device, each.version, each.copy, unhintedPicks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
-				if err != nil {
-					return false, err
-				}
-			}
-			if unhintedConv != nil {
-				q := audioDelivered(candidate{version: each.version, copy: each.copy, conversion: unhintedConv})
-				unhintedAudio = &q
-			}
+		} else if plain != nil {
+			q := audioDelivered(candidate{version: each.version, copy: each.copy, conversion: plain})
+			unhintedAudio = &q
 		}
 	}
 	switch {
