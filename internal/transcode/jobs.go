@@ -110,17 +110,29 @@ const waitTimeout = 90 * time.Second
 // live viewer delayed by a transient store failure.
 const reserveTimeout = 30 * time.Second
 
-// queuedLiveSQL is SQL true for a queued transcode_jobs row that has not timed
-// out: unreserved rows wait queueExpr seconds for a worker, while reserved rows
-// wait reserveExpr seconds for the playback's first media request (refreshed by
-// WatchFirst and live Reports).
-func queuedLiveSQL(alias, queueExpr, reserveExpr string) string {
-	p := ""
-	if alias != "" {
-		p = alias + "."
+// sqlPrefix returns alias followed by a dot, or empty when alias is empty.
+func sqlPrefix(alias string) string {
+	if alias == "" {
+		return ""
 	}
-	return `(` + p + `state = 'queued' AND ((NOT ` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + queueExpr + `))
-		OR (` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + reserveExpr + `))))`
+	return alias + "."
+}
+
+// liveJobSQL is SQL true for a transcode_jobs row that is either queued without
+// timing out (queueExpr seconds unreserved, reserveExpr seconds reserved,
+// refreshed by WatchFirst and live Reports) or running with an unexpired lease.
+func liveJobSQL(alias, queueExpr, reserveExpr string) string {
+	p := sqlPrefix(alias)
+	return `((` + p + `state = 'queued' AND ((NOT ` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + queueExpr + `))
+		OR (` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + reserveExpr + `))))
+		OR (` + p + `state = 'running' AND ` + p + `lease_expires_at > now()))`
+}
+
+// liveJobWindowSQL is SQL true when a transcode_jobs row's segment window
+// covers segment segExpr (within catchUpSegments past next_segment).
+func liveJobWindowSQL(alias, segExpr string) string {
+	p := sqlPrefix(alias)
+	return `(` + p + `start_segment <= ` + segExpr + ` AND ` + segExpr + ` < ` + p + `next_segment + ` + fmt.Sprint(catchUpSegments) + `)`
 }
 
 // expireQueued cancels queued jobs that reached queue waiting for a worker
@@ -207,11 +219,10 @@ func liveJobAtInfo(ctx context.Context, q interface {
 	var admitted []byte
 	err := q.QueryRow(ctx, `SELECT id, start_segment, admitted FROM transcode_jobs WHERE spec_hash = $1
 		AND NOT prepare
-		AND (`+queuedLiveSQL("", "$2", "$5")+`
-			OR (state = 'running' AND lease_expires_at > now()))
-		AND ($3 < 0 OR (start_segment <= $3 AND $3 < next_segment + $4))
+		AND `+liveJobSQL("", "$2", "$4")+`
+		AND ($3 < 0 OR `+liveJobWindowSQL("", "$3")+`)
 		ORDER BY helper ASC, id LIMIT 1`,
-		hash, queue.Seconds(), start, catchUpSegments, reserve.Seconds()).Scan(&id, &jobStart, &admitted)
+		hash, queue.Seconds(), start, reserve.Seconds()).Scan(&id, &jobStart, &admitted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, nil, false, nil
 	}
@@ -638,7 +649,7 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			var alreadyReplaced bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
 				WHERE replaces = $1
-					AND (`+queuedLiveSQL("", "$2", "$3")+` OR (state = 'running' AND lease_expires_at > now())))`,
+					AND `+liveJobSQL("", "$2", "$3")+`)`,
 				effectiveReplace.PlaySessionID, queue.Seconds(), reserve.Seconds()).Scan(&alreadyReplaced); err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
@@ -1127,10 +1138,13 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		}
 		var cost *float64
 		var spec, admittedRaw []byte
-		var queued bool
+		var queued, copied, whole bool
 		var memory, scratch int64
-		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, spec, memory, scratch, admitted
-			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec, &memory, &scratch, &admittedRaw)
+		var hash string
+		var version, jobStart int
+		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, spec, memory, scratch, admitted,
+				COALESCE((spec->>'Copy')::boolean, false), COALESCE(spec->>'Recode', '') <> '', spec_hash, output_version, start_segment
+			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec, &memory, &scratch, &admittedRaw, &copied, &whole, &hash, &version, &jobStart)
 		if err != nil || !queued {
 			return err
 		}
@@ -1138,32 +1152,16 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		if err != nil {
 			return err
 		}
-		var priced playback.Spec
-		class := ""
-		var decode playback.DecodeProfile
-		var gpuCost, restartGPUCost float64
-		if err := json.Unmarshal(spec, &priced); err == nil {
-			class = priced.CapacityClass()
-			decode = priced.GPUDecode
-			if decode != "" {
-				gpuCost = priced.GPUCost(decode)
-				restartGPUCost = priced.RestartGPUCost(decode)
-			}
-		}
-		var copied, whole bool
-		var hash string
-		var version, jobStart int
-		if err := tx.QueryRow(ctx, "SELECT COALESCE((spec->>'Copy')::boolean, false), COALESCE(spec->>'Recode', '') <> '', spec_hash, output_version, start_segment FROM transcode_jobs WHERE id = $1", job).Scan(&copied, &whole, &hash, &version, &jobStart); err != nil {
-			return err
-		}
 		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), Reserve: orDefault(j.ReserveTimeout, reserveTimeout), OutputVersion: version})
 		if err != nil {
 			return err
 		}
-		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{
+		wanted := capJob{
 			ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Start: jobStart, Memory: memory, Scratch: scratch,
-			Class: class, Decode: decode, GPUCost: gpuCost, RestartGPUCost: restartGPUCost, Admitted: unmarshalAdmittedBasis(admittedRaw),
-		}, true)
+			Admitted: unmarshalAdmittedBasis(admittedRaw),
+		}
+		wanted.applySpecJSON(spec)
+		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, wanted, true)
 		return err
 	})
 	if preempted {
@@ -1175,8 +1173,9 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 // capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
 func capOf(spec playback.Spec) (capJob, error) {
 	memory, scratch, err := spec.Price()
-	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch, Class: spec.CapacityClass(),
-		Decode: spec.GPUDecode, GPUCost: spec.GPUCost(spec.GPUDecode), RestartGPUCost: spec.RestartGPUCost(spec.GPUDecode)}, err
+	job := capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch}
+	job.applySpec(spec)
+	return job, err
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {
@@ -1255,9 +1254,9 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 		var foundAdmitted []byte
 		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment, admitted FROM transcode_jobs WHERE spec_hash = $1
 			AND NOT prepare
-			AND (`+queuedLiveSQL("", "$5", "$6")+` OR (state = 'running' AND lease_expires_at > now()))
-			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
-			ORDER BY helper ASC, reserved ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner, queue.Seconds(), reserve.Seconds()).Scan(&id, &foundState, &foundReserved, &foundStart, &foundAdmitted)
+			AND `+liveJobSQL("", "$4", "$5")+`
+			AND ($2 < 0 OR `+liveJobWindowSQL("", "$2")+`)
+			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds()).Scan(&id, &foundState, &foundReserved, &foundStart, &foundAdmitted)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1317,7 +1316,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			// would start again, stopping this start in its turn.
 			var live bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $2
-				AND (`+queuedLiveSQL("", "$3", "$4")+` OR (state = 'running' AND lease_expires_at > now())))`,
+				AND `+liveJobSQL("", "$3", "$4")+`)`,
 				hash, owner, queue.Seconds(), reserve.Seconds()).Scan(&live); err != nil {
 				return err
 			}

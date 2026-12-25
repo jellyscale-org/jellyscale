@@ -81,13 +81,13 @@ func (j *Jobs) HoldBack(ctx context.Context, left SupersededError) error {
 // one it started at.
 func (j *Jobs) wouldReplace(ctx context.Context, hash string, viewer Viewer, n int, unmade bool) (replaces bool, err error) {
 	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
-	live := `(` + queuedLiveSQL("", "$5", "$6") + ` OR (state = 'running' AND lease_expires_at > now()))`
+	live := liveJobSQL("", "$4", "$5")
 	err = db.Retry(ctx, j.Pool, func() error {
-		return j.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $4 AND NOT reserved
-				AND (NOT $7 OR next_segment <= start_segment) AND `+live+`)
+		return j.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $3 AND NOT reserved
+				AND (NOT $6 OR next_segment <= start_segment) AND `+live+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND NOT prepare AND `+live+`
-				AND start_segment <= $2 AND $2 < next_segment + $3)`,
-			hash, n, catchUpSegments, viewer.PlaySessionID, queue.Seconds(), reserve.Seconds(), unmade).Scan(&replaces)
+				AND `+liveJobWindowSQL("", "$2")+`)`,
+			hash, n, viewer.PlaySessionID, queue.Seconds(), reserve.Seconds(), unmade).Scan(&replaces)
 	})
 	return replaces, err
 }

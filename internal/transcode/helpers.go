@@ -53,8 +53,7 @@ func (w *Worker) helpBelow() float64 {
 
 // live is SQL for a job someone is working on or has yet to claim.
 func live(j string) string {
-	return `(` + queuedLiveSQL(j, fmt.Sprint(queueTimeout.Seconds()), fmt.Sprint(reserveTimeout.Seconds())) + `
-		OR ` + j + `.state = 'running' AND ` + j + `.lease_expires_at > now())`
+	return liveJobSQL(j, fmt.Sprint(queueTimeout.Seconds()), fmt.Sprint(reserveTimeout.Seconds()))
 }
 
 // askForHelp is startHelper for a job that runs under HelpBelow: it says why none was asked for or none could be, in a
