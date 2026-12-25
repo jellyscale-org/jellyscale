@@ -1401,4 +1401,49 @@ func TestThreeTrackHintPrefersBetterMatchingDefaultOverOriginal(t *testing.T) {
 			t.Fatalf("audio = %+v, want default por track 0 in-stream", started.Audio)
 		}
 	})
+
+	t.Run("capped HLS copy skips unplayable default and keeps playable jpn original", func(t *testing.T) {
+		pool := ownPlaybackPool(t)
+		seedWorker(t, pool)
+		ctx := context.Background()
+		porAAC := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, BitRate: 192_000, SampleRate: 48000, Language: "por", Default: true, Original: &isDub}
+		porBRUnrated := media.Track{Index: 2, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 0, SampleRate: 48000, Language: "por-BR", Original: &isDub}
+		jpnAC3 := media.Track{Index: 3, Kind: "audio", Codec: "ac3", Channels: 6, BitRate: 192_000, SampleRate: 48000, Language: "jpn", Original: &isOrig}
+		title, versions := seedFilm(t, pool, hd, porAAC, porBRUnrated, jpnAC3)
+		if _, err := pool.Exec(ctx, `UPDATE readings SET peak_bps = 7500000, video_peak_bps = 6968000, init_bytes = 100, peak_exact = true`); err != nil {
+			t.Fatal(err)
+		}
+		var jpnID string
+		for _, tr := range versions[0].Tracks {
+			if tr.Kind == "audio" && tr.Language == "jpn" {
+				jpnID = tr.ID
+			}
+		}
+		// AC3-only HLS player: unrated por-BR exceeds the cap (copied == nil),
+		// por AAC converts to undeclared AAC (soundPlays == false), so Play must
+		// keep the playable rated Japanese AC3 original.
+		copyDevice := Device{
+			Delivery: []string{"hls"},
+			Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+			Audio:    []AudioCapability{{Codec: "ac3", MaxChannels: 6}},
+		}
+		service := explainService(pool)
+		who := seedViewer(t, pool)
+		started, err := service.Start(ctx, who, Request{
+			TitleID:                title,
+			Versions:               versions,
+			Device:                 copyDevice,
+			MaxBitrate:             8_950_000,
+			PreferredAudioLanguage: "por-BR",
+		})
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		if started.Delivery != "hls" || started.SelectedAudioTrackID != jpnID {
+			t.Fatalf("got delivery=%q selected=%q, want hls with original jpn %q", started.Delivery, started.SelectedAudioTrackID, jpnID)
+		}
+		if len(started.Audio) < 3 || started.Audio[2].Delivery != "in-stream" {
+			t.Fatalf("audio = %+v, want original jpn track 2 in-stream", started.Audio)
+		}
+	})
 }

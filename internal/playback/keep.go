@@ -195,7 +195,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 				if err != nil {
 					return false, err
 				}
-				if defConv != nil && (copied == nil || defConv.soundPlays(request.Device)) {
+				if defConv != nil && defConv.soundPlays(request.Device) {
 					defFallback.hintAudio = audioTrackMatchesHint(each.version, defConv.soundID, request.PreferredAudioLanguage)
 					hinted, copied = defFallback, defConv
 					defTried = true
