@@ -46,9 +46,10 @@ func picksFor(request Request, version collection.Version) (trackPicks, bool) {
 // On a player that cannot choose audio inside a file, skip the original only
 // when the container's default track itself matches and can play in-file. On a
 // player that can choose audio inside a file, skip the original when the best
-// matching non-special in-file track is not the original itself, including when
-// that track needs audio conversion over HLS or keeps the file default without
-// forcing a conversion.
+// matching non-special in-file track (preferring tracks playable in-file over
+// unplayable ones) is not the original itself, including when that track needs
+// audio conversion over HLS or keeps the file default without forcing a
+// conversion.
 func preferredAudioSkipsOriginal(device Device, version collection.Version, orig collection.Track, wanted string) bool {
 	if wanted == "" {
 		return false
@@ -63,7 +64,7 @@ func preferredAudioSkipsOriginal(device Device, version collection.Version, orig
 		}
 		return !device.cannot(version.ID, played.ID) && device.playsAudio(played)
 	}
-	best, bestPriority := -1, 0
+	best, bestPriority, bestPlayable := -1, 0, false
 	for index, track := range version.Tracks {
 		if track.Kind != "audio" || track.Beside || specialSound(track) {
 			continue
@@ -72,8 +73,9 @@ func preferredAudioSkipsOriginal(device Device, version collection.Version, orig
 		if !matches {
 			continue
 		}
-		if best < 0 || priority < bestPriority {
-			best, bestPriority = index, priority
+		playable := !device.cannot(version.ID, track.ID) && device.playsAudio(track)
+		if best < 0 || (playable && !bestPlayable) || (playable == bestPlayable && priority < bestPriority) {
+			best, bestPriority, bestPlayable = index, priority, playable
 		}
 	}
 	return best >= 0 && version.Tracks[best].ID != orig.ID
@@ -312,7 +314,7 @@ func softPicksConverted(request Request, each *candidate) {
 }
 
 func preferredConvertedAudio(device Device, version collection.Version, wanted string) (collection.Track, bool) {
-	best, bestPriority := -1, 0
+	best, bestPriority, bestPlayable := -1, 0, false
 	for index, track := range version.Tracks {
 		if track.Kind != "audio" || specialSound(track) || track.Beside {
 			continue
@@ -321,8 +323,9 @@ func preferredConvertedAudio(device Device, version collection.Version, wanted s
 		if !matches || device.cannot(version.ID, track.ID) {
 			continue
 		}
-		if best < 0 || priority < bestPriority {
-			best, bestPriority = index, priority
+		playable := device.playsOverHLS(track)
+		if best < 0 || priority < bestPriority || (priority == bestPriority && playable && !bestPlayable) {
+			best, bestPriority, bestPlayable = index, priority, playable
 		}
 	}
 	if best < 0 {

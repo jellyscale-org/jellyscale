@@ -695,3 +695,170 @@ func TestOriginalHintOnDefaultOnlyAndUnplayableTracks(t *testing.T) {
 		}
 	})
 }
+
+func TestPreferredAudioHintNeverTurnsPlayableFilmIntoRefusal(t *testing.T) {
+	engAC3Fixture := func() (Request, collection.Version, collection.Copy) {
+		request, version, found := originalFixture()
+		version.Tracks[0].Codec, version.Tracks[0].Channels = "ac3", 6
+		found.Reading.Tracks[0].Codec, found.Reading.Tracks[0].Channels = "ac3", 6
+		request.PreferredAudioLanguage = "eng"
+		return request, version, found
+	}
+
+	t.Run("file-only with jpn AAC original uncapped and capped stays Direct Play", func(t *testing.T) {
+		for _, capRate := range []int64{0, 20_000_000} {
+			request, version, found := engAC3Fixture()
+			request.Device.Delivery = []string{"file"}
+			request.MaxBitrate = capRate
+			each := assess(request, version, []collection.Copy{found})
+			if each.refusal != "" {
+				t.Fatalf("cap=%d refusal = %q, want empty (Direct Play)", capRate, each.refusal)
+			}
+			originalDefault(request, &each)
+			softPicks(request, &each)
+			if each.hintAudio {
+				t.Fatalf("cap=%d hintAudio = true, want false (hint unmet)", capRate)
+			}
+			if started := answer(request, each, nil, 0); started.SelectedAudioTrackID != "list.1" {
+				t.Fatalf("cap=%d SelectedAudioTrackID = %q, want original list.1", capRate, started.SelectedAudioTrackID)
+			}
+		}
+	})
+
+	t.Run("AV1 under data cap keeps Direct Play on jpn AAC original", func(t *testing.T) {
+		request, version, found := engAC3Fixture()
+		request.Device.Video = []VideoCapability{{Codec: "av1", Profiles: []string{"main"}, MaxLevel: 31, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}}
+		found.Reading.Picture = &media.Picture{Codec: "av1", Profile: "Main", Level: 8, Width: 1280, Height: 720, FrameRate: 24}
+		request.MaxBitrate = 20_000_000
+		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != "" {
+			t.Fatalf("AV1 capped refusal = %q, want empty (Direct Play)", each.refusal)
+		}
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.hintAudio || each.picks.audio.ID != "list.1" {
+			t.Fatalf("got hintAudio=%v pick=%q, want {false, list.1}", each.hintAudio, each.picks.audio.ID)
+		}
+	})
+
+	t.Run("AV1 file-only keeps Direct Play on jpn AAC original", func(t *testing.T) {
+		request, version, found := engAC3Fixture()
+		request.Device.Delivery = []string{"file"}
+		request.Device.Video = []VideoCapability{{Codec: "av1", Profiles: []string{"main"}, MaxLevel: 31, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}}
+		found.Reading.Picture = &media.Picture{Codec: "av1", Profile: "Main", Level: 8, Width: 1280, Height: 720, FrameRate: 24}
+		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != "" {
+			t.Fatalf("AV1 file-only refusal = %q, want empty (Direct Play)", each.refusal)
+		}
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.hintAudio || each.picks.audio.ID != "list.1" {
+			t.Fatalf("got hintAudio=%v pick=%q, want {false, list.1}", each.hintAudio, each.picks.audio.ID)
+		}
+	})
+
+	t.Run("uncopyable video keeps Direct Play on jpn AAC original", func(t *testing.T) {
+		request, version, found := engAC3Fixture()
+		found.Keyframes = nil
+		found.VideoEndTicks = 0
+		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != "" {
+			t.Fatalf("uncopyable video refusal = %q, want empty (Direct Play)", each.refusal)
+		}
+		originalDefault(request, &each)
+		softPicks(request, &each)
+		if each.hintAudio || each.picks.audio.ID != "list.1" {
+			t.Fatalf("got hintAudio=%v pick=%q, want {false, list.1}", each.hintAudio, each.picks.audio.ID)
+		}
+	})
+
+	t.Run("eng AAC marked original plays as-is without refusal or HLS conversion", func(t *testing.T) {
+		for _, delivery := range [][]string{{"file"}, {"file", "hls"}} {
+			request, version, found := engAC3Fixture()
+			request.Device.Delivery = delivery
+			version.Tracks[1].Language = "eng"
+			found.Reading.Tracks[1].Language = "eng"
+			each := assess(request, version, []collection.Copy{found})
+			if each.refusal != "" {
+				t.Fatalf("delivery=%v refusal = %q, want empty (Direct Play)", delivery, each.refusal)
+			}
+			originalDefault(request, &each)
+			softPicks(request, &each)
+			if !each.hintAudio || each.picks.audio.ID != "list.1" {
+				t.Fatalf("delivery=%v got hintAudio=%v pick=%q, want {true, list.1}", delivery, each.hintAudio, each.picks.audio.ID)
+			}
+			started := answer(request, each, nil, 0)
+			if started.SelectedAudioTrackID != "list.1" {
+				t.Fatalf("delivery=%v SelectedAudioTrackID = %q, want list.1", delivery, started.SelectedAudioTrackID)
+			}
+		}
+	})
+
+	t.Run("playable eng AAC alternate beats unplayable eng AC3 default", func(t *testing.T) {
+		isDub := false
+		for _, tc := range []struct {
+			name     string
+			delivery []string
+			noOrig   bool
+		}{
+			{"file-only with jpn original", []string{"file"}, false},
+			{"file+hls with jpn original", []string{"file", "hls"}, false},
+			{"file+hls without original", []string{"file", "hls"}, true},
+			{"file-only without original", []string{"file"}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				request, version, found := engAC3Fixture()
+				request.Device.Delivery = tc.delivery
+				if tc.noOrig {
+					version.Tracks[1].Original, found.Reading.Tracks[1].Original = &isDub, &isDub
+				}
+				version.Tracks = append(version.Tracks, collection.Track{
+					ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Original: &isDub, OriginalSource: "file",
+				})
+				found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+					Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Original: &isDub,
+				})
+				each := assess(request, version, []collection.Copy{found})
+				if each.refusal != "" {
+					t.Fatalf("refusal = %q, want empty (Direct Play)", each.refusal)
+				}
+				originalDefault(request, &each)
+				softPicks(request, &each)
+				if !each.hintAudio || each.picks.audio.ID != "list.3" {
+					t.Fatalf("got hintAudio=%v pick=%q, want {true, list.3}", each.hintAudio, each.picks.audio.ID)
+				}
+				if started := answer(request, each, nil, 0); started.SelectedAudioTrackID != "list.3" {
+					t.Fatalf("SelectedAudioTrackID = %q, want list.3", started.SelectedAudioTrackID)
+				}
+			})
+		}
+	})
+
+	t.Run("eng AAC beats eng AC3 on converted HLS playback", func(t *testing.T) {
+		isDub := false
+		request, version, found := engAC3Fixture()
+		version.Tracks = append(version.Tracks, collection.Track{
+			ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Original: &isDub, OriginalSource: "file",
+		})
+		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+			Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Original: &isDub,
+		})
+		each := assess(request, version, []collection.Copy{found})
+		each.refusal = ""
+		softPicksConverted(request, &each)
+		if !each.hintAudio || each.picks.audio.ID != "list.3" {
+			t.Fatalf("softPicksConverted got hintAudio=%v pick=%q, want {true, list.3}", each.hintAudio, each.picks.audio.ID)
+		}
+	})
+
+	t.Run("explicit unplayable audioTrackId still refuses on file-only player", func(t *testing.T) {
+		request, version, found := engAC3Fixture()
+		request.Device.Delivery = []string{"file"}
+		explicit := "list.0"
+		request.AudioTrackID = &explicit
+		each := assess(request, version, []collection.Copy{found})
+		if each.refusal != DeviceCannotPlay {
+			t.Fatalf("explicit unplayable pick refusal = %q, want %q", each.refusal, DeviceCannotPlay)
+		}
+	})
+}
