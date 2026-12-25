@@ -19,20 +19,12 @@ const (
 // changes do not invalidate muxed or video outputs.
 const AudioOutputVersion = 1
 
-// Audio-only reference-core prices and sample rate used for alignment checks.
+// Audio-only reference-core prices and default sample rate used for alignment checks.
 const (
 	AudioCopyCost   = 0.02
 	AudioEncodeCost = 0.05
 	audioSampleRate = 48000
 )
-
-// KindOutputVersion returns the output compatibility version for kind.
-func KindOutputVersion(kind string) int {
-	if kind == RenditionAudio {
-		return AudioOutputVersion
-	}
-	return OutputVersion
-}
 
 // AudioParams describes the caller-supplied inputs for an independent audio
 // rendition spec.
@@ -98,12 +90,16 @@ func NewAudioSpec(item string, p AudioParams, source Source) (Spec, error) {
 	return out, nil
 }
 
-// AudioFrameSamples returns the nominal frame duration in samples at 48 kHz
-// for codec, used to bound audio-copy alignment checks.
+// AudioFrameSamples returns the nominal frame duration in samples for codec,
+// used to bound audio-copy alignment checks.
 func AudioFrameSamples(codec string) int64 {
 	switch strings.ToLower(codec) {
 	case "ac3", "eac3":
 		return 1536
+	case "mp3":
+		return 1152
+	case "flac":
+		return 4096
 	case "opus":
 		return 960
 	case "aac":
@@ -114,20 +110,15 @@ func AudioFrameSamples(codec string) int64 {
 }
 
 // AudioCopyAligned reports whether a copied audio stream starting at
-// audioStart is within one audio frame of videoStart (in seconds). Tracks
-// outside this bound must stay muxed rather than re-encoding away fidelity.
-func AudioCopyAligned(audioStart, videoStart float64, codec string) bool {
-	limit := float64(AudioFrameSamples(codec)) / audioSampleRate
-	return math.Abs(audioStart-videoStart) <= limit+1e-6
-}
-
-// AudioOutputVersion returns the compatibility version slot used to hash this
-// audio-only spec.
-func (s Spec) AudioOutputVersion() int {
-	if s.AudioVersion > 0 {
-		return s.AudioVersion
+// audioStart is within one audio frame of videoStart (in seconds) at
+// sampleRate (falling back to 48 kHz when unknown). Tracks outside this bound
+// must stay muxed rather than re-encoding away fidelity.
+func AudioCopyAligned(audioStart, videoStart float64, codec string, sampleRate int) bool {
+	if sampleRate <= 0 {
+		sampleRate = audioSampleRate
 	}
-	return AudioOutputVersion
+	limit := float64(AudioFrameSamples(codec)) / float64(sampleRate)
+	return math.Abs(audioStart-videoStart) <= limit+1e-6
 }
 
 func (s Spec) audioCodec() (codec string, channels int) {
@@ -148,11 +139,11 @@ func (s Spec) audioHash() string {
 	var text string
 	if s.AudioCopy != "" {
 		text = fmt.Sprintf("av%d|audio|%s|%s|a%d|seg%d|acopy%s",
-			s.AudioOutputVersion(), s.Source, s.ETag, s.AudioIndex, SegmentSeconds, s.AudioCopy)
+			AudioOutputVersion, s.Source, s.ETag, s.AudioIndex, SegmentSeconds, s.AudioCopy)
 	} else {
 		codec, channels := s.audioCodec()
 		text = fmt.Sprintf("av%d|audio|%s|%s|a%d|seg%d|aenc%s%d|ab%d",
-			s.AudioOutputVersion(), s.Source, s.ETag, s.AudioIndex, SegmentSeconds, codec, channels, s.AudioBitrate)
+			AudioOutputVersion, s.Source, s.ETag, s.AudioIndex, SegmentSeconds, codec, channels, s.AudioBitrate)
 	}
 	sum := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", sum[:16])

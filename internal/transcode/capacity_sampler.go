@@ -480,7 +480,7 @@ func (w *Worker) confirm(s learnSample) {
 	var jobs []learnJob
 	var cpu, film, work float64
 	for _, job := range s.Jobs {
-		if !job.Copy {
+		if !job.Copy && !job.Audio {
 			jobs = append(jobs, job)
 			cpu, film, work = cpu+job.CPU, film+job.Film, work+job.Price*job.Film
 		}
@@ -521,7 +521,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	w.liveMu.Lock()
 	for id, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
-		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional, Class: job.class})
+		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Audio: job.audio, Fallback: job.fallback, Provisional: job.provisional, Class: job.class})
 		jobPIDs = append(jobPIDs, pid)
 		films = append(films, job.progress.filmSeconds())
 		ids = append(ids, id)
@@ -683,7 +683,7 @@ func (w *Worker) classFigures() map[string]float64 {
 func (w *Worker) observeClass(s learnSample) {
 	class := ""
 	for _, job := range s.Jobs {
-		if job.Copy {
+		if job.Copy || job.Audio {
 			continue
 		}
 		if job.Class == "" || (class != "" && job.Class != class) {

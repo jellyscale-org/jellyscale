@@ -366,6 +366,11 @@ type capJob struct {
 	Shared bool
 	// Kind is the rendition kind recorded in transcode_jobs.kind.
 	Kind string
+	// Owner is the job row's play session, Replaces the session it replaced,
+	// and ViewerKey identifies its user and device when a viewer row exists.
+	Owner     string
+	Replaces  string
+	ViewerKey string
 	// HashMismatch is true when spec decoded cleanly into playback.Spec but its
 	// recomputed Spec.Hash() differs from the stored spec_hash, so this worker
 	// must leave the row untouched for a build that understands it.
@@ -479,7 +484,9 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6 AND ($8 = '' OR w.play_session_id <> $8)),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted, kind
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted, kind,
+			owner, COALESCE(replaces, ''),
+			COALESCE((SELECT v.user_id::text || ':' || v.device_id FROM transcode_viewers v WHERE v.play_session_id = transcode_jobs.owner ORDER BY v.last_seen_at DESC LIMIT 1), '')
 		FROM transcode_jobs WHERE output_version = $1
 			AND kind = ANY($10)
 			AND `+liveJobSQL("", "$2", "$7")+`
@@ -494,7 +501,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -831,10 +838,23 @@ func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
 	return l.checkRoomWith(worker, r, job, true)
 }
 
+// sameViewerAudio reports whether running is an independent audio job belonging
+// to the same viewer as queued, so a replacement video waiver at claim ignores
+// it just as admission's viewerJobs filter does.
+func sameViewerAudio(running, queued capJob) bool {
+	if !running.Audio {
+		return false
+	}
+	if running.Owner != "" && (running.Owner == queued.Owner || (queued.Replaces != "" && running.Owner == queued.Replaces)) {
+		return true
+	}
+	return running.ViewerKey != "" && running.ViewerKey == queued.ViewerKey
+}
+
 func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver bool) fitCheck {
 	n := l.byID[worker]
 	empty := r.used <= coresSlack
-	loaded := r.busy > r.copies
+	loaded := r.busy > r.copies+r.audio
 	useWaiver := waiver && l.waiverAppliesFor(r.used, job)
 	need := l.realNeed(worker, job)
 	if useWaiver {
@@ -855,7 +875,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 
 // headroom is the cores left under what the worker is held to for job.
 func (l *ledger) headroom(worker string, job capJob) float64 {
-	return l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker]) - l.used[worker]
+	return l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker]+l.audio[worker]) - l.used[worker]
 }
 
 // limit is how far the worker's cores may be filled for job: the figure it is held against (admits), and, in a cautious
@@ -874,7 +894,7 @@ func (l *ledger) limitWith(worker string, job capJob, empty, loaded, useWaiver b
 	}
 	n := l.byID[worker]
 	figure := n.admits(job.Class)
-	if hold := n.Classes[unconfirmedKey]; hold > 0 && l.cautious && loaded && !job.Copy {
+	if hold := n.Classes[unconfirmedKey]; hold > 0 && l.cautious && loaded && !job.Copy && !job.Audio {
 		figure = min(figure, hold)
 	}
 	return figure

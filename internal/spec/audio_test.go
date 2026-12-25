@@ -92,32 +92,19 @@ func TestAudioOutputVersionSlotIsIndependentOfMuxed(t *testing.T) {
 	if OutputVersion != 19 {
 		t.Fatalf("OutputVersion = %d, want 19 unchanged", OutputVersion)
 	}
-	if got := KindOutputVersion(RenditionMuxed); got != OutputVersion {
-		t.Errorf("KindOutputVersion(muxed) = %d, want %d", got, OutputVersion)
-	}
-	if got := KindOutputVersion(RenditionAudio); got != AudioOutputVersion {
-		t.Errorf("KindOutputVersion(audio) = %d, want %d", got, AudioOutputVersion)
+	if AudioOutputVersion < 1 {
+		t.Fatalf("AudioOutputVersion = %d, want >= 1", AudioOutputVersion)
 	}
 
 	muxed := Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}
-	muxedWithAudioVer := muxed
-	muxedWithAudioVer.AudioVersion = AudioOutputVersion + 1
 	const wantMuxed = "af74e6a395c018424cf5de9fd69e851a"
 	if got := muxed.Hash(); got != wantMuxed {
 		t.Fatalf("muxed hash = %s, want %s", got, wantMuxed)
 	}
-	if got := muxedWithAudioVer.Hash(); got != wantMuxed {
-		t.Fatalf("AudioVersion changed muxed hash: %s vs %s", got, wantMuxed)
-	}
 
-	audioV1 := Spec{Source: "s", ETag: "e", AudioIndex: 1, AudioBitrate: 128_000, AudioOnly: true}
-	audioV2 := audioV1
-	audioV2.AudioVersion = AudioOutputVersion + 1
-	if audioV1.Hash() == audioV2.Hash() {
-		t.Fatalf("bumping AudioVersion did not change audio hash: %s", audioV1.Hash())
-	}
-	if audioV1.Hash() == muxed.Hash() {
-		t.Fatalf("audio hash collided with muxed hash: %s", audioV1.Hash())
+	audio := Spec{Source: "s", ETag: "e", AudioIndex: 1, AudioBitrate: 128_000, AudioOnly: true}
+	if audio.Hash() == muxed.Hash() {
+		t.Fatalf("audio hash collided with muxed hash: %s", audio.Hash())
 	}
 }
 
@@ -156,8 +143,8 @@ func TestNewAudioSpecAndPricing(t *testing.T) {
 	if copied.Cost() != AudioCopyCost {
 		t.Errorf("copied audio cost = %v, want %v", copied.Cost(), AudioCopyCost)
 	}
-	if copied.CapacityClass() != "" || !copied.Provisional() {
-		t.Errorf("audio job must not teach video capacity: class=%q provisional=%v", copied.CapacityClass(), copied.Provisional())
+	if copied.CapacityClass() != "" || copied.Provisional() {
+		t.Errorf("audio job must leave CapacityClass empty and Provisional false: class=%q provisional=%v", copied.CapacityClass(), copied.Provisional())
 	}
 	mem, scratch, err := copied.Price()
 	if err != nil || mem != LightMemory || scratch <= 0 {
@@ -210,19 +197,29 @@ func TestAudioCopyAligned(t *testing.T) {
 	aacFrame := float64(1024) / 48000
 	eac3Frame := float64(1536) / 48000
 
-	if !AudioCopyAligned(7.050, 7.049, "aac") {
+	if !AudioCopyAligned(7.050, 7.049, "aac", 48000) {
 		t.Error("1 ms AAC offset should be aligned")
 	}
-	if !AudioCopyAligned(7.049+aacFrame, 7.049, "aac") {
+	if !AudioCopyAligned(7.049+aacFrame, 7.049, "aac", 48000) {
 		t.Error("exactly 1 AAC frame offset should be aligned")
 	}
-	if AudioCopyAligned(7.049+aacFrame+0.001, 7.049, "aac") {
+	if AudioCopyAligned(7.049+aacFrame+0.001, 7.049, "aac", 48000) {
 		t.Error("more than 1 AAC frame offset must not be aligned")
 	}
-	if AudioCopyAligned(7.508, 7.049, "eac3") {
+	if AudioCopyAligned(7.508, 7.049, "eac3", 48000) {
 		t.Error("459 ms late E-AC-3 offset must not be aligned")
 	}
-	if !AudioCopyAligned(7.049+eac3Frame-0.001, 7.049, "eac3") {
+	if !AudioCopyAligned(7.049+eac3Frame-0.001, 7.049, "eac3", 48000) {
 		t.Error("offset under 1 E-AC-3 frame should be aligned")
+	}
+	// Sample-rate and codec-specific frame sizes (44.1 kHz AAC, MP3, FLAC).
+	if !AudioCopyAligned(-0.023220, 0, "aac", 44100) {
+		t.Error("1-frame early 44.1 kHz AAC should be aligned")
+	}
+	if !AudioCopyAligned(-0.023, 0, "mp3", 48000) {
+		t.Error("23 ms early 48 kHz MP3 (24 ms frame) should be aligned")
+	}
+	if !AudioCopyAligned(-0.085, 0, "flac", 48000) {
+		t.Error("85 ms early 48 kHz FLAC (85.3 ms frame) should be aligned")
 	}
 }

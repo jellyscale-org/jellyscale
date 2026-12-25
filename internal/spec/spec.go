@@ -151,10 +151,6 @@ type Spec struct {
 	// timeline-aligned grid. Its hash ignores video and subtitle fields and
 	// uses its own output compatibility version slot (AudioOutputVersion).
 	AudioOnly bool `json:",omitempty"`
-	// AudioVersion overrides AudioOutputVersion for an AudioOnly spec when > 0,
-	// allowing independent audio compatibility versioning without changing
-	// muxed OutputVersion. Ignored for muxed specs.
-	AudioVersion int `json:",omitempty"`
 }
 
 // Per-encoder preset and CRF values for prepared renditions, which no viewer waits on.
@@ -314,7 +310,7 @@ func (s Spec) SoundBitrate() int64 {
 // Provisional says a job's price is a guess rather than a measurement, so a
 // sample of its speed must not teach a worker what it holds.
 func (s Spec) Provisional() bool {
-	if s.AudioOnly || s.HDRReencode() {
+	if s.HDRReencode() {
 		return true
 	}
 	return s.SourceCodec != "" && s.SourceCodec != "h264" && s.SourceCodec != "hevc"

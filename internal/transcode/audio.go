@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"jellyscale/internal/mediatool"
@@ -32,39 +33,47 @@ const (
 // as an independent rendition without re-encoding away fidelity.
 var ErrAudioCopyMisaligned = errors.New("copied audio is not aligned with the video start")
 
-// audioStartTime probes the first packet presentation timestamp (in seconds)
-// of audio stream index.
-func audioStartTime(ctx context.Context, input string, index int, before ...string) (float64, error) {
+// audioStartAndRate probes the first packet presentation timestamp (in seconds)
+// and sample rate of audio stream index.
+func audioStartAndRate(ctx context.Context, input string, index int, before ...string) (start float64, sampleRate int, err error) {
 	out, err := ffprobe(ctx, slices.Concat(before, []string{
 		"-select_streams", strconv.Itoa(index),
 		"-read_intervals", "%+#1",
-		"-show_entries", "packet=pts_time",
+		"-show_entries", "stream=sample_rate:packet=pts_time",
 		"-of", "json", input,
 	})...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var parsed struct {
+		Streams []struct {
+			SampleRate string `json:"sample_rate"`
+		} `json:"streams"`
 		Packets []struct {
 			PTS string `json:"pts_time"`
 		} `json:"packets"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		return 0, fmt.Errorf("reading audio start time: %w", err)
+		return 0, 0, fmt.Errorf("reading audio start time: %w", err)
 	}
 	if len(parsed.Packets) == 0 {
-		return 0, fmt.Errorf("audio stream %d has no packets", index)
+		return 0, 0, fmt.Errorf("audio stream %d has no packets", index)
 	}
-	start, err := strconv.ParseFloat(parsed.Packets[0].PTS, 64)
+	start, err = strconv.ParseFloat(parsed.Packets[0].PTS, 64)
 	if err != nil {
-		return 0, fmt.Errorf("parsing audio start time %q: %w", parsed.Packets[0].PTS, err)
+		return 0, 0, fmt.Errorf("parsing audio start time %q: %w", parsed.Packets[0].PTS, err)
 	}
-	return start, nil
+	if len(parsed.Streams) > 0 && parsed.Streams[0].SampleRate != "" {
+		sampleRate, _ = strconv.Atoi(parsed.Streams[0].SampleRate)
+	}
+	return start, sampleRate, nil
 }
 
 // audioRestartPlan computes the seek position, warm-up first_pts anchor, and
 // packet-drop threshold (in samples on the output encoder grid) for a
-// re-encoded audio-only run starting at segment start.
+// re-encoded audio-only run starting at segment start. The cut threshold is
+// computed on whole samples so microsecond-rounded video_start values (such as
+// 1/24 s = 0.041667) do not jump a frame boundary.
 func audioRestartPlan(base, videoStart float64, frameSamples, seekShift int64, cut float64) (seek float64, warmPts, first int64) {
 	originSamples := int64(math.Round(videoStart * audioRate))
 	phase := float64(originSamples) - base*audioRate
@@ -73,8 +82,27 @@ func audioRestartPlan(base, videoStart float64, frameSamples, seekShift int64, c
 	warmFrame := max(int64(math.Floor((cutRel*audioRate-phase)/frame+1e-9))-warmupFrames, int64(math.Ceil(-phase/frame)))
 	seek = (float64(warmFrame)*frame + phase + float64(seekShift)) / audioRate
 	warmPts = warmFrame*frameSamples + originSamples
-	first = int64(math.Ceil((cutRel*audioRate-phase)/frame-1e-6))*frameSamples + originSamples
+	first = int64(math.Ceil((cutRel*audioRate-phase+float64(seekShift)-0.5)/frame))*frameSamples - seekShift + originSamples
 	return seek, warmPts, first
+}
+
+// truncatedAudioStderr reports whether ffmpeg stderr indicates the source
+// container ended prematurely or hit a read error even when ffmpeg exited 0
+// after apad padded the tail with silence.
+func truncatedAudioStderr(stderr string) bool {
+	for _, marker := range []string{
+		"File ended prematurely",
+		"Stream ends prematurely",
+		"Truncated packet",
+		"Partial file",
+		"Input/output error",
+		"End of file",
+	} {
+		if strings.Contains(stderr, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // AudioCommand builds the ffmpeg command that writes a single fragmented MP4
@@ -103,12 +131,12 @@ func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout 
 		}
 	}
 	if copied {
-		audioStart, err := audioStartTime(ctx, input, spec.AudioIndex, confined...)
+		audioStart, sampleRate, err := audioStartAndRate(ctx, input, spec.AudioIndex, confined...)
 		if err != nil {
 			return nil, err
 		}
-		if !playback.AudioCopyAligned(audioStart, videoStart, spec.AudioCopy) {
-			return nil, fmt.Errorf("%w: audio starts at %.3fs, video starts at %.3fs (%s)", ErrAudioCopyMisaligned, audioStart, videoStart, spec.AudioCopy)
+		if !playback.AudioCopyAligned(audioStart, videoStart, spec.AudioCopy, sampleRate) {
+			return nil, fmt.Errorf("%w: audio starts at %.3fs, video starts at %.3fs (%s @ %dHz)", ErrAudioCopyMisaligned, audioStart, videoStart, spec.AudioCopy, sampleRate)
 		}
 	}
 
@@ -165,6 +193,12 @@ func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout 
 	return mediatool.Command(ctx, "ffmpeg", args...), nil
 }
 
+type audioRunResult struct {
+	tail        *audioTail
+	coalesceErr error
+	ffmpegErr   error
+}
+
 // encodeAudio produces an independent audio-only rendition aligned to the
 // video's deterministic start and shared Layout boundaries.
 func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
@@ -194,7 +228,6 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	read := &readWatch{}
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
-		ended = filesOwn(ended, read.failure(), w.Scratch)
 	}()
 	input, closeInput, err := store.InputWatched(ctx, films, source.Key, source.Size, source.ETag, read.fail, read)
 	if err != nil {
@@ -231,30 +264,31 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	}
 	job.progress.setPID(cmd.Process.Pid)
 
-	coalesceDone := make(chan error, 1)
-	exited := make(chan error, 1)
+	// One goroutine runs coalesce then cmd.Wait and delivers a single result so
+	// cancel/exit races cannot deadlock on nil-ed channels.
+	done := make(chan audioRunResult, 1)
 	go func() {
-		err := coalesceAudioDir(stdout, dir, layout, videoStart, job.Start, func(filmSec float64) {
+		tail, coalesceErr := coalesceAudioDir(stdout, dir, layout, videoStart, job.Start, func(filmSec float64) {
 			job.progress.addFilm(filmSec)
 		})
-		if err != nil {
+		if coalesceErr != nil {
 			// Drain stdout instead of closing early so a consumer error never
 			// sends SIGPIPE/EPIPE to ffmpeg before Wait collects its status.
 			_, _ = io.Copy(io.Discard, stdout)
 		}
-		coalesceDone <- err
-		// Wait only after the coalescer finishes reading stdout, since cmd.Wait
-		// closes the StdoutPipe read end.
 		werr := cmd.Wait()
 		job.progress.setPID(0)
-		exited <- werr
+		done <- audioRunResult{tail: tail, coalesceErr: coalesceErr, ffmpegErr: werr}
 	}()
 
+	finished := false
 	stop := func(reason string, attrs ...any) {
 		log.Info("stopping audio ffmpeg", append([]any{"reason", reason}, attrs...)...)
-		cmd.Process.Kill() //nolint:errcheck
-		<-coalesceDone
-		<-exited
+		if !finished {
+			cmd.Process.Kill() //nolint:errcheck
+			<-done
+			finished = true
+		}
 	}
 
 	next := job.Start
@@ -265,14 +299,13 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	freed := false
 	waiting := false
 	progressed, progressAt := next, time.Now()
-	var ffmpegDone bool
-	var ffmpegErr error
-	var coalesceDoneFlag bool
-	var coalesceErr error
 
 	upload := func(final bool) (caughtUp bool, err error) {
 		for {
 			job.lease.turn()
+			if cut := read.failure(); cut != nil {
+				return false, fromStore(source.StoreURI, cut)
+			}
 			if next >= layout.Count() {
 				return false, nil
 			}
@@ -286,6 +319,9 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			if err := keptFile(name, "moof", "mdat"); err != nil {
 				return false, err
 			}
+			if cut := read.failure(); cut != nil {
+				return false, fromStore(source.StoreURI, cut)
+			}
 			if err := w.upload(ctx, job, next, name); err != nil {
 				return false, err
 			}
@@ -298,12 +334,19 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 		}
 	}
 
+	atLimit := func() bool {
+		if next >= limit {
+			return true
+		}
+		_, err := os.Stat(filepath.Join(dir, strconv.Itoa(limit-1)+".m4s"))
+		return err == nil
+	}
+
 	gate := func() bool {
 		if unbounded {
 			return true
 		}
-		_, err := os.Stat(filepath.Join(dir, strconv.Itoa(limit-1)+".m4s"))
-		wait := limit < layout.Count() && err == nil
+		wait := limit < layout.Count() && atLimit()
 		if (wait || paused || freed) && time.Since(limitAt) >= leadCheck {
 			limitAt = time.Now()
 			at, served, free, err := w.furthest(ctx, job, next)
@@ -317,8 +360,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			default:
 				limit, freed = limitFor(layout, at, w.lead()), false
 			}
-			_, err = os.Stat(filepath.Join(dir, strconv.Itoa(limit-1)+".m4s"))
-			wait = limit < layout.Count() && err == nil
+			wait = limit < layout.Count() && atLimit()
 		}
 		switch {
 		case wait && !paused:
@@ -344,7 +386,38 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	defer poll.Stop()
 	for {
 		job.lease.turn()
-		if ffmpegDone && coalesceDoneFlag {
+		select {
+		case res := <-done:
+			finished = true
+			if res.ffmpegErr == nil {
+				job.uploads.noteFFmpegDone()
+			}
+			// Fail on any source read error even if ffmpeg exited 0 after apad
+			// padded the remainder with silence.
+			if cut := read.failure(); cut != nil {
+				return fromStore(source.StoreURI, cut)
+			}
+			if res.ffmpegErr != nil {
+				return ffmpegExit{res.ffmpegErr, stderr.String()}
+			}
+			if res.coalesceErr != nil {
+				return fmt.Errorf("%w: %s", res.coalesceErr, stderr.String())
+			}
+			if truncatedAudioStderr(stderr.String()) {
+				return fmt.Errorf("audio source ended prematurely: %s", stderr.String())
+			}
+			// Persist the coalescer's tail segment only after ffmpeg exited 0
+			// cleanly with no parse or source-read error.
+			if res.tail != nil && len(res.tail.samples) > 0 && res.tail.seg >= job.Start && res.tail.seg < layout.Count() {
+				name := filepath.Join(dir, strconv.Itoa(res.tail.seg)+".m4s")
+				tmp := name + ".tmp"
+				if err := os.WriteFile(tmp, res.tail.bytes(), 0o644); err != nil {
+					return err
+				}
+				if err := os.Rename(tmp, name); err != nil {
+					return err
+				}
+			}
 			caughtUp, uploadErr := upload(true)
 			for errors.Is(uploadErr, errWaiting) && ctx.Err() == nil {
 				job.lease.turn()
@@ -354,12 +427,6 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			if errors.Is(uploadErr, errWaiting) {
 				uploadErr = fmt.Errorf("%w: %v", errInterrupted, uploadErr)
 			}
-			if ffmpegErr != nil {
-				return ffmpegExit{ffmpegErr, stderr.String()}
-			}
-			if coalesceErr != nil {
-				return fmt.Errorf("%w: %s", coalesceErr, stderr.String())
-			}
 			if uploadErr != nil {
 				return fmt.Errorf("%w: %s", uploadErr, stderr.String())
 			}
@@ -367,21 +434,17 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 				return fmt.Errorf("audio ffmpeg ended without a segment: %s", stderr.String())
 			}
 			if next < layout.Count() && !caughtUp {
-				return fmt.Errorf("%w: audio ffmpeg stopped after segment %d of %d: %s", errEndedEarly, next-1, layout.Count(), stderr.String())
+				if job.Spec.AudioCopy != "" {
+					return fmt.Errorf("copied audio track did not cover segment %d of %d", next, layout.Count())
+				}
+				return fmt.Errorf("audio ffmpeg stopped after segment %d of %d: %s", next-1, layout.Count(), stderr.String())
 			}
 			return nil
-		}
-		select {
-		case err := <-exited:
-			ffmpegDone, ffmpegErr = true, err
-			if err == nil {
-				job.uploads.noteFFmpegDone()
-			}
-			exited = nil
-		case err := <-coalesceDone:
-			coalesceDoneFlag, coalesceErr = true, err
-			coalesceDone = nil
 		case <-poll.C:
+			if cut := read.failure(); cut != nil {
+				stop("source read failed", "error", cut)
+				return fromStore(source.StoreURI, cut)
+			}
 			caughtUp, err := upload(false)
 			if errors.Is(err, errWaiting) {
 				if !waiting {

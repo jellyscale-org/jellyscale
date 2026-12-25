@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	playback "jellyscale/internal/spec"
 )
@@ -137,15 +138,21 @@ func TestAudioCoalescerAlignsAndCoalescesPerFrameFragments(t *testing.T) {
 		func(n int, data []byte) error { segs[n] = data; return nil },
 		func(sec float64) { lastProgress = sec },
 	)
-	if err := c.run(&stream); err != nil {
+	tail, err := c.run(&stream)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(gotInit) == 0 {
 		t.Fatal("init segment was not emitted")
 	}
-	if len(segs) != layout.Count() {
-		t.Fatalf("got %d segments, want %d", len(segs), layout.Count())
+	// Completed segments (0..N-2) are flushed during run; final segment is returned as tail.
+	if len(segs) != layout.Count()-1 {
+		t.Fatalf("got %d flushed segments, want %d", len(segs), layout.Count()-1)
 	}
+	if tail == nil || tail.seg != layout.Count()-1 {
+		t.Fatalf("tail = %+v, want segment %d", tail, layout.Count()-1)
+	}
+	segs[tail.seg] = tail.bytes()
 	if lastProgress < 11.9 {
 		t.Errorf("lastProgress = %.3f, want >= 11.9", lastProgress)
 	}
@@ -199,14 +206,34 @@ func TestAudioCoalescerRejectsMalformedStreams(t *testing.T) {
 		{"empty", nil},
 		{"fragment before moov", testPerFrameFragment(1, 1, 100, 1024, 0, []byte{1}, true)},
 		{"dangling moof", append(testAudioInit(1, 48000, 1024, 0, 0), testBox("moof", nil)...)},
+		{"second moof before mdat", slices.Concat(testAudioInit(1, 48000, 1024, 0, 0), testBox("moof", nil), testBox("moof", nil))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newAudioCoalescer(layout, 0, 0, nil, nil, nil)
-			if err := c.run(bytes.NewReader(tc.data)); err == nil {
+			if _, err := c.run(bytes.NewReader(tc.data)); err == nil {
 				t.Fatal("expected error, got nil")
 			}
 		})
+	}
+
+	// Oversized trun sample_count (0xffffffff) must fail cleanly without panicking/OOM.
+	tfhd := make([]byte, 12)
+	binary.BigEndian.PutUint32(tfhd[0:4], 0x020008)
+	binary.BigEndian.PutUint32(tfhd[4:8], 1)
+	binary.BigEndian.PutUint32(tfhd[8:12], 1024)
+	tfdt := make([]byte, 12)
+	tfdt[0] = 1
+	trun := make([]byte, 16)
+	binary.BigEndian.PutUint32(trun[0:4], 0x000201) // data-offset | sample-size
+	binary.BigEndian.PutUint32(trun[4:8], 0xffffffff)
+	traf := testBox("traf", slices.Concat(testBox("tfhd", tfhd), testBox("tfdt", tfdt), testBox("trun", trun)))
+	moof := testBox("moof", traf)
+	mdat := testBox("mdat", []byte{1, 2, 3, 4})
+	badCount := slices.Concat(testAudioInit(1, 48000, 1024, 0, 0), moof, mdat)
+	c := newAudioCoalescer(layout, 0, 0, nil, nil, nil)
+	if _, err := c.run(bytes.NewReader(badCount)); err == nil {
+		t.Fatal("expected error for oversized trun sample_count, got nil")
 	}
 }
 
@@ -292,5 +319,88 @@ func TestAudioClaimOrderingAndNetworkBound(t *testing.T) {
 	// Video jobs still fit when audio bound is saturated.
 	if !l.fits("w1", capJob{ID: 100, Spec: "v", Cost: 1.4, Memory: 850 * playback.MiB, Scratch: 100 * playback.MiB}) {
 		t.Fatal("saturated audio bound must not block a fitting video job")
+	}
+}
+
+func TestAudioExcludedFromCapacityLearningAndStartHold(t *testing.T) {
+	// B7: A running audio job must not void capacity learning for slow video beside it.
+	now := time.Unix(1_700_000_000, 0)
+	est := newCapacityEstimator(16, sourceAssumed, 10*time.Second, now)
+	est.AllowDownTo(4)
+	for i := range samplesToLower {
+		void := est.Observe(learnSample{
+			At:        now.Add(time.Duration(i*3) * time.Second),
+			Allotment: 16,
+			Demand:    16,
+			Jobs: []learnJob{
+				{Price: 8, Speed: 0.6, Age: 30 * time.Second, Class: "live-sdr-hd"},
+				{Price: 0.05, Speed: 2.0, Age: 30 * time.Second, Audio: true},
+			},
+		})
+		if void != "" {
+			t.Fatalf("sample %d voided by running audio job: %q", i, void)
+		}
+	}
+	if est.Figure() >= 16 {
+		t.Fatalf("slow video beside audio did not lower figure: got %v, want < 16", est.Figure())
+	}
+
+	// B8(a): Running audio job must not make an unproven-start worker "loaded" for the 4.0-core hold.
+	node := capNode{
+		ID:      "w1",
+		Cores:   16,
+		Start:   16,
+		Memory:  16 * playback.GiB,
+		Scratch: 16 * playback.GiB,
+		Classes: map[string]float64{unconfirmedKey: 4.0},
+	}
+	audio := capJob{ID: 1, Worker: "w1", Spec: "a", Cost: 0.05, Memory: playback.LightMemory, Scratch: playback.MiB, Audio: true}
+	l := newLedger([]capNode{node}, []capJob{audio}, func(capJob) bool { return true })
+	l.cautious = true
+	for _, cost := range []float64{4.0, 4.2, 4.4} {
+		video := capJob{ID: 2, Spec: "v", Cost: cost, Memory: playback.GiB, Scratch: playback.GiB}
+		if !l.fits("w1", video) {
+			t.Errorf("audio job triggered unproven-start hold for %.1f-core video job", cost)
+		}
+	}
+
+	// N8: Metrics label distinguishes audio from copy and reencode.
+	if got := jobMetricKind(liveJob{audio: true}); got != "audio" {
+		t.Errorf("jobMetricKind(audio) = %q, want audio", got)
+	}
+	if got := jobMetricKind(liveJob{copied: true}); got != "copy" {
+		t.Errorf("jobMetricKind(copy) = %q, want copy", got)
+	}
+	if got := jobMetricKind(liveJob{}); got != "reencode" {
+		t.Errorf("jobMetricKind(reencode) = %q, want reencode", got)
+	}
+}
+
+func TestAudioRestartPlanFractionalVideoStart(t *testing.T) {
+	// 1/24 s prints as 0.041667 in ffprobe (2000.016 samples at 48 kHz).
+	const videoStart = 0.041667
+	originSamples := int64(math.Round(videoStart * audioRate)) // 2000
+	for _, tc := range []struct {
+		name      string
+		frame     int64
+		seekShift int64
+	}{
+		{"aac", 1024, 0},
+		{"ac3", 1536, 256},
+		{"eac3", 1536, 256},
+	} {
+		for _, seg := range []int{1, 2, 5, 7} {
+			cut := videoStart + float64(seg*playback.SegmentSeconds)
+			_, _, first := audioRestartPlan(videoStart, videoStart, tc.frame, tc.seekShift, cut)
+			// Find the exact first packet on the segment-0 grid whose pts >= boundary - seekShift.
+			boundary := originSamples + int64(seg*playback.SegmentSeconds)*audioRate
+			wantFirst := originSamples - tc.seekShift
+			for wantFirst < boundary {
+				wantFirst += tc.frame
+			}
+			if first != wantFirst {
+				t.Errorf("%s seg=%d first=%d, want %d (diff=%d samples)", tc.name, seg, first, wantFirst, first-wantFirst)
+			}
+		}
 	}
 }

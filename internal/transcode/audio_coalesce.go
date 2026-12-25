@@ -65,10 +65,24 @@ func newAudioCoalescer(layout playback.Layout, videoStart float64, startSeg int,
 	}
 }
 
-// coalesceAudioDir coalesces ffmpeg's fMP4 pipe into dir as init.mp4 and
-// <n>.m4s files, each written atomically via rename so a segment on disk is
-// always complete.
-func coalesceAudioDir(r io.Reader, dir string, layout playback.Layout, videoStart float64, startSeg int, onProgress func(float64)) error {
+// audioTail holds the final in-progress segment buffered when the fragment
+// stream reaches EOF. Callers must persist it only after confirming ffmpeg
+// exited cleanly with no source read error.
+type audioTail struct {
+	seg     int
+	trackID uint32
+	samples []audioSample
+}
+
+func (t *audioTail) bytes() []byte {
+	return buildCoalescedSegment(t.trackID, uint32(t.seg+1), t.samples)
+}
+
+// coalesceAudioDir coalesces completed segments into dir as init.mp4 and
+// <n>.m4s files written atomically via rename. The final in-progress segment
+// is returned as tail rather than written so a crashed ffmpeg never leaves a
+// truncated segment on disk.
+func coalesceAudioDir(r io.Reader, dir string, layout playback.Layout, videoStart float64, startSeg int, onProgress func(float64)) (*audioTail, error) {
 	writeAtomic := func(name string, data []byte) error {
 		tmp := name + ".tmp"
 		if err := os.WriteFile(tmp, data, 0o644); err != nil {
@@ -96,7 +110,7 @@ func (c *audioCoalescer) boundaryDTS(seg int) int64 {
 	return c.originDTS + int64(math.Ceil(float64(ticks)*float64(c.defaults.timescale)/float64(ticksPerSecond)-1e-6))
 }
 
-func (c *audioCoalescer) run(r io.Reader) error {
+func (c *audioCoalescer) run(r io.Reader) (*audioTail, error) {
 	var pendingMoof []byte
 	for {
 		boxType, raw, err := readBox(r)
@@ -104,7 +118,7 @@ func (c *audioCoalescer) run(r io.Reader) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("reading audio fragment stream: %w", err)
+			return nil, fmt.Errorf("reading audio fragment stream: %w", err)
 		}
 		switch boxType {
 		case "ftyp":
@@ -117,7 +131,7 @@ func (c *audioCoalescer) run(r io.Reader) error {
 			}
 			defaults, err := parseAudioMoov(raw[8:])
 			if err != nil {
-				return fmt.Errorf("parsing audio init segment: %w", err)
+				return nil, fmt.Errorf("parsing audio init segment: %w", err)
 			}
 			c.defaults = defaults
 			c.originDTS = int64(tsOffset)*int64(defaults.timescale) + int64(math.Round(c.videoStart*float64(defaults.timescale)))
@@ -128,12 +142,15 @@ func (c *audioCoalescer) run(r io.Reader) error {
 			c.initDone = true
 			if c.onInit != nil {
 				if err := c.onInit(init); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		case "moof":
 			if !c.initDone {
-				return errors.New("audio fragment arrived before moov init segment")
+				return nil, errors.New("audio fragment arrived before moov init segment")
+			}
+			if pendingMoof != nil {
+				return nil, errors.New("audio fragment moof arrived before previous mdat")
 			}
 			pendingMoof = raw[8:]
 		case "mdat":
@@ -144,11 +161,11 @@ func (c *audioCoalescer) run(r io.Reader) error {
 			samples, err := parseFragmentSamples(pendingMoof, payload, c.defaults)
 			pendingMoof = nil
 			if err != nil {
-				return fmt.Errorf("parsing audio fragment: %w", err)
+				return nil, fmt.Errorf("parsing audio fragment: %w", err)
 			}
 			for _, s := range samples {
 				if err := c.pushSample(s); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		default:
@@ -156,17 +173,21 @@ func (c *audioCoalescer) run(r io.Reader) error {
 		}
 	}
 	if pendingMoof != nil {
-		return errors.New("audio fragment stream ended with moof missing mdat")
+		return nil, errors.New("audio fragment stream ended with moof missing mdat")
 	}
 	if !c.initDone {
-		return errors.New("audio stream ended without init segment")
+		return nil, errors.New("audio stream ended without init segment")
 	}
 	if len(c.buf) > 0 && c.currentSeg < c.layout.Count() {
-		if err := c.flush(c.currentSeg); err != nil {
-			return err
+		tail := &audioTail{
+			seg:     c.currentSeg,
+			trackID: c.defaults.trackID,
+			samples: c.buf,
 		}
+		c.buf = nil
+		return tail, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func (c *audioCoalescer) pushSample(s audioSample) error {
@@ -352,7 +373,7 @@ func parseFragmentSamples(moofBody, mdatBody []byte, defaults audioTrackDefaults
 		return nil, errors.New("traf has no trun box")
 	}
 	flags := binary.BigEndian.Uint32(trun[0:4]) & 0x00ffffff
-	count := int(binary.BigEndian.Uint32(trun[4:8]))
+	rawCount := binary.BigEndian.Uint32(trun[4:8])
 	off := 8
 	if flags&0x000001 != 0 {
 		off += 4
@@ -370,6 +391,31 @@ func parseFragmentSamples(moofBody, mdatBody []byte, defaults audioTrackDefaults
 	hasSize := flags&0x000200 != 0
 	hasFlags := flags&0x000400 != 0
 	hasCTO := flags&0x000800 != 0
+	perSample := 0
+	if hasDur {
+		perSample += 4
+	}
+	if hasSize {
+		perSample += 4
+	}
+	if hasFlags {
+		perSample += 4
+	}
+	if hasCTO {
+		perSample += 4
+	}
+	if perSample > 0 {
+		maxCount := uint64(len(trun)-off) / uint64(perSample)
+		if uint64(rawCount) > maxCount {
+			return nil, fmt.Errorf("trun sample_count %d exceeds remaining box bytes %d", rawCount, len(trun)-off)
+		}
+	} else {
+		const maxImplicitSamples = 1 << 20
+		if uint64(rawCount) > maxImplicitSamples || (defSize > 0 && uint64(rawCount)*uint64(defSize) > uint64(len(mdatBody))) {
+			return nil, fmt.Errorf("trun sample_count %d exceeds mdat bounds (%d bytes)", rawCount, len(mdatBody))
+		}
+	}
+	count := int(rawCount)
 	samples := make([]audioSample, 0, count)
 	dts := baseDTS
 	dataOff := 0

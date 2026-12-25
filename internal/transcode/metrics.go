@@ -101,6 +101,13 @@ func kindOf(copied bool) string {
 	return "reencode"
 }
 
+func jobMetricKind(job liveJob) string {
+	if job.audio {
+		return "audio"
+	}
+	return kindOf(job.copied)
+}
+
 // observeSegment records one segment request. source is "" if the request
 // ended before it looked at the store.
 func observeSegment(began time.Time, copied bool, source string, err error) {
@@ -215,7 +222,7 @@ func (w *Worker) untrack(id int64) {
 }
 
 var (
-	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy).", []string{"kind"}, nil)
+	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio).", []string{"kind"}, nil)
 	speedDesc        = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
 	pausedDesc       = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
 	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's overall capacity, in the reference machine's cores the jobs' prices are in (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less. Admission fits a classed job against the smaller of its class rating and this overall figure.", nil, nil)
@@ -279,9 +286,9 @@ func (w *Worker) collectCapacity(ch chan<- prometheus.Metric) {
 // Collect reports the worker's jobs and cores, and the cluster's queue.
 func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 	w.liveMu.Lock()
-	byKind := map[string]int{"reencode": 0, "copy": 0}
+	byKind := map[string]int{"reencode": 0, "copy": 0, "audio": 0}
 	for id, job := range w.live {
-		kind := kindOf(job.copied)
+		kind := jobMetricKind(job)
 		byKind[kind]++
 		name := strconv.FormatInt(id, 10)
 		if speed, ok := job.progress.speed(); ok {
