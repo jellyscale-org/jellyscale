@@ -8,7 +8,7 @@ One binary whose role is chosen at start, run as separate deployments. Roles ver
 
 | Role | Job | Holds | Scales on |
 |---|---|---|---|
-| `api` | Answers Octave: sign-in, finding, starting and steering a playback | Connections only | Requests |
+| `api` | Answers clients: sign-in, finding, starting and steering a playback | Connections only | Requests |
 | `stream` | Sends bytes: films, playlists, segments, subtitles, pictures | Connections; what it needs to keep serving stored bytes while Postgres is briefly away | Bandwidth |
 | `worker` | Runs media tools: conversion, extraction, pictures, reading files | Scratch space only | Cores, and the work queued |
 
@@ -37,7 +37,7 @@ The video engine (`internal/transcode`, `internal/spec`, `internal/subtitles`) l
 
 Known questions the first designs must answer. None is decided here.
 
-- What Octave's apps say about a device, in place of the device statement the engine's decision reads today.
+- What clients say about a device, in place of the device statement the engine's decision reads today.
 - How the picture steps with the connection: the engine makes one re-encoded quality today ([docs/engine/picture.md](docs/engine/picture.md)).
 - Audio as its own stream, so a language switch doesn't make the picture again. The join proof must be made again for it.
 - How `stream` keeps serving one playback's stored bytes while Postgres is away, without honouring an account's credential from memory.

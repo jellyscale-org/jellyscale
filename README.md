@@ -2,9 +2,9 @@
 
 # jellyscale
 
-A self-hosted, horizontally scalable, video-only streaming server for private collections of films and shows, built for [Octave](https://github.com/jellyscale-org/octave). Originals stay read-only on local disks or S3-compatible object storage, with PostgreSQL as the only shared coordination service.
+A self-hosted, horizontally scalable, video-only streaming server for private collections of films and shows, with an open, published `v1` HTTP client API so anyone can build clients ([Octave](https://github.com/jellyscale-org/octave) is the first). Originals stay read-only on local disks or S3-compatible object storage, with PostgreSQL as the only shared coordination service.
 
-**Status: Alpha.** Pre-release Kubernetes software for early adopters; not recommended for general production use, and no web UI is bundled. See [alpha status and expectations](docs/operating/alpha-status.md).
+**Status: Alpha.** Early-adopter Kubernetes software; not recommended for general production use, and no web UI is bundled. See [alpha status and expectations](docs/operating/alpha-status.md).
 
 ## Quick Start (Kubernetes)
 
@@ -64,6 +64,7 @@ Architecture, playback decisions, and contributor docs:
 - [DOMAINS.md](DOMAINS.md): domain boundaries and rules.
 - [docs/engine/README.md](docs/engine/README.md): video engine invariants and measurements.
 - [docs/client-contract.md](docs/client-contract.md): generated `v1` client API contract reference.
+- [docs/client-development.md](docs/client-development.md): run a local development server for building and testing clients.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute (open an issue before starting).
 
 ## License

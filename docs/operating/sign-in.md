@@ -1,6 +1,6 @@
 # Sign-in through your identity provider
 
-People sign in to Octave's apps on your identity provider's own page. jellyscale has no passwords, sign-up or invitations, and keeps no list of who may sign in: the provider decides. An account is made at a person's first sign-in, and stays theirs when their name or email changes there.
+People sign in to client apps (such as Octave) on your identity provider's own page. jellyscale has no passwords, sign-up or invitations, and keeps no list of who may sign in: the provider decides. An account is made at a person's first sign-in, and stays theirs when their name or email changes there.
 
 Phone and web sign-in are offered today. A TV signs in by a code a signed-in person approves ([Approving a TV](#approving-a-tv)).
 
@@ -44,7 +44,7 @@ These keys go in the configuration file every role reads.
 | `identity.operatorGroup` | one of these two | Members of this group are operators. |
 | `identity.operators` | one of these two | Subjects (`sub`) separated by commas, no spaces: operators whatever the provider says. |
 
-`identity.nameClaim` names a top-level claim the provider puts in the ID token under the scopes above; jellyscale does not ask the provider's user-info address for it. Its value is cleaned and cut at 128 Unicode code points (not UTF-16 code units or UTF-8 bytes). Octave's apps may show it before anyone picks who is watching, and the first person of a new account starts with it. It is read at each sign-in, so a changed name shows from that person's next sign-in and renames no one already added. An account whose provider gives no value has no display name. jellyscale publishes no email address, and `email` is refused here in any case; name a claim that holds a name. Every role and command that reads the file refuses a key its release doesn't know: upgrade all of them before you add the line, and remove the line before rolling back.
+`identity.nameClaim` names a top-level claim the provider puts in the ID token under the scopes above; jellyscale does not ask the provider's user-info address for it. Its value is cleaned and cut at 128 Unicode code points (not UTF-16 code units or UTF-8 bytes). Client apps may show it before anyone picks who is watching, and the first person of a new account starts with it. It is read at each sign-in, so a changed name shows from that person's next sign-in and renames no one already added. An account whose provider gives no value has no display name. jellyscale publishes no email address, and `email` is refused here in any case; name a claim that holds a name. Every role and command that reads the file refuses a key its release doesn't know: upgrade all of them before you add the line, and remove the line before rolling back.
 
 Two secrets come from the environment only, never the file:
 
@@ -55,10 +55,10 @@ Keep `publicAddress` and `identity.issuer` the same: changing either breaks the 
 
 ## Addresses, HTTPS and reverse proxies
 
-- **A host name of its own.** Octave Web works only at `publicAddress`, and jellyscale must have its host name to itself — not a path on a host name shared with another service. Nothing else may be served at the same scheme, host and port, except Octave Web (see below), because no browser can separate two services on one origin. A service on another port of the same host is kept out by the page key and the single-use finish code, but browsers still send cookies across ports of the same host, so a separate host name is the safe setup.
+- **A host name of its own.** A web client (such as Octave Web) works only at `publicAddress`, and jellyscale must have its host name to itself — not a path on a host name shared with another service. Nothing else may be served at the same scheme, host and port, except your web client (see below), because no browser can separate two services on one origin. A service on another port of the same host is kept out by the page key and the single-use finish code, but browsers still send cookies across ports of the same host, so a separate host name is the safe setup.
 - **HTTPS everywhere off the machine.** Both `publicAddress` and `identity.issuer` must be `https://`; plain `http://` is accepted only for the server's own device (`localhost`, `127.0.0.1` or `::1`). The server never sends a phone or browser to a plain-HTTP address elsewhere: it refuses to start with a plain-HTTP non-loopback `publicAddress` (explaining that over plain HTTP a sign-in crosses the network readable and passkeys do not work) or `identity.issuer`, and if the provider's discovery document names a plain-HTTP address off loopback it refuses sign-ins at run time as `provider-unavailable`.
 - **Supported browsers.** Browsers must send `Sec-Fetch-Site`: Chrome 76, Firefox 90 and Safari 16.4 or later. An older browser receives `wrong-origin`.
-- **What a reverse proxy must pass unchanged:** `Cookie`, `Set-Cookie`, `Origin`, `Referer`, `Sec-Fetch-Site`, `Content-Type`, `Jellyscale-Page-Key`, `Authorization`, `Range` and `If-Range`. The proxy must not cache `/api`, add `Access-Control-*` headers, or serve anything else on jellyscale's host name, except Octave Web. Until jellyscale serves Octave Web itself, the proxy may serve a tagged Octave Web release made for this API at every path outside `/api`, `/tv` included, with that release's Content-Security-Policy header. It still passes everything under `/api` to jellyscale unchanged, and adds none of Octave Web's headers to it. It may end HTTPS and rewrite `Host`: jellyscale uses `publicAddress` for return addresses, origin checks and setting `Secure` on cookies. Dropping `Sec-Fetch-Site` (when `Origin` is not sent, or on sign-in start), or changing `Sec-Fetch-Site`, `Origin` or `Referer` to another origin, causes `wrong-origin` refusals.
+- **What a reverse proxy must pass unchanged:** `Cookie`, `Set-Cookie`, `Origin`, `Referer`, `Sec-Fetch-Site`, `Content-Type`, `Jellyscale-Page-Key`, `Authorization`, `Range` and `If-Range`. The proxy must not cache `/api`, add `Access-Control-*` headers, or serve anything else on jellyscale's host name, except your web client. The proxy may serve a compatible web client release (such as Octave Web) at every path outside `/api`, `/tv` included, with that client's Content-Security-Policy header. It still passes everything under `/api` to jellyscale unchanged, and adds none of the web client's headers to it. It may end HTTPS and rewrite `Host`: jellyscale uses `publicAddress` for return addresses, origin checks and setting `Secure` on cookies. Dropping `Sec-Fetch-Site` (when `Origin` is not sent, or on sign-in start), or changing `Sec-Fetch-Site`, `Origin` or `Referer` to another origin, causes `wrong-origin` refusals.
 - **What access logs hold.** For a web sign-in, server and proxy access logs record the start request's `challenge` (a SHA-256 hash), its `state` and the `return` path (which may name a title), plus the provider's own single-use `code` and `state` on the return (which cannot be redeemed without the server's sealed pending cookie and PKCE verifier). Access logs never hold jellyscale's finish code (it travels only in a URL fragment) or the page key and cookies (they travel in request bodies and headers). For a TV's approval, they also record the TV's code: it reaches the server in the web sign-in start's `approve` query and in the path of an approval (`/api/v1/tv-approvals/{code}`). A code lives ten minutes and approves one TV once, so a logged code is of no use once its TV is approved or it has ended. Proxies are expected not to log cookies or request bodies.
 
 ## PocketID
@@ -68,7 +68,7 @@ Supported: PocketID 2.19.3 or later, version 2 only. Tested with 2.19.3.
 - A client made without a restriction admits **every** PocketID user. Restrict it to your groups.
 - Leave the client's "requires reauthentication" setting off: it would ask for a passkey at every sign-in.
 - Leave passkey user verification at Required, and email login codes off.
-- Check the restriction by signing in as a user outside the groups. That person stays on PocketID's page ("You are not allowed to access this service."), which does not say who can give access; when they come back to Octave, the app says that.
+- Check the restriction by signing in as a user outside the groups. That person stays on PocketID's page ("You are not allowed to access this service."), which does not say who can give access; when they come back to the client, the app says that.
 
 ## What each device needs
 
@@ -84,7 +84,7 @@ Against PocketID 2.19.3 in disposable containers, on 2026-11-28 except the Andro
 - PocketID's login code page asks for the 12-character code. A code made to last 15 minutes or less has 6 characters and does not fit it.
 - PocketID took a renewal token again within a minute of renewing it. After 65 seconds it refused it, and the newest token of that sign-in with it.
 
-**Unproven:** passkey sign-in on a real Android phone or an emulator; sign-in from Octave's apps; anything on Apple devices.
+**Unproven:** passkey sign-in on a real Android phone or an emulator; sign-in from client apps (such as Octave); anything on Apple devices.
 
 ## Operators
 
@@ -92,7 +92,7 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 
 ## Staying signed in, and losing access
 
-- **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. A viewer whose sign-in has ended is told they are signed out and offered sign-in; neither the server nor Octave Web says why.
+- **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. A viewer whose sign-in has ended is told they are signed out and offered sign-in; neither the server nor a web client says why.
 - Web sign-ins are listed among devices (`app` `web`) and signed out from the device list or with `account sign-out` like any other device.
 - Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). PocketID 2.19.3 asked for the passkey every time in Chromium and Firefox, also a few seconds after the last passkey sign-in. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
 - **Phones** do not ask for proof again: a browser still signed in to the provider asks only for Allow. To sign in as someone else on a phone, or after being refused, sign out at the provider first.
@@ -105,7 +105,7 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 ### Limits that remain for browsers
 
 - A malicious browser extension with access to jellyscale's site can read both HttpOnly cookies and the page key, and so can take a web sign-in. Nothing a server does prevents that.
-- Script injected into Octave Web's page, combined with a hostile service on another port of the same host, holds both halves of a web sign-in. Either alone does not.
+- Script injected into a web client's page, combined with a hostile service on another port of the same host, holds both halves of a web sign-in. Either alone does not.
 - Safari removes script-writable storage (including the page key) after seven days of browser use without visiting the site; there, a web sign-in would effectively end after seven days unused rather than fourteen (unverified).
 
 The provider is told only of sign-ins and their renewals: nothing about films or what anyone watches.
@@ -120,7 +120,7 @@ The server talks to the identity provider only over HTTPS, except plain HTTP on 
 
 ## Approving a TV
 
-A TV shows a short code and where to approve it: `{publicAddress}/tv`, Octave Web's approval page. The person opens that page in a browser where they can use a passkey, or approves the code from Octave's phone app. Nothing is typed on the TV. Once approved, the TV is signed in as that person.
+A TV shows a short code and where to approve it: `{publicAddress}/tv`, the web client's approval page. The person opens that page in a browser where they can use a passkey, or approves the code from a signed-in phone app. Nothing is typed on the TV. Once approved, the TV is signed in as that person.
 
 ### The browser check
 
@@ -141,7 +141,7 @@ The proof is carried in the address's fragment, so it never reaches the server o
 
 ### Phones approve without proof
 
-Octave's phone apps approve a code with no proof. That widens the remaining limit under [Staying signed in](#staying-signed-in-and-losing-access): someone at a browser still signed in to the provider can make a phone sign-in with Allow alone, and that phone can approve TVs. Each shows in the device list.
+Phone apps approve a code with no proof. That widens the remaining limit under [Staying signed in](#staying-signed-in-and-losing-access): someone at a browser still signed in to the provider can make a phone sign-in with Allow alone, and that phone can approve TVs. Each shows in the device list.
 
 ### The device list
 
@@ -207,7 +207,7 @@ A purge refuses a person their account still lists and a person with a live play
 
 ## A device you don't recognise
 
-An app that poses as Octave, or someone at a browser still signed in to PocketID, can start a sign-in and get it if the person presses Allow. It shows as a device. Find it with `jellyscale account devices --account ID --config FILE`: its app, its name if it gave one, when it was made and when it was last used (to within five minutes). **Save that list before you change anything:** ending devices takes them off it.
+An app that poses as a trusted client, or someone at a browser still signed in to PocketID, can start a sign-in and get it if the person presses Allow. It shows as a device. Find it with `jellyscale account devices --account ID --config FILE`: its app, its name if it gave one, when it was made and when it was last used (to within five minutes). **Save that list before you change anything:** ending devices takes them off it.
 
 1. **If that browser may still be in someone else's hands, turn the account off first:** `jellyscale account off --account ID --config FILE`. Every new sign-in is refused at once, whatever the browser's session at PocketID, and every device ends, TVs included. Keep it off until step 5.
 2. **If the person has confirmed that browser is signed out at PocketID, sign out the device:** `jellyscale account sign-out --account ID --device DEVICE --config FILE`.
