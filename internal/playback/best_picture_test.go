@@ -420,6 +420,93 @@ func TestUpscalingUsesDisplayedDimensions(t *testing.T) {
 	}
 }
 
+// Language hints must never change degradesAudio ranking in either direction:
+// unhinted audio quality decides preserves-audio, leaving preserves-language
+// as the sole hint veto.
+func TestAudioHintDoesNotChangeDegradesAudioRanking(t *testing.T) {
+	device := renditionDevice(
+		renditionVideo("hevc", []string{"main-10"}, 153, 3840, 2160, "sdr", "hdr10"),
+		renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	device.Audio = []AudioCapability{{Codec: "truehd", MaxChannels: 8}, {Codec: "aac", MaxChannels: 2}}
+
+	t.Run("hinted lossy alternate does not trigger a 4K HDR re-encode", func(t *testing.T) {
+		engTrueHD := collection.Track{ID: "a.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+		fraAAC := collection.Track{ID: "a.1", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"}
+		kept := playsAsItIs(h264Picture(854, 480, ""), "sdr")
+		kept.version.ID = "kept-480"
+		kept.version.Tracks = []collection.Track{engTrueHD, fraAAC}
+		kept.copy.TrackList = "a"
+		kept.copy.Reading.Tracks = []media.Track{
+			{Index: 1, Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true},
+			{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
+		}
+		recordUnhintedDirectAudio(device, &kept)
+		kept.picks.audio = fraAAC
+		kept.hintAudio = true
+
+		reenc := reencodedHDRCandidate(hevcPicture(3840, 2160, "smpte2084"), "hevc", "hdr10", 3840, 2160)
+		reenc.version.ID = "reenc-4k-hdr"
+		reenc.version.Tracks = []collection.Track{
+			{ID: "b.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+			{ID: "b.1", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
+		}
+		reenc.copy.TrackList = "b"
+		reenc.copy.Reading.Tracks = []media.Track{
+			{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+			{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
+		}
+		reenc.conversion.sound = SoundSent{Sent: "converted", Codec: "aac", Channels: 2}
+		reenc.conversion.soundID = "b.1"
+		reenc.hintAudio = true
+
+		if got := bestPictureFirst(device, []candidate{reenc, kept}); !slices.Equal(got, []int{1, 0}) {
+			t.Fatalf("order = %v, want [1 0] (keep 480p lossless default)", got)
+		}
+		if reason := deliveredBy(device, kept).decidedBy(deliveredBy(device, reenc)); reason != "preserves-audio" {
+			t.Errorf("decidedBy = %q, want preserves-audio", reason)
+		}
+	})
+
+	t.Run("hinted lossless alternate does not drop a 1080p re-encode to 480p", func(t *testing.T) {
+		engAAC := collection.Track{ID: "a.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}
+		fraTrueHD := collection.Track{ID: "a.1", Kind: "audio", Codec: "truehd", Channels: 8, Language: "fra"}
+		kept := playsAsItIs(h264Picture(854, 480, ""), "sdr")
+		kept.version.ID = "kept-480"
+		kept.version.Tracks = []collection.Track{engAAC, fraTrueHD}
+		kept.copy.TrackList = "a"
+		kept.copy.Reading.Tracks = []media.Track{
+			{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+			{Index: 2, Kind: "audio", Codec: "truehd", Channels: 8, Language: "fra"},
+		}
+		recordUnhintedDirectAudio(device, &kept)
+		kept.picks.audio = fraTrueHD
+		kept.hintAudio = true
+
+		reenc := reencodedCandidate(h264Picture(3840, 2160, ""), 1920, 1080)
+		reenc.version.ID = "reenc-1080"
+		reenc.version.Tracks = []collection.Track{
+			{ID: "b.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+			{ID: "b.1", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
+		}
+		reenc.copy.TrackList = "b"
+		reenc.copy.Reading.Tracks = []media.Track{
+			{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+			{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
+		}
+		reenc.conversion.sound = SoundSent{Sent: "converted", Codec: "aac", Channels: 2}
+		reenc.conversion.soundID = "b.1"
+		reenc.hintAudio = true
+
+		if got := bestPictureFirst(device, []candidate{kept, reenc}); !slices.Equal(got, []int{1, 0}) {
+			t.Fatalf("order = %v, want [1 0] (upgrade to 1080p re-encode)", got)
+		}
+		if reason := deliveredBy(device, reenc).decidedBy(deliveredBy(device, kept)); reason != "higher-fidelity-reencode" {
+			t.Errorf("decidedBy = %q, want higher-fidelity-reencode", reason)
+		}
+	})
+}
+
 // Mutation guards for explain.go's versionRanked cross-version decision reason.
 func TestExplainVersionRankedGuards(t *testing.T) {
 	device := renditionDevice(

@@ -235,6 +235,10 @@ type candidate struct {
 	hintWebVTT          bool // the WebVTT link came from a soft hint, not an explicit pick
 	hintAudio           bool // the audio track was chosen by preferredAudioLanguage
 	hintSubtitle        bool // the subtitle track was chosen by preferredSubtitleLanguage
+	// unhintedAudio is the audio quality the unhinted plan would deliver,
+	// captured before a soft audio hint mutates the candidate so degradesAudio
+	// never changes because of a hint.
+	unhintedAudio *audioQuality
 	// bitmap is the picture subtitles the app is given as cues, by id to their stream in the copy.
 	bitmap map[string]int
 	// refusesWebVTT says the app listed what it draws from links and left WebVTT out.
@@ -348,6 +352,9 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		}
 		if each.refusal == "" && request.MaxBitrate == 0 {
 			originalDefault(request, &each)
+			if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
+				recordUnhintedDirectAudio(request.Device, &each)
+			}
 			softPicks(request, &each)
 		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
@@ -356,6 +363,10 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			}
 			if each.refusal == "" && each.conversion == nil {
 				originalDefault(request, &each)
+				if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
+					recordUnhintedDirectAudio(request.Device, &each)
+				}
+				softPicks(request, &each)
 			}
 			all = append(all, each)
 			continue
@@ -387,7 +398,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				applyReencodeAudio(request, &each)
 				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
 					// A soft audio hint must never refuse Play: retry with the default track.
-					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex, each.hintAudio = "", cause{}, collection.Track{}, 0, false
+					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = "", cause{}, collection.Track{}, 0, false, nil
 					each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
 					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
 						each.clearHintSubtitle()
@@ -408,6 +419,24 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 						applyReencodeAudio(request, &each)
 					} else {
 						each.refusal, each.conversion, each.fallbacks = DeviceCannotPlay, nil, nil
+					}
+				} else if each.hintAudio && request.AudioTrackID == nil && request.MaxBitrate == 0 {
+					// Record what the unhinted conversion actually delivers so
+					// degradesAudio reflects engine audio conversions (e.g. TrueHD/DTS).
+					unhintedPicks := trackPicks{subtitle: each.picks.subtitle, subtitleStream: each.picks.subtitleStream, skipOriginal: defaultSkipOriginal(request.Device, version)}
+					unhintedConv, err := service.converts(ctx, request.Device, version, each.copy, unhintedPicks)
+					if err != nil {
+						return nil, err
+					}
+					if unhintedConv == nil {
+						unhintedConv, _, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, unhintedPicks, 0)
+						if err != nil {
+							return nil, err
+						}
+					}
+					if unhintedConv != nil {
+						q := audioDelivered(candidate{version: version, copy: each.copy, conversion: unhintedConv})
+						each.unhintedAudio = &q
 					}
 				}
 				if each.webVTT == nil {
@@ -433,6 +462,20 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	return all, nil
 }
 
+// recordUnhintedDirectAudio records the audio quality an unhinted Direct Play
+// of each would deliver (including a marked original default) before softPicks
+// mutates the candidate.
+func recordUnhintedDirectAudio(device Device, each *candidate) {
+	unhinted := *each
+	unhinted.unhintedAudio = nil
+	unhinted.picks.audio = collection.Track{}
+	unhinted.picks.audioIndex = 0
+	unhinted.picks.skipOriginal = defaultSkipOriginal(device, each.version)
+	originalDefault(Request{Device: device}, &unhinted)
+	q := audioDelivered(unhinted)
+	each.unhintedAudio = &q
+}
+
 // MaxBitrateFloor is the smallest cap Play holds: the smallest box's ceiling,
 // with converted sound and the headroom.
 var MaxBitrateFloor = spec.CapFloor(convertedAudioBitrate)
@@ -455,9 +498,25 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		return err
 	}
 	each.shown, each.webVTT = "", nil
-	converted, fallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, each.picks, request.MaxBitrate)
+	hinted := *each
+	hinted.refusal = ""
+	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+		softPicksConverted(request, &hinted)
+	}
+	converted, fallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, hinted.picks, request.MaxBitrate)
 	if err != nil {
 		return err
+	}
+	if converted != nil && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
+		fallback := hinted
+		fallback.clearHintAudio()
+		plain, plainFallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, fallback.picks, request.MaxBitrate)
+		if err != nil {
+			return err
+		}
+		if plain != nil && plain.prepared {
+			hinted, converted, fallbacks = fallback, plain, plainFallbacks
+		}
 	}
 	if converted == nil {
 		// A capped re-encode is refused only where an uncapped one is, so
@@ -472,9 +531,16 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		each.refusal, each.cause = DataCapNotMet, capNotReencoded
 		return nil
 	}
+	each.picks = hinted.picks
+	each.hintAudio, each.hintSubtitle = hinted.hintAudio, hinted.hintSubtitle
+	if hinted.hintWebVTT && hinted.webVTT != nil {
+		each.webVTT, each.hintWebVTT = hinted.webVTT, true
+	}
 	each.refusal, each.conversion, each.fallbacks = "", converted, fallbacks
 	applyReencodeAudio(request, each)
-	each.offerWebVTT()
+	if each.webVTT == nil {
+		each.offerWebVTT()
+	}
 	return nil
 }
 
@@ -635,7 +701,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		return nil
 	}
 	hinted := *each
-	if request.MaxBitrate == 0 && (request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "") {
+	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
 		softPicksConverted(request, &hinted)
 	}
 	converted, err := service.converts(ctx, device, each.version, each.copy, hinted.picks)
@@ -660,8 +726,10 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		!device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
 		if each.hintAudio && request.AudioTrackID == nil {
 			// A soft audio hint must never refuse Play: retry with the default track.
-			each.picks.audio, each.picks.audioIndex, each.hintAudio = collection.Track{}, 0, false
-			each.picks.skipOriginal = defaultSkipOriginal(device, each.version)
+			each.clearHintAudio()
+			if request.MaxBitrate == 0 {
+				each.picks.skipOriginal = defaultSkipOriginal(device, each.version)
+			}
 			fallbackConv, err := service.converts(ctx, device, each.version, each.copy, each.picks)
 			if err != nil {
 				return err
@@ -696,7 +764,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		return nil
 	}
 	hinted := *each
-	if request.MaxBitrate == 0 && (request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "") {
+	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
 		softPicksConverted(request, &hinted)
 	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, hinted.picks,
@@ -767,21 +835,44 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 		each.refusal = RenditionUnavailable
 		return nil
 	}
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
+	hinted := *each
+	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+		softPicksConverted(request, &hinted)
+	}
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, hinted.picks,
 		chosen.box.Width, chosen.box.Height, request.MaxBitrate, true, target)
 	if err != nil {
 		return err
 	}
+	if matchesChosenRendition(converted, *chosen) && hinted.hintAudio && request.AudioTrackID == nil && !converted.prepared {
+		fallback := hinted
+		fallback.clearHintAudio()
+		plain, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, fallback.picks,
+			chosen.box.Width, chosen.box.Height, request.MaxBitrate, true, target)
+		if err != nil {
+			return err
+		}
+		if matchesChosenRendition(plain, *chosen) && plain.prepared {
+			hinted, converted = fallback, plain
+		}
+	}
 	if !matchesChosenRendition(converted, *chosen) {
 		each.refusal = RenditionUnavailable
 		return nil
+	}
+	each.picks = hinted.picks
+	each.hintAudio, each.hintSubtitle = hinted.hintAudio, hinted.hintSubtitle
+	if hinted.hintWebVTT && hinted.webVTT != nil {
+		each.webVTT, each.hintWebVTT = hinted.webVTT, true
 	}
 	each.refusal, each.conversion = "", converted
 	if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
 		each.refuseTrack("audio", each.picks.audio.ID)
 		each.cause = capSoundNotPlayed
 	}
-	each.offerWebVTT()
+	if each.webVTT == nil {
+		each.offerWebVTT()
+	}
 	return nil
 }
 
@@ -1149,6 +1240,13 @@ func lengthOf(version collection.Version) int64 {
 // picture as it is and the rest converted.
 func answer(request Request, chosen candidate, asked *Chosen, start int64) Started {
 	selectedAudioID := chosen.picks.audio.ID
+	if selectedAudioID == "" && chosen.hintAudio {
+		if chosen.conversion != nil && chosen.conversion.soundID != "" {
+			selectedAudioID = chosen.conversion.soundID
+		} else if played, ok := defaultAudio(chosen.version); ok {
+			selectedAudioID = played.ID
+		}
+	}
 	if selectedAudioID == "" && !chosen.picks.skipOriginal && chosen.conversion != nil && chosen.conversion.soundID != "" {
 		if orig, ok := originalAudio(chosen.version); ok {
 			played, _ := defaultAudio(chosen.version)

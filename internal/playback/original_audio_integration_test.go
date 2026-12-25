@@ -201,14 +201,17 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 
 	subID := deploy.filmID("Marked Subtitled")
 	subVer := deploy.onlyVersion(subID)
-	var engSub string
+	var subEng, engSub string
 	for _, track := range subVer.Tracks {
+		if track.Kind == "audio" && track.Language == "eng" {
+			subEng = track.ID
+		}
 		if track.Kind == "subtitle" && track.Language == "eng" {
 			engSub = track.ID
 		}
 	}
-	if engSub == "" {
-		t.Fatalf("missing English subtitle: %+v", subVer.Tracks)
+	if subEng == "" || engSub == "" {
+		t.Fatalf("missing English audio or subtitle: %+v", subVer.Tracks)
 	}
 
 	noIndexID := deploy.filmID("Marked No Index")
@@ -362,9 +365,9 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 			"preferredAudioLanguage":    "eng",
 			"preferredSubtitleLanguage": "eng",
 		}), http.StatusCreated, &got)
-		if got.Delivery != "file" || got.SelectedAudioTrackID != "" || got.SelectedSubtitleTrackID != engSub {
-			t.Fatalf("got delivery=%q audio=%q subtitle=%q, want file, empty audio, and subtitle %q",
-				got.Delivery, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID, engSub)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != subEng || got.SelectedSubtitleTrackID != engSub {
+			t.Fatalf("got delivery=%q audio=%q subtitle=%q, want file, audio %q, and subtitle %q",
+				got.Delivery, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID, subEng, engSub)
 		}
 	})
 
@@ -467,9 +470,9 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 			"maxBitrate":             int64(20_000_000),
 			"preferredAudioLanguage": "eng",
 		}), http.StatusCreated, &cappedDirect)
-		if cappedDirect.Delivery != "file" || cappedDirect.SelectedAudioTrackID != "" {
-			t.Fatalf("capped direct play with eng hint = delivery %q selected %q, want file with empty selection (eng default)",
-				cappedDirect.Delivery, cappedDirect.SelectedAudioTrackID)
+		if cappedDirect.Delivery != "file" || cappedDirect.SelectedAudioTrackID != engTrack {
+			t.Fatalf("capped direct play with eng hint = delivery %q selected %q, want file with %q (eng default)",
+				cappedDirect.Delivery, cappedDirect.SelectedAudioTrackID, engTrack)
 		}
 
 		var cappedHLS origPlayResp
@@ -479,9 +482,9 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 			"maxBitrate":             int64(20_000_000),
 			"preferredAudioLanguage": "eng",
 		}), http.StatusCreated, &cappedHLS)
-		if cappedHLS.Delivery != "hls" || cappedHLS.SelectedAudioTrackID != "" {
-			t.Fatalf("capped HLS with eng hint = delivery %q selected %q, want hls with empty selection (eng default)",
-				cappedHLS.Delivery, cappedHLS.SelectedAudioTrackID)
+		if cappedHLS.Delivery != "hls" || cappedHLS.SelectedAudioTrackID != engTrack {
+			t.Fatalf("capped HLS with eng hint = delivery %q selected %q, want hls with %q (eng default)",
+				cappedHLS.Delivery, cappedHLS.SelectedAudioTrackID, engTrack)
 		}
 		if crossings := soundCrossings(t, deploy.whole(cappedHLS.converted)); crossings > 600 {
 			t.Fatalf("capped HLS with eng hint streamed wrong tone: %d positive crossings/s (want ~440 eng)", crossings)

@@ -71,6 +71,9 @@ func deliveredBy(device Device, each candidate) delivered {
 }
 
 func audioDelivered(each candidate) audioQuality {
+	if each.unhintedAudio != nil {
+		return *each.unhintedAudio
+	}
 	if each.conversion == nil {
 		track, ok := each.picks.sound(each.version)
 		if !ok || track.ID == "" {

@@ -162,12 +162,46 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	if err != nil {
 		return false, err
 	}
-	copied, err := cut.under(request.Device, each.version, each.copy, each.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
+	hinted := *each
+	hinted.refusal = ""
+	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+		softPicksConverted(request, &hinted)
+	}
+	copied, err := cut.under(request.Device, each.version, each.copy, hinted.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
 	if err != nil {
 		return false, err
 	}
+	var unhintedAudio *audioQuality
+	if hinted.hintAudio && request.AudioTrackID == nil {
+		// Record what the unhinted copy actually delivers under the cap (including
+		// any audio step-down or engine conversion), and fall back to it if the
+		// hinted track cannot fit or play over HLS.
+		fallback := hinted
+		fallback.clearHintAudio()
+		plain, err := cut.under(request.Device, each.version, each.copy, fallback.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
+		if err != nil {
+			return false, err
+		}
+		if (copied == nil || !copied.soundPlays(request.Device)) && plain != nil && (copied == nil || plain.soundPlays(request.Device)) {
+			hinted, copied = fallback, plain
+		} else {
+			unhintedConv := plain
+			if wantSkip := defaultSkipOriginal(request.Device, each.version); wantSkip != fallback.picks.skipOriginal {
+				unhintedPicks := fallback.picks
+				unhintedPicks.skipOriginal = wantSkip
+				unhintedConv, err = cut.under(request.Device, each.version, each.copy, unhintedPicks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})
+				if err != nil {
+					return false, err
+				}
+			}
+			if unhintedConv != nil {
+				q := audioDelivered(candidate{version: each.version, copy: each.copy, conversion: unhintedConv})
+				unhintedAudio = &q
+			}
+		}
+	}
 	switch {
-	case copied != nil && (!fileFits || each.copyCarries(request.Device, copied)):
+	case copied != nil && (!fileFits || hinted.copyCarries(request.Device, copied)):
 		if playsFile {
 			why := "data-cap-over-cap"
 			if fileFits {
@@ -175,12 +209,19 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 			}
 			passedOver(ctx, each.version.ID, "file", why)
 		}
+		*each = hinted
+		each.unhintedAudio = unhintedAudio
 		each.refusal, each.conversion = "", copied
 		each.shown, each.webVTT = "", nil
-		if each.picks.audio.ID != "" && !copied.soundPlays(request.Device) {
+		if hinted.hintWebVTT && hinted.webVTT != nil {
+			each.webVTT, each.hintWebVTT = hinted.webVTT, true
+		}
+		if each.picks.audio.ID != "" && request.AudioTrackID != nil && !copied.soundPlays(request.Device) {
 			each.refuseTrack("audio", each.picks.audio.ID)
 		}
-		each.offerWebVTT()
+		if each.webVTT == nil {
+			each.offerWebVTT()
+		}
 		return true, nil
 	case fileFits:
 		// A heavy start is no reason to re-encode a picture that holds the cap, nor to
@@ -239,6 +280,7 @@ func (service *Service) cappedOriginal(ctx context.Context, request Request, eac
 	if kept, err := service.keeps(ctx, request, each, capWidth, each.conversion == nil); err != nil || kept {
 		if err == nil && kept && each.refusal == "" && each.conversion == nil {
 			originalDefault(request, each)
+			softPicks(request, each)
 		}
 		return err
 	}
