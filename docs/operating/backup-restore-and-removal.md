@@ -16,7 +16,7 @@ A database dump alone holds progress, played marks, accounts and devices, and th
 
 ## The image and its digest
 
-For a published release, record the image index digest from `release.json` ([installing.md](installing.md#the-server-image)). When running from a commit without a release, build the image from that commit and record its digest with the deployment — in the backup metadata below, and pinned by digest wherever you deploy it, so every node runs the same image:
+For a published release, record the image index digest from `release.json` ([configuration.md](configuration.md#the-server-image)). When running from a commit without a release, build the image from that commit and record its digest with the deployment — in the backup metadata below, and pinned by digest wherever you deploy it, so every node runs the same image:
 
 ```sh
 git checkout <commit>
@@ -27,7 +27,7 @@ docker image inspect --format '{{index .RepoDigests 0}}' <your-registry>/jellysc
 printf '%s\n' '<your-registry>/jellyscale@sha256:<digest>' > image.txt
 ```
 
-Record the digest of the image you actually deployed. A later rebuild may digest differently (base images and packages move), so restore with the recorded image, not a fresh guess. Migrations are forward-only: a newer image migrates a restored database forward when it starts, and an older image refuses a database whose minimum revision it cannot read. Restore onto the recorded image first; upgrade afterwards as in [installing.md](installing.md).
+Record the digest of the image you actually deployed. A later rebuild may digest differently (base images and packages move), so restore with the recorded image, not a fresh guess. Migrations are forward-only: a newer image migrates a restored database forward when it starts, and an older image refuses a database whose minimum revision it cannot read. Restore onto the recorded image first; upgrade afterwards as in [installing.md](installing.md#upgrade).
 
 ## Back up
 
