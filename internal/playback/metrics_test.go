@@ -78,7 +78,7 @@ func TestPlaybackEventsAreCountedByPublishedReasonAndCause(t *testing.T) {
 // vocabulary, and every reason has its published list with a bounded fallback.
 func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 	causes := []cause{
-		noRoleConverts, workersBusy, capacityJoining, tooSlow, storeSlow, lastFailed, noWorker,
+		noRoleConverts, workersBusy, capacityJoining, rehearsalUnconfirmed, tooSlow, storeSlow, lastFailed, noWorker,
 		noWorkerTook, jobFailed, storeKeptFailing, indexChanged, fellBehindMachines, fellBehindStore,
 		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, capRenditionNotMet, capOriginalUnmeasured, capOriginalCounting,
 		renditionUnavailable, lockWaitExpired,

@@ -80,6 +80,6 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 // room says whether a job of the cost fits on some worker, and if not, why, in
 // the words of a refusal.
 func (l *ledger) room(job capJob) (string, bool) {
-	_, text := l.why(job)
+	_, text, _ := l.why(job)
 	return text, text == ""
 }

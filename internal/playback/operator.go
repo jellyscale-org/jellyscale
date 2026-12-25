@@ -27,6 +27,7 @@ var (
 	noRoleConverts        = cause{"role_cannot_convert", "this role was asked for a conversion it can't start", "run a worker beside the api role"}
 	workersBusy           = cause{"workers_busy", "every worker is busy", "add conversion capacity: another worker, or more cores for one"}
 	capacityJoining       = cause{"capacity_joining", "the conversion's capacity is still joining", "wait for the worker, or add another"}
+	rehearsalUnconfirmed  = cause{"rehearsal_unconfirmed", "a worker's slow start-up rehearsal has not been confirmed yet", "wait for the idle confirmation rehearsal, or add capacity"}
 	tooSlow               = cause{"machines_too_slow", "no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
 	storeSlow             = cause{"store_slow", "the made location could not keep up", "restore the made location, or give it more throughput"}
 	lastFailed            = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}

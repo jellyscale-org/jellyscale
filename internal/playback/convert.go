@@ -482,9 +482,10 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 }
 
 // canStepDownAdmission says whether an admission refusal means no current
-// worker (or pair) can hold the job even empty, with no capacity joining.
+// worker (or pair) can hold the job even empty, with no capacity joining or
+// unconfirmed start-up rehearsal pending.
 func canStepDownAdmission(admission transcode.Admission) bool {
-	if admission.Joining {
+	if admission.Joining || admission.UnconfirmedRehearsal {
 		return false
 	}
 	switch admission.Reason {
@@ -495,10 +496,10 @@ func canStepDownAdmission(admission transcode.Admission) bool {
 }
 
 // fallsBackToLive says whether a refused prepared on-demand job should stream the ordinary 1080p conversion instead.
-// Only a final, non-waitable "no machine or pair can hold it" qualifies: a slow worker. Busy, joining and spec-local
-// refusals stay truthful, and the published reason always comes from the attempt that wins.
+// Only a final, non-waitable "no machine or pair can hold it" qualifies: a slow worker. Busy, joining, unconfirmed
+// start-up rehearsal and spec-local refusals stay truthful, and the published reason always comes from the attempt that wins.
 func fallsBackToLive(admission transcode.Admission, hasOnDemand bool) bool {
-	return hasOnDemand && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining
+	return hasOnDemand && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && !admission.UnconfirmedRehearsal
 }
 
 // preparedNeedsMoreMemory reports whether the prepared spec requires a higher
@@ -525,24 +526,32 @@ func joiningTemporary(admission transcode.Admission) bool {
 	return false
 }
 
+// rehearsalTemporary says whether an unconfirmed slow start-up rehearsal
+// turns this refusal into a temporary refusal (machines-busy /
+// rehearsal_unconfirmed).
+func rehearsalTemporary(admission transcode.Admission) bool {
+	return admission.UnconfirmedRehearsal && admission.Reason == spec.NoWorkerHoldsIt
+}
+
 // admissionWhy is why the operator's log says Making refused. A refusal the
-// joining capacity itself makes temporary names the join, not a permanent lack
-// of workers, speed or budget.
+// joining capacity or an unconfirmed start-up rehearsal makes temporary names
+// that, not a permanent lack of workers, speed or budget.
 func admissionWhy(admission transcode.Admission) cause {
 	if joiningTemporary(admission) {
 		return capacityJoining
+	}
+	if rehearsalTemporary(admission) {
+		return rehearsalUnconfirmed
 	}
 	return admissionCause(admission.Reason)
 }
 
 // admissionRefusal is the reason Play gives for Making's answer. A refusal with
-// capacity known to be joining is machines-busy with Retry-After, not
-// cannot-convert-now: the cluster can make the film, just not at this instant.
-// No current placement, whether for want of speed or a budget no worker has,
-// is permanent while real capacity joins; the joining worker's figures are not
-// known yet. Such a refusal is not waited on, only answered as temporary.
+// capacity known to be joining or held back solely by an unconfirmed start-up
+// rehearsal is machines-busy with Retry-After, not cannot-convert-now or
+// machines-too-slow.
 func admissionRefusal(admission transcode.Admission) Refusal {
-	if joiningTemporary(admission) {
+	if joiningTemporary(admission) || rehearsalTemporary(admission) {
 		return MachinesBusy
 	}
 	switch admission.Reason {
@@ -558,6 +567,10 @@ func admissionRefusal(admission transcode.Admission) Refusal {
 func logAdmission(admission transcode.Admission, segmentsURI string) {
 	if joiningTemporary(admission) {
 		slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+		return
+	}
+	if rehearsalTemporary(admission) {
+		slog.Info("a conversion was refused: a worker's slow start-up rehearsal is not yet confirmed", "reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines, "why", admission.Text)
 		return
 	}
 	switch admission.Reason {

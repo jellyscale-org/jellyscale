@@ -152,6 +152,7 @@ func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScoreOnceJobsConfir
 	before, _ := w.heldCapacity()
 	start := w.capacity.probedAt
 	kernel.probe = 0.65
+	w.capacity.probeConfirmed = true // Hourly rule after the initial post-startup confirmation.
 	w.reprobe(t.Context(), start.Add(59*time.Minute), notExtracting)
 	if w.capacity.probed != 1.03 {
 		t.Fatalf("probed again within the hour")

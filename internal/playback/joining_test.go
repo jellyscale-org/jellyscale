@@ -258,10 +258,31 @@ func TestAJoiningCapacityRefusalIsMachinesBusyWithRetry(t *testing.T) {
 		{"no worker's memory holds it and none joins", joiningAdmission(spec.NoWorkerHasTheMemory, false), CannotConvertNow},
 		{"no worker's scratch holds it and none joins", joiningAdmission(spec.NoWorkerHasTheScratch, false), CannotConvertNow},
 		{"a remembered failure while a worker joins", joiningAdmission(spec.RememberedFailure, true), CannotConvertNow},
+		{"unconfirmed slow start-up rehearsal", transcode.Admission{Reason: spec.NoWorkerHoldsIt, UnconfirmedRehearsal: true}, MachinesBusy},
+		{"confirmed slow start-up rehearsal", transcode.Admission{Reason: spec.NoWorkerHoldsIt, UnconfirmedRehearsal: false}, MachinesTooSlow},
 	} {
 		if got := admissionRefusal(each.answer); got != each.want {
 			t.Errorf("%s: refusal %q, want %q", each.name, got, each.want)
 		}
+	}
+}
+
+func TestUnconfirmedRehearsalDoesNotStepDownOrWaitAsJoin(t *testing.T) {
+	unconfirmed := transcode.Admission{Reason: spec.NoWorkerHoldsIt, UnconfirmedRehearsal: true}
+	if canStepDownAdmission(unconfirmed) {
+		t.Error("unconfirmed rehearsal allowed HDR step-down")
+	}
+	if fallsBackToLive(unconfirmed, true) {
+		t.Error("unconfirmed rehearsal fell back from prepared on-demand to live")
+	}
+	if joiningRefusal(unconfirmed) {
+		t.Error("unconfirmed rehearsal without Joining triggered a 2 s join wait")
+	}
+	if got := admissionWhy(unconfirmed); got != rehearsalUnconfirmed {
+		t.Errorf("admissionWhy = %+v, want %+v", got, rehearsalUnconfirmed)
+	}
+	if inputs := inputsOf(admissionRefusal(unconfirmed), unconfirmed, markedSpec()); inputs != nil {
+		t.Errorf("unconfirmed rehearsal recorded machines-too-slow inputs: %+v", inputs)
 	}
 }
 
