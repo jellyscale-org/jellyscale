@@ -208,7 +208,7 @@ func TestDecodeImageTrackWholeTrackBudget(t *testing.T) {
 	data = append(data, payload...)
 	film := &virtualSparseMKVStore{totalSize: int64(len(data)), segments: []virtualSegment{{data: data}}}
 	src := media.Source{Key: "film.mkv", Size: film.totalSize}
-	cues := library.ImageCues{0: {Codec: "pgs", HasRelativePos: true, Points: [][4]int64{{}}}}
+	cues := library.ImageCues{0: {Codec: "pgs", HasRelativePos: true, TrackNumber: 1, Points: [][4]int64{{}}}}
 	win, err := DecodeImageTrack(t.Context(), film, nil, src, cues, 0, 0, 0, ImageTrackOptions{})
 	if err != nil || len(win.Cues) != 1 || len(win.Cues[0].Objects) != refs {
 		t.Fatalf("whole track: %d cues, err=%v", len(win.Cues), err)

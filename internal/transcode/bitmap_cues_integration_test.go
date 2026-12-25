@@ -630,3 +630,136 @@ func TestAManifestPollRestartsAStoppedRead(t *testing.T) {
 		t.Errorf("the packs were stored in the order %v, want the first once and the rest after the manifest poll: [0 1 2]", got)
 	}
 }
+
+// OpenBitmapManifestAt seeds the job's wanted window from the playback's current
+// position only when no manifest exists yet. Polling an incomplete manifest must
+// never re-request a stored window or overtake a newer pack ask (seek), and
+// polling an already-complete manifest leaves the finished job untouched.
+func TestMidFilmManifestReadsCurrentWindowFirstWithoutOverridingSeeks(t *testing.T) {
+	t.Run("manifest open at window 2", func(t *testing.T) {
+		b := newBitmapFilm(t, threeWindows)
+		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 610_000); !errors.Is(err, ErrNotYetRead) {
+			t.Fatalf("OpenBitmapManifestAt: %v, want ErrNotYetRead", err)
+		}
+		if got := b.wanted(t); !slices.Equal(got, []int32{2}) {
+			t.Fatalf("wanted = %v, want [2]", got)
+		}
+		b.startWorker(t)
+		b.waitRead(t)
+		if got := b.puts.windows(t); !slices.Equal(got, []int{2, 0, 1}) {
+			t.Errorf("packs stored in order %v, want [2 0 1]", got)
+		}
+		b.forgetFailures(t)
+		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 610_000); err != nil {
+			t.Fatalf("OpenBitmapManifestAt on complete manifest: %v", err)
+		}
+		if state, attempts, _, _ := b.trackJob(t); state != "done" || attempts != 1 {
+			t.Errorf("complete job state=%s attempts=%d, want done after 1 attempt", state, attempts)
+		}
+	})
+
+	t.Run("incomplete manifest poll never re-reads stored window or overtakes seek", func(t *testing.T) {
+		b := newBitmapFilm(t, threeWindows)
+		// Store window 0 and fail on window 1 so an incomplete manifest exists.
+		b.puts.before(func(_ context.Context, key string) error {
+			if key == subtitles.BitmapWindowKey(b.src, b.track, 1) {
+				return errors.New("the store went away")
+			}
+			return nil
+		})
+		stop := b.startWorker(t)
+		if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+			t.Fatalf("initial manifest: %v, want ErrNotYetRead", err)
+		}
+		b.waitJob(t, "failed")
+		stop()
+		b.puts.before(nil)
+		b.forgetFailures(t)
+
+		// Polling the incomplete manifest at window 1 must not add window 1 to wanted.
+		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 301_000); err != nil {
+			t.Fatalf("incomplete manifest poll: %v", err)
+		}
+		if got := b.wanted(t); len(got) != 0 {
+			t.Fatalf("wanted after incomplete manifest poll = %v, want empty", got)
+		}
+
+		// Seek to window 2, then poll the incomplete manifest at window 0 and window 1:
+		// neither poll may re-request stored window 0 or overtake window 2.
+		if _, err := b.pack(2); !errors.Is(err, ErrNotYetRead) {
+			t.Fatalf("pack(2): %v, want ErrNotYetRead", err)
+		}
+		for _, pos := range []int64{5_000, 301_000} {
+			if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, pos); err != nil {
+				t.Fatalf("poll at %d ms: %v", pos, err)
+			}
+		}
+		if got := b.wanted(t); !slices.Equal(got, []int32{2}) {
+			t.Fatalf("wanted after seek and polls = %v, want [2]", got)
+		}
+		b.startWorker(t)
+		b.waitRead(t)
+		if got := b.puts.windows(t); !slices.Equal(got, []int{0, 2, 1}) {
+			t.Errorf("packs stored in order %v, want [0 2 1] (window 0 never re-read, seek window 2 first)", got)
+		}
+	})
+}
+
+// When an existing cue_state='read' reading lacks hasRelativePos or trackNumber,
+// opening the track persists the verified metadata without altering track_list_id,
+// and SaveImageCues refuses mismatched ETags or non-read cue states.
+func TestLegacyImageCuesMetadataIsPersistedOnOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		strip string
+	}{
+		{"missing hasRelativePos and trackNumber", "v - 'hasRelativePos' - 'trackNumber'"},
+		{"hasRelativePos set but missing trackNumber", "v - 'trackNumber'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBitmapFilm(t, threeWindows)
+			var readingID, trackListBefore string
+			if err := b.pool.QueryRow(context.Background(),
+				`SELECT r.id::text, r.track_list_id::text FROM media_sources m JOIN readings r ON r.id = m.reading_id WHERE m.id = $1::uuid`,
+				b.src.ID).Scan(&readingID, &trackListBefore); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.pool.Exec(context.Background(),
+				`UPDATE readings SET image_cues = (SELECT jsonb_object_agg(k, `+tc.strip+`) FROM jsonb_each(image_cues) AS t(k, v)) WHERE id = $1::uuid`,
+				readingID); err != nil {
+				t.Fatal(err)
+			}
+			b.startWorker(t)
+			if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+				t.Fatalf("manifest: %v, want ErrNotYetRead", err)
+			}
+			b.waitRead(t)
+
+			var trackListAfter string
+			var cues library.ImageCues
+			if err := b.pool.QueryRow(context.Background(),
+				`SELECT track_list_id::text, image_cues FROM readings WHERE id = $1::uuid`, readingID).Scan(&trackListAfter, &cues); err != nil {
+				t.Fatal(err)
+			}
+			if trackListAfter != trackListBefore {
+				t.Errorf("track_list_id changed from %s to %s", trackListBefore, trackListAfter)
+			}
+			track := cues[b.track]
+			if !track.HasRelativePos || track.TrackNumber == 0 {
+				t.Errorf("persisted cue track = %+v, want hasRelativePos=true and trackNumber>0", track)
+			}
+
+			// Mismatched ETag or non-read cue_state must not update readings.image_cues.
+			sources := library.Sources{Pool: b.pool}
+			if updated, err := sources.SaveImageCues(context.Background(), b.src.ID, "wrong-etag", cues); err != nil || updated {
+				t.Errorf("SaveImageCues wrong etag: updated=%v err=%v, want false, nil", updated, err)
+			}
+			if _, err := b.pool.Exec(context.Background(), `UPDATE readings SET cue_state = 'none' WHERE id = $1::uuid`, readingID); err != nil {
+				t.Fatal(err)
+			}
+			if updated, err := sources.SaveImageCues(context.Background(), b.src.ID, b.src.ETag, cues); err != nil || updated {
+				t.Errorf("SaveImageCues cue_state=none: updated=%v err=%v, want false, nil", updated, err)
+			}
+		})
+	}
+}

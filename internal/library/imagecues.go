@@ -83,6 +83,10 @@ type ImageTrack struct {
 	// without scanning clusters. False on tracks from older readings (before this
 	// field was stored) or on files whose Cues omit relative positions.
 	HasRelativePos bool `json:"hasRelativePos,omitempty"`
+	// TrackNumber is the Matroska TrackEntry TrackNumber for this track, when
+	// known. It lets direct block-start reads validate the track without a
+	// separate cluster-header read.
+	TrackNumber uint64 `json:"trackNumber,omitempty"`
 	// Unit is the length of a timestamp step in ticks (100 ns), cut to a whole
 	// number of them: a block's duration is counted in steps. Scale is the length
 	// in nanoseconds, which times are counted by (see stepNs).
@@ -137,6 +141,25 @@ func EnsureImageTrackMetadata(ctx context.Context, s store.Store, object store.O
 		return refreshed, false, nil
 	}
 	return refreshed, true, nil
+}
+
+// RefreshImageTrackMetadata is EnsureImageTrackMetadata that also requires
+// TrackNumber (so direct block-start reads can skip cluster headers) and
+// returns the refreshed ImageCues map whenever it re-reads the Matroska head
+// and Cues, allowing callers with database access to persist it.
+func RefreshImageTrackMetadata(ctx context.Context, s store.Store, object store.Object, streamIndex int, track ImageTrack) (ImageTrack, ImageCues, bool, error) {
+	if track.HasRelativePos && track.TrackNumber > 0 && len(track.Points) > 0 {
+		return track, nil, true, nil
+	}
+	cues, err := ReadImageCuesVersion(ctx, s, object.Key, object.Size, object.ETag)
+	if err != nil {
+		return ImageTrack{}, nil, false, err
+	}
+	refreshed, found := cues[streamIndex]
+	if !found || len(refreshed.Points) == 0 || !refreshed.HasRelativePos {
+		return refreshed, nil, false, nil
+	}
+	return refreshed, cues, true, nil
 }
 
 // ReadStoredTrack is the cue points of the one track of a stored image track
@@ -203,6 +226,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 		}
 		if kind == mkvSubtitleTrack && codec != "" && supported {
 			track.Codec = codec
+			track.TrackNumber = number
 			found[index], byNumber[number], allRelative[index] = track, index, true
 		}
 	})

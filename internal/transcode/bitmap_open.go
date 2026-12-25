@@ -29,6 +29,18 @@ var (
 // manifest asks for the rest to be read when no job is live, and a job that failed for good
 // refuses the track even when part of it is stored.
 func (jobs *Jobs) OpenBitmapManifest(ctx context.Context, titleID, copyID, token string, index int) (io.ReadCloser, error) {
+	return jobs.openBitmapManifest(ctx, titleID, copyID, token, index, false, 0)
+}
+
+// OpenBitmapManifestAt is OpenBitmapManifest seeding the job's wanted window
+// from positionMs (on the version's own clock) only when no manifest exists
+// yet, so a mid-film pick reads the viewer's current window first without
+// later polls re-requesting stored windows or overtaking seeks.
+func (jobs *Jobs) OpenBitmapManifestAt(ctx context.Context, titleID, copyID, token string, index int, positionMs int64) (io.ReadCloser, error) {
+	return jobs.openBitmapManifest(ctx, titleID, copyID, token, index, true, positionMs)
+}
+
+func (jobs *Jobs) openBitmapManifest(ctx context.Context, titleID, copyID, token string, index int, hasPosition bool, positionMs int64) (io.ReadCloser, error) {
 	source, err := jobs.bitmapSource(ctx, titleID, copyID, token, index)
 	if err != nil {
 		return nil, err
@@ -37,9 +49,13 @@ func (jobs *Jobs) OpenBitmapManifest(ctx context.Context, titleID, copyID, token
 	if err := jobs.refuseBitmapFailedForGood(ctx, key); err != nil {
 		return nil, err
 	}
+	window := -1
+	if hasPosition {
+		window = bitmapAskWindow(source, positionMs)
+	}
 	body, _, err := jobs.Segments.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, jobs.askBitmap(ctx, titleID, source, index, -1)
+		return nil, jobs.askBitmap(ctx, titleID, source, index, window)
 	}
 	if err != nil {
 		return nil, err
@@ -58,6 +74,21 @@ func (jobs *Jobs) OpenBitmapManifest(ctx context.Context, titleID, copyID, token
 		}
 	}
 	return io.NopCloser(bytes.NewReader(raw)), nil
+}
+
+// bitmapAskWindow returns the cue window covering positionMs on the version's
+// clock, clamped to [0, windowCount-1]. Window 0 and films with no windows
+// return -1 because window 0 is already the worker's default read order.
+func bitmapAskWindow(source media.Source, positionMs int64) int {
+	count := subtitles.BitmapWindowCount(bitmapLengthMs(source))
+	if count <= 1 {
+		return -1
+	}
+	cueMs := positionMs - source.StartMs
+	if cueMs < subtitles.BitmapWindowMs {
+		return -1
+	}
+	return min(int(cueMs/subtitles.BitmapWindowMs), count-1)
 }
 
 // OpenBitmapWindow opens the pack of window of the same track, and its size. A pack not stored

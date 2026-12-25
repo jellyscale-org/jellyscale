@@ -46,6 +46,10 @@ func (w *Worker) storeBitmapCues(ctx context.Context, source media.Source, films
 		EnsureImages: func(ctx context.Context, src media.Source) error {
 			return StartImageTracks(ctx, w.Pool, assets, job.Item, src)
 		},
+		SaveImageCues: func(ctx context.Context, src media.Source, refreshed library.ImageCues) error {
+			_, err := w.Sources.SaveImageCues(ctx, src.ID, src.ETag, refreshed)
+			return err
+		},
 	})
 	if errors.Is(err, subtitles.ErrStoredImagesUnavailable) {
 		gaveUp, askErr := imagesGaveUp(ctx, w.Pool, source, job.Index)

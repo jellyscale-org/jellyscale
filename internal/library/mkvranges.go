@@ -334,9 +334,261 @@ func (t ImageTrack) readLookbackContext(ctx context.Context, s store.Store, obje
 }
 
 // readPointsRange reads and decodes the exact Matroska blocks for points using
-// at most two coalesced, ETag-pinned ranged-read passes.
+// coalesced, ETag-pinned ranged-read passes. When TrackNumber is known, it skips
+// the separate 16-byte cluster-header read and validates the block directly,
+// falling back to the cluster-header read on any mismatch.
 func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object store.Object, points [][4]int64, budget *windowReadBudget) ([]ImagePacket, error) {
+	if t.TrackNumber > 0 && t.whole == nil {
+		return t.readPointsDirect(ctx, s, object, points, budget)
+	}
 	return t.readPoints(ctx, s, object, points, budget, maxClusterHeaderLen)
+}
+
+type locatedBlock struct {
+	ptsTicks      int64
+	at            int64
+	elemID        uint32
+	elemHdr       int64
+	elemSize      int64
+	needEnd       int64
+	clusterSteps  int64
+	clusterResume int64
+}
+
+// readPointsDirect reads block-start windows without issuing separate 16-byte
+// cluster-header reads, accepting a match only when exactly one standard EBML
+// cluster header length (5..12 bytes) yields a valid block for t.TrackNumber.
+// Any unmatched or ambiguous point falls back to reading its cluster header.
+func (t ImageTrack) readPointsDirect(ctx context.Context, s store.Store, object store.Object, points [][4]int64, budget *windowReadBudget) ([]ImagePacket, error) {
+	if len(points) == 0 {
+		return nil, nil
+	}
+	var want []store.ByteRange
+	for _, pt := range points {
+		clusterOff, relOff := pt[1], pt[2]
+		if clusterOff < 0 || clusterOff >= object.Size || relOff < 0 {
+			return nil, fmt.Errorf("%w: cue point outside file (%d+%d)", ErrUnknownPicture, clusterOff, relOff)
+		}
+		blockStart := clusterOff + 5 + relOff
+		if blockStart < object.Size {
+			blockEnd := min(object.Size, clusterOff+12+relOff+mkvInitialBlockWindow)
+			if blockEnd > blockStart {
+				want = append(want, store.ByteRange{
+					From:   blockStart,
+					Length: blockEnd - blockStart,
+				})
+			}
+		}
+	}
+
+	pass1, err := budget.read(ctx, s, object, want)
+	if err != nil {
+		return nil, err
+	}
+
+	locs := make([]locatedBlock, len(points))
+	var fallbackIdx []int
+	var fallbackWant []store.ByteRange
+	seenClusters := make(map[int64]struct{})
+
+	for i, pt := range points {
+		if loc, ok := t.matchDirectBlock(pass1, pt[1], pt[2], object.Size); ok {
+			loc.ptsTicks = pt[0]
+			locs[i] = loc
+			continue
+		}
+		fallbackIdx = append(fallbackIdx, i)
+		if _, seen := seenClusters[pt[1]]; !seen {
+			seenClusters[pt[1]] = struct{}{}
+			fallbackWant = append(fallbackWant, store.ByteRange{
+				From:   pt[1],
+				Length: min(maxClusterHeaderLen, object.Size-pt[1]),
+			})
+		}
+	}
+
+	if len(fallbackIdx) > 0 {
+		headers, err := budget.read(ctx, s, object, fallbackWant)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, i := range fallbackIdx {
+			pt := points[i]
+			head := availableFromRanges(headers, pt[1])
+			id, clusterHdr, _, ok := ebml(head)
+			if !ok || id != mkvCluster {
+				return nil, fmt.Errorf("%w: no cluster at %d", ErrUnknownPicture, pt[1])
+			}
+			at := pt[1] + clusterHdr + pt[2]
+			loc, err := locateBlock(pass1, pt[0], at, object.Size)
+			if err != nil {
+				return nil, err
+			}
+			locs[i] = loc
+		}
+	}
+
+	var pass2Want []store.ByteRange
+	for _, loc := range locs {
+		raw := availableFromRanges(pass1, loc.at)
+		if int64(len(raw)) < loc.needEnd-loc.at {
+			haveEnd := loc.at + int64(len(raw))
+			pass2Want = append(pass2Want, store.ByteRange{
+				From:   haveEnd,
+				Length: loc.needEnd - haveEnd,
+			})
+		}
+	}
+	return t.finishLocatedBlocks(ctx, s, object, pass1, pass2Want, locs, budget)
+}
+
+func (t ImageTrack) matchDirectBlock(pass1 []mkvRangeData, clusterOff, relOff, objSize int64) (locatedBlock, bool) {
+	type candidate struct {
+		loc     locatedBlock
+		childAt int64 // file offset of inner 0xA1 Block when loc.elemID == mkvBlockGroup, else -1
+	}
+	var found []candidate
+	for hdr := int64(5); hdr <= 12; hdr++ {
+		at := clusterOff + hdr + relOff
+		if at >= objSize {
+			continue
+		}
+		raw := availableFromRanges(pass1, at)
+		elemID, elemHdr, elemSize, ok := ebml(raw)
+		if !ok || elemSize < 0 || (elemID != mkvSimpleBlock && elemID != mkvBlockGroup && elemID != mkvBlock) {
+			continue
+		}
+		if elemSize > mkvMaxBlockBytes+(64<<10) {
+			continue
+		}
+		needEnd := at + elemHdr + elemSize
+		if elemID == mkvBlock {
+			needEnd = min(objSize, needEnd+trailingDurationScan)
+		}
+		if needEnd > objSize {
+			continue
+		}
+		childAt, matched := blockMatchesTrack(raw, at, elemID, elemHdr, elemSize, t.TrackNumber)
+		if !matched {
+			continue
+		}
+		found = append(found, candidate{
+			loc: locatedBlock{
+				at:       at,
+				elemID:   elemID,
+				elemHdr:  elemHdr,
+				elemSize: elemSize,
+				needEnd:  needEnd,
+			},
+			childAt: childAt,
+		})
+	}
+	if len(found) == 1 {
+		return found[0].loc, true
+	}
+	// A CueRelativePosition pointing at Block (0xA1) inside a BlockGroup (0xA0)
+	// can match both the enclosing 0xA0 and its own 0xA1 child within [5..12];
+	// both name the exact same block, and the 0xA0 also carries BlockDuration.
+	if len(found) == 2 {
+		a, b := found[0], found[1]
+		if a.loc.elemID == mkvBlockGroup && b.loc.elemID == mkvBlock && a.childAt == b.loc.at {
+			return a.loc, true
+		}
+		if b.loc.elemID == mkvBlockGroup && a.loc.elemID == mkvBlock && b.childAt == a.loc.at {
+			return b.loc, true
+		}
+	}
+	return locatedBlock{}, false
+}
+
+func blockMatchesTrack(raw []byte, at int64, elemID uint32, elemHdr, elemSize int64, wantTrack uint64) (int64, bool) {
+	if int64(len(raw)) < elemHdr {
+		return -1, false
+	}
+	body := raw[elemHdr:min(int64(len(raw)), elemHdr+elemSize)]
+	if elemID != mkvBlockGroup {
+		track, _, _, ok := blockHeader(body)
+		return -1, ok && track == wantTrack
+	}
+	var off int64
+	for off < int64(len(body)) {
+		childID, childHdr, childSize, ok := ebml(body[off:])
+		if !ok || childSize < 0 || off+childHdr+childSize > elemSize {
+			return -1, false
+		}
+		if childID == mkvBlock {
+			blkEnd := min(int64(len(body)), off+childHdr+childSize)
+			track, _, _, ok := blockHeader(body[off+childHdr : blkEnd])
+			return at + elemHdr + off, ok && track == wantTrack
+		}
+		if off+childHdr+childSize > int64(len(body)) {
+			return -1, false
+		}
+		off += childHdr + childSize
+	}
+	return -1, false
+}
+
+func locateBlock(pass1 []mkvRangeData, ptsTicks, at, objSize int64) (locatedBlock, error) {
+	raw := availableFromRanges(pass1, at)
+	elemID, elemHdr, elemSize, ok := ebml(raw)
+	if !ok || elemSize < 0 || (elemID != mkvSimpleBlock && elemID != mkvBlockGroup && elemID != mkvBlock) {
+		return locatedBlock{}, fmt.Errorf("%w: no block at %d", ErrUnknownPicture, at)
+	}
+	if elemSize > mkvMaxBlockBytes+(64<<10) {
+		return locatedBlock{}, fmt.Errorf("%w: element size %d at %d", ErrBlockTooLarge, elemSize, at)
+	}
+	needEnd := at + elemHdr + elemSize
+	if elemID == mkvBlock {
+		needEnd = min(objSize, needEnd+trailingDurationScan)
+	}
+	if needEnd > objSize {
+		return locatedBlock{}, fmt.Errorf("%w: block runs past end of file at %d", ErrUnknownPicture, at)
+	}
+	return locatedBlock{
+		ptsTicks: ptsTicks,
+		at:       at,
+		elemID:   elemID,
+		elemHdr:  elemHdr,
+		elemSize: elemSize,
+		needEnd:  needEnd,
+	}, nil
+}
+
+func (t ImageTrack) finishLocatedBlocks(ctx context.Context, s store.Store, object store.Object, pass1 []mkvRangeData, pass2Want []store.ByteRange, locs []locatedBlock, budget *windowReadBudget) ([]ImagePacket, error) {
+	var pass2 []mkvRangeData
+	var err error
+	if len(pass2Want) > 0 {
+		pass2, err = budget.read(ctx, s, object, pass2Want)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	out := make([]ImagePacket, len(locs))
+	for i, loc := range locs {
+		needLen := loc.needEnd - loc.at
+		raw := sliceFromRanges(pass1, loc.at, needLen)
+		if raw == nil {
+			prefix := availableFromRanges(pass1, loc.at)
+			tail := sliceFromRanges(pass2, loc.at+int64(len(prefix)), needLen-int64(len(prefix)))
+			if tail == nil {
+				return nil, fmt.Errorf("%w: missing block bytes at %d", store.ErrInterrupted, loc.at)
+			}
+			combined := make([]byte, needLen)
+			copy(combined, prefix)
+			copy(combined[len(prefix):], tail)
+			raw = combined
+		}
+		pkt, err := t.parseFullBlock(raw, loc.ptsTicks, loc.at, budget)
+		if err != nil {
+			return nil, err
+		}
+		pkt.clusterSteps, pkt.clusterResume = loc.clusterSteps, loc.clusterResume
+		out[i] = pkt
+	}
+	return out, nil
 }
 
 // readPoints is readPointsRange reading headerLen bytes at each cluster: 16 are
@@ -386,17 +638,7 @@ func (t ImageTrack) readPoints(ctx context.Context, s store.Store, object store.
 		return nil, err
 	}
 
-	type located struct {
-		ptsTicks      int64
-		at            int64
-		elemID        uint32
-		elemHdr       int64
-		elemSize      int64
-		needEnd       int64
-		clusterSteps  int64
-		clusterResume int64
-	}
-	locs := make([]located, len(points))
+	locs := make([]locatedBlock, len(points))
 	var pass2Want []store.ByteRange
 
 	for i, pt := range points {
@@ -406,75 +648,27 @@ func (t ImageTrack) readPoints(ctx context.Context, s store.Store, object store.
 			return nil, fmt.Errorf("%w: no cluster at %d", ErrUnknownPicture, pt[1])
 		}
 		at := pt[1] + clusterHdr + pt[2]
-		raw := availableFromRanges(pass1, at)
-		elemID, elemHdr, elemSize, ok := ebml(raw)
-		if !ok || elemSize < 0 || (elemID != mkvSimpleBlock && elemID != mkvBlockGroup && elemID != mkvBlock) {
-			return nil, fmt.Errorf("%w: no block at %d", ErrUnknownPicture, at)
-		}
-		if elemSize > mkvMaxBlockBytes+(64<<10) {
-			return nil, fmt.Errorf("%w: element size %d at %d", ErrBlockTooLarge, elemSize, at)
-		}
-		needEnd := at + elemHdr + elemSize
-		if elemID == mkvBlock {
-			needEnd = min(object.Size, needEnd+trailingDurationScan)
-		}
-		if needEnd > object.Size {
-			return nil, fmt.Errorf("%w: block runs past end of file at %d", ErrUnknownPicture, at)
+		loc, err := locateBlock(pass1, pt[0], at, object.Size)
+		if err != nil {
+			return nil, err
 		}
 		steps, resume := clusterSteps(head, clusterHdr)
 		if resume > 0 {
 			resume += pt[1]
 		}
-		locs[i] = located{
-			ptsTicks:      pt[0],
-			at:            at,
-			elemID:        elemID,
-			elemHdr:       elemHdr,
-			elemSize:      elemSize,
-			needEnd:       needEnd,
-			clusterSteps:  steps,
-			clusterResume: resume,
-		}
-		if int64(len(raw)) < needEnd-at {
+		loc.clusterSteps, loc.clusterResume = steps, resume
+		locs[i] = loc
+		raw := availableFromRanges(pass1, at)
+		if int64(len(raw)) < loc.needEnd-at {
 			haveEnd := at + int64(len(raw))
 			pass2Want = append(pass2Want, store.ByteRange{
 				From:   haveEnd,
-				Length: needEnd - haveEnd,
+				Length: loc.needEnd - haveEnd,
 			})
 		}
 	}
 
-	var pass2 []mkvRangeData
-	if len(pass2Want) > 0 {
-		pass2, err = budget.read(ctx, s, object, pass2Want)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	out := make([]ImagePacket, len(locs))
-	for i, loc := range locs {
-		needLen := loc.needEnd - loc.at
-		raw := sliceFromRanges(pass1, loc.at, needLen)
-		if raw == nil {
-			prefix := availableFromRanges(pass1, loc.at)
-			tail := sliceFromRanges(pass2, loc.at+int64(len(prefix)), needLen-int64(len(prefix)))
-			if tail == nil {
-				return nil, fmt.Errorf("%w: missing block bytes at %d", store.ErrInterrupted, loc.at)
-			}
-			combined := make([]byte, needLen)
-			copy(combined, prefix)
-			copy(combined[len(prefix):], tail)
-			raw = combined
-		}
-		pkt, err := t.parseFullBlock(raw, loc.ptsTicks, loc.at, budget)
-		if err != nil {
-			return nil, err
-		}
-		pkt.clusterSteps, pkt.clusterResume = loc.clusterSteps, loc.clusterResume
-		out[i] = pkt
-	}
-	return out, nil
+	return t.finishLocatedBlocks(ctx, s, object, pass1, pass2Want, locs, budget)
 }
 
 // Both range passes and every lookback batch share these allowances.

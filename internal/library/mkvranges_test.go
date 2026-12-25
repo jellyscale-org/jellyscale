@@ -636,3 +636,332 @@ func TestMKVResourceGuards(t *testing.T) {
 		}
 	})
 }
+
+// mkvEl8 encodes an EBML element with an 8-byte VINT size (matching mkvmerge/ffmpeg).
+func mkvEl8(id uint32, body ...[]byte) []byte {
+	idBytes := []byte{byte(id >> 24), byte(id >> 16), byte(id >> 8), byte(id)}
+	for len(idBytes) > 1 && idBytes[0] == 0 {
+		idBytes = idBytes[1:]
+	}
+	content := bytes.Join(body, nil)
+	n := uint64(len(content))
+	hdr := append(idBytes, 0x01, byte(n>>48), byte(n>>40), byte(n>>32), byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	return append(hdr, content...)
+}
+
+func buildMultiHeaderMKV(t *testing.T, payloads [][]byte, trackNum byte) ([]byte, []int, []int) {
+	t.Helper()
+	videoPad := make([]byte, 128<<10) // > mkvMaxRangeGap (64 KiB) so header & block cannot coalesce
+	var clusters [][]byte
+	relOffsets := make([]int, len(payloads))
+	ms := []int{10_000, 20_000, 30_000, 40_000}
+	for i, p := range payloads {
+		ts := mkvEl(mkvClusterTimestamp, mkvUint4(ms[i]))
+		vid := mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, videoPad))
+		vidAfter := mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 10, videoPad))
+		var sub []byte
+		switch i {
+		case 0:
+			// SimpleBlock (0xA3) in 8-byte VINT cluster (12-byte header).
+			sub = mkvEl(mkvSimpleBlock, mkvBlockBytes(trackNum, 0, p))
+			relOffsets[i] = len(ts) + len(vid)
+			clusters = append(clusters, mkvEl8(mkvCluster, ts, vid, sub, vidAfter))
+		case 1:
+			// BlockGroup (0xA0) in 4-byte VINT cluster (8-byte header).
+			blk := mkvEl(mkvBlock, mkvBlockBytes(trackNum, 0, p))
+			dur := mkvEl(mkvBlockDuration, mkvUint4(1500))
+			sub = mkvEl(mkvBlockGroup, blk, dur)
+			relOffsets[i] = len(ts) + len(vid)
+			clusters = append(clusters, mkvEl(mkvCluster, ts, vid, sub, vidAfter))
+		case 2:
+			// Direct Block (0xA1) inside BlockGroup in 8-byte VINT cluster (12-byte header).
+			blk := mkvEl(mkvBlock, mkvBlockBytes(trackNum, 0, p))
+			dur := mkvEl(mkvBlockDuration, mkvUint4(2500))
+			grp := mkvEl(mkvBlockGroup, blk, dur)
+			relOffsets[i] = len(ts) + len(vid) + 5
+			clusters = append(clusters, mkvEl8(mkvCluster, ts, vid, grp, vidAfter))
+		default:
+			// Oversized SimpleBlock (> 16 KiB) requiring pass 2 tail read.
+			sub = mkvEl(mkvSimpleBlock, mkvBlockBytes(trackNum, 0, p))
+			relOffsets[i] = len(ts) + len(vid)
+			clusters = append(clusters, mkvEl8(mkvCluster, ts, vid, sub, vidAfter))
+		}
+	}
+
+	tracks := mkvEl(mkvTracks,
+		mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, mkvUint4(1)), mkvEl(mkvTrackType, mkvUint4(1))),
+		mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, mkvUint4(int(trackNum))), mkvEl(mkvTrackType, mkvUint4(17)),
+			mkvEl(mkvTrackCodec, []byte("S_HDMV/PGS"))),
+	)
+	seekHead := func(tracksAt, cuesAt int) []byte {
+		seek := func(id uint32, at int) []byte {
+			return mkvEl(mkvSeek, mkvEl(mkvSeekID, mkvUint4(int(id))), mkvEl(mkvSeekPosition, mkvUint4(at)))
+		}
+		return mkvEl(mkvSeekHead, seek(mkvTracks, tracksAt), seek(mkvCues, cuesAt))
+	}
+	tracksAt := len(seekHead(0, 0))
+	offset := tracksAt + len(tracks)
+	clusterOffsets := make([]int, len(clusters))
+	for i, c := range clusters {
+		clusterOffsets[i] = offset
+		offset += len(c)
+	}
+	cuesAt := offset
+	var cueEntries [][]byte
+	for i := range payloads {
+		cueEntries = append(cueEntries, mkvEl(mkvCuePoint, mkvEl(mkvCueTime, mkvUint4(ms[i])),
+			mkvEl(mkvCuePosition, mkvEl(mkvCueTrack, mkvUint4(int(trackNum))), mkvEl(mkvCueCluster, mkvUint4(clusterOffsets[i])), mkvEl(mkvCueRelative, mkvUint4(relOffsets[i])))))
+	}
+	cues := mkvEl(mkvCues, cueEntries...)
+	segment := bytes.Join(append(append([][]byte{seekHead(tracksAt, cuesAt), tracks}, clusters...), cues), nil)
+	file := append(mkvEl(ebmlHeader, mkvEl(0x4282, []byte("matroska"))), mkvEl(mkvSegment, segment)...)
+	return file, clusterOffsets, relOffsets
+}
+
+func TestDirectBlockStartReadSkipsClusterHeaderReads(t *testing.T) {
+	large := bytes.Repeat([]byte{0x16, 0x00, 0x0b, 0x01}, 6000) // 24 KiB > 16 KiB initial window
+	payloads := [][]byte{
+		[]byte{0x16, 0, 11, 1, 128, 4, 56, 0x10, 0, 0, 0x80, 0, 0, 1},
+		[]byte{0x16, 0, 11, 2, 128, 4, 56, 0x10, 0, 0, 0x80, 0, 0, 1},
+		[]byte{0x16, 0, 11, 3, 128, 4, 56, 0x10, 0, 0, 0x80, 0, 0, 1},
+		large,
+	}
+	file, _, _ := buildMultiHeaderMKV(t, payloads, 2)
+	st := &countingRangeStore{data: file, etag: "v1"}
+	obj := store.Object{Key: "film.mkv", Size: int64(len(file)), ETag: "v1"}
+
+	found, err := ReadImageCuesVersion(context.Background(), st, obj.Key, obj.Size, obj.ETag)
+	if err != nil {
+		t.Fatalf("ReadImageCuesVersion: %v", err)
+	}
+	track := found[1]
+	if track.TrackNumber != 2 {
+		t.Fatalf("TrackNumber = %d, want 2", track.TrackNumber)
+	}
+
+	// Direct path (TrackNumber known): 4 block windows in pass 1 + 1 tail read in pass 2 = 5 reads.
+	st.rangeCalls.Store(0)
+	directWin, err := track.ReadImageRange(context.Background(), st, obj, 0, 300_000, false)
+	if err != nil {
+		t.Fatalf("direct ReadImageRange: %v", err)
+	}
+	directReads := st.rangeCalls.Load()
+	if directReads != 5 {
+		t.Errorf("direct ReadImageRange issued %d range reads, want 5 (4 block windows + 1 tail, no cluster headers)", directReads)
+	}
+
+	// Legacy path (TrackNumber == 0): 4 cluster headers + 4 block windows + 1 tail read = 9 reads.
+	legacy := track
+	legacy.TrackNumber = 0
+	st.rangeCalls.Store(0)
+	legacyWin, err := legacy.ReadImageRange(context.Background(), st, obj, 0, 300_000, false)
+	if err != nil {
+		t.Fatalf("legacy ReadImageRange: %v", err)
+	}
+	legacyReads := st.rangeCalls.Load()
+	if legacyReads != 9 {
+		t.Errorf("legacy ReadImageRange issued %d range reads, want 9", legacyReads)
+	}
+
+	if len(directWin.Packets) != len(payloads) || len(legacyWin.Packets) != len(payloads) {
+		t.Fatalf("packet counts: direct=%d legacy=%d want=%d", len(directWin.Packets), len(legacyWin.Packets), len(payloads))
+	}
+	for i := range payloads {
+		if !bytes.Equal(directWin.Packets[i].Data, payloads[i]) ||
+			directWin.Packets[i].PtsMs != legacyWin.Packets[i].PtsMs ||
+			directWin.Packets[i].DurationMs != legacyWin.Packets[i].DurationMs {
+			t.Errorf("packet %d mismatch: direct=(pts:%d dur:%d len:%d) legacy=(pts:%d dur:%d len:%d)",
+				i, directWin.Packets[i].PtsMs, directWin.Packets[i].DurationMs, len(directWin.Packets[i].Data),
+				legacyWin.Packets[i].PtsMs, legacyWin.Packets[i].DurationMs, len(legacyWin.Packets[i].Data))
+		}
+	}
+	if directWin.Packets[1].DurationMs != 1500 || directWin.Packets[2].DurationMs != 2500 {
+		t.Errorf("durations = (%d, %d), want (1500, 2500)", directWin.Packets[1].DurationMs, directWin.Packets[2].DurationMs)
+	}
+}
+
+func TestDirectBlockStartReadFallsBackOnMismatch(t *testing.T) {
+	t.Run("wrong track number falls back to cluster header", func(t *testing.T) {
+		payload := []byte{0x16, 0, 11, 1, 128, 4, 56, 0x10, 0, 0, 0x80, 0, 0, 1}
+		file, _, _ := buildMultiHeaderMKV(t, [][]byte{payload}, 2)
+		st := &countingRangeStore{data: file, etag: "v1"}
+		obj := store.Object{Key: "film.mkv", Size: int64(len(file)), ETag: "v1"}
+		found, err := ReadImageCuesVersion(context.Background(), st, obj.Key, obj.Size, obj.ETag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		track := found[1]
+		track.TrackNumber = 9 // Does not match block's track 2.
+		st.rangeCalls.Store(0)
+		win, err := track.ReadImageRange(context.Background(), st, obj, 0, 300_000, false)
+		if err != nil {
+			t.Fatalf("expected fallback to succeed, got %v", err)
+		}
+		if len(win.Packets) != 1 || !bytes.Equal(win.Packets[0].Data, payload) {
+			t.Fatalf("unexpected fallback packets: %+v", win.Packets)
+		}
+		if got := st.rangeCalls.Load(); got != 2 {
+			t.Errorf("range reads = %d, want 2 (direct miss + fallback cluster header)", got)
+		}
+	})
+
+	t.Run("ambiguous block header inside offset span falls back to cluster header", func(t *testing.T) {
+		// Build a cluster with a 12-byte header (8-byte VINT) whose preceding video
+		// block ends with a fake 7-byte SimpleBlock for track 2 at offset +5, so two
+		// standard header lengths (5 and 12) match and force a cluster-header fallback.
+		realPayload := append([]byte{0xA3, 0x86, 0x82, 0x00, 0x00, 0x00, 0x01, 0x02}, bytes.Repeat([]byte{0x55}, 16)...)
+		ts := mkvEl(mkvClusterTimestamp, mkvUint4(5000))
+		fake := append([]byte{0xA3, 0x85}, mkvBlockBytes(2, 0, []byte{0x99})...) // 7 bytes total
+		vidPad := make([]byte, 128<<10)
+		copy(vidPad[len(vidPad)-len(fake):], fake)
+		vid := mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, vidPad))
+		realBlk := mkvEl(mkvSimpleBlock, mkvBlockBytes(2, 0, realPayload))
+		relOff := len(ts) + len(vid)
+		cluster := mkvEl8(mkvCluster, ts, vid, realBlk)
+		tracks := mkvEl(mkvTracks,
+			mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, mkvUint4(1)), mkvEl(mkvTrackType, mkvUint4(1))),
+			mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, mkvUint4(2)), mkvEl(mkvTrackType, mkvUint4(17)),
+				mkvEl(mkvTrackCodec, []byte("S_HDMV/PGS"))),
+		)
+		seekHead := func(tracksAt, cuesAt int) []byte {
+			seek := func(id uint32, at int) []byte {
+				return mkvEl(mkvSeek, mkvEl(mkvSeekID, mkvUint4(int(id))), mkvEl(mkvSeekPosition, mkvUint4(at)))
+			}
+			return mkvEl(mkvSeekHead, seek(mkvTracks, tracksAt), seek(mkvCues, cuesAt))
+		}
+		tracksAt := len(seekHead(0, 0))
+		clusterAt := tracksAt + len(tracks)
+		cuesAt := clusterAt + len(cluster)
+		cues := mkvEl(mkvCues, mkvEl(mkvCuePoint, mkvEl(mkvCueTime, mkvUint4(5000)),
+			mkvEl(mkvCuePosition, mkvEl(mkvCueTrack, mkvUint4(2)), mkvEl(mkvCueCluster, mkvUint4(clusterAt)), mkvEl(mkvCueRelative, mkvUint4(relOff)))))
+		segment := bytes.Join([][]byte{seekHead(tracksAt, cuesAt), tracks, cluster, cues}, nil)
+		file := append(mkvEl(ebmlHeader, mkvEl(0x4282, []byte("matroska"))), mkvEl(mkvSegment, segment)...)
+
+		st := &countingRangeStore{data: file, etag: "v1"}
+		obj := store.Object{Key: "film.mkv", Size: int64(len(file)), ETag: "v1"}
+		found, err := ReadImageCuesVersion(context.Background(), st, obj.Key, obj.Size, obj.ETag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.rangeCalls.Store(0)
+		win, err := found[1].ReadImageRange(context.Background(), st, obj, 0, 300_000, false)
+		if err != nil {
+			t.Fatalf("ambiguous ReadImageRange: %v", err)
+		}
+		if len(win.Packets) != 1 || !bytes.Equal(win.Packets[0].Data, realPayload) {
+			t.Fatalf("got payload %x, want real payload %x", win.Packets[0].Data, realPayload)
+		}
+		if got := st.rangeCalls.Load(); got != 2 {
+			t.Errorf("range reads = %d, want 2 (ambiguous hit must fall back to cluster header)", got)
+		}
+	})
+
+	t.Run("missing cluster header fails after fallback", func(t *testing.T) {
+		st := &countingRangeStore{data: bytes.Repeat([]byte{0x00}, 2048), etag: "v1"}
+		obj := store.Object{Key: "film.mkv", Size: 2048, ETag: "v1"}
+		track := ImageTrack{
+			Codec:          "pgs",
+			Unit:           ticksPerMs,
+			HasRelativePos: true,
+			TrackNumber:    2,
+			Points:         [][4]int64{{5000 * ticksPerMs, 100, 128, 0}},
+		}
+		if _, err := track.ReadImageRange(context.Background(), st, obj, 0, 300_000, false); !errors.Is(err, ErrUnknownPicture) {
+			t.Fatalf("err = %v, want ErrUnknownPicture", err)
+		}
+		if got := st.rangeCalls.Load(); got != 2 {
+			t.Errorf("range reads = %d, want 2 (block window + fallback cluster header)", got)
+		}
+	})
+}
+
+func TestRefreshImageTrackMetadata(t *testing.T) {
+	payload := []byte{0x16, 0, 11, 1, 128, 4, 56, 0x10, 0, 0, 0x80, 0, 0, 1}
+	file, _, _ := buildMultiHeaderMKV(t, [][]byte{payload}, 3)
+	st := &countingRangeStore{data: file, etag: "v1"}
+	obj := store.Object{Key: "film.mkv", Size: int64(len(file)), ETag: "v1"}
+
+	found, err := ReadImageCuesVersion(context.Background(), st, obj.Key, obj.Size, obj.ETag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := found[1]
+
+	// Already-verified track: zero store reads and nil refreshed map.
+	st.rangeCalls.Store(0)
+	got, refreshed, ok, err := RefreshImageTrackMetadata(context.Background(), st, obj, 1, full)
+	if err != nil || !ok || refreshed != nil || got.TrackNumber != 3 || st.rangeCalls.Load() != 0 {
+		t.Fatalf("verified track: ok=%v refreshedNil=%v trackNum=%d reads=%d err=%v", ok, refreshed == nil, got.TrackNumber, st.rangeCalls.Load(), err)
+	}
+
+	// Legacy track lacking HasRelativePos: refreshes head+Cues and returns map with HasRelativePos + TrackNumber.
+	legacy := ImageTrack{Codec: "pgs", Unit: full.Unit, Points: full.Points}
+	got, refreshed, ok, err = RefreshImageTrackMetadata(context.Background(), st, obj, 1, legacy)
+	if err != nil || !ok || refreshed == nil {
+		t.Fatalf("legacy track: ok=%v refreshed=%v err=%v", ok, refreshed, err)
+	}
+	if !got.HasRelativePos || got.TrackNumber != 3 || !refreshed[1].HasRelativePos || refreshed[1].TrackNumber != 3 {
+		t.Errorf("refreshed track = %+v, map[1] = %+v", got, refreshed[1])
+	}
+
+	// Track with HasRelativePos=true but TrackNumber=0 (base release reading): must refresh to populate TrackNumber.
+	noTrackNum := full
+	noTrackNum.TrackNumber = 0
+	got, refreshed, ok, err = RefreshImageTrackMetadata(context.Background(), st, obj, 1, noTrackNum)
+	if err != nil || !ok || refreshed == nil {
+		t.Fatalf("track without TrackNumber: ok=%v refreshed=%v err=%v", ok, refreshed, err)
+	}
+	if got.TrackNumber != 3 || refreshed[1].TrackNumber != 3 {
+		t.Errorf("trackNum refresh got=%d map=%d, want 3", got.TrackNumber, refreshed[1].TrackNumber)
+	}
+}
+
+func TestDirectBlockStartReadSkipsCRCAndVoidInBlockGroup(t *testing.T) {
+	payload := []byte{0x16, 0, 11, 1, 128, 4, 56, 0x10, 0, 0, 0x80, 0, 0, 1}
+	videoPad := make([]byte, 128<<10)
+	ts := mkvEl(mkvClusterTimestamp, mkvUint4(5000))
+	vid := mkvEl(mkvSimpleBlock, mkvBlockBytes(1, 0, videoPad))
+	crc := mkvEl(mkvCRC32, []byte{0xDE, 0xAD, 0xBE, 0xEF})
+	void := mkvEl(mkvVoid, []byte{0x00, 0x00, 0x00, 0x00})
+	blk := mkvEl(mkvBlock, mkvBlockBytes(2, 0, payload))
+	dur := mkvEl(mkvBlockDuration, mkvUint4(1800))
+	grp := mkvEl(mkvBlockGroup, crc, void, blk, dur)
+	relOff := len(ts) + len(vid)
+	cluster := mkvEl8(mkvCluster, ts, vid, grp)
+	tracks := mkvEl(mkvTracks,
+		mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, mkvUint4(1)), mkvEl(mkvTrackType, mkvUint4(1))),
+		mkvEl(mkvTrackEntry, mkvEl(mkvTrackNumber, mkvUint4(2)), mkvEl(mkvTrackType, mkvUint4(17)),
+			mkvEl(mkvTrackCodec, []byte("S_HDMV/PGS"))),
+	)
+	seekHead := func(tracksAt, cuesAt int) []byte {
+		seek := func(id uint32, at int) []byte {
+			return mkvEl(mkvSeek, mkvEl(mkvSeekID, mkvUint4(int(id))), mkvEl(mkvSeekPosition, mkvUint4(at)))
+		}
+		return mkvEl(mkvSeekHead, seek(mkvTracks, tracksAt), seek(mkvCues, cuesAt))
+	}
+	tracksAt := len(seekHead(0, 0))
+	clusterAt := tracksAt + len(tracks)
+	cuesAt := clusterAt + len(cluster)
+	cues := mkvEl(mkvCues, mkvEl(mkvCuePoint, mkvEl(mkvCueTime, mkvUint4(5000)),
+		mkvEl(mkvCuePosition, mkvEl(mkvCueTrack, mkvUint4(2)), mkvEl(mkvCueCluster, mkvUint4(clusterAt)), mkvEl(mkvCueRelative, mkvUint4(relOff)))))
+	segment := bytes.Join([][]byte{seekHead(tracksAt, cuesAt), tracks, cluster, cues}, nil)
+	file := append(mkvEl(ebmlHeader, mkvEl(0x4282, []byte("matroska"))), mkvEl(mkvSegment, segment)...)
+
+	st := &countingRangeStore{data: file, etag: "v1"}
+	obj := store.Object{Key: "film.mkv", Size: int64(len(file)), ETag: "v1"}
+	found, err := ReadImageCuesVersion(context.Background(), st, obj.Key, obj.Size, obj.ETag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.rangeCalls.Store(0)
+	win, err := found[1].ReadImageRange(context.Background(), st, obj, 0, 300_000, false)
+	if err != nil {
+		t.Fatalf("ReadImageRange with CRC/Void in BlockGroup: %v", err)
+	}
+	if len(win.Packets) != 1 || !bytes.Equal(win.Packets[0].Data, payload) || win.Packets[0].DurationMs != 1800 {
+		t.Fatalf("packets = %+v, want 1 packet with dur=1800", win.Packets)
+	}
+	if got := st.rangeCalls.Load(); got != 1 {
+		t.Errorf("range reads = %d, want 1 (CRC-32 and Void before Block must not trigger fallback)", got)
+	}
+}
