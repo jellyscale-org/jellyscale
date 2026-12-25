@@ -1,6 +1,6 @@
 # jellyscale
 
-The premier self-hosted, horizontally scalable, cloud-native, streaming server in Go for a private collection of films and shows, exposing its own API for client apps (Octave first). This repository is the backend only; never modify Octave's repository.
+The premier self-hosted, horizontally scalable, cloud-native, headless, client-independent streaming server in Go for a private collection of films and shows. It exposes an open, published `v1` HTTP client contract ([docs/client-contract.md](docs/client-contract.md)) so anyone can build clients; Octave is the first client and depends on jellyscale, never the reverse. This repository is the backend only; never modify Octave's repository.
 
 ## Where to read
 
