@@ -558,7 +558,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	device := request.Device
-	shown, why := device.fileFor(version, each.copy, each.picks)
+	shown, why := fileForRequest(request, version, each.copy, each.picks)
 	if why != "" {
 		each.refusal = DeviceCannotPlay
 		return each
@@ -598,12 +598,29 @@ func (service *Service) withRendition(ctx context.Context, who Who, request Requ
 	return service.reencodedRendition(ctx, who, request, each)
 }
 
+// fileForRequest is device.fileFor, treating an AV1 picture under a data cap
+// as having no HLS copy so a Direct Play that holds the cap stays on the file's
+// default rather than refusing or re-encoding solely for audio.
+func fileForRequest(request Request, version collection.Version, found collection.Copy, picks trackPicks) (shown, why string) {
+	shown, why = request.Device.fileFor(version, found, picks)
+	if why == "sound-not-played" && request.MaxBitrate > 0 &&
+		found.Reading.Picture != nil && found.Reading.Picture.Codec == "av1" &&
+		picks.audio.ID == "" && !picks.skipOriginal {
+		fallback := picks
+		fallback.skipOriginal = true
+		if s, w := request.Device.fileFor(version, found, fallback); w == "" {
+			return s, ""
+		}
+	}
+	return shown, why
+}
+
 // originalRendition delivers the film's own picture, as the file or with its
 // picture copied over HLS. It never falls back to a re-encode.
 func (service *Service) originalRendition(ctx context.Context, request Request, each *candidate) error {
 	device := request.Device
 	played, _ := defaultAudio(each.version)
-	shown, fileWhy := device.fileFor(each.version, each.copy, each.picks)
+	shown, fileWhy := fileForRequest(request, each.version, each.copy, each.picks)
 	plays := fileWhy == ""
 	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.picks.audio, played.ID) == ""
 	if plays && audioPlayable {

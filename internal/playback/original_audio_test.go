@@ -225,6 +225,39 @@ func TestOriginalDefaultDirectPlay(t *testing.T) {
 		if each.refusal != "" || each.picks.audio.ID != "" {
 			t.Fatalf("uncopyable video got refusal %q pick %q, want Direct Play default", each.refusal, each.picks.audio.ID)
 		}
+
+		// Silent original on file-only or uncopyable video falls back to file default instead of refusing.
+		origID := "list.1"
+		request, version, found = originalFixture()
+		request.Device.Delivery = []string{"file"}
+		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &origID, Reason: soundDidNotStart}}
+		each = assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" {
+			t.Fatalf("silent original on file-only got refusal %q pick %q, want Direct Play default", each.refusal, each.picks.audio.ID)
+		}
+
+		request, version, found = originalFixture()
+		found.Keyframes = nil
+		found.VideoEndTicks = 0
+		request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &origID, Reason: soundDidNotStart}}
+		each = assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" {
+			t.Fatalf("silent original on uncopyable video got refusal %q pick %q, want Direct Play default", each.refusal, each.picks.audio.ID)
+		}
+
+		// AV1 under a data cap stays on Direct Play file default instead of re-encoding for audio.
+		request, version, found = originalFixture()
+		request.Device.File.ChoosesAudio = false
+		request.Device.Video = []VideoCapability{{Codec: "av1", Profiles: []string{"main"}, MaxLevel: 31, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}}
+		found.Reading.Picture = &media.Picture{Codec: "av1", Profile: "Main", Level: 8, Width: 1280, Height: 720, FrameRate: 24}
+		request.MaxBitrate = 20_000_000
+		each = assess(request, version, []collection.Copy{found})
+		originalDefault(request, &each)
+		if each.refusal != "" || each.picks.audio.ID != "" {
+			t.Fatalf("AV1 under data cap got refusal %q pick %q, want Direct Play default", each.refusal, each.picks.audio.ID)
+		}
 	})
 
 	t.Run("default-only player with matching audio and subtitle hints keeps subtitle", func(t *testing.T) {

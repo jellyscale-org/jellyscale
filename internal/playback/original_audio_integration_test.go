@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+// markedOriginalAV1 is a 2 s AV1 MKV with English (440 Hz) default and Japanese
+// (880 Hz) marked original.
+func markedOriginalAV1(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=olive:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libsvtav1", "-preset", "10", "-c:a", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+		"-disposition:a:0", "default", "-disposition:a:1", "original")
+}
+
 // markedOriginalNoIndex is a distinct video so the scanner gives it its own
 // readings row before clearing its keyframe index.
 func markedOriginalNoIndex(t *testing.T) []byte {
@@ -164,6 +178,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		"Marked Film (2004).mkv":      markedOriginalDub(t),
 		"Marked Subtitled (2004).mkv": markedOriginalSubtitled(t),
 		"Marked No Index (2004).mkv":  markedOriginalNoIndex(t),
+		"Marked AV1 (2004).mkv":       markedOriginalAV1(t),
 		"Marked AC3 (2004).mkv":       markedOriginalAC3(t),
 		"Marked AC3 Copy (2004).mkv":  markedOriginalAC3WithJPNAAC(t),
 		"Marked Comment (2004).mkv":   markedCommentaryOriginal(t),
@@ -202,6 +217,13 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		t.Fatal("Marked No Index unexpectedly shared readings row with Marked Film")
 	}
 	deploy.sql(`UPDATE readings SET keyframes = '{}', keyframe_state = 'none' WHERE id::text = $1`, noIndexVer.ID)
+	var noIndexJpn string
+	for _, track := range noIndexVer.Tracks {
+		if track.Language == "jpn" {
+			noIndexJpn = track.ID
+		}
+	}
+	av1ID := deploy.filmID("Marked AV1")
 
 	ac3ID := deploy.filmID("Marked AC3")
 	ac3Ver := deploy.onlyVersion(ac3ID)
@@ -221,15 +243,25 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	}
 
-	// Direct Play with choosesAudio: true selects the Japanese original track.
+	// Direct Play with choosesAudio: true selects the Japanese original track,
+	// both automatically and with uncapped renditionId="original".
 	t.Run("direct play selects original", func(t *testing.T) {
-		var got origPlayResp
-		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": markedID, "device": phone()}), http.StatusCreated, &got)
-		if got.Delivery != "file" || got.SelectedAudioTrackID != jpnTrack {
-			t.Fatalf("direct play = delivery %q selected %q, want file with %q", got.Delivery, got.SelectedAudioTrackID, jpnTrack)
-		}
-		if got.Audio[1].TrackID != jpnTrack || got.Audio[1].Delivery != "in-file" || got.Audio[1].FileOrder == nil || *got.Audio[1].FileOrder != 1 {
-			t.Fatalf("unexpected audio entry: %+v", got.Audio)
+		for _, extra := range []map[string]any{
+			{},
+			{"renditionId": "original"},
+		} {
+			req := map[string]any{"titleId": markedID, "device": phone()}
+			for k, v := range extra {
+				req[k] = v
+			}
+			var got origPlayResp
+			deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &got)
+			if got.Delivery != "file" || got.SelectedAudioTrackID != jpnTrack {
+				t.Fatalf("direct play (%v) = delivery %q selected %q, want file with %q", extra, got.Delivery, got.SelectedAudioTrackID, jpnTrack)
+			}
+			if got.Audio[1].TrackID != jpnTrack || got.Audio[1].Delivery != "in-file" || got.Audio[1].FileOrder == nil || *got.Audio[1].FileOrder != 1 {
+				t.Fatalf("unexpected audio entry: %+v", got.Audio)
+			}
 		}
 	})
 
@@ -279,6 +311,42 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 		if rends := playabilityRenditions(t, deploy, noIndexID, hlsNoChooser); len(rends) == 0 || rends[0].ID != "original" || rends[0].Delivery != "file" {
 			t.Fatalf("playability for uncopyable video = %+v, want original as file", rends)
+		}
+
+		// Silent original on file-only or uncopyable video stays Direct Play on default.
+		fileOnlySilent := with(phone(), "cannotPlay", []map[string]any{
+			{"versionId": marked.ID, "trackId": jpnTrack, "reason": "sound-did-not-start"},
+		})
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": markedID, "device": fileOnlySilent}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("silent original on file-only = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+
+		noIndexSilent := with(hlsNoChooser, "cannotPlay", []map[string]any{
+			{"versionId": noIndexVer.ID, "trackId": noIndexJpn, "reason": "sound-did-not-start"},
+		})
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": noIndexID, "device": noIndexSilent}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("silent original on uncopyable video = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+
+		// AV1 under a data cap that holds the file stays Direct Play on the file default.
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":    av1ID,
+			"device":     hlsNoChooser,
+			"maxBitrate": int64(20_000_000),
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("AV1 under data cap = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":     av1ID,
+			"device":      hlsNoChooser,
+			"maxBitrate":  int64(20_000_000),
+			"renditionId": "original",
+		}), http.StatusCreated, &got)
+		if got.Delivery != "file" || got.SelectedAudioTrackID != "" {
+			t.Fatalf("AV1 renditionId=original under data cap = delivery %q selected %q, want file with empty selection", got.Delivery, got.SelectedAudioTrackID)
 		}
 	})
 
