@@ -225,6 +225,7 @@ type candidate struct {
 	conversion  *conversion
 	fallbacks   []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow or MachinesBusy.
 	hdrFallback Refusal          // Refusal that stepped an automatic HDR keep down (MachinesTooSlow or MachinesBusy).
+	joining     bool             // Admission reported capacity joining on the last refusal.
 	picks       trackPicks
 	// unavailableAudio and unavailableSubtitle name the server-resolved picked
 	// track(s) refused with TrackUnavailable, for the operator's log.
@@ -1169,8 +1170,17 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 				return candidate{}, Started{}, "", err
 			}
 		} else if each.canStepDownBusy() && len(each.fallbacks) > 0 {
-			if _, err := service.advanceBusySDR(ctx, who, request, each); err != nil {
+			prev := *each
+			if advanced, err := service.advanceBusySDR(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
+			} else if advanced && each.conversion != nil && !each.conversion.prepared {
+				// If another candidate (such as an untouched 1080p SDR copy)
+				// already outranks the live SDR fallback, keep this candidate's
+				// original MachinesBusy refusal and cause for the explanation.
+				if next := bestPictureFirst(request.Device, candidates); len(next) > 0 && next[0] != order[0] {
+					prev.fallbacks = nil
+					*each = prev
+				}
 			}
 		} else if each.refusal != "" && len(each.fallbacks) > 0 {
 			if _, err := service.advancePreparedReady(ctx, who, request, each); err != nil {
@@ -1296,6 +1306,7 @@ func (each candidate) canStepDown() bool {
 // check ready prepared renditions and otherwise step down to the SDR tone-map.
 func (each candidate) canStepDownBusy() bool {
 	return each.refusal == MachinesBusy &&
+		!each.joining &&
 		each.conversion != nil && each.conversion.made.HDRReencode() &&
 		each.cause.code != capacityJoining.code &&
 		each.cause.code != rehearsalUnconfirmed.code
@@ -1532,7 +1543,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, inputs, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
+	delivery, refusal, why, inputs, joining, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
 	if err != nil {
 		return Started{}, "", false, err
 	}
@@ -1540,9 +1551,13 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		if fallbackToUnhintedDirectPlay(request, each) {
 			return service.commitFor(ctx, who, request, each, asked, all, join)
 		}
-		each.refusal, each.cause, each.inputs = refusal, why, inputs
+		if each.hdrFallback == MachinesBusy {
+			refusal, why, inputs = MachinesBusy, workersBusy, nil
+		}
+		each.refusal, each.cause, each.inputs, each.joining = refusal, why, inputs, joining
 		return Started{}, "", false, nil
 	}
+	each.joining = false
 	for _, old := range evicted {
 		service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
 	}

@@ -1720,4 +1720,72 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 		deploy.end(viewer2, got.ID)
 		deploy.end(viewer1, fill.ID)
 	})
+
+	t.Run("busy 5.0 and 5.0 pair with confirmed 0.60x rehearsal keeps machines-busy", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Keep (2020).mp4":   hdr4k(t, "pq", 2),
+			"Busy Keep 2 (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 5.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+		deploy.sql(`UPDATE transcode_nodes SET start_cores = 5.0, class_cores = '{"rehearsal": 0.60}'::jsonb`)
+
+		viewer1 := deploy.signIn()
+		var keep playAnswer
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Keep"), "device": hevcDevice,
+		}), http.StatusCreated, &keep)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+
+		// A busy HDR keep whose SDR fallback fails a confirmed slow rehearsal
+		// must keep returning 503 machines-busy (never 422 machines-too-slow).
+		titleID := deploy.filmID("Busy Keep 2")
+		versionID := deploy.onlyVersion(titleID).ID
+		viewer2 := deploy.signIn()
+		wantRefused(t, "busy keep with confirmed 0.60x rehearsal", deploy.play(viewer2, map[string]any{
+			"titleId": titleID, "device": hevcDevice,
+		}), http.StatusServiceUnavailable, "machines-busy", "retry")
+		wantRefused(t, "busy keep with versionId and confirmed 0.60x rehearsal", deploy.play(viewer2, map[string]any{
+			"titleId": titleID, "versionId": versionID, "device": hevcDevice,
+		}), http.StatusServiceUnavailable, "machines-busy", "retry")
+		deploy.end(viewer1, keep.ID)
+	})
+
+	t.Run("busy 5.0 and 5.0 pair with joining worker stays machines-busy", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Busy Join Fill (2020).mp4": hdr4k(t, "pq", 2),
+			"Busy Join HDR (2020).mp4":  hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 5.0, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+		viewer1 := deploy.signIn()
+		var fill converted
+		deploy.decode(deploy.play(viewer1, map[string]any{
+			"titleId": deploy.filmID("Busy Join Fill"), "device": sdrOnly,
+		}), http.StatusCreated, &fill)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+		deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+			VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+
+		hdrTitle := deploy.filmID("Busy Join HDR")
+		hdrVersion := deploy.onlyVersion(hdrTitle).ID
+		viewer2 := deploy.signIn()
+		res := deploy.play(viewer2, map[string]any{
+			"titleId": hdrTitle, "device": hevcDevice,
+		})
+		wantRefused(t, "busy keep with joining worker", res, http.StatusServiceUnavailable, "machines-busy", "retry")
+		if res.header.Get("Retry-After") == "" {
+			t.Error("busy+joining refusal missing Retry-After")
+		}
+		resV := deploy.play(viewer2, map[string]any{
+			"titleId": hdrTitle, "versionId": hdrVersion, "device": hevcDevice,
+		})
+		wantRefused(t, "busy keep with versionId and joining worker", resV, http.StatusServiceUnavailable, "machines-busy", "retry")
+		if resV.header.Get("Retry-After") == "" {
+			t.Error("busy+joining refusal with versionId missing Retry-After")
+		}
+		deploy.end(viewer1, fill.ID)
+	})
 }

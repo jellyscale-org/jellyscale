@@ -365,9 +365,9 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // plan and answer describe the spec actually reserved, not the one first offered.
 // A dry one only looks: nothing is locked or reserved, and onAdmit has no
 // transaction.
-func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, error) {
+func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, bool, error) {
 	if converted.prepared && dry {
-		return transcode.DeliveryMade, "", cause{}, nil, onAdmit(nil, converted)
+		return transcode.DeliveryMade, "", cause{}, nil, false, onAdmit(nil, converted)
 	}
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
@@ -383,20 +383,20 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return onAdmit(tx, converted)
 		})
 		if err != nil {
-			return "", "", cause{}, nil, err
+			return "", "", cause{}, nil, false, err
 		}
 		if !kept {
-			return "", WaitAgain, cause{}, nil, WaitAgain
+			return "", WaitAgain, cause{}, nil, false, WaitAgain
 		}
-		return transcode.DeliveryMade, "", cause{}, nil, nil
+		return transcode.DeliveryMade, "", cause{}, nil, false, nil
 	}
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
-		return "", CannotConvertNow, noRoleConverts, nil, nil
+		return "", CannotConvertNow, noRoleConverts, nil, false, nil
 	}
 	live, err := service.liveTitlePlaybacks(ctx, who, titleID)
 	if err != nil {
-		return "", "", cause{}, nil, err
+		return "", "", cause{}, nil, false, err
 	}
 	// Only a live playback of the same title on this device counts as replaced;
 	// jobs of other titles on the device keep their room as playbacks of their own.
@@ -446,7 +446,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 	}
 	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 	if err != nil {
-		return "", "", cause{}, nil, err
+		return "", "", cause{}, nil, false, err
 	}
 	if fallsBackToLive(admission, candidate != converted) ||
 		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidate.made, converted.made)) {
@@ -463,14 +463,14 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		candidate = converted
 		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 		if err != nil {
-			return "", "", cause{}, nil, err
+			return "", "", cause{}, nil, false, err
 		}
 	}
 	if admission.Reason == "" {
 		if admission.How != "" {
 			slog.Info("a conversion was admitted", "how", admission.How, "cost", admission.Cost, "capacities", admission.Capacities)
 		}
-		return admission.Delivery, "", cause{}, nil, nil
+		return admission.Delivery, "", cause{}, nil, false, nil
 	}
 	if canStepDownAdmission(admission) && hasFallback {
 		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "reason", admission.Reason, "cost", admission.Cost, "memory", admission.Memory, "scratch", admission.Scratch)
@@ -478,7 +478,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		logAdmission(admission, service.Making.SegmentsURI)
 	}
 	refusal := admissionRefusal(admission)
-	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), nil
+	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), admission.Joining, nil
 }
 
 // canStepDownAdmission says whether an admission refusal means no current
