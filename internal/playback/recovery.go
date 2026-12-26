@@ -309,7 +309,13 @@ func (service *Service) charge(ctx context.Context, playbackID, streamName strin
 			if err := json.Unmarshal(planRaw, &plan); err != nil {
 				return err
 			}
-			if plan.activeStream() != streamName {
+			// Audio streams of a separate-audio playback are never retired
+			// picture streams and must never answer stream-moved (409).
+			if s, ok := plan.Streams[streamName]; ok {
+				if !isActiveOrAudioStream(plan, streamName, s) {
+					return errStreamMoved
+				}
+			} else if plan.activeStream() != streamName {
 				return errStreamMoved
 			}
 		}

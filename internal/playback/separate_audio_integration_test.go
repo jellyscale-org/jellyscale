@@ -783,8 +783,6 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 	t.Run("concurrent two-audio overlap succeeds", func(t *testing.T) {
 		film := dualAudioMKV(t, 16, 0, "ac3", 6)
 		deploy := started(t, map[string][]byte{"Overlap Film (2024).mkv": film})
-		w2 := deploy.anotherWorker()
-		defer w2.Terminate()
 		titleID := deploy.filmID("Overlap Film")
 		ver := deploy.onlyVersion(titleID)
 		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
@@ -878,6 +876,154 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 		}
 		if ex.Delivery.AudioLayout != "combined" || ex.Delivery.CombinedReason != "separate-admission-refused" {
 			t.Fatalf("explain = (%q, %q), want (combined, separate-admission-refused)", ex.Delivery.AudioLayout, ex.Delivery.CombinedReason)
+		}
+	})
+}
+
+// Verifies two guarantees for separate audio:
+//  1. A waiting selected audio stream never answers 409 stream-moved (only
+//     retired picture streams do).
+//  2. A reported in-session audio switch at a full audioBound (8/8) frees the
+//     old track's slot and serves the new track within one hold (<= 8 running).
+func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
+	t.Run("waiting audio stream returns 503 never 409 stream-moved", func(t *testing.T) {
+		film := dualAudioMKV(t, 16, 0, "ac3", 6)
+		deploy := started(t, map[string][]byte{"Wait Audio (2024).mkv": film})
+		titleID := deploy.filmID("Wait Audio")
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID,
+			"device":  separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		a0Dir := strings.TrimSuffix(audioURIs[got.Audio[0].HLSRenditionID], "index.m3u8")
+		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("v/0.mp4: %d %s", s.status, s.body)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("a0/0.mp4: %d %s", s.status, s.body)
+		}
+		deploy.worker.Kill()
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		a0Name := strings.TrimSuffix(a0Dir, "/")
+		var a0Hash string
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name).Scan(&a0Hash); err != nil {
+			t.Fatal(err)
+		}
+		_ = filepath.WalkDir(filepath.Join(deploy.madePath(), "segments"), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.Contains(p, a0Hash) && strings.HasSuffix(p, "/1.mp4") {
+				_ = os.Remove(p)
+			}
+			return nil
+		})
+		if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET next_segment = 1, state = 'running', lease_expires_at = now() - interval '1 second' WHERE spec_hash = $1`, a0Hash); err != nil {
+			t.Fatal(err)
+		}
+		s := fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"1.mp4"), nil)
+		if s.status == http.StatusConflict {
+			t.Fatalf("waiting audio stream returned 409 stream-moved: %s", s.body)
+		}
+		if s.status != http.StatusServiceUnavailable {
+			t.Fatalf("waiting audio stream = %d %s, want 503 unavailable", s.status, s.body)
+		}
+	})
+
+	t.Run("reported in-session switch at full audio bound serves within one hold", func(t *testing.T) {
+		film := dualAudioMKV(t, 16, 0, "eac3", 6)
+		deploy := started(t, map[string][]byte{"Bound Switch (2024).mkv": film})
+		titleID := deploy.filmID("Bound Switch")
+		ver := deploy.onlyVersion(titleID)
+		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":      titleID,
+			"audioTrackId": t0,
+			"device":       separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "eac3", "maxChannels": 6}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		var a0Dir, a1Dir, r1 string
+		for _, a := range got.Audio {
+			if a.TrackID == t0 {
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			} else if a.TrackID == t1 {
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditionID
+			}
+		}
+		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("v/0.mp4: %d %s", s.status, s.body)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("a0/0.mp4: %d %s", s.status, s.body)
+		}
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		var workerID string
+		if err := conn.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE cores > 0 LIMIT 1`).Scan(&workerID); err != nil {
+			t.Fatal(err)
+		}
+		a0Name := strings.TrimSuffix(a0Dir, "/")
+		var a0Hash string
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name).Scan(&a0Hash); err != nil {
+			t.Fatal(err)
+		}
+		// Keep a0 in running state (with live viewer row) and occupy the
+		// remaining 7 audio slots so the worker sits at exactly 8/8 audioBound.
+		if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET state = 'running', worker = $2, lease_expires_at = now() + interval '1 hour', next_segment = 1 WHERE spec_hash = $1`, a0Hash, workerID); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 7 {
+			specJSON := fmt.Sprintf(`{"Item":"fill","Source":"b%d","ETag":"e","AudioIndex":1,"AudioBitrate":128000,"AudioCopy":"eac3","AudioOnly":true}`, i)
+			if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+				VALUES ($1, $2::jsonb, $3, 0, 0, 19, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
+				fmt.Sprintf("boundfill-%d", i), specJSON, fmt.Sprintf("ps-boundfill-%d", i), workerID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
+			"positionMs":     0,
+			"paused":         false,
+			"audioTrackId":   t1,
+			"hlsRenditionId": r1,
+		})
+		if rep.status != http.StatusNoContent {
+			t.Fatalf("report switch: %d %s", rep.status, rep.body)
+		}
+		s := fetch(t, deploy.base, (converted{Link: got.Link}).in(a1Dir+"0.mp4"), nil)
+		if s.status != http.StatusOK {
+			t.Fatalf("in-session switch at full audio bound returned %d %s, want 200 on first ask", s.status, s.body)
+		}
+		var runningAudio int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio' AND worker = $1`, workerID).Scan(&runningAudio); err != nil {
+			t.Fatal(err)
+		}
+		if runningAudio > 8 {
+			t.Fatalf("running audio jobs = %d, exceeds audioBound 8", runningAudio)
+		}
+		var oldState string
+		if err := conn.QueryRow(context.Background(), `SELECT state FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, a0Hash).Scan(&oldState); err != nil {
+			t.Fatal(err)
+		}
+		if oldState != "cancelled" {
+			t.Fatalf("abandoned audio job state = %q, want cancelled", oldState)
 		}
 	})
 }
