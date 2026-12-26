@@ -87,18 +87,27 @@ type chosenOne struct {
 	Because string `json:"because"`
 }
 
+type audioHLSRendition struct {
+	HLSRenditionID string `json:"hlsRenditionId"`
+	GroupID        string `json:"groupId"`
+	Name           string `json:"name"`
+	Codec          string `json:"codec"`
+	Channels       int    `json:"channels"`
+}
+
 type trackAsked struct {
-	TrackID        string  `json:"trackId"`
-	Delivery       string  `json:"delivery"`
-	FileOrder      *int    `json:"fileOrder"`
-	Reason         *string `json:"reason"`
-	Link           string  `json:"link,omitempty"`
-	HLSRenditionID string  `json:"hlsRenditionId,omitempty"`
-	GroupID        string  `json:"groupId,omitempty"`
-	Name           string  `json:"name,omitempty"`
-	Codec          string  `json:"codec,omitempty"`
-	Channels       int     `json:"channels,omitempty"`
-	Switch         string  `json:"switch,omitempty"`
+	TrackID        string              `json:"trackId"`
+	Delivery       string              `json:"delivery"`
+	FileOrder      *int                `json:"fileOrder"`
+	Reason         *string             `json:"reason"`
+	Link           string              `json:"link,omitempty"`
+	HLSRenditionID string              `json:"hlsRenditionId,omitempty"`
+	HLSRenditions  []audioHLSRendition `json:"hlsRenditions,omitempty"`
+	GroupID        string              `json:"groupId,omitempty"`
+	Name           string              `json:"name,omitempty"`
+	Codec          string              `json:"codec,omitempty"`
+	Channels       int                 `json:"channels,omitempty"`
+	Switch         string              `json:"switch,omitempty"`
 }
 
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {

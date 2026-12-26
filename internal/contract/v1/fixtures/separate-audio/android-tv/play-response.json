@@ -60,7 +60,23 @@
       "name": "English (5.1)",
       "codec": "eac3",
       "channels": 6,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.eac3",
+          "groupId": "audio-eac3",
+          "name": "English (5.1)",
+          "codec": "eac3",
+          "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.aac",
+          "groupId": "audio-aac",
+          "name": "English (Stereo)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0002-4000-8000-000000000002.1",
@@ -72,7 +88,23 @@
       "name": "English (Director Commentary)",
       "codec": "eac3",
       "channels": 6,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.1.eac3",
+          "groupId": "audio-eac3",
+          "name": "English (Director Commentary)",
+          "codec": "eac3",
+          "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.1.aac",
+          "groupId": "audio-aac",
+          "name": "English (Director Commentary, Stereo)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0002-4000-8000-000000000002.2",

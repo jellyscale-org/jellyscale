@@ -60,7 +60,16 @@
       "name": "English (Atmos)",
       "codec": "eac3",
       "channels": 6,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0",
+          "groupId": "audio-eac3",
+          "name": "English (Atmos)",
+          "codec": "eac3",
+          "channels": 6
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0003-4000-8000-000000000003.1",
@@ -72,7 +81,16 @@
       "name": "French (5.1)",
       "codec": "eac3",
       "channels": 6,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1",
+          "groupId": "audio-eac3",
+          "name": "French (5.1)",
+          "codec": "eac3",
+          "channels": 6
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0003-4000-8000-000000000003.2",
@@ -84,7 +102,16 @@
       "name": "English (Audio Description)",
       "codec": "eac3",
       "channels": 6,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2",
+          "groupId": "audio-eac3",
+          "name": "English (Audio Description)",
+          "codec": "eac3",
+          "channels": 6
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0003-4000-8000-000000000003.3",

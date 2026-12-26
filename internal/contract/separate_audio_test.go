@@ -94,7 +94,7 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	}
 
 	td := doc.Components.Schemas.TrackDelivery
-	for _, field := range []string{"hlsRenditionId", "groupId", "name", "codec", "channels", "switch"} {
+	for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
 		if _, ok := td.Properties[field]; !ok {
 			t.Errorf("TrackDelivery missing optional field %s", field)
 		}
@@ -176,7 +176,7 @@ func TestCombinedTrackDeliveryOmitsSeparateAudioFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, track := range got.Audio {
-		for _, field := range []string{"hlsRenditionId", "groupId", "name", "codec", "channels", "switch"} {
+		for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
 			if _, present := track[field]; present {
 				t.Errorf("audio[%d] unexpectedly emitted %s for combined playback", i, field)
 			}
@@ -436,7 +436,7 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				}
 				for i, raw := range rawAudio["audio"].([]any) {
 					entry := raw.(map[string]any)
-					for _, field := range []string{"hlsRenditionId", "groupId", "name", "codec", "channels", "switch"} {
+					for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
 						if _, present := entry[field]; present {
 							t.Errorf("undeclared audio[%d] leaked new field %s", i, field)
 						}
@@ -581,7 +581,9 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				groupCodecs[variant.Audio] = ac
 			}
 
-			// Match Playback.audio[] against EXT-X-MEDIA by hlsRenditionId == STABLE-RENDITION-ID.
+			// Match Playback.audio[].hlsRenditions[] bidirectionally against every
+			// EXT-X-MEDIA entry across all codec groups so no STABLE-RENDITION-ID is orphaned.
+			mappedStableIDs := map[string]string{}
 			for _, track := range resp.Audio {
 				if track.Delivery == "separate-stream" {
 					if track.FileOrder != nil {
@@ -593,21 +595,67 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					if track.Codec == "" || track.Channels <= 0 || track.GroupID == "" || track.Name == "" || track.HLSRenditionID == "" {
 						t.Errorf("separate-stream track %s missing metadata: %+v", track.TrackID, track)
 					}
-					entry, ok := mediaByStableID[track.HLSRenditionID]
-					if !ok {
-						t.Errorf("separate-stream track %s hlsRenditionId=%q not found in main.m3u8", track.TrackID, track.HLSRenditionID)
-						continue
+					if len(track.HLSRenditions) == 0 {
+						t.Errorf("separate-stream track %s missing hlsRenditions", track.TrackID)
 					}
-					if entry.GroupID != track.GroupID || entry.Name != track.Name {
-						t.Errorf("track %s mismatch with main.m3u8: json=(%q,%q) hls=(%q,%q)",
-							track.TrackID, track.GroupID, track.Name, entry.GroupID, entry.Name)
+					primaryMatched := false
+					for _, r := range track.HLSRenditions {
+						if r.HLSRenditionID == "" || r.GroupID == "" || r.Name == "" || r.Codec == "" || r.Channels <= 0 {
+							t.Errorf("track %s has incomplete hlsRenditions entry: %+v", track.TrackID, r)
+							continue
+						}
+						if prev, dup := mappedStableIDs[r.HLSRenditionID]; dup {
+							t.Errorf("duplicate hlsRenditionId %q across tracks %s and %s", r.HLSRenditionID, prev, track.TrackID)
+						}
+						mappedStableIDs[r.HLSRenditionID] = track.TrackID
+						entry, ok := mediaByStableID[r.HLSRenditionID]
+						if !ok {
+							t.Errorf("track %s hlsRenditions entry %q not found in main.m3u8", track.TrackID, r.HLSRenditionID)
+							continue
+						}
+						if entry.GroupID != r.GroupID || entry.Name != r.Name {
+							t.Errorf("track %s rendition %q mismatch with main.m3u8: json=(%q,%q) hls=(%q,%q)",
+								track.TrackID, r.HLSRenditionID, r.GroupID, r.Name, entry.GroupID, entry.Name)
+						}
+						if !strings.HasSuffix(entry.Channels, "/JOC") && entry.Channels != strconv.Itoa(r.Channels) {
+							t.Errorf("track %s rendition %q CHANNELS mismatch: json=%d hls=%q",
+								track.TrackID, r.HLSRenditionID, r.Channels, entry.Channels)
+						}
+						if wantCodec, ok := groupCodecs[r.GroupID]; ok {
+							codecMatch := (r.Codec == "aac" && wantCodec == "mp4a.40.2") ||
+								(r.Codec == "eac3" && wantCodec == "ec-3") ||
+								(r.Codec == "ac3" && wantCodec == "ac-3")
+							if !codecMatch {
+								t.Errorf("track %s rendition %q codec %q does not match group %q (%q)",
+									track.TrackID, r.HLSRenditionID, r.Codec, r.GroupID, wantCodec)
+							}
+						}
+						if r.HLSRenditionID == track.HLSRenditionID &&
+							r.GroupID == track.GroupID &&
+							r.Name == track.Name &&
+							r.Codec == track.Codec &&
+							r.Channels == track.Channels {
+							primaryMatched = true
+						}
+					}
+					if !primaryMatched {
+						t.Errorf("separate-stream track %s primary fields do not match any entry in hlsRenditions", track.TrackID)
 					}
 				} else if track.Delivery == "unavailable" && track.Switch == "new-play" {
+					if len(track.HLSRenditions) != 0 {
+						t.Errorf("new-play track %s must not carry hlsRenditions: %+v", track.TrackID, track.HLSRenditions)
+					}
 					for stableID := range mediaByStableID {
 						if strings.HasPrefix(stableID, track.TrackID) {
 							t.Errorf("new-play track %s must not appear in main.m3u8 (found %s)", track.TrackID, stableID)
 						}
 					}
+				}
+			}
+			for stableID, entry := range mediaByStableID {
+				if _, ok := mappedStableIDs[stableID]; !ok {
+					t.Errorf("orphaned EXT-X-MEDIA STABLE-RENDITION-ID %q (GROUP-ID=%q) has no mapping in Playback.audio[].hlsRenditions",
+						stableID, entry.GroupID)
 				}
 			}
 

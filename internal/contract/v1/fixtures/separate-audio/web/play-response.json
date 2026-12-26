@@ -69,7 +69,16 @@
       "name": "English (Stereo)",
       "codec": "aac",
       "channels": 2,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.0",
+          "groupId": "audio-aac",
+          "name": "English (Stereo)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0001-4000-8000-000000000001.1",
@@ -81,7 +90,16 @@
       "name": "French (Stereo)",
       "codec": "aac",
       "channels": 2,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.1",
+          "groupId": "audio-aac",
+          "name": "French (Stereo)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0001-4000-8000-000000000001.2",
@@ -93,7 +111,16 @@
       "name": "English (Commentary)",
       "codec": "aac",
       "channels": 2,
-      "switch": "in-session"
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.2",
+          "groupId": "audio-aac",
+          "name": "English (Commentary)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
     },
     {
       "trackId": "a1b2c3d4-0001-4000-8000-000000000001.3",

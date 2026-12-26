@@ -835,7 +835,16 @@
                           "name": "English (Stereo)",
                           "codec": "aac",
                           "channels": 2,
-                          "switch": "in-session"
+                          "switch": "in-session",
+                          "hlsRenditions": [
+                            {
+                              "hlsRenditionId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0",
+                              "groupId": "audio-aac",
+                              "name": "English (Stereo)",
+                              "codec": "aac",
+                              "channels": 2
+                            }
+                          ]
                         },
                         {
                           "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
@@ -847,7 +856,16 @@
                           "name": "French (Stereo)",
                           "codec": "aac",
                           "channels": 2,
-                          "switch": "in-session"
+                          "switch": "in-session",
+                          "hlsRenditions": [
+                            {
+                              "hlsRenditionId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                              "groupId": "audio-aac",
+                              "name": "French (Stereo)",
+                              "codec": "aac",
+                              "channels": 2
+                            }
+                          ]
                         },
                         {
                           "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
@@ -2113,7 +2131,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
         "x-served-by": "stream",
-        "description": "The playback's multivariant HLS playlist (RFC 8216), of a playback whose delivery is hls: each stream, its codecs, resolution, frame rate, range and bandwidth. When the playback starts after streamStartMs it carries EXT-X-START at the start, counted from the stream's start; otherwise it starts at the stream's start. Apps that do not declare device.hls.separateAudio receive a single combined picture-and-sound stream (p/index.m3u8) with no EXT-X-MEDIA entries. When the server delivers separate video and audio (only for apps that declared device.hls.separateAudio true), main.m3u8 declares #EXT-X-VERSION:7, #EXT-X-INDEPENDENT-SEGMENTS, one video-only stream (v/index.m3u8), and one or more audio-only EXT-X-MEDIA TYPE=AUDIO entries (a0/index.m3u8, a1/index.m3u8, ...): every EXT-X-MEDIA entry carries a STABLE-RENDITION-ID (matching RFC 8216bis characters [A-Za-z0-9+/=._-]) that is unique across the entire playlist even across different GROUP-IDs so clients never collapse distinct renditions by display name; clients match playlist renditions to Playback.audio[] by STABLE-RENDITION-ID (hlsRenditionId), never by NAME. Within each GROUP-ID, every entry has a unique display NAME, at most one entry has DEFAULT=YES (which also sets AUTOSELECT=YES), BCP 47 LANGUAGE is omitted when unknown, CHANNELS gives the channel count (with uppercase JOC, such as 16/JOC, for Dolby Digital Plus with Dolby Atmos), and commentary or audio-description tracks set AUTOSELECT=NO (audio description also sets CHARACTERISTICS=\"public.accessibility.describes-video\"). Incompatible audio codecs never share a GROUP-ID: each compatible codec family uses its own GROUP-ID paired with its own EXT-X-STREAM-INF declaring matching CODECS and AUDIO, and when multiple audio groups exist for the same video stream each group lists the same set of logical tracks with distinct STABLE-RENDITION-ID values per entry. Any track marked switch new-play or unavailable is excluded from playable EXT-X-MEDIA entries. All separate streams share one timeline origin (streamStartMs), matching EXT-X-TARGETDURATION across video and audio, and segment boundaries 1..N aligned within one audio frame of video; converted audio tracks of the same codec share one deterministic sample grid. No in-place or seamless switching is promised for late- or early-starting copied audio (which stays combined in p/index.m3u8 with new-play switching) or for mid-stream restarts of re-encoded variable-frame-rate video. During an in-session audio switch, brief two-audio overlap is permitted: the server serves video and both outgoing and incoming audio streams concurrently without interrupting video, and a failed or refused incoming audio track leaves outgoing audio playing. Gzipped when asked. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "description": "The playback's multivariant HLS playlist (RFC 8216), of a playback whose delivery is hls: each stream, its codecs, resolution, frame rate, range and bandwidth. When the playback starts after streamStartMs it carries EXT-X-START at the start, counted from the stream's start; otherwise it starts at the stream's start. Apps that do not declare device.hls.separateAudio receive a single combined picture-and-sound stream (p/index.m3u8) with no EXT-X-MEDIA entries. When the server delivers separate video and audio (only for apps that declared device.hls.separateAudio true), main.m3u8 declares #EXT-X-VERSION:7, #EXT-X-INDEPENDENT-SEGMENTS, one video-only stream (v/index.m3u8), and one or more audio-only EXT-X-MEDIA TYPE=AUDIO entries (a0/index.m3u8, a1/index.m3u8, ...): every EXT-X-MEDIA entry carries a STABLE-RENDITION-ID (matching RFC 8216bis characters [A-Za-z0-9+/=._-]) that is unique across the entire playlist even across different GROUP-IDs so clients never collapse distinct renditions by display name; clients match every playlist rendition across every GROUP-ID to Playback.audio[] using hlsRenditions[].hlsRenditionId (never by NAME), so no playable STABLE-RENDITION-ID is orphaned. Within each GROUP-ID, every entry has a unique display NAME, at most one entry has DEFAULT=YES (which also sets AUTOSELECT=YES), BCP 47 LANGUAGE is omitted when unknown, CHANNELS gives the channel count (with uppercase JOC, such as 16/JOC, for Dolby Digital Plus with Dolby Atmos), and commentary or audio-description tracks set AUTOSELECT=NO (audio description also sets CHARACTERISTICS=\"public.accessibility.describes-video\"). Incompatible audio codecs never share a GROUP-ID: each compatible codec family uses its own GROUP-ID paired with its own EXT-X-STREAM-INF declaring matching CODECS and AUDIO, and when multiple audio groups exist for the same video stream each group lists the same set of logical tracks with distinct STABLE-RENDITION-ID values per entry. Any track marked switch new-play or unavailable is excluded from playable EXT-X-MEDIA entries. All separate streams share one timeline origin (streamStartMs), matching EXT-X-TARGETDURATION across video and audio, and segment boundaries 1..N aligned within one audio frame of video; converted audio tracks of the same codec share one deterministic sample grid. No in-place or seamless switching is promised for late- or early-starting copied audio (which stays combined in p/index.m3u8 with new-play switching) or for mid-stream restarts of re-encoded variable-frame-rate video. During an in-session audio switch, brief two-audio overlap is permitted: the server serves video and both outgoing and incoming audio streams concurrently without interrupting video, and a failed or refused incoming audio track leaves outgoing audio playing. Gzipped when asked. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
         "parameters": [
           {
             "name": "version",
@@ -3158,8 +3176,15 @@
           },
           "hlsRenditionId": {
             "type": "string",
-            "description": "Optional, audio only. With separate-stream, the exact STABLE-RENDITION-ID value emitted on this track's EXT-X-MEDIA entry in main.m3u8 (using RFC 8216bis characters [A-Za-z0-9+/=._-]). Independent of display name and unique across the entire playlist even across GROUP-IDs. Clients match playlist entries to Playback.audio[] by this identifier byte-for-byte, never by name. When a track appears in multiple compatible codec groups, this names its entry in the default/selected group while every EXT-X-MEDIA line in main.m3u8 keeps its own globally unique STABLE-RENDITION-ID. Omitted for non-declaring apps and non-separate deliveries.",
+            "description": "Optional, audio only. With separate-stream, the exact STABLE-RENDITION-ID of this track's entry in the default/selected EXT-X-MEDIA GROUP-ID in main.m3u8 (using RFC 8216bis characters [A-Za-z0-9+/=._-]). Independent of display name and unique across the entire playlist even across GROUP-IDs. Always matches one entry in hlsRenditions. Clients build the complete STABLE-RENDITION-ID to trackId map from hlsRenditions so entries in parallel codec groups resolve unambiguously, never matching by name. Omitted for non-declaring apps and non-separate deliveries.",
             "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0"
+          },
+          "hlsRenditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AudioHLSRendition"
+            },
+            "description": "Optional, audio only. With separate-stream, lists every playable EXT-X-MEDIA entry emitted for this track in main.m3u8 across every compatible audio GROUP-ID (including the default/selected entry mirrored by hlsRenditionId, groupId, name, codec, and channels). Every STABLE-RENDITION-ID in main.m3u8 appears exactly once across Playback.audio[].hlsRenditions so clients can resolve trackId for reporting regardless of which codec group is playing, without ever matching by NAME. Omitted for non-declaring apps, non-separate deliveries, and new-play/unavailable tracks."
           },
           "groupId": {
             "type": "string",
@@ -3185,6 +3210,44 @@
             "type": "string",
             "description": "Optional, audio only. How the app switches to this track from the current playback: in-session (listed as a playable EXT-X-MEDIA entry in main.m3u8; may be switched in place without a new Play) or new-play (excluded from main.m3u8; requires calling startPlayback again with audioTrackId, as for late- or early-starting copied audio or incompatible codecs). Omitted for non-declaring apps. Open: an app treats any value it doesn't know as new-play.",
             "example": "in-session"
+          }
+        }
+      },
+      "AudioHLSRendition": {
+        "type": "object",
+        "required": [
+          "hlsRenditionId",
+          "groupId",
+          "name",
+          "codec",
+          "channels"
+        ],
+        "description": "One playable EXT-X-MEDIA audio rendition belonging to a TrackDelivery entry across one compatible codec GROUP-ID in main.m3u8.",
+        "properties": {
+          "hlsRenditionId": {
+            "type": "string",
+            "description": "Exact STABLE-RENDITION-ID emitted on this EXT-X-MEDIA entry (RFC 8216bis characters [A-Za-z0-9+/=._-]), globally unique across main.m3u8 and across Playback.audio[].",
+            "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0.aac"
+          },
+          "groupId": {
+            "type": "string",
+            "description": "EXT-X-MEDIA GROUP-ID containing this entry. Incompatible audio codecs never share a GROUP-ID.",
+            "example": "audio-aac"
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable display name matching EXT-X-MEDIA NAME, unique within groupId. Never used as track identity.",
+            "example": "English (Stereo)"
+          },
+          "codec": {
+            "type": "string",
+            "description": "ffprobe's codec name for this rendered entry (for example aac, eac3, ac3).",
+            "example": "aac"
+          },
+          "channels": {
+            "type": "integer",
+            "description": "Delivered audio channel count for this rendered entry (for example 2, 6, 8). Dolby Digital Plus with Dolby Atmos uses uppercase JOC in HLS CHANNELS (such as 16/JOC).",
+            "example": 2
           }
         }
       },
