@@ -213,9 +213,10 @@ func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 
 func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		PositionMs   *int64  `json:"positionMs"`
-		Paused       bool    `json:"paused"`
-		AudioTrackID *string `json:"audioTrackId"`
+		PositionMs     *int64  `json:"positionMs"`
+		Paused         bool    `json:"paused"`
+		AudioTrackID   *string `json:"audioTrackId"`
+		HLSRenditionID *string `json:"hlsRenditionId"`
 	}
 	if !server.readBody(writer, request, "reportPlayback", bodyLimit, &body) {
 		return

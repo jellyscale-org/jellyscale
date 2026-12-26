@@ -42,8 +42,8 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	if fields := identity.Versions[0].OptionalFields["startPlayback"]; !slices.Contains(fields, "device.hls.separateAudio") {
 		t.Errorf("startPlayback optionalFields = %v, want device.hls.separateAudio", fields)
 	}
-	if fields := identity.Versions[0].OptionalFields["reportPlayback"]; !slices.Contains(fields, "audioTrackId") {
-		t.Errorf("reportPlayback optionalFields = %v, want audioTrackId", fields)
+	if fields := identity.Versions[0].OptionalFields["reportPlayback"]; !slices.Contains(fields, "audioTrackId") || !slices.Contains(fields, "hlsRenditionId") {
+		t.Errorf("reportPlayback optionalFields = %v, want audioTrackId and hlsRenditionId", fields)
 	}
 
 	docRec := httptest.NewRecorder()
@@ -111,8 +111,12 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 		t.Errorf("TrackDelivery.switch missing expected values or open-value guidance: %q", td.Properties["switch"].Description)
 	}
 
-	if slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "audioTrackId") {
-		t.Error("PlaybackReport requires audioTrackId, breaking existing clients")
+	if slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "audioTrackId") ||
+		slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "hlsRenditionId") {
+		t.Error("PlaybackReport requires audioTrackId or hlsRenditionId, breaking existing clients")
+	}
+	if _, ok := doc.Components.Schemas.PlaybackReport.Properties["hlsRenditionId"]; !ok {
+		t.Error("PlaybackReport missing optional hlsRenditionId")
 	}
 	if slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "selectedAudioTrackId") {
 		t.Error("PlaybackDelivery requires selectedAudioTrackId, breaking older replicas")
@@ -134,6 +138,7 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 		"late- or early-starting copied audio",
 		"variable-frame-rate video",
 		"two-audio overlap",
+		"(GROUP-ID, NAME)",
 	} {
 		if !strings.Contains(playlistDesc, want) {
 			t.Errorf("getPlaybackPlaylist description missing %q", want)
@@ -696,15 +701,16 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 	// Verify switch reporting and refusal fixtures match published schemas/reasons.
 	t.Run("switch-and-refusals", func(t *testing.T) {
 		var swReq struct {
-			PositionMs   *int64 `json:"positionMs"`
-			Paused       bool   `json:"paused"`
-			AudioTrackID string `json:"audioTrackId"`
+			PositionMs     *int64 `json:"positionMs"`
+			Paused         bool   `json:"paused"`
+			AudioTrackID   string `json:"audioTrackId"`
+			HLSRenditionID string `json:"hlsRenditionId"`
 		}
 		raw, err := os.ReadFile(filepath.Join(base, "switch-report-request.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(raw, &swReq); err != nil || swReq.PositionMs == nil || swReq.AudioTrackID == "" {
+		if err := json.Unmarshal(raw, &swReq); err != nil || swReq.PositionMs == nil || swReq.AudioTrackID == "" || swReq.HLSRenditionID == "" {
 			t.Fatalf("invalid switch-report-request.json: %+v (%v)", swReq, err)
 		}
 		var swDel playback.PlaybackDelivery
