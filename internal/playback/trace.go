@@ -41,7 +41,7 @@ type failureRecord struct {
 	kind, titleID, versionID string
 	reason                   Refusal
 	why                      cause
-	inputs                   *admissionInputs // nil but for a machines-too-slow refusal.
+	inputs                   any // *admissionInputs, *trackInputs, or nil.
 	at                       time.Time
 }
 
@@ -53,10 +53,11 @@ type failureRecord struct {
 // At is the occurrence nearest the moment asked for, the later of two as near,
 // and Inputs are its own. A Failure names no viewer, device or link.
 //
-// Inputs is what was counted at that occurrence of a machines-too-slow refusal,
-// as JSON (see admissionInputs): "" of any other failure, and of one recorded
-// before they were kept. Its figures differ between repeats, so they are no
-// part of what makes failures one.
+// Inputs is the structured refusal detail at that occurrence as JSON
+// (admissionInputs for machines-too-slow, trackInputs for track-unavailable or
+// track-not-found): "" for any other failure, and for one recorded before
+// inputs were kept. Its figures differ between repeats, so they are no part of
+// what makes failures one.
 type Failure struct {
 	Title     string
 	Year      *int
@@ -79,7 +80,7 @@ type Failure struct {
 // a database that does not answer loses it in the writer, which says so in
 // fixed words. Only a server-resolved version id is kept; anything else is
 // stored as none.
-func (service *Service) recordFailure(kind, titleID, versionID string, reason Refusal, why cause, inputs *admissionInputs) {
+func (service *Service) recordFailure(kind, titleID, versionID string, reason Refusal, why cause, inputs any) {
 	if service.Pool == nil || !idShape.MatchString(titleID) {
 		return
 	}
