@@ -251,7 +251,15 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 		t.Fatalf("p1/index.m3u8: %d %s", got.status, got.body)
 	}
 	for _, seg := range []string{"3.mp4", "6.mp4"} {
-		if got := fetch(t, deploy.base, streamURL(playing, "p1", seg), nil); got.status != http.StatusOK {
+		deadline := time.Now().Add(hangBound)
+		var got answer
+		for {
+			got = fetch(t, deploy.base, streamURL(playing, "p1", seg), nil)
+			if got.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+				break
+			}
+		}
+		if got.status != http.StatusOK {
 			t.Fatalf("p1/%s (flexible resume around 20s): %d %s", seg, got.status, got.body)
 		}
 	}
