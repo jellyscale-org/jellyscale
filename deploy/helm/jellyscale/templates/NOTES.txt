@@ -30,8 +30,10 @@ image version, scale api, worker, and stream to 0 replicas first (see
 docs/operating/installing.md).
 {{- if .Values.autoscaling.enabled }}
 Because KEDA autoscaling is enabled, pause it before scaling workers to 0 and
-resume it after the upgrade:
+resume it after the upgrade (scaling back up explicitly so a failing scaler
+never leaves workers at 0):
    kubectl -n {{ .Release.Namespace }} annotate scaledobject {{ include "jellyscale.fullname" . }}-worker autoscaling.keda.sh/paused-replicas=0
    # scale api, worker, stream to 0; wait for pods to exit; run helm upgrade
    kubectl -n {{ .Release.Namespace }} annotate scaledobject {{ include "jellyscale.fullname" . }}-worker autoscaling.keda.sh/paused-replicas-
+   kubectl -n {{ .Release.Namespace }} scale deployment/{{ include "jellyscale.fullname" . }}-worker --replicas={{ .Values.autoscaling.minReplicaCount }}
 {{- end }}

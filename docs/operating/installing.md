@@ -113,8 +113,9 @@ helm upgrade jellyscale oci://ghcr.io/jellyscale-org/charts/jellyscale \
   --namespace jellyscale \
   -f values.yaml
 
-# If KEDA autoscaling is enabled, resume it after the upgrade:
+# If KEDA autoscaling is enabled, resume it and restore the warm replicas so a failing scaler never leaves workers at 0:
 kubectl -n jellyscale annotate scaledobject jellyscale-worker autoscaling.keda.sh/paused-replicas-
+kubectl -n jellyscale scale deployment/jellyscale-worker --replicas=2
 
 kubectl -n jellyscale wait cluster/jellyscale-db --for=condition=Ready --timeout=10m
 for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
@@ -153,7 +154,7 @@ kubectl patch pv jellyscale-films --type json -p '[{"op":"remove","path":"/spec/
 1. Copy `deploy/kustomize/` and replace placeholders (`grep -rnE 'example|your-client-id|0000000000000000' deploy/kustomize`) in `base/ingress.yaml`, your overlay's `jellyscale.conf`, and `kustomization.yaml` (image `newName` and pinned `digest`).
 2. Create the same namespace and secrets listed above.
 3. Apply: `kubectl apply -k deploy/kustomize/overlays/filesystem` (or `overlays/s3`).
-4. Upgrade by scaling `api`, `worker`, and `stream` to `0` (if KEDA autoscaling is enabled, annotate `scaledobject/jellyscale-worker` with `autoscaling.keda.sh/paused-replicas=0` first and remove it with `autoscaling.keda.sh/paused-replicas-` after), updating `digest`, and re-applying `kubectl apply -k`.
+4. Upgrade by scaling `api`, `worker`, and `stream` to `0` (if KEDA autoscaling is enabled, annotate `scaledobject/jellyscale-worker` with `autoscaling.keda.sh/paused-replicas=0` first; after applying, remove it with `autoscaling.keda.sh/paused-replicas-` and run `kubectl -n jellyscale scale deployment/jellyscale-worker --replicas=2`), updating `digest`, and re-applying `kubectl apply -k`.
 5. Remove with `kubectl delete -k deploy/kustomize/overlays/filesystem` (or `overlays/s3`) and `kubectl delete namespace jellyscale`.
 
 Optional GPU decode and KEDA worker autoscaling components are documented in [scaling-and-gpu.md](scaling-and-gpu.md).
