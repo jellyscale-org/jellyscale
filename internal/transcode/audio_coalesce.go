@@ -404,6 +404,9 @@ func parseFragmentSamples(moofBody, mdatBody []byte, defaults audioTrackDefaults
 	if hasCTO {
 		perSample += 4
 	}
+	if off > len(trun) {
+		return nil, fmt.Errorf("trun box truncated at offset %d (len %d)", off, len(trun))
+	}
 	if perSample > 0 {
 		maxCount := uint64(len(trun)-off) / uint64(perSample)
 		if uint64(rawCount) > maxCount {

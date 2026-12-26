@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"jellyscale/internal/mediatool"
@@ -90,19 +92,46 @@ func audioRestartPlan(base, videoStart float64, frameSamples, seekShift int64, c
 // container ended prematurely or hit a read error even when ffmpeg exited 0
 // after apad padded the tail with silence.
 func truncatedAudioStderr(stderr string) bool {
+	lower := strings.ToLower(stderr)
 	for _, marker := range []string{
-		"File ended prematurely",
-		"Stream ends prematurely",
-		"Truncated packet",
-		"Partial file",
-		"Input/output error",
-		"End of file",
+		"file ended prematurely",
+		"stream ends prematurely",
+		"truncated packet",
+		"partial file",
+		"input/output error",
+		"end of file",
+		"invalid data found when processing input",
 	} {
-		if strings.Contains(stderr, marker) {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// audioStderr captures the tail of ffmpeg stderr while latching immediately if
+// any truncation or read-error marker appears, so the upload loop stops before
+// apad-padded silent segments can be stored.
+type audioStderr struct {
+	mu        sync.Mutex
+	tail      tail
+	truncated atomic.Bool
+}
+
+func (s *audioStderr) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	n, err := s.tail.Write(p)
+	if !s.truncated.Load() && (truncatedAudioStderr(string(p)) || truncatedAudioStderr(s.tail.String())) {
+		s.truncated.Store(true)
+	}
+	s.mu.Unlock()
+	return n, err
+}
+
+func (s *audioStderr) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tail.String()
 }
 
 // AudioCommand builds the ffmpeg command that writes a single fragmented MP4
@@ -257,7 +286,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	if err != nil {
 		return err
 	}
-	var stderr tail
+	var stderr audioStderr
 	cmd.Stderr = &stderr
 	if err := mediatool.Start(cmd); err != nil {
 		return err
@@ -300,11 +329,21 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	waiting := false
 	progressed, progressAt := next, time.Now()
 
+	inputFailure := func() error {
+		if cut := read.failure(); cut != nil {
+			return fromStore(source.StoreURI, cut)
+		}
+		if stderr.truncated.Load() {
+			return fmt.Errorf("audio source ended prematurely: %s", stderr.String())
+		}
+		return nil
+	}
+
 	upload := func(final bool) (caughtUp bool, err error) {
 		for {
 			job.lease.turn()
-			if cut := read.failure(); cut != nil {
-				return false, fromStore(source.StoreURI, cut)
+			if err := inputFailure(); err != nil {
+				return false, err
 			}
 			if next >= layout.Count() {
 				return false, nil
@@ -319,8 +358,8 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			if err := keptFile(name, "moof", "mdat"); err != nil {
 				return false, err
 			}
-			if cut := read.failure(); cut != nil {
-				return false, fromStore(source.StoreURI, cut)
+			if err := inputFailure(); err != nil {
+				return false, err
 			}
 			if err := w.upload(ctx, job, next, name); err != nil {
 				return false, err
@@ -392,19 +431,16 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			if res.ffmpegErr == nil {
 				job.uploads.noteFFmpegDone()
 			}
-			// Fail on any source read error even if ffmpeg exited 0 after apad
-			// padded the remainder with silence.
-			if cut := read.failure(); cut != nil {
-				return fromStore(source.StoreURI, cut)
+			// Fail on any source read error or truncation marker even if ffmpeg
+			// exited 0 after apad padded the remainder with silence.
+			if err := inputFailure(); err != nil {
+				return err
 			}
 			if res.ffmpegErr != nil {
 				return ffmpegExit{res.ffmpegErr, stderr.String()}
 			}
 			if res.coalesceErr != nil {
 				return fmt.Errorf("%w: %s", res.coalesceErr, stderr.String())
-			}
-			if truncatedAudioStderr(stderr.String()) {
-				return fmt.Errorf("audio source ended prematurely: %s", stderr.String())
 			}
 			// Persist the coalescer's tail segment only after ffmpeg exited 0
 			// cleanly with no parse or source-read error.
@@ -441,9 +477,9 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			}
 			return nil
 		case <-poll.C:
-			if cut := read.failure(); cut != nil {
-				stop("source read failed", "error", cut)
-				return fromStore(source.StoreURI, cut)
+			if err := inputFailure(); err != nil {
+				stop("source read failed", "error", err)
+				return err
 			}
 			caughtUp, err := upload(false)
 			if errors.Is(err, errWaiting) {

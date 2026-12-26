@@ -235,6 +235,17 @@ func TestAudioCoalescerRejectsMalformedStreams(t *testing.T) {
 	if _, err := c.run(bytes.NewReader(badCount)); err == nil {
 		t.Fatal("expected error for oversized trun sample_count, got nil")
 	}
+
+	// Short trun with data_offset flag (len == 8) must fail cleanly instead of underflowing uint64.
+	shortTrun := make([]byte, 8)
+	binary.BigEndian.PutUint32(shortTrun[0:4], 0x000201)
+	binary.BigEndian.PutUint32(shortTrun[4:8], 0xffffffff)
+	shortTraf := testBox("traf", slices.Concat(testBox("tfhd", tfhd), testBox("tfdt", tfdt), testBox("trun", shortTrun)))
+	badShort := slices.Concat(testAudioInit(1, 48000, 1024, 0, 0), testBox("moof", shortTraf), mdat)
+	c2 := newAudioCoalescer(layout, 0, 0, nil, nil, nil)
+	if _, err := c2.run(bytes.NewReader(badShort)); err == nil {
+		t.Fatal("expected error for short trun with data_offset flag, got nil")
+	}
 }
 
 func TestAudioCommandArgs(t *testing.T) {
@@ -323,29 +334,62 @@ func TestAudioClaimOrderingAndNetworkBound(t *testing.T) {
 }
 
 func TestAudioExcludedFromCapacityLearningAndStartHold(t *testing.T) {
-	// B7: A running audio job must not void capacity learning for slow video beside it.
+	// A running or paused audio job must not void capacity learning for slow video beside it.
 	now := time.Unix(1_700_000_000, 0)
 	est := newCapacityEstimator(16, sourceAssumed, 10*time.Second, now)
 	est.AllowDownTo(4)
+	classEst := newCapacityEstimator(16, sourceAssumed, 10*time.Second, now)
+	classEst.AllowDownTo(4)
+	w := &Worker{
+		ID:     "w1",
+		Cores:  16,
+		Kernel: &fakeKernel{cpus: 16, demand: 16},
+		capacity: capacityLearning{
+			estimator:  est,
+			estimators: map[string]*capacityEstimator{"live-sdr-hd": classEst},
+		},
+	}
+	videoSpec := playback.Spec{SourceCodec: "h264", Width: 1920, Height: 1080, SourceHeight: 1080}
+	audioSpec := playback.Spec{Source: "s", ETag: "e", AudioIndex: 1, AudioBitrate: 128_000, AudioOnly: true}
+	vp := w.track(claimed{ID: 1, Spec: videoSpec})
+	ap := w.track(claimed{ID: 2, Spec: audioSpec})
+	vp.firstAt = now.Add(-30 * time.Second)
+	ap.firstAt = now.Add(-30 * time.Second)
+	ap.pausedAt = now.Add(-5 * time.Second) // Paused audio job must not turn the sample into observePaused.
 	for i := range samplesToLower {
-		void := est.Observe(learnSample{
-			At:        now.Add(time.Duration(i*3) * time.Second),
-			Allotment: 16,
-			Demand:    16,
-			Jobs: []learnJob{
-				{Price: 8, Speed: 0.6, Age: 30 * time.Second, Class: "live-sdr-hd"},
-				{Price: 0.05, Speed: 2.0, Age: 30 * time.Second, Audio: true},
-			},
-		})
-		if void != "" {
-			t.Fatalf("sample %d voided by running audio job: %q", i, void)
+		at := now.Add(time.Duration(i*3) * time.Second)
+		vp.now = func() time.Time { return at }
+		vp.began = at.Add(-10 * time.Second)
+		vp.samples = []sample{{film: 0, active: 0}, {film: 6, active: 10}} // 0.6x speed
+		ap.now = func() time.Time { return at }
+		ap.began = at.Add(-10 * time.Second)
+		ap.samples = []sample{{film: 0, active: 0}, {film: 20, active: 10}}
+		s, ok := w.sample(at)
+		if !ok {
+			t.Fatalf("sample %d unexpectedly empty", i)
 		}
+		var sawAudio bool
+		for _, j := range s.Jobs {
+			if j.Audio {
+				sawAudio = true
+			}
+		}
+		if !sawAudio {
+			t.Fatalf("sample %d did not mark audio job with Audio=true", i)
+		}
+		if void := w.capacity.estimator.Observe(s); void != "" {
+			t.Fatalf("sample %d voided by running paused audio job: %q", i, void)
+		}
+		w.observeClass(s)
 	}
 	if est.Figure() >= 16 {
-		t.Fatalf("slow video beside audio did not lower figure: got %v, want < 16", est.Figure())
+		t.Fatalf("slow video beside paused audio did not lower figure: got %v, want < 16", est.Figure())
+	}
+	if classEst.Figure() >= 16 {
+		t.Fatalf("slow video beside paused audio did not lower class figure: got %v, want < 16", classEst.Figure())
 	}
 
-	// B8(a): Running audio job must not make an unproven-start worker "loaded" for the 4.0-core hold.
+	// Running audio job must not make an unproven-start worker "loaded" for the 4.0-core hold.
 	node := capNode{
 		ID:      "w1",
 		Cores:   16,
@@ -364,7 +408,7 @@ func TestAudioExcludedFromCapacityLearningAndStartHold(t *testing.T) {
 		}
 	}
 
-	// N8: Metrics label distinguishes audio from copy and reencode.
+	// Metrics label distinguishes audio from copy and reencode.
 	if got := jobMetricKind(liveJob{audio: true}); got != "audio" {
 		t.Errorf("jobMetricKind(audio) = %q, want audio", got)
 	}

@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -451,7 +453,7 @@ func TestAudioJobAdmissionLimitsAndVideoNonInterference(t *testing.T) {
 		}
 	})
 
-	// 8. N4: Queued audio does not block muxed helpers when worker is at audioBound.
+	// Queued audio does not block muxed helpers when worker is at audioBound.
 	t.Run("queued audio does not block helper at audio bound", func(t *testing.T) {
 		r := newRig(t, nil)
 		r.addBudgetNode(t, "w1", 4, 4*playback.GiB, 4*playback.GiB)
@@ -478,7 +480,7 @@ func TestAudioJobAdmissionLimitsAndVideoNonInterference(t *testing.T) {
 		}
 	})
 
-	// 9. B8(b): Waiver replacement video job beside viewer's own audio is claimed;
+	// Waiver replacement video job beside viewer's own audio is claimed;
 	// beside another viewer's audio it is not claimed under the waiver.
 	t.Run("waiver ignores own audio at claim", func(t *testing.T) {
 		r := newRig(t, nil)
@@ -628,7 +630,7 @@ func runQueuedAudioJob(t *testing.T, r *rig, w *Worker, audioSpec playback.Spec)
 	return job, state, errText
 }
 
-// B1: A failed copied audio rendition ending early before video never writes copy_failures.
+// A failed copied audio rendition ending early before video never writes copy_failures.
 func TestAudioFailureNeverRecordsCopyFailures(t *testing.T) {
 	testenv.FFmpeg(t)
 	ctx := context.Background()
@@ -674,7 +676,7 @@ func TestAudioFailureNeverRecordsCopyFailures(t *testing.T) {
 	}
 }
 
-// B2: An audio job longer than Lead pauses at the lead instead of stalling, and
+// An audio job longer than Lead pauses at the lead instead of stalling, and
 // advances once the viewer moves forward.
 func TestAudioJobPausesAtLeadAndAdvances(t *testing.T) {
 	testenv.FFmpeg(t)
@@ -760,7 +762,7 @@ func TestAudioJobPausesAtLeadAndAdvances(t *testing.T) {
 	}
 }
 
-// B3: Mid-read source failure fails the job and never stores silent tail segments.
+// Mid-read source failure fails the job and never stores silent tail segments.
 func TestAudioMidReadFailureDoesNotStoreSilence(t *testing.T) {
 	testenv.FFmpeg(t)
 	ctx := context.Background()
@@ -809,7 +811,7 @@ func (s *cancelOnStatStore) Stat(ctx context.Context, key string) (store.Object,
 	return s.Store.Stat(ctx, key)
 }
 
-// B4 + B5: Cancelling encodeAudio right during the post-upload Stat never hangs
+// Cancelling encodeAudio right during the post-upload Stat never hangs
 // and never stores a truncated tail segment.
 func TestAudioCancelDoesNotHangOrStoreTruncatedTail(t *testing.T) {
 	testenv.FFmpeg(t)
@@ -874,7 +876,7 @@ func TestAudioCancelDoesNotHangOrStoreTruncatedTail(t *testing.T) {
 	}
 }
 
-// B6: Fractional video start (1/24 s = 0.041667) on MPEG-TS achieves 0-sample
+// Fractional video start (1/24 s = 0.041667) on MPEG-TS achieves 0-sample
 // warm-restart parity across odd and even segments for AAC, AC-3, and E-AC-3.
 func TestAudioFractionalStartWarmRestartParity(t *testing.T) {
 	testenv.FFmpeg(t)
@@ -906,5 +908,302 @@ func TestAudioFractionalStartWarmRestartParity(t *testing.T) {
 				t.Errorf("%s videoStart=%.6f start=%d pts=%d, want %d (diff=%d)", codec, videoStart, start, gotPTS, wantPTS, gotPTS-wantPTS)
 			}
 		}
+	}
+}
+
+// Truncated MP4 faststart and MKV sources fail instead of caching apad silence.
+func TestAudioTruncatedSourcesNeverStoreSilentTail(t *testing.T) {
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		ext       string
+		container string
+		duration  int
+		keepPct   int
+		codec     string
+		extra     []string
+		firstBad  int
+	}{
+		{"mp4_faststart_aac_55pct", "mp4", "mp4", 24, 55, "aac", []string{"-movflags", "+faststart"}, 4},
+		{"mkv_55pct", "mkv", "mkv", 24, 55, "pcm_s16le", nil, 4},
+		{"mkv_long_15pct", "mkv", "mkv", 120, 15, "aac", nil, 6},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+			mediaDir := t.TempDir()
+			fullName := "full." + tc.ext
+			truncName := "trunc." + tc.ext
+			fullPath := filepath.Join(mediaDir, fullName)
+			truncPath := filepath.Join(mediaDir, truncName)
+
+			args := []string{
+				"-nostdin", "-v", "error", "-y",
+				"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=160x90:rate=24:duration=%d", tc.duration),
+				"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:sample_rate=48000:duration=%d", tc.duration),
+				"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", tc.codec,
+			}
+			args = append(args, tc.extra...)
+			args = append(args, fullPath)
+			run(t, "ffmpeg", args...)
+
+			probe, err := library.ProbeInput(ctx, fullPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readingRaw, err := json.Marshal(probe.Reading())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(fullPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cutSize := int64(len(data) * tc.keepPct / 100)
+			if err := os.WriteFile(truncPath, data[:cutSize], 0o644); err != nil {
+				t.Fatal(err)
+			}
+			films := store.NewPosix(mediaDir)
+			stat, err := films.Stat(ctx, truncName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			itemID := fmt.Sprintf("00000000-0000-0000-0010-%012d", time.Now().UnixNano()%1_000_000_000_000)
+			srcID := fmt.Sprintf("00000000-0000-0000-0011-%012d", time.Now().UnixNano()%1_000_000_000_000)
+			readingID := fmt.Sprintf("00000000-0000-0000-0012-%012d", time.Now().UnixNano()%1_000_000_000_000)
+			r.exec(t, `INSERT INTO items (id) VALUES ($1::uuid)`, itemID)
+			r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, object_etag, location, size, state)
+				VALUES ($1::uuid, $2::uuid, $3, $4, 'films', $5, 'present')`, srcID, itemID, truncName, stat.ETag, cutSize)
+			r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, length_ms, start_ms)
+				VALUES ($1::uuid, 'video', $2::uuid, $3, 'read', $4, $5::jsonb, $6, 0)`, readingID, srcID, stat.ETag, tc.container, string(readingRaw), probe.RunTimeTicks/10_000)
+			r.exec(t, `UPDATE media_sources SET reading_id = $2::uuid, checked_token = object_etag WHERE id = $1::uuid`, srcID, readingID)
+
+			audioSpec := playback.Spec{
+				Item:                strings.ReplaceAll(itemID, "-", ""),
+				Source:              strings.ReplaceAll(srcID, "-", ""),
+				ETag:                stat.ETag,
+				AudioIndex:          1,
+				AudioBitrate:        128_000,
+				AudioEncode:         "aac",
+				AudioEncodeChannels: 2,
+				AudioOnly:           true,
+			}
+			segs := store.NewPosix(t.TempDir())
+			w := &Worker{
+				Pool: r.pool, Sources: &library.Sources{Pool: r.pool, Made: "made"},
+				Segments: segs, SegmentsURI: "made",
+				Media: func(string) (store.Store, error) { return films, nil },
+				ID:    "w1", Cores: 2, MemoryBudget: 2 * playback.GiB, ScratchBudget: 2 * playback.GiB,
+				Scratch: t.TempDir(), Log: r.log, NoSweep: true, NoAssetSweep: true,
+			}
+			_, state, _ := runQueuedAudioJob(t, r, w, audioSpec)
+			if state != "failed" {
+				t.Fatalf("truncated %s ended state=%q, want failed", tc.name, state)
+			}
+			layout := playback.EncodedLayout(probe.RunTimeTicks)
+			for n := tc.firstBad; n < layout.Count(); n++ {
+				if _, err := segs.Stat(ctx, pieceKey(audioSpec.Hash(), 0, n)); err == nil {
+					t.Fatalf("truncated %s stored silent padded segment %d", tc.name, n)
+				}
+			}
+		})
+	}
+}
+
+type killOnPutStore struct {
+	store.Store
+	target string
+	once   sync.Once
+	kill   func()
+}
+
+func (s *killOnPutStore) Put(ctx context.Context, key string, body io.Reader) error {
+	if key == s.target {
+		s.once.Do(s.kill)
+	}
+	return s.Store.Put(ctx, key, body)
+}
+
+// Killing ffmpeg mid-segment during an upload with the job context still live
+// never stores a truncated tail segment.
+func TestAudioKillDuringUploadNeverStoresTruncatedSegment(t *testing.T) {
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+	mediaDir := t.TempDir()
+	filmPath := filepath.Join(mediaDir, "kill.mkv")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=28",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=28",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "ac3", "-b:a", "192k", filmPath)
+
+	audioSpec, films, _ := insertAudioFixture(t, r, mediaDir, "kill.mkv")
+	baseSegs := store.NewPosix(t.TempDir())
+	var job *claimed
+	killed := make(chan struct{}, 1)
+	segs := &killOnPutStore{
+		Store:  baseSegs,
+		target: pieceKey(audioSpec.Hash(), 0, 1),
+		kill: func() {
+			if job != nil && job.progress != nil {
+				job.progress.mu.Lock()
+				pid := job.progress.ffmpegPID
+				job.progress.mu.Unlock()
+				if pid > 0 {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					select {
+					case killed <- struct{}{}:
+					default:
+					}
+				}
+			}
+		},
+	}
+	w := &Worker{
+		Pool: r.pool, Sources: &library.Sources{Pool: r.pool, Made: "made"},
+		Segments: segs, SegmentsURI: "made",
+		Media: func(string) (store.Store, error) { return films, nil },
+		ID:    "w1", Cores: 2, MemoryBudget: 2 * playback.GiB, ScratchBudget: 2 * playback.GiB,
+		Scratch: t.TempDir(), Log: r.log, NoSweep: true, NoAssetSweep: true,
+	}
+	raw, _ := json.Marshal(audioSpec)
+	memNeed, scratchNeed, _ := audioSpec.Price()
+	var id int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, kind)
+		VALUES ($1, $2, $3, 0, 0, $4, $5, $6, $7, 'audio') RETURNING id`,
+		audioSpec.Hash(), raw, psid(1), playback.OutputVersion, audioSpec.Cost(), memNeed, scratchNeed).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, job_id, segment)
+		VALUES ($1, $2, $3::uuid, 'd1', $4, 0)`, psid(1), audioSpec.Hash(), r.user, id)
+
+	claimedJob, ok, err := w.claim(ctx)
+	if err != nil || !ok || claimedJob.ID != id {
+		t.Fatalf("claim = (%+v, %v, %v), want %d", claimedJob, ok, err, id)
+	}
+	claimedJob.progress = w.track(claimedJob)
+	job = &claimedJob
+	defer w.untrack(claimedJob.ID)
+	w.run(ctx, claimedJob)
+
+	select {
+	case <-killed:
+	default:
+		t.Fatal("ffmpeg was not killed during upload")
+	}
+	var state string
+	if err := r.pool.QueryRow(ctx, "SELECT state FROM transcode_jobs WHERE id = $1", id).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" {
+		t.Fatalf("state after SIGKILL = %q, want failed", state)
+	}
+	// Every stored segment must be a complete 4s segment (never a partial tail).
+	initObj, _, err := baseSegs.Open(ctx, pieceKey(audioSpec.Hash(), 0, -1), 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initBytes, _ := io.ReadAll(initObj)
+	initObj.Close()
+	for n := range 7 {
+		rc, _, err := baseSegs.Open(ctx, pieceKey(audioSpec.Hash(), 0, n), 0, "")
+		if err != nil {
+			continue
+		}
+		segBytes, _ := io.ReadAll(rc)
+		rc.Close()
+		ticks, err := segmentTicks(initBytes, segBytes)
+		if err != nil {
+			t.Fatalf("stored seg %d unreadable: %v", n, err)
+		}
+		if ticks < 3*ticksPerSecond {
+			t.Fatalf("stored seg %d is truncated (%d ticks < 3s)", n, ticks)
+		}
+	}
+}
+
+// Deterministic cancel-between-EOF-and-exit: a PATH shim emits a valid fMP4
+// init + fragment, closes stdout while remaining alive, and signals via a
+// FIFO/file so the test cancels right in that window with no arbitrary sleep.
+func TestAudioCancelBetweenEOFAndExitReturnsPromptly(t *testing.T) {
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+	mediaDir := t.TempDir()
+	filmPath := filepath.Join(mediaDir, "eof.mkv")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=12",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "pcm_s16le", filmPath)
+	audioSpec, films, _ := insertAudioFixture(t, r, mediaDir, "eof.mkv")
+
+	// Write a valid fMP4 fixture (init + one fragment) for the shim to emit.
+	fmp4Path := filepath.Join(t.TempDir(), "sample.mp4")
+	var buf bytes.Buffer
+	buf.Write(testAudioInit(1, 48000, 1024, 0, 0x02000000))
+	buf.Write(testPerFrameFragment(1, 1, uint64(tsOffset)*48000, 1024, 0x02000000, bytes.Repeat([]byte{0x11}, 64), true))
+	if err := os.WriteFile(fmp4Path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	readyPath := filepath.Join(t.TempDir(), "ready")
+	shimDir := t.TempDir()
+	shim := fmt.Sprintf("#!/bin/sh\ncat %q\nexec 1>&-\n: > %q\nexec sleep 60\n", fmp4Path, readyPath)
+	if err := os.WriteFile(filepath.Join(shimDir, "ffmpeg"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	w := &Worker{
+		Pool: r.pool, Sources: &library.Sources{Pool: r.pool, Made: "made"},
+		Segments: store.NewPosix(t.TempDir()), SegmentsURI: "made",
+		Media: func(string) (store.Store, error) { return films, nil },
+		ID:    "w1", Cores: 2, MemoryBudget: 2 * playback.GiB, ScratchBudget: 2 * playback.GiB,
+		Scratch: t.TempDir(), Log: r.log, NoSweep: true, NoAssetSweep: true,
+	}
+	raw, _ := json.Marshal(audioSpec)
+	memNeed, scratchNeed, _ := audioSpec.Price()
+	var id int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, kind)
+		VALUES ($1, $2, $3, 0, 0, $4, $5, $6, $7, 'audio') RETURNING id`,
+		audioSpec.Hash(), raw, psid(1), playback.OutputVersion, audioSpec.Cost(), memNeed, scratchNeed).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, job_id, segment)
+		VALUES ($1, $2, $3::uuid, 'd1', $4, 0)`, psid(1), audioSpec.Hash(), r.user, id)
+
+	job, ok, err := w.claim(ctx)
+	if err != nil || !ok || job.ID != id {
+		t.Fatalf("claim = (%+v, %v, %v), want %d", job, ok, err, id)
+	}
+	jobCtx, cancel := context.WithCancel(ctx)
+	job.progress = w.track(job)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer w.untrack(job.ID)
+		w.run(jobCtx, job)
+	}()
+
+	// Wait for the shim to close stdout and signal readiness.
+	waitDeadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(readyPath); err == nil {
+			break
+		}
+		if time.Now().After(waitDeadline) {
+			cancel()
+			t.Fatal("shim never signaled stdout EOF")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("encodeAudio hung when cancelled between stdout EOF and process exit")
 	}
 }
