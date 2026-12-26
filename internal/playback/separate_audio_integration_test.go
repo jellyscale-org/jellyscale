@@ -938,7 +938,29 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 	})
 
 	t.Run("reported in-session switch at full audio bound serves within one hold", func(t *testing.T) {
-		film := dualAudioMKV(t, 16, 0, "eac3", 6)
+		// Use a 600 s source so the old audio job stays running until the
+		// report cancels it rather than finishing on its own before the switch.
+		longDir := t.TempDir()
+		longPath := filepath.Join(longDir, "bound.mkv")
+		if out, err := exec.Command("ffmpeg",
+			"-nostdin", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=600",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=600",
+			"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=600",
+			"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+			"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
+			"-c:a:0", "eac3", "-ac:a:0", "6",
+			"-c:a:1", "eac3", "-ac:a:1", "6",
+			"-metadata:s:a:0", "language=eng", "-disposition:a:0", "default",
+			"-metadata:s:a:1", "language=fra", "-disposition:a:1", "0",
+			longPath,
+		).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg long bound fixture: %v\n%s", err, out)
+		}
+		film, err := os.ReadFile(longPath)
+		if err != nil {
+			t.Fatal(err)
+		}
 		deploy := started(t, map[string][]byte{"Bound Switch (2024).mkv": film})
 		titleID := deploy.filmID("Bound Switch")
 		ver := deploy.onlyVersion(titleID)
@@ -959,10 +981,11 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
 		_, audioURIs := parseMediaURIs(master)
-		var a0Dir, a1Dir, r1 string
+		var a0Dir, a1Dir, r0, r1 string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
 				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				r0 = a.HLSRenditionID
 			} else if a.TrackID == t1 {
 				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
 				r1 = a.HLSRenditionID
@@ -1024,6 +1047,29 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		}
 		if oldState != "cancelled" {
 			t.Fatalf("abandoned audio job state = %q, want cancelled", oldState)
+		}
+		// Switching back (a0 -> a1 -> a0) while the playback is live must NOT
+		// answer 410 playback-ended; both stored and newly requested segments
+		// of the previously left track must return 200.
+		repBack := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
+			"positionMs":     0,
+			"paused":         false,
+			"audioTrackId":   t0,
+			"hlsRenditionId": r0,
+		})
+		if repBack.status != http.StatusNoContent {
+			t.Fatalf("report switch back: %d %s", repBack.status, repBack.body)
+		}
+		if sBack := fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"0.mp4"), nil); sBack.status != http.StatusOK {
+			t.Fatalf("switch back to a0/0.mp4 returned %d %s, want 200", sBack.status, sBack.body)
+		}
+		if sBack1 := deploy.segment(converted{Link: got.Link}, a0Dir+"1.mp4"); sBack1.status != http.StatusOK {
+			t.Fatalf("switch back to a0/1.mp4 returned %d %s, want 200", sBack1.status, sBack1.body)
+		}
+		// Also verify switching away never leaves an already-ended playback usable.
+		deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil)
+		if sEnded := fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"0.mp4"), nil); sEnded.status != http.StatusGone {
+			t.Fatalf("ended playback a0/0.mp4 returned %d %s, want 410 playback-ended", sEnded.status, sEnded.body)
 		}
 	})
 }
