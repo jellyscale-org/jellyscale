@@ -451,18 +451,269 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 			t.Fatalf("segment 0 origin mismatch (457ms variation not resolved): v=%.6fs a0=%.6fs diff=%.6fs", vPTS0, aPTS0, diff0)
 		}
 	})
+
+	// 6. Legacy reading missing startTicks stays combined instead of failing on the worker.
+	t.Run("legacy missing startTicks stays combined", func(t *testing.T) {
+		titleID := deploy.filmID("Dual Copy")
+		film := deploy.onlyVersion(titleID)
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		var origTracks string
+		if err := conn.QueryRow(context.Background(), `SELECT tracks::text FROM readings WHERE id = $1::uuid`, film.ID).Scan(&origTracks); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = conn.Exec(context.Background(), `UPDATE readings SET tracks = $2::jsonb WHERE id = $1::uuid`, film.ID, origTracks)
+		})
+		if _, err := conn.Exec(context.Background(), `UPDATE readings SET tracks = jsonb_set(tracks, '{tracks}', COALESCE((
+			SELECT jsonb_agg(elem - 'startTicks' ORDER BY ord)
+			FROM jsonb_array_elements(tracks->'tracks') WITH ORDINALITY AS t(elem, ord)
+		), '[]'::jsonb)) WHERE id = $1::uuid`, film.ID); err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			ID    string           `json:"id"`
+			Audio []map[string]any `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID,
+			"device":  separateDevice(true, h264TinyVideo(), eac3AAC),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		if got.Audio[0]["delivery"] != "in-stream" {
+			t.Fatalf("missing startTicks audio = %+v, want in-stream", got.Audio)
+		}
+		var explainRaw []byte
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'explain' FROM playbacks WHERE id = $1::uuid`, got.ID).Scan(&explainRaw); err != nil {
+			t.Fatal(err)
+		}
+		var ex playbacks.Explanation
+		if err := json.Unmarshal(explainRaw, &ex); err != nil || ex.Delivery == nil {
+			t.Fatalf("decode explain failed: %v raw=%s", err, explainRaw)
+		}
+		if ex.Delivery.AudioLayout != "combined" || ex.Delivery.CombinedReason != "audio-start-offset" {
+			t.Fatalf("explain = (%q, %q), want (combined, audio-start-offset)", ex.Delivery.AudioLayout, ex.Delivery.CombinedReason)
+		}
+	})
+}
+
+// AAC with +10 ms video start offset (priming packet at -21 ms) must stay
+// combined instead of planning separate and failing on the worker.
+// FLAC lossless stays combined as-it-is instead of converting to AAC.
+// A failed alternate audio rendition (a1) answers 404 while v and a0 stay 200.
+// Switching between audio tracks with different codecs and channels reuses the same video job.
+func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
+	dir := t.TempDir()
+	// AAC with +10 ms picture offset (video packet at +0.010 s, AAC priming
+	// packet at -0.021 s, audio stream start_time at 0.000 s).
+	vOnlyPath := filepath.Join(dir, "v_only.mkv")
+	aOnlyPath := filepath.Join(dir, "a_only.mka")
+	aacOffsetPath := filepath.Join(dir, "aac_offset.mkv")
+	for _, args := range [][]string{
+		{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=12",
+			"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0", vOnlyPath},
+		{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+			"-c:a", "aac", "-ac", "2", aOnlyPath},
+		{"-nostdin", "-v", "error", "-y", "-itsoffset", "0.010", "-i", vOnlyPath, "-i", aOnlyPath, "-i", aOnlyPath,
+			"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0", "-c", "copy",
+			"-metadata:s:a:0", "language=eng", "-disposition:a:0", "default",
+			"-metadata:s:a:1", "language=fra", "-disposition:a:1", "0", aacOffsetPath},
+	} {
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg aac_offset (%v): %v\n%s", args, err, out)
+		}
+	}
+	aacOffset, err := os.ReadFile(aacOffsetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// FLAC lossless film.
+	flacFilm := dualAudioMKV(t, 12, 0, "flac", 2)
+
+	// Mixed codec/channel film: eng AC-3 6ch + fra AAC 2ch.
+	mixedPath := filepath.Join(dir, "mixed.mkv")
+	if out, err := exec.Command("ffmpeg",
+		"-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=12",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=12",
+		"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+		"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
+		"-c:a:0", "ac3", "-ac:a:0", "6",
+		"-c:a:1", "aac", "-ac:a:1", "2",
+		"-metadata:s:a:0", "language=eng", "-disposition:a:0", "default",
+		"-metadata:s:a:1", "language=fra", "-disposition:a:1", "0",
+		mixedPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg mixed: %v\n%s", err, out)
+	}
+	mixedFilm, err := os.ReadFile(mixedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deploy := started(t, map[string][]byte{
+		"AAC Offset (2024).mkv":  aacOffset,
+		"FLAC Film (2024).mkv":   flacFilm,
+		"Mixed Codec (2024).mkv": mixedFilm,
+	})
+	w2 := deploy.anotherWorker()
+	defer w2.Terminate()
+
+	t.Run("AAC +10ms offset stays combined and plays cleanly", func(t *testing.T) {
+		titleID := deploy.filmID("AAC Offset")
+		var got struct {
+			ID    string           `json:"id"`
+			Link  string           `json:"link"`
+			Audio []map[string]any `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID,
+			"device":  separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		if got.Audio[0]["delivery"] != "in-stream" {
+			t.Fatalf("AAC +10ms audio = %+v, want in-stream", got.Audio)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, "p/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("combined p/0.mp4 failed: %d %s", s.status, s.body)
+		}
+	})
+
+	t.Run("FLAC stays combined as-it-is", func(t *testing.T) {
+		titleID := deploy.filmID("FLAC Film")
+		var got struct {
+			ID   string `json:"id"`
+			Link string `json:"link"`
+			How  struct {
+				Sound struct {
+					Sent  string `json:"sent"`
+					Codec string `json:"codec"`
+				} `json:"sound"`
+			} `json:"how"`
+			Audio []map[string]any `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID,
+			"device": separateDevice(true, h264TinyVideo(), []map[string]any{
+				{"codec": "flac", "maxChannels": 6},
+				{"codec": "aac", "maxChannels": 2},
+			}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		if got.Audio[0]["delivery"] != "in-stream" || got.How.Sound.Codec != "flac" || got.How.Sound.Sent != "as-it-is" {
+			t.Fatalf("FLAC play = audio:%+v how.sound:%+v, want combined flac as-it-is", got.Audio, got.How.Sound)
+		}
+	})
+
+	t.Run("mixed codec/channel new Play reuses video job", func(t *testing.T) {
+		titleID := deploy.filmID("Mixed Codec")
+		film := deploy.onlyVersion(titleID)
+		t0, t1 := film.Tracks[0].ID, film.Tracks[1].ID
+		dev := separateDevice(true, h264TinyVideo(), []map[string]any{
+			{"codec": "ac3", "maxChannels": 6},
+			{"codec": "aac", "maxChannels": 2},
+		})
+		var p0, p1 struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "audioTrackId": t0, "device": dev}), http.StatusCreated, &p0)
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "audioTrackId": t1, "device": dev}), http.StatusCreated, &p1)
+		t.Cleanup(func() {
+			deploy.send(http.MethodDelete, "/api/v1/playbacks/"+p0.ID, deploy.credential, nil)
+			deploy.send(http.MethodDelete, "/api/v1/playbacks/"+p1.ID, deploy.credential, nil)
+		})
+		if s := deploy.segment(converted{Link: p0.Link}, "v/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("p0 v/0.mp4: %d %s", s.status, s.body)
+		}
+		if s := deploy.segment(converted{Link: p1.Link}, "v/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("p1 v/0.mp4: %d %s", s.status, s.body)
+		}
+		compactItem := strings.ReplaceAll(strings.ToLower(film.ID), "-", "")
+		videoJobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'muxed' AND (spec->>'AudioIndex')::int = -1 AND spec->>'Item' = $1`, compactItem)
+		if videoJobs != 1 {
+			t.Fatalf("mixed codec/channel new Play created %d video jobs, want 1", videoJobs)
+		}
+	})
+
+	t.Run("failed alternate audio leaves video and active audio running", func(t *testing.T) {
+		titleID := deploy.filmID("Mixed Codec")
+		film := deploy.onlyVersion(titleID)
+		t0, t1 := film.Tracks[0].ID, film.Tracks[1].ID
+		dev := separateDevice(true, forceReencodeVideo(), []map[string]any{
+			{"codec": "aac", "maxChannels": 2},
+		})
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "audioTrackId": t0, "device": dev}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		var a0Dir, a1Dir string
+		for _, a := range got.Audio {
+			if a.TrackID == t0 {
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			} else if a.TrackID == t1 {
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			}
+		}
+		// Start v and a0 normally.
+		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("v/0.mp4: %d %s", s.status, s.body)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("a0/0.mp4: %d %s", s.status, s.body)
+		}
+		// Point a1's stored spec to an invalid output_version/hash by inserting a failed job for a1's spec.
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		a1Name := strings.TrimSuffix(a1Dir, "/")
+		var a1Hash string
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a1Name).Scan(&a1Hash); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, error, ended_at, kind)
+			VALUES ($1, (SELECT plan->'streams'->$2->'spec' FROM playbacks WHERE id = $3::uuid), $3, 0, 0, 19, 'failed', 'forced alternate failure', now(), 'audio')`,
+			a1Hash, a1Name, got.ID); err != nil {
+			t.Fatal(err)
+		}
+		// Requesting a1 fails with 404 not-offered, NOT 410 playback-ended.
+		if s := deploy.segment(converted{Link: got.Link}, a1Dir+"0.mp4"); s.status != http.StatusNotFound {
+			t.Fatalf("failed alternate %s0.mp4: got %d %s, want 404 not-offered", a1Dir, s.status, s.body)
+		}
+		// Surviving video and active audio continue answering 200.
+		if s := deploy.segment(converted{Link: got.Link}, "v/1.mp4"); s.status != http.StatusOK {
+			t.Fatalf("surviving v/1.mp4 after alternate failure: %d %s", s.status, s.body)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, a0Dir+"1.mp4"); s.status != http.StatusOK {
+			t.Fatalf("surviving a0/1.mp4 after alternate failure: %d %s", s.status, s.body)
+		}
+	})
 }
 
 // Killing the worker running an audio job leaves the surviving video rendition
 // playing undisturbed and recovers playback within the 20 s budget on another worker.
 func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
-	film := dualAudioMKV(t, 20, 0, "ac3", 6)
+	film := dualAudioMKV(t, 24, 0, "ac3", 6)
 	deploy := started(t, map[string][]byte{"Lost Audio (2024).mkv": film})
 	w2 := deploy.anotherWorker()
 	defer w2.Terminate()
 
 	titleID := deploy.filmID("Lost Audio")
 	var got struct {
+		ID    string `json:"id"`
 		Link  string `json:"link"`
 		Audio []struct {
 			HLSRenditionID string `json:"hlsRenditionId"`
@@ -483,14 +734,30 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4"); s.status != http.StatusOK {
 		t.Fatalf("a0/0.mp4: %d %s", s.status, s.body)
 	}
-	// Kill worker 1; worker 2 must take over and recover playback inside the
-	// server's 20 s recovery budget (failing with 410 playback-ended if exhausted).
-	deploy.worker.Kill()
-	if s := deploy.segment(converted{Link: got.Link}, "v/1.mp4"); s.status != http.StatusOK {
-		t.Fatalf("surviving video v/1.mp4 failed after worker loss: %d %s", s.status, s.body)
+	// Ensure segment 5 is not yet stored on disk and not marked finished in DB
+	// before killing worker 1, so worker 2 must genuinely recover and produce it.
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	a0Name := strings.TrimSuffix(a0Dir, "/")
+	var a0Hash string
+	if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name).Scan(&a0Hash); err != nil {
+		t.Fatal(err)
 	}
-	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"1.mp4"); s.status != http.StatusOK {
-		t.Fatalf("audio a0/1.mp4 failed to recover after worker loss: %d %s", s.status, s.body)
+	_ = filepath.WalkDir(filepath.Join(deploy.madePath(), "segments"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.Contains(p, a0Hash) && strings.HasSuffix(p, "/5.mp4") {
+			_ = os.Remove(p)
+		}
+		return nil
+	})
+	if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET next_segment = 1, state = 'running' WHERE spec_hash = $1`, a0Hash); err != nil {
+		t.Fatal(err)
+	}
+	deploy.worker.Kill()
+	if s := deploy.segment(converted{Link: got.Link}, "v/5.mp4"); s.status != http.StatusOK {
+		t.Fatalf("surviving video v/5.mp4 failed after worker loss: %d %s", s.status, s.body)
+	}
+	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"5.mp4"); s.status != http.StatusOK {
+		t.Fatalf("audio a0/5.mp4 failed to recover after worker loss: %d %s", s.status, s.body)
 	}
 }
 

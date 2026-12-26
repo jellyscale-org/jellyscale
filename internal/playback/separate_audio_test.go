@@ -26,8 +26,9 @@ func separateTestFixture(startMs int64, audioStarts []*int64, profiles []string)
 		{Index: 5, Kind: "audio", Codec: "truehd", Language: "eng", Channels: 8, SampleRate: 48000, BitRate: 4_000_000},
 	}
 	for i := range readingTracks {
-		if i < len(audioStarts) {
-			readingTracks[i].StartMs = audioStarts[i]
+		if i < len(audioStarts) && audioStarts[i] != nil {
+			ticks := *audioStarts[i] * ticksPerMs
+			readingTracks[i].StartTicks = &ticks
 		}
 		if i < len(profiles) {
 			readingTracks[i].Profile = profiles[i]
@@ -134,6 +135,105 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		}
 		if sep, reason := planSeparateAudio(dev, singleV, singleF, singleConv, 0); sep != nil || reason != "single-audio-copy" {
 			t.Fatalf("got sep=%v reason=%q, want nil and single-audio-copy", sep, reason)
+		}
+	})
+
+	t.Run("missing startTicks stays combined", func(t *testing.T) {
+		noStartV, noStartF := separateTestFixture(0, nil, nil)
+		noStartConv := testCopyConversion(noStartV, noStartF, 0, "eac3", 6, true, 0)
+		dev := Device{
+			Delivery: []string{"hls"},
+			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+		}
+		if sep, reason := planSeparateAudio(dev, noStartV, noStartF, noStartConv, 0); sep != nil || reason != "audio-start-offset" {
+			t.Fatalf("got sep=%v reason=%q, want nil and audio-start-offset", sep, reason)
+		}
+	})
+
+	t.Run("AAC priming packet aligned at 0ms but rejected at +10ms video offset", func(t *testing.T) {
+		aacV, aacF := separateTestFixture(0, nil, nil)
+		aacV.Tracks[0].Codec = "aac"
+		aacV.Tracks[0].Channels = 2
+		aacF.Reading.Tracks[0].Codec = "aac"
+		aacF.Reading.Tracks[0].Channels = 2
+		primingTicks := int64(-213330) // -21.333 ms AAC priming frame
+		aacF.Reading.Tracks[0].StartTicks = &primingTicks
+		dev := Device{
+			Delivery: []string{"hls"},
+			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+		}
+		conv0 := testCopyConversion(aacV, aacF, 0, "aac", 2, true, 0)
+		if sep, reason := planSeparateAudio(dev, aacV, aacF, conv0, 0); sep == nil || reason != "" {
+			t.Fatalf("0ms AAC priming should align: sep=%v reason=%q", sep, reason)
+		}
+		aacV10, aacF10 := separateTestFixture(10, nil, nil)
+		aacV10.Tracks[0].Codec = "aac"
+		aacV10.Tracks[0].Channels = 2
+		aacF10.Reading.Tracks[0].Codec = "aac"
+		aacF10.Reading.Tracks[0].Channels = 2
+		aacF10.Reading.Tracks[0].StartTicks = &primingTicks
+		conv10 := testCopyConversion(aacV10, aacF10, 0, "aac", 2, true, 10)
+		if sep, reason := planSeparateAudio(dev, aacV10, aacF10, conv10, 0); sep != nil || reason != "audio-start-offset" {
+			t.Fatalf("+10ms offset with AAC priming must stay combined: sep=%v reason=%q", sep, reason)
+		}
+	})
+
+	t.Run("lossless FLAC stays combined instead of converting to AAC", func(t *testing.T) {
+		flacV, flacF := separateTestFixture(0, []*int64{&zero, &zero}, nil)
+		flacV.Tracks[0].Codec = "flac"
+		flacF.Reading.Tracks[0].Codec = "flac"
+		flacConv := testCopyConversion(flacV, flacF, 0, "flac", 6, true, 0)
+		dev := Device{
+			Delivery: []string{"hls"},
+			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+		}
+		if sep, reason := planSeparateAudio(dev, flacV, flacF, flacConv, 0); sep != nil || reason != "audio-codec-combined" {
+			t.Fatalf("FLAC got sep=%v reason=%q, want nil and audio-codec-combined", sep, reason)
+		}
+	})
+
+	t.Run("on-demand prepared spec stays combined", func(t *testing.T) {
+		dev := Device{
+			Delivery: []string{"hls"},
+			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+		}
+		prep := *conv
+		prep.made.Prepared = true
+		if sep, reason := planSeparateAudio(dev, version, found, &prep, 0); sep != nil || reason != "prepared-rendition" {
+			t.Fatalf("made.Prepared got sep=%v reason=%q, want nil and prepared-rendition", sep, reason)
+		}
+	})
+
+	t.Run("capped AAC re-encode preserves planned stereo 192k bitrate", func(t *testing.T) {
+		capV, capF := separateTestFixture(0, []*int64{&zero}, nil)
+		capConv := testCopyConversion(capV, capF, 0, "aac", 2, false, 0)
+		capConv.reencoded = true
+		capConv.made.Copy = false
+		capConv.made.Level = 41
+		capConv.made.AudioEncode = "aac"
+		capConv.made.AudioEncodeChannels = 2
+		capConv.made.AudioBitrate = convertedAudioBitrate
+		dev := Device{
+			Delivery: []string{"hls"},
+			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
+		}
+		sep, reason := planSeparateAudio(dev, capV, capF, capConv, 1_100_000)
+		if sep == nil || reason != "" {
+			t.Fatalf("capped re-encode got sep=%v reason=%q, want separate plan", sep, reason)
+		}
+		a0 := sep.streams[sep.selectedStream].Spec
+		if a0.AudioEncodeChannels != 2 || a0.AudioBitrate != convertedAudioBitrate {
+			t.Fatalf("capped audio spec = (%dch, %dbps), want (2ch, %dbps)", a0.AudioEncodeChannels, a0.AudioBitrate, convertedAudioBitrate)
+		}
+	})
+
+	t.Run("capped copied audio stays combined", func(t *testing.T) {
+		dev := Device{
+			Delivery: []string{"hls"},
+			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+		}
+		if sep, reason := planSeparateAudio(dev, version, found, conv, 5_000_000); sep != nil || reason != "capped-audio" {
+			t.Fatalf("capped copy got sep=%v reason=%q, want nil and capped-audio", sep, reason)
 		}
 	})
 
@@ -251,6 +351,49 @@ func TestSeparateAudioParallelGroupsAndMasterPlaylist(t *testing.T) {
 	}
 	if strings.Contains(m3u8, "v1.4") {
 		t.Errorf("master playlist included excluded new-play track v1.4:\n%s", m3u8)
+	}
+}
+
+func TestSeparateAudioUniqueNamesAndHLSQuoting(t *testing.T) {
+	zero := int64(0)
+	version, found := separateTestFixture(0, []*int64{&zero, &zero, &zero}, nil)
+	version.Tracks = []collection.Track{
+		{ID: "t.0", Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, Default: true},
+		{ID: "t.1", Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6},
+		{ID: "t.2", Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, Title: "2"},
+		{ID: "t.3", Kind: "audio", Codec: "eac3", Language: "fra", Channels: 6, Title: "The \"Director\"\nMix\u00a0Stéréo"},
+	}
+	found.Reading.Tracks = []media.Track{
+		{Index: 1, Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, SampleRate: 48000, BitRate: 640_000, Default: true, StartTicks: &zero},
+		{Index: 2, Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
+		{Index: 3, Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
+		{Index: 4, Kind: "audio", Codec: "eac3", Language: "fra", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
+	}
+	dev := Device{
+		Delivery: []string{"hls"},
+		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+	}
+	conv := testCopyConversion(version, found, 0, "eac3", 6, true, 0)
+	sep, reason := planSeparateAudio(dev, version, found, conv, 0)
+	if sep == nil || reason != "" {
+		t.Fatalf("planSeparateAudio failed: %q", reason)
+	}
+	seen := map[string]bool{}
+	for _, m := range sep.groups[0].Members {
+		if seen[m.Name] {
+			t.Errorf("duplicate NAME %q in group %s", m.Name, sep.groups[0].GroupID)
+		}
+		seen[m.Name] = true
+	}
+	m3u8 := formatSeparateMasterPlaylist(Plan{
+		Revision: separateAudioPlanRevision, Delivery: "hls", SeparateAudio: true,
+		AudioGroups: sep.groups, Streams: sep.streams,
+	})
+	if strings.Contains(m3u8, `\"`) || strings.Contains(m3u8, `\u00a0`) || strings.Contains(m3u8, "\nMix") {
+		t.Errorf("master playlist contains invalid HLS quoted-string escapes:\n%s", m3u8)
+	}
+	if !strings.Contains(m3u8, "\u00a0Stéréo") {
+		t.Errorf("master playlist should preserve raw UTF-8 non-breaking space:\n%s", m3u8)
 	}
 }
 

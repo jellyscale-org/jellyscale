@@ -247,16 +247,6 @@ func escalationContextOf(request Request) *EscalationContext {
 		esc.SubtitleTrackID = &v
 	}
 	return esc
-=======
-	// SeparateAudio is true when Streams holds separate video (v) and audio
-	// (a<n>) streams described by AudioGroups.
-	SeparateAudio bool `json:"separateAudio,omitempty"`
-	// AudioGroups describes the EXT-X-MEDIA groups and #EXT-X-STREAM-INF lines
-	// of a separate-audio multivariant playlist.
-	AudioGroups []PlanAudioGroup `json:"audioGroups,omitempty"`
-	// CombinedReason explains why an HLS playback stayed combined (muxed).
-	CombinedReason string `json:"combinedReason,omitempty"`
->>>>>>> 511cb3a1 (Serve separate video and audio HLS renditions to declaring clients)
 }
 
 // PlanStream is one stream of a converted playback, as decided at Play and

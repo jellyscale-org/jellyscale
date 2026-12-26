@@ -499,60 +499,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// viewer's own audio is not admitted and then stranded at claim (including
 	// when the worker is at audioBound).
 	mineFor := func(queued capJob) *ledger {
-		if queued.Audio {
-			ownAudioCount := 0
-			var ownAudioCores float64
-			for _, j := range jobs {
-				if j.Worker == w.ID && sameViewerAudio(j, queued) {
-					ownAudioCount++
-					ownAudioCores += mine.realNeed(w.ID, j)
-				}
-			}
-			if ownAudioCount == 0 {
-				return mine
-			}
-			adjusted := *mine
-			adjusted.used = make(map[string]float64, len(mine.used))
-			adjusted.free = make(map[string]float64, len(mine.free))
-			adjusted.audio = make(map[string]int, len(mine.audio))
-			for id, v := range mine.used {
-				adjusted.used[id] = v
-			}
-			for id, v := range mine.free {
-				adjusted.free[id] = v
-			}
-			for id, v := range mine.audio {
-				adjusted.audio[id] = v
-			}
-			adjusted.used[w.ID] = max(0, adjusted.used[w.ID]-ownAudioCores)
-			adjusted.free[w.ID] = adjusted.cores[w.ID] - adjusted.used[w.ID]
-			adjusted.audio[w.ID] = max(0, adjusted.audio[w.ID]-ownAudioCount)
-			return &adjusted
-		}
-		if queued.Admitted == nil {
-			return mine
-		}
-		var ownAudio float64
-		for _, j := range jobs {
-			if j.Worker == w.ID && sameViewerAudio(j, queued) {
-				ownAudio += mine.realNeed(w.ID, j)
-			}
-		}
-		if ownAudio <= 0 {
-			return mine
-		}
-		adjusted := *mine
-		adjusted.used = make(map[string]float64, len(mine.used))
-		adjusted.free = make(map[string]float64, len(mine.free))
-		for id, v := range mine.used {
-			adjusted.used[id] = v
-		}
-		for id, v := range mine.free {
-			adjusted.free[id] = v
-		}
-		adjusted.used[w.ID] = max(0, adjusted.used[w.ID]-ownAudio)
-		adjusted.free[w.ID] = adjusted.cores[w.ID] - adjusted.used[w.ID]
-		return &adjusted
+		return waiveOwnAudio(mine, w.ID, jobs, queued, false)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
 	// Each queued job's guard threshold is this worker's rating for its own
@@ -635,6 +582,20 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			job = claimed{}
 			continue
 		}
+		if queued.Audio && queued.Replaces != "" {
+			// Cancel any unshared running audio job owned by the replaced
+			// playback on this worker so claiming its replacement does not
+			// leave more than audioBound jobs running at once.
+			if _, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'replaced', ended_at = now()
+				WHERE state = 'running' AND kind = 'audio' AND worker = $1 AND id <> $2 AND owner = $3
+					AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
+						WHERE v.spec_hash = transcode_jobs.spec_hash AND NOT v.stopped
+							AND v.last_seen_at > now() - make_interval(secs => $4)
+							AND v.play_session_id <> $3 AND v.play_session_id <> $5)`,
+				w.ID, job.ID, queued.Replaces, defaultIdle.Seconds(), queued.Owner); err != nil {
+				w.Log.Warn("stopping replaced audio job at claim failed", "job", job.ID, "replaces", queued.Replaces, "error", err)
+			}
+		}
 		return job, true, nil
 	}
 	return job, false, nil
@@ -646,6 +607,45 @@ func doubtedOnAny(nodes []capNode, job capJob) bool {
 	return slices.ContainsFunc(nodes, func(n capNode) bool {
 		return n.tooSlow(job) || (!job.Copy && n.Classes[unconfirmedKey] > 0)
 	})
+}
+
+// waiveOwnAudio returns l with running independent audio jobs belonging solely
+// to queued's viewer or replaced playback removed from workerID's usage and
+// audio count, matching admission's viewerJobs filter.
+func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, includeAll bool) *ledger {
+	if l == nil || (!includeAll && !queued.Audio && queued.Admitted == nil) {
+		return l
+	}
+	ownAudioCount := 0
+	var ownAudioCores float64
+	for _, j := range jobs {
+		if j.Worker == workerID && sameViewerAudio(j, queued) {
+			ownAudioCount++
+			ownAudioCores += l.realNeed(workerID, j)
+		}
+	}
+	if ownAudioCount == 0 {
+		return l
+	}
+	adjusted := *l
+	adjusted.used = make(map[string]float64, len(l.used))
+	adjusted.free = make(map[string]float64, len(l.free))
+	for id, v := range l.used {
+		adjusted.used[id] = v
+	}
+	for id, v := range l.free {
+		adjusted.free[id] = v
+	}
+	adjusted.used[workerID] = max(0, adjusted.used[workerID]-ownAudioCores)
+	adjusted.free[workerID] = adjusted.cores[workerID] - adjusted.used[workerID]
+	if queued.Audio {
+		adjusted.audio = make(map[string]int, len(l.audio))
+		for id, v := range l.audio {
+			adjusted.audio[id] = v
+		}
+		adjusted.audio[workerID] = max(0, adjusted.audio[workerID]-ownAudioCount)
+	}
+	return &adjusted
 }
 
 // reservedProtects reports whether queued must respect the queued reservation j.
@@ -701,6 +701,9 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 	}
 	// No worker or pair has room without that doubt: the figures alone say who has, so no admitted job is stranded.
 	reserved := w.reservedLedger(nodes, jobs, queued, false)
+	if reserved != nil {
+		reserved = waiveOwnAudio(reserved, w.ID, jobs, queued, true)
+	}
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
 		return true
 	}
@@ -732,7 +735,7 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 	reserved := w.reservedLedger(nodes, jobs, queued, true)
 	others := w.claimOthers(nodes, jobs, queued, reserved != nil, true)
 	if reserved != nil {
-		reserved = cautious(reserved)
+		reserved = cautious(waiveOwnAudio(reserved, w.ID, jobs, queued, true))
 	}
 	others = cautious(others)
 	room := func(id string, job capJob) bool {

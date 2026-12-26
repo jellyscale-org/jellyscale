@@ -2,7 +2,6 @@ package playback
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -104,15 +103,21 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	if !device.SeparateAudio() {
 		return nil, "not-declared"
 	}
-	if converted.prepared || converted.onDemand != nil {
+	if converted.prepared || converted.made.Prepared || converted.onDemand != nil {
 		return nil, "prepared-rendition"
 	}
 	if converted.made.AudioIndex < 0 {
 		return nil, "no-audio"
 	}
-	videoStartMs := converted.firstKeyframe / ticksPerMs
+	if !isSupportedSeparateAudioCodec(converted.sound.Codec) {
+		return nil, "audio-codec-combined"
+	}
+	if maxBitrate > 0 && (converted.made.AudioCopy != "" || converted.made.AudioEncode != "aac") {
+		return nil, "capped-audio"
+	}
+	videoStartTicks := converted.firstKeyframe
 	if !converted.reencoded && len(found.Keyframes) > 0 {
-		videoStartMs = found.Keyframes[0] / ticksPerMs
+		videoStartTicks = found.Keyframes[0]
 	}
 	source := spec.Source{
 		ID:           compact(found.ID),
@@ -132,7 +137,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 		return nil, "no-audio"
 	}
 	selectedTrack := version.Tracks[selectedPos]
-	if converted.made.AudioCopy != "" && !audioTrackAligned(found, selectedPos, selectedTrack, videoStartMs) {
+	if converted.made.AudioCopy != "" && !audioTrackAligned(found, selectedPos, selectedTrack, videoStartTicks) {
 		return nil, "audio-start-offset"
 	}
 
@@ -154,12 +159,16 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 			continue
 		}
 		copyable := canCopySeparateAudio(device, st, track, maxBitrate)
-		aligned := audioTrackAligned(found, pos, track, videoStartMs)
+		aligned := audioTrackAligned(found, pos, track, videoStartTicks)
 		if !isSelected {
-			// Lossless/immersive tracks that cannot be copied into fMP4 HLS and
-			// misaligned copyable tracks stay new-play so switching never silently
-			// degrades fidelity or breaks the shared timeline origin.
+			// Lossless, immersive, or non-group codecs that the device can play
+			// natively and misaligned copyable tracks stay new-play so switching
+			// never silently degrades fidelity or breaks the shared timeline origin.
 			if isLosslessOrPassthroughAudio(track.Codec) && !copyable {
+				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"}
+				continue
+			}
+			if copyable && !isSupportedSeparateAudioCodec(track.Codec) {
 				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"}
 				continue
 			}
@@ -197,21 +206,25 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 		return nil, "single-audio-copy"
 	}
 
-	// Disambiguate display names within a group so every EXT-X-MEDIA entry in a
-	// GROUP-ID has a unique NAME.
-	nameCounts := map[string]int{}
+	// Disambiguate display names against final assigned names so every
+	// EXT-X-MEDIA entry in a GROUP-ID has a unique NAME even when a track title
+	// matches a generated suffix like "2".
+	usedNames := map[string]bool{}
 	for i := range members {
-		nameCounts[members[i].name]++
-		if nameCounts[members[i].name] > 1 {
-			members[i].name = fmt.Sprintf("%s (%d)", members[i].name, nameCounts[members[i].name])
+		base := members[i].name
+		name := base
+		for n := 2; usedNames[name]; n++ {
+			name = fmt.Sprintf("%s (%d)", base, n)
 		}
+		members[i].name = name
+		usedNames[name] = true
 	}
 
 	// Choose compatible codec groups (each codec gets its own GROUP-ID so
 	// incompatible codecs never share a group).
 	groupCodecs := chooseAudioGroupCodecs(device, members, converted, maxBitrate)
 	if len(groupCodecs) == 0 {
-		return nil, "no-audio"
+		return nil, "no-supported-audio-group"
 	}
 	multiGroup := len(groupCodecs) > 1
 
@@ -284,6 +297,18 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 				}
 			} else {
 				encChannels, encBitrate := encodeTargetForGroup(device, gCodec, m.track.Channels)
+				if maxBitrate > 0 || (m.isSelected && gCodec == converted.sound.Codec && converted.made.AudioEncode == gCodec) {
+					if converted.made.AudioEncodeChannels > 0 {
+						encChannels = converted.made.AudioEncodeChannels
+					} else if maxBitrate > 0 {
+						encChannels = convertedAudioChannels
+					}
+					if converted.made.AudioBitrate > 0 {
+						encBitrate = converted.made.AudioBitrate
+					} else if maxBitrate > 0 {
+						encBitrate = convertedAudioBitrate
+					}
+				}
 				ap.AudioEncode = gCodec
 				ap.AudioChannels = encChannels
 				ap.AudioBitrate = encBitrate
@@ -515,6 +540,14 @@ func canCopySeparateAudio(device Device, stream spec.Stream, track collection.Tr
 	return spec.CanCopyAudio(stream, params)
 }
 
+func isSupportedSeparateAudioCodec(codec string) bool {
+	switch strings.ToLower(codec) {
+	case "aac", "ac3", "eac3":
+		return true
+	}
+	return false
+}
+
 func isLosslessOrPassthroughAudio(codec string) bool {
 	switch strings.ToLower(codec) {
 	case "truehd", "dts", "dca", "dtshd", "alac", "flac", "mlp":
@@ -523,22 +556,17 @@ func isLosslessOrPassthroughAudio(codec string) bool {
 	return strings.HasPrefix(strings.ToLower(codec), "pcm_")
 }
 
-func audioTrackAligned(found collection.Copy, pos int, track collection.Track, videoStartMs int64) bool {
+func audioTrackAligned(found collection.Copy, pos int, track collection.Track, videoStartTicks int64) bool {
 	if pos >= len(found.Reading.Tracks) {
 		return false
 	}
 	rt := found.Reading.Tracks[pos]
-	if rt.StartMs != nil {
-		// Allow 1.5 ms rounding slack because reading startMs is stored as whole milliseconds.
-		sampleRate := rt.SampleRate
-		if sampleRate <= 0 {
-			sampleRate = 48000
-		}
-		frameMs := float64(spec.AudioFrameSamples(track.Codec)) * 1000 / float64(sampleRate)
-		return math.Abs(float64(*rt.StartMs-videoStartMs)) <= frameMs+1.5
+	if rt.StartTicks == nil {
+		// Unknown audio packet start (such as readings recorded before first
+		// packet PTS probing) cannot be proved aligned for copied delivery.
+		return false
 	}
-	// Pre-startMs readings still record PictureLate when audio led video by >100 ms.
-	return !found.PictureLate
+	return spec.AudioCopyAligned(float64(*rt.StartTicks)/1e7, float64(videoStartTicks)/1e7, track.Codec, rt.SampleRate)
 }
 
 func formatChannelsAttr(track collection.Track, profile string, copied bool, channels int) string {
@@ -574,6 +602,13 @@ func audioDisplayName(track collection.Track, isCommentary, isAD bool) string {
 	}
 }
 
+// hlsQuote formats an RFC 8216 section 4.2 quoted-string without Go's
+// backslash/unicode escaping: double quotes and line breaks are replaced, and
+// UTF-8 characters such as non-breaking spaces are written directly.
+func hlsQuote(s string) string {
+	return `"` + strings.NewReplacer(`"`, "'", "\r", " ", "\n", " ").Replace(s) + `"`
+}
+
 // formatSeparateMasterPlaylist renders the RFC 8216bis v7 multivariant
 // playlist for a separate video and audio HLS playback.
 func formatSeparateMasterPlaylist(plan Plan) string {
@@ -594,13 +629,13 @@ func formatSeparateMasterPlaylist(plan Plan) string {
 			if member.Autoselect {
 				autoAttr = "YES"
 			}
-			fmt.Fprintf(&out, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=%q,NAME=%q,LANGUAGE=%q,CHANNELS=%q,DEFAULT=%s,AUTOSELECT=%s",
-				group.GroupID, member.Name, member.Language, member.ChannelsAttr, defAttr, autoAttr)
+			fmt.Fprintf(&out, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=%s,NAME=%s,LANGUAGE=%s,CHANNELS=%s,DEFAULT=%s,AUTOSELECT=%s",
+				hlsQuote(group.GroupID), hlsQuote(member.Name), hlsQuote(member.Language), hlsQuote(member.ChannelsAttr), defAttr, autoAttr)
 			if member.Characteristics != "" {
-				fmt.Fprintf(&out, ",CHARACTERISTICS=%q", member.Characteristics)
+				fmt.Fprintf(&out, ",CHARACTERISTICS=%s", hlsQuote(member.Characteristics))
 			}
-			fmt.Fprintf(&out, ",STABLE-RENDITION-ID=%q,URI=\"%s/index.m3u8\"\n",
-				member.HLSRenditionID, member.Stream)
+			fmt.Fprintf(&out, ",STABLE-RENDITION-ID=%s,URI=\"%s/index.m3u8\"\n",
+				hlsQuote(member.HLSRenditionID), member.Stream)
 		}
 	}
 	for _, group := range plan.AudioGroups {

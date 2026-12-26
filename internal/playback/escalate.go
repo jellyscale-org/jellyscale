@@ -509,7 +509,7 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 	}
 	currentDurationMs := current.LengthMs
 	if currentDurationMs <= 0 && !current.Reencoded {
-		if cut, known, cutErr := service.index(ctx, current); cutErr == nil && known {
+		if cut, known, cutErr := service.index(ctx, current, current.Fallback != nil); cutErr == nil && known {
 			currentDurationMs = cut.layout.End / ticksPerMs
 		}
 	}

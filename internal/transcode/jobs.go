@@ -674,7 +674,6 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 		}
 		alreadyReplacedCache := map[string]bool{}
 		batchAdmissions := make([]Admission, len(prepared))
-		var placed []capJob
 		type usedLog struct {
 			hash, playback, replaces string
 			judged                   Admission
@@ -759,7 +758,7 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 					effectiveReplace = nil
 				}
 			}
-			judged, nodes, usedBasis, lockless, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true, placed...)
+			judged, nodes, usedBasis, lockless, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return nil, err
@@ -817,20 +816,6 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 				}
 				judged.Delivery = DeliveryNew
 				judged.JobID = jobID
-				placedJob := admittedJob
-				placedJob.ID = jobID
-				placedJob.Owner = req.Viewer.PlaySessionID
-				placedJob.Replaces = replacesSession
-				placedJob.Reserved = true
-				if judged.How == AdmittedShared && len(judged.Workers) >= 2 {
-					share, helper := sharedPair(placedJob)
-					share.Worker = judged.Workers[0]
-					helper.Worker = judged.Workers[1]
-					placed = append(placed, share, helper)
-				} else if len(judged.Workers) >= 1 {
-					placedJob.Worker = judged.Workers[0]
-					placed = append(placed, placedJob)
-				}
 			}
 			if usedBasis && effectiveReplace != nil {
 				logged = append(logged, usedLog{hash: hash, playback: req.Viewer.PlaySessionID, replaces: replacesSession, judged: judged})

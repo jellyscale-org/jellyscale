@@ -388,9 +388,16 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				if rate, err := strconv.Atoi(stream.SampleRate); err == nil {
 					track.SampleRate = rate
 				}
-				if start, err := strconv.ParseFloat(stream.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
-					start = max(min(start, maxDuration), -maxDuration)
-					track.StartMs = media.Ptr(int64(math.Round(start * 1000)))
+				if ticks, err := firstAudioPacketStartTicks(ctx, input, stream.Index, reading); err != nil {
+					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+						return Probe{}, ffprobeOutput{}, err
+					}
+					var limit *Limit
+					if errors.As(err, &limit) {
+						return Probe{}, ffprobeOutput{}, err
+					}
+				} else {
+					track.StartTicks = ticks
 				}
 			case "subtitle":
 				track.Text = slices.Contains(textSubtitleCodecs, stream.CodecName)
@@ -404,6 +411,35 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 		}
 	}
 	return probe, parsed, nil
+}
+
+// firstAudioPacketStartTicks probes the first packet PTS (in 100 ns ticks) of
+// audio stream index, matching the timestamp checked before copying an
+// independent audio rendition.
+func firstAudioPacketStartTicks(ctx context.Context, input string, streamIndex int, reading *readingInput) (*int64, error) {
+	args := []string{"-v", "error", "-ignore_chapters", "1",
+		"-select_streams", strconv.Itoa(streamIndex),
+		"-read_intervals", "%+#1",
+		"-show_entries", "packet=pts_time",
+		"-of", "json", "--", input}
+	res, err := runProbe(ctx, args, reading)
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Packets []struct {
+			PTS string `json:"pts_time"`
+		} `json:"packets"`
+	}
+	if err := json.Unmarshal(res.Stdout, &parsed); err != nil || len(parsed.Packets) == 0 {
+		return nil, nil
+	}
+	pts, err := strconv.ParseFloat(parsed.Packets[0].PTS, 64)
+	if err != nil || math.IsNaN(pts) || math.IsInf(pts, 0) {
+		return nil, nil
+	}
+	pts = max(min(pts, maxDuration), -maxDuration)
+	return media.Ptr(int64(math.Round(pts * 1e7))), nil
 }
 
 // bitDepth reads the depth from ffprobe's pixel format name, "yuv420p10le"
