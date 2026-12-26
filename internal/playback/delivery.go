@@ -404,10 +404,11 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 	var live bool
 	var because string
 	var planRaw, deliveredRaw []byte
+	var deliveredAudioTrack *string
 	var revision int
-	err := service.Pool.QueryRow(ctx, `SELECT `+liveSQL(3)+`, COALESCE(ended_because, ''), plan, delivered_how, delivery_revision
+	err := service.Pool.QueryRow(ctx, `SELECT `+liveSQL(3)+`, COALESCE(ended_because, ''), plan, delivered_how, delivery_revision, delivered_audio_track_id
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid`,
-		playbackID, deviceID, service.silenceMs()).Scan(&live, &because, &planRaw, &deliveredRaw, &revision)
+		playbackID, deviceID, service.silenceMs()).Scan(&live, &because, &planRaw, &deliveredRaw, &revision, &deliveredAudioTrack)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PlaybackDelivery{}, Ended
 	}
@@ -432,7 +433,109 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 	if current.Why == nil {
 		current.Why = []string{}
 	}
-	return PlaybackDelivery{Revision: revision, How: current}, nil
+	selectedAudio := ""
+	if deliveredAudioTrack != nil {
+		selectedAudio = *deliveredAudioTrack
+	} else if trackID, ok := defaultAudioTrackFromPlan(planRaw); ok {
+		selectedAudio = trackID
+	}
+	return PlaybackDelivery{Revision: revision, SelectedAudioTrackID: selectedAudio, How: current}, nil
+}
+
+// applyReportedAudio resolves a client-reported audioTrackId / hlsRenditionId
+// against a separate-audio plan's playable AudioGroups and returns the updated
+// delivered_how JSON when the active audio rendition changed. Unknown values
+// return changed=false without error.
+func applyReportedAudio(planRaw, deliveredRaw []byte, prevTrack, prevRend, reqTrack, reqRend string) (trackID, rendID string, nextHow []byte, changed bool) {
+	var plan Plan
+	if json.Unmarshal(planRaw, &plan) != nil || !plan.SeparateAudio {
+		return "", "", nil, false
+	}
+	member, found := findPlanAudioMember(plan, reqTrack, reqRend)
+	if !found {
+		return "", "", nil, false
+	}
+	// Resolve baseline when no report has persisted an explicit selection yet.
+	curTrack, curRend := prevTrack, prevRend
+	if curTrack == "" && curRend == "" {
+		if def, ok := defaultPlanAudioMember(plan); ok {
+			curTrack, curRend = def.TrackID, def.HLSRenditionID
+		}
+	}
+	if member.TrackID == curTrack && member.HLSRenditionID == curRend {
+		return member.TrackID, member.HLSRenditionID, nil, false
+	}
+	var how How
+	if len(deliveredRaw) > 0 {
+		if json.Unmarshal(deliveredRaw, &how) != nil {
+			return "", "", nil, false
+		}
+	} else {
+		var ok bool
+		how, ok = plannedHowFromRecorded(planRaw)
+		if !ok {
+			return "", "", nil, false
+		}
+	}
+	if ps, ok := plan.Streams[member.Stream]; ok {
+		if ps.Spec.AudioCopy != "" {
+			how.Sound.Sent = "as-it-is"
+		} else {
+			how.Sound.Sent = "converted"
+		}
+	}
+	how.Sound.Codec = member.Codec
+	how.Sound.Channels = member.Channels
+	if how.Why == nil {
+		how.Why = []string{}
+	}
+	raw, err := json.Marshal(how)
+	if err != nil {
+		return "", "", nil, false
+	}
+	return member.TrackID, member.HLSRenditionID, raw, true
+}
+
+func defaultPlanAudioMember(plan Plan) (PlanAudioMember, bool) {
+	for _, g := range plan.AudioGroups {
+		for _, m := range g.Members {
+			if m.Default {
+				return m, true
+			}
+		}
+	}
+	return PlanAudioMember{}, false
+}
+
+func defaultAudioTrackFromPlan(planRaw []byte) (string, bool) {
+	var plan Plan
+	if json.Unmarshal(planRaw, &plan) != nil || !plan.SeparateAudio {
+		return "", false
+	}
+	m, ok := defaultPlanAudioMember(plan)
+	return m.TrackID, ok
+}
+
+func findPlanAudioMember(plan Plan, trackID, rendID string) (PlanAudioMember, bool) {
+	if rendID != "" {
+		for _, g := range plan.AudioGroups {
+			for _, m := range g.Members {
+				if m.HLSRenditionID == rendID && (trackID == "" || m.TrackID == trackID) {
+					return m, true
+				}
+			}
+		}
+	}
+	if trackID != "" {
+		for _, g := range plan.AudioGroups {
+			for _, m := range g.Members {
+				if m.TrackID == trackID {
+					return m, true
+				}
+			}
+		}
+	}
+	return PlanAudioMember{}, false
 }
 
 // plannedHowFromRecorded reads the initial How stored on a playback's plan, or

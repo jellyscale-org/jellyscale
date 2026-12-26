@@ -47,6 +47,17 @@ func (service *Service) liveTitlePlaybacks(ctx context.Context, who Who, titleID
 	return found, rows.Err()
 }
 
+// primaryVideoStream returns the playback plan's video stream ("v" for separate
+// video and audio, "p" for combined delivery).
+func primaryVideoStream(plan Plan) (PlanStream, bool) {
+	if plan.SeparateAudio {
+		s, ok := plan.Streams[videoStream]
+		return s, ok
+	}
+	s, ok := plan.Streams[pictureStream]
+	return s, ok
+}
+
 // replacementFor returns the live playback on the same device and title that
 // made replaces, if any. Its session and spec hash exclude the replaced
 // playback's own unshared jobs from counting as busy; its admitted worker
@@ -78,6 +89,18 @@ func replacementFor(live []replacedPlayback, made spec.Spec) *transcode.Replacem
 		}
 	}
 	return roomOnly
+}
+
+// audioReplacementFor returns the replaced playback's session ID without a
+// single SpecHash filter so readCapacity marks any unshared audio job belonging
+// to that session as Own during replacement admission (including at audioBound).
+func audioReplacementFor(live []replacedPlayback) *transcode.Replacement {
+	for _, each := range live {
+		if each.plan.Delivery == "hls" {
+			return &transcode.Replacement{PlaySessionID: each.id}
+		}
+	}
+	return nil
 }
 
 // compatibleReplacement reports whether next stays within the cost, memory,

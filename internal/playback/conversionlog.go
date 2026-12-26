@@ -27,6 +27,9 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 		return
 	}
 	hash := converted.made.Hash()
+	if converted.separate != nil {
+		hash = converted.separate.videoSpec.Hash()
+	}
 	start := converted.layout.At(startMs*ticksPerMs - converted.firstKeyframe)
 	kind := "picture-as-it-is"
 	if converted.reencoded {
@@ -34,6 +37,9 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 	}
 	attrs := []any{"playback", playbackID, "title", titleID, "version", chosen.version.ID, "item", converted.made.Item,
 		"spec", hash, "output_version", spec.OutputVersion, "kind", kind, "cause", converted.why}
+	if converted.separate != nil {
+		attrs = append(attrs, "separate_audio", true)
+	}
 	if delivery == "" {
 		var err error
 		delivery, err = service.Making.Delivery(ctx, hash, start, converted.layout.Count())

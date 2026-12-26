@@ -506,6 +506,11 @@ type Track struct {
 	// nil when it says nothing. Only the file's mark is kept: what follows from it
 	// is worked out when it is asked for.
 	Original *bool `json:"original,omitempty"`
+	// StartTicks is the first audio packet's presentation timestamp on the
+	// file's clock in 100 ns ticks, matching the value checked before copying
+	// an independent audio rendition. Nil when unknown (such as readings
+	// recorded before it was stored).
+	StartTicks *int64 `json:"startTicks,omitempty"`
 }
 
 var engineImageCodecs = map[string]string{
