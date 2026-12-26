@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	playbacks "jellyscale/internal/playback"
@@ -744,12 +745,12 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 		t.Fatalf("expected deploy.worker to own a0 job before kill, got worker=%q err=%v", origWorker, err)
 	}
 
-	w2 := deploy.anotherWorker()
-	defer w2.Terminate()
-	// Ensure segment 5 is not yet stored on disk and mark the job still running
-	// on origWorker before killing it, so w2 must genuinely recover and produce it.
+	// Kill deploy.worker BEFORE removing segment 1 so it cannot rewrite it.
+	deploy.worker.Kill()
+	// Ensure segment 1 is not yet stored on disk and mark the job running with
+	// an expired lease on origWorker so w2 must genuinely recover and produce it.
 	_ = filepath.WalkDir(filepath.Join(deploy.madePath(), "segments"), func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.Contains(p, a0Hash) && strings.HasSuffix(p, "/5.mp4") {
+		if err == nil && !d.IsDir() && strings.Contains(p, a0Hash) && strings.HasSuffix(p, "/1.mp4") {
 			_ = os.Remove(p)
 		}
 		return nil
@@ -757,12 +758,13 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET next_segment = 1, state = 'running', worker = $2, lease_expires_at = now() - interval '1 second' WHERE spec_hash = $1`, a0Hash, origWorker); err != nil {
 		t.Fatal(err)
 	}
-	deploy.worker.Kill()
-	if s := deploy.segment(converted{Link: got.Link}, "v/5.mp4"); s.status != http.StatusOK {
-		t.Fatalf("surviving video v/5.mp4 failed after worker loss: %d %s", s.status, s.body)
+	w2 := deploy.anotherWorker()
+	defer w2.Terminate()
+	if s := deploy.segment(converted{Link: got.Link}, "v/1.mp4"); s.status != http.StatusOK {
+		t.Fatalf("surviving video v/1.mp4 failed after worker loss: %d %s", s.status, s.body)
 	}
-	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"5.mp4"); s.status != http.StatusOK {
-		t.Fatalf("audio a0/5.mp4 failed to recover after worker loss: %d %s", s.status, s.body)
+	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"1.mp4"); s.status != http.StatusOK {
+		t.Fatalf("audio a0/1.mp4 failed to recover after worker loss: %d %s", s.status, s.body)
 	}
 	var newWorker string
 	if err := conn.QueryRow(context.Background(), `SELECT COALESCE(worker, '') FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, a0Hash).Scan(&newWorker); err != nil {
@@ -771,6 +773,113 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	if newWorker == "" || newWorker == origWorker {
 		t.Fatalf("expected surviving worker to take over a0 job (orig=%q new=%q)", origWorker, newWorker)
 	}
+}
+
+// Requesting two audio tracks of the same playback concurrently (brief
+// two-audio overlap) returns 200 for both without ending the playback, and an
+// on-demand prepared fallback at a full audio bound falls back to combined
+// delivery (201) rather than returning 503 machines-busy.
+func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
+	t.Run("concurrent two-audio overlap succeeds", func(t *testing.T) {
+		film := dualAudioMKV(t, 16, 0, "ac3", 6)
+		deploy := started(t, map[string][]byte{"Overlap Film (2024).mkv": film})
+		w2 := deploy.anotherWorker()
+		defer w2.Terminate()
+		titleID := deploy.filmID("Overlap Film")
+		ver := deploy.onlyVersion(titleID)
+		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":      titleID,
+			"audioTrackId": t0,
+			"device":       separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		var a0Dir, a1Dir string
+		for _, a := range got.Audio {
+			if a.TrackID == t0 {
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			} else if a.TrackID == t1 {
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			}
+		}
+		var wg sync.WaitGroup
+		var s0, s1 answer
+		wg.Add(2)
+		go func() { defer wg.Done(); s0 = deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4") }()
+		go func() { defer wg.Done(); s1 = deploy.segment(converted{Link: got.Link}, a1Dir+"0.mp4") }()
+		wg.Wait()
+		if s0.status != http.StatusOK || s1.status != http.StatusOK {
+			t.Fatalf("concurrent overlap failed: a0=%d %s | a1=%d %s", s0.status, s0.body, s1.status, s1.body)
+		}
+		if sv := deploy.segment(converted{Link: got.Link}, "v/1.mp4"); sv.status != http.StatusOK {
+			t.Fatalf("video v/1.mp4 after concurrent audio overlap: %d %s", sv.status, sv.body)
+		}
+	})
+
+	t.Run("on-demand prepared fallback at full audio bound serves combined", func(t *testing.T) {
+		film := dualAudioMKVSized(t, 3840, 2160, 4, 0, "ac3", 6)
+		deploy := started(t, map[string][]byte{"Slow Prepared (2024).mkv": film}, preparing, func(r *rig) {
+			for i, line := range r.lines {
+				if strings.HasPrefix(line, "worker.cores =") {
+					r.lines[i] = "worker.cores = 1.8"
+				}
+			}
+		})
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		var workerID string
+		if err := conn.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE cores > 0 LIMIT 1`).Scan(&workerID); err != nil {
+			t.Fatal(err)
+		}
+		// Fill all 8 audio slots using copied-audio cost (0.02 each, 0.16 total)
+		// so the 1.6-core live combined fallback fits on the 1.8-core worker
+		// while the separate audio reservation is refused by audioBound.
+		for i := range 8 {
+			specJSON := fmt.Sprintf(`{"Item":"fill","Source":"f%d","ETag":"e","AudioIndex":1,"AudioBitrate":128000,"AudioCopy":"aac","AudioOnly":true}`, i)
+			if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+				VALUES ($1, $2::jsonb, $3, 0, 0, 19, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
+				fmt.Sprintf("fillhash-%d", i), specJSON, fmt.Sprintf("ps-fill-%d", i), workerID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		titleID := deploy.filmID("Slow Prepared")
+		var got struct {
+			ID    string           `json:"id"`
+			Audio []map[string]any `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID,
+			"device": separateDevice(true, []map[string]any{{
+				"codec": "h264", "profiles": []string{"high"}, "maxLevel": 41,
+				"maxWidth": 1920, "maxHeight": 1080, "maxFrameRate": 60, "ranges": []string{"sdr"},
+			}}, []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		if len(got.Audio) == 0 || got.Audio[0]["delivery"] != "in-stream" {
+			t.Fatalf("expected combined fallback at full audio bound, got audio=%+v", got.Audio)
+		}
+		var explainRaw []byte
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'explain' FROM playbacks WHERE id = $1::uuid`, got.ID).Scan(&explainRaw); err != nil {
+			t.Fatal(err)
+		}
+		var ex playbacks.Explanation
+		if err := json.Unmarshal(explainRaw, &ex); err != nil || ex.Delivery == nil {
+			t.Fatalf("decode explain failed: %v raw=%s", err, explainRaw)
+		}
+		if ex.Delivery.AudioLayout != "combined" || ex.Delivery.CombinedReason != "separate-admission-refused" {
+			t.Fatalf("explain = (%q, %q), want (combined, separate-admission-refused)", ex.Delivery.AudioLayout, ex.Delivery.CombinedReason)
+		}
+	})
 }
 
 // Measures two-audio re-encode storage and CPU savings (separate vs muxed) on

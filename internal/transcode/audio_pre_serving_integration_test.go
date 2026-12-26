@@ -275,9 +275,8 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 	}
 
 	// An in-session language switch by ps-other-1 (queued by PlanSegment with
-	// the same owner and empty replaces) at a full audioBound must cancel
-	// ps-other-1's previous unshared audio job on claim so running audio stays
-	// at or below audioBound.
+	// the same owner and empty replaces) at a full audioBound must NOT waive or
+	// cancel ps-other-1's running audio job, keeping running audio at audioBound.
 	inSessionSpec := makeAudio("insession", 2)
 	inSessionRaw, _ := json.Marshal(inSessionSpec)
 	inMem, inScratch, _ := inSessionSpec.Price()
@@ -287,22 +286,53 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 		inSessionSpec.Hash(), inSessionRaw, playback.OutputVersion, inSessionSpec.Cost(), inMem, inScratch).Scan(&inSessionID); err != nil {
 		t.Fatal(err)
 	}
-	gotIn, ok, err := w.claim(ctx)
-	if err != nil || !ok || gotIn.ID != inSessionID {
-		t.Fatalf("in-session claim at audioBound = (%+v, %v, %v), want job %d", gotIn, ok, err, inSessionID)
+	if gotIn, ok, err := w.claim(ctx); err != nil || ok {
+		t.Fatalf("in-session claim at audioBound = (%+v, %v, %v), want refused (false)", gotIn, ok, err)
 	}
 	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio' AND worker = 'w1'`).Scan(&runningAudio); err != nil {
 		t.Fatal(err)
 	}
-	if runningAudio > audioBound {
-		t.Fatalf("running audio after in-session claim = %d, exceeds audioBound %d", runningAudio, audioBound)
+	if runningAudio != audioBound {
+		t.Fatalf("running audio after refused in-session claim = %d, want %d", runningAudio, audioBound)
 	}
 	var prevState string
 	if err := r.pool.QueryRow(ctx, `SELECT state FROM transcode_jobs WHERE owner = 'ps-other-1' AND id <> $1 AND kind = 'audio'`, inSessionID).Scan(&prevState); err != nil {
 		t.Fatal(err)
 	}
-	if prevState != "cancelled" {
-		t.Fatalf("previous in-session audio job state = %q, want cancelled", prevState)
+	if prevState != "running" {
+		t.Fatalf("previous in-session audio job state = %q, want running", prevState)
+	}
+	r.exec(t, `DELETE FROM transcode_jobs WHERE id = $1`, inSessionID)
+
+	// Below audioBound, two audio tracks owned by the same playback may run
+	// concurrently without cancelling each other (brief two-audio overlap).
+	r.exec(t, `UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state = 'running' AND kind = 'audio' AND worker = 'w1'`)
+	o0 := makeAudio("overlap0", 1)
+	o1 := makeAudio("overlap1", 2)
+	o0Raw, _ := json.Marshal(o0)
+	o1Raw, _ := json.Marshal(o1)
+	var o0ID, o1ID int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, cost, memory, scratch, kind)
+		VALUES ($1, $2, 'ps-overlap', 0, 0, $3, 'queued', $4, $5, $6, 'audio') RETURNING id`,
+		o0.Hash(), o0Raw, playback.OutputVersion, o0.Cost(), inMem, inScratch).Scan(&o0ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, cost, memory, scratch, kind)
+		VALUES ($1, $2, 'ps-overlap', 0, 0, $3, 'queued', $4, $5, $6, 'audio') RETURNING id`,
+		o1.Hash(), o1Raw, playback.OutputVersion, o1.Cost(), inMem, inScratch).Scan(&o1ID); err != nil {
+		t.Fatal(err)
+	}
+	c0, ok0, err0 := w.claim(ctx)
+	c1, ok1, err1 := w.claim(ctx)
+	if err0 != nil || !ok0 || err1 != nil || !ok1 || c0.ID == c1.ID {
+		t.Fatalf("concurrent overlap claims = (%d,%v,%v) and (%d,%v,%v), want both claimed", c0.ID, ok0, err0, c1.ID, ok1, err1)
+	}
+	var overlapRunning int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio' AND owner = 'ps-overlap'`).Scan(&overlapRunning); err != nil {
+		t.Fatal(err)
+	}
+	if overlapRunning != 2 {
+		t.Fatalf("concurrent overlap running audio jobs = %d, want 2", overlapRunning)
 	}
 }
 

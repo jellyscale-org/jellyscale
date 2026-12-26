@@ -505,27 +505,30 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return nil
 		})
 	}
+	askWithFallback := func(c *conversion) func() (transcode.Admission, error) {
+		return func() (transcode.Admission, error) {
+			adm, err := ask(c)
+			if err != nil || adm.Reason == "" || c.separate == nil {
+				return adm, err
+			}
+			// Declaring separateAudio permits separate delivery without requiring it:
+			// when only the separate batch is refused (for example at the audio bound
+			// or on a tight worker), serve combined delivery instead.
+			combined := *c
+			combined.separate = nil
+			combined.combinedReason = "separate-admission-refused"
+			combAdm, combErr := ask(&combined)
+			if combErr == nil && combAdm.Reason == "" {
+				return combAdm, nil
+			}
+			return adm, err
+		}
+	}
 	candidate := converted
 	if converted.onDemand != nil {
 		candidate = converted.onDemand
 	}
-	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) {
-		adm, err := ask(candidate)
-		if err != nil || adm.Reason == "" || candidate.separate == nil {
-			return adm, err
-		}
-		// Declaring separateAudio permits separate delivery without requiring it:
-		// when only the separate batch is refused (for example at the audio bound
-		// or on a tight worker), serve combined delivery instead.
-		combined := *candidate
-		combined.separate = nil
-		combined.combinedReason = "separate-admission-refused"
-		combAdm, combErr := ask(&combined)
-		if combErr == nil && combAdm.Reason == "" {
-			return combAdm, nil
-		}
-		return adm, err
-	})
+	admission, err := service.admission(ctx, join, askWithFallback(candidate))
 	if err != nil {
 		return "", "", cause{}, nil, false, err
 	}
@@ -542,7 +545,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		}
 		passedOver(ctx, converted.readingID, "prepared", admissionCause(admission.Reason).code)
 		candidate = converted
-		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
+		admission, err = service.admission(ctx, join, askWithFallback(candidate))
 		if err != nil {
 			return "", "", cause{}, nil, false, err
 		}

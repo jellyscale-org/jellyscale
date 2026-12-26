@@ -582,19 +582,19 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			job = claimed{}
 			continue
 		}
-		if queued.Audio && (queued.Replaces != "" || queued.Owner != "") {
-			// Cancel any unshared running audio job owned by the replaced or
-			// same playback on this worker so claiming a replacement or
-			// in-session language switch does not exceed audioBound.
+		if queued.Audio && queued.Replaces != "" {
+			// Cancel any unshared running audio job owned by the replaced
+			// playback on this worker so claiming its replacement does not
+			// exceed audioBound. Non-replacement in-session audio jobs are
+			// never cancelled so concurrent two-audio overlap works cleanly.
 			if _, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'replaced', ended_at = now()
-				WHERE state = 'running' AND kind = 'audio' AND worker = $1 AND id <> $2
-					AND (($3 <> '' AND owner = $3) OR ($4 <> '' AND owner = $4))
+				WHERE state = 'running' AND kind = 'audio' AND worker = $1 AND id <> $2 AND owner = $3
 					AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
 						WHERE v.spec_hash = transcode_jobs.spec_hash AND NOT v.stopped
-							AND v.last_seen_at > now() - make_interval(secs => $5)
-							AND v.play_session_id <> $3 AND v.play_session_id <> $4)`,
-				w.ID, job.ID, queued.Replaces, queued.Owner, defaultIdle.Seconds()); err != nil {
-				w.Log.Warn("stopping superseded audio job at claim failed", "job", job.ID, "owner", queued.Owner, "replaces", queued.Replaces, "error", err)
+							AND v.last_seen_at > now() - make_interval(secs => $4)
+							AND v.play_session_id <> $3 AND v.play_session_id <> $5)`,
+				w.ID, job.ID, queued.Replaces, defaultIdle.Seconds(), queued.Owner); err != nil {
+				w.Log.Warn("stopping replaced audio job at claim failed", "job", job.ID, "replaces", queued.Replaces, "error", err)
 			}
 		}
 		return job, true, nil
