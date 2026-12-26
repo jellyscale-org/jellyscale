@@ -57,7 +57,7 @@
       "reason": null,
       "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.eac3",
       "groupId": "audio-eac3",
-      "name": "English (5.1)",
+      "name": "English",
       "codec": "eac3",
       "channels": 6,
       "switch": "in-session",
@@ -65,14 +65,14 @@
         {
           "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.eac3",
           "groupId": "audio-eac3",
-          "name": "English (5.1)",
+          "name": "English",
           "codec": "eac3",
           "channels": 6
         },
         {
           "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.aac",
           "groupId": "audio-aac",
-          "name": "English (Stereo)",
+          "name": "English",
           "codec": "aac",
           "channels": 2
         }
@@ -100,7 +100,7 @@
         {
           "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.1.aac",
           "groupId": "audio-aac",
-          "name": "English (Director Commentary, Stereo)",
+          "name": "English (Director Commentary)",
           "codec": "aac",
           "channels": 2
         }

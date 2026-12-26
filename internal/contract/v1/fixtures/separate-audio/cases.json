@@ -41,9 +41,12 @@
         "apple/v/index.m3u8",
         "apple/a0/index.m3u8",
         "apple/a1/index.m3u8",
-        "apple/a2/index.m3u8"
+        "apple/a2/index.m3u8",
+        "apple/a3/index.m3u8",
+        "apple/a4/index.m3u8",
+        "apple/a5/index.m3u8"
       ],
-      "expectedAudioGroups": ["audio-eac3"],
+      "expectedAudioGroups": ["audio-eac3", "audio-aac"],
       "expectedExcludedTrackIds": ["a1b2c3d4-0003-4000-8000-000000000003.3"]
     },
     {

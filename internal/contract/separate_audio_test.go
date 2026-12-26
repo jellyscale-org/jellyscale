@@ -78,6 +78,7 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 				TrackDelivery    schemaObj `json:"TrackDelivery"`
 				PlaybackReport   schemaObj `json:"PlaybackReport"`
 				PlaybackDelivery schemaObj `json:"PlaybackDelivery"`
+				Playback         schemaObj `json:"Playback"`
 			} `json:"schemas"`
 		} `json:"components"`
 	}
@@ -139,10 +140,24 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 		"variable-frame-rate video",
 		"two-audio overlap",
 		"(GROUP-ID, NAME)",
+		"(NAME, codec/channels)",
+		"identical NAME, LANGUAGE, DEFAULT, AUTOSELECT, and CHARACTERISTICS",
+		"AUTOSELECT=YES with CHARACTERISTICS=\"public.accessibility.describes-video\"",
+		"BCP 47 (RFC 5646)",
+		"und when unknown",
 	} {
 		if !strings.Contains(playlistDesc, want) {
 			t.Errorf("getPlaybackPlaylist description missing %q", want)
 		}
+	}
+
+	reportDesc := doc.Paths["/api/{version}/playbacks/{playbackId}/reports"]["post"].Description
+	if !strings.Contains(reportDesc, "on every report") {
+		t.Errorf("reportPlayback description does not require sending active audio on every report: %q", reportDesc)
+	}
+	selectedDesc := doc.Components.Schemas.Playback.Properties["selectedAudioTrackId"].Description
+	if !strings.Contains(selectedDesc, "before starting playback") {
+		t.Errorf("Playback.selectedAudioTrackId description does not require initial selection: %q", selectedDesc)
 	}
 
 	streamDesc := doc.Paths["/api/stream/{version}/playbacks/{link}/{stream}/index.m3u8"]["get"].Description
@@ -193,7 +208,22 @@ var (
 	attrPattern       = regexp.MustCompile(`([A-Z0-9-]+)=("(?:[^"\\]|\\.)*"|[^,]*)`)
 	stableIDPattern   = regexp.MustCompile(`^[A-Za-z0-9+/=._-]+$`)
 	streamNamePattern = regexp.MustCompile(`^(p|v|a(?:0|[1-9][0-9]*))$`)
+	bcp47Pattern      = regexp.MustCompile(`^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$`)
 )
+
+// rawMediaAttrs preserves quotes so quoting rules (DEFAULT/AUTOSELECT unquoted,
+// string attributes quoted) can be verified strictly.
+func parseRawHLSAttrs(line string) map[string]string {
+	attrs := map[string]string{}
+	for _, m := range attrPattern.FindAllStringSubmatch(line, -1) {
+		attrs[m[1]] = m[2]
+	}
+	return attrs
+}
+
+func isQuotedAttr(raw string) bool {
+	return len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"'
+}
 
 type hlsMediaEntry struct {
 	Type              string
@@ -282,6 +312,17 @@ func parseMasterPlaylist(t *testing.T, path string) parsedMasterPlaylist {
 			out.StartOffset = offset
 			out.StartPrecise = attrs["PRECISE"]
 		case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
+			rawAttrs := parseRawHLSAttrs(strings.TrimPrefix(line, "#EXT-X-MEDIA:"))
+			for _, enumKey := range []string{"TYPE", "DEFAULT", "AUTOSELECT"} {
+				if val, ok := rawAttrs[enumKey]; ok && isQuotedAttr(val) {
+					t.Errorf("%s: %s must be unquoted enum, got %s", path, enumKey, val)
+				}
+			}
+			for _, strKey := range []string{"GROUP-ID", "NAME", "LANGUAGE", "CHANNELS", "STABLE-RENDITION-ID", "URI", "CHARACTERISTICS"} {
+				if val, ok := rawAttrs[strKey]; ok && !isQuotedAttr(val) {
+					t.Errorf("%s: %s must be quoted string, got %s", path, strKey, val)
+				}
+			}
 			attrs := parseHLSAttrs(strings.TrimPrefix(line, "#EXT-X-MEDIA:"))
 			out.Media = append(out.Media, hlsMediaEntry{
 				Type:              attrs["TYPE"],
@@ -431,19 +472,41 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				t.Fatalf("decode %s: %v", tc.Response, err)
 			}
 
+			rawResp := map[string]any{}
+			if err := json.Unmarshal(respBytes, &rawResp); err != nil {
+				t.Fatal(err)
+			}
 			if tc.Name == "undeclared" {
 				if req.Device.HLS != nil && req.Device.HLS.SeparateAudio {
 					t.Error("undeclared request unexpectedly set device.hls.separateAudio")
 				}
-				rawAudio := map[string]any{}
-				if err := json.Unmarshal(respBytes, &rawAudio); err != nil {
-					t.Fatal(err)
+				if _, hasSelected := rawResp["selectedAudioTrackId"]; hasSelected {
+					t.Error("undeclared response unexpectedly added selectedAudioTrackId")
 				}
-				for i, raw := range rawAudio["audio"].([]any) {
+				for i, raw := range rawResp["audio"].([]any) {
 					entry := raw.(map[string]any)
+					if entry["delivery"] == "separate-stream" {
+						t.Errorf("undeclared audio[%d] unexpectedly uses separate-stream", i)
+					}
 					for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
 						if _, present := entry[field]; present {
 							t.Errorf("undeclared audio[%d] leaked new field %s", i, field)
+						}
+					}
+				}
+			} else if req.Device.HLS == nil || !req.Device.HLS.SeparateAudio {
+				t.Errorf("%s request must set device.hls.separateAudio=true", tc.Name)
+			}
+
+			if tc.Name == "combined-fallback" {
+				for i, raw := range rawResp["audio"].([]any) {
+					entry := raw.(map[string]any)
+					if entry["delivery"] == "separate-stream" {
+						t.Errorf("combined-fallback audio[%d] unexpectedly uses separate-stream", i)
+					}
+					for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels"} {
+						if _, present := entry[field]; present {
+							t.Errorf("combined-fallback audio[%d] leaked separate-stream field %s", i, field)
 						}
 					}
 				}
@@ -472,6 +535,19 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				if len(master.Variants) != 1 || master.Variants[0].URI != "p/index.m3u8" {
 					t.Errorf("combined master variants = %+v, want single p/index.m3u8", master.Variants)
 				}
+				// Still validate combined VOD media playlist(s).
+				for _, rel := range tc.MediaPlaylists {
+					mp := parseMediaPlaylist(t, filepath.Join(base, rel))
+					if mp.PlaylistType != "VOD" || mp.Version != 7 || mp.MediaSequence != 0 ||
+						!mp.IndependentSegments || mp.MapURI != "init.mp4" || !mp.HasEndList || len(mp.Segments) == 0 {
+						t.Errorf("%s invalid VOD header/footer: %+v", rel, mp)
+					}
+					for _, seg := range mp.Segments {
+						if int(math.Ceil(seg.Duration)) > mp.TargetDuration {
+							t.Errorf("%s segment %s duration %.6f exceeds TARGETDURATION %d", rel, seg.URI, seg.Duration, mp.TargetDuration)
+						}
+					}
+				}
 				return
 			}
 
@@ -483,6 +559,8 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 			groupDefaults := map[string]int{}
 			groupCounts := map[string]int{}
 			groupURIs := map[string]bool{}
+			groupMembers := map[string]map[string]hlsMediaEntry{}
+			hasJOC := false
 
 			for _, entry := range master.Media {
 				if entry.Type != "AUDIO" {
@@ -500,13 +578,18 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				if entry.GroupID == "" || entry.Name == "" {
 					t.Errorf("EXT-X-MEDIA missing GROUP-ID or NAME: %+v", entry)
 				}
+				if !bcp47Pattern.MatchString(entry.Language) || entry.Language == "eng" || entry.Language == "fra" {
+					t.Errorf("EXT-X-MEDIA %q has missing, malformed, or non-BCP-47 LANGUAGE %q", entry.StableRenditionID, entry.Language)
+				}
 				if groupNames[entry.GroupID] == nil {
 					groupNames[entry.GroupID] = map[string]bool{}
+					groupMembers[entry.GroupID] = map[string]hlsMediaEntry{}
 				}
 				if groupNames[entry.GroupID][entry.Name] {
 					t.Errorf("duplicate NAME %q in GROUP-ID %q", entry.Name, entry.GroupID)
 				}
 				groupNames[entry.GroupID][entry.Name] = true
+				groupMembers[entry.GroupID][entry.Name] = entry
 				groupCounts[entry.GroupID]++
 
 				if entry.Default == "YES" {
@@ -515,19 +598,22 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 						t.Errorf("DEFAULT=YES requires AUTOSELECT=YES on %q", entry.StableRenditionID)
 					}
 				}
-				if strings.Contains(strings.ToLower(entry.Name), "commentary") || strings.Contains(strings.ToLower(entry.Name), "audio description") {
-					if entry.Autoselect != "NO" {
-						t.Errorf("commentary/description track %q must set AUTOSELECT=NO", entry.Name)
-					}
+				if strings.Contains(strings.ToLower(entry.Name), "commentary") && entry.Autoselect != "NO" {
+					t.Errorf("commentary track %q must set AUTOSELECT=NO", entry.Name)
 				}
-				if strings.Contains(strings.ToLower(entry.Name), "audio description") && entry.Characteristics != "public.accessibility.describes-video" {
-					t.Errorf("audio description track %q missing describes-video CHARACTERISTICS", entry.Name)
+				if strings.Contains(strings.ToLower(entry.Name), "audio description") {
+					if entry.Autoselect != "YES" {
+						t.Errorf("audio description track %q must set AUTOSELECT=YES (Apple rule 2.13)", entry.Name)
+					}
+					if entry.Characteristics != "public.accessibility.describes-video" {
+						t.Errorf("audio description track %q missing describes-video CHARACTERISTICS", entry.Name)
+					}
 				}
 				if strings.Contains(strings.ToLower(entry.Channels), "joc") && !strings.Contains(entry.Channels, "JOC") {
 					t.Errorf("CHANNELS %q must use uppercase JOC", entry.Channels)
 				}
-				if strings.Contains(strings.ToLower(entry.Name), "atmos") && !strings.Contains(entry.Channels, "JOC") {
-					t.Errorf("Atmos track %q CHANNELS=%q missing JOC", entry.Name, entry.Channels)
+				if strings.Contains(entry.Channels, "/JOC") {
+					hasJOC = true
 				}
 				streamDir := strings.TrimSuffix(entry.URI, "/index.m3u8")
 				if !streamNamePattern.MatchString(streamDir) || streamDir == "p" || streamDir == "v" {
@@ -544,7 +630,18 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					}
 				}
 			}
+			if tc.Name == "apple" && !hasJOC {
+				t.Error("apple fixture missing E-AC-3 JOC (CHANNELS=\"16/JOC\") Atmos rendition")
+			}
 
+			// Every declared GROUP-ID must match expected groups and satisfy RFC 8216bis
+			// section 4.4.6.1.1: parallel groups carry identical member attributes
+			// (NAME, LANGUAGE, DEFAULT, AUTOSELECT, CHARACTERISTICS).
+			for group := range groupCounts {
+				if !slices.Contains(tc.ExpectedAudioGroups, group) {
+					t.Errorf("unexpected audio group %q in main.m3u8", group)
+				}
+			}
 			for _, group := range tc.ExpectedAudioGroups {
 				if groupCounts[group] == 0 {
 					t.Errorf("missing expected audio group %q", group)
@@ -553,17 +650,32 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					t.Errorf("audio group %q has %d DEFAULT=YES entries, want 1", group, groupDefaults[group])
 				}
 			}
-			// Parallel codec groups must list the same number of logical tracks.
-			firstCount := groupCounts[tc.ExpectedAudioGroups[0]]
+			refGroupName := tc.ExpectedAudioGroups[0]
+			refMembers := groupMembers[refGroupName]
 			for _, group := range tc.ExpectedAudioGroups[1:] {
-				if groupCounts[group] != firstCount {
-					t.Errorf("audio group %q has %d tracks, want %d to match %q", group, groupCounts[group], firstCount, tc.ExpectedAudioGroups[0])
+				if groupCounts[group] != len(refMembers) {
+					t.Errorf("audio group %q has %d tracks, want %d to match %q", group, groupCounts[group], len(refMembers), refGroupName)
+				}
+				for name, refEntry := range refMembers {
+					other, ok := groupMembers[group][name]
+					if !ok {
+						t.Errorf("parallel group %q missing member NAME %q present in %q", group, name, refGroupName)
+						continue
+					}
+					if other.Language != refEntry.Language || other.Default != refEntry.Default ||
+						other.Autoselect != refEntry.Autoselect || other.Characteristics != refEntry.Characteristics {
+						t.Errorf("parallel group %q member %q attributes (%s,%s,%s,%s) != %q (%s,%s,%s,%s)",
+							group, name, other.Language, other.Default, other.Autoselect, other.Characteristics,
+							refGroupName, refEntry.Language, refEntry.Default, refEntry.Autoselect, refEntry.Characteristics)
+					}
 				}
 			}
 
 			// Each EXT-X-STREAM-INF variant declares mandatory CODECS, pairs with a
-			// unique audio GROUP-ID and distinct audio codec, and points to v/index.m3u8.
+			// declared audio GROUP-ID and distinct audio codec, and points to v/index.m3u8.
+			// Check AUDIO <-> GROUP-ID in both directions.
 			groupCodecs := map[string]string{}
+			referencedGroups := map[string]bool{}
 			for _, variant := range master.Variants {
 				if variant.URI != "v/index.m3u8" {
 					t.Errorf("separate-audio variant URI = %q, want v/index.m3u8", variant.URI)
@@ -571,6 +683,10 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				if variant.Codecs == "" || variant.Audio == "" {
 					t.Errorf("variant missing CODECS or AUDIO: %+v", variant)
 				}
+				if groupCounts[variant.Audio] == 0 {
+					t.Errorf("variant AUDIO=%q references undeclared GROUP-ID", variant.Audio)
+				}
+				referencedGroups[variant.Audio] = true
 				ac := audioCodecOfVariant(variant.Codecs)
 				if ac == "" {
 					t.Errorf("variant CODECS %q missing audio codec", variant.Codecs)
@@ -584,6 +700,11 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					}
 				}
 				groupCodecs[variant.Audio] = ac
+			}
+			for group := range groupCounts {
+				if !referencedGroups[group] {
+					t.Errorf("declared audio GROUP-ID %q is not referenced by any EXT-X-STREAM-INF", group)
+				}
 			}
 
 			// Match Playback.audio[].hlsRenditions[] bidirectionally against every
@@ -658,15 +779,31 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				}
 			}
 			for stableID, entry := range mediaByStableID {
-				if _, ok := mappedStableIDs[stableID]; !ok {
+				trackID, ok := mappedStableIDs[stableID]
+				if !ok {
 					t.Errorf("orphaned EXT-X-MEDIA STABLE-RENDITION-ID %q (GROUP-ID=%q) has no mapping in Playback.audio[].hlsRenditions",
 						stableID, entry.GroupID)
+					continue
+				}
+				if entry.Default == "YES" && resp.SelectedAudioTrackID != "" && trackID != resp.SelectedAudioTrackID {
+					t.Errorf("GROUP-ID %q DEFAULT=YES points to track %s, want selectedAudioTrackId %s",
+						entry.GroupID, trackID, resp.SelectedAudioTrackID)
+				}
+			}
+			for _, track := range resp.Audio {
+				if track.TrackID == resp.SelectedAudioTrackID && track.Delivery == "separate-stream" {
+					if track.Codec != resp.How.Sound.Codec || track.Channels != resp.How.Sound.Channels {
+						t.Errorf("selected track %s primary (codec=%q,ch=%d) != how.sound (codec=%q,ch=%d)",
+							track.TrackID, track.Codec, track.Channels, resp.How.Sound.Codec, resp.How.Sound.Channels)
+					}
 				}
 			}
 
 			// All media playlists must be complete VOD, match EXT-X-TARGETDURATION,
-			// have identical segment counts, and align segment durations within one audio frame.
+			// have identical segment counts, and align both individual durations and
+			// cumulative segment boundaries within one audio frame.
 			var ref parsedMediaPlaylist
+			var refBounds []float64
 			for i, rel := range tc.MediaPlaylists {
 				mp := parseMediaPlaylist(t, filepath.Join(base, rel))
 				if mp.PlaylistType != "VOD" || mp.Version != 7 || mp.MediaSequence != 0 ||
@@ -680,6 +817,11 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				}
 				if i == 0 {
 					ref = mp
+					cum := 0.0
+					for _, seg := range mp.Segments {
+						cum += seg.Duration
+						refBounds = append(refBounds, cum)
+					}
 					continue
 				}
 				if mp.TargetDuration != ref.TargetDuration {
@@ -688,10 +830,16 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				if len(mp.Segments) != len(ref.Segments) {
 					t.Fatalf("%s has %d segments, want %d", rel, len(mp.Segments), len(ref.Segments))
 				}
+				cum := 0.0
 				for s := range mp.Segments {
 					if diff := math.Abs(mp.Segments[s].Duration - ref.Segments[s].Duration); diff > 0.022 {
 						t.Errorf("%s segment %d duration %.6f differs from video %.6f by %.6fs (> one audio frame)",
 							rel, s, mp.Segments[s].Duration, ref.Segments[s].Duration, diff)
+					}
+					cum += mp.Segments[s].Duration
+					if drift := math.Abs(cum - refBounds[s]); drift > 0.022 {
+						t.Errorf("%s segment %d cumulative boundary %.6f differs from video %.6f by %.6fs (> one audio frame)",
+							rel, s, cum, refBounds[s], drift)
 					}
 				}
 			}

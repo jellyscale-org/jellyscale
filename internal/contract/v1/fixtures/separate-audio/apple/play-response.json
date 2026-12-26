@@ -55,19 +55,26 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0",
+      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0.eac3",
       "groupId": "audio-eac3",
-      "name": "English (Atmos)",
+      "name": "English",
       "codec": "eac3",
       "channels": 6,
       "switch": "in-session",
       "hlsRenditions": [
         {
-          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0",
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0.eac3",
           "groupId": "audio-eac3",
-          "name": "English (Atmos)",
+          "name": "English",
           "codec": "eac3",
           "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0.aac",
+          "groupId": "audio-aac",
+          "name": "English",
+          "codec": "aac",
+          "channels": 2
         }
       ]
     },
@@ -76,19 +83,26 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1",
+      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1.eac3",
       "groupId": "audio-eac3",
-      "name": "French (5.1)",
+      "name": "French",
       "codec": "eac3",
       "channels": 6,
       "switch": "in-session",
       "hlsRenditions": [
         {
-          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1",
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1.eac3",
           "groupId": "audio-eac3",
-          "name": "French (5.1)",
+          "name": "French",
           "codec": "eac3",
           "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1.aac",
+          "groupId": "audio-aac",
+          "name": "French",
+          "codec": "aac",
+          "channels": 2
         }
       ]
     },
@@ -97,7 +111,7 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2",
+      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2.eac3",
       "groupId": "audio-eac3",
       "name": "English (Audio Description)",
       "codec": "eac3",
@@ -105,11 +119,18 @@
       "switch": "in-session",
       "hlsRenditions": [
         {
-          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2",
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2.eac3",
           "groupId": "audio-eac3",
           "name": "English (Audio Description)",
           "codec": "eac3",
           "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2.aac",
+          "groupId": "audio-aac",
+          "name": "English (Audio Description)",
+          "codec": "aac",
+          "channels": 2
         }
       ]
     },
