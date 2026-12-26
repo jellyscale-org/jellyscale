@@ -1,0 +1,30 @@
+{{- if .Values.database.cnpg.enabled }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "jellyscale.fullname" . }}-db
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+  annotations:
+    # Prevent helm uninstall or disabling database.cnpg.enabled from pruning the database and PVC.
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ .Values.database.cnpg.instances }}
+  imageName: {{ .Values.database.cnpg.imageName }}
+  bootstrap:
+    initdb:
+      database: {{ .Values.database.name }}
+      owner: {{ .Values.database.user }}
+  {{- if .Values.database.cnpg.parameters }}
+  postgresql:
+    parameters:
+      {{- toYaml .Values.database.cnpg.parameters | nindent 6 }}
+  {{- end }}
+  storage:
+    size: {{ .Values.database.cnpg.storage.size }}
+    {{- if .Values.database.cnpg.storage.storageClassName }}
+    storageClass: {{ .Values.database.cnpg.storage.storageClassName }}
+    {{- end }}
+  resources:
+    {{- toYaml .Values.database.cnpg.resources | nindent 4 }}
+{{- end }}
