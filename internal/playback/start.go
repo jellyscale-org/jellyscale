@@ -228,14 +228,18 @@ type candidate struct {
 	joining     bool             // Admission reported capacity joining on the last refusal.
 	picks       trackPicks
 	// unavailableAudio and unavailableSubtitle name the server-resolved picked
-	// track(s) refused with TrackUnavailable, for the operator's log.
+	// track(s) refused with TrackUnavailable, for the operator's log and trace.
 	unavailableAudio    string
 	unavailableSubtitle string
-	rendition           *Rendition // The explicit rendition asked for, when one was.
-	webVTT              *int
-	hintWebVTT          bool // the WebVTT link came from a soft hint, not an explicit pick
-	hintAudio           bool // the audio track was chosen by preferredAudioLanguage
-	hintSubtitle        bool // the subtitle track was chosen by preferredSubtitleLanguage
+	// audioMissing and subtitleMissing record which track kind(s) failed to
+	// match for TrackNotFound without storing raw client-supplied track IDs.
+	audioMissing    bool
+	subtitleMissing bool
+	rendition       *Rendition // The explicit rendition asked for, when one was.
+	webVTT          *int
+	hintWebVTT      bool // the WebVTT link came from a soft hint, not an explicit pick
+	hintAudio       bool // the audio track was chosen by preferredAudioLanguage
+	hintSubtitle    bool // the subtitle track was chosen by preferredSubtitleLanguage
 	// unhintedAudio is the audio quality the unhinted plan would deliver,
 	// captured before a soft audio hint mutates the candidate so degradesAudio
 	// never changes because of a hint.
@@ -427,7 +431,8 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				applyReencodeAudio(request, &each)
 				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
 					// A soft audio hint must never refuse Play: retry with the default track.
-					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = "", cause{}, collection.Track{}, 0, false, nil
+					each.refusal, each.cause, each.unavailableAudio = "", cause{}, ""
+					each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = collection.Track{}, 0, false, nil
 					each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
 					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
 						each.clearHintSubtitle()
@@ -471,7 +476,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if each.webVTT == nil {
 					each.offerWebVTT()
 					if each.refusal == TrackUnavailable && hinted.hintWebVTT {
-						each.refusal = ""
+						each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
 						each.clearHintSubtitle()
 					}
 				}
@@ -616,14 +621,17 @@ func applyReencodeAudio(request Request, each *candidate) {
 	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
 		!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
 		each.refuseTrack("audio", each.picks.audio.ID)
+		each.cause = audioNotPlayedOverHLS
 	}
 }
 
 func assess(request Request, version collection.Version, copies []collection.Copy) candidate {
-	picks, matches := picksFor(request, version)
+	picks, audioFound, subtitleFound := picksFor(request, version)
 	each := candidate{version: version, picks: picks}
-	if !matches {
+	if !audioFound || !subtitleFound {
 		each.refusal = TrackNotFound
+		each.audioMissing = !audioFound
+		each.subtitleMissing = !subtitleFound
 		return each
 	}
 	switch version.State {
@@ -659,6 +667,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		if !subtitleOK {
 			each.refuseTrack("subtitle", each.picks.subtitle.ID)
 		}
+		each.cause = trackMissingOnCopy
 		return each
 	}
 	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()
@@ -920,6 +929,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		}
 		if plays {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotConverted
 			return nil
 		}
 		each.refusal = RenditionUnavailable
@@ -950,12 +960,13 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 			each.conversion = fallbackConv
 		} else {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotPlayedOverHLS
 		}
 	}
 	if each.webVTT == nil {
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
-			each.refusal = ""
+			each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
 			each.clearHintSubtitle()
 		}
 	}
@@ -1024,12 +1035,13 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 			each.conversion = fallbackConv
 		} else {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotPlayedOverHLS
 		}
 	}
 	if each.webVTT == nil {
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
-			each.refusal = ""
+			each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
 			each.clearHintSubtitle()
 		}
 	}

@@ -142,6 +142,14 @@ var causeCodes = map[string]struct{}{
 	"film_gone":                   {},
 	"film_changed":                {},
 	"account_stream_limit":        {},
+	"subtitle_bitmap_unsupported": {},
+	"subtitle_bitmap_unavailable": {},
+	"subtitle_webvtt_unsupported": {},
+	"subtitle_unreadable":         {},
+	"subtitle_not_webvtt":         {},
+	"audio_not_played_over_hls":   {},
+	"audio_not_converted":         {},
+	"track_missing_on_copy":       {},
 }
 
 // Active reports live playbacks by state and delivery kind at scrape time. A

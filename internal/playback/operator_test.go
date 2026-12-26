@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
@@ -239,6 +240,9 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 	t.Run("offerWebVTT refuses unreadable derived subtitle", func(t *testing.T) {
 		each := candidate{version: collection.Version{ID: versionID}, picks: trackPicks{subtitle: collection.Track{ID: derivedSub, Kind: "subtitle", Derived: true}}}
 		each.offerWebVTT()
+		if each.cause != subtitleNotWebVTT {
+			t.Errorf("cause = %+v, want %+v", each.cause, subtitleNotWebVTT)
+		}
 		lines := logged(t, func() {
 			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, TrackUnavailable)
 		})
@@ -250,6 +254,99 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 		}
 		if _, has := lines[0]["audio_track"]; has {
 			t.Errorf("unexpected audio_track in %v", lines[0])
+		}
+	})
+
+	t.Run("offerWebVTT distinguishes bitmap-unsupported, webvtt-unsupported, unreadable, and beside picture", func(t *testing.T) {
+		cases := []struct {
+			name string
+			each candidate
+			want cause
+		}{
+			{
+				name: "picture subtitle without bitmap-cues-png",
+				each: candidate{
+					version: collection.Version{ID: versionID},
+					picks:   trackPicks{subtitle: sub, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Image: true}},
+				},
+				want: subtitleBitmapUnsupported,
+			},
+			{
+				name: "picture subtitle beside film when bitmap-cues-png declared",
+				each: candidate{
+					version: collection.Version{ID: versionID},
+					bitmap:  map[string]int{},
+					picks:   trackPicks{subtitle: collection.Track{ID: subtitleID, Kind: "subtitle", Image: true, Beside: true}, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Image: true}},
+				},
+				want: subtitleBitmapUnavailable,
+			},
+			{
+				name: "text subtitle when device refuses WebVTT",
+				each: candidate{
+					version:       collection.Version{ID: versionID},
+					refusesWebVTT: true,
+					picks:         trackPicks{subtitle: collection.Track{ID: subtitleID, Kind: "subtitle", Text: true}, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Text: true}},
+				},
+				want: subtitleWebVTTUnsupported,
+			},
+			{
+				name: "unreadable subtitle",
+				each: candidate{
+					version: collection.Version{ID: versionID},
+					picks:   trackPicks{subtitle: sub, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Image: true, Unreadable: true}},
+				},
+				want: subtitleUnreadable,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tc.each.offerWebVTT()
+				if tc.each.refusal != TrackUnavailable || tc.each.cause != tc.want {
+					t.Fatalf("got refusal=%q cause=%+v, want %q %+v", tc.each.refusal, tc.each.cause, TrackUnavailable, tc.want)
+				}
+				if tc.each.unavailableSubtitle != subtitleID {
+					t.Errorf("unavailableSubtitle = %q, want %q", tc.each.unavailableSubtitle, subtitleID)
+				}
+			})
+		}
+		if subtitleBitmapUnsupported == subtitleWebVTTUnsupported {
+			t.Error("bitmap-unsupported and webvtt-unsupported causes must be distinct")
+		}
+	})
+
+	t.Run("missing track on copy sets trackMissingOnCopy", func(t *testing.T) {
+		audioPick := audioID
+		each := assess(Request{TitleID: title, VersionID: versionID, AudioTrackID: &audioPick},
+			collection.Version{ID: versionID, State: "read", Tracks: []collection.Track{audio}},
+			[]collection.Copy{{VersionID: versionID, TrackList: "other"}})
+		if each.refusal != TrackUnavailable || each.cause != trackMissingOnCopy {
+			t.Fatalf("got refusal=%q cause=%+v, want %q %+v", each.refusal, each.cause, TrackUnavailable, trackMissingOnCopy)
+		}
+	})
+
+	t.Run("track-not-found records only missing kind booleans", func(t *testing.T) {
+		badAudio, badSub := "raw-untrusted-audio-id", "raw-untrusted-sub-id"
+		version := collection.Version{ID: versionID, State: "read", Tracks: []collection.Track{audio, sub}}
+		for _, tc := range []struct {
+			name             string
+			audio, sub       *string
+			wantAudioMissing bool
+			wantSubMissing   bool
+		}{
+			{"audio only", &badAudio, nil, true, false},
+			{"subtitle only", nil, &badSub, false, true},
+			{"both", &badAudio, &badSub, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				each := assess(Request{TitleID: title, VersionID: versionID, AudioTrackID: tc.audio, SubtitleTrackID: tc.sub}, version, nil)
+				if each.refusal != TrackNotFound {
+					t.Fatalf("refusal = %q, want %q", each.refusal, TrackNotFound)
+				}
+				if each.audioMissing != tc.wantAudioMissing || each.subtitleMissing != tc.wantSubMissing {
+					t.Errorf("got audioMissing=%v subtitleMissing=%v, want %v %v",
+						each.audioMissing, each.subtitleMissing, tc.wantAudioMissing, tc.wantSubMissing)
+				}
+			})
 		}
 	})
 
@@ -273,6 +370,9 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 			conversion: &conversion{sound: SoundSent{Codec: "ac3", Channels: 6}},
 		}
 		applyReencodeAudio(Request{Device: Device{Video: []VideoCapability{{Codec: "h264"}}, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}}}, &each)
+		if each.cause != audioNotPlayedOverHLS {
+			t.Errorf("cause = %+v, want %+v", each.cause, audioNotPlayedOverHLS)
+		}
 		lines := logged(t, func() {
 			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: versionID}, []candidate{each}, TrackUnavailable)
 		})
