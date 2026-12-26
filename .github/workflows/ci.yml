@@ -193,6 +193,39 @@ jobs:
           install_args: go
       - run: go run ./tools/publiccontent
 
+  chart-check:
+    # Lints the Helm chart across feature combinations and verifies rendered
+    # manifests match deploy/kustomize/ so the two install paths cannot drift.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
+      - name: Lint Helm chart across value combinations
+        run: |
+          helm lint deploy/helm/jellyscale
+          helm lint deploy/helm/jellyscale --set storage.mode=s3
+          helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.resourceName=gpu.intel.com/i915
+          helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.resourceName=amd.com/gpu
+          helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.resourceName=nvidia.com/gpu
+          helm lint deploy/helm/jellyscale --set autoscaling.enabled=true
+          helm lint deploy/helm/jellyscale --set storage.mode=s3 --set worker.gpu.enabled=true --set autoscaling.enabled=true --set metrics.networkPolicy.enabled=true
+          helm lint deploy/helm/jellyscale --set database.cnpg.enabled=false --set database.host=postgres.example.svc --set database.existingSecret=postgres-secret
+      - name: Render templates with external Postgres
+        run: |
+          helm template jellyscale deploy/helm/jellyscale \
+            --namespace jellyscale \
+            --set database.cnpg.enabled=false \
+            --set database.host=postgres.example.svc \
+            --set database.existingSecret=postgres-secret > /dev/null
+      - name: Check Helm vs Kustomize drift
+        run: |
+          python3 -c "import yaml"
+          python3 deploy/check-chart-drift.py
+
   lint-and-unit:
     # Skipped for a change of documents only, which reports as passed; run whenever the changes
     # job failed or said nothing, so a broken classifier never skips the tests.

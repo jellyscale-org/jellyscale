@@ -1,0 +1,130 @@
+{
+  "title": "Jellyscale Helm Chart Values",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "listenPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "publicAddress": {
+      "type": "string"
+    },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "digest": {
+          "type": "string",
+          "pattern": "^(|sha256:[0-9a-f]{64})$"
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "host": { "type": "string", "minLength": 1 },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secretName": { "type": "string" }
+          }
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "issuer": { "type": "string", "minLength": 1 },
+        "clientId": { "type": "string", "minLength": 1 },
+        "operatorGroup": { "type": "string" },
+        "operators": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "existingSecret": { "type": "string", "minLength": 1 }
+      }
+    },
+    "database": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "user": { "type": "string", "minLength": 1 },
+        "tls": {
+          "type": "string",
+          "enum": ["", "verify-full", "disable"]
+        },
+        "cnpg": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "instances": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["filesystem", "s3"]
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "annotations": { "type": "boolean" },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "monitoringNamespace": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0 },
+        "gpu": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "resourceName": { "type": "string", "minLength": 1 },
+            "count": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "autoscaling": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minReplicaCount": { "type": "integer", "minimum": 1 },
+        "maxReplicaCount": { "type": "integer", "minimum": 1 },
+        "scaleUpStabilizationWindowSeconds": { "type": "integer", "minimum": 0 },
+        "scaleDownStabilizationWindowSeconds": { "type": "integer", "minimum": 0 },
+        "scaleDownPodsPerMinute": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

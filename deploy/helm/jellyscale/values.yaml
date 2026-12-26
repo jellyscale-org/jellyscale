@@ -1,0 +1,234 @@
+# Default values for jellyscale.
+# Secrets (OIDC client secret, seal key, DB password, S3 keys, TMDB key) are
+# read from Kubernetes Secrets, never stored in values or jellyscale.conf.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/jellyscale-org/jellyscale
+  # Defaults to Chart.appVersion when both tag and digest are empty.
+  tag: ""
+  # Pin by image index digest (sha256:...) from release.json; overrides tag.
+  digest: ""
+  pullPolicy: ""
+
+imagePullSecrets: []
+
+# Client HTTP listener port (must differ from metrics.port).
+listenPort: 8420
+
+# Public HTTPS origin for clients and OIDC redirects.
+# Defaults to https://<ingress.host> when empty.
+publicAddress: ""
+
+# Portable Ingress; leaves ingressClassName empty to use the cluster default.
+# Your proxy must pass the headers in docs/operating/sign-in.md and not cache /api.
+ingress:
+  enabled: true
+  className: ""
+  host: jellyscale.example.org
+  annotations: {}
+  tls:
+    enabled: true
+    secretName: jellyscale-tls
+
+# Standard OIDC identity provider (must be configured before install).
+identity:
+  issuer: https://id.example.org
+  clientId: your-client-id
+  # Set operatorGroup and/or operators (OIDC subject IDs).
+  operatorGroup: jellyscale-operators
+  operators: []
+  groupsScope: ""
+  groupsClaim: ""
+  nameClaim: ""
+  # Pre-created Secret containing client-secret and seal-key.
+  existingSecret: jellyscale-identity
+  clientSecretKey: client-secret
+  sealKeyKey: seal-key
+
+# Postgres connection. Runs a single-instance CloudNativePG Cluster by default,
+# or disable cnpg and point host/existingSecret at an existing Postgres.
+database:
+  cnpg:
+    enabled: true
+    instances: 1
+    imageName: ghcr.io/cloudnative-pg/postgresql:18.4-minimal-trixie@sha256:2cf8d1c297265331b8a81aefe5b7b397ddbb836e15eaa953543f6190e8dabf98
+    storage:
+      size: 5Gi
+      storageClassName: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+    # Extra PostgreSQL parameters (e.g. max_connections when scaling >3 workers).
+    parameters: {}
+  # Defaults to <fullname>-db-rw when cnpg.enabled is true.
+  host: ""
+  port: 5432
+  name: jellyscale
+  user: jellyscale
+  # Optional: verify-full or disable.
+  tls: ""
+  # Defaults to <fullname>-db-app when cnpg.enabled is true.
+  existingSecret: ""
+  passwordKey: password
+  # Defaults to <fullname>-db-ca when cnpg.enabled is true. Leave empty if an
+  # external Postgres uses system roots or database.tls is disable.
+  caSecret: ""
+  caKey: ca.crt
+  caFile: /etc/jellyscale-db-ca/ca.crt
+
+# Storage for read-only originals ("films") and read-write-delete outputs ("made").
+storage:
+  # filesystem or s3
+  mode: filesystem
+  filesystem:
+    films:
+      path: /films
+      # Set existingClaim to reuse an already-created PVC; otherwise a PVC
+      # binding to volumeName (default <fullname>-films) is created.
+      createClaim: true
+      existingClaim: ""
+      volumeName: ""
+      storageClassName: ""
+      accessModes:
+        - ReadOnlyMany
+      size: 1Gi
+      # Optional: 1080p, 4k-hdr, or 1080p,4k-hdr (requires made.budget).
+      prepare: ""
+    made:
+      path: /made
+      createClaim: true
+      existingClaim: ""
+      storageClassName: ""
+      accessModes:
+        - ReadWriteMany
+      size: 100Gi
+      # Optional storage budget in whole MiB (required when films.prepare is set).
+      budget: ""
+  s3:
+    films:
+      endpoint: https://s3.example.org
+      bucket: films
+      region: us-east-1
+      prefix: ""
+      # Pre-created Secret with s3:ListBucket and s3:GetObject only.
+      existingSecret: jellyscale-films-key
+      accessKeyIdKey: access-key-id
+      secretAccessKeyKey: secret-access-key
+      prepare: ""
+    made:
+      endpoint: https://s3.example.org
+      bucket: made
+      region: us-east-1
+      prefix: ""
+      # Pre-created Secret with ListBucket, GetObject, PutObject, DeleteObject.
+      existingSecret: jellyscale-made-key
+      accessKeyIdKey: access-key-id
+      secretAccessKeyKey: secret-access-key
+      budget: ""
+
+# Unauthenticated Prometheus /metrics listener (never exposed by the Ingress).
+metrics:
+  enabled: true
+  port: 9091
+  # Adds prometheus.io/scrape, prometheus.io/path, and prometheus.io/port annotations.
+  annotations: true
+  # Opt-in NetworkPolicy restricting port 9091 to monitoringNamespace while
+  # keeping listenPort open for api and stream.
+  networkPolicy:
+    enabled: false
+    monitoringNamespace: monitoring
+
+# Optional TMDB enrichment key (Secret mounted into worker only).
+tmdb:
+  existingSecret: ""
+  apiKeyKey: api-key
+
+# Extra key/value entries appended to jellyscale.conf (e.g. playback.accountLimit,
+# people.profileLimit, worker.cores, worker.memory, worker.scratch).
+extraConfig: {}
+
+# Writable /tmp emptyDir size limit for api and stream roles.
+tmpSizeLimit: 256Mi
+
+api:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+stream:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  replicas: 2
+  # Equal whole-CPU/memory requests and limits make the pod Guaranteed for static
+  # CPU manager isolation.
+  resources:
+    requests:
+      cpu: 4
+      memory: 4Gi
+    limits:
+      cpu: 4
+      memory: 4Gi
+  scratchSizeLimit: 4Gi
+  # Optional GPU device request/limit. Workers probe /dev/dri/renderD* at start
+  # and fall back to CPU if no usable device or matching driver is present.
+  # Common device-plugin resourceName examples:
+  #   Intel VAAPI: gpu.intel.com/i915 (driver included in linux/amd64 image)
+  #   AMD VAAPI:   amd.com/gpu        (requires image rebuilt with AMD VAAPI driver)
+  #   NVIDIA:      nvidia.com/gpu     (requires image rebuilt with NVIDIA driver)
+  gpu:
+    enabled: false
+    resourceName: gpu.intel.com/i915
+    count: 1
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Optional KEDA PostgreSQL-triggered worker autoscaling.
+# Requires KEDA CRDs/operator and the read-only worker_scale_demand grant
+# (see docs/operating/scaling-and-gpu.md).
+autoscaling:
+  enabled: false
+  minReplicaCount: 2
+  maxReplicaCount: 3
+  scaleUpStabilizationWindowSeconds: 0
+  scaleDownStabilizationWindowSeconds: 300
+  scaleDownPodsPerMinute: 1
+  databaseRole:
+    # Creates a CNPG DatabaseRole when database.cnpg.enabled is also true.
+    create: true
+    name: jellyscale_scaler
+    connectionLimit: 3
+  # Defaults to <fullname>-scaler-password.
+  existingSecret: ""
+  passwordKey: password
+  # Defaults to <databaseHost>.<Release.Namespace>.svc.
+  databaseHost: ""

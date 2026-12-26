@@ -88,6 +88,28 @@ jobs:
           version: ${{ steps.plan.outputs.version }}
           commit: ${{ steps.plan.outputs.commit }}
 
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
+
+      - name: Lint, drift-check, package, and rehearse OCI chart push
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          helm lint deploy/helm/jellyscale
+          python3 deploy/check-chart-drift.py
+          mkdir -p "$RUNNER_TEMP/charts" "$RUNNER_TEMP/charts-pulled"
+          helm package deploy/helm/jellyscale \
+            --version "$VERSION" \
+            --app-version "$VERSION" \
+            --destination "$RUNNER_TEMP/charts"
+          helm push --plain-http "$RUNNER_TEMP/charts/jellyscale-${VERSION}.tgz" oci://localhost:5000/charts
+          helm pull --plain-http oci://localhost:5000/charts/jellyscale \
+            --version "$VERSION" \
+            --destination "$RUNNER_TEMP/charts-pulled"
+          test -f "$RUNNER_TEMP/charts-pulled/jellyscale-${VERSION}.tgz"
+
       # A build's layers and cache fill a runner's disk, and the rebuild uses
       # none of the first build's: free them before the second build starts.
       - name: Free the builder's cache before the rebuild
@@ -221,6 +243,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
+
+      - name: Check Helm vs Kustomize drift before publishing
+        run: |
+          helm lint deploy/helm/jellyscale
+          python3 deploy/check-chart-drift.py
+
       - name: Build the image and write the release record
         id: release
         uses: ./.github/actions/release-image
@@ -228,6 +260,23 @@ jobs:
           image: ${{ steps.plan.outputs.image }}
           version: ${{ steps.plan.outputs.version }}
           commit: ${{ steps.plan.outputs.commit }}
+
+      - name: Package and push OCI Helm chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          chart_repo="oci://ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')/charts"
+          mkdir -p "$RUNNER_TEMP/charts"
+          helm package deploy/helm/jellyscale \
+            --version "$VERSION" \
+            --app-version "$VERSION" \
+            --destination "$RUNNER_TEMP/charts"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          helm push "$RUNNER_TEMP/charts/jellyscale-${VERSION}.tgz" "$chart_repo"
+          echo "Published Helm chart: ${chart_repo}/jellyscale:${VERSION}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create the GitHub Release
         env:

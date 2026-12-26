@@ -1,0 +1,68 @@
+{{- if .Values.autoscaling.enabled }}
+{{- $fullname := include "jellyscale.fullname" . -}}
+{{- $scalerSecret := include "jellyscale.scalerSecretName" . -}}
+{{- if and .Values.autoscaling.databaseRole.create .Values.database.cnpg.enabled }}
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $fullname }}-scaler
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  cluster:
+    name: {{ $fullname }}-db
+  name: {{ .Values.autoscaling.databaseRole.name }}
+  login: true
+  connectionLimit: {{ .Values.autoscaling.databaseRole.connectionLimit }}
+  password:
+    mode: generate
+---
+{{- end }}
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ $fullname }}-worker-scale
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: {{ $scalerSecret }}
+      key: {{ .Values.autoscaling.passwordKey }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ $fullname }}-worker
+  minReplicaCount: {{ .Values.autoscaling.minReplicaCount }}
+  maxReplicaCount: {{ .Values.autoscaling.maxReplicaCount }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: {{ .Values.autoscaling.scaleUpStabilizationWindowSeconds }}
+        scaleDown:
+          stabilizationWindowSeconds: {{ .Values.autoscaling.scaleDownStabilizationWindowSeconds }}
+          policies:
+            - type: Pods
+              value: {{ .Values.autoscaling.scaleDownPodsPerMinute }}
+              periodSeconds: 60
+  triggers:
+    - type: postgresql
+      metricType: AverageValue
+      authenticationRef:
+        name: {{ $fullname }}-worker-scale
+      metadata:
+        host: {{ include "jellyscale.scalerDatabaseHost" . }}
+        port: {{ .Values.database.port | quote }}
+        userName: {{ .Values.autoscaling.databaseRole.name }}
+        dbName: {{ .Values.database.name }}
+        sslmode: verify-full
+        query: "SELECT desired_workers FROM worker_scale_demand"
+        targetQueryValue: "1"
+{{- end }}

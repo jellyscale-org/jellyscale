@@ -1,0 +1,133 @@
+{{- $fullname := include "jellyscale.fullname" . -}}
+{{- $dbSecret := include "jellyscale.databaseSecret" . -}}
+{{- $dbCASecret := include "jellyscale.databaseCASecret" . -}}
+{{- $requests := deepCopy (.Values.worker.resources.requests | default dict) -}}
+{{- $limits := deepCopy (.Values.worker.resources.limits | default dict) -}}
+{{- if .Values.worker.gpu.enabled -}}
+  {{- $_ := set $requests .Values.worker.gpu.resourceName .Values.worker.gpu.count -}}
+  {{- $_ := set $limits .Values.worker.gpu.resourceName .Values.worker.gpu.count -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  # An upgrade that changes the database needs every old pod stopped first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "jellyscale.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- include "jellyscale.metricsAnnotations" . | nindent 8 }}
+        {{- with .Values.worker.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "jellyscale.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+        {{- with .Values.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "jellyscale.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: jellyscale
+          image: {{ include "jellyscale.image" . }}
+          {{- if .Values.image.pullPolicy }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- end }}
+          args: [worker, --config, /etc/jellyscale/jellyscale.conf]
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+          {{- end }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: JELLYSCALE_DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbSecret }}
+                  key: {{ .Values.database.passwordKey }}
+            # Reads requests.cpu (not limits.cpu) with divisor 1m so fractional
+            # requests stay exact and absent limits never report full node CPU.
+            - name: JELLYSCALE_CPU_REQUEST
+              valueFrom:
+                resourceFieldRef:
+                  containerName: jellyscale
+                  resource: requests.cpu
+                  divisor: 1m
+            {{- include "jellyscale.s3Env" . | nindent 12 }}
+            {{- if .Values.tmdb.existingSecret }}
+            - name: JELLYSCALE_TMDB_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tmdb.existingSecret }}
+                  key: {{ .Values.tmdb.apiKeyKey }}
+            {{- end }}
+          resources:
+            {{- if $requests }}
+            requests:
+              {{- toYaml $requests | nindent 14 }}
+            {{- end }}
+            {{- if $limits }}
+            limits:
+              {{- toYaml $limits | nindent 14 }}
+            {{- end }}
+          securityContext:
+            {{- include "jellyscale.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/jellyscale
+              readOnly: true
+            {{- if $dbCASecret }}
+            - name: db-ca
+              mountPath: /etc/jellyscale-db-ca
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- include "jellyscale.storageVolumeMounts" . | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-config
+        {{- if $dbCASecret }}
+        - name: db-ca
+          secret:
+            secretName: {{ $dbCASecret }}
+            items:
+              - key: {{ .Values.database.caKey }}
+                path: ca.crt
+        {{- end }}
+        # Each worker has its own scratch space.
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.worker.scratchSizeLimit }}
+        {{- include "jellyscale.storageVolumes" . | nindent 8 }}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

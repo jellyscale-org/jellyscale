@@ -1,0 +1,139 @@
+{{- $fullname := include "jellyscale.fullname" . -}}
+{{- $dbSecret := include "jellyscale.databaseSecret" . -}}
+{{- $dbCASecret := include "jellyscale.databaseCASecret" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  # An upgrade that changes the database needs every old pod stopped first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "jellyscale.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- include "jellyscale.metricsAnnotations" . | nindent 8 }}
+        {{- with .Values.api.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "jellyscale.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+        {{- with .Values.api.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "jellyscale.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: jellyscale
+          image: {{ include "jellyscale.image" . }}
+          {{- if .Values.image.pullPolicy }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- end }}
+          args: [api, --config, /etc/jellyscale/jellyscale.conf]
+          ports:
+            - name: http
+              containerPort: {{ .Values.listenPort }}
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: JELLYSCALE_DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbSecret }}
+                  key: {{ .Values.database.passwordKey }}
+            - name: JELLYSCALE_IDENTITY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.identity.existingSecret }}
+                  key: {{ .Values.identity.clientSecretKey }}
+            - name: JELLYSCALE_IDENTITY_SEAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.identity.existingSecret }}
+                  key: {{ .Values.identity.sealKeyKey }}
+          # GET /api answers 503 until the role is ready; liveness stays off the database.
+          readinessProbe:
+            httpGet:
+              path: /api
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            {{- include "jellyscale.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/jellyscale
+              readOnly: true
+            {{- if $dbCASecret }}
+            - name: db-ca
+              mountPath: /etc/jellyscale-db-ca
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-config
+        {{- if $dbCASecret }}
+        - name: db-ca
+          secret:
+            secretName: {{ $dbCASecret }}
+            items:
+              - key: {{ .Values.database.caKey }}
+                path: ca.crt
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "jellyscale.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: {{ .Values.listenPort }}
+      targetPort: http
