@@ -1,0 +1,136 @@
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+  "chosen": null,
+  "delivery": "hls",
+  "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+  "mimeType": "application/vnd.apple.mpegurl",
+  "lengthMs": 22000,
+  "fileStartMs": 0,
+  "streamStartMs": 0,
+  "startMs": 12000,
+  "selectedAudioTrackId": "a1b2c3d4-0001-4000-8000-000000000001.0",
+  "rendition": {
+    "id": "re-encoded-1920x1080",
+    "delivery": "hls",
+    "picture": {
+      "sent": "re-encoded",
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "hdr": "sdr",
+      "shown": "sdr",
+      "rangePreservation": "full-preservation",
+      "filmCodec": "hevc",
+      "filmWidth": 3840,
+      "filmHeight": 2160
+    }
+  },
+  "how": {
+    "as": "converted",
+    "picture": {
+      "sent": "re-encoded",
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "hdr": "sdr",
+      "shown": "sdr",
+      "rangePreservation": "full-preservation",
+      "filmCodec": "hevc",
+      "filmWidth": 3840,
+      "filmHeight": 2160
+    },
+    "sound": {
+      "sent": "converted",
+      "codec": "aac",
+      "channels": 2,
+      "filmCodec": "truehd",
+      "filmChannels": 8
+    },
+    "container": {
+      "sent": "converted"
+    },
+    "why": [
+      "picture-not-played",
+      "fewer-lines",
+      "sound-not-played",
+      "fewer-channels"
+    ]
+  },
+  "audio": [
+    {
+      "trackId": "a1b2c3d4-0001-4000-8000-000000000001.0",
+      "delivery": "separate-stream",
+      "fileOrder": null,
+      "reason": null,
+      "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.0",
+      "groupId": "audio-aac",
+      "name": "English (Stereo)",
+      "codec": "aac",
+      "channels": 2,
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.0",
+          "groupId": "audio-aac",
+          "name": "English (Stereo)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "trackId": "a1b2c3d4-0001-4000-8000-000000000001.1",
+      "delivery": "separate-stream",
+      "fileOrder": null,
+      "reason": null,
+      "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.1",
+      "groupId": "audio-aac",
+      "name": "French (Stereo)",
+      "codec": "aac",
+      "channels": 2,
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.1",
+          "groupId": "audio-aac",
+          "name": "French (Stereo)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "trackId": "a1b2c3d4-0001-4000-8000-000000000001.2",
+      "delivery": "separate-stream",
+      "fileOrder": null,
+      "reason": null,
+      "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.2",
+      "groupId": "audio-aac",
+      "name": "English (Commentary)",
+      "codec": "aac",
+      "channels": 2,
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.2",
+          "groupId": "audio-aac",
+          "name": "English (Commentary)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "trackId": "a1b2c3d4-0001-4000-8000-000000000001.3",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet",
+      "switch": "new-play"
+    }
+  ],
+  "subtitles": [],
+  "reportEveryMs": 10000,
+  "endsAfterSilenceMs": 120000
+}

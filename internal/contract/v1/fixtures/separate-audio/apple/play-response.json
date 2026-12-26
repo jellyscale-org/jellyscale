@@ -1,0 +1,148 @@
+{
+  "id": "33333333-3333-4333-8333-333333333333",
+  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+  "chosen": null,
+  "delivery": "hls",
+  "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+  "mimeType": "application/vnd.apple.mpegurl",
+  "lengthMs": 22000,
+  "fileStartMs": 0,
+  "streamStartMs": 0,
+  "startMs": 0,
+  "selectedAudioTrackId": "a1b2c3d4-0003-4000-8000-000000000003.0",
+  "rendition": {
+    "id": "original",
+    "delivery": "hls",
+    "picture": {
+      "sent": "as-it-is",
+      "codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "hdr": "hdr10",
+      "shown": "hdr10",
+      "rangePreservation": "full-preservation"
+    }
+  },
+  "how": {
+    "as": "converted",
+    "picture": {
+      "sent": "as-it-is",
+      "codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "hdr": "hdr10",
+      "shown": "hdr10",
+      "rangePreservation": "full-preservation"
+    },
+    "sound": {
+      "sent": "as-it-is",
+      "codec": "eac3",
+      "channels": 6,
+      "filmCodec": "eac3",
+      "filmChannels": 6
+    },
+    "container": {
+      "sent": "converted"
+    },
+    "why": [
+      "container-not-played"
+    ]
+  },
+  "audio": [
+    {
+      "trackId": "a1b2c3d4-0003-4000-8000-000000000003.0",
+      "delivery": "separate-stream",
+      "fileOrder": null,
+      "reason": null,
+      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0.eac3",
+      "groupId": "audio-eac3",
+      "name": "English",
+      "codec": "eac3",
+      "channels": 6,
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0.eac3",
+          "groupId": "audio-eac3",
+          "name": "English",
+          "codec": "eac3",
+          "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.0.aac",
+          "groupId": "audio-aac",
+          "name": "English",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "trackId": "a1b2c3d4-0003-4000-8000-000000000003.1",
+      "delivery": "separate-stream",
+      "fileOrder": null,
+      "reason": null,
+      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1.eac3",
+      "groupId": "audio-eac3",
+      "name": "French",
+      "codec": "eac3",
+      "channels": 6,
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1.eac3",
+          "groupId": "audio-eac3",
+          "name": "French",
+          "codec": "eac3",
+          "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.1.aac",
+          "groupId": "audio-aac",
+          "name": "French",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "trackId": "a1b2c3d4-0003-4000-8000-000000000003.2",
+      "delivery": "separate-stream",
+      "fileOrder": null,
+      "reason": null,
+      "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2.eac3",
+      "groupId": "audio-eac3",
+      "name": "English (Audio Description)",
+      "codec": "eac3",
+      "channels": 6,
+      "switch": "in-session",
+      "hlsRenditions": [
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2.eac3",
+          "groupId": "audio-eac3",
+          "name": "English (Audio Description)",
+          "codec": "eac3",
+          "channels": 6
+        },
+        {
+          "hlsRenditionId": "a1b2c3d4-0003-4000-8000-000000000003.2.aac",
+          "groupId": "audio-aac",
+          "name": "English (Audio Description)",
+          "codec": "aac",
+          "channels": 2
+        }
+      ]
+    },
+    {
+      "trackId": "a1b2c3d4-0003-4000-8000-000000000003.3",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet",
+      "switch": "new-play"
+    }
+  ],
+  "subtitles": [],
+  "reportEveryMs": 10000,
+  "endsAfterSilenceMs": 120000
+}
