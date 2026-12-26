@@ -23,7 +23,7 @@ func TestASegmentTheViewerSeekedAwayFromIsAskedAgainWithoutAWarning(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			var got error
 			lines := logged(t, func() {
-				got = (&Service{}).segmentFailed(context.Background(), Link{}, segmentAsk{begin: time.Now(), expired: make(chan struct{})}, row.err)
+				got = (&Service{}).segmentFailed(context.Background(), Link{}, pictureStream, segmentAsk{begin: time.Now(), expired: make(chan struct{})}, row.err)
 			})
 			if !errors.Is(got, WaitAgain) {
 				t.Errorf("the request ended as %v, want WaitAgain", got)

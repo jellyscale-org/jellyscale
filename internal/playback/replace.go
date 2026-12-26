@@ -58,7 +58,7 @@ func replacementFor(live []replacedPlayback, made spec.Spec) *transcode.Replacem
 		if each.plan.Delivery != "hls" {
 			continue
 		}
-		stream, ok := each.plan.Streams[pictureStream]
+		stream, ok := each.plan.activePlanStream()
 		if !ok {
 			continue
 		}

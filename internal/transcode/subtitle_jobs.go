@@ -173,6 +173,35 @@ func (jobs *Jobs) openBesideWebVTT(waiting, sending context.Context, titleID str
 	return body, err
 }
 
+// CachedWebVTT reports whether the WebVTT text for subtitle stream index of
+// copyID is already stored (either as a standalone object or in the bundle) so
+// an in-session stream move can keep it without needing a live worker.
+func (jobs *Jobs) CachedWebVTT(ctx context.Context, titleID, copyID, token string, index int, derived bool) (bool, error) {
+	if jobs.Segments == nil {
+		return false, nil
+	}
+	sources := library.Sources{Pool: jobs.Pool, Made: jobs.SegmentsURI}
+	source, found, err := sources.Source(ctx, titleID, copyID)
+	if err != nil {
+		return false, err
+	}
+	if !found || source.ETag != token {
+		return false, nil
+	}
+	if derived {
+		return subtitles.Exists(ctx, jobs.Segments, subtitles.DerivedKey(source, index)), nil
+	}
+	body, err := jobs.openStoredWebVTT(ctx, ctx, source, index)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_ = body.Close()
+	return true, nil
+}
+
 // openStoredWebVTT opens the WebVTT that a job stored for text track index of
 // source, with the send's context. A bundle stored without its WebVTT, or whose
 // WebVTT was removed (a worker from before it was stored left only the bundle),

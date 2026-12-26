@@ -39,17 +39,20 @@ func cued(text TrackSent) []TrackSent {
 }
 
 // A picture subtitle picked by an app that lists bitmap cues is delivered as
-// cues whatever the player shows from the file: the film is played as it is,
-// no worker reads anything for the Play, and every picture subtitle is listed as
-// cues, so the viewer can switch to another without a new Play.
+// cues on file delivery when the player does not list its format in
+// device.file.subtitles, and stays in-file with its file order when it does:
+// no worker reads anything for the Play either way, and plan.Bitmap lists only
+// tracks actually delivered as cues.
 func TestAPictureSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsCues(t *testing.T) {
 	inFile := TrackSent{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)}
 	for _, test := range []struct {
-		name  string
-		shown []string
+		name     string
+		shown    []string
+		wantSubs []TrackSent
+		wantCues map[string]int
 	}{
-		{"a player of text subtitles", textOnly},
-		{"a player of picture subtitles", pictures},
+		{"a player of text subtitles", textOnly, cued(inFile), cueStreams},
+		{"a player of picture subtitles", pictures, picturesShown, map[string]int{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request, version, copy := drawing(cuesAndText, "list.3", test.shown...)
@@ -61,13 +64,174 @@ func TestAPictureSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsCues(t *t
 			if started.Delivery != "file" || started.SelectedSubtitleTrackID != "list.3" {
 				t.Errorf("the answer delivers %q and selects %q, want the file as it is and %q", started.Delivery, started.SelectedSubtitleTrackID, "list.3")
 			}
-			if !reflect.DeepEqual(started.Subtitles, cued(inFile)) {
-				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, cued(inFile))
+			if !reflect.DeepEqual(started.Subtitles, test.wantSubs) {
+				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, test.wantSubs)
 			}
 			plan := planOf(each, started)
-			if plan.Revision != planRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+			if plan.Revision != bitmapPlanRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, test.wantCues) {
 				t.Errorf("the plan is of revision %d for copy %q with WebVTT %v and cues %v, want revision %d for copy, no WebVTT and %v",
-					plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+					plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, bitmapPlanRevision, test.wantCues)
+			}
+		})
+	}
+}
+
+// On file delivery, only picture subtitles whose format is not listed in
+// device.file.subtitles are turned into bitmap-cues: a natively drawn format
+// stays in-file with its file order and is omitted from plan.Bitmap.
+func TestMixedPictureFormatsOnFileDelivery(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "list.2", pictures...)
+	version.Tracks[3].Codec = "dvd_subtitle" // list.3 is not in device.file.subtitles.
+	copy.Reading.Tracks[3].Codec = "dvd_subtitle"
+	each := assess(request, version, []collection.Copy{copy})
+	if each.refusal != "" || each.webVTT != nil {
+		t.Fatalf("the pick is refused %q with WebVTT %v, want it played with no worker", each.refusal, each.webVTT)
+	}
+	started := answer(request, each, nil, 0)
+	wantSubs := []TrackSent{
+		{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)},
+		{TrackID: "list.2", Delivery: "in-file", FileOrder: media.Ptr(1)},
+		{TrackID: "list.3", Delivery: "bitmap-cues"},
+		{TrackID: "list.4", Delivery: "in-file", FileOrder: media.Ptr(3)},
+	}
+	if !reflect.DeepEqual(started.Subtitles, wantSubs) {
+		t.Errorf("subtitles = %+v, want %+v", started.Subtitles, wantSubs)
+	}
+	plan := planOf(each, started)
+	wantCues := map[string]int{"list.3": 4}
+	if plan.Revision != bitmapPlanRevision || !reflect.DeepEqual(plan.Bitmap, wantCues) {
+		t.Errorf("plan revision=%d bitmap=%v, want revision=%d bitmap=%v", plan.Revision, plan.Bitmap, bitmapPlanRevision, wantCues)
+	}
+	expl := explanationOf(t.Context(), request, []candidate{each}, &each, started, "")
+	if expl.Delivery == nil || expl.Delivery.Subtitle != "" {
+		t.Errorf("explain delivery.Subtitle = %+v, want empty for in-file picture pick", expl.Delivery)
+	}
+	// Picking the non-native picture format delivers it as bitmap-cues in both answer and explanation.
+	dvd := "list.3"
+	request.SubtitleTrackID = &dvd
+	each = assess(request, version, []collection.Copy{copy})
+	started = answer(request, each, nil, 0)
+	expl = explanationOf(t.Context(), request, []candidate{each}, &each, started, "")
+	if expl.Delivery == nil || expl.Delivery.Subtitle != "bitmap-cues" {
+		t.Errorf("explain delivery.Subtitle = %+v, want bitmap-cues for non-native picture pick", expl.Delivery)
+	}
+}
+
+// Over HLS, listing a picture subtitle format in device.file.subtitles does not
+// keep it in-file: it is delivered as bitmap-cues as today.
+func TestPictureSubtitleListedInFileSubtitlesStaysBitmapCuesOverHLS(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "list.3", pictures...)
+	each := assess(request, version, []collection.Copy{copy})
+	each.shown, each.webVTT = "", nil
+	each.conversion = &conversion{streamStartMs: 42, sound: SoundSent{Sent: "as-it-is", Codec: "aac", Channels: 2}, soundID: "list.0", why: []string{}}
+	each.offerWebVTT()
+	started := answer(request, each, nil, 0)
+	want := cued(TrackSent{TrackID: "list.1", Delivery: "unavailable", Reason: "not-yet"})
+	if started.Delivery != "hls" || !reflect.DeepEqual(started.Subtitles, want) {
+		t.Errorf("delivery=%q subtitles=%+v, want hls and %+v", started.Delivery, started.Subtitles, want)
+	}
+	if plan := planOf(each, started); !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+		t.Errorf("plan.Bitmap = %v, want %v", plan.Bitmap, cueStreams)
+	}
+	expl := explanationOf(t.Context(), request, []candidate{each}, &each, started, "")
+	if expl.Delivery == nil || expl.Delivery.Subtitle != "bitmap-cues" {
+		t.Errorf("explain delivery.Subtitle = %+v, want bitmap-cues over hls", expl.Delivery)
+	}
+}
+
+// A picture subtitle whose format is listed in device.file.subtitles but whose
+// track id is named in cannotPlay still falls back to bitmap-cues on file
+// delivery while unaffected tracks stay in-file.
+func TestPictureSubtitleInFileSubtitlesNamedInCannotPlayFallsBackToBitmapCues(t *testing.T) {
+	request, version, copy := drawing(cuesAndText, "list.3", pictures...)
+	trackID := "list.3"
+	request.Device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &trackID}}
+	each := assess(request, version, []collection.Copy{copy})
+	if each.refusal != "" {
+		t.Fatalf("unexpected refusal %q", each.refusal)
+	}
+	started := answer(request, each, nil, 0)
+	wantSubs := []TrackSent{
+		{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)},
+		{TrackID: "list.2", Delivery: "in-file", FileOrder: media.Ptr(1)},
+		{TrackID: "list.3", Delivery: "bitmap-cues"},
+		{TrackID: "list.4", Delivery: "in-file", FileOrder: media.Ptr(3)},
+	}
+	if !reflect.DeepEqual(started.Subtitles, wantSubs) {
+		t.Errorf("subtitles = %+v, want %+v", started.Subtitles, wantSubs)
+	}
+	if plan := planOf(each, started); !reflect.DeepEqual(plan.Bitmap, map[string]int{"list.3": 4}) {
+		t.Errorf("plan.Bitmap = %v, want map[list.3:4]", plan.Bitmap)
+	}
+	expl := explanationOf(t.Context(), request, []candidate{each}, &each, started, "")
+	if expl.Delivery == nil || expl.Delivery.Subtitle != "bitmap-cues" {
+		t.Errorf("explain delivery.Subtitle = %+v, want bitmap-cues when cannotPlay forces fallback", expl.Delivery)
+	}
+}
+
+// device.file.subtitlesByContainer decides in-file support per container using
+// device.file.containers vocabulary (mkv covers webm, mp4 covers mov; an exact
+// key wins when both are present), ignores the flat device.file.subtitles list
+// when non-nil (even empty), and applies to both text (falling back to WebVTT)
+// and picture (falling back to bitmap-cues) subtitles.
+func TestSubtitlesByContainerOnFileDelivery(t *testing.T) {
+	byContainer := map[string][]string{
+		"mkv": {"subrip", "hdmv_pgs_subtitle"},
+		"mp4": {"hdmv_pgs_subtitle"},
+		"ts":  {"dvb_subtitle"},
+	}
+	for _, tc := range []struct {
+		name         string
+		container    string
+		pick         string
+		flat         []string
+		perContainer map[string][]string
+		wantPick     string
+		wantOrder    *int
+		wantWebVTT   bool
+		wantInPlan   bool
+		wantExplain  string
+	}{
+		{"mkv picture stays in-file", "mkv", "list.3", nil, byContainer, "in-file", media.Ptr(2), false, false, ""},
+		{"ts picture falls back to bitmap-cues ignoring flat list", "ts", "list.3", []string{"hdmv_pgs_subtitle"}, byContainer, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"webm inherits mkv picture support", "webm", "list.3", nil, byContainer, "in-file", media.Ptr(2), false, false, ""},
+		{"webm exact empty key overrides mkv", "webm", "list.3", nil, map[string][]string{"mkv": {"hdmv_pgs_subtitle"}, "webm": {}}, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"mov inherits mp4 picture support", "mov", "list.3", nil, byContainer, "in-file", media.Ptr(2), false, false, ""},
+		{"mov exact empty key overrides mp4", "mov", "list.3", nil, map[string][]string{"mp4": {"hdmv_pgs_subtitle"}, "mov": {}}, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"ts text falls back to webvtt", "ts", "list.1", []string{"subrip"}, byContainer, "webvtt", nil, true, false, "webvtt"},
+		{"mkv text stays in-file", "mkv", "list.1", nil, byContainer, "in-file", media.Ptr(0), false, false, ""},
+		{"empty non-nil map ignores flat list", "mkv", "list.3", []string{"hdmv_pgs_subtitle"}, map[string][]string{}, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"nil map falls back to flat list", "ts", "list.3", []string{"hdmv_pgs_subtitle"}, nil, "in-file", media.Ptr(2), false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, version, copy := drawing(cuesAndText, tc.pick, tc.flat...)
+			copy.Container = tc.container
+			request.Device.File.Containers = []string{"mkv", "webm", "mp4", "mov", "ts"}
+			request.Device.File.SubtitlesByContainer = tc.perContainer
+			each := assess(request, version, []collection.Copy{copy})
+			if each.refusal != "" {
+				t.Fatalf("unexpected refusal %q", each.refusal)
+			}
+			if (each.webVTT != nil) != tc.wantWebVTT {
+				t.Fatalf("webVTT = %v, wantWebVTT=%v", each.webVTT, tc.wantWebVTT)
+			}
+			started := answer(request, each, nil, 0)
+			var got TrackSent
+			for _, sub := range started.Subtitles {
+				if sub.TrackID == tc.pick {
+					got = sub
+				}
+			}
+			if got.Delivery != tc.wantPick || !reflect.DeepEqual(got.FileOrder, tc.wantOrder) {
+				t.Errorf("track %s = %+v, want delivery=%q fileOrder=%v", tc.pick, got, tc.wantPick, tc.wantOrder)
+			}
+			plan := planOf(each, started)
+			if _, inPlan := plan.Bitmap[tc.pick]; inPlan != tc.wantInPlan {
+				t.Errorf("plan.Bitmap[%s] present=%v, want %v (bitmap=%v)", tc.pick, inPlan, tc.wantInPlan, plan.Bitmap)
+			}
+			expl := explanationOf(t.Context(), request, []candidate{each}, &each, started, "")
+			if expl.Delivery == nil || expl.Delivery.Subtitle != tc.wantExplain {
+				t.Errorf("explain delivery.Subtitle = %+v, want %q", expl.Delivery, tc.wantExplain)
 			}
 		})
 	}
@@ -102,8 +266,8 @@ func TestATextSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsWebVTTWithCu
 		t.Errorf("the answer selects %q and lists %+v, want %q and %+v", started.SelectedSubtitleTrackID, started.Subtitles, "list.1", cued(text))
 	}
 	plan := planOf(each, started)
-	if plan.Revision != planRevision || plan.WebVTT == nil || *plan.WebVTT != 2 || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
-		t.Errorf("the plan is of revision %d with WebVTT %v and cues %v, want revision %d, 2 and %v", plan.Revision, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+	if plan.Revision != bitmapPlanRevision || plan.WebVTT == nil || *plan.WebVTT != 2 || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+		t.Errorf("the plan is of revision %d with WebVTT %v and cues %v, want revision %d, 2 and %v", plan.Revision, plan.WebVTT, plan.Bitmap, bitmapPlanRevision, cueStreams)
 	}
 }
 
@@ -193,9 +357,9 @@ func TestAPictureSubtitleIsDeliveredAsBitmapCuesOverHLS(t *testing.T) {
 		t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)
 	}
 	plan := planOf(each, started)
-	if plan.Revision != planRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+	if plan.Revision != bitmapPlanRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
 		t.Errorf("the plan is of revision %d for copy %q with WebVTT %v and cues %v, want revision %d for copy, no WebVTT and %v",
-			plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+			plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, bitmapPlanRevision, cueStreams)
 	}
 }
 
@@ -280,9 +444,9 @@ func TestAPlanOfBitmapCuesIsOfARevisionOlderBuildsWaitOn(t *testing.T) {
 		want    int
 		hasCues bool
 	}{
-		{"of cues beside the file", cues, Started{Delivery: "file"}, planRevision, true},
-		{"of cues, with a picture copied", copied, Started{Delivery: "hls"}, planRevision, true},
-		{"of cues, with a picture re-encoded in HDR above 1080p", reencoded, Started{Delivery: "hls"}, planRevision, true},
+		{"of cues beside the file", cues, Started{Delivery: "file", Subtitles: []TrackSent{{TrackID: "list.2", Delivery: "bitmap-cues"}}}, bitmapPlanRevision, true},
+		{"of cues, with a picture copied", copied, Started{Delivery: "hls", Subtitles: []TrackSent{{TrackID: "list.2", Delivery: "bitmap-cues"}}}, bitmapPlanRevision, true},
+		{"of cues, with a picture re-encoded in HDR above 1080p", reencoded, Started{Delivery: "hls", Subtitles: []TrackSent{{TrackID: "list.2", Delivery: "bitmap-cues"}}}, bitmapPlanRevision, true},
 		{"of a text track in the file", text, Started{Delivery: "file"}, webVTTPlanRevision, false},
 		{"of no track", candidate{version: version, copy: found}, Started{Delivery: "file"}, avPlanRevision, false},
 	} {
@@ -318,7 +482,7 @@ func TestALanguageHintChoosesADrawablePictureSubtitle(t *testing.T) {
 		wantSubs []TrackSent
 	}{
 		{"cues declared, player of text subtitles", cuesAndText, textOnly, "list.3", cued(inFileText)},
-		{"cues declared, player of picture subtitles", cuesAndText, pictures, "list.3", cued(inFileText)},
+		{"cues declared, player of picture subtitles", cuesAndText, pictures, "list.3", picturesShown},
 		{"cues not declared, player of text subtitles", LinkedSubtitles{}, textOnly, "", []TrackSent{
 			inFileText,
 			{TrackID: "list.2", Delivery: "unavailable", FileOrder: media.Ptr(1), Reason: "player-cannot-show"},

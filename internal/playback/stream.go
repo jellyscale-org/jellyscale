@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,7 +20,8 @@ import (
 // playback's start, unless that is the stream's own start or before it: a
 // negative offset would count from the end.
 func (service *Service) Playlist(link Link) (string, error) {
-	stream, ok := link.Plan.Streams[pictureStream]
+	active := link.Plan.activeStream()
+	stream, ok := link.Plan.Streams[active]
 	if !ok {
 		return "", NotOffered
 	}
@@ -28,7 +30,7 @@ func (service *Service) Playlist(link Link) (string, error) {
 	if offset := link.Plan.StartMs - stream.StreamStartMs; offset > 0 {
 		fmt.Fprintf(&out, "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES\n", float64(offset)/1000)
 	}
-	fmt.Fprintf(&out, "#EXT-X-STREAM-INF:%s\n%s/index.m3u8\n", stream.Variant, pictureStream)
+	fmt.Fprintf(&out, "#EXT-X-STREAM-INF:%s\n%s/index.m3u8\n", stream.Variant, active)
 	return out.String(), nil
 }
 
@@ -38,6 +40,9 @@ func (service *Service) StreamPlaylist(ctx context.Context, link Link, name stri
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
 		return "", NotOffered
+	}
+	if name != link.Plan.activeStream() {
+		return "", StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
@@ -68,6 +73,12 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
 		return nil, NotOffered
+	}
+	// A retired rendition stream (after an in-session stream move) answers
+	// stream-moved (409) for every request (media segment, init segment, and
+	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
+	if name != link.Plan.activeStream() {
+		return nil, StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
@@ -114,12 +125,15 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	cancel()
 	if err == nil {
 		found.Close()
+		if retired, _ := service.streamRetired(ctx, link.PlaybackID, name); retired {
+			return nil, StreamMoved
+		}
 		return nil, WaitAgain
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return nil, service.segmentFailed(ctx, link, ask, err)
+	return nil, service.segmentFailed(ctx, link, name, ask, err)
 }
 
 // made is segment n of the stream (-1 its init). Once its index proved wrong,
@@ -210,34 +224,109 @@ func (service *Service) withInit(ctx context.Context, segment *transcode.StoredS
 	return segment, nil
 }
 
+// streamRetired reports whether a live playback has moved its active stream off
+// streamName since the request started.
+func (service *Service) streamRetired(ctx context.Context, playbackID, streamName string) (bool, error) {
+	if service.Pool == nil || playbackID == "" || streamName == "" {
+		return false, nil
+	}
+	var planRaw []byte
+	if err := service.Pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, playbackID).Scan(&planRaw); err != nil {
+		return false, err
+	}
+	var plan Plan
+	if err := json.Unmarshal(planRaw, &plan); err != nil {
+		return false, err
+	}
+	return plan.activeStream() != streamName, nil
+}
+
 // segmentFailed is what a segment that could not be had means for its playback.
 // What the server cannot make or read for now is waited out within the playback's
 // recovery budget; what no wait will mend ends the playback at once.
-func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmentAsk, err error) error {
+func (service *Service) segmentFailed(ctx context.Context, link Link, streamName string, ask segmentAsk, err error) error {
+	if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
+		return StreamMoved
+	}
 	var failed transcode.FailedError
 	switch {
 	case errors.Is(err, transcode.ErrStopped):
 		return Ended
 	case errors.Is(err, transcode.ErrOtherVersion):
+		escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, noWorkerTook)
+		if errors.Is(escErr, Ended) {
+			return Ended
+		}
+		if escErr != nil {
+			slog.Warn("escalating a playback with no compatible worker failed", "playback", link.PlaybackID, "error", escErr)
+		}
+		if escalated {
+			if applied {
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, noWorkerTook, 0)
+			}
+			return StreamMoved
+		}
+		endCause := noWorkerTook
+		if locked {
+			endCause = renditionLockedUnsustainable
+		}
 		slog.Warn("a conversion stopped: no worker took its job", "error", err)
-		return service.end(ctx, link, ConversionStopped, noWorkerTook)
-	case errors.Is(err, transcode.ErrNoWorker), errors.Is(err, transcode.ErrBusy):
-		return service.waitOut(ctx, link, ask, noWorkerTook, func() {
+		return service.end(ctx, link, ConversionStopped, endCause)
+	case errors.Is(err, transcode.ErrNoWorker):
+		return service.waitOut(ctx, link, streamName, ask, noWorkerTook, bottleneckWorkerLost, true, func() {
+			slog.Warn("a conversion stopped: no worker took its job", "error", err)
+		})
+	case errors.Is(err, transcode.ErrBusy):
+		return service.waitOut(ctx, link, streamName, ask, noWorkerTook, bottleneckStarvation, false, func() {
 			slog.Warn("a conversion stopped: no worker took its job", "error", err)
 		})
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
 		why, storeHash := service.whyFailed(ctx, link)
 		if storeHash != "" {
-			return service.endWith(ctx, link, why, storeSlow, func() { service.noteSlowEnd(ctx, storeHash, "store") })
+			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckStore, storeSlow)
+			if errors.Is(escErr, Ended) {
+				return Ended
+			}
+			if escErr != nil {
+				slog.Warn("escalating a store-bound failed playback failed", "playback", link.PlaybackID, "error", escErr)
+			}
+			if escalated {
+				if applied {
+					service.recordRecovery(recoveryEscalated, link.PlaybackID, storeSlow, 0)
+				}
+				return StreamMoved
+			}
+			endCause := storeSlow
+			if locked {
+				endCause = renditionLockedUnsustainable
+			}
+			return service.endWith(ctx, link, why, endCause, func() { service.noteSlowEnd(ctx, storeHash, "store") })
 		}
 		if why == ConversionStopped {
-			return service.end(ctx, link, why, jobFailed)
+			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, jobFailed)
+			if errors.Is(escErr, Ended) {
+				return Ended
+			}
+			if escErr != nil {
+				slog.Warn("escalating a failed playback failed", "playback", link.PlaybackID, "error", escErr)
+			}
+			if escalated {
+				if applied {
+					service.recordRecovery(recoveryEscalated, link.PlaybackID, jobFailed, 0)
+				}
+				return StreamMoved
+			}
+			endCause := jobFailed
+			if locked {
+				endCause = renditionLockedUnsustainable
+			}
+			return service.end(ctx, link, why, endCause)
 		}
 		return service.end(ctx, link, why, causeOf(why))
 	case transcode.IsStoreError(err):
-		hash := link.Plan.Streams[pictureStream].Hash
-		return service.waitOut(ctx, link, ask, storeKeptFailing, func() {
+		hash := link.Plan.Streams[link.Plan.activeStream()].Hash
+		return service.waitOut(ctx, link, streamName, ask, storeKeptFailing, bottleneckStore, false, func() {
 			slog.Error("a conversion stopped: the made location kept failing")
 			service.noteSlowEnd(ctx, hash, "store")
 		})
@@ -286,7 +375,7 @@ func (service *Service) whyFailed(ctx context.Context, link Link) (Refusal, stri
 	if service.Making == nil {
 		return ConversionStopped, ""
 	}
-	stream := link.Plan.Streams[pictureStream]
+	stream := link.Plan.Streams[link.Plan.activeStream()]
 	hashes := []string{stream.Hash}
 	if stream.Fallback != nil && stream.Fallback.Hash != "" {
 		hashes = append(hashes, stream.Fallback.Hash)

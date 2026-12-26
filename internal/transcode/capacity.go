@@ -33,6 +33,9 @@ const (
 	// copyBound is how many copies one worker holds, whatever they cost: a copy
 	// takes almost no cores but still reads, remuxes and writes a stream.
 	copyBound = 32
+	// audioBound is how many independent audio-only jobs one worker holds at
+	// once, bounding concurrent paced source-store reads alongside video work.
+	audioBound = 8
 	// coresSlack makes 5 x 0.8 fit in 4.0, which floats do not add up to.
 	coresSlack = 1e-9
 	// shareFraction is how much of a job's cost a worker must have free to take
@@ -319,6 +322,7 @@ type capJob struct {
 	Worker string // "" while it is queued.
 	Cost   float64
 	Copy   bool
+	Audio  bool
 	Helper bool
 	Own    bool // The asking viewer's.
 	Spec   string
@@ -362,6 +366,11 @@ type capJob struct {
 	Shared bool
 	// Kind is the rendition kind recorded in transcode_jobs.kind.
 	Kind string
+	// Owner is the job row's play session, Replaces the session it replaced,
+	// and ViewerKey identifies its user and device when a viewer row exists.
+	Owner     string
+	Replaces  string
+	ViewerKey string
 	// HashMismatch is true when spec decoded cleanly into playback.Spec but its
 	// recomputed Spec.Hash() differs from the stored spec_hash, so this worker
 	// must leave the row untouched for a build that understands it.
@@ -475,7 +484,9 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6 AND ($8 = '' OR w.play_session_id <> $8)),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted, kind
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted, kind,
+			owner, COALESCE(replaces, ''),
+			COALESCE((SELECT v.user_id::text || ':' || v.device_id FROM transcode_viewers v WHERE v.play_session_id = transcode_jobs.owner ORDER BY v.last_seen_at DESC LIMIT 1), '')
 		FROM transcode_jobs WHERE output_version = $1
 			AND kind = ANY($10)
 			AND `+liveJobSQL("", "$2", "$7")+`
@@ -490,7 +501,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -505,6 +516,10 @@ func readCapacity(ctx context.Context, q interface {
 		if json.Unmarshal(spec, &decoded) == nil {
 			job.applySpec(decoded)
 			job.HashMismatch = decoded.Hash() != job.Spec
+		}
+		if job.Kind == jobKindAudio {
+			job.Audio = true
+			job.Whole = true
 		}
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {
@@ -609,6 +624,7 @@ type ledger struct {
 	used   map[string]float64
 	free   map[string]float64
 	copies map[string]int
+	audio  map[string]int
 	busy   map[string]int
 	// memory and scratch are what each worker has free of its budgets.
 	memory, scratch map[string]int64
@@ -627,6 +643,7 @@ type ledger struct {
 type workerRoom struct {
 	used            float64
 	busy, copies    int
+	audio           int
 	memory, scratch int64
 }
 
@@ -640,12 +657,13 @@ type fitCheck struct {
 	tooSlow bool
 	cores   bool
 	copies  bool
+	audio   bool
 	memory  bool
 	scratch bool
 }
 
 func (f fitCheck) ok() bool {
-	return !f.tooSlow && f.cores && f.copies && f.memory && f.scratch
+	return !f.tooSlow && f.cores && f.copies && f.audio && f.memory && f.scratch
 }
 
 // sharedPair returns the host and partner variants of a shareable job.
@@ -679,7 +697,7 @@ func hasPair(nodes []capNode, canHost, canPartner func(capNode) bool) bool {
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{},
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, audio: map[string]int{}, busy: map[string]int{},
 		memory: map[string]int64{}, scratch: map[string]int64{}, keepRunning: keep}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
@@ -794,6 +812,9 @@ func (l *ledger) take(worker string, job capJob) {
 	if job.Copy {
 		l.copies[worker]++
 	}
+	if job.Audio {
+		l.audio[worker]++
+	}
 }
 
 func (l *ledger) roomOf(worker string) workerRoom {
@@ -801,6 +822,7 @@ func (l *ledger) roomOf(worker string) workerRoom {
 		used:    l.used[worker],
 		busy:    l.busy[worker],
 		copies:  l.copies[worker],
+		audio:   l.audio[worker],
 		memory:  l.memory[worker],
 		scratch: l.scratch[worker],
 	}
@@ -816,10 +838,23 @@ func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
 	return l.checkRoomWith(worker, r, job, true)
 }
 
+// sameViewerAudio reports whether running is an independent audio job belonging
+// to the same viewer as queued, so a replacement video waiver at claim ignores
+// it just as admission's viewerJobs filter does.
+func sameViewerAudio(running, queued capJob) bool {
+	if !running.Audio {
+		return false
+	}
+	if running.Owner != "" && (running.Owner == queued.Owner || (queued.Replaces != "" && running.Owner == queued.Replaces)) {
+		return true
+	}
+	return running.ViewerKey != "" && running.ViewerKey == queued.ViewerKey
+}
+
 func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver bool) fitCheck {
 	n := l.byID[worker]
 	empty := r.used <= coresSlack
-	loaded := r.busy > r.copies
+	loaded := r.busy > r.copies+r.audio
 	useWaiver := waiver && l.waiverAppliesFor(r.used, job)
 	need := l.realNeed(worker, job)
 	if useWaiver {
@@ -832,6 +867,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 		tooSlow: l.cautious && n.tooSlowAt(job, l.rehearseRestart),
 		cores:   prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
 		copies:  !job.Copy || r.copies < copyBound,
+		audio:   !job.Audio || r.audio < audioBound,
 		memory:  r.memory >= job.Memory,
 		scratch: r.scratch >= job.Scratch,
 	}
@@ -839,7 +875,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 
 // headroom is the cores left under what the worker is held to for job.
 func (l *ledger) headroom(worker string, job capJob) float64 {
-	return l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker]) - l.used[worker]
+	return l.limit(worker, job, l.used[worker] <= coresSlack, l.busy[worker] > l.copies[worker]+l.audio[worker]) - l.used[worker]
 }
 
 // limit is how far the worker's cores may be filled for job: the figure it is held against (admits), and, in a cautious
@@ -858,7 +894,7 @@ func (l *ledger) limitWith(worker string, job capJob, empty, loaded, useWaiver b
 	}
 	n := l.byID[worker]
 	figure := n.admits(job.Class)
-	if hold := n.Classes[unconfirmedKey]; hold > 0 && l.cautious && loaded && !job.Copy {
+	if hold := n.Classes[unconfirmedKey]; hold > 0 && l.cautious && loaded && !job.Copy && !job.Audio {
 		figure = min(figure, hold)
 	}
 	return figure
@@ -1076,7 +1112,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 			return "", "", false
 		}
 	}
-	mostCores, mostFree, atBound := 0.0, 0.0, true
+	mostCores, mostFree, atBound, atAudioBound := 0.0, 0.0, true, true
 	var mostMemory, mostScratch, mostMemoryWithCores, mostScratchWithCores, freeMemory, freeScratch int64
 	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory bool
 	coresFit, memoryFit := false, false
@@ -1086,6 +1122,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
+		atAudioBound = atAudioBound && l.audio[n.ID] >= audioBound
 		empty := l.checkRoom(n.ID, n.emptyRoom(), job)
 		label := fmt.Sprintf("%g", capacity)
 		if empty.tooSlow {
@@ -1116,7 +1153,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 			continue
 		}
 		now := l.checkRoom(n.ID, l.roomOf(n.ID), job)
-		cores := !now.tooSlow && now.cores && now.copies
+		cores := !now.tooSlow && now.cores && now.copies && now.audio
 		coresFit = coresFit || cores
 		if cores {
 			freeMemory = max(freeMemory, l.memory[n.ID])
@@ -1171,6 +1208,8 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 			job.Scratch/playback.MiB, max(freeScratch, 0)/playback.MiB, playback.OutputVersion), false
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion), false
+	case job.Audio && atAudioBound:
+		return playback.NoWorkerWithFreeCores, fmt.Sprintf("every worker holds %d audio jobs, the most its network pacing allows (output version %d)", audioBound, playback.OutputVersion), false
 	}
 	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion), false
 }

@@ -1,0 +1,8 @@
+{
+  "status": 410,
+  "body": {
+    "service": "jellyscale",
+    "reason": "playback-ended",
+    "action": "play-again"
+  }
+}

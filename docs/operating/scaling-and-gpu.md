@@ -1,12 +1,24 @@
 # Optional GPU decode and worker autoscaling
 
-Optional Kustomize components for the reference Kubernetes install ([installing.md](installing.md)). Leave them out to run CPU-only with two fixed worker replicas.
+Optional configuration for the Helm chart (`deploy/helm/jellyscale/`) and Kustomize components (`deploy/kustomize/`) ([installing.md](installing.md)). Leave them off to run CPU-only with two fixed worker replicas.
 
 ## GPU decode (optional)
 
 The reference install requests no GPU. Each worker probes the render devices it finds at start and decodes on the GPU only the profiles that pass a real decode test ([workers.md](../engine/workers.md)); with no usable device it logs one line and runs as before. A job the worker will GPU-decode is priced at the measured saving, so admission counts what that worker really holds; a worker with no GPU, or a job that restarts partway through a film, keeps the CPU price.
 
-**Homelab Intel (the tested example).** Install a device plugin that advertises your i915 render node, set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to that name (`gpu.intel.com/i915` is only an example; no part of jellyscale reads it), then add the component to your storage overlay's `kustomization.yaml`:
+**Helm.** Enable GPU requests and set the resource name your cluster's device plugin advertises:
+
+```yaml
+worker:
+  gpu:
+    enabled: true
+    resourceName: gpu.intel.com/i915 # Intel VAAPI (driver included in linux/amd64 image)
+    count: 1
+```
+
+Vendor examples: `gpu.intel.com/i915` (Intel VAAPI, included in the `linux/amd64` image), `amd.com/gpu` (requires image rebuilt with AMD VAAPI driver), `nvidia.com/gpu` (requires image rebuilt with NVIDIA driver).
+
+**Kustomize (homelab Intel, the tested example).** Install a device plugin that advertises your i915 render node, set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to that name (`gpu.intel.com/i915` is only an example; no part of jellyscale reads it), then add the component to your storage overlay's `kustomization.yaml`:
 
 ```yaml
 components:
@@ -22,7 +34,7 @@ The portable parts — device discovery, CPU fallback, pricing and admission —
 
 ## Add workers as viewing grows (optional)
 
-The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on; tested with 2.21.1), then add the opt-in component to your storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](installing.md#deploy) says:
+The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on; tested with 2.21.1), then enable autoscaling in Helm (`autoscaling.enabled: true` in `values.yaml`) or add the opt-in component to your Kustomize storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](installing.md#raw-manifests-kustomize) says:
 
 ```yaml
 components:
@@ -31,7 +43,7 @@ components:
 
 Nothing else in the install changes, and no jellyscale process knows about KEDA: its operator reads the same Postgres the roles use, through a `postgresql` trigger on the worker `ScaledObject`. The query returns one number and no title, viewer or device leaves the database. No extra service, metrics scraper or cloud API is needed, so the same component applies on a homelab, EKS or GKE. Leaving the component out, or a cluster without KEDA, runs exactly as before: KEDA is optional cluster tooling, not a jellyscale dependency.
 
-**KEDA's login and TLS.** KEDA never uses the database owner's secret `jellyscale-db-app`. The component adds a CloudNativePG `DatabaseRole` that makes the login role `jellyscale_scaler`, generates its password into the secret `jellyscale-scaler-password` and caps it at three connections; no credential is written into a manifest. The role reads only the columns the query reads, and writes nothing. The trigger uses `sslmode: verify-full`, so KEDA checks the database's certificate and its `jellyscale-db-rw.jellyscale.svc` name against the CloudNativePG CA. KEDA's `postgresql` scaler has no CA parameter of its own: it hands its connection string to pgx, which reads the CA file named by `PGSSLROOTCERT` in the KEDA operator's own environment. That is how KEDA 2.21.1 and its pgx 5.13 behave; check it again before running another KEDA release. Until both steps below are done the trigger cannot read its number, and `kubectl -n jellyscale describe scaledobject jellyscale-worker` says why.
+**KEDA's login and TLS.** KEDA never uses the database owner's secret `jellyscale-db-app`. The component adds a CloudNativePG `DatabaseRole` that makes the login role `jellyscale_scaler`, generates its password into the secret `jellyscale-scaler-password` and caps it at three connections; no credential is written into a manifest. The role reads only the `worker_scale_demand` view, and writes nothing. The trigger uses `sslmode: verify-full`, so KEDA checks the database's certificate and its `jellyscale-db-rw.jellyscale.svc` name against the CloudNativePG CA. KEDA's `postgresql` scaler has no CA parameter of its own: it hands its connection string to pgx, which reads the CA file named by `PGSSLROOTCERT` in the KEDA operator's own environment. That is how KEDA 2.21.1 and its pgx 5.13 behave; check it again before running another KEDA release. Until both steps below are done the trigger cannot read its number, and `kubectl -n jellyscale describe scaledobject jellyscale-worker` says why.
 
 1. Before applying the component, give the KEDA operator the CA certificate. Copy `ca.crt` alone: `jellyscale-db-ca` also holds `ca.key`, the key that signs the database's certificates, which must not leave the namespace.
 
@@ -59,7 +71,7 @@ Nothing else in the install changes, and no jellyscale process knows about KEDA:
            readOnly: true
    ```
 
-2. After applying the component, grant the role its columns once CloudNativePG has made it. `scaler-grants.sql` grants `CONNECT` on the database, `USAGE` on the `public` schema and `SELECT` on the query's columns of `transcode_nodes`, `transcode_jobs`, `playbacks`, `transcode_viewers`, `spec_generations` and `playback_failures`, and nothing else. It is idempotent; run it again after an upgrade that changes the query. The database owner cannot create roles, which is why the role is CloudNativePG's and this step is yours rather than a migration's.
+2. After applying the component, grant the role read access to `worker_scale_demand` once CloudNativePG has made it. `scaler-grants.sql` grants `CONNECT` on the database, `USAGE` on the `public` schema, and `SELECT` on `worker_scale_demand`, and revokes any direct table or column grants from earlier manifests. It is idempotent; the view is owned by Jellyscale's schema and updated by migrations. The database owner cannot create roles, which is why the role is CloudNativePG's and this step is yours rather than a migration's.
 
    ```sh
    kubectl -n jellyscale wait databaserole/jellyscale-scaler --for=jsonpath='{.status.applied}'=true
@@ -68,25 +80,28 @@ Nothing else in the install changes, and no jellyscale process knows about KEDA:
      -- psql -v ON_ERROR_STOP=1 -d jellyscale < deploy/kustomize/components/autoscaling/scaler-grants.sql
    ```
 
+   When installing from the published Helm chart, `scaler-grants.sql` is bundled in the chart and printed in the post-install notes.
+
+   **Upgrading an existing autoscaler.** Upgrade Jellyscale first so the `worker_scale_demand` view exists (the migration grants `SELECT` on it automatically when `jellyscale_scaler` already exists). Then apply the updated `ScaledObject` and re-run `scaler-grants.sql` above to revoke direct table and column grants from the earlier manifest. Rolling back to an earlier release's inline query requires re-applying that release's `scaler-grants.sql`.
+
 What is left to you:
 
 - `PGSSLROOTCERT` applies to every `postgresql` trigger in that KEDA install that names no CA of its own. On a KEDA shared with other databases, put all their CAs in the one file, or give this trigger a full `connection` string with its own `sslrootcert` in a secret you compose from the generated password.
 - The copy in `keda` is yours to refresh. CloudNativePG renews its CA 7 days before the end of its 90-day validity; once the CA in the copy expires, KEDA stops trusting the database until you copy `ca.crt` again. A long-lived CA of your own in the cluster's `spec.certificates` avoids that.
-- A query that reads a new column fails with `permission denied` until `scaler-grants.sql` from that release has run.
 - The generated password never changes: with no `password.duration`, CloudNativePG 1.31 generates it once. If it leaks, `kubectl -n jellyscale annotate databaserole jellyscale-scaler cnpg.io/rotatePassword=true` has CloudNativePG generate a new one; then `kubectl -n keda rollout restart deployment/keda-operator`, since KEDA 2.21.1 does not watch the secret and reads it again only when it builds the trigger anew.
 
-**The signal.** The query in `deploy/kustomize/components/autoscaling/scaledobject.yaml` returns the number of workers wanted: the two warm replicas plus one for each worker's worth of demand, which is read in reference cores:
+**The signal.** The `worker_scale_demand` view (queried by `deploy/kustomize/components/autoscaling/scaledobject.yaml`) returns the number of workers wanted: the two warm replicas plus one for each worker's worth of demand, which is read in reference cores:
 
 - the stored cost of queued jobs in `transcode_jobs` within the queue's 6-second window and of running jobs whose lease lives — the figure behind [`jellyscale_transcode_queue_cores`](metrics.md) plus the room admitted jobs occupy, so scale-down cannot take a worker that is still transcoding;
 - a playback that waits: a report found its made film spent (`playbacks.spent_at`, of the span now running) and a segment ask of it was noted held in the last 15 seconds (`playbacks.held_at`). An end needs the same mark, so the signal rises before one. It does not while the made location fails to answer (`playbacks.store_failing_since`) or a store-caused job (`transcode_jobs.slow_cause = 'store'`) runs for the viewer or ended in the last 20 seconds, since more workers do not mend that;
 - a machine-caused fall-behind record (`spec_generations.slow_cause = 'machine'`), never a store-caused one;
 - a refused Play (`playback_failures`) whose reason is `machines-busy` or `machines-too-slow` — cores, memory, scratch or copy-bound capacity.
 
-A fall-behind warning asks for nothing: `playbacks.behind_warned_at` only remembers that a stall was warned about, and the scaler may not read it (a resumed playback warned with 46 s already made ahead added a worker here before). Nor does a held ask beside film that stays ahead of the viewer: a player that buffers ahead holds asks while it plays well. Genuine shortfall — the made film spent and the conversion still behind — shows first as the waiting playback above, and after the end as the machine-caused record above, with the slow job's own running cost while it runs.
+A fall-behind warning asks for nothing: `playbacks.behind_warned_at` only remembers that a stall was warned about, and the view does not read it. Nor does a held ask beside film that stays ahead of the viewer: a player that buffers ahead holds asks while it plays well. Genuine shortfall — the made film spent and the conversion still behind — shows first as the waiting playback above, and after the end as the machine-caused record above, with the slow job's own running cost while it runs.
 
-Each of the last three asks for one worker's capacity, taken from the live workers' own `transcode_nodes.cores`: the figure admission counts and [`jellyscale_transcode_cores`](metrics.md) reports, which starts from the CPUs a worker was given. A worker given more CPUs is worth more, with no `worker.cores` hand tuning and no cores withheld from a new viewer. With no live worker row the query falls back to the reference install's 4 CPUs, so it still answers while workers start. The reasons are a fixed vocabulary: a slow made location, a viewer's cap, a database outage, `cannot-convert-now` and every other viewer or network health cause adds nothing, so the signal is meant to ask for capacity where the machines, not the made location or the viewer, are the bottleneck. That is intent, not a guarantee: repeated refusals and a too-slow job that cannot be shared can still ask for more workers. Queued work is read in the queue's 6-second window, running work while its lease lives, a waiting playback while its ask was noted held in the last 15 seconds (about the HPA's sync period, and a viewer who waits is noted every few seconds), and the other terms in a 60-second window, so demand that ends decays and the HPA scales back down. This is a scaling signal, not a capacity promise: it says nothing about how many streams one worker holds.
+Each of the last three asks for one worker's capacity, taken from the live workers' own `transcode_nodes.cores`: the figure admission counts and [`jellyscale_transcode_cores`](metrics.md) reports, which starts from the CPUs a worker was given. A worker given more CPUs is worth more, with no `worker.cores` hand tuning and no cores withheld from a new viewer. With no live worker row the view falls back to the reference install's 4 CPUs, so it still answers while workers start. The reasons are a fixed vocabulary: a slow made location, a viewer's cap, a database outage, `cannot-convert-now` and every other viewer or network health cause adds nothing, so the signal is meant to ask for capacity where the machines, not the made location or the viewer, are the bottleneck. That is intent, not a guarantee: repeated refusals and a too-slow job that cannot be shared can still ask for more workers. Queued work is read in the queue's 6-second window, running work while its lease lives, a waiting playback while its ask was noted held in the last 15 seconds (about the HPA's sync period, and a viewer who waits is noted every few seconds), and the other terms in a 60-second window, so demand that ends decays and the HPA scales back down. This is a scaling signal, not a capacity promise: it says nothing about how many streams one worker holds.
 
-`targetQueryValue: 1` makes the query's value the HPA's desired replica count (the trigger's `metricType: AverageValue` is what makes that independent of how many replicas run now), and `minReplicaCount: 2` keeps the warm spare and is what prevents scale-to-zero: KEDA's activation threshold is ignored when `minReplicaCount` is set. Scale-up has no stabilization delay and scale-down has a five-minute one, one pod per minute. A new pod cannot be scheduled and ready inside the 20-second fall-behind window; the warm spare and the slow scale-down are the headroom that protects active playbacks, and the autoscaler replaces that spare after demand grew. Scale-to-zero and node autoscaling are out of scope: a new worker stays Pending until its node has the CPUs the manifest asks for, which is the cluster's own concern.
+`targetQueryValue: 1` makes the view's value the HPA's desired replica count (the trigger's `metricType: AverageValue` is what makes that independent of how many replicas run now), and `minReplicaCount: 2` keeps the warm spare and is what prevents scale-to-zero: KEDA's activation threshold is ignored when `minReplicaCount` is set. Scale-up has no stabilization delay and scale-down has a five-minute one, one pod per minute. A new pod cannot be scheduled and ready inside the 20-second fall-behind window; the warm spare and the slow scale-down are the headroom that protects active playbacks, and the autoscaler replaces that spare after demand grew. Scale-to-zero and node autoscaling are out of scope: a new worker stays Pending until its node has the CPUs the manifest asks for, which is the cluster's own concern.
 
 **Limits, measured and inferred.** These limits were measured on one disposable, single-node cluster driven with synthetic 4K HDR films, not proved on every cluster; the p50/p95 times below are inferred from the HPA's sync phase rather than measured over a full phase distribution.
 

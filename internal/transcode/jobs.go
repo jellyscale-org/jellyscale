@@ -90,12 +90,15 @@ type Jobs struct {
 
 }
 
-// jobKindMuxed is the rendition kind produced by combined audio and video jobs.
-const jobKindMuxed = "muxed"
+// Rendition kinds stored in transcode_jobs.kind.
+const (
+	jobKindMuxed = playback.RenditionMuxed
+	jobKindAudio = playback.RenditionAudio
+)
 
 // knownJobKinds lists the transcode_jobs.kind values this build understands
 // and may claim.
-var knownJobKinds = []string{jobKindMuxed}
+var knownJobKinds = []string{jobKindMuxed, jobKindAudio}
 
 // knownJobKind reports whether this build understands and may claim kind.
 func knownJobKind(kind string) bool {
@@ -104,7 +107,9 @@ func knownJobKind(kind string) bool {
 
 // jobKindOf returns the transcode_jobs.kind value for spec.
 func jobKindOf(spec playback.Spec) string {
-	_ = spec
+	if spec.AudioOnly {
+		return jobKindAudio
+	}
 	return jobKindMuxed
 }
 
@@ -821,6 +826,25 @@ func (j *Jobs) StopTx(ctx context.Context, tx pgx.Tx, userID, playSessionID, dev
 	return stopViewer(ctx, tx, userID, playSessionID, deviceID, item)
 }
 
+// StopSpecTx marks only playSessionID's viewing of specHash stopped inside tx
+// and cancels queued or running non-prepare jobs for that spec if no other
+// viewer watches them.
+func (j *Jobs) StopSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHash string) error {
+	if playSessionID == "" || specHash == "" {
+		return nil
+	}
+	playSessionID = strings.ToLower(playSessionID)
+	if _, err := tx.Exec(ctx, `UPDATE transcode_viewers SET stopped = true
+		WHERE play_session_id = $1 AND spec_hash = $2 AND NOT stopped`, playSessionID, specHash); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now()
+		WHERE state IN ('queued', 'running') AND NOT j.prepare AND j.spec_hash = $1
+			AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
+				AND (j.helper OR v.job_id IN (j.id, 0)))`, specHash)
+	return err
+}
+
 type stopQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -1192,7 +1216,16 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 // capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
 func capOf(spec playback.Spec) (capJob, error) {
 	memory, scratch, err := spec.Price()
-	job := capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch}
+	job := capJob{
+		Cost:    spec.Cost(),
+		Copy:    spec.Copy,
+		Audio:   spec.AudioOnly,
+		Whole:   spec.Recode != "" || spec.AudioOnly,
+		Spec:    spec.Hash(),
+		Kind:    jobKindOf(spec),
+		Memory:  memory,
+		Scratch: scratch,
+	}
 	job.applySpec(spec)
 	return job, err
 }

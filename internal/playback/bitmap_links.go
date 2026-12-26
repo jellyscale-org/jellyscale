@@ -41,7 +41,7 @@ func (service *Service) bitmapStream(link Link, trackID string) (int, error) {
 	if _, _, _, ok := collection.ParseTrackID(trackID); !ok {
 		return 0, TrackNotFound
 	}
-	if link.Plan.Revision < planRevision {
+	if link.Plan.Revision < bitmapPlanRevision {
 		return 0, NotOffered
 	}
 	if !slices.Contains(link.Plan.SubtitleTracks, trackID) {

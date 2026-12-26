@@ -30,6 +30,7 @@ Seven domains and one edge. A domain owns its data: only its package writes it. 
 - The operator's purge of a removed person (`people.Purge`) is handed Playback's `ForgetPersonIn`, which deletes the person's playbacks and calls Place (`ForgetIn`) and Making (`ForgetPersonIn`) in the same transaction. People never calls Playback.
 - Place calls Collection for the IDs a title answers to after joins, and, for a set of IDs in one call, each one's kept title, whether it is listed, an episode's show, season and order, and the next listed regular episode with when it was first listed; it reads no Collection table itself.
 - Finding (`ContinueWatching`) calls Place (`place.ContinueWatching`) for a viewer's Continue watching, passing only `viewer.ProfileID`. Passing viewer access so a page is filtered before it is cut is not built yet; any future access work is a separate issue.
+- Finding's personal collections call People (`ActingProfile`, `LockActingProfile`, `CleanName`) so every read and write acts for the device's current acting profile (never a profile id from a request) and refuses a signed-out device; `people.Purge` removes a profile's collections via foreign-key cascade.
 - Between processes, only through Postgres and the stores. No process calls another, and there is no event bus.
 
 ## Words

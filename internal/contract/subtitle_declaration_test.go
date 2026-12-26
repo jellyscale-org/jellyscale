@@ -82,4 +82,51 @@ func TestIdentityListsTheSubtitleDeclarationWithTheOperationsThatServeIt(t *test
 			t.Errorf("identity does not list %s", id)
 		}
 	}
+	if fields := version.OptionalFields["startPlayback"]; !slices.Contains(fields, "device.file.subtitlesByContainer") {
+		t.Errorf("identity lists %v for startPlayback, want device.file.subtitlesByContainer among them", fields)
+	}
+}
+
+func TestSubtitlesByContainerAndSubtitleRetryAfterPublished(t *testing.T) {
+	_, document := publishedContract(t)
+
+	// DeviceStatement.file.subtitlesByContainer is an optional map of string arrays.
+	fileProps := at(t, document, "components", "schemas", "DeviceStatement", "properties", "file", "properties")
+	byContainer, ok := fileProps.(map[string]any)["subtitlesByContainer"].(map[string]any)
+	if !ok {
+		t.Fatalf("DeviceStatement.file.subtitlesByContainer missing: %+v", fileProps)
+	}
+	addl, _ := byContainer["additionalProperties"].(map[string]any)
+	items, _ := addl["items"].(map[string]any)
+	if byContainer["type"] != "object" || addl["type"] != "array" || items["type"] != "string" {
+		t.Errorf("subtitlesByContainer schema = %+v, want object mapping to array of strings", byContainer)
+	}
+
+	// getPlaybackSubtitle 503 response documents Retry-After integer header.
+	retryAfter := at(t, document, "paths", "/api/stream/{version}/playbacks/{link}/subtitles/selected.vtt", "get", "responses", "503", "headers", "Retry-After", "schema", "type")
+	if retryAfter != "integer" {
+		t.Errorf("getPlaybackSubtitle 503 Retry-After schema.type = %v, want integer", retryAfter)
+	}
+
+	// Published file-mixed-bitmap-subtitles example shows one in-file picture track and one bitmap-cues track.
+	exampleRaw := at(t, document, "paths", "/api/{version}/playbacks", "post", "responses", "201", "content", "application/json", "examples", "file-mixed-bitmap-subtitles", "value")
+	example, _ := exampleRaw.(map[string]any)
+	if example["delivery"] != "file" {
+		t.Fatalf("file-mixed-bitmap-subtitles delivery = %v, want file", example["delivery"])
+	}
+	subs, _ := example["subtitles"].([]any)
+	if len(subs) != 2 {
+		t.Fatalf("file-mixed-bitmap-subtitles subtitles len = %d, want 2", len(subs))
+	}
+	first, _ := subs[0].(map[string]any)
+	second, _ := subs[1].(map[string]any)
+	if first["delivery"] != "in-file" || first["fileOrder"] != float64(0) {
+		t.Errorf("first subtitle = %+v, want in-file with fileOrder 0", first)
+	}
+	if second["delivery"] != "bitmap-cues" || second["fileOrder"] != nil || second["link"] == "" {
+		t.Errorf("second subtitle = %+v, want bitmap-cues with null fileOrder and manifest link", second)
+	}
+	if err := checkPicks(example); err != nil {
+		t.Errorf("file-mixed-bitmap-subtitles failed checkPicks: %v", err)
+	}
 }

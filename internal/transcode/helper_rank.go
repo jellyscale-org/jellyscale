@@ -221,14 +221,17 @@ func displace(nodes []capNode, jobs []capJob, wanted capJob, barred map[string]b
 }
 
 // claimsBefore says whether a worker looks at job a before job b: a viewer's job before any helper, a
-// helper before a prepared rendition, and a helper whose viewers have the least film ahead before the
-// rest. Equals stay in the order they were queued.
+// muxed viewer job before an independent audio job, a helper before a prepared rendition, and a helper
+// whose viewers have the least film ahead before the rest. Equals stay in the order they were queued.
 func claimsBefore(a, b capJob) bool {
 	if a.Helper != b.Helper {
 		return !a.Helper
 	}
 	if a.Prepare != b.Prepare {
 		return !a.Prepare
+	}
+	if !a.Helper && a.Audio != b.Audio {
+		return !a.Audio
 	}
 	return a.Ahead < b.Ahead
 }

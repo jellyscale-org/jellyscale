@@ -313,3 +313,62 @@ func TestAMoveWithinAFifthOfTheFigureLastLoggedIsNotLogged(t *testing.T) {
 		t.Fatalf("a move of 17%% is logged: %v", got)
 	}
 }
+
+// A rate-limited updateStart = true stays pending until the next allowed write,
+// so start_cores is never dropped when a later publishCapacity call runs with
+// updateStart = false (even when figure and class_cores are unchanged).
+func TestRateLimitedUpdateStartIsPublishedOnNextWrite(t *testing.T) {
+	r := newRig(t, nil)
+	var w *Worker
+	r.worker(t, func(worker *Worker) {
+		w = worker
+		worker.Cores = 0
+		worker.Slots = 0
+		worker.Heartbeat = time.Hour
+		worker.Kernel = &fakeKernel{cpus: 4, bound: boundCPUSet, probe: 0.8}
+		worker.CapacityWriteEvery = time.Minute
+	})
+	ctx := t.Context()
+	t0 := time.Now().Add(-2 * time.Minute)
+	w.capacity.mu.Lock()
+	w.capacity.wroteAt = t0
+	w.capacity.held = w.capacity.estimator.Figure()
+	w.capacity.heldClasses = w.classFigures()
+	w.capacity.mu.Unlock()
+	r.exec(t, "UPDATE transcode_nodes SET start_cores = 2.0, cores = 2.0 WHERE id = $1", w.ID)
+
+	// Inside CapacityWriteEvery, updateStart=true is deferred rather than dropped.
+	w.capacity.estimator.start = 3.5
+	w.publishCapacityWith(ctx, t0.Add(30*time.Second), true)
+	var startAfterThrottled float64
+	if err := r.pool.QueryRow(ctx, "SELECT start_cores::float8 FROM transcode_nodes WHERE id = $1", w.ID).Scan(&startAfterThrottled); err != nil {
+		t.Fatal(err)
+	}
+	if startAfterThrottled != 2.0 {
+		t.Fatalf("throttled write updated start_cores to %v, want 2.0", startAfterThrottled)
+	}
+
+	// Once CapacityWriteEvery has elapsed, publishCapacity (updateStart=false)
+	// still flushes the deferred start_cores update even though figure/classes
+	// did not change.
+	w.publishCapacity(ctx, t0.Add(time.Minute))
+	var startAfterFlush float64
+	if err := r.pool.QueryRow(ctx, "SELECT start_cores::float8 FROM transcode_nodes WHERE id = $1", w.ID).Scan(&startAfterFlush); err != nil {
+		t.Fatal(err)
+	}
+	if startAfterFlush != 3.5 {
+		t.Fatalf("start_cores after next write = %v, want 3.5", startAfterFlush)
+	}
+
+	// A successful write clears pendingStart so subsequent false writes do not
+	// re-apply it.
+	r.exec(t, "UPDATE transcode_nodes SET start_cores = 1.0 WHERE id = $1", w.ID)
+	w.publishCapacity(ctx, t0.Add(2*time.Minute))
+	var startAfterClear float64
+	if err := r.pool.QueryRow(ctx, "SELECT start_cores::float8 FROM transcode_nodes WHERE id = $1", w.ID).Scan(&startAfterClear); err != nil {
+		t.Fatal(err)
+	}
+	if startAfterClear != 1.0 {
+		t.Fatalf("start_cores after pendingStart should be cleared = %v, want 1.0", startAfterClear)
+	}
+}

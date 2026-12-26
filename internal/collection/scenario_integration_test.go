@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,12 +21,33 @@ import (
 type op func(*scenario)
 
 // scenario is one run of steps against a rig. ids remembers the title IDs the
-// steps name, by label, and the report lines may use them as {label}.
+// steps name, by label, and the report lines may use them as {label}. lastScan
+// is the scan whose report notes the scenario's report assertions read.
 type scenario struct {
-	t      *testing.T
-	deploy *rig
-	worker *servertest.Process
-	ids    map[string]string
+	t        *testing.T
+	deploy   *rig
+	worker   *servertest.Process
+	ids      map[string]string
+	lastScan int64
+}
+
+var finishedIDLine = regexp.MustCompile(`(?m)^Scan ([0-9]+) finished: `)
+
+func lastFinishedID(process *servertest.Process) int64 {
+	found := finishedIDLine.FindAllStringSubmatch(process.Out().String(), -1)
+	if len(found) == 0 {
+		return 0
+	}
+	id, _ := strconv.ParseInt(found[len(found)-1][1], 10, 64)
+	return id
+}
+
+func (scene *scenario) reportLines() []string {
+	scene.t.Helper()
+	if scene.lastScan > 0 {
+		return scene.deploy.reportNotes(scene.lastScan)
+	}
+	return scene.deploy.report()
 }
 
 // runSteps runs steps in order against deploy.
@@ -38,12 +60,15 @@ func runSteps(t *testing.T, deploy *rig, steps ...op) {
 }
 
 // startWorker migrates the database and starts the worker, which scans at its
-// start. It waits for that first scan, so the steps after it see its result.
+// start. It waits for that first scan and for readers to settle, so later file
+// edits cannot race checks of rows from the start scan.
 func startWorker() op {
 	return func(scene *scenario) {
 		scene.deploy.migrate()
 		scene.worker = scene.deploy.worker()
 		scene.deploy.awaitFinished(scene.worker, 1)
+		scene.lastScan = lastFinishedID(scene.worker)
+		scene.deploy.awaitReadersAtRest()
 	}
 }
 
@@ -87,9 +112,25 @@ func remount(name string) op {
 	}
 }
 
-// scanNow asks for a scan, with the names of gone locations, and waits for it.
+// scanNow asks for a scan, with the names of gone locations, waits for that
+// exact scan to finish, and waits for readers to settle before later steps.
 func scanNow(gone ...string) op {
-	return func(scene *scenario) { scene.deploy.scan(scene.worker, gone...) }
+	return func(scene *scenario) {
+		id := scene.deploy.requestScan(gone...)
+		scene.deploy.awaitScan(scene.worker, id)
+		scene.lastScan = id
+		scene.deploy.awaitReadersAtRest()
+	}
+}
+
+// scanWithoutReaders asks for a scan and waits for that exact scan to finish,
+// without waiting for readers to check every row it added.
+func scanWithoutReaders(gone ...string) op {
+	return func(scene *scenario) {
+		id := scene.deploy.requestScan(gone...)
+		scene.deploy.awaitScan(scene.worker, id)
+		scene.lastScan = id
+	}
 }
 
 // undeclare takes a location out of the configuration and starts a worker that
@@ -100,6 +141,8 @@ func undeclare(name string) op {
 		scene.deploy.undeclare(name)
 		scene.worker = scene.deploy.worker()
 		scene.deploy.awaitFinished(scene.worker, 1)
+		scene.lastScan = lastFinishedID(scene.worker)
+		scene.deploy.awaitReadersAtRest()
 	}
 }
 
@@ -241,7 +284,7 @@ func expectFilmNames(want ...string) op {
 func expectLinePattern(pattern *regexp.Regexp) op {
 	return func(scene *scenario) {
 		scene.t.Helper()
-		report := scene.deploy.report()
+		report := scene.reportLines()
 		if !slices.ContainsFunc(report, pattern.MatchString) {
 			scene.t.Errorf("the report has no line matching %s. Its lines:\n%s", pattern, strings.Join(report, "\n"))
 		}
@@ -253,7 +296,7 @@ func expectLineCount(prefix string, want int) op {
 	return func(scene *scenario) {
 		scene.t.Helper()
 		count := 0
-		for _, line := range scene.deploy.report() {
+		for _, line := range scene.reportLines() {
 			if strings.HasPrefix(line, prefix) {
 				count++
 			}
@@ -343,13 +386,14 @@ func expectDuplicateLine(show string, season, episodeNumber int, keyA, keyB stri
 		regexp.QuoteMeta(show), season, episodeNumber))
 	return func(scene *scenario) {
 		scene.t.Helper()
-		for _, line := range scene.deploy.report() {
+		report := scene.reportLines()
+		for _, line := range report {
 			found := pattern.FindStringSubmatch(line)
 			if found != nil && slices.Equal(sortedPair(found[1], found[2]), sortedPair(keyA, keyB)) {
 				return
 			}
 		}
-		scene.t.Errorf("the report has no duplicate line for %s %d:%d between %q and %q. Its lines:\n%s", show, season, episodeNumber, keyA, keyB, strings.Join(scene.deploy.report(), "\n"))
+		scene.t.Errorf("the report has no duplicate line for %s %d:%d between %q and %q. Its lines:\n%s", show, season, episodeNumber, keyA, keyB, strings.Join(report, "\n"))
 	}
 }
 
@@ -434,7 +478,7 @@ func dropSQL(drop string) op {
 func expectLines(templates ...string) op {
 	return func(scene *scenario) {
 		scene.t.Helper()
-		report := scene.deploy.report()
+		report := scene.reportLines()
 		for _, template := range templates {
 			line := expand(template, scene.ids)
 			if !slices.Contains(report, line) {
@@ -448,9 +492,10 @@ func expectLines(templates ...string) op {
 func expectNoLine(pattern *regexp.Regexp) op {
 	return func(scene *scenario) {
 		scene.t.Helper()
-		for _, line := range scene.deploy.report() {
+		report := scene.reportLines()
+		for _, line := range report {
 			if pattern.MatchString(line) {
-				scene.t.Errorf("the report has the line %q, which must not be there. Its lines:\n%s", line, strings.Join(scene.deploy.report(), "\n"))
+				scene.t.Errorf("the report has the line %q, which must not be there. Its lines:\n%s", line, strings.Join(report, "\n"))
 			}
 		}
 	}
