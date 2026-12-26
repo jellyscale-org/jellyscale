@@ -57,8 +57,8 @@ spec:
             - name: JELLYSCALE_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ $dbSecret }}
-                  key: {{ .Values.database.passwordKey }}
+                  name: {{ $dbSecret | quote }}
+                  key: {{ .Values.database.passwordKey | quote }}
             {{- include "jellyscale.s3Env" . | nindent 12 }}
           # The socket opens before Postgres does, so a TCP probe passes too early.
           # Until the role is ready, /api answers 503; a ready stream answers 404
@@ -98,9 +98,9 @@ spec:
         {{- if $dbCASecret }}
         - name: db-ca
           secret:
-            secretName: {{ $dbCASecret }}
+            secretName: {{ $dbCASecret | quote }}
             items:
-              - key: {{ .Values.database.caKey }}
+              - key: {{ .Values.database.caKey | quote }}
                 path: ca.crt
         {{- end }}
         - name: tmp

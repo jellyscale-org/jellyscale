@@ -22,6 +22,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/actions/release-image/**
+      - deploy/**
       - tools/release/**
       - Dockerfile
       - mise.toml
@@ -261,6 +262,20 @@ jobs:
           version: ${{ steps.plan.outputs.version }}
           commit: ${{ steps.plan.outputs.commit }}
 
+      # The record names COMMIT, so the tag must not have moved while the image built.
+      # Check before pushing the chart or creating the GitHub Release so a failed
+      # check leaves no orphan published chart.
+      - name: Refuse a tag that moved during the build
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+        run: |
+          tagged=$(git ls-remote origin "refs/tags/$TAG^{}" "refs/tags/$TAG" | tail -n 1 | cut -f1)
+          if [ "$tagged" != "$COMMIT" ]; then
+            echo "::error::$TAG points to '$tagged' now, not to the $COMMIT the image was built from"
+            exit 1
+          fi
+
       - name: Package and push OCI Helm chart
         env:
           GH_TOKEN: ${{ github.token }}
@@ -283,17 +298,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          COMMIT: ${{ steps.plan.outputs.commit }}
           VERSION: ${{ steps.plan.outputs.version }}
           FILES: ${{ steps.release.outputs.directory }}
           NOTES: ${{ steps.release.outputs.summary }}
         run: |
-          # The record names COMMIT, so the tag must not have moved while the image built.
-          tagged=$(git ls-remote origin "refs/tags/$TAG^{}" "refs/tags/$TAG" | tail -n 1 | cut -f1)
-          if [ "$tagged" != "$COMMIT" ]; then
-            echo "::error::$TAG points to '$tagged' now, not to the $COMMIT the image was built from"
-            exit 1
-          fi
           flags=()
           case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$TAG" "$FILES/release.json" "$FILES/image-index.json" "$FILES/contract.json" "$FILES/SHA256SUMS" \

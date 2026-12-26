@@ -70,7 +70,7 @@ data:
     location.made.path = {{ .Values.storage.filesystem.made.path }}
     made.location = made
     {{- if .Values.storage.filesystem.made.budget }}
-    made.budget = {{ .Values.storage.filesystem.made.budget }}
+    made.budget = {{ include "jellyscale.scalar" .Values.storage.filesystem.made.budget }}
     {{- end }}
     {{- else }}
     location.films.kind = s3
@@ -92,9 +92,9 @@ data:
     {{- end }}
     made.location = made
     {{- if .Values.storage.s3.made.budget }}
-    made.budget = {{ .Values.storage.s3.made.budget }}
+    made.budget = {{ include "jellyscale.scalar" .Values.storage.s3.made.budget }}
     {{- end }}
     {{- end }}
     {{- range $key := keys .Values.extraConfig | sortAlpha }}
-    {{ $key }} = {{ index $.Values.extraConfig $key }}
+    {{ $key }} = {{ include "jellyscale.scalar" (index $.Values.extraConfig $key) }}
     {{- end }}

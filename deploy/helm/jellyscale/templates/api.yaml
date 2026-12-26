@@ -57,18 +57,18 @@ spec:
             - name: JELLYSCALE_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ $dbSecret }}
-                  key: {{ .Values.database.passwordKey }}
+                  name: {{ $dbSecret | quote }}
+                  key: {{ .Values.database.passwordKey | quote }}
             - name: JELLYSCALE_IDENTITY_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.identity.existingSecret }}
-                  key: {{ .Values.identity.clientSecretKey }}
+                  name: {{ .Values.identity.existingSecret | quote }}
+                  key: {{ .Values.identity.clientSecretKey | quote }}
             - name: JELLYSCALE_IDENTITY_SEAL_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.identity.existingSecret }}
-                  key: {{ .Values.identity.sealKeyKey }}
+                  name: {{ .Values.identity.existingSecret | quote }}
+                  key: {{ .Values.identity.sealKeyKey | quote }}
           # GET /api answers 503 until the role is ready; liveness stays off the database.
           readinessProbe:
             httpGet:
@@ -102,9 +102,9 @@ spec:
         {{- if $dbCASecret }}
         - name: db-ca
           secret:
-            secretName: {{ $dbCASecret }}
+            secretName: {{ $dbCASecret | quote }}
             items:
-              - key: {{ .Values.database.caKey }}
+              - key: {{ .Values.database.caKey | quote }}
                 path: ca.crt
         {{- end }}
         - name: tmp

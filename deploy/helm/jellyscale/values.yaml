@@ -223,12 +223,14 @@ autoscaling:
   scaleDownStabilizationWindowSeconds: 300
   scaleDownPodsPerMinute: 1
   databaseRole:
-    # Creates a CNPG DatabaseRole when database.cnpg.enabled is also true.
+    # Creates a CNPG DatabaseRole (jellyscale_scaler) when database.cnpg.enabled is also true.
     create: true
-    name: jellyscale_scaler
     connectionLimit: 3
   # Defaults to <fullname>-scaler-password.
   existingSecret: ""
   passwordKey: password
-  # Defaults to <databaseHost>.<Release.Namespace>.svc.
+  # Defaults to <fullname>-db-rw.<Release.Namespace>.svc for bundled CNPG, or
+  # database.host as-is for external Postgres.
   databaseHost: ""
+  # Defaults to database.tls when set, otherwise verify-full.
+  sslmode: ""

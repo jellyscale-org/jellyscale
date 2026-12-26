@@ -214,17 +214,69 @@ jobs:
           helm lint deploy/helm/jellyscale --set autoscaling.enabled=true
           helm lint deploy/helm/jellyscale --set storage.mode=s3 --set worker.gpu.enabled=true --set autoscaling.enabled=true --set metrics.networkPolicy.enabled=true
           helm lint deploy/helm/jellyscale --set database.cnpg.enabled=false --set database.host=postgres.example.svc --set database.existingSecret=postgres-secret
-      - name: Render templates with external Postgres
-        run: |
-          helm template jellyscale deploy/helm/jellyscale \
-            --namespace jellyscale \
-            --set database.cnpg.enabled=false \
-            --set database.host=postgres.example.svc \
-            --set database.existingSecret=postgres-secret > /dev/null
-      - name: Check Helm vs Kustomize drift
+      - name: Render edge cases and verify invariants
         run: |
           python3 -c "import yaml"
-          python3 deploy/check-chart-drift.py
+          python3 - <<'PY'
+          import subprocess, tempfile, yaml
+
+          def render(release, ns, values):
+              with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+                  yaml.safe_dump(values, f)
+                  f.flush()
+                  out = subprocess.check_output(
+                      ["helm", "template", release, "deploy/helm/jellyscale", "-n", ns, "-f", f.name],
+                      text=True,
+                  )
+              return [d for d in yaml.safe_load_all(out) if d]
+
+          # Large whole numbers stay plain integers; floats and strings stay untouched.
+          docs = render("jellyscale", "jellyscale", {
+              "storage": {"mode": "filesystem", "filesystem": {"made": {"budget": 1048576}}},
+              "extraConfig": {"people.profileLimit": 10000000, "worker.cores": 2.5, "custom.str": "1048576"},
+          })
+          conf = [d for d in docs if d["kind"] == "ConfigMap"][0]["data"]["jellyscale.conf"]
+          for want in ("made.budget = 1048576", "people.profileLimit = 10000000", "worker.cores = 2.5", "custom.str = 1048576"):
+              assert want in conf, f"missing {want!r} in:\n{conf}"
+
+          # CNPG Cluster carries helm.sh/resource-policy: keep.
+          cluster = [d for d in docs if d["kind"] == "Cluster"][0]
+          assert cluster["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+
+          # External Postgres + autoscaling omits worker replicas, keeps host, follows database.tls.
+          ext = render("jellyscale", "jellyscale", {
+              "database": {"cnpg": {"enabled": False}, "host": "pg.example.org", "existingSecret": "pg-secret", "tls": "disable"},
+              "autoscaling": {"enabled": True},
+          })
+          assert not any(d["kind"] == "Cluster" for d in ext)
+          worker = [d for d in ext if d["kind"] == "Deployment" and d["metadata"]["name"] == "jellyscale-worker"][0]
+          assert "replicas" not in worker["spec"], "worker spec.replicas must be omitted when autoscaling.enabled"
+          so = [d for d in ext if d["kind"] == "ScaledObject"][0]
+          meta = so["spec"]["triggers"][0]["metadata"]
+          assert meta["host"] == "pg.example.org", meta
+          assert meta["sslmode"] == "disable", meta
+          assert meta["userName"] == "jellyscale_scaler", meta
+
+          # Two releases in one namespace have distinct Service and NetworkPolicy selectors.
+          a = render("main", "tv", {"metrics": {"networkPolicy": {"enabled": True}}})
+          b = render("staging", "tv", {"metrics": {"networkPolicy": {"enabled": True}}})
+          sel_a = {d["metadata"]["name"]: d["spec"]["selector"] for d in a if d["kind"] == "Service"}
+          sel_b = {d["metadata"]["name"]: d["spec"]["selector"] for d in b if d["kind"] == "Service"}
+          assert all(v["app.kubernetes.io/instance"] == "main" for v in sel_a.values())
+          assert all(v["app.kubernetes.io/instance"] == "staging" for v in sel_b.values())
+
+          # Numeric secret names and wildcard ingress hosts render valid quoted YAML strings.
+          quoted = render("jellyscale", "jellyscale", {
+              "ingress": {"host": "*.example.org", "tls": {"secretName": "12345"}},
+              "identity": {"existingSecret": "67890"},
+          })
+          ing = [d for d in quoted if d["kind"] == "Ingress"][0]
+          assert ing["spec"]["rules"][0]["host"] == "*.example.org"
+          assert ing["spec"]["tls"][0]["secretName"] == "12345"
+          print("ok: chart render invariants passed")
+          PY
+      - name: Check Helm vs Kustomize drift
+        run: python3 deploy/check-chart-drift.py
 
   lint-and-unit:
     # Skipped for a change of documents only, which reports as passed; run whenever the changes

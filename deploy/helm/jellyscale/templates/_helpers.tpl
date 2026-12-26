@@ -21,14 +21,28 @@
 
 {{- define "jellyscale.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "jellyscale.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "jellyscale.labels" -}}
 {{ include "jellyscale.selectorLabels" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ include "jellyscale.chart" . }}
+{{- end -}}
+
+{{- define "jellyscale.scalar" -}}
+{{- if kindIs "float64" . -}}
+  {{- if eq . (floor .) -}}
+    {{- printf "%.0f" . -}}
+  {{- else -}}
+    {{- . -}}
+  {{- end -}}
+{{- else if or (kindIs "int" .) (kindIs "int64" .) -}}
+  {{- printf "%d" . -}}
+{{- else -}}
+  {{- . -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "jellyscale.image" -}}
@@ -92,9 +106,15 @@ helm.sh/chart: {{ include "jellyscale.chart" . }}
 {{- define "jellyscale.scalerDatabaseHost" -}}
 {{- if .Values.autoscaling.databaseHost -}}
 {{- .Values.autoscaling.databaseHost -}}
+{{- else if and .Values.database.cnpg.enabled (not .Values.database.host) -}}
+{{- printf "%s-db-rw.%s.svc" (include "jellyscale.fullname" .) .Release.Namespace -}}
 {{- else -}}
-{{- printf "%s.%s.svc" (include "jellyscale.databaseHost" .) .Release.Namespace -}}
+{{- include "jellyscale.databaseHost" . -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "jellyscale.scalerSSLMode" -}}
+{{- default (default "verify-full" .Values.database.tls) .Values.autoscaling.sslmode -}}
 {{- end -}}
 
 {{- define "jellyscale.podSecurityContext" -}}
@@ -126,23 +146,23 @@ prometheus.io/port: {{ .Values.metrics.port | quote }}
 - name: JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.storage.s3.films.existingSecret }}
-      key: {{ .Values.storage.s3.films.accessKeyIdKey }}
+      name: {{ .Values.storage.s3.films.existingSecret | quote }}
+      key: {{ .Values.storage.s3.films.accessKeyIdKey | quote }}
 - name: JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.storage.s3.films.existingSecret }}
-      key: {{ .Values.storage.s3.films.secretAccessKeyKey }}
+      name: {{ .Values.storage.s3.films.existingSecret | quote }}
+      key: {{ .Values.storage.s3.films.secretAccessKeyKey | quote }}
 - name: JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.storage.s3.made.existingSecret }}
-      key: {{ .Values.storage.s3.made.accessKeyIdKey }}
+      name: {{ .Values.storage.s3.made.existingSecret | quote }}
+      key: {{ .Values.storage.s3.made.accessKeyIdKey | quote }}
 - name: JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.storage.s3.made.existingSecret }}
-      key: {{ .Values.storage.s3.made.secretAccessKeyKey }}
+      name: {{ .Values.storage.s3.made.existingSecret | quote }}
+      key: {{ .Values.storage.s3.made.secretAccessKeyKey | quote }}
 {{- end -}}
 {{- end -}}
 
@@ -160,10 +180,10 @@ prometheus.io/port: {{ .Values.metrics.port | quote }}
 {{- if eq .Values.storage.mode "filesystem" -}}
 - name: films
   persistentVolumeClaim:
-    claimName: {{ include "jellyscale.filmsClaimName" . }}
+    claimName: {{ include "jellyscale.filmsClaimName" . | quote }}
     readOnly: true
 - name: made
   persistentVolumeClaim:
-    claimName: {{ include "jellyscale.madeClaimName" . }}
+    claimName: {{ include "jellyscale.madeClaimName" . | quote }}
 {{- end -}}
 {{- end -}}

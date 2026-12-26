@@ -30,6 +30,7 @@ HELM_ONLY_LABELS = {
     "helm.sh/chart",
 }
 HELM_ONLY_POD_ANNOTATIONS = {"checksum/config"}
+HELM_ONLY_CLUSTER_ANNOTATIONS = {"helm.sh/resource-policy": "keep"}
 OVERLAY_KINDS_MISSING_BASE_NAME_LABEL = {
     "ConfigMap",
     "PersistentVolumeClaim",
@@ -159,6 +160,11 @@ def sort_by_name(items: Any) -> Any:
     return items
 
 
+def strip_instance_label(mapping: Any) -> None:
+    if isinstance(mapping, dict) and mapping.get("app.kubernetes.io/instance") == "jellyscale":
+        mapping.pop("app.kubernetes.io/instance", None)
+
+
 def normalize_doc(doc: dict[str, Any]) -> dict[str, Any]:
     kind = doc.get("kind", "")
     metadata = doc.get("metadata", {})
@@ -176,18 +182,38 @@ def normalize_doc(doc: dict[str, Any]) -> dict[str, Any]:
             if not labels:
                 metadata.pop("labels", None)
         annotations = metadata.get("annotations")
-        if isinstance(annotations, dict) and not annotations:
-            metadata.pop("annotations", None)
+        if isinstance(annotations, dict):
+            if kind == "Cluster":
+                for key, expected in HELM_ONLY_CLUSTER_ANNOTATIONS.items():
+                    if annotations.get(key) == expected:
+                        annotations.pop(key, None)
+            if not annotations:
+                metadata.pop("annotations", None)
 
     if kind == "ConfigMap":
         data = doc.get("data")
         if isinstance(data, dict) and isinstance(data.get("jellyscale.conf"), str):
             data["jellyscale.conf"] = "\n".join(normalize_conf(data["jellyscale.conf"]))
 
+    if kind == "Service":
+        strip_instance_label(doc.get("spec", {}).get("selector"))
+
+    if kind == "NetworkPolicy":
+        ps = doc.get("spec", {}).get("podSelector", {})
+        ml = ps.get("matchLabels")
+        if isinstance(ml, dict):
+            strip_instance_label(ml)
+            if ml.get("app.kubernetes.io/name") == "jellyscale":
+                ml.pop("app.kubernetes.io/name", None)
+            if not ml:
+                ps.pop("matchLabels", None)
+
     if kind == "Deployment":
+        strip_instance_label(doc.get("spec", {}).get("selector", {}).get("matchLabels"))
         template = doc.get("spec", {}).get("template", {})
         tmeta = template.get("metadata", {})
         if isinstance(tmeta, dict):
+            strip_instance_label(tmeta.get("labels"))
             tann = tmeta.get("annotations")
             if isinstance(tann, dict):
                 for key in HELM_ONLY_POD_ANNOTATIONS:
@@ -261,9 +287,46 @@ def check_scaler_sql() -> list[str]:
     return []
 
 
+def check_network_policy() -> list[str]:
+    raw_path = REPO_ROOT / "deploy" / "networkpolicy-metrics.yaml"
+    raw_docs = parse_docs(raw_path.read_text(encoding="utf-8"))
+    helm_yaml = run(
+        [
+            "helm",
+            "template",
+            "jellyscale",
+            str(CHART_DIR),
+            "--namespace",
+            "jellyscale",
+            "--show-only",
+            "templates/networkpolicy-metrics.yaml",
+            "--set",
+            "metrics.networkPolicy.enabled=true",
+        ]
+    )
+    helm_docs = parse_docs(helm_yaml)
+    diffs: list[str] = []
+    for key in sorted(set(raw_docs.keys()) | set(helm_docs.keys())):
+        label = f"{key[0]}/{key[1]}/{key[2]}"
+        if key not in raw_docs:
+            diffs.append(f"  + {label}: present only in helm")
+        elif key not in helm_docs:
+            diffs.append(f"  - {label}: present only in deploy/networkpolicy-metrics.yaml")
+        else:
+            item_diffs: list[str] = []
+            diff_values(raw_docs[key], helm_docs[key], "", item_diffs)
+            for d in item_diffs:
+                diffs.append(f"  ~ {label} {d}")
+    if diffs:
+        return ["networkpolicy-metrics.yaml drifted:\n" + "\n".join(diffs)]
+    print(f"ok: networkpolicy-metrics ({len(raw_docs)} resources match)")
+    return []
+
+
 def main() -> int:
     failures: list[str] = []
     failures.extend(check_scaler_sql())
+    failures.extend(check_network_policy())
 
     for scenario in SCENARIOS:
         name = scenario["name"]

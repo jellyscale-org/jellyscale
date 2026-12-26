@@ -103,12 +103,19 @@ Sign in with a client (such as Octave Web), open Films and Shows, and confirm an
 Database migrations are forward-only, and `minimum_revision` is checked only at pod startup. Stop **all** replicas (`api`, `worker`, `stream`) before upgrading so an upgraded `api` pod never migrates Postgres under running old pods:
 
 ```sh
+# If KEDA autoscaling is enabled, pause it first so it does not restart old workers:
+kubectl -n jellyscale annotate scaledobject jellyscale-worker autoscaling.keda.sh/paused-replicas=0
+
 kubectl -n jellyscale scale deployment/jellyscale-api deployment/jellyscale-worker deployment/jellyscale-stream --replicas=0
 kubectl -n jellyscale wait --for=delete pod -l app.kubernetes.io/name=jellyscale --timeout=5m
 helm upgrade jellyscale oci://ghcr.io/jellyscale-org/charts/jellyscale \
   --version <new-version> \
   --namespace jellyscale \
   -f values.yaml
+
+# If KEDA autoscaling is enabled, resume it after the upgrade:
+kubectl -n jellyscale annotate scaledobject jellyscale-worker autoscaling.keda.sh/paused-replicas-
+
 kubectl -n jellyscale wait cluster/jellyscale-db --for=condition=Ready --timeout=10m
 for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
 ```
@@ -123,6 +130,8 @@ Back up first if you may want to restore ([backup-restore-and-removal.md](backup
 helm uninstall jellyscale --namespace jellyscale
 kubectl delete namespace jellyscale
 ```
+
+`helm uninstall` keeps the bundled CloudNativePG `Cluster` (`jellyscale-db`) and its volume because of `helm.sh/resource-policy: keep` (switching `database.cnpg.enabled: false` keeps it too). Deleting the namespace removes it, or delete `cluster/jellyscale-db` explicitly if keeping the namespace.
 
 If your storage class uses `persistentVolumeReclaimPolicy: Retain`, delete only the released database and made volumes — **never delete `jellyscale-films`**:
 
@@ -144,7 +153,7 @@ kubectl patch pv jellyscale-films --type json -p '[{"op":"remove","path":"/spec/
 1. Copy `deploy/kustomize/` and replace placeholders (`grep -rnE 'example|your-client-id|0000000000000000' deploy/kustomize`) in `base/ingress.yaml`, your overlay's `jellyscale.conf`, and `kustomization.yaml` (image `newName` and pinned `digest`).
 2. Create the same namespace and secrets listed above.
 3. Apply: `kubectl apply -k deploy/kustomize/overlays/filesystem` (or `overlays/s3`).
-4. Upgrade by scaling `api`, `worker`, and `stream` to `0`, updating `digest`, and re-applying `kubectl apply -k`.
+4. Upgrade by scaling `api`, `worker`, and `stream` to `0` (if KEDA autoscaling is enabled, annotate `scaledobject/jellyscale-worker` with `autoscaling.keda.sh/paused-replicas=0` first and remove it with `autoscaling.keda.sh/paused-replicas-` after), updating `digest`, and re-applying `kubectl apply -k`.
 5. Remove with `kubectl delete -k deploy/kustomize/overlays/filesystem` (or `overlays/s3`) and `kubectl delete namespace jellyscale`.
 
 Optional GPU decode and KEDA worker autoscaling components are documented in [scaling-and-gpu.md](scaling-and-gpu.md).

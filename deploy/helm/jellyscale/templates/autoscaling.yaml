@@ -11,7 +11,7 @@ metadata:
 spec:
   cluster:
     name: {{ $fullname }}-db
-  name: {{ .Values.autoscaling.databaseRole.name }}
+  name: jellyscale_scaler
   login: true
   connectionLimit: {{ .Values.autoscaling.databaseRole.connectionLimit }}
   password:
@@ -27,8 +27,8 @@ metadata:
 spec:
   secretTargetRef:
     - parameter: password
-      name: {{ $scalerSecret }}
-      key: {{ .Values.autoscaling.passwordKey }}
+      name: {{ $scalerSecret | quote }}
+      key: {{ .Values.autoscaling.passwordKey | quote }}
 ---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
@@ -58,11 +58,11 @@ spec:
       authenticationRef:
         name: {{ $fullname }}-worker-scale
       metadata:
-        host: {{ include "jellyscale.scalerDatabaseHost" . }}
+        host: {{ include "jellyscale.scalerDatabaseHost" . | quote }}
         port: {{ .Values.database.port | quote }}
-        userName: {{ .Values.autoscaling.databaseRole.name }}
-        dbName: {{ .Values.database.name }}
-        sslmode: verify-full
+        userName: jellyscale_scaler
+        dbName: {{ .Values.database.name | quote }}
+        sslmode: {{ include "jellyscale.scalerSSLMode" . }}
         query: "SELECT desired_workers FROM worker_scale_demand"
         targetQueryValue: "1"
 {{- end }}

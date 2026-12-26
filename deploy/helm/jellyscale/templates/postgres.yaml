@@ -5,6 +5,9 @@ metadata:
   name: {{ include "jellyscale.fullname" . }}-db
   labels:
     {{- include "jellyscale.labels" . | nindent 4 }}
+  annotations:
+    # Prevent helm uninstall or disabling database.cnpg.enabled from pruning the database and PVC.
+    helm.sh/resource-policy: keep
 spec:
   instances: {{ .Values.database.cnpg.instances }}
   imageName: {{ .Values.database.cnpg.imageName }}

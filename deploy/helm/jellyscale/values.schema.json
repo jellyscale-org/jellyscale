@@ -123,7 +123,11 @@
         "maxReplicaCount": { "type": "integer", "minimum": 1 },
         "scaleUpStabilizationWindowSeconds": { "type": "integer", "minimum": 0 },
         "scaleDownStabilizationWindowSeconds": { "type": "integer", "minimum": 0 },
-        "scaleDownPodsPerMinute": { "type": "integer", "minimum": 1 }
+        "scaleDownPodsPerMinute": { "type": "integer", "minimum": 1 },
+        "sslmode": {
+          "type": "string",
+          "enum": ["", "verify-full", "disable"]
+        }
       }
     }
   }

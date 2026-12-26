@@ -10,7 +10,7 @@ spec:
   accessModes:
     {{- toYaml .Values.storage.filesystem.films.accessModes | nindent 4 }}
   storageClassName: {{ .Values.storage.filesystem.films.storageClassName | quote }}
-  volumeName: {{ default (printf "%s-films" (include "jellyscale.fullname" .)) .Values.storage.filesystem.films.volumeName }}
+  volumeName: {{ default (printf "%s-films" (include "jellyscale.fullname" .)) .Values.storage.filesystem.films.volumeName | quote }}
   resources:
     requests:
       storage: {{ .Values.storage.filesystem.films.size }}
