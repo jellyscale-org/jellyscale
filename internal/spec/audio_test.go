@@ -316,7 +316,9 @@ func TestAudioLayoutIdentityCompatibilityAndSeparation(t *testing.T) {
 		}
 	}
 
-	// A copied video with matching regular boundaries and origin 0 shares the exact same hash.
+	// A copied video anchored explicitly at 0 ticks does NOT collide with an
+	// unpinned-origin re-encode (nil means probe first video frame), and does
+	// share with a re-encode explicitly pinned to origin 0.
 	regCopySrc := baseSource
 	regCopySrc.Keyframes = []int64{0, 4 * ticksPerSecond, 8 * ticksPerSecond, 12 * ticksPerSecond, 16 * ticksPerSecond}
 	regCopySrc.VideoEnd = duration
@@ -329,8 +331,65 @@ func TestAudioLayoutIdentityCompatibilityAndSeparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if regCopyAudio.Hash() != h264CPU.Hash() {
-		t.Fatalf("regular copied-video audio hash %s != regular re-encode audio hash %s", regCopyAudio.Hash(), h264CPU.Hash())
+	if regCopyAudio.AudioOriginTicks == nil || *regCopyAudio.AudioOriginTicks != 0 {
+		t.Fatalf("regCopyAudio.AudioOriginTicks = %v, want non-nil pointer to 0", regCopyAudio.AudioOriginTicks)
+	}
+	if h264CPU.AudioOriginTicks != nil {
+		t.Fatalf("unpinned re-encode AudioOriginTicks = %v, want nil", h264CPU.AudioOriginTicks)
+	}
+	if regCopyAudio.Hash() == h264CPU.Hash() {
+		t.Fatalf("explicit zero-origin copy collided with unpinned-origin re-encode hash %s", h264CPU.Hash())
+	}
+	zero := int64(0)
+	explicitZeroReencode, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		OriginTicks:  &zero,
+	}, baseSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicitZeroReencode.Hash() != regCopyAudio.Hash() {
+		t.Fatalf("explicit zero-origin re-encode hash %s != zero-origin copy hash %s", explicitZeroReencode.Hash(), regCopyAudio.Hash())
+	}
+	if h264CPU.WithAudioLayout(EncodedLayout(duration), 0).Hash() != regCopyAudio.Hash() {
+		t.Fatalf("WithAudioLayout(reg, 0) hash != zero-origin copy hash %s", regCopyAudio.Hash())
+	}
+	// JSON round-trip preserves nil (unpinned) vs non-nil 0 (explicit zero origin).
+	for name, tc := range map[string]struct {
+		spec       Spec
+		wantKey    bool
+		wantOrigin int64
+	}{
+		"unpinned nil":  {spec: h264CPU, wantKey: false},
+		"explicit zero": {spec: regCopyAudio, wantKey: true, wantOrigin: 0},
+	} {
+		data, err := json.Marshal(tc.spec)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", name, err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(data, &obj); err != nil {
+			t.Fatalf("%s unmarshal map: %v", name, err)
+		}
+		_, hasKey := obj["AudioOriginTicks"]
+		if hasKey != tc.wantKey {
+			t.Errorf("%s JSON hasKey=%v, want %v (%s)", name, hasKey, tc.wantKey, data)
+		}
+		var decoded Spec
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("%s unmarshal spec: %v", name, err)
+		}
+		if decoded.Hash() != tc.spec.Hash() {
+			t.Errorf("%s round-trip hash %s != original %s", name, decoded.Hash(), tc.spec.Hash())
+		}
+		if tc.wantKey && (decoded.AudioOriginTicks == nil || *decoded.AudioOriginTicks != tc.wantOrigin) {
+			t.Errorf("%s round-trip AudioOriginTicks=%v, want %d", name, decoded.AudioOriginTicks, tc.wantOrigin)
+		}
+		if !tc.wantKey && decoded.AudioOriginTicks != nil {
+			t.Errorf("%s round-trip AudioOriginTicks=%v, want nil", name, decoded.AudioOriginTicks)
+		}
 	}
 
 	// Irregular copied-video layout vs regular re-encode grid produce distinct hashes.
@@ -372,7 +431,10 @@ func TestAudioLayoutIdentityCompatibilityAndSeparation(t *testing.T) {
 	shiftedReg := h264CPU.WithAudioLayout(EncodedLayout(duration), lateOrigin)
 	shiftedReg2 := h264CPU.WithAudioLayout(EncodedLayout(duration), lateOrigin+10_000)
 	if shiftedReg.Hash() == h264CPU.Hash() {
-		t.Fatalf("shifted timeline origin collided with zero origin hash %s", h264CPU.Hash())
+		t.Fatalf("shifted timeline origin collided with unpinned origin hash %s", h264CPU.Hash())
+	}
+	if shiftedReg.Hash() == regCopyAudio.Hash() {
+		t.Fatalf("shifted timeline origin collided with explicit zero origin hash %s", regCopyAudio.Hash())
 	}
 	if shiftedReg2.Hash() == shiftedReg.Hash() {
 		t.Fatalf("distinct non-zero timeline origins collided on hash %s", shiftedReg.Hash())
@@ -392,8 +454,8 @@ func TestAudioLayoutIdentityCompatibilityAndSeparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lateCopyAudio.AudioOriginTicks != lateOrigin {
-		t.Fatalf("lateCopyAudio.AudioOriginTicks = %d, want %d", lateCopyAudio.AudioOriginTicks, lateOrigin)
+	if lateCopyAudio.AudioOriginTicks == nil || *lateCopyAudio.AudioOriginTicks != lateOrigin {
+		t.Fatalf("lateCopyAudio.AudioOriginTicks = %v, want %d", lateCopyAudio.AudioOriginTicks, lateOrigin)
 	}
 	if lateCopyAudio.Hash() == irrAudio.Hash() {
 		t.Fatalf("late-origin irregular copy collided with zero-origin irregular copy hash %s", irrAudio.Hash())
@@ -406,19 +468,36 @@ func TestAudioLayoutIdentityCompatibilityAndSeparation(t *testing.T) {
 		t.Fatalf("unpinned audio spec collided with layout-pinned hash %s", h264CPU.Hash())
 	}
 
-	// CopyLayout fails clearly when keyframes are missing or OriginTicks disagrees.
+	// CopyLayout fails clearly when keyframes are missing or OriginTicks disagrees (including explicit 0).
 	if _, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true}, baseSource); err == nil {
 		t.Fatal("expected error when CopyLayout is requested without keyframes")
 	}
-	if _, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true, OriginTicks: 123}, lateCopySrc); err == nil {
+	badOrigin := int64(123)
+	if _, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true, OriginTicks: &badOrigin}, lateCopySrc); err == nil {
 		t.Fatal("expected error when OriginTicks disagrees with first keyframe")
+	}
+	if _, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true, OriginTicks: &zero}, lateCopySrc); err == nil {
+		t.Fatal("expected error when explicit zero OriginTicks disagrees with non-zero first keyframe")
+	}
+
+	// Mutating the caller's OriginTicks pointer does not mutate the returned Spec.
+	callerOrigin := int64(5_000_000)
+	pinned, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, OriginTicks: &callerOrigin}, baseSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedHash := pinned.Hash()
+	callerOrigin = 9_999_999
+	if pinned.Hash() != pinnedHash {
+		t.Fatalf("mutating caller OriginTicks pointer changed spec hash from %s to %s", pinnedHash, pinned.Hash())
 	}
 
 	// Muxed Spec.Hash() ignores AudioLayout and AudioOriginTicks and omits them from JSON.
 	muxedBase := Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}
 	muxedWithFields := muxedBase
+	latePtr := int64(lateOrigin)
 	muxedWithFields.AudioLayout = h264CPU.AudioLayout
-	muxedWithFields.AudioOriginTicks = lateOrigin
+	muxedWithFields.AudioOriginTicks = &latePtr
 	if muxedWithFields.Hash() != muxedBase.Hash() {
 		t.Fatalf("muxed hash changed when audio layout fields were set: %s vs %s", muxedWithFields.Hash(), muxedBase.Hash())
 	}

@@ -455,3 +455,139 @@ func TestAudioLayoutSeekHandoffClaimGuardAndFallbackSafety(t *testing.T) {
 		t.Fatalf("stale AudioLayout job unexpectedly stored segment 0")
 	}
 }
+
+// A regular copied-video layout explicitly anchored at origin 0 and an unpinned
+// regular re-encode (whose worker probes filmStart) share identical relative
+// boundaries but must not collide when their effective origins differ.
+func TestAudioLayoutZeroOriginVsProbedStartSeparation(t *testing.T) {
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+
+	mediaDir := t.TempDir()
+	const filmName = "late_video_regular.mkv"
+	filmPath := filepath.Join(mediaDir, filmName)
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-itsoffset", "0.500", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=12",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12.5",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
+		"-c:a", "pcm_s16le", filmPath)
+
+	info, err := os.Stat(filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := library.ProbeInput(ctx, filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readingRaw, err := json.Marshal(probe.Reading())
+	if err != nil {
+		t.Fatal(err)
+	}
+	films := store.NewPosix(mediaDir)
+	stat, err := films.Stat(ctx, filmName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const durationTicks = 12 * ticksPerSecond
+	keyframes := []int64{0, 4 * ticksPerSecond, 8 * ticksPerSecond}
+	seq := time.Now().UnixNano() % 1_000_000_000_000
+	itemID := fmt.Sprintf("00000000-0000-0000-4000-%012d", seq)
+	srcID := fmt.Sprintf("00000000-0000-0000-5000-%012d", seq)
+	readingID := fmt.Sprintf("00000000-0000-0000-6000-%012d", seq)
+	r.exec(t, `INSERT INTO items (id) VALUES ($1::uuid)`, itemID)
+	r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, object_etag, location, size, state)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 'films', $5, 'present')`, srcID, itemID, filmName, stat.ETag, info.Size())
+	r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, length_ms, start_ms, keyframes, video_end, keyframe_state)
+		VALUES ($1::uuid, 'video', $2::uuid, $3, 'read', 'mkv', $4::jsonb, $5, 0, $6, $7, 'read')`,
+		readingID, srcID, stat.ETag, string(readingRaw), durationTicks/10_000, keyframes, durationTicks)
+	r.exec(t, `UPDATE media_sources SET reading_id = $2::uuid, checked_token = object_etag WHERE id = $1::uuid`, srcID, readingID)
+
+	src := playback.Source{
+		ID:           strings.ReplaceAll(srcID, "-", ""),
+		ETag:         stat.ETag,
+		RunTimeTicks: durationTicks,
+		Streams:      probe.Reading().Streams(),
+		Keyframes:    keyframes,
+		VideoEnd:     durationTicks,
+	}
+	reencodeProbed, err := playback.NewAudioSpec(strings.ReplaceAll(itemID, "-", ""), playback.AudioParams{
+		SourceID:     src.ID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+	}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyZero, err := playback.NewAudioSpec(strings.ReplaceAll(itemID, "-", ""), playback.AudioParams{
+		SourceID:     src.ID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reencodeProbed.AudioLayout != copyZero.AudioLayout {
+		t.Fatalf("expected identical relative layout fingerprints: %s vs %s", reencodeProbed.AudioLayout, copyZero.AudioLayout)
+	}
+	if reencodeProbed.Hash() == copyZero.Hash() {
+		t.Fatalf("unpinned re-encode and explicit zero-origin copy collided on hash %s", copyZero.Hash())
+	}
+
+	videoStart, _, err := filmStart(ctx, filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if videoStart < 0.4 {
+		t.Fatalf("expected late video start near 0.5s, got %.3fs", videoStart)
+	}
+
+	segs := store.NewPosix(t.TempDir())
+	w := newLayoutAudioWorker(t, r, "w1", films, segs)
+
+	copyID, state, errText := runQueuedAudioJobAt(t, r, w, copyZero, psid(1), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("copyZero audio job failed: state=%q err=%v", state, errText)
+	}
+	reencID, state, errText := runQueuedAudioJobAt(t, r, w, reencodeProbed, psid(2), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("reencodeProbed audio job failed: state=%q err=%v", state, errText)
+	}
+	if copyID == reencID {
+		t.Fatalf("expected distinct job rows for explicit zero origin vs probed origin, both got %d", copyID)
+	}
+
+	// Confirm Postgres jsonb preserved explicit 0 vs omitted origin.
+	var hasCopyOrigin, hasReencOrigin bool
+	if err := r.pool.QueryRow(ctx, `SELECT spec ? 'AudioOriginTicks' FROM transcode_jobs WHERE id = $1`, copyID).Scan(&hasCopyOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT spec ? 'AudioOriginTicks' FROM transcode_jobs WHERE id = $1`, reencID).Scan(&hasReencOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCopyOrigin || hasReencOrigin {
+		t.Fatalf("spec jsonb AudioOriginTicks presence: copy=%v reencode=%v, want true/false", hasCopyOrigin, hasReencOrigin)
+	}
+
+	// copyZero must stay anchored at 0.0s (not overridden by filmStart=0.5s).
+	copyPTS := firstPacketPTS(t, fetchStoredPiece(t, ctx, segs, copyZero.Hash(), -1), fetchStoredPiece(t, ctx, segs, copyZero.Hash(), 1))
+	zeroBoundary := int64(tsOffset)*audioRate + 4*audioRate
+	if copyPTS < zeroBoundary || copyPTS >= zeroBoundary+1024 {
+		t.Fatalf("copyZero seg 1 pts %d outside [%d, %d) (origin 0.0s violated)", copyPTS, zeroBoundary, zeroBoundary+1024)
+	}
+
+	// reencodeProbed must be anchored at probed filmStart (~0.5s, not 0.0s).
+	reencPTS := firstPacketPTS(t, fetchStoredPiece(t, ctx, segs, reencodeProbed.Hash(), -1), fetchStoredPiece(t, ctx, segs, reencodeProbed.Hash(), 1))
+	probedOriginDTS := int64(tsOffset)*audioRate + int64(math.Round(videoStart*audioRate))
+	probedBoundary := probedOriginDTS + 4*audioRate
+	if reencPTS < probedBoundary || reencPTS >= probedBoundary+1024 {
+		t.Fatalf("reencodeProbed seg 1 pts %d outside [%d, %d) (probed origin %.3fs violated)", reencPTS, probedBoundary, probedBoundary+1024, videoStart)
+	}
+	if copyPTS == reencPTS {
+		t.Fatalf("zero-origin copy and probed-origin re-encode produced identical seg 1 pts %d", copyPTS)
+	}
+}

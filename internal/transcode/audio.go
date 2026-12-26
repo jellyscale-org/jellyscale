@@ -234,45 +234,46 @@ type audioRunResult struct {
 	ffmpegErr   error
 }
 
-// resolveAudioLayout returns the effective segment boundary layout and timeline
-// origin for spec. When spec pins AudioLayout, the worker accepts only a layout
-// whose fingerprint matches it—checking the regular re-encode grid first, then
+// resolveAudioLayout returns the effective segment boundary layout for spec.
+// When spec pins AudioLayout, the worker accepts only a layout whose
+// fingerprint matches it—checking the regular re-encode grid first, then
 // active copied-video keyframes, then dropped keyframes (so a copy-to-recode
 // fallback keeps cutting on its planned boundaries)—and rejects any mismatch
-// rather than writing segments onto the wrong grid.
-func (w *Worker) resolveAudioLayout(ctx context.Context, sourceID string, spec playback.Spec, film playback.Source) (layout playback.Layout, originTicks int64, fromCopy bool, err error) {
+// rather than writing segments onto the wrong grid. Copy layouts additionally
+// require a non-nil AudioOriginTicks matching keyframes[0].
+func (w *Worker) resolveAudioLayout(ctx context.Context, sourceID string, spec playback.Spec, film playback.Source) (playback.Layout, error) {
 	regular := film.Layout(false)
 	if spec.AudioLayout == "" {
-		return regular, spec.AudioOriginTicks, false, nil
+		return regular, nil
 	}
 	if fp := regular.Fingerprint(); fp != "" && fp == spec.AudioLayout {
-		return regular, spec.AudioOriginTicks, false, nil
+		return regular, nil
 	}
-	matchesCopy := func(keyframes []int64, videoEnd int64) (playback.Layout, int64, bool) {
-		if len(keyframes) == 0 {
-			return playback.Layout{}, 0, false
+	matchesCopy := func(keyframes []int64, videoEnd int64) (playback.Layout, bool) {
+		if len(keyframes) == 0 || spec.AudioOriginTicks == nil {
+			return playback.Layout{}, false
 		}
 		l, ok := playback.CopyLayout(keyframes, videoEnd-keyframes[0])
-		if !ok || l.Fingerprint() != spec.AudioLayout || keyframes[0] != spec.AudioOriginTicks {
-			return playback.Layout{}, 0, false
+		if !ok || l.Fingerprint() != spec.AudioLayout || keyframes[0] != *spec.AudioOriginTicks {
+			return playback.Layout{}, false
 		}
-		return l, keyframes[0], true
+		return l, true
 	}
 	keyframes, videoEnd, err := w.Sources.Keyframes(ctx, sourceID)
 	if err != nil && !errors.Is(err, library.ErrUnchecked) {
-		return playback.Layout{}, 0, false, fromPool(err)
+		return playback.Layout{}, fromPool(err)
 	}
-	if l, orig, ok := matchesCopy(keyframes, videoEnd); ok {
-		return l, orig, true, nil
+	if l, ok := matchesCopy(keyframes, videoEnd); ok {
+		return l, nil
 	}
 	dropped, droppedEnd, err := w.Sources.DroppedKeyframes(ctx, sourceID)
 	if err != nil && !errors.Is(err, library.ErrUnchecked) {
-		return playback.Layout{}, 0, false, fromPool(err)
+		return playback.Layout{}, fromPool(err)
 	}
-	if l, orig, ok := matchesCopy(dropped, droppedEnd); ok {
-		return l, orig, true, nil
+	if l, ok := matchesCopy(dropped, droppedEnd); ok {
+		return l, nil
 	}
-	return playback.Layout{}, 0, false, fmt.Errorf("%w: %s", ErrAudioLayoutMismatch, spec.AudioLayout)
+	return playback.Layout{}, fmt.Errorf("%w: %s", ErrAudioLayoutMismatch, spec.AudioLayout)
 }
 
 // encodeAudio produces an independent audio-only rendition aligned to the
@@ -289,7 +290,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	if job.Spec.LengthMs > 0 {
 		film.RunTimeTicks = job.Spec.LengthMs * (ticksPerSecond / 1000)
 	}
-	layout, originTicks, fromCopy, err := w.resolveAudioLayout(ctx, source.ID, job.Spec, film)
+	layout, err := w.resolveAudioLayout(ctx, source.ID, job.Spec, film)
 	if err != nil {
 		return err
 	}
@@ -315,8 +316,8 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	defer closeInput()
 	confined := mediatool.Confined(input, mediatool.FilmFormats)
 	var videoStart float64
-	if fromCopy || job.Spec.AudioOriginTicks != 0 {
-		videoStart = float64(originTicks) / ticksPerSecond
+	if job.Spec.AudioOriginTicks != nil {
+		videoStart = float64(*job.Spec.AudioOriginTicks) / ticksPerSecond
 	} else if videoStart, _, err = filmStart(ctx, input, confined...); err != nil {
 		return err
 	}

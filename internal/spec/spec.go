@@ -160,9 +160,9 @@ type Spec struct {
 	AudioLayout string `json:",omitempty"`
 	// AudioOriginTicks is the explicit timeline origin (in 100 ns ticks from
 	// the source clock) that anchors an AudioOnly rendition when pinned (for
-	// example, keyframes[0] of a copied video). Zero means the source's probed
-	// first video frame.
-	AudioOriginTicks int64 `json:",omitempty"`
+	// example, keyframes[0] of a copied video, including 0). Nil means the
+	// worker probes the source's first video frame.
+	AudioOriginTicks *int64 `json:",omitempty"`
 }
 
 // Per-encoder preset and CRF values for prepared renditions, which no viewer waits on.
