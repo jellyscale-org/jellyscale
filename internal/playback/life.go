@@ -215,7 +215,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var updatedHow []byte
 	audioChanged := false
 	if wasLive && hlsRenditionID != "" {
-		if trackID, rendID, nextHow, changed := applyReportedAudio(plan, deliveredRaw, activeAudioTrack, activeHLSRend, "", hlsRenditionID); changed {
+		if trackID, rendID, nextHow, changed := applyReportedAudio(plan, deliveredRaw, activeAudioTrack, activeHLSRend, hlsRenditionID); changed {
 			activeAudioTrack, activeHLSRend, updatedHow, audioChanged = trackID, rendID, nextHow, true
 		}
 	}

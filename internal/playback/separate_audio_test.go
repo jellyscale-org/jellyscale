@@ -471,15 +471,15 @@ func TestApplyReportedAudio(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Repeating default is a no-op.
-	if _, _, _, changed := applyReportedAudio(planRaw, nil, "", "", "t.0", "t.0.eac3"); changed {
+	if _, _, _, changed := applyReportedAudio(planRaw, nil, "", "", "t.0.eac3"); changed {
 		t.Fatal("reporting initial default should not bump revision")
 	}
 	// Unknown values are ignored safely.
-	if _, _, _, changed := applyReportedAudio(planRaw, nil, "", "", "unknown", "unknown"); changed {
+	if _, _, _, changed := applyReportedAudio(planRaw, nil, "", "", "unknown"); changed {
 		t.Fatal("unknown audio report should be ignored")
 	}
 	// Codec-group switch on same track updates how.sound while preserving how.picture.
-	trackID, rendID, nextRaw, changed := applyReportedAudio(planRaw, nil, "", "", "t.0", "t.0.aac")
+	trackID, rendID, nextRaw, changed := applyReportedAudio(planRaw, nil, "", "", "t.0.aac")
 	if !changed || trackID != "t.0" || rendID != "t.0.aac" {
 		t.Fatalf("got (%q, %q, %v), want (t.0, t.0.aac, true)", trackID, rendID, changed)
 	}
@@ -494,12 +494,12 @@ func TestApplyReportedAudio(t *testing.T) {
 		t.Errorf("how.picture changed: %+v vs %+v", updated.Picture, plan.PlannedHow.Picture)
 	}
 	// Switching to a1 updates selected track.
-	trackID, rendID, _, changed = applyReportedAudio(planRaw, nextRaw, trackID, rendID, "t.1", "t.1.eac3")
+	trackID, rendID, _, changed = applyReportedAudio(planRaw, nextRaw, trackID, rendID, "t.1.eac3")
 	if !changed || trackID != "t.1" || rendID != "t.1.eac3" {
 		t.Fatalf("got (%q, %q, %v), want (t.1, t.1.eac3, true)", trackID, rendID, changed)
 	}
 	// Repeating switched track is idempotent.
-	if _, _, _, changed := applyReportedAudio(planRaw, nextRaw, "t.1", "t.1.eac3", "t.1", "t.1.eac3"); changed {
+	if _, _, _, changed := applyReportedAudio(planRaw, nextRaw, "t.1", "t.1.eac3", "t.1.eac3"); changed {
 		t.Fatal("repeating active track should not bump revision")
 	}
 }

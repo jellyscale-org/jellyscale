@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -443,20 +444,53 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 		selectedAudio = &id
 	} else if trackID, ok := selectedAudioTrackFromPlan(planRaw); ok {
 		selectedAudio = &trackID
+	} else if trackID, ok := service.soleAudioTrackFromReading(ctx, versionID); ok {
+		selectedAudio = &trackID
 	}
 	return PlaybackDelivery{Revision: revision, VersionID: versionID, SelectedAudioTrackID: selectedAudio, How: current}, nil
 }
 
-// applyReportedAudio resolves a client-reported audioTrackId / hlsRenditionId
-// against a separate-audio plan's playable AudioGroups and returns the updated
+// soleAudioTrackFromReading resolves a pre-upgrade playback row's active audio
+// track when its version contains exactly one in-file audio track.
+func (service *Service) soleAudioTrackFromReading(ctx context.Context, versionID string) (string, bool) {
+	if !idShape.MatchString(versionID) {
+		return "", false
+	}
+	var trackList string
+	var readingRaw []byte
+	if err := service.Pool.QueryRow(ctx, `SELECT COALESCE(track_list_id::text, ''), tracks FROM readings WHERE id = $1::uuid`, versionID).Scan(&trackList, &readingRaw); err != nil || trackList == "" || len(readingRaw) == 0 {
+		return "", false
+	}
+	var reading media.Reading
+	if json.Unmarshal(readingRaw, &reading) != nil {
+		return "", false
+	}
+	sole := -1
+	for i, track := range reading.Tracks {
+		if track.Kind != "audio" || track.Beside {
+			continue
+		}
+		if sole >= 0 {
+			return "", false
+		}
+		sole = i
+	}
+	if sole < 0 {
+		return "", false
+	}
+	return trackList + "." + strconv.Itoa(sole), true
+}
+
+// applyReportedAudio resolves a client-reported hlsRenditionId against a
+// separate-audio plan's playable AudioGroups and returns the updated
 // delivered_how JSON when the active audio rendition changed. Unknown values
 // return changed=false without error.
-func applyReportedAudio(planRaw, deliveredRaw []byte, prevTrack, prevRend, reqTrack, reqRend string) (trackID, rendID string, nextHow []byte, changed bool) {
+func applyReportedAudio(planRaw, deliveredRaw []byte, prevTrack, prevRend, reqRend string) (trackID, rendID string, nextHow []byte, changed bool) {
 	var plan Plan
 	if json.Unmarshal(planRaw, &plan) != nil || !plan.SeparateAudio {
 		return "", "", nil, false
 	}
-	member, found := findPlanAudioMember(plan, reqTrack, reqRend)
+	member, found := findPlanAudioMember(plan, "", reqRend)
 	if !found {
 		return "", "", nil, false
 	}
