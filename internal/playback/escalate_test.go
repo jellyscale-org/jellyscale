@@ -293,6 +293,148 @@ func TestStreamMoveCompatibleRejectsMismatchedStartDurationSubtitlesAndLanguages
 	}
 }
 
+func TestSeparateAudioActiveStreamLanguagesAndCompatibility(t *testing.T) {
+	makeCopy := func(langs []string) collection.Copy {
+		tracks := make([]media.Track, len(langs))
+		for i, lang := range langs {
+			tracks[i] = media.Track{Index: i + 1, Kind: "audio", Codec: "eac3", Language: lang, Channels: 6}
+		}
+		return collection.Copy{
+			ID:        "c1",
+			VersionID: "v1",
+			Reading:   media.Reading{Tracks: tracks},
+		}
+	}
+	makePlan := func(langs []string, trackIDs []string) Plan {
+		members := make([]PlanAudioMember, len(trackIDs))
+		streams := map[string]PlanStream{
+			"v": {
+				Spec:          spec.Spec{AudioIndex: -1, Recode: "hevc"},
+				Hash:          "v-hash",
+				ReadingID:     "v1",
+				StreamStartMs: 0,
+				LengthMs:      60_000,
+			},
+		}
+		for i, id := range trackIDs {
+			name := "a" + string(rune('0'+i))
+			langAttr := langs[i]
+			if langAttr == "" {
+				langAttr = "und"
+			}
+			members[i] = PlanAudioMember{
+				Stream:         name,
+				TrackID:        id,
+				HLSRenditionID: id,
+				Language:       langAttr,
+				Default:        i == 0,
+			}
+			streams[name] = PlanStream{
+				Spec:          spec.Spec{AudioIndex: i + 1, AudioOnly: true},
+				Hash:          name + "-hash",
+				ReadingID:     "v1",
+				StreamStartMs: 0,
+				LengthMs:      60_000,
+			}
+		}
+		return Plan{
+			Delivery:      "hls",
+			SeparateAudio: true,
+			CopyID:        "c1",
+			Streams:       streams,
+			AudioGroups:   []PlanAudioGroup{{GroupID: "audio-eac3", Members: members}},
+		}
+	}
+
+	t.Run("tagged default and switched", func(t *testing.T) {
+		copies := []collection.Copy{makeCopy([]string{"eng", "fra"})}
+		plan := makePlan([]string{"eng", "fra"}, []string{"v1.0", "v1.1"})
+		vStream := plan.Streams["v"]
+
+		defLangs := activeStreamLanguages(copies, plan, vStream, "", "")
+		if !defLangs.audioKnown || defLangs.audio != "eng" || defLangs.audioTrackID != "v1.0" || defLangs.audioVersionID != "v1" {
+			t.Fatalf("default tagged langs = %+v, want known=true eng v1.0 v1", defLangs)
+		}
+		swLangs := activeStreamLanguages(copies, plan, vStream, "v1.1", "v1.1")
+		if !swLangs.audioKnown || swLangs.audio != "fra" || swLangs.audioTrackID != "v1.1" || swLangs.audioVersionID != "v1" {
+			t.Fatalf("switched tagged langs = %+v, want known=true fra v1.1 v1", swLangs)
+		}
+
+		sameVer := candidate{
+			version: collection.Version{
+				ID: "v1",
+				Tracks: []collection.Track{
+					{ID: "v1.0", Kind: "audio", Language: "eng"},
+					{ID: "v1.1", Kind: "audio", Language: "fra"},
+				},
+			},
+			conversion: &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v1.1"},
+		}
+		if !streamMoveCompatible(plan, vStream, 60_000, swLangs, sameVer) {
+			t.Error("expected matching switched tagged track to be compatible")
+		}
+		wrongTrack := sameVer
+		wrongTrack.conversion = &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v1.0"}
+		if streamMoveCompatible(plan, vStream, 60_000, swLangs, wrongTrack) {
+			t.Error("expected wrong tagged track to be rejected")
+		}
+		otherVerSameLang := candidate{
+			version: collection.Version{
+				ID: "v2",
+				Tracks: []collection.Track{
+					{ID: "v2.0", Kind: "audio", Language: "fra"},
+				},
+			},
+			conversion: &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v2.0"},
+		}
+		if !streamMoveCompatible(plan, vStream, 60_000, swLangs, otherVerSameLang) {
+			t.Error("expected same-language tagged track on another version to be compatible")
+		}
+	})
+
+	t.Run("untagged tracks stay pinned to exact track id", func(t *testing.T) {
+		copies := []collection.Copy{makeCopy([]string{"", ""})}
+		plan := makePlan([]string{"", ""}, []string{"v1.0", "v1.1"})
+		vStream := plan.Streams["v"]
+
+		swLangs := activeStreamLanguages(copies, plan, vStream, "v1.1", "v1.1")
+		if !swLangs.audioKnown || swLangs.audio != "" || swLangs.audioTrackID != "v1.1" || swLangs.audioVersionID != "v1" {
+			t.Fatalf("switched untagged langs = %+v, want known=true '' v1.1 v1", swLangs)
+		}
+
+		sameTrack := candidate{
+			version: collection.Version{
+				ID: "v1",
+				Tracks: []collection.Track{
+					{ID: "v1.0", Kind: "audio", Language: ""},
+					{ID: "v1.1", Kind: "audio", Language: ""},
+				},
+			},
+			conversion: &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v1.1"},
+		}
+		if !streamMoveCompatible(plan, vStream, 60_000, swLangs, sameTrack) {
+			t.Error("expected exact untagged track v1.1 to be compatible")
+		}
+		wrongTrack := sameTrack
+		wrongTrack.conversion = &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v1.0"}
+		if streamMoveCompatible(plan, vStream, 60_000, swLangs, wrongTrack) {
+			t.Error("expected different untagged track v1.0 to be rejected")
+		}
+		otherVerUntagged := candidate{
+			version: collection.Version{
+				ID: "v2",
+				Tracks: []collection.Track{
+					{ID: "v2.0", Kind: "audio", Language: ""},
+				},
+			},
+			conversion: &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v2.0"},
+		}
+		if streamMoveCompatible(plan, vStream, 60_000, swLangs, otherVerUntagged) {
+			t.Error("expected cross-version untagged track to be rejected")
+		}
+	})
+}
+
 func TestRankEscalationCandidatesPrefersKeptThenHDRThenPreparedThenSize(t *testing.T) {
 	device := Device{
 		Delivery: []string{"hls"},
