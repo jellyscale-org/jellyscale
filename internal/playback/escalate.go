@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,10 +60,66 @@ func nextStreamName(plan Plan) string {
 	}
 }
 
-// escalationAllowed enforces bottleneck rules, anti-oscillation history, and
-// explicit lock boundaries for one candidate during mid-playback escalation.
-// Only HLS deliveries can be switched onto an existing playback's HLS link.
-func escalationAllowed(cand candidate, current PlanStream, versionID string, bottleneck bottleneckKind, esc EscalationContext, blocked map[string]bool) bool {
+// streamMoveCompatible enforces identical streamStartMs, duration, and
+// subtitle links between the active stream and a candidate replacement so an
+// in-session HLS reload never shifts cues or timeline bounds.
+func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationMs int64, esc EscalationContext, cand candidate) bool {
+	if cand.conversion == nil {
+		return false
+	}
+	conv := cand.conversion
+	if conv.streamStartMs != current.StreamStartMs {
+		return false
+	}
+	candDurationMs := candidateDurationMs(conv)
+	if currentDurationMs <= 0 || candDurationMs != currentDurationMs {
+		return false
+	}
+	if (currentPlan.WebVTT == nil) != (cand.webVTT == nil) {
+		return false
+	}
+	if currentPlan.WebVTT != nil && *currentPlan.WebVTT != *cand.webVTT {
+		return false
+	}
+	if currentPlan.Derived != cand.picks.subtitle.Derived {
+		return false
+	}
+	if !maps.Equal(currentPlan.Bitmap, cand.bitmap) {
+		return false
+	}
+	if currentPlan.SubtitleTracks != nil {
+		_, subs := tracksInStream(cand.version, cand.picks, conv.soundID)
+		candSubs := make([]string, len(subs))
+		for i, s := range subs {
+			candSubs[i] = s.TrackID
+		}
+		if !slices.Equal(currentPlan.SubtitleTracks, candSubs) {
+			return false
+		}
+	}
+	return true
+}
+
+func candidateDurationMs(conv *conversion) int64 {
+	if conv == nil {
+		return 0
+	}
+	if conv.lengthMs > 0 {
+		return conv.lengthMs
+	}
+	if conv.layout.Count() > 0 {
+		return conv.layout.End / ticksPerMs
+	}
+	return 0
+}
+
+// escalationAllowed enforces opt-in capability, bottleneck rules,
+// anti-oscillation history, stream timeline/subtitle invariants, and explicit
+// lock boundaries for one candidate during an in-session HLS stream move.
+func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, currentDurationMs int64, versionID string, bottleneck bottleneckKind, esc EscalationContext, blocked map[string]bool) bool {
+	if !esc.Device.supportsStreamMove() {
+		return false
+	}
 	if cand.refusal != "" || cand.conversion == nil {
 		return false
 	}
@@ -70,6 +127,9 @@ func escalationAllowed(cand candidate, current PlanStream, versionID string, bot
 		return false
 	}
 	if esc.VersionID != "" && !strings.EqualFold(cand.version.ID, esc.VersionID) {
+		return false
+	}
+	if !streamMoveCompatible(currentPlan, current, currentDurationMs, esc, cand) {
 		return false
 	}
 	conv := cand.conversion
@@ -140,7 +200,7 @@ func rankEscalationCandidates(device Device, cands []candidate) []int {
 // candidates using Play's own assessment, track-pick, cap, and re-encode gates,
 // enumerating all automatic re-encode options (not just the top one) so
 // previously failed or unsustainable options are skipped cleanly.
-func (service *Service) escalationCandidates(ctx context.Context, who Who, esc EscalationContext, versions []collection.Version, copies []collection.Copy, checking []string, current PlanStream, currentVersionID string, bottleneck bottleneckKind, blocked map[string]bool) ([]candidate, error) {
+func (service *Service) escalationCandidates(ctx context.Context, who Who, esc EscalationContext, versions []collection.Version, copies []collection.Copy, checking []string, currentPlan Plan, current PlanStream, currentDurationMs int64, currentVersionID string, bottleneck bottleneckKind, blocked map[string]bool) ([]candidate, error) {
 	if esc.VersionID != "" {
 		versions = slices.DeleteFunc(slices.Clone(versions), func(v collection.Version) bool {
 			return !strings.EqualFold(v.ID, esc.VersionID)
@@ -168,7 +228,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		if each.copy.ID == "" {
 			continue
 		}
-		if each.conversion != nil && escalationAllowed(each, current, currentVersionID, bottleneck, esc, blocked) {
+		if each.conversion != nil && escalationAllowed(each, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
 			out = append(out, each)
 		} else if each.conversion == nil && each.refusal == "" {
 			// A Direct Play candidate cannot replace an HLS link directly, so
@@ -186,7 +246,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				if hintedCopy.webVTT == nil {
 					hintedCopy.offerWebVTT()
 				}
-				if escalationAllowed(hintedCopy, current, currentVersionID, bottleneck, esc, blocked) {
+				if escalationAllowed(hintedCopy, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
 					out = append(out, hintedCopy)
 				}
 			}
@@ -249,7 +309,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 					if trial.webVTT == nil {
 						trial.offerWebVTT()
 					}
-					if trial.refusal == "" && !seen[plain.made.Hash()] && escalationAllowed(trial, current, currentVersionID, bottleneck, esc, blocked) {
+					if trial.refusal == "" && !seen[plain.made.Hash()] && escalationAllowed(trial, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
 						seen[plain.made.Hash()] = true
 						out = append(out, trial)
 					}
@@ -272,7 +332,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				conv.onDemand = nil
 			}
 			hash := conv.made.Hash()
-			if seen[hash] || !escalationAllowed(trial, current, currentVersionID, bottleneck, esc, blocked) {
+			if seen[hash] || !escalationAllowed(trial, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
 				continue
 			}
 			seen[hash] = true
@@ -293,6 +353,9 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		return false, false, nil
 	}
 	esc := *link.Plan.Escalation
+	if !esc.Device.supportsStreamMove() {
+		return false, false, nil
+	}
 	if esc.RenditionID != nil {
 		return false, true, nil
 	}
@@ -341,8 +404,14 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 	if err != nil {
 		return false, false, err
 	}
+	currentDurationMs := current.LengthMs
+	if currentDurationMs <= 0 && !current.Reencoded {
+		if cut, known, cutErr := service.index(ctx, current); cutErr == nil && known {
+			currentDurationMs = cut.layout.End / ticksPerMs
+		}
+	}
 	who := Who{DeviceID: deviceID, ProfileID: profileID}
-	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, current, currentVersionID, bottleneck, blocked)
+	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, latestPlan, current, currentDurationMs, currentVersionID, bottleneck, blocked)
 	if err != nil {
 		return false, false, err
 	}
@@ -466,6 +535,9 @@ func (service *Service) commitEscalationTx(
 	nextPlan := planOf(chosen, started)
 	nextName := nextStreamName(rec.Plan)
 	newStream := nextPlan.Streams[pictureStream]
+	if newStream.LengthMs <= 0 {
+		newStream.LengthMs = candidateDurationMs(final)
+	}
 
 	// Preserve existing streams (never splice encoders into an existing key)
 	// and keep the original Play decision's PlannedHow and Escalation locks.

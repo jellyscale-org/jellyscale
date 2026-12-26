@@ -826,14 +826,6 @@ func (j *Jobs) StopTx(ctx context.Context, tx pgx.Tx, userID, playSessionID, dev
 	return stopViewer(ctx, tx, userID, playSessionID, deviceID, item)
 }
 
-// Generation returns the current stored generation of hash without registering
-// or reviving a viewer row.
-func (j *Jobs) Generation(ctx context.Context, hash string) (int, error) {
-	var generation int
-	err := j.Pool.QueryRow(ctx, "SELECT "+currentGeneration("$1"), hash).Scan(&generation)
-	return generation, err
-}
-
 // StopSpecTx marks only playSessionID's viewing of specHash stopped inside tx
 // and cancels queued or running non-prepare jobs for that spec if no other
 // viewer watches them.

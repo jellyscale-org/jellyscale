@@ -40,6 +40,9 @@ func (service *Service) StreamPlaylist(ctx context.Context, link Link, name stri
 	if !ok {
 		return "", NotOffered
 	}
+	if name != link.Plan.activeStream() {
+		return "", StreamMoved
+	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
 		return "", err
@@ -70,6 +73,12 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if !ok {
 		return nil, NotOffered
 	}
+	// A retired rendition stream (after an in-session stream move) answers
+	// stream-moved (409) for every request (media segment, init segment, and
+	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
+	if name != link.Plan.activeStream() {
+		return nil, StreamMoved
+	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
 		return nil, err
@@ -77,28 +86,6 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	n, ok := segmentNumber(segment, cut.layout.Count())
 	if !ok {
 		return nil, NotOffered
-	}
-	// A retired rendition stream (after mid-playback escalation) serves only
-	// segments already stored for it; it never splices a new encoder, revives
-	// a stopped viewer row, or queues a fresh job for a failed configuration.
-	if name != link.Plan.activeStream() {
-		generation, err := service.Making.Generation(ctx, stream.Hash)
-		if err != nil {
-			return nil, NotOffered
-		}
-		found, err := service.Making.Stored(ctx, stream.Hash, generation, n)
-		if err != nil {
-			return nil, NotOffered
-		}
-		reading, cancel := context.WithCancel(ctx)
-		if cut.fellBack {
-			found, err = service.withInit(reading, found, stream.Hash, generation, n)
-			if err != nil {
-				cancel()
-				return nil, NotOffered
-			}
-		}
-		return &Segment{StoredSegment: found, cancel: cancel}, nil
 	}
 	start := cut.layout.At(link.PositionMs*ticksPerMs - cut.firstKeyframe)
 	// The viewer is the playback: only its own jobs count as its own, never another playback's of its device.
@@ -248,7 +235,7 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmen
 		}
 		if escalated {
 			service.recordRecovery(recoveryEscalated, link.PlaybackID, noWorkerTook, 0)
-			return WaitAgain
+			return StreamMoved
 		}
 		endCause := noWorkerTook
 		if locked {
@@ -274,7 +261,7 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmen
 			}
 			if escalated {
 				service.recordRecovery(recoveryEscalated, link.PlaybackID, storeSlow, 0)
-				return WaitAgain
+				return StreamMoved
 			}
 			endCause := storeSlow
 			if locked {
@@ -289,7 +276,7 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmen
 			}
 			if escalated {
 				service.recordRecovery(recoveryEscalated, link.PlaybackID, jobFailed, 0)
-				return WaitAgain
+				return StreamMoved
 			}
 			endCause := jobFailed
 			if locked {

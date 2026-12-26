@@ -34,6 +34,16 @@ type HLSCapability struct {
 	Video         []VideoCapability `json:"video"`
 	Audio         []AudioCapability `json:"audio"`
 	SeparateAudio bool              `json:"separateAudio,omitempty"`
+	// StreamMove is true when the player handles HTTP 409 (stream-moved /
+	// reload-playlist) on a retired stream by reloading main.m3u8 and resuming
+	// from its current position.
+	StreamMove bool `json:"streamMove,omitempty"`
+}
+
+// supportsStreamMove says whether the player opted into in-session HLS stream
+// moves (device.hls.streamMove: true).
+func (device Device) supportsStreamMove() bool {
+	return device.HLS != nil && device.HLS.StreamMove
 }
 
 // LinkedSubtitles are the formats a player draws from links: text and picture

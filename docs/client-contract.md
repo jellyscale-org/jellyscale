@@ -46,6 +46,7 @@ Generated documentation of the published contract: every reason, action and oper
 | rendition-unavailable | 422 | choose-another | The server or player cannot deliver the chosen rendition for this version and device. Choose a different rendition; none was substituted. |
 | request-timed-out | 408 | retry | The request took too long to arrive. Try again. |
 | sign-in-ended | 401 | sign-in | The sign-in took too long, was already used, or doesn't match (including any mismatch when finishing a web sign-in). Start it again. |
+| stream-moved | 409 | reload-playlist | The active stream moved to a new rendition. On a media link, HTTP 409 means only that the active stream moved; reload main.m3u8 and resume from the current position. |
 | title-not-found | 404 | reload | No title in the collection has that id. It may have gone: read the list again. |
 | too-busy | 429 | retry | Too many requests are in progress or were sent recently. Try again shortly. |
 | too-many-codes | 429 | retry | Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again. |
@@ -67,6 +68,7 @@ Generated documentation of the published contract: every reason, action and oper
 | choose-another | This can't play now on this device. Offer another rendition, data cap, version or title; the same request keeps failing until the film, the device or the server changes. |
 | play-again | Start the playback again with Play; it starts where the app asks. |
 | reload | What the app holds is out of date. Read it again before acting. |
+| reload-playlist | The active stream moved to a new rendition. Reload main.m3u8 and resume from the current position. |
 | retry | The same request may succeed later. Also what an app does for any action it doesn't know. |
 | sign-in | Start sign-in. |
 | update-app | Update the app. This server won't accept the request as sent. |
@@ -90,8 +92,8 @@ Generated documentation of the published contract: every reason, action and oper
 | getPlaybackDelivery | GET | /api/{version}/playbacks/{playbackId}/delivery | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | getPlaybackFile | GET | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | getPlaybackPlaylist | GET | /api/stream/{version}/playbacks/{link}/main.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| getPlaybackSegment | GET | /api/stream/{version}/playbacks/{link}/{stream}/{segment}.mp4 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| getPlaybackStreamPlaylist | GET | /api/stream/{version}/playbacks/{link}/{stream}/index.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
+| getPlaybackSegment | GET | /api/stream/{version}/playbacks/{link}/{stream}/{segment}.mp4 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
+| getPlaybackStreamPlaylist | GET | /api/stream/{version}/playbacks/{link}/{stream}/index.m3u8 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable | - |
 | getPoster | GET | /api/stream/{version}/pictures/{titleId}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
 | getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
@@ -118,7 +120,7 @@ Generated documentation of the published contract: every reason, action and oper
 | signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed | - |
 | signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | signOutDevice | DELETE | /api/{version}/devices/{id} | signed-in-device | not-signed-in, wrong-origin, device-not-found, version-not-served, unavailable, failed | - |
-| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, account-stream-limit, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, rendition-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.hls.separateAudio, device.cannotPlay.picture, device.cannotPlay.reason, device.subtitles, audioTrackId, subtitleTrackId, renditionId, preferredAudioLanguage, preferredSubtitleLanguage, maxBitrate |
+| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, account-stream-limit, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, rendition-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.hls.separateAudio, device.hls.streamMove, device.cannotPlay.picture, device.cannotPlay.reason, device.subtitles, audioTrackId, subtitleTrackId, renditionId, preferredAudioLanguage, preferredSubtitleLanguage, maxBitrate |
 | startTvSignIn | POST | /api/{version}/tv-sign-ins | anyone-with-address | invalid-request, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
 | webSignIn | GET | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, provider-unavailable, version-not-served, unavailable, failed | proveFor |
 

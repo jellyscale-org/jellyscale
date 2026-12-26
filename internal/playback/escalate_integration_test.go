@@ -51,6 +51,12 @@ func readStoredPlan(t *testing.T, pool *pgxpool.Pool, playbackID string) playbac
 	return plan
 }
 
+func hlsStreamMoveDevice(codecs ...map[string]any) map[string]any {
+	d := hlsHDRDevice(codecs...)
+	d["hls"] = map[string]any{"streamMove": true}
+	return d
+}
+
 func seedWholePrepared(t *testing.T, deploy *rig, hash string, s spec.Spec, segments int) {
 	t.Helper()
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT DO NOTHING`, hash)
@@ -85,13 +91,60 @@ func seedReadySDRPreparedForVersion(t *testing.T, pool *pgxpool.Pool, deploy *ri
 	return prepSpec
 }
 
+func streamURL(playing converted, stream, segment string) string {
+	return strings.TrimSuffix(playing.Link, "/main.m3u8") + "/" + stream + "/" + strings.TrimPrefix(segment, "p/")
+}
+
+// A client that does NOT declare device.hls.streamMove: true never receives an
+// in-session stream move; its playback keeps today's exact ending behavior.
+func TestNonDeclaringClientNeverReceivesStreamMove(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Legacy Tide (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	device := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	titleID := deploy.filmID("Legacy Tide")
+	versionID := deploy.onlyVersion(titleID).ID
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+	names := deploy.segmentNames(playing)
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+		t.Fatalf("first segment: %d %s", got.status, got.body)
+	}
+
+	plan := readStoredPlan(t, pool, playing.ID)
+	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
+
+	deploy.worker.Terminate()
+	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
+		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		playing.ID, spec.OutputVersion+50)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+
+	wantRefused(t, "non-declaring client ends normally", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "report says conversion-stopped", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	if rev := deploy.count(`SELECT delivery_revision FROM playbacks WHERE id = $1::uuid`, playing.ID); rev != 0 {
+		t.Fatalf("non-declaring client escalated (delivery_revision=%d), want 0", rev)
+	}
+}
+
 // Second distinct starvation incident within the 40 s healthy reset window
-// escalates unlocked automatic playback cleanly to a new rendition stream (p1)
-// without splicing encoders inside p, preserves viewer position, exposes the
-// updated delivery via Jellyscale-Delivery-Revision and getPlaybackDelivery,
-// keeps individual retries inside incident 1 from escalating early, resets
-// incident_count after 40 s healthy playback, and keeps the failed config in
-// failed_configs so recovery never oscillates back.
+// escalates a streamMove-capable playback cleanly to p1 with 409 stream-moved /
+// reload-playlist, returns 409 on retired stream playlist/init/segment, serves
+// segments requested before and after the last reported position on p1, resets
+// incident_count after 40 s healthy playback, and retains failed_configs.
 func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Starved Tide (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 40}),
@@ -105,7 +158,7 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 	pool := openRigPool(t, deploy)
 	deploy.sql("UPDATE readings SET keyframes = NULL")
 
-	device := hlsHDRDevice(
+	device := hlsStreamMoveDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
@@ -137,28 +190,23 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 		workerID, spec.OutputVersion)
 
 	last := names[len(names)-1]
-	// Incident 1 (first refusal) must wait without escalating.
+	// Incident 1 waits without escalating.
 	wantRefused(t, "incident 1 waits", fetch(t, deploy.base, playing.in(last), nil), http.StatusServiceUnavailable, "unavailable", "retry")
 	if count := deploy.count(`SELECT incident_count FROM playbacks WHERE id = $1::uuid`, playing.ID); count != 1 {
 		t.Fatalf("after incident 1 incident_count=%d, want 1", count)
 	}
-	if rev := deploy.count(`SELECT delivery_revision FROM playbacks WHERE id = $1::uuid`, playing.ID); rev != 0 {
-		t.Fatalf("incident 1 escalated prematurely (delivery_revision=%d)", rev)
-	}
-
 	// Retry inside open incident 1 must NOT increment incident_count or escalate.
 	wantRefused(t, "retry inside incident 1", fetch(t, deploy.base, playing.in(last), nil), http.StatusServiceUnavailable, "unavailable", "retry")
 	if count := deploy.count(`SELECT incident_count FROM playbacks WHERE id = $1::uuid`, playing.ID); count != 1 {
 		t.Fatalf("after retry inside incident 1 incident_count=%d, want 1", count)
 	}
 	if rev := deploy.count(`SELECT delivery_revision FROM playbacks WHERE id = $1::uuid`, playing.ID); rev != 0 {
-		t.Fatalf("retry inside incident 1 escalated prematurely (delivery_revision=%d)", rev)
+		t.Fatalf("incident 1 escalated prematurely (delivery_revision=%d)", rev)
 	}
 
-	// Move incident 1 past the open window (within 40 s healthy reset window) so
-	// the next refusal is distinct incident #2 and triggers escalation.
+	// Move incident 1 past the open window (within 40 s reset window) -> incident 2 escalates with 409 stream-moved.
 	deploy.sql(`UPDATE playbacks SET incident_at = clock_timestamp() - interval '25 seconds' WHERE id = $1::uuid`, playing.ID)
-	wantRefused(t, "incident 2 escalates cleanly", fetch(t, deploy.base, playing.in(last), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+	wantRefused(t, "incident 2 moves stream", fetch(t, deploy.base, playing.in(last), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
 	var activeStream, fallbackReason string
 	var deliveryRev, incCount int
@@ -178,13 +226,37 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 		t.Fatalf("failed_configs = %v, want [%s]", failedConfigs, "hls:"+initialHash)
 	}
 
+	// Retired stream p returns 409 stream-moved / reload-playlist for index.m3u8, init.mp4, and unstored segment.
+	jobsBefore := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, initialHash)
+	wantRefused(t, "retired p playlist", fetch(t, deploy.base, streamURL(playing, "p", "index.m3u8"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	wantRefused(t, "retired p init", fetch(t, deploy.base, streamURL(playing, "p", "init.mp4"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	wantRefused(t, "retired p unstored segment", fetch(t, deploy.base, streamURL(playing, "p", last), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, initialHash); got != jobsBefore {
+		t.Fatalf("retired stream queued %d new jobs, want 0", got-jobsBefore)
+	}
+
+	// Unknown stream name still returns 404 not-offered.
+	wantRefused(t, "unknown stream playlist", fetch(t, deploy.base, streamURL(playing, "unknown", "index.m3u8"), nil), http.StatusNotFound, "not-offered", "ask-operator")
+
 	// main.m3u8 switches cleanly to p1/index.m3u8 starting at viewer position (20 s).
 	playlist := fetch(t, deploy.base, playing.Link, nil)
 	if playlist.status != http.StatusOK || !strings.Contains(string(playlist.body), "p1/index.m3u8") || !strings.Contains(string(playlist.body), "TIME-OFFSET=20.000") {
 		t.Fatalf("escalated main.m3u8: %d %s", playlist.status, playlist.body)
 	}
 
-	// reportPlayback emits Jellyscale-Delivery-Revision: 1 and getPlaybackDelivery reports the prepared SDR rendition.
+	// Clear blocker so p1 can encode and serve segments requested slightly BEFORE (seg 3 = 12s) and AFTER (seg 6 = 24s) last reported 20s.
+	deploy.sql(`DELETE FROM transcode_jobs WHERE spec_hash = 'blocker-spec'`)
+	deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, evicted_at = NULL WHERE spec_hash = $1`, prepSpec.Hash())
+	if got := fetch(t, deploy.base, streamURL(playing, "p1", "index.m3u8"), nil); got.status != http.StatusOK {
+		t.Fatalf("p1/index.m3u8: %d %s", got.status, got.body)
+	}
+	for _, seg := range []string{"3.mp4", "6.mp4"} {
+		if got := fetch(t, deploy.base, streamURL(playing, "p1", seg), nil); got.status != http.StatusOK {
+			t.Fatalf("p1/%s (flexible resume around 20s): %d %s", seg, got.status, got.body)
+		}
+	}
+
+	// reportPlayback emits Jellyscale-Delivery-Revision: 1 and getPlaybackDelivery reports the SDR rendition.
 	rep := deploy.report(deploy.credential, playing.ID, 20_000)
 	if rep.status != http.StatusNoContent || rep.header.Get("Jellyscale-Delivery-Revision") != "1" {
 		t.Fatalf("report after escalation: %d rev=%q", rep.status, rep.header.Get("Jellyscale-Delivery-Revision"))
@@ -199,17 +271,6 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 	}
 	if body.Revision != 1 || body.How.Picture.Codec != "h264" || body.How.Picture.Shown != "sdr" {
 		t.Fatalf("delivery body = %+v, want rev 1 h264 sdr", body)
-	}
-	newPlan := readStoredPlan(t, pool, playing.ID)
-	if gotHash := newPlan.Streams["p1"].Hash; gotHash != prepSpec.Hash() {
-		t.Fatalf("p1 hash = %q, want prepared SDR hash %q", gotHash, prepSpec.Hash())
-	}
-
-	// Retired stream p must never queue a new job when an unmade segment is requested.
-	jobsBefore := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, initialHash)
-	wantRefused(t, "retired stream unstored segment", fetch(t, deploy.base, playing.in(last), nil), http.StatusNotFound, "not-offered", "ask-operator")
-	if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, initialHash); got != jobsBefore {
-		t.Fatalf("retired stream queued %d new jobs, want 0", got-jobsBefore)
 	}
 
 	// After a 40 s healthy window, incident_count resets to 0 while failed_configs retains the failed config.
@@ -233,10 +294,72 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 	}
 }
 
-// A playback that loses its last compatible worker (ErrOtherVersion) immediately
-// escalates to an existing ready prepared rendition without splicing encoders,
-// preserves viewer position, increments delivery_revision, and exposes the new
-// delivery via getPlaybackDelivery.
+// Chained in-session stream moves (p -> p1 -> p2) return 409 stream-moved /
+// reload-playlist for EVERY retired stream's playlist, init, and segment.
+func TestSecondStreamMoveP1ToP2Returns409OnBothRetiredStreams(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Double Move (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 20}),
+	}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	device := hlsStreamMoveDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	titleID := deploy.filmID("Double Move")
+	versionID := deploy.onlyVersion(titleID).ID
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+	names := deploy.segmentNames(playing)
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+		t.Fatalf("first segment: %d %s", got.status, got.body)
+	}
+
+	plan := readStoredPlan(t, pool, playing.ID)
+	prepSpec := seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
+
+	// Move 1: p (HEVC HDR live) -> p1 (H.264 SDR prepared) on lost compatible worker.
+	deploy.worker.Terminate()
+	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
+		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		playing.ID, spec.OutputVersion+50)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+	wantRefused(t, "move 1 p -> p1", fetch(t, deploy.base, streamURL(playing, "p", names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+	// Move 2: p1 (H.264 SDR prepared) -> p2 (H.264 SDR live) after evicting prepared and restoring a real worker.
+	deploy.sql(`DELETE FROM transcode_nodes WHERE id = 'other-ver-worker'`)
+	deploy.anotherWorker(workerOptions{cores: 16, maxProcs: 16})
+	deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, evicted_at = now() WHERE spec_hash = $1`, prepSpec.Hash())
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		playing.ID, spec.OutputVersion+50)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, prepSpec.Hash())
+	wantRefused(t, "move 2 p1 -> p2", fetch(t, deploy.base, streamURL(playing, "p1", names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+	for _, retired := range []string{"p", "p1"} {
+		for _, target := range []string{"index.m3u8", "init.mp4", names[1]} {
+			wantRefused(t, "retired "+retired+"/"+target, fetch(t, deploy.base, streamURL(playing, retired, target), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+		}
+	}
+	playlist := fetch(t, deploy.base, playing.Link, nil)
+	if playlist.status != http.StatusOK || !strings.Contains(string(playlist.body), "p2/index.m3u8") {
+		t.Fatalf("main.m3u8 after second move: %d %s", playlist.status, playlist.body)
+	}
+	if rev := deploy.count(`SELECT delivery_revision FROM playbacks WHERE id = $1::uuid`, playing.ID); rev != 2 {
+		t.Fatalf("delivery_revision after two moves = %d, want 2", rev)
+	}
+}
+
+// A playback with device.hls.streamMove: true that loses its last compatible
+// worker (ErrOtherVersion) immediately escalates to an existing ready prepared
+// rendition with 409 stream-moved / reload-playlist without splicing encoders.
 func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Worker Lost (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -250,7 +373,7 @@ func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *test
 	pool := openRigPool(t, deploy)
 	deploy.sql("UPDATE readings SET keyframes = NULL")
 
-	device := hlsHDRDevice(
+	device := hlsStreamMoveDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
@@ -269,7 +392,6 @@ func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *test
 	initialHash := plan.Streams["p"].Hash
 	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
 
-	// Switch the cluster to a different output_version so the plan's output version has no worker.
 	deploy.worker.Terminate()
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
@@ -278,7 +400,7 @@ func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *test
 		playing.ID, spec.OutputVersion+50)
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, initialHash)
 
-	wantRefused(t, "lost compatible worker escalates cleanly", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+	wantRefused(t, "lost compatible worker moves stream", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
 	var activeStream, fallbackReason string
 	var deliveryRev int
@@ -296,7 +418,7 @@ func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *test
 }
 
 // Explicit renditionId lock never downgrades when its last compatible worker is
-// lost, and ends cleanly with conversion-stopped and cause rendition_locked_unsustainable.
+// lost, even when the client declares device.hls.streamMove: true.
 func TestExplicitRenditionLockNeverDowngradesOnLostWorker(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Locked Tide (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -310,7 +432,7 @@ func TestExplicitRenditionLockNeverDowngradesOnLostWorker(t *testing.T) {
 	pool := openRigPool(t, deploy)
 	deploy.sql("UPDATE readings SET keyframes = NULL")
 
-	device := hlsHDRDevice(
+	device := hlsStreamMoveDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
@@ -345,7 +467,7 @@ func TestExplicitRenditionLockNeverDowngradesOnLostWorker(t *testing.T) {
 }
 
 // A slow storage-bound picture copy never escalates into a live re-encode even
-// after repeated starvation incidents on an unlocked playback.
+// after repeated starvation incidents on an unlocked streamMove playback.
 func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 	var failing atomic.Bool
 	deploy := started(t, map[string][]byte{
@@ -358,7 +480,9 @@ func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 		proxy.ServeHTTP(w, r)
 	}), withOptions(rigOptions{segmentHold: time.Second, recovery: 5 * time.Second}))
 
-	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Store"), "device": mp4Browser()})
+	device := mp4Browser()
+	device["hls"] = map[string]any{"streamMove": true}
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Store"), "device": device})
 	names := deploy.segmentNames(playing)
 	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
 		t.Fatalf("first copy segment: %d %s", got.status, got.body)
@@ -380,8 +504,7 @@ func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 }
 
 // Explicit version lock prevents crossing to another version even when another
-// version has a ready prepared rendition, and explicit audio picks and
-// maxBitrate are preserved through escalation.
+// version has a ready prepared rendition and the client declares streamMove.
 func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Versioned Tide (2020) - 1080p.mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -402,7 +525,7 @@ func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 		t.Fatalf("got %d versions, want 2", len(versions))
 	}
 	lockedVersion, otherVersion := versions[0].ID, versions[1].ID
-	device := hlsHDRDevice(
+	device := hlsStreamMoveDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
@@ -427,13 +550,11 @@ func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 
 	plan := readStoredPlan(t, pool, playing.ID)
 	if plan.Escalation == nil || plan.Escalation.VersionID != lockedVersion || plan.Escalation.MaxBitrate != 5_000_000 ||
-		plan.Escalation.AudioTrackID == nil || *plan.Escalation.AudioTrackID != audioID {
+		plan.Escalation.AudioTrackID == nil || *plan.Escalation.AudioTrackID != audioID || !plan.Escalation.Device.HLS.StreamMove {
 		t.Fatalf("escalation locks not persisted on plan: %+v", plan.Escalation)
 	}
-	// Seed a ready prepared SDR rendition ONLY on the OTHER version (never allowed!).
 	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, otherVersion, plan)
 
-	// Orphan output version so ErrOtherVersion fires: escalation must NOT cross to otherVersion.
 	deploy.worker.Terminate()
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)

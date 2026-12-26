@@ -54,132 +54,209 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 	prepSpec := baseSpec
 	prepSpec.Prepared = true
 	copySpec := spec.Spec{Copy: true, AudioCopy: "aac", AudioBitrate: 192_000}
+	streamMoveDevice := Device{HLS: &HLSCapability{StreamMove: true}}
 
 	cand := func(versionID string, s spec.Spec, reencoded, prepared bool, peakBps int64) candidate {
 		return candidate{
 			version: collection.Version{ID: versionID},
 			copy:    collection.Copy{ID: "c-" + versionID, Peak: media.Peak{Bps: peakBps, Exact: true}},
 			conversion: &conversion{
-				made:      s,
-				reencoded: reencoded,
-				prepared:  prepared,
+				made:          s,
+				reencoded:     reencoded,
+				prepared:      prepared,
+				streamStartMs: 1000,
+				lengthMs:      60_000,
 			},
 		}
 	}
 
-	reencCurrent := PlanStream{Hash: "current-reenc", Reencoded: true}
-	copyCurrent := PlanStream{Hash: "current-copy", Reencoded: false}
+	basePlan := Plan{Delivery: "hls"}
+	reencCurrent := PlanStream{Hash: "current-reenc", Reencoded: true, StreamStartMs: 1000, LengthMs: 60_000}
+	copyCurrent := PlanStream{Hash: "current-copy", Reencoded: false, StreamStartMs: 1000, LengthMs: 60_000}
 	lockedRend := "re-encoded-1920x1080"
 
 	tests := []struct {
-		name       string
-		cand       candidate
-		current    PlanStream
-		bottleneck bottleneckKind
-		esc        EscalationContext
-		blocked    map[string]bool
-		want       bool
+		name        string
+		cand        candidate
+		currentPlan Plan
+		current     PlanStream
+		bottleneck  bottleneckKind
+		esc         EscalationContext
+		blocked     map[string]bool
+		want        bool
 	}{
 		{
-			name:       "explicit renditionId blocks downgrade",
-			cand:       cand("v1", baseSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			esc:        EscalationContext{RenditionID: &lockedRend},
-			want:       false,
+			name:        "missing device.hls.streamMove blocks stream move",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: Device{}},
+			want:        false,
 		},
 		{
-			name:       "explicit version blocks other version",
-			cand:       cand("v2", baseSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			esc:        EscalationContext{VersionID: "v1"},
-			want:       false,
+			name:        "explicit renditionId blocks downgrade",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice, RenditionID: &lockedRend},
+			want:        false,
 		},
 		{
-			name:       "explicit version allows same version",
-			cand:       cand("v1", baseSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			esc:        EscalationContext{VersionID: "v1"},
-			want:       true,
+			name:        "explicit version blocks other version",
+			cand:        cand("v2", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice, VersionID: "v1"},
+			want:        false,
 		},
 		{
-			name:       "blocked config prevents oscillation",
-			cand:       cand("v1", baseSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			blocked:    map[string]bool{"hls:" + baseSpec.Hash(): true},
-			want:       false,
+			name:        "explicit version allows same version",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice, VersionID: "v1"},
+			want:        true,
 		},
 		{
-			name:       "storage bottleneck never turns copy into live re-encode",
-			cand:       cand("v1", baseSpec, true, false, 0),
-			current:    copyCurrent,
-			bottleneck: bottleneckStore,
-			want:       false,
+			name:        "blocked config prevents oscillation",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice},
+			blocked:     map[string]bool{"hls:" + baseSpec.Hash(): true},
+			want:        false,
 		},
 		{
-			name:       "storage bottleneck never turns copy into prepared re-encode",
-			cand:       cand("v1", prepSpec, true, true, 0),
-			current:    copyCurrent,
-			bottleneck: bottleneckStore,
-			want:       false,
+			name:        "storage bottleneck never turns copy into live re-encode",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     copyCurrent,
+			bottleneck:  bottleneckStore,
+			esc:         EscalationContext{Device: streamMoveDevice},
+			want:        false,
 		},
 		{
-			name:       "storage bottleneck blocks new live re-encode from re-encode",
-			cand:       cand("v1", baseSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStore,
-			want:       false,
+			name:        "storage bottleneck never turns copy into prepared re-encode",
+			cand:        cand("v1", prepSpec, true, true, 0),
+			currentPlan: basePlan,
+			current:     copyCurrent,
+			bottleneck:  bottleneckStore,
+			esc:         EscalationContext{Device: streamMoveDevice},
+			want:        false,
 		},
 		{
-			name:       "storage bottleneck allows ready prepared rendition from re-encode",
-			cand:       cand("v1", prepSpec, true, true, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStore,
-			want:       true,
+			name:        "storage bottleneck blocks new live re-encode from re-encode",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStore,
+			esc:         EscalationContext{Device: streamMoveDevice},
+			want:        false,
 		},
 		{
-			name:       "maxBitrate blocks re-encode over cap ceiling",
-			cand:       cand("v1", hdrSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			esc:        EscalationContext{MaxBitrate: 5_000_000}, // needs 4.192M * 1.25 = 5.24M
-			want:       false,
+			name:        "storage bottleneck allows ready prepared rendition from re-encode",
+			cand:        cand("v1", prepSpec, true, true, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStore,
+			esc:         EscalationContext{Device: streamMoveDevice},
+			want:        true,
 		},
 		{
-			name:       "maxBitrate allows re-encode under cap ceiling",
-			cand:       cand("v1", baseSpec, true, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			esc:        EscalationContext{MaxBitrate: 5_000_000}, // 3.192M * 1.25 = 3.99M
-			want:       true,
+			name:        "maxBitrate blocks re-encode over cap ceiling",
+			cand:        cand("v1", hdrSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice, MaxBitrate: 5_000_000}, // needs 4.192M * 1.25 = 5.24M
+			want:        false,
 		},
 		{
-			name:       "maxBitrate blocks copy with unmeasured or over-cap peak",
-			cand:       cand("v1", copySpec, false, false, 0),
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			esc:        EscalationContext{MaxBitrate: 5_000_000},
-			want:       false,
+			name:        "maxBitrate allows re-encode under cap ceiling",
+			cand:        cand("v1", baseSpec, true, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice, MaxBitrate: 5_000_000}, // 3.192M * 1.25 = 3.99M
+			want:        true,
 		},
 		{
-			name:       "direct file candidate excluded on in-place HLS link",
-			cand:       candidate{version: collection.Version{ID: "v1"}},
-			current:    reencCurrent,
-			bottleneck: bottleneckStarvation,
-			want:       false,
+			name:        "maxBitrate blocks copy with unmeasured or over-cap peak",
+			cand:        cand("v1", copySpec, false, false, 0),
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice, MaxBitrate: 5_000_000},
+			want:        false,
+		},
+		{
+			name:        "direct file candidate excluded on in-place HLS link",
+			cand:        candidate{version: collection.Version{ID: "v1"}},
+			currentPlan: basePlan,
+			current:     reencCurrent,
+			bottleneck:  bottleneckStarvation,
+			esc:         EscalationContext{Device: streamMoveDevice},
+			want:        false,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := escalationAllowed(tc.cand, tc.current, "v1", tc.bottleneck, tc.esc, tc.blocked)
+			got := escalationAllowed(tc.cand, tc.currentPlan, tc.current, tc.current.LengthMs, "v1", tc.bottleneck, tc.esc, tc.blocked)
 			if got != tc.want {
 				t.Errorf("escalationAllowed = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStreamMoveCompatibleRejectsMismatchedStartDurationAndSubtitles(t *testing.T) {
+	sub2 := 2
+	sub3 := 3
+	basePlan := Plan{Delivery: "hls", WebVTT: &sub2, Bitmap: map[string]int{"sub.1": 4}}
+	baseStream := PlanStream{StreamStartMs: 1000, LengthMs: 60_000}
+	matching := candidate{
+		conversion: &conversion{streamStartMs: 1000, lengthMs: 60_000},
+		webVTT:     &sub2,
+		bitmap:     map[string]int{"sub.1": 4},
+	}
+	if !streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, matching) {
+		t.Fatal("expected matching candidate to be compatible")
+	}
+	diffStart := matching
+	diffStart.conversion = &conversion{streamStartMs: 2000, lengthMs: 60_000}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffStart) {
+		t.Error("candidate with different streamStartMs must be rejected")
+	}
+	diffDur := matching
+	diffDur.conversion = &conversion{streamStartMs: 1000, lengthMs: 59_000}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffDur) {
+		t.Error("candidate with different duration must be rejected")
+	}
+	diffWebVTT := matching
+	diffWebVTT.webVTT = &sub3
+	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffWebVTT) {
+		t.Error("candidate with different webVTT stream must be rejected")
+	}
+	noWebVTT := matching
+	noWebVTT.webVTT = nil
+	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, noWebVTT) {
+		t.Error("candidate missing webVTT link must be rejected")
+	}
+	diffBitmap := matching
+	diffBitmap.bitmap = map[string]int{"sub.1": 5}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffBitmap) {
+		t.Error("candidate with different bitmap subtitle map must be rejected")
+	}
+	derived := matching
+	derived.picks.subtitle = collection.Track{Derived: true}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, derived) {
+		t.Error("candidate with different derived flag must be rejected")
 	}
 }
 

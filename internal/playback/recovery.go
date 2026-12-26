@@ -253,7 +253,7 @@ func (service *Service) waitOut(ctx context.Context, link Link, ask segmentAsk, 
 		}
 		if escalated {
 			service.recordRecovery(recoveryEscalated, link.PlaybackID, why, row.used)
-			return WaitAgain
+			return StreamMoved
 		}
 	}
 	if spent {
