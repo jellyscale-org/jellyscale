@@ -141,7 +141,8 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 			}
 		case "/3/tv/22":
 			fmt.Fprintf(writer, `{"id":22,"overview":"A harbour town.","genres":[{"name":"Drama"}],
-				"production_companies":[{"name":"Harbour Works"}],
+				"created_by":[{"name":"Creator A"},{"name":"Creator B"}],
+				"production_companies":[{"name":"Harbour Works"}],"vote_average":8.4,
 				"aggregate_credits":{"cast":[{"name":"Performer A"},{"name":"Performer B"}]}%s}`, fake.artworkJSON(22))
 		case "/3/tv/22/season/1/episode/1":
 			overview := "A storm isolates the harbour."
@@ -341,8 +342,10 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	if got, ok := film["cast"].([]any); !ok || len(got) != 2 || got[0] != "Performer A" {
 		t.Errorf("film cast = %v", film["cast"])
 	}
-	if _, present := film["still"]; present {
-		t.Errorf("a film's details carry a still: %v", film)
+	for _, field := range []string{"creator", "still"} {
+		if _, present := film[field]; present {
+			t.Errorf("a film's details carry %s: %v", field, film)
+		}
 	}
 	if got := deploy.posterOf("films", filmID); got != posterBefore {
 		t.Errorf("enrichment changed the local poster link from %q to %q", posterBefore, got)
@@ -351,18 +354,40 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 		t.Errorf("enrichment changed the local wide picture from %v to %v", filmWideBefore, deploy.wideOf("films", filmID))
 	}
 	bare := deploy.details(bareID)
-	for _, field := range []string{"description", "genres", "director", "cast", "rating", "studio", "still"} {
+	for _, field := range []string{"description", "genres", "director", "creator", "cast", "rating", "studio", "still"} {
 		if _, present := bare[field]; present {
 			t.Errorf("an unmatched film carries %s: %v", field, bare)
 		}
 	}
 
+	// A show carries its own TMDB facts, including creator, and omits
+	// director and still.
+	show := deploy.details(showID)
+	if show["description"] != "A harbour town." || show["creator"] != "Creator A, Creator B" ||
+		show["rating"] != 8.4 || show["studio"] != "Harbour Works" {
+		t.Errorf("show facts = %v", show)
+	}
+	if got, ok := show["genres"].([]any); !ok || len(got) != 1 || got[0] != "Drama" {
+		t.Errorf("show genres = %v", show["genres"])
+	}
+	if got, ok := show["cast"].([]any); !ok || len(got) != 2 || got[0] != "Performer A" || got[1] != "Performer B" {
+		t.Errorf("show cast = %v", show["cast"])
+	}
+	for _, field := range []string{"director", "still"} {
+		if _, present := show[field]; present {
+			t.Errorf("a show's details carry %s: %v", field, show)
+		}
+	}
+
 	// An episode inherits the show's genres, studio and cast and publishes its
-	// own facts and versioned still link.
+	// own facts and versioned still link, without the show's creator.
 	episode := deploy.details(episodeID)
 	if episode["description"] != "A storm isolates the harbour." || episode["director"] != "Director B" ||
 		episode["rating"] != 8.1 || episode["studio"] != "Harbour Works" {
 		t.Errorf("episode facts = %v", episode)
+	}
+	if _, present := episode["creator"]; present {
+		t.Errorf("an episode's details carry creator: %v", episode)
 	}
 	if got, ok := episode["cast"].([]any); !ok || len(got) != 3 || got[0] != "Performer A" || got[1] != "Performer B" || got[2] != "Performer C" {
 		t.Errorf("episode cast = %v", episode["cast"])
@@ -387,6 +412,7 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	// Browse, getTitle and still delivery call no provider.
 	before := fake.count()
 	_ = deploy.all("films", "name", "asc", 0)
+	_ = deploy.details(showID)
 	_ = deploy.details(episodeID)
 	_ = getAt(t, stream, "", stillLink)
 	if after := fake.count(); after != before {
@@ -660,5 +686,31 @@ func TestTheAssetSweepSkipsAStillBeingPutAndServesItAfterCommit(t *testing.T) {
 	got := getAt(t, stream, "", stillLink)
 	if got.status != http.StatusOK || !bytes.Equal(got.body, fake.stillOne) {
 		t.Fatalf("GET committed still: status %d, body %d bytes, want the cached png", got.status, len(got.body))
+	}
+}
+
+func TestUnmatchedShowOmitsFactsAndAnswers(t *testing.T) {
+	deploy := started(t)
+	fake := newFakeTMDB(t)
+	deploy.putContent("Bare Harbour (2015)/Season 01/Bare Harbour (2015) - S01E01.mkv", clip(t, "teal"))
+	deploy.scan()
+	showID := deploy.titleID("shows", "Bare Harbour", "")
+	pool := testPool(t, deploy)
+	clock := newFakeClock(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	var logs bytes.Buffer
+	_, stop := startEnricher(t, pool, deploy, fake, clock, "valid-key", &logs)
+	servertest.WaitUntil(t, "the unmatched show attempt", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM title_enrichment
+			WHERE item_id = $1::uuid AND fetched_at IS NOT NULL`, showID) == 1
+	})
+	stop()
+	show := deploy.details(showID)
+	if show["kind"] != "show" || show["id"] != showID || show["name"] != "Bare Harbour" {
+		t.Fatalf("unmatched show details = %v", show)
+	}
+	for _, field := range []string{"description", "genres", "director", "creator", "cast", "rating", "studio", "still"} {
+		if _, present := show[field]; present {
+			t.Errorf("an unmatched show carries %s: %v", field, show)
+		}
 	}
 }

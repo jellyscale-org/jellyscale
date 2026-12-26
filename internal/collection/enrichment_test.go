@@ -212,8 +212,10 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 		case "/3/tv/55":
 			io.WriteString(writer, `{"id":55,"overview":"A harbour town.",
 				"genres":[{"name":"Drama"}],
+				"created_by":[{"name":"Creator A"},{"name":"Creator B"},{"name":"creator a"}],
 				"production_companies":[{"name":"Harbour Works"}],
 				"networks":[{"name":"Network One"}],
+				"vote_average":8.44,
 				"aggregate_credits":{"cast":[{"name":"Performer A"},{"name":"Performer B"}]}}`)
 		case "/3/tv/55/season/2/episode/4":
 			io.WriteString(writer, `{"id":704,"overview":"  A storm.  ",
@@ -230,11 +232,20 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 	if err != nil || show.NoMatch || show.ProviderID == nil || *show.ProviderID != 55 {
 		t.Fatalf("show result = %+v, err %v", show, err)
 	}
+	if show.Facts.Creator == nil || *show.Facts.Creator != "Creator A, Creator B" {
+		t.Errorf("show creator = %v, want Creator A, Creator B", show.Facts.Creator)
+	}
+	if show.Facts.Rating == nil || *show.Facts.Rating != 8.4 {
+		t.Errorf("show rating = %v, want 8.4", show.Facts.Rating)
+	}
 	episode, err := enricher.client.episode(context.Background(), *show.ProviderID, 2, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
 	merged := mergeShowFacts(episode.Facts, show.Facts)
+	if merged.Creator != nil {
+		t.Errorf("episode inherited show creator = %v", merged.Creator)
+	}
 	if merged.Genres == nil || len(merged.Genres) != 1 || merged.Genres[0] != "Drama" {
 		t.Errorf("merged genres = %v", merged.Genres)
 	}
@@ -246,6 +257,15 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 	}
 	if merged.Director == nil || *merged.Director != "Director B" || merged.Rating == nil || *merged.Rating != 8.1 {
 		t.Errorf("episode facts = %+v", merged)
+	}
+	if factsEmpty(Facts{Creator: show.Facts.Creator}) {
+		t.Error("show with only creator was treated as empty facts")
+	}
+	if got := creatorOf(nil); got != nil {
+		t.Errorf("creatorOf(nil) = %v, want nil", *got)
+	}
+	if got := creatorOf([]named{{Name: "  "}, {Name: "Creator X"}, {Name: "creator x"}, {Name: "Creator Y"}}); got == nil || *got != "Creator X, Creator Y" {
+		t.Errorf("creatorOf(dupes) = %v, want Creator X, Creator Y", got)
 	}
 	if episode.StillPath != "/still.png" || episode.ProviderID == nil || *episode.ProviderID != 704 {
 		t.Errorf("episode still/provenance = %+v", episode)

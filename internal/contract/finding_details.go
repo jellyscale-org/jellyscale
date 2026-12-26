@@ -23,6 +23,7 @@ type showDetails struct {
 	Kind string `json:"kind"`
 	show
 	Seasons []seasonAnswer `json:"seasons"`
+	factsAnswer
 }
 
 type seasonAnswer struct {
@@ -61,16 +62,29 @@ type episodeDetails struct {
 	factsAnswer
 }
 
-// factsAnswer are a title's optional TMDB facts, omitted when not known. still
-// is given for an episode alone when one is cached.
+// factsAnswer are a title's optional TMDB facts, omitted when not known.
+// creator is given for a show alone, director for a film or an episode, and
+// still is given for an episode alone when one is cached.
 type factsAnswer struct {
 	Description *string  `json:"description,omitempty"`
 	Genres      []string `json:"genres,omitempty"`
 	Director    *string  `json:"director,omitempty"`
+	Creator     *string  `json:"creator,omitempty"`
 	Cast        []string `json:"cast,omitempty"`
 	Rating      *float64 `json:"rating,omitempty"`
 	Studio      *string  `json:"studio,omitempty"`
 	Still       *string  `json:"still,omitempty"`
+}
+
+func showEnrichmentOf(enrichment collection.Enrichment) factsAnswer {
+	return factsAnswer{
+		Description: enrichment.Facts.Description,
+		Genres:      enrichment.Facts.Genres,
+		Creator:     enrichment.Facts.Creator,
+		Cast:        enrichment.Facts.Cast,
+		Rating:      enrichment.Facts.Rating,
+		Studio:      enrichment.Facts.Studio,
+	}
 }
 
 func enrichmentOf(titleID string, enrichment collection.Enrichment, withStill bool) factsAnswer {
@@ -153,7 +167,8 @@ func detailsAnswer(details finding.Details) any {
 		for index, season := range found.Seasons {
 			seasons[index] = seasonOf(season)
 		}
-		return showDetails{Kind: "show", show: showOf(found.Entry), Seasons: seasons}
+		return showDetails{Kind: "show", show: showOf(found.Entry), Seasons: seasons,
+			factsAnswer: showEnrichmentOf(found.Enrichment)}
 	case details.Season != nil:
 		found := details.Season
 		return seasonDetails{Kind: "season", seasonAnswer: seasonOf(found.Season), ShowID: found.ShowID, ShowName: found.ShowName}
