@@ -9,7 +9,7 @@
 # whatever the target, and checked against the checksums here. The runtime image
 # takes the binary, the packs and their license texts, and none of the build
 # tools. Debian's own tesseract packages are not used.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e AS tesseract
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a AS tesseract
 ARG TARGETARCH
 ARG LEPTONICA_VERSION=1.87.0
 ARG TESSERACT_VERSION=5.5.6
@@ -36,7 +36,7 @@ ADD --checksum=sha256:f7304988d41f833efebcc2d529df54b1903ecebbc3da1faabd19a0fddd
 # The packs' license (Apache-2.0), which asks that a copy go with them.
 ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 --chmod=0644 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/LICENSE /out/doc/tessdata-fast/copyright
 
-FROM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e AS runtime
+FROM docker.io/library/debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 # The free Intel media driver is amd64-only; elsewhere the VAAPI libraries stay
 # and a worker with no usable device keeps the CPU path.
