@@ -342,7 +342,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 // whether any viewer row or job for an unselected audio stream was left.
 func (service *Service) stopUnselectedAudioTx(ctx context.Context, tx pgx.Tx, playbackID string, planRaw []byte, activeTrackID, activeRendID string) (bool, error) {
 	var parsed Plan
-	if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.SeparateAudio {
+	if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.isSeparateAudio() {
 		return false, nil
 	}
 	active, ok := findPlanAudioMember(parsed, activeTrackID, activeRendID)
@@ -398,7 +398,7 @@ func (service *Service) stopUnselectedAudio(ctx context.Context, playbackID, str
 			return nil
 		}
 		var parsed Plan
-		if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.SeparateAudio {
+		if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.isSeparateAudio() {
 			return nil
 		}
 		active, ok := findPlanAudioMember(parsed, t, r)

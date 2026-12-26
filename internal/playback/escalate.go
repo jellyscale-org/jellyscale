@@ -64,6 +64,7 @@ var (
 	errMoveEnded        = errors.New("playback ended before stream move committed")
 	errMoveRaceLost     = errors.New("another stream move already committed")
 	errMoveIncompatible = errors.New("final candidate failed stream-move compatibility")
+	errMoveAudioChanged = errors.New("active audio track changed before stream move committed")
 )
 
 type streamLanguages struct {
@@ -95,7 +96,7 @@ func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStre
 	if src == nil {
 		return out
 	}
-	if plan.SeparateAudio {
+	if plan.isSeparateAudio() {
 		member, ok := findPlanAudioMember(plan, activeAudioTrack, activeAudioRend)
 		if !ok {
 			member, ok = defaultPlanAudioMember(plan)
@@ -112,13 +113,19 @@ func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStre
 				}
 			}
 		}
-	} else if current.Spec.AudioIndex < 0 {
-		out.audioKnown = true
 	} else {
-		for _, t := range src.Reading.Tracks {
-			if t.Kind == "audio" && t.Index == current.Spec.AudioIndex {
-				out.audioKnown, out.audio = true, t.Language
-				break
+		if plan.SelectedAudioTrackID != "" {
+			out.audioTrackID = plan.SelectedAudioTrackID
+			out.audioVersionID = cmp.Or(current.ReadingID, src.VersionID)
+		}
+		if current.Spec.AudioIndex < 0 {
+			out.audioKnown = true
+		} else {
+			for _, t := range src.Reading.Tracks {
+				if t.Kind == "audio" && t.Index == current.Spec.AudioIndex {
+					out.audioKnown, out.audio = true, t.Language
+					break
+				}
 			}
 		}
 	}
@@ -350,10 +357,10 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		req  Request
 	}
 	var base []versionCandidate
-	if currentPlan.SeparateAudio && esc.AudioTrackID == nil && currentLangs.audioTrackID != "" {
-		// Pin the viewer's active separate-audio track on the current version so
-		// an untagged or switched track is never replaced by the default during
-		// a stream move.
+	if currentLangs.audioTrackID != "" {
+		// Pin the viewer's currently playing audio track on the current version
+		// across every move (separate or combined, tagged or untagged, and even
+		// after an in-session switch supersedes an explicit Play pick).
 		sameID := currentLangs.audioTrackID
 		sameVersions := slices.DeleteFunc(slices.Clone(versions), func(v collection.Version) bool {
 			return !strings.EqualFold(v.ID, currentLangs.audioVersionID)
@@ -378,6 +385,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 			if len(otherVersions) > 0 {
 				otherReq := req
 				otherReq.Versions = otherVersions
+				otherReq.AudioTrackID = nil
 				otherReq.PreferredAudioLanguage = currentLangs.audio
 				otherBase, err := service.candidates(ctx, who, otherReq, copies, checking)
 				if err != nil {
@@ -541,178 +549,194 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		return false, false, false, nil
 	}
 
-	var currentVersionID string
-	var failedConfigs []string
-	var profileID, deviceID string
-	var positionMs int64
-	var latestPlanRaw []byte
-	var deliveredAudioTrack, deliveredHLSRend *string
-	err = service.Pool.QueryRow(ctx, `SELECT version_id::text, failed_configs, profile_id::text, device_id::text,
-			COALESCE(reported_position_ms, position_ms, file_start_ms), plan,
-			delivered_audio_track_id, delivered_hls_rendition_id
-		FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, link.PlaybackID).
-		Scan(&currentVersionID, &failedConfigs, &profileID, &deviceID, &positionMs, &latestPlanRaw, &deliveredAudioTrack, &deliveredHLSRend)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, false, Ended
-	}
-	if err != nil {
-		return false, false, false, err
-	}
-	var activeAudioTrack, activeAudioRend string
-	if deliveredAudioTrack != nil {
-		activeAudioTrack = *deliveredAudioTrack
-	}
-	if deliveredHLSRend != nil {
-		activeAudioRend = *deliveredHLSRend
-	}
-	var latestPlan Plan
-	if err := json.Unmarshal(latestPlanRaw, &latestPlan); err != nil {
-		return false, false, false, err
-	}
-	if latestPlan.activeStream() != activeName {
-		// Another replica already escalated this playback off activeName.
-		return true, false, false, nil
-	}
-
-	currentKey := configKeyFor(currentVersionID, latestPlan.Delivery, &current)
-	blocked := make(map[string]bool, len(failedConfigs)+2)
-	for _, k := range failedConfigs {
-		blocked[k] = true
-	}
-	blocked[currentKey] = true
-	var currentFallbackHash string
-	if current.Fallback != nil && current.Fallback.Hash != "" {
-		currentFallbackHash = current.Fallback.Hash
-		blocked["hls:"+currentFallbackHash] = true
-	}
-
-	versions, err := collection.Versions(ctx, service.Pool, link.TitleID)
-	if err != nil {
-		return false, false, false, err
-	}
-	copies, checking, err := collection.Copies(ctx, service.Pool, link.TitleID)
-	if err != nil {
-		return false, false, false, err
-	}
-	currentDurationMs := current.LengthMs
-	if currentDurationMs <= 0 && !current.Reencoded {
-		if cut, known, cutErr := service.index(ctx, current, current.Fallback != nil); cutErr == nil && known {
-			currentDurationMs = cut.layout.End / ticksPerMs
+	for attempt := 1; ; attempt++ {
+		var currentVersionID string
+		var failedConfigs []string
+		var profileID, deviceID string
+		var positionMs int64
+		var latestPlanRaw []byte
+		var deliveredAudioTrack, deliveredHLSRend *string
+		err = service.Pool.QueryRow(ctx, `SELECT version_id::text, failed_configs, profile_id::text, device_id::text,
+				COALESCE(reported_position_ms, position_ms, file_start_ms), plan,
+				delivered_audio_track_id, delivered_hls_rendition_id
+			FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, link.PlaybackID).
+			Scan(&currentVersionID, &failedConfigs, &profileID, &deviceID, &positionMs, &latestPlanRaw, &deliveredAudioTrack, &deliveredHLSRend)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, false, false, Ended
 		}
-	}
-	currentLangs := activeStreamLanguages(copies, latestPlan, current, activeAudioTrack, activeAudioRend)
-	who := Who{DeviceID: deviceID, ProfileID: profileID}
-	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, latestPlan, current, currentDurationMs, currentLangs, bottleneck, blocked)
-	if err != nil {
-		return false, false, false, err
-	}
-	order := rankEscalationCandidates(esc.Device, cands)
-	if len(order) == 0 {
-		return false, false, false, nil
-	}
+		if err != nil {
+			return false, false, false, err
+		}
+		var activeAudioTrack, activeAudioRend string
+		if deliveredAudioTrack != nil {
+			activeAudioTrack = *deliveredAudioTrack
+		}
+		if deliveredHLSRend != nil {
+			activeAudioRend = *deliveredHLSRend
+		}
+		var latestPlan Plan
+		if err := json.Unmarshal(latestPlanRaw, &latestPlan); err != nil {
+			return false, false, false, err
+		}
+		if latestPlan.activeStream() != activeName {
+			// Another replica already escalated this playback off activeName.
+			return true, false, false, nil
+		}
 
-	req := Request{
-		TitleID:                   link.TitleID,
-		Versions:                  versions,
-		VersionID:                 esc.VersionID,
-		AudioTrackID:              esc.AudioTrackID,
-		SubtitleTrackID:           esc.SubtitleTrackID,
-		PreferredAudioLanguage:    esc.PreferredAudioLanguage,
-		PreferredSubtitleLanguage: esc.PreferredSubtitleLanguage,
-		Device:                    esc.Device,
-		MaxBitrate:                esc.MaxBitrate,
-	}
+		currentKey := configKeyFor(currentVersionID, latestPlan.Delivery, &current)
+		blocked := make(map[string]bool, len(failedConfigs)+2)
+		for _, k := range failedConfigs {
+			blocked[k] = true
+		}
+		blocked[currentKey] = true
+		var currentFallbackHash string
+		if current.Fallback != nil && current.Fallback.Hash != "" {
+			currentFallbackHash = current.Fallback.Hash
+			blocked["hls:"+currentFallbackHash] = true
+		}
 
-	var triedFailed []string
-	for _, idx := range order {
-		chosen := cands[idx]
-		if chosen.webVTT != nil {
-			cached := false
-			if service.Making != nil {
-				var cacheErr error
-				cached, cacheErr = service.Making.CachedWebVTT(ctx, link.TitleID, chosen.copy.ID, chosen.copy.Token, *chosen.webVTT, chosen.picks.subtitle.Derived)
-				if cacheErr != nil {
-					service.log().Warn("checking cached subtitle before stream move failed", "playback", link.PlaybackID, "error", cacheErr)
+		versions, err := collection.Versions(ctx, service.Pool, link.TitleID)
+		if err != nil {
+			return false, false, false, err
+		}
+		copies, checking, err := collection.Copies(ctx, service.Pool, link.TitleID)
+		if err != nil {
+			return false, false, false, err
+		}
+		currentDurationMs := current.LengthMs
+		if currentDurationMs <= 0 && !current.Reencoded {
+			if cut, known, cutErr := service.index(ctx, current, current.Fallback != nil); cutErr == nil && known {
+				currentDurationMs = cut.layout.End / ticksPerMs
+			}
+		}
+		currentLangs := activeStreamLanguages(copies, latestPlan, current, activeAudioTrack, activeAudioRend)
+		who := Who{DeviceID: deviceID, ProfileID: profileID}
+		cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, latestPlan, current, currentDurationMs, currentLangs, bottleneck, blocked)
+		if err != nil {
+			return false, false, false, err
+		}
+		order := rankEscalationCandidates(esc.Device, cands)
+		if len(order) == 0 {
+			return false, false, false, nil
+		}
+
+		req := Request{
+			TitleID:                   link.TitleID,
+			Versions:                  versions,
+			VersionID:                 esc.VersionID,
+			AudioTrackID:              esc.AudioTrackID,
+			SubtitleTrackID:           esc.SubtitleTrackID,
+			PreferredAudioLanguage:    esc.PreferredAudioLanguage,
+			PreferredSubtitleLanguage: esc.PreferredSubtitleLanguage,
+			Device:                    esc.Device,
+			MaxBitrate:                esc.MaxBitrate,
+		}
+
+		var triedFailed []string
+		audioChanged := false
+		for _, idx := range order {
+			chosen := cands[idx]
+			if chosen.webVTT != nil {
+				cached := false
+				if service.Making != nil {
+					var cacheErr error
+					cached, cacheErr = service.Making.CachedWebVTT(ctx, link.TitleID, chosen.copy.ID, chosen.copy.Token, *chosen.webVTT, chosen.picks.subtitle.Derived)
+					if cacheErr != nil {
+						service.log().Warn("checking cached subtitle before stream move failed", "playback", link.PlaybackID, "error", cacheErr)
+					}
+				}
+				if !cached {
+					alive, err := service.workerAlive(ctx)
+					if !alive || err != nil {
+						// Never strip the viewer's subtitle; skip this candidate.
+						continue
+					}
 				}
 			}
-			if !cached {
-				alive, err := service.workerAlive(ctx)
-				if !alive || err != nil {
-					// Never strip the viewer's subtitle; skip this candidate.
+			startMs := max(positionMs, chosen.copy.StartMs)
+			if length := chosen.version.LengthMs; length != nil {
+				startMs = min(startMs, chosen.copy.StartMs+*length)
+			}
+			// Never wait on joining workers during escalation: pick a ready
+			// sustainable alternative now.
+			commit := func(tx pgx.Tx, final *conversion) error {
+				return service.commitEscalationTx(ctx, tx, link.PlaybackID, activeName, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
+			}
+			if chosen.conversion.prepared {
+				var kept bool
+				err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+					var selErr error
+					kept, selErr = transcode.SelectPreparedIn(ctx, tx, chosen.conversion.made.Hash())
+					if selErr != nil || !kept {
+						return selErr
+					}
+					return commit(tx, chosen.conversion)
+				})
+				if errors.Is(err, errMoveEnded) {
+					return false, false, false, Ended
+				}
+				if errors.Is(err, errMoveRaceLost) {
+					return true, false, false, nil
+				}
+				if errors.Is(err, errMoveAudioChanged) {
+					audioChanged = true
+					break
+				}
+				if errors.Is(err, errMoveIncompatible) {
+					triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
 					continue
 				}
-			}
-		}
-		startMs := max(positionMs, chosen.copy.StartMs)
-		if length := chosen.version.LengthMs; length != nil {
-			startMs = min(startMs, chosen.copy.StartMs+*length)
-		}
-		// Never wait on joining workers during escalation: pick a ready
-		// sustainable alternative now.
-		commit := func(tx pgx.Tx, final *conversion) error {
-			return service.commitEscalationTx(ctx, tx, link.PlaybackID, activeName, activeAudioTrack, activeAudioRend, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
-		}
-		if chosen.conversion.prepared {
-			var kept bool
-			err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
-				var selErr error
-				kept, selErr = transcode.SelectPreparedIn(ctx, tx, chosen.conversion.made.Hash())
-				if selErr != nil || !kept {
-					return selErr
+				if err != nil {
+					return false, false, false, err
 				}
-				return commit(tx, chosen.conversion)
-			})
+				if !kept {
+					triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+					continue
+				}
+				return true, true, false, nil
+			}
+			_, refusal, _, _, _, err := service.reserve(ctx, who, link.TitleID, chosen.conversion, startMs, link.PlaybackID, false, commit, noJoinWait(), false)
 			if errors.Is(err, errMoveEnded) {
 				return false, false, false, Ended
 			}
 			if errors.Is(err, errMoveRaceLost) {
 				return true, false, false, nil
 			}
+			if errors.Is(err, errMoveAudioChanged) {
+				audioChanged = true
+				break
+			}
 			if errors.Is(err, errMoveIncompatible) {
 				triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+				if chosen.conversion.onDemand != nil {
+					triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
+				}
 				continue
 			}
 			if err != nil {
 				return false, false, false, err
 			}
-			if !kept {
-				triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
-				continue
+			if refusal == "" {
+				return true, true, false, nil
 			}
-			return true, true, false, nil
-		}
-		_, refusal, _, _, _, err := service.reserve(ctx, who, link.TitleID, chosen.conversion, startMs, link.PlaybackID, false, commit, noJoinWait(), false)
-		if errors.Is(err, errMoveEnded) {
-			return false, false, false, Ended
-		}
-		if errors.Is(err, errMoveRaceLost) {
-			return true, false, false, nil
-		}
-		if errors.Is(err, errMoveIncompatible) {
 			triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
 			if chosen.conversion.onDemand != nil {
 				triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
 			}
-			continue
 		}
-		if err != nil {
-			return false, false, false, err
+		if !audioChanged {
+			return false, false, false, nil
 		}
-		if refusal == "" {
-			return true, true, false, nil
-		}
-		triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
-		if chosen.conversion.onDemand != nil {
-			triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
+		if attempt == attemptsPerCandidate {
+			return false, false, false, WaitAgain
 		}
 	}
-	return false, false, false, nil
 }
 
 func (service *Service) commitEscalationTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	playbackID, expectedActive, expectedAudioTrack, expectedAudioRend, oldHash, oldFallbackHash, currentKey string,
+	playbackID, expectedActive, oldHash, oldFallbackHash, currentKey string,
 	triedFailed []string,
 	currentDurationMs int64,
 	currentLangs streamLanguages,
@@ -726,11 +750,12 @@ func (service *Service) commitEscalationTx(
 	var planRaw []byte
 	var existingFailed []string
 	var existingLost []string
+	var profileID string
 	var curDeliveredTrack, curDeliveredRend *string
 	err := tx.QueryRow(ctx, `SELECT plan, failed_configs, COALESCE(fallback_lost, '{}'),
-			delivered_audio_track_id, delivered_hls_rendition_id
+			profile_id::text, delivered_audio_track_id, delivered_hls_rendition_id
 		FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).
-		Scan(&planRaw, &existingFailed, &existingLost, &curDeliveredTrack, &curDeliveredRend)
+		Scan(&planRaw, &existingFailed, &existingLost, &profileID, &curDeliveredTrack, &curDeliveredRend)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errMoveEnded
 	}
@@ -751,8 +776,14 @@ func (service *Service) commitEscalationTx(
 	if curDeliveredRend != nil {
 		curRend = *curDeliveredRend
 	}
-	if rec.Plan.SeparateAudio && (curTrack != expectedAudioTrack || curRend != expectedAudioRend) {
-		return errMoveIncompatible
+	if rec.Plan.isSeparateAudio() {
+		curMember, ok := findPlanAudioMember(rec.Plan, curTrack, curRend)
+		if !ok {
+			curMember, ok = defaultPlanAudioMember(rec.Plan)
+		}
+		if !ok || curMember.TrackID != currentLangs.audioTrackID {
+			return errMoveAudioChanged
+		}
 	}
 
 	currentStream := rec.Plan.Streams[expectedActive]
@@ -779,7 +810,7 @@ func (service *Service) commitEscalationTx(
 	// and keep the original Play decision's PlannedHow and Escalation locks.
 	// Transition cleanly from separate-audio to combined so main.m3u8, active
 	// stream routing, and selectedAudioTrackId stay consistent.
-	wasSeparate := rec.Plan.SeparateAudio
+	wasSeparate := rec.Plan.isSeparateAudio()
 	merged := rec.Plan
 	if merged.Streams == nil {
 		merged.Streams = map[string]PlanStream{}
@@ -790,11 +821,7 @@ func (service *Service) commitEscalationTx(
 	merged.Delivery = "hls"
 	merged.SeparateAudio = false
 	merged.AudioGroups = nil
-	if wasSeparate {
-		merged.CombinedReason = cmp.Or(nextPlan.CombinedReason, "stream-moved")
-	} else {
-		merged.CombinedReason = nextPlan.CombinedReason
-	}
+	merged.CombinedReason = ""
 	merged.Location = nextPlan.Location
 	merged.Key = nextPlan.Key
 	merged.Token = nextPlan.Token
@@ -875,28 +902,29 @@ func (service *Service) commitEscalationTx(
 		newHowRaw, bottleneck.fallbackReason(), lost, failed); err != nil {
 		return err
 	}
-	// Stop only this playback's viewing of the retired stream spec (and any
-	// retired separate-audio specs or fallback spec) so unshared workers are
+	// Retire this playback's viewing of every superseded stream spec (including
+	// never-watched separate-audio specs and any fallback spec) so in-flight
+	// asks cannot start work on retired renditions and unshared workers are
 	// freed without interrupting the new stream or other viewers.
 	if service.Making != nil {
 		stopped := map[string]bool{newStream.Hash: true}
-		stopHash := func(hash string) error {
+		retireHash := func(hash, readingID string) error {
 			if hash == "" || stopped[hash] {
 				return nil
 			}
 			stopped[hash] = true
-			return service.Making.StopSpecTx(ctx, tx, playbackID, hash)
+			return service.Making.RetireSpecTx(ctx, tx, playbackID, profileID, compact(readingID), hash)
 		}
-		if err := stopHash(oldHash); err != nil {
+		if err := retireHash(oldHash, currentStream.ReadingID); err != nil {
 			return fmt.Errorf("stopping retired stream spec: %w", err)
 		}
-		if err := stopHash(oldFallbackHash); err != nil {
+		if err := retireHash(oldFallbackHash, currentStream.ReadingID); err != nil {
 			return fmt.Errorf("stopping retired stream spec: %w", err)
 		}
 		if wasSeparate {
 			for _, st := range rec.Plan.Streams {
 				if st.Spec.AudioOnly {
-					if err := stopHash(st.Hash); err != nil {
+					if err := retireHash(st.Hash, st.ReadingID); err != nil {
 						return fmt.Errorf("stopping retired audio stream spec: %w", err)
 					}
 				}

@@ -487,7 +487,7 @@ func (service *Service) soleAudioTrackFromReading(ctx context.Context, versionID
 // return changed=false without error.
 func applyReportedAudio(planRaw, deliveredRaw []byte, prevTrack, prevRend, reqRend string) (trackID, rendID string, nextHow []byte, changed bool) {
 	var plan Plan
-	if json.Unmarshal(planRaw, &plan) != nil || !plan.SeparateAudio {
+	if json.Unmarshal(planRaw, &plan) != nil || !plan.isSeparateAudio() {
 		return "", "", nil, false
 	}
 	member, found := findPlanAudioMember(plan, "", reqRend)
@@ -554,7 +554,7 @@ func selectedAudioTrackFromPlan(planRaw []byte) (string, bool) {
 	if plan.SelectedAudioTrackID != "" {
 		return plan.SelectedAudioTrackID, true
 	}
-	if !plan.SeparateAudio {
+	if !plan.isSeparateAudio() {
 		return "", false
 	}
 	m, ok := defaultPlanAudioMember(plan)

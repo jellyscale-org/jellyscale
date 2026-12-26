@@ -5,6 +5,7 @@ package playback_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -398,6 +399,22 @@ func TestSeparateAudioStreamMoveUntaggedAndTagged(t *testing.T) {
 				t.Fatalf("reloaded main.m3u8 is inconsistent:\n%s", masterText)
 			}
 
+			// Retired separate streams must have no active viewer rows or live jobs left.
+			for _, name := range []string{"v", "a0", "a1"} {
+				st, exists := planAfter.Streams[name]
+				if !exists {
+					continue
+				}
+				if active := deploy.count(`SELECT count(*) FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 AND NOT stopped`,
+					strings.ToLower(playing.ID), st.Hash); active != 0 {
+					t.Fatalf("retired stream %s still has %d active viewer rows", name, active)
+				}
+				if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running') AND NOT prepare`,
+					st.Hash); jobs != 0 {
+					t.Fatalf("retired stream %s still has %d live jobs", name, jobs)
+				}
+			}
+
 			// Retired separate streams all answer 409 stream-moved / reload-playlist.
 			for _, retired := range []string{"v", "a0", "a1"} {
 				if _, exists := planAfter.Streams[retired]; !exists {
@@ -445,5 +462,445 @@ func TestSeparateAudioStreamMoveUntaggedAndTagged(t *testing.T) {
 				t.Fatalf("delivery selectedAudioTrackId = %v, want %q", deliv.SelectedAudioTrackID, wantTrackID)
 			}
 		})
+	}
+}
+
+func startSeparatePlayback(t *testing.T, deploy *rig, titleID string, extra map[string]any) (converted, []struct {
+	TrackID       string `json:"trackId"`
+	Delivery      string `json:"delivery"`
+	HLSRenditions []struct {
+		HLSRenditionID string `json:"hlsRenditionId"`
+		GroupID        string `json:"groupId"`
+	} `json:"hlsRenditions"`
+}) {
+	t.Helper()
+	body := map[string]any{
+		"titleId": titleID,
+		"device":  separateStreamMoveDevice(),
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	startResp := deploy.send(http.MethodPost, "/api/v1/playbacks", deploy.credential, body)
+	if startResp.status != http.StatusCreated {
+		t.Fatalf("startPlayback: %d %s", startResp.status, startResp.body)
+	}
+	var startedBody struct {
+		ID    string `json:"id"`
+		Link  string `json:"link"`
+		Audio []struct {
+			TrackID       string `json:"trackId"`
+			Delivery      string `json:"delivery"`
+			HLSRenditions []struct {
+				HLSRenditionID string `json:"hlsRenditionId"`
+				GroupID        string `json:"groupId"`
+			} `json:"hlsRenditions"`
+		} `json:"audio"`
+	}
+	if err := json.Unmarshal([]byte(startResp.body), &startedBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(startedBody.Audio) < 2 {
+		t.Fatalf("expected 2 audio tracks, got %+v", startedBody.Audio)
+	}
+	for i, a := range startedBody.Audio {
+		if a.Delivery != "separate-stream" || len(a.HLSRenditions) == 0 {
+			t.Fatalf("audio[%d] not separate-stream: %+v", i, a)
+		}
+	}
+	return converted{ID: startedBody.ID, Link: startedBody.Link}, startedBody.Audio
+}
+
+func audioIndexForTrack(plan playbacks.Plan, trackID string) int {
+	for _, g := range plan.AudioGroups {
+		for _, m := range g.Members {
+			if m.TrackID == trackID {
+				return plan.Streams[m.Stream].Spec.AudioIndex
+			}
+		}
+	}
+	return -1
+}
+
+// A listener who switched audio during separate-audio playback keeps that exact
+// track on a second stream move (p1 -> p2) for both untagged and tagged tracks.
+func TestSeparateAudioSecondMoveKeepsSwitchedTrack(t *testing.T) {
+	untaggedFilm := dualAudioHDRFixture(t, 24, false)
+	taggedFilm := dualAudioHDRFixture(t, 24, true)
+
+	cases := []struct {
+		name      string
+		fileName  string
+		filmTitle string
+		fixture   []byte
+	}{
+		{name: "untagged", fileName: "Second Untagged (2024).mkv", filmTitle: "Second Untagged", fixture: untaggedFilm},
+		{name: "tagged", fileName: "Second Tagged (2024).mkv", filmTitle: "Second Tagged", fixture: taggedFilm},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := started(t, map[string][]byte{tc.fileName: tc.fixture}, withOptions(rigOptions{
+				workerCores:  16,
+				maxProcs:     16,
+				segmentHold:  time.Second,
+				queueTimeout: 200 * time.Millisecond,
+				recovery:     2 * time.Minute,
+			}))
+			pool := openRigPool(t, deploy)
+			deploy.sql("UPDATE readings SET keyframes = NULL")
+
+			titleID := deploy.filmID(tc.filmTitle)
+			versionID := deploy.onlyVersion(titleID).ID
+			playing, audio := startSeparatePlayback(t, deploy, titleID, nil)
+			vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+			fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+			deploy.sql(`UPDATE playbacks SET incident_used_ms = NULL, incident_at = NULL, incident_count = 0,
+				healthy_since = NULL, healthy_from_ms = NULL WHERE id = $1::uuid`, playing.ID)
+
+			planBefore := readStoredPlan(t, pool, playing.ID)
+			track1ID := audio[1].TrackID
+			track1RendID := audio[1].HLSRenditions[0].HLSRenditionID
+			track1AudioIdx := audioIndexForTrack(planBefore, track1ID)
+			if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+playing.ID+"/reports", deploy.credential, map[string]any{
+				"positionMs": 4_000, "paused": false, "hlsRenditionId": track1RendID,
+			}); rep.status != http.StatusNoContent {
+				t.Fatalf("audio switch report: %d %s", rep.status, rep.body)
+			}
+
+			// Move 1: separate-audio v -> prepared SDR p1 on track 1.
+			prepSpec := seedPreparedForAudioIndex(t, pool, deploy, titleID, versionID, planBefore, track1AudioIdx)
+			var workerID string
+			if err := pool.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'worker' LIMIT 1`).Scan(&workerID); err != nil {
+				t.Fatal(err)
+			}
+			deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, state, worker, start_segment, next_segment, output_version, cost, memory, scratch, lease_expires_at, kind)
+				VALUES ('blocker-spec', '{}'::jsonb, 'blocker', 'running', $1, 0, 0, $2, 100, 0, 0, now() + interval '10 minutes', 'muxed')`,
+				workerID, spec.OutputVersion)
+
+			lastSeg := vSegs[len(vSegs)-1]
+			wantRefused(t, "move 1 incident 1", fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+			deploy.sql(`UPDATE playbacks SET incident_at = clock_timestamp() - interval '25 seconds' WHERE id = $1::uuid`, playing.ID)
+			wantRefused(t, "move 1 commits p1", fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+			plan1 := readStoredPlan(t, pool, playing.ID)
+			if plan1.ActiveStream != "p1" || plan1.Streams["p1"].Spec.AudioIndex != track1AudioIdx {
+				t.Fatalf("after move 1: active=%q audioIndex=%d, want p1 %d", plan1.ActiveStream, plan1.Streams["p1"].Spec.AudioIndex, track1AudioIdx)
+			}
+
+			// Unblock worker and switch p1 to a live encode so move 2 moves to live SDR p2.
+			deploy.sql(`DELETE FROM transcode_jobs WHERE spec_hash = 'blocker-spec'`)
+			deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, evicted_at = NULL WHERE spec_hash = $1`, prepSpec.Hash())
+			p1Segs := readStreamPlaylistSegments(t, deploy, playing, "p1")
+			fetchSegmentUntilOK(t, deploy, playing, "p1", p1Segs[0])
+
+			// Force ErrOtherVersion on p1 while the worker stays live on spec.OutputVersion so p2 is admitted immediately.
+			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+				playing.ID, spec.OutputVersion+50)
+			deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+				ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan1.Streams["p1"].Hash)
+			wantRefused(t, "move 2 commits p2", fetch(t, deploy.base, streamURL(playing, "p1", p1Segs[len(p1Segs)-1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+			plan2 := readStoredPlan(t, pool, playing.ID)
+			if plan2.ActiveStream != "p2" {
+				t.Fatalf("after move 2: activeStream = %q, want p2", plan2.ActiveStream)
+			}
+			if gotIdx := plan2.Streams["p2"].Spec.AudioIndex; gotIdx != track1AudioIdx {
+				t.Fatalf("after move 2: p2 AudioIndex = %d, want track 1 index %d", gotIdx, track1AudioIdx)
+			}
+			p2Segs := readStreamPlaylistSegments(t, deploy, playing, "p2")
+			fetchSegmentUntilOK(t, deploy, playing, "p2", p2Segs[0])
+
+			delivResp := deploy.send(http.MethodGet, "/api/v1/playbacks/"+playing.ID+"/delivery", deploy.credential, nil)
+			if delivResp.status != http.StatusOK {
+				t.Fatalf("GET delivery: %d %s", delivResp.status, delivResp.body)
+			}
+			var deliv playbacks.PlaybackDelivery
+			if err := json.Unmarshal([]byte(delivResp.body), &deliv); err != nil {
+				t.Fatal(err)
+			}
+			if deliv.SelectedAudioTrackID == nil || *deliv.SelectedAudioTrackID != track1ID {
+				t.Fatalf("after move 2 delivery selectedAudioTrackId = %v, want %q", deliv.SelectedAudioTrackID, track1ID)
+			}
+		})
+	}
+}
+
+// An explicit audioTrackId at Play followed by an in-session switch supersedes
+// the Play pick on a subsequent stream move (both untagged and tagged).
+func TestSeparateAudioExplicitPickThenSwitchMovesOnSwitchedTrack(t *testing.T) {
+	untaggedFilm := dualAudioHDRFixture(t, 24, false)
+	taggedFilm := dualAudioHDRFixture(t, 24, true)
+
+	cases := []struct {
+		name      string
+		fileName  string
+		filmTitle string
+		fixture   []byte
+	}{
+		{name: "untagged", fileName: "Explicit Untagged (2024).mkv", filmTitle: "Explicit Untagged", fixture: untaggedFilm},
+		{name: "tagged", fileName: "Explicit Tagged (2024).mkv", filmTitle: "Explicit Tagged", fixture: taggedFilm},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := started(t, map[string][]byte{tc.fileName: tc.fixture}, withOptions(rigOptions{
+				workerCores:  16,
+				maxProcs:     16,
+				segmentHold:  time.Second,
+				queueTimeout: 200 * time.Millisecond,
+				recovery:     2 * time.Minute,
+			}))
+			pool := openRigPool(t, deploy)
+			deploy.sql("UPDATE readings SET keyframes = NULL")
+
+			titleID := deploy.filmID(tc.filmTitle)
+			versionID := deploy.onlyVersion(titleID).ID
+			// Probe track IDs first, then start the real playback with explicit track 0 picked.
+			probe, probeAudio := startSeparatePlayback(t, deploy, titleID, nil)
+			track0ID, track1ID := probeAudio[0].TrackID, probeAudio[1].TrackID
+			track1RendID := probeAudio[1].HLSRenditions[0].HLSRenditionID
+			deploy.sql(`UPDATE playbacks SET ended_at = now(), ended_because = 'ended' WHERE id = $1::uuid`, probe.ID)
+
+			playing, _ := startSeparatePlayback(t, deploy, titleID, map[string]any{"audioTrackId": track0ID})
+			vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+			fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+			deploy.sql(`UPDATE playbacks SET incident_used_ms = NULL, incident_at = NULL, incident_count = 0,
+				healthy_since = NULL, healthy_from_ms = NULL WHERE id = $1::uuid`, playing.ID)
+
+			planBefore := readStoredPlan(t, pool, playing.ID)
+			track0AudioIdx := audioIndexForTrack(planBefore, track0ID)
+			track1AudioIdx := audioIndexForTrack(planBefore, track1ID)
+			if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+playing.ID+"/reports", deploy.credential, map[string]any{
+				"positionMs": 4_000, "paused": false, "hlsRenditionId": track1RendID,
+			}); rep.status != http.StatusNoContent {
+				t.Fatalf("audio switch report: %d %s", rep.status, rep.body)
+			}
+
+			seedPreparedForAudioIndex(t, pool, deploy, titleID, versionID, planBefore, track0AudioIdx)
+			seedPreparedForAudioIndex(t, pool, deploy, titleID, versionID, planBefore, track1AudioIdx)
+
+			// Cancel any in-flight video encode from setup so the last segment deterministically hits ErrBusy.
+			deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
+			var workerID string
+			if err := pool.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'worker' LIMIT 1`).Scan(&workerID); err != nil {
+				t.Fatal(err)
+			}
+			deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, state, worker, start_segment, next_segment, output_version, cost, memory, scratch, lease_expires_at, kind)
+				VALUES ('blocker-spec', '{}'::jsonb, 'blocker', 'running', $1, 0, 0, $2, 100, 0, 0, now() + interval '10 minutes', 'muxed')`,
+				workerID, spec.OutputVersion)
+
+			lastSeg := vSegs[len(vSegs)-1]
+			wantRefused(t, "incident 1 waits", fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+			deploy.sql(`UPDATE playbacks SET incident_at = clock_timestamp() - interval '25 seconds' WHERE id = $1::uuid`, playing.ID)
+			wantRefused(t, "incident 2 moves to switched track", fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+			planAfter := readStoredPlan(t, pool, playing.ID)
+			if planAfter.ActiveStream != "p1" || planAfter.Streams["p1"].Spec.AudioIndex != track1AudioIdx {
+				t.Fatalf("after move: active=%q audioIndex=%d, want p1 %d", planAfter.ActiveStream, planAfter.Streams["p1"].Spec.AudioIndex, track1AudioIdx)
+			}
+			delivResp := deploy.send(http.MethodGet, "/api/v1/playbacks/"+playing.ID+"/delivery", deploy.credential, nil)
+			if delivResp.status != http.StatusOK {
+				t.Fatalf("GET delivery: %d %s", delivResp.status, delivResp.body)
+			}
+			var deliv playbacks.PlaybackDelivery
+			if err := json.Unmarshal([]byte(delivResp.body), &deliv); err != nil {
+				t.Fatal(err)
+			}
+			if deliv.SelectedAudioTrackID == nil || *deliv.SelectedAudioTrackID != track1ID {
+				t.Fatalf("delivery selectedAudioTrackId = %v, want %q", deliv.SelectedAudioTrackID, track1ID)
+			}
+		})
+	}
+}
+
+// A switch report committing while escalate() is parked judging a move causes a
+// clean re-judge onto the newly selected track instead of ending the playback.
+func TestSeparateAudioSwitchReportDuringMoveDoesNotEndPlayback(t *testing.T) {
+	taggedFilm := dualAudioHDRFixture(t, 24, true)
+	deploy := started(t, map[string][]byte{"Race Tagged (2024).mkv": taggedFilm}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	titleID := deploy.filmID("Race Tagged")
+	versionID := deploy.onlyVersion(titleID).ID
+	playing, audio := startSeparatePlayback(t, deploy, titleID, nil)
+	vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+	fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+
+	planBefore := readStoredPlan(t, pool, playing.ID)
+	track0ID, track1ID := audio[0].TrackID, audio[1].TrackID
+	track1RendID := audio[1].HLSRenditions[0].HLSRenditionID
+	track0AudioIdx := audioIndexForTrack(planBefore, track0ID)
+	track1AudioIdx := audioIndexForTrack(planBefore, track1ID)
+
+	prep0 := seedPreparedForAudioIndex(t, pool, deploy, titleID, versionID, planBefore, track0AudioIdx)
+	seedPreparedForAudioIndex(t, pool, deploy, titleID, versionID, planBefore, track1AudioIdx)
+
+	// Spend the recovery budget so failing to re-judge would end the playback 410 conversion-stopped.
+	deploy.sql(`UPDATE playbacks SET incident_used_ms = 120000, incident_at = clock_timestamp() - interval '25 seconds', incident_count = 1 WHERE id = $1::uuid`, playing.ID)
+	deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
+	var workerID string
+	if err := pool.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'worker' LIMIT 1`).Scan(&workerID); err != nil {
+		t.Fatal(err)
+	}
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, state, worker, start_segment, next_segment, output_version, cost, memory, scratch, lease_expires_at, kind)
+		VALUES ('blocker-spec', '{}'::jsonb, 'blocker', 'running', $1, 0, 0, $2, 100, 0, 0, now() + interval '10 minutes', 'muxed')`,
+		workerID, spec.OutputVersion)
+
+	ctx := context.Background()
+	lockTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockTx.Rollback(ctx)
+	if _, err := lockTx.Exec(ctx, `SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 FOR UPDATE`, prep0.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	var lockPID int
+	if err := lockTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&lockPID); err != nil {
+		t.Fatal(err)
+	}
+
+	lastSeg := vSegs[len(vSegs)-1]
+	done := make(chan answer, 1)
+	go func() {
+		done <- fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil)
+	}()
+
+	// Wait until escalate() is parked waiting on our prepared_renditions row lock.
+	deadline := time.Now().Add(hangBound)
+	for {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, lockPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for escalate() to block on prepared_renditions lock")
+		}
+	}
+
+	// Switch to track 1 while escalate() is parked judging track 0.
+	if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+playing.ID+"/reports", deploy.credential, map[string]any{
+		"positionMs": 4_000, "paused": false, "hlsRenditionId": track1RendID,
+	}); rep.status != http.StatusNoContent {
+		t.Fatalf("concurrent audio switch report: %d %s", rep.status, rep.body)
+	}
+
+	if err := lockTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	resp := <-done
+	wantRefused(t, "re-judged move succeeds after concurrent switch", resp, http.StatusConflict, "stream-moved", "reload-playlist")
+
+	planAfter := readStoredPlan(t, pool, playing.ID)
+	if planAfter.ActiveStream != "p1" || planAfter.Streams["p1"].Spec.AudioIndex != track1AudioIdx {
+		t.Fatalf("after concurrent switch move: active=%q audioIndex=%d, want p1 %d", planAfter.ActiveStream, planAfter.Streams["p1"].Spec.AudioIndex, track1AudioIdx)
+	}
+	delivResp := deploy.send(http.MethodGet, "/api/v1/playbacks/"+playing.ID+"/delivery", deploy.credential, nil)
+	if delivResp.status != http.StatusOK {
+		t.Fatalf("GET delivery: %d %s", delivResp.status, delivResp.body)
+	}
+	var deliv playbacks.PlaybackDelivery
+	if err := json.Unmarshal([]byte(delivResp.body), &deliv); err != nil {
+		t.Fatal(err)
+	}
+	if deliv.SelectedAudioTrackID == nil || *deliv.SelectedAudioTrackID != track1ID {
+		t.Fatalf("delivery selectedAudioTrackId = %v, want %q", deliv.SelectedAudioTrackID, track1ID)
+	}
+}
+
+// Retiring a separate-audio playback tombstones never-watched alternate audio
+// streams so an in-flight WatchFirst/segment ask gets 409 stream-moved and
+// leaves no live viewer row or running audio job.
+func TestSeparateAudioRetiredAlternateAskReturns409AndLeavesNoJob(t *testing.T) {
+	taggedFilm := dualAudioHDRFixture(t, 24, true)
+	deploy := started(t, map[string][]byte{"Retire Alt (2024).mkv": taggedFilm}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	titleID := deploy.filmID("Retire Alt")
+	versionID := deploy.onlyVersion(titleID).ID
+	playing, audio := startSeparatePlayback(t, deploy, titleID, nil)
+	vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+	fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+	deploy.sql(`UPDATE playbacks SET incident_used_ms = NULL, incident_at = NULL, incident_count = 0,
+		healthy_since = NULL, healthy_from_ms = NULL WHERE id = $1::uuid`, playing.ID)
+
+	planBefore := readStoredPlan(t, pool, playing.ID)
+	track0AudioIdx := audioIndexForTrack(planBefore, audio[0].TrackID)
+	var altStreamName string
+	for _, g := range planBefore.AudioGroups {
+		for _, m := range g.Members {
+			if m.TrackID == audio[1].TrackID {
+				altStreamName = m.Stream
+				break
+			}
+		}
+		if altStreamName != "" {
+			break
+		}
+	}
+	if altStreamName == "" {
+		t.Fatal("missing alternate audio stream in plan")
+	}
+	altStream := planBefore.Streams[altStreamName]
+	// Confirm the alternate stream was never watched before the move.
+	if n := deploy.count(`SELECT count(*) FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2`,
+		strings.ToLower(playing.ID), altStream.Hash); n != 0 {
+		t.Fatalf("expected alternate %s unwatched before move, got %d viewer rows", altStreamName, n)
+	}
+
+	seedPreparedForAudioIndex(t, pool, deploy, titleID, versionID, planBefore, track0AudioIdx)
+	var workerID string
+	if err := pool.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'worker' LIMIT 1`).Scan(&workerID); err != nil {
+		t.Fatal(err)
+	}
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, state, worker, start_segment, next_segment, output_version, cost, memory, scratch, lease_expires_at, kind)
+		VALUES ('blocker-spec', '{}'::jsonb, 'blocker', 'running', $1, 0, 0, $2, 100, 0, 0, now() + interval '10 minutes', 'muxed')`,
+		workerID, spec.OutputVersion)
+
+	lastSeg := vSegs[len(vSegs)-1]
+	wantRefused(t, "incident 1 waits", fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+	deploy.sql(`UPDATE playbacks SET incident_at = clock_timestamp() - interval '25 seconds' WHERE id = $1::uuid`, playing.ID)
+	wantRefused(t, "incident 2 moves stream", fetch(t, deploy.base, streamURL(playing, "v", lastSeg), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+	// Retired never-watched alternate stream must have a stopped tombstone blocking late WatchFirst.
+	if stopped := deploy.count(`SELECT count(*) FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 AND stopped`,
+		strings.ToLower(playing.ID), altStream.Hash); stopped != 1 {
+		t.Fatalf("expected 1 stopped tombstone row for retired %s, got %d", altStreamName, stopped)
+	}
+	var profileID string
+	if err := pool.QueryRow(context.Background(), `SELECT profile_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&profileID); err != nil {
+		t.Fatal(err)
+	}
+	jobs := &transcode.Jobs{Pool: pool}
+	_, _, wErr := jobs.WatchFirst(context.Background(), transcode.Viewer{
+		PlaySessionID: strings.ToLower(playing.ID),
+		UserID:        profileID,
+		DeviceID:      strings.ToLower(playing.ID),
+		Item:          strings.ReplaceAll(strings.ToLower(altStream.ReadingID), "-", ""),
+	}, altStream.Hash, 0)
+	if !errors.Is(wErr, transcode.ErrStopped) {
+		t.Fatalf("late WatchFirst on retired %s = %v, want ErrStopped", altStreamName, wErr)
+	}
+	wantRefused(t, "late HTTP ask on retired "+altStreamName, fetch(t, deploy.base, streamURL(playing, altStreamName, "0.mp4"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	if live := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running') AND NOT prepare`, altStream.Hash); live != 0 {
+		t.Fatalf("retired %s left %d live jobs, want 0", altStreamName, live)
 	}
 }

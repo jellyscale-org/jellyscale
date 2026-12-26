@@ -20,7 +20,7 @@ import (
 // playback's start, unless that is the stream's own start or before it: a
 // negative offset would count from the end.
 func (service *Service) Playlist(link Link) (string, error) {
-	if link.Plan.SeparateAudio {
+	if link.Plan.isSeparateAudio() {
 		if _, ok := link.Plan.Streams[videoStream]; !ok {
 			return "", NotOffered
 		}
@@ -43,7 +43,7 @@ func (service *Service) Playlist(link Link) (string, error) {
 // StreamPlaylist is one stream's playlist, cut from the index its playback was
 // planned on.
 func isActiveOrAudioStream(plan Plan, name string, stream PlanStream) bool {
-	if plan.SeparateAudio && stream.Spec.AudioOnly {
+	if plan.isSeparateAudio() && stream.Spec.AudioOnly {
 		return true
 	}
 	return name == plan.activeStream()
@@ -126,7 +126,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	// abandoned track cannot keep the slot. When there is room or a segment is
 	// already stored, concurrent overlap with an incoming track proceeds
 	// undisturbed.
-	if link.Plan.SeparateAudio && stream.Spec.AudioOnly && !cut.fellBack {
+	if link.Plan.isSeparateAudio() && stream.Spec.AudioOnly && !cut.fellBack {
 		if full, fErr := service.Making.AudioBoundFull(reading, stream.Hash, stream.OutputVersion); fErr == nil && full {
 			if _, gen, wErr := service.Making.WatchFirst(reading, viewer, stream.Hash, n); wErr == nil {
 				if stored, sErr := service.Making.Stored(reading, stream.Hash, gen, n); sErr == nil {
@@ -146,7 +146,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 		}
 	}
 	found, err := service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
-	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.SeparateAudio && stream.Spec.AudioOnly; attempts++ {
+	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.isSeparateAudio() && stream.Spec.AudioOnly; attempts++ {
 		stopped, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name)
 		if stopErr != nil || !stopped {
 			break
@@ -326,7 +326,7 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 	if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
 		return StreamMoved
 	}
-	if link.Plan.SeparateAudio && stream.Spec.AudioOnly && !service.isActiveAudioStream(ctx, link, streamName) {
+	if link.Plan.isSeparateAudio() && stream.Spec.AudioOnly && !service.isActiveAudioStream(ctx, link, streamName) {
 		var failed transcode.FailedError
 		switch {
 		case errors.Is(err, transcode.ErrStopped):
@@ -351,6 +351,9 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 		escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, noWorkerTook)
 		if errors.Is(escErr, Ended) {
 			return Ended
+		}
+		if errors.Is(escErr, WaitAgain) {
+			return WaitAgain
 		}
 		if escErr != nil {
 			slog.Warn("escalating a playback with no compatible worker failed", "playback", link.PlaybackID, "error", escErr)
@@ -383,6 +386,9 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 			if errors.Is(escErr, Ended) {
 				return Ended
 			}
+			if errors.Is(escErr, WaitAgain) {
+				return WaitAgain
+			}
 			if escErr != nil {
 				slog.Warn("escalating a store-bound failed playback failed", "playback", link.PlaybackID, "error", escErr)
 			}
@@ -402,6 +408,9 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, jobFailed)
 			if errors.Is(escErr, Ended) {
 				return Ended
+			}
+			if errors.Is(escErr, WaitAgain) {
+				return WaitAgain
 			}
 			if escErr != nil {
 				slog.Warn("escalating a failed playback failed", "playback", link.PlaybackID, "error", escErr)

@@ -257,6 +257,9 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 		if errors.Is(escErr, Ended) {
 			return Ended
 		}
+		if errors.Is(escErr, WaitAgain) {
+			return WaitAgain
+		}
 		if escErr != nil {
 			service.log().Warn("escalating a starved playback failed", "playback", link.PlaybackID, "error", escErr)
 		}
