@@ -317,6 +317,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		out.notice = service.recordFallBehind(ctx, tx, sample, spanBefore.madeAt)
 	}
 	if live {
+		if audioChanged && service.Making != nil {
+			if err := service.stopUnselectedAudioTx(ctx, tx, playbackID, plan, activeAudioTrack, activeHLSRend); err != nil {
+				return out, err
+			}
+		}
 		if nearing {
 			out.endsSoon = ConversionStopped
 		}
@@ -328,6 +333,32 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	}
 	out.refusal, out.profileID = endedBecause(because), move.ProfileID
 	return out, nil
+}
+
+// stopUnselectedAudioTx stops this playback's viewer rows (and cancels any
+// unshared audio jobs) for audio streams other than the newly reported active
+// rendition so an in-session language switch frees its old slot at audioBound.
+func (service *Service) stopUnselectedAudioTx(ctx context.Context, tx pgx.Tx, playbackID string, planRaw []byte, activeTrackID, activeRendID string) error {
+	var parsed Plan
+	if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.SeparateAudio {
+		return nil
+	}
+	active, ok := findPlanAudioMember(parsed, activeTrackID, activeRendID)
+	if !ok {
+		return nil
+	}
+	activeHash := parsed.Streams[active.Stream].Hash
+	stopped := map[string]bool{}
+	for _, stream := range parsed.Streams {
+		if !stream.Spec.AudioOnly || stream.Hash == "" || stream.Hash == activeHash || stopped[stream.Hash] {
+			continue
+		}
+		stopped[stream.Hash] = true
+		if err := service.Making.StopSpecTx(ctx, tx, playbackID, stream.Hash); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fellBehindEnd is the playback a report ended as fallen behind, for the operator's log.
