@@ -1,9 +1,11 @@
 // The caps command: measures viewer-chosen bitrate limits (maxBitrate),
 // mid-playback bandwidth drops, and the server work a limit causes (jobs,
 // unique specs, copy vs re-encode, CPU, stored bytes, object-store traffic).
-// All traffic passes through a local reverse proxy that counts exact media
-// bytes per phase and enforces deterministic downstream bandwidth throttling
-// without kernel privileges.
+// All traffic passes through a local reverse proxy that counts exact 2xx
+// media segment bytes per phase and enforces deterministic downstream
+// bandwidth throttling without kernel privileges (resetting active media
+// TCP connections on throttle so buffered socket bytes on direct-file
+// responses cannot bypass the cap).
 package main
 
 import (
@@ -21,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,16 +34,24 @@ import (
 	"jellyscale/tools/internal/probeclient"
 )
 
+type capTitle struct {
+	Label string
+	Name  string
+}
+
 type capsOptions struct {
 	Target          string
 	TokenFile       string
 	ApproverFile    string
 	ExtraTokenFiles []string
 	Out             string
-	Titles          []string
+	Titles          []capTitle
 	Caps            []int64
 	MultiCaps       []int64
+	MultiFirst      bool
+	SkipSweep       bool
 	DeviceProfile   string
+	StartMs         int64
 	Hold            time.Duration
 	SeekAt          time.Duration
 	DropAfter       time.Duration
@@ -50,6 +61,7 @@ type capsOptions struct {
 	Logs            []string
 	MadeDir         string
 	StorageProxyURL string
+	FilmsDir        string
 	WorkerCPU       string
 	Timeout         time.Duration
 	SignInWait      time.Duration
@@ -81,6 +93,31 @@ func (set *capsOptions) defaults() {
 	}
 }
 
+func parseCapTitles(text string) ([]capTitle, error) {
+	parts := splitComma(text)
+	titles := make([]capTitle, 0, len(parts))
+	seenLabels := map[string]bool{}
+	for i, part := range parts {
+		var label, name string
+		if eq := strings.Index(part, "="); eq > 0 {
+			label = strings.TrimSpace(part[:eq])
+			name = strings.TrimSpace(part[eq+1:])
+		} else {
+			label = fmt.Sprintf("title-%d", i+1)
+			name = part
+		}
+		if name == "" || label == "" {
+			return nil, fmt.Errorf("invalid title entry %q: use NAME or LABEL=NAME", part)
+		}
+		if seenLabels[label] {
+			return nil, fmt.Errorf("duplicate title label %q", label)
+		}
+		seenLabels[label] = true
+		titles = append(titles, capTitle{Label: label, Name: name})
+	}
+	return titles, nil
+}
+
 func (set capsOptions) validate() error {
 	if set.Target == "" {
 		return fmt.Errorf("give --target URL, the deployment to measure")
@@ -94,41 +131,82 @@ func (set capsOptions) validate() error {
 	if set.ApproverFile != "" && repoPath(set.ApproverFile) {
 		return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", set.ApproverFile)
 	}
+	seenTokens := map[string]bool{}
+	checkDup := func(path string) error {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			abs = filepath.Clean(path)
+		}
+		if seenTokens[abs] {
+			return fmt.Errorf("duplicate token file %s: each concurrent viewer needs its own credential file", path)
+		}
+		seenTokens[abs] = true
+		return nil
+	}
+	if err := checkDup(set.TokenFile); err != nil {
+		return err
+	}
 	for _, extra := range set.ExtraTokenFiles {
 		if repoPath(extra) {
 			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
+		}
+		if err := checkDup(extra); err != nil {
+			return err
 		}
 	}
 	if set.Out == "" {
 		return fmt.Errorf("give --out DIR for caps-results.json and caps-summary.md")
 	}
 	if len(set.Titles) == 0 {
-		return fmt.Errorf("give --titles NAME[,NAME...] to measure")
+		return fmt.Errorf("give --titles NAME[,NAME...] or LABEL=NAME[,...] to measure")
 	}
 	if set.DeviceProfile != "phone" && set.DeviceProfile != "4k-hdr" {
 		return fmt.Errorf("--device-profile is %q, want phone or 4k-hdr", set.DeviceProfile)
 	}
+	if set.StartMs < 0 {
+		return fmt.Errorf("--start-ms cannot be negative: %d", set.StartMs)
+	}
 	if set.Hold <= 0 || set.Timeout <= 0 || set.DropHold <= 0 {
 		return fmt.Errorf("--hold, --drop-hold, and --timeout must be positive")
+	}
+	if set.Hold >= set.Timeout {
+		return fmt.Errorf("--hold (%v) must be shorter than --timeout (%v)", set.Hold, set.Timeout)
 	}
 	if set.DropAfter < 0 || set.DropRecover < 0 || set.SeekAt < 0 {
 		return fmt.Errorf("--drop-after, --drop-recover-after, and --seek-at cannot be negative")
 	}
-	if set.DropAfter > 0 && set.DropKbps <= 0 {
-		return fmt.Errorf("--drop-after requires a positive --drop-kbps")
+	if set.DropAfter > 0 {
+		if set.DropKbps <= 0 {
+			return fmt.Errorf("--drop-after requires a positive --drop-kbps")
+		}
+		if set.DropRecover >= set.DropHold {
+			return fmt.Errorf("--drop-recover-after (%v) must be shorter than --drop-hold (%v)", set.DropRecover, set.DropHold)
+		}
+		if set.DropHold >= set.Timeout {
+			return fmt.Errorf("--drop-hold (%v) must be shorter than --timeout (%v)", set.DropHold, set.Timeout)
+		}
 	}
 	for _, capBps := range set.Caps {
 		if capBps < 0 {
 			return fmt.Errorf("--caps values cannot be negative: %d", capBps)
+		}
+		if capBps > 0 && capBps < 1000 {
+			return fmt.Errorf("--caps value %d bps is under 1000 bps (pass bits per second, e.g. 4000000)", capBps)
 		}
 	}
 	for _, capBps := range set.MultiCaps {
 		if capBps < 0 {
 			return fmt.Errorf("--multi-caps values cannot be negative: %d", capBps)
 		}
+		if capBps > 0 && capBps < 1000 {
+			return fmt.Errorf("--multi-caps value %d bps is under 1000 bps (pass bits per second, e.g. 4000000)", capBps)
+		}
 	}
 	if len(set.MultiCaps) > 0 && len(set.MultiCaps) > 1+len(set.ExtraTokenFiles) {
 		return fmt.Errorf("--multi-caps has %d viewers but only %d token file(s); pass --extra-token-files for the remaining viewers", len(set.MultiCaps), 1+len(set.ExtraTokenFiles))
+	}
+	if set.SkipSweep && len(set.MultiCaps) == 0 && set.DropAfter == 0 {
+		return fmt.Errorf("--skip-sweep requires --multi-caps or --drop-after")
 	}
 	return nil
 }
@@ -142,6 +220,9 @@ func parseCapsList(text string) ([]int64, error) {
 		}
 		if val < 0 {
 			return nil, fmt.Errorf("bitrate %d cannot be negative", val)
+		}
+		if val > 0 && val < 1000 {
+			return nil, fmt.Errorf("bitrate %d bps is under 1000 bps (pass bits per second)", val)
 		}
 		caps = append(caps, val)
 	}
@@ -158,10 +239,13 @@ func capsCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.ApproverFile, "approver-token-file", "", "a phone credential file that approves the TV codes itself")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for concurrent --multi-caps viewers")
 	flags.StringVar(&set.Out, "out", "", "the folder for caps-results.json and caps-summary.md (required)")
-	flags.StringVar(&titlesText, "titles", "", "film names to measure, comma-separated (required)")
+	flags.StringVar(&titlesText, "titles", "", "films to measure, comma-separated as NAME or LABEL=NAME (required; only labels are published)")
 	flags.StringVar(&capsText, "caps", "", "maxBitrate values in bps, comma-separated; 0 is uncapped (default: 0,8000000,4000000,2000000,1000000)")
 	flags.StringVar(&multiText, "multi-caps", "", "optional concurrent multi-viewer caps in bps on the first title, comma-separated")
+	flags.BoolVar(&set.MultiFirst, "multi-first", false, "run --multi-caps before the sequential sweep and drop trials")
+	flags.BoolVar(&set.SkipSweep, "skip-sweep", false, "skip the sequential cap sweep (for dedicated drop or cold multi-viewer runs)")
 	flags.StringVar(&set.DeviceProfile, "device-profile", "phone", "client device statement: phone or 4k-hdr")
+	flags.Int64Var(&set.StartMs, "start-ms", 0, "explicit startMs sent on every Play to prevent resume drift")
 	flags.DurationVar(&set.Hold, "hold", 25*time.Second, "how long each cap trial plays before stopping")
 	flags.DurationVar(&set.SeekAt, "seek-at", 0, "optional forward seek offset during playback to measure seek recovery")
 	flags.DurationVar(&set.DropAfter, "drop-after", 0, "throttle media downloads after this duration of playback (0 disables drop trial)")
@@ -171,6 +255,7 @@ func capsCmd(ctx context.Context, args []string) error {
 	flags.Var(&logs, "log", "a server log file; may be given more than once")
 	flags.StringVar(&set.MadeDir, "made-dir", "", "optional disk made-output folder for stored byte delta per trial")
 	flags.StringVar(&set.StorageProxyURL, "storage-proxy-url", "", "optional counting proxy /__counts__ URL for object-store deltas")
+	flags.StringVar(&set.FilmsDir, "films-dir", "", "optional originals folder for publishing the media content digest")
 	flags.StringVar(&set.WorkerCPU, "worker-cpu", "", "cores each worker may use, published beside the measurements")
 	flags.DurationVar(&set.Timeout, "timeout", 120*time.Second, "upper bound for one trial")
 	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
@@ -186,7 +271,11 @@ func capsCmd(ctx context.Context, args []string) error {
 		return fmt.Errorf("caps takes no words: %v", flags.Args())
 	}
 	set.Logs = logs
-	set.Titles = splitComma(titlesText)
+	titles, err := parseCapTitles(titlesText)
+	if err != nil {
+		return fmt.Errorf("--titles: %w", err)
+	}
+	set.Titles = titles
 	if capsText != "" {
 		parsed, err := parseCapsList(capsText)
 		if err != nil {
@@ -207,6 +296,50 @@ func capsCmd(ctx context.Context, args []string) error {
 	return runCaps(ctx, set)
 }
 
+var (
+	actionVocabulary map[string]bool
+	capsErrorVocab   = map[string]bool{
+		"timeout": true, "player-error": true, "driver-error": true,
+		"media-error": true, "hls-unavailable": true, "hls-fatal": true, "aborted": true,
+	}
+	safeErrorToken = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+func sanitizeAction(action string) string {
+	if action == "" {
+		return ""
+	}
+	if actionVocabulary[action] {
+		return action
+	}
+	return "unknown"
+}
+
+func sanitizeCapError(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	if capsErrorVocab[msg] {
+		return msg
+	}
+	return "unknown"
+}
+
+func sanitizeHLSTokens(tokens []string) []string {
+	if len(tokens) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if safeErrorToken.MatchString(tok) {
+			out = append(out, tok)
+		} else {
+			out = append(out, "unknown")
+		}
+	}
+	return out
+}
+
 // storageTally matches the counting proxy's per-method counters.
 type storageTally struct {
 	Requests int64 `json:"requests"`
@@ -214,23 +347,27 @@ type storageTally struct {
 	Down     int64 `json:"downloadedBodyBytes"`
 }
 
-// capServerMetrics captures server-side deltas across one trial.
+// capServerMetrics captures server-side deltas across one trial. Every field
+// is nil/omitted when its backing source was not configured or not available,
+// never fabricated as zero.
 type capServerMetrics struct {
 	WorkerCPUSec     *float64                `json:"workerCpuSeconds,omitempty"`
-	JobsQueued       int                     `json:"jobsQueued"`
-	JobsJoined       int                     `json:"jobsJoined"`
-	JobsStarted      int                     `json:"jobsStarted"`
-	JobsCopy         int                     `json:"jobsCopy"`
-	JobsReencode     int                     `json:"jobsReencode"`
-	UniqueSpecs      int                     `json:"uniqueSpecs"`
+	JobsQueued       *int                    `json:"jobsQueued,omitempty"`
+	JobsJoined       *int                    `json:"jobsJoined,omitempty"`
+	JobsStarted      *int                    `json:"jobsStarted,omitempty"`
+	JobsCopy         *int                    `json:"jobsCopy,omitempty"`
+	JobsReencode     *int                    `json:"jobsReencode,omitempty"`
+	UniqueSpecs      *int                    `json:"uniqueSpecs,omitempty"`
 	OutputVersions   []string                `json:"outputVersions,omitempty"`
-	BehindWarnings   int                     `json:"behindWarnings"`
-	RefusalsLogged   int                     `json:"refusalsLogged"`
+	BehindWarnings   *int                    `json:"behindWarnings,omitempty"`
+	RefusalsLogged   *int                    `json:"refusalsLogged,omitempty"`
 	RefusalCauses    []string                `json:"refusalCauses,omitempty"`
 	MadeBytesDelta   *int64                  `json:"madeBytesDelta,omitempty"`
 	StorageDelta     map[string]storageTally `json:"storageDelta,omitempty"`
 	WorkerCapacities []workerCapacity        `json:"workerCapacities,omitempty"`
 }
+
+func intPtr(v int) *int { return &v }
 
 // capDeliverySummary captures what Play promised in how/picture/sound.
 type capDeliverySummary struct {
@@ -253,6 +390,7 @@ type capTrialResult struct {
 	Kind                      string             `json:"kind"` // cap, bandwidth-drop, multi-viewer
 	Title                     string             `json:"title"`
 	MaxBitrateBps             int64              `json:"maxBitrateBps"`
+	RefusalProbe              bool               `json:"refusalProbe,omitempty"`
 	DropKbps                  int64              `json:"dropKbps,omitempty"`
 	Status                    string             `json:"status"` // ok, refused, error
 	RefusalReason             string             `json:"refusalReason,omitempty"`
@@ -264,6 +402,7 @@ type capTrialResult struct {
 	FirstSegmentMs            *int64             `json:"firstSegmentMs,omitempty"`
 	FirstFrameMs              *int64             `json:"firstFrameMs,omitempty"`
 	SeekMs                    *int64             `json:"seekMs,omitempty"`
+	PlayDurationMs            *int64             `json:"playDurationMs,omitempty"`
 	PlayedFilmS               float64            `json:"playedFilmS"`
 	StallCount                int                `json:"stallCount"`
 	StallTotalMs              int64              `json:"stallTotalMs"`
@@ -277,7 +416,7 @@ type capTrialResult struct {
 	MinBufferAheadS           *float64           `json:"minBufferAheadS,omitempty"`
 	MediaBytes                int64              `json:"mediaBytes"`
 	MediaRequests             int64              `json:"mediaRequests"`
-	EffectiveKbps             float64            `json:"effectiveKbps"`
+	EffectiveKbps             *float64           `json:"effectiveKbps,omitempty"`
 	BytesInitial              int64              `json:"bytesInitial,omitempty"`
 	BytesThrottled            int64              `json:"bytesThrottled,omitempty"`
 	BytesRecovered            int64              `json:"bytesRecovered,omitempty"`
@@ -285,11 +424,12 @@ type capTrialResult struct {
 	HLSFatalErrors            []string           `json:"hlsFatalErrors,omitempty"`
 	HLSNonFatalErrors         []string           `json:"hlsNonFatalErrors,omitempty"`
 	Error                     string             `json:"error,omitempty"`
-	Server                    capServerMetrics   `json:"server"`
+	Server                    *capServerMetrics  `json:"server,omitempty"`
 }
 
 type capMultiRun struct {
 	Title   string           `json:"title"`
+	State   string           `json:"state"` // cold, warm, unknown
 	CapsBps []int64          `json:"capsBps"`
 	Viewers []capTrialResult `json:"viewers"`
 	Server  capServerMetrics `json:"server"`
@@ -297,11 +437,14 @@ type capMultiRun struct {
 
 type capsReport struct {
 	TargetNetwork      string           `json:"targetNetwork"`
+	Host               string           `json:"host"`
+	MediaDigest        string           `json:"mediaDigest,omitempty"`
 	StartedAt          string           `json:"startedAt"`
 	Evidence           string           `json:"evidence"`
 	DeviceProfile      string           `json:"deviceProfile"`
 	WorkerCPU          string           `json:"workerCpu"`
 	MinimumMaxBitrate  *int64           `json:"minimumMaxBitrate,omitempty"`
+	StartMs            int64            `json:"startMs"`
 	HoldMs             int64            `json:"holdMs"`
 	SeekAtMs           int64            `json:"seekAtMs,omitempty"`
 	DropAfterMs        int64            `json:"dropAfterMs,omitempty"`
@@ -326,24 +469,83 @@ func (rep capsReport) write(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "caps-summary.md"), []byte(rep.markdown()), 0o644)
 }
 
+func fmtIntOpt(v *int) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.Itoa(*v)
+}
+
+func fmtFloatOpt(v *float64, prec int) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.FormatFloat(*v, 'f', prec, 64)
+}
+
+func fmtStorageCol(s *capServerMetrics) string {
+	if s == nil {
+		return "-"
+	}
+	if s.StorageDelta != nil {
+		put := s.StorageDelta["PUT"]
+		get := s.StorageDelta["GET"]
+		head := s.StorageDelta["HEAD"]
+		list := s.StorageDelta["LIST"]
+		return fmt.Sprintf("P:%.1fM(%d) G:%.1fM(%d) H:%d L:%d",
+			float64(put.Up)/1e6, put.Requests,
+			float64(get.Down)/1e6, get.Requests,
+			head.Requests, list.Requests)
+	}
+	if s.MadeBytesDelta != nil {
+		return fmt.Sprintf("%.1f MB", float64(*s.MadeBytesDelta)/1e6)
+	}
+	return "-"
+}
+
+func fmtJobsCol(s *capServerMetrics) string {
+	if s == nil || s.JobsQueued == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%s/%s/%s/%s",
+		fmtIntOpt(s.JobsQueued), fmtIntOpt(s.JobsJoined),
+		fmtIntOpt(s.JobsCopy), fmtIntOpt(s.JobsReencode))
+}
+
 func (rep capsReport) markdown() string {
 	var out strings.Builder
 	out.WriteString("# Bandwidth drop and viewer cap baseline\n\n")
-	fmt.Fprintf(&out, "Target network: %s. Started: %s. Device profile: %s. Worker CPU: %s.\n", rep.TargetNetwork, rep.StartedAt, rep.DeviceProfile, rep.WorkerCPU)
+	fmt.Fprintf(&out, "Target network: %s. Host: %s. Started: %s. Device profile: %s. Worker CPU: %s. Start: %d ms.\n",
+		rep.TargetNetwork, rep.Host, rep.StartedAt, rep.DeviceProfile, rep.WorkerCPU, rep.StartMs)
+	if rep.MediaDigest != "" {
+		fmt.Fprintf(&out, "Media digest: %s.\n", rep.MediaDigest)
+	}
 	if rep.MinimumMaxBitrate != nil {
 		fmt.Fprintf(&out, "Server minimum `maxBitrate`: %d bps.\n", *rep.MinimumMaxBitrate)
 	}
-	fmt.Fprintf(&out, "\nEvery browser timing here is %s.\n\n", rep.Evidence)
-	out.WriteString("| Kind | Title | Cap (bps) | Status | Delivery / How | Picture | Sound | First frame | First seg | Seek | Played | Stalls (ms) | Media MB | Eff kbps | Jobs (Q/J/C/R) | Specs | CPU-s | Made MB |\n")
-	out.WriteString("|---|---|---:|---|---|---|---|---:|---:|---:|---:|---|---:|---:|---|---:|---:|---:|\n")
+	fmt.Fprintf(&out, "\nEvery browser timing here is %s. Unconfigured sources are shown as `-`.\n\n", rep.Evidence)
+
+	out.WriteString("## Viewer-chosen bitrate limits\n\n")
+	out.WriteString("| Kind | Title | Cap (bps) | Status | Delivery / How | Picture | Sound | First frame | First seg | Seek | Played | Stalls (ms) | Media MB | Eff kbps | Jobs (Q/J/C/R) | Specs | CPU-s | Storage |\n")
+	out.WriteString("|---|---|---:|---|---|---|---|---:|---:|---:|---:|---|---:|---:|---|---:|---:|---|\n")
+	var drops []capTrialResult
 	for _, t := range rep.Trials {
+		if t.Kind == "bandwidth-drop" {
+			drops = append(drops, t)
+			continue
+		}
 		capStr := "uncapped"
 		if t.MaxBitrateBps > 0 {
 			capStr = fmt.Sprint(t.MaxBitrateBps)
+			if t.RefusalProbe {
+				capStr += " (refusal-probe)"
+			}
 		}
 		status := t.Status
 		if t.RefusalReason != "" {
 			status = "refused:" + t.RefusalReason
+		} else if t.Error != "" {
+			status = "error:" + t.Error
 		}
 		pic := "-"
 		if t.Delivered.PictureWidth > 0 {
@@ -357,33 +559,55 @@ func (rep capsReport) markdown() string {
 		if t.Delivered.Delivery != "" {
 			how = t.Delivered.Delivery + "/" + t.Delivered.HowAs
 		}
-		cpuStr := "-"
-		if t.Server.WorkerCPUSec != nil {
-			cpuStr = fmt.Sprintf("%.1f", *t.Server.WorkerCPUSec)
+		specs := "-"
+		if t.Server != nil {
+			specs = fmtIntOpt(t.Server.UniqueSpecs)
 		}
-		madeStr := "-"
-		if t.Server.MadeBytesDelta != nil {
-			madeStr = fmt.Sprintf("%.1f", float64(*t.Server.MadeBytesDelta)/1e6)
+		var cpuPtr *float64
+		if t.Server != nil {
+			cpuPtr = t.Server.WorkerCPUSec
 		}
-		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %.1fs | %d (%d) | %.1f | %.0f | %d/%d/%d/%d | %d | %s | %s |\n",
+		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %.1fs | %d (%d) | %.1f | %s | %s | %s | %s | %s |\n",
 			t.Kind, t.Title, capStr, status, how, pic, snd,
 			millisecondsOf(t.FirstFrameMs), millisecondsOf(t.FirstSegmentMs), millisecondsOf(t.SeekMs),
 			t.PlayedFilmS, t.StallCount, t.StallTotalMs,
-			float64(t.MediaBytes)/1e6, t.EffectiveKbps,
-			t.Server.JobsQueued, t.Server.JobsJoined, t.Server.JobsCopy, t.Server.JobsReencode,
-			t.Server.UniqueSpecs, cpuStr, madeStr)
+			float64(t.MediaBytes)/1e6, fmtFloatOpt(t.EffectiveKbps, 0),
+			fmtJobsCol(t.Server), specs, fmtFloatOpt(cpuPtr, 1), fmtStorageCol(t.Server))
 	}
+
+	if len(drops) > 0 {
+		out.WriteString("\n## Bandwidth drops\n\n")
+		out.WriteString("| Title | Drop (kbps) | Status | Delivery / How | Buf@Drop (s) | Min Buf (s) | Stalls (b/d/a) | Drop Stall (ms) | Recovery (ms) | Bytes init/throt/recov (MB) | Errors | Storage |\n")
+		out.WriteString("|---|---:|---|---|---:|---:|---|---:|---:|---|---|---|\n")
+		for _, t := range drops {
+			status := t.Status
+			if t.Error != "" {
+				status = "error:" + t.Error
+			}
+			how := "-"
+			if t.Delivered.Delivery != "" {
+				how = t.Delivered.Delivery + "/" + t.Delivered.HowAs
+			}
+			errs := fmt.Sprintf("fatal:%d non:%d", len(t.HLSFatalErrors), len(t.HLSNonFatalErrors))
+			if len(t.HLSFatalErrors) > 0 {
+				errs += " (" + strings.Join(t.HLSFatalErrors, ",") + ")"
+			}
+			fmt.Fprintf(&out, "| %s | %d | %s | %s | %s | %s | %d/%d/%d | %d | %s | %.2f/%.2f/%.2f | %s | %s |\n",
+				t.Title, t.DropKbps, status, how,
+				fmtFloatOpt(t.BufferAheadAtDropS, 2), fmtFloatOpt(t.MinBufferAheadS, 2),
+				t.StallsBeforeDrop, t.StallsDuringDrop, t.StallsAfterRecov, t.StallDuringDropMs,
+				millisecondsOf(t.RecoveryAfterUnthrottleMs),
+				float64(t.BytesInitial)/1e6, float64(t.BytesThrottled)/1e6, float64(t.BytesRecovered)/1e6,
+				errs, fmtStorageCol(t.Server))
+		}
+	}
+
 	for _, mv := range rep.MultiViewer {
-		fmt.Fprintf(&out, "\n## Concurrent multi-viewer caps (%s)\n\n", mv.Title)
-		fmt.Fprintf(&out, "Aggregate server work: jobs queued=%d joined=%d started=%d (copy=%d reencode=%d), uniqueSpecs=%d",
-			mv.Server.JobsQueued, mv.Server.JobsJoined, mv.Server.JobsStarted, mv.Server.JobsCopy, mv.Server.JobsReencode, mv.Server.UniqueSpecs)
-		if mv.Server.WorkerCPUSec != nil {
-			fmt.Fprintf(&out, ", CPU=%.1fs", *mv.Server.WorkerCPUSec)
-		}
-		if mv.Server.MadeBytesDelta != nil {
-			fmt.Fprintf(&out, ", made=%.1f MB", float64(*mv.Server.MadeBytesDelta)/1e6)
-		}
-		out.WriteString("\n\n| Cap (bps) | Status | Delivery / How | Picture | First frame | Stalls (ms) | Eff kbps |\n")
+		fmt.Fprintf(&out, "\n## Concurrent multi-viewer caps (%s, state: %s)\n\n", mv.Title, mv.State)
+		fmt.Fprintf(&out, "Aggregate server work: jobs=%s, uniqueSpecs=%s, CPU=%ss, storage=%s\n\n",
+			fmtJobsCol(&mv.Server), fmtIntOpt(mv.Server.UniqueSpecs),
+			fmtFloatOpt(mv.Server.WorkerCPUSec, 1), fmtStorageCol(&mv.Server))
+		out.WriteString("| Cap (bps) | Status | Delivery / How | Picture | First frame | Stalls (ms) | Eff kbps |\n")
 		out.WriteString("|---:|---|---|---|---:|---|---:|\n")
 		for _, v := range mv.Viewers {
 			capStr := "uncapped"
@@ -398,31 +622,56 @@ func (rep capsReport) markdown() string {
 			if v.Delivered.Delivery != "" {
 				how = v.Delivered.Delivery + "/" + v.Delivered.HowAs
 			}
-			fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %d (%d) | %.0f |\n",
-				capStr, v.Status, how, pic, millisecondsOf(v.FirstFrameMs), v.StallCount, v.StallTotalMs, v.EffectiveKbps)
+			status := v.Status
+			if v.RefusalReason != "" {
+				status = "refused:" + v.RefusalReason
+			} else if v.Error != "" {
+				status = "error:" + v.Error
+			}
+			fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %d (%d) | %s |\n",
+				capStr, status, how, pic, millisecondsOf(v.FirstFrameMs), v.StallCount, v.StallTotalMs, fmtFloatOpt(v.EffectiveKbps, 0))
 		}
 	}
 	return out.String()
 }
 
-// throttledWriter paces downstream HTTP response bytes at rateBps bytes/second
-// when rateBps > 0, and counts bytes per active phase. It respects ctx.Done()
-// so a cancelled client request stops immediately.
+// throttledWriter paces downstream HTTP response bytes through limiter,
+// captures the HTTP status code, and emits byte counts only for 2xx responses.
 type throttledWriter struct {
 	http.ResponseWriter
 	ctx     context.Context
 	limiter *bytePacer
 	onBytes func(n int64)
 	status  int
+	wrote   bool
 }
 
 func (w *throttledWriter) WriteHeader(code int) {
-	w.status = code
+	if !w.wrote {
+		w.status = code
+		w.wrote = true
+	}
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *throttledWriter) statusCode() int {
+	if !w.wrote {
+		return http.StatusOK
+	}
+	return w.status
+}
+
+func (w *throttledWriter) is2xx() bool {
+	code := w.statusCode()
+	return code >= 200 && code < 300
 }
 
 func (w *throttledWriter) Write(p []byte) (int, error) {
 	const chunk = 16 * 1024
+	if !w.wrote {
+		w.status = http.StatusOK
+		w.wrote = true
+	}
 	total := 0
 	for len(p) > 0 {
 		if err := w.ctx.Err(); err != nil {
@@ -432,7 +681,7 @@ func (w *throttledWriter) Write(p []byte) (int, error) {
 		if len(part) > chunk {
 			part = part[:chunk]
 		}
-		if w.limiter != nil {
+		if w.limiter != nil && w.is2xx() {
 			if err := w.limiter.wait(w.ctx, len(part)); err != nil {
 				return total, err
 			}
@@ -440,7 +689,7 @@ func (w *throttledWriter) Write(p []byte) (int, error) {
 		n, err := w.ResponseWriter.Write(part)
 		if n > 0 {
 			total += n
-			if w.onBytes != nil {
+			if w.onBytes != nil && w.is2xx() {
 				w.onBytes(int64(n))
 			}
 		}
@@ -455,59 +704,105 @@ func (w *throttledWriter) Write(p []byte) (int, error) {
 func (w *throttledWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // bytePacer is a mutex-guarded token bucket that shares a single downstream
-// rate cap across concurrent HTTP segment/range requests.
+// rate cap across concurrent HTTP segment/range requests and wakes sleeping
+// waiters immediately when the rate changes or is lifted.
 type bytePacer struct {
 	mu        sync.Mutex
 	rateBps   float64 // bytes/sec; 0 = unlimited
 	nextReady time.Time
+	changed   chan struct{}
+	// nowFn and sleepFn default to time.Now and channel-wait when nil; tests
+	// may inject them to verify pacing deterministically without wall-clock races.
+	nowFn   func() time.Time
+	waitFn  func(ctx context.Context, d time.Duration, changed <-chan struct{}) error
+	onEnter func() // optional test hook called right before blocking wait
+}
+
+func (p *bytePacer) now() time.Time {
+	if p.nowFn != nil {
+		return p.nowFn()
+	}
+	return time.Now()
+}
+
+func (p *bytePacer) ensureChanged() {
+	if p.changed == nil {
+		p.changed = make(chan struct{})
+	}
 }
 
 func (p *bytePacer) setKbps(kbps int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.ensureChanged()
+	close(p.changed)
+	p.changed = make(chan struct{})
 	if kbps <= 0 {
 		p.rateBps = 0
 		p.nextReady = time.Time{}
 		return
 	}
 	p.rateBps = float64(kbps) * 1000.0 / 8.0
-	p.nextReady = time.Now()
+	p.nextReady = p.now()
 }
 
 func (p *bytePacer) wait(ctx context.Context, n int) error {
-	p.mu.Lock()
-	rate := p.rateBps
-	if rate <= 0 || n <= 0 {
+	for {
+		p.mu.Lock()
+		p.ensureChanged()
+		rate := p.rateBps
+		if rate <= 0 || n <= 0 {
+			p.mu.Unlock()
+			return ctx.Err()
+		}
+		now := p.now()
+		if p.nextReady.Before(now) {
+			p.nextReady = now
+		}
+		delay := time.Duration(float64(time.Second) * float64(n) / rate)
+		sendAt := p.nextReady
+		p.nextReady = sendAt.Add(delay)
+		changed := p.changed
+		onEnter := p.onEnter
 		p.mu.Unlock()
-		return nil
-	}
-	now := time.Now()
-	if p.nextReady.Before(now) {
-		p.nextReady = now
-	}
-	delay := time.Duration(float64(time.Second) * float64(n) / rate)
-	sendAt := p.nextReady
-	p.nextReady = sendAt.Add(delay)
-	p.mu.Unlock()
 
-	waitFor := time.Until(sendAt)
-	if waitFor <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(waitFor)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+		waitFor := sendAt.Sub(now)
+		if waitFor <= 0 {
+			return ctx.Err()
+		}
+		if onEnter != nil {
+			onEnter()
+		}
+		if p.waitFn != nil {
+			if err := p.waitFn(ctx, waitFor, changed); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
+		timer := time.NewTimer(waitFor)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-changed:
+			timer.Stop()
+			// Rate changed (e.g. unthrottled); re-evaluate immediately.
+			continue
+		case <-timer.C:
+			return nil
+		}
 	}
 }
+
+type connContextKey struct{}
 
 type capProxy struct {
 	server *httptest.Server
 	pacer  *bytePacer
 	phase  atomic.Value // "initial", "throttled", "recovered"
+
+	connMu      sync.Mutex
+	activeConns map[net.Conn]int
 
 	playStartedAt  atomic.Int64
 	playResponseMs atomic.Int64
@@ -519,12 +814,63 @@ type capProxy struct {
 	bytesRecovered atomic.Int64
 }
 
+func (cp *capProxy) trackConn(c net.Conn) func() {
+	if c == nil {
+		return func() {}
+	}
+	cp.connMu.Lock()
+	cp.activeConns[c]++
+	cp.connMu.Unlock()
+	return func() {
+		cp.connMu.Lock()
+		cp.activeConns[c]--
+		if cp.activeConns[c] <= 0 {
+			delete(cp.activeConns, c)
+		}
+		cp.connMu.Unlock()
+	}
+}
+
+// resetActiveMediaConns sends TCP RST (SetLinger(0) + Close) on every active
+// in-flight media connection so already-buffered bytes on a long direct-file
+// response cannot bypass a newly applied bandwidth cap.
+func (cp *capProxy) resetActiveMediaConns() {
+	cp.connMu.Lock()
+	conns := make([]net.Conn, 0, len(cp.activeConns))
+	for c := range cp.activeConns {
+		conns = append(conns, c)
+	}
+	cp.activeConns = map[net.Conn]int{}
+	cp.connMu.Unlock()
+
+	for _, c := range conns {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = c.Close()
+	}
+}
+
+func isMediaSegmentPath(p string) bool {
+	if !strings.Contains(p, "/api/stream/") {
+		return false
+	}
+	lower := strings.ToLower(p)
+	if strings.HasSuffix(lower, ".m3u8") || strings.HasSuffix(lower, ".vtt") || strings.HasSuffix(lower, "/init.mp4") {
+		return false
+	}
+	return true
+}
+
 func newCapProxy(targetURL, page string) (*capProxy, error) {
 	target, err := url.Parse(targetURL)
 	if err != nil {
 		return nil, err
 	}
-	cp := &capProxy{pacer: &bytePacer{}}
+	cp := &capProxy{
+		pacer:       &bytePacer{},
+		activeConns: map[net.Conn]int{},
+	}
 	cp.phase.Store("initial")
 	cp.playResponseMs.Store(-1)
 	cp.firstSegmentMs.Store(-1)
@@ -551,6 +897,7 @@ func newCapProxy(targetURL, page string) (*capProxy, error) {
 			}
 			cp.pacer.setKbps(kbps)
 			cp.phase.Store("throttled")
+			cp.resetActiveMediaConns()
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case "/__pilot/unthrottle":
@@ -566,11 +913,14 @@ func newCapProxy(targetURL, page string) (*capProxy, error) {
 			cp.playResponseMs.CompareAndSwap(-1, time.Since(start).Milliseconds())
 			return
 		}
-		isMedia := strings.Contains(r.URL.Path, "/api/stream/") &&
-			!strings.HasSuffix(r.URL.Path, ".m3u8") &&
-			!strings.HasSuffix(r.URL.Path, ".vtt")
-		if isMedia {
-			cp.mediaRequests.Add(1)
+		if isMediaSegmentPath(r.URL.Path) {
+			var untrack func()
+			if conn, ok := r.Context().Value(connContextKey{}).(net.Conn); ok {
+				untrack = cp.trackConn(conn)
+			} else {
+				untrack = func() {}
+			}
+			defer untrack()
 			tw := &throttledWriter{
 				ResponseWriter: w,
 				ctx:            r.Context(),
@@ -591,6 +941,9 @@ func newCapProxy(targetURL, page string) (*capProxy, error) {
 				},
 			}
 			forward.ServeHTTP(tw, r)
+			if tw.is2xx() {
+				cp.mediaRequests.Add(1)
+			}
 			return
 		}
 		forward.ServeHTTP(w, r)
@@ -602,7 +955,12 @@ func newCapProxy(targetURL, page string) (*capProxy, error) {
 	}
 	server := &httptest.Server{
 		Listener: listener,
-		Config:   &http.Server{Handler: handler},
+		Config: &http.Server{
+			Handler: handler,
+			ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+				return context.WithValue(ctx, connContextKey{}, c)
+			},
+		},
 	}
 	server.Start()
 	cp.server = server
@@ -619,19 +977,58 @@ func (capProxyLog) Write(line []byte) (int, error) {
 	return len(line), err
 }
 
-// summarizeCapLogs inspects records[from:] and counts conversion work and warnings.
-func summarizeCapLogs(records []logRecord, from int) capServerMetrics {
-	var out capServerMetrics
-	if from > len(records) {
-		from = len(records)
+// parseLogFileRecords reads one --log spec (optional label=path) and tags its
+// records with that label so per-file cursors stay accurate across multiple workers.
+func parseLogFileRecords(spec string) ([]logRecord, string, error) {
+	label, path := logFileOf(spec)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading log %s: %w", path, err)
 	}
+	var b strings.Builder
+	if label == "" {
+		b.Write(body)
+	} else {
+		for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !labelPrefix.MatchString(trimmed) && !pidLine.MatchString(trimmed) {
+				b.WriteString(label + " | " + line)
+			} else {
+				b.WriteString(line)
+			}
+			b.WriteByte('\n')
+		}
+	}
+	text := b.String()
+	return parseLogText(text), text, nil
+}
+
+// summarizeCapLogs scopes server-work counts strictly to the trial's playback
+// IDs (using playbackJobs and behindWarnings) and title IDs (for refusals that
+// occur before a playback ID is created).
+func summarizeCapLogs(allRecords, newRecords []logRecord, playbackIDs []string, titleIDs map[string]bool) capServerMetrics {
+	pbSet := map[string]bool{}
+	jobs := map[string]bool{}
+	for _, pb := range playbackIDs {
+		if pb == "" {
+			continue
+		}
+		pbSet[pb] = true
+		for job := range playbackJobs(allRecords, pb) {
+			jobs[job] = true
+		}
+	}
+	queued, joined, started, copyCount, reencodeCount, refusals := 0, 0, 0, 0, 0, 0
 	specs := map[string]bool{}
 	versions := map[string]bool{}
 	causes := map[string]bool{}
-	for _, r := range records[from:] {
+	for _, r := range newRecords {
 		switch r.Msg {
 		case msgJobQueued:
-			out.JobsQueued++
+			if !pbSet[r.Fields["playback"]] && !jobs[r.Fields["job"]] {
+				continue
+			}
+			queued++
 			if spec := r.Fields["spec"]; spec != "" {
 				specs[spec] = true
 			}
@@ -639,16 +1036,19 @@ func summarizeCapLogs(records []logRecord, from int) capServerMetrics {
 				versions[ov] = true
 			}
 		case msgJobJoined:
-			out.JobsJoined++
-		case msgJobStarted:
-			if r.Fields["helper"] == "true" {
+			if !pbSet[r.Fields["playback"]] {
 				continue
 			}
-			out.JobsStarted++
+			joined++
+		case msgJobStarted:
+			if r.Fields["helper"] == "true" || !jobs[r.Fields["job"]] {
+				continue
+			}
+			started++
 			if r.Fields["copy"] == "true" {
-				out.JobsCopy++
+				copyCount++
 			} else {
-				out.JobsReencode++
+				reencodeCount++
 			}
 			if spec := r.Fields["spec"]; spec != "" {
 				specs[spec] = true
@@ -657,22 +1057,27 @@ func summarizeCapLogs(records []logRecord, from int) capServerMetrics {
 				versions[ov] = true
 			}
 		case msgRefused:
-			out.RefusalsLogged++
+			if len(titleIDs) > 0 && !titleIDs[r.Fields["title"]] {
+				continue
+			}
+			refusals++
 			if c := r.Fields["cause"]; c != "" {
 				causes[c] = true
 			}
-		case msgJobSlow:
-			out.BehindWarnings++
-		default:
-			for _, prefix := range behindPrefixes {
-				if strings.HasPrefix(r.Msg, prefix) {
-					out.BehindWarnings++
-					break
-				}
-			}
 		}
 	}
-	out.UniqueSpecs = len(specs)
+	behind := behindWarnings(newRecords, 0, pbSet)
+	out := capServerMetrics{
+		JobsQueued:       intPtr(queued),
+		JobsJoined:       intPtr(joined),
+		JobsStarted:      intPtr(started),
+		JobsCopy:         intPtr(copyCount),
+		JobsReencode:     intPtr(reencodeCount),
+		UniqueSpecs:      intPtr(len(specs)),
+		BehindWarnings:   intPtr(behind),
+		RefusalsLogged:   intPtr(refusals),
+		WorkerCapacities: workerCapacities(allRecords),
+	}
 	for v := range versions {
 		out.OutputVersions = append(out.OutputVersions, v)
 	}
@@ -681,7 +1086,6 @@ func summarizeCapLogs(records []logRecord, from int) capServerMetrics {
 		out.RefusalCauses = append(out.RefusalCauses, c)
 	}
 	sort.Strings(out.RefusalCauses)
-	out.WorkerCapacities = workerCapacities(records)
 	return out
 }
 
@@ -705,99 +1109,206 @@ func storageCountsDelta(before, after map[string]storageTally) map[string]storag
 }
 
 func dirSizeBytes(dir string) (int64, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() {
+		return 0, fmt.Errorf("%s is not a directory", dir)
+	}
 	var total int64
-	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
 			return err
 		}
 		if d.IsDir() {
 			return nil
 		}
-		info, err := d.Info()
+		fi, err := d.Info()
 		if err != nil {
-			return nil
+			return err
 		}
-		total += info.Size()
+		total += fi.Size()
 		return nil
 	})
 	return total, err
 }
 
-func readStorageCounts(ctx context.Context, proxyURL string) map[string]storageTally {
-	if proxyURL == "" {
-		return nil
-	}
+func readStorageCounts(ctx context.Context, proxyURL string) (map[string]storageTally, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, proxyURL, nil)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("storage proxy request: %w", err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("reading storage proxy %s: %w", proxyURL, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("storage proxy %s returned status %d", proxyURL, resp.StatusCode)
+	}
 	var counts map[string]storageTally
 	if err := json.NewDecoder(resp.Body).Decode(&counts); err != nil {
-		return nil
+		return nil, fmt.Errorf("decoding storage proxy response: %w", err)
 	}
-	return counts
+	return counts, nil
 }
 
 type serverSnapshot struct {
-	logCount int
-	cpuTicks int64
-	cpuOK    bool
-	madeSize int64
-	madeOK   bool
-	storage  map[string]storageTally
+	logOffsets map[string]int
+	cpuTicks   int64
+	cpuOK      bool
+	madeSize   int64
+	madeOK     bool
+	storage    map[string]storageTally
 }
 
-func takeServerSnapshot(ctx context.Context, set capsOptions) serverSnapshot {
+func takeServerSnapshot(ctx context.Context, set capsOptions) (serverSnapshot, error) {
 	var snap serverSnapshot
 	if len(set.Logs) > 0 {
-		if text, err := readLogs(set.Logs); err == nil {
-			snap.logCount = len(parseLogText(text))
-			pids := workerPIDs(text)
-			if len(pids) > 0 {
-				if procs, err := readProc(); err == nil {
-					var ticks int64
-					found := false
-					for _, sp := range pids {
-						if wp := workerProcess(procs, sp); wp > 0 {
-							ticks += cpuTicks(procs, wp)
-							found = true
-						}
+		snap.logOffsets = make(map[string]int, len(set.Logs))
+		var allText strings.Builder
+		for _, spec := range set.Logs {
+			recs, text, err := parseLogFileRecords(spec)
+			if err != nil {
+				return serverSnapshot{}, err
+			}
+			snap.logOffsets[spec] = len(recs)
+			allText.WriteString(text)
+			allText.WriteByte('\n')
+		}
+		pids := workerPIDs(allText.String())
+		if len(pids) > 0 {
+			if procs, err := readProc(); err == nil {
+				var ticks int64
+				found := false
+				for _, sp := range pids {
+					if wp := workerProcess(procs, sp); wp > 0 {
+						ticks += cpuTicks(procs, wp)
+						found = true
 					}
-					if found {
-						snap.cpuTicks = ticks
-						snap.cpuOK = true
-					}
+				}
+				if found {
+					snap.cpuTicks = ticks
+					snap.cpuOK = true
 				}
 			}
 		}
 	}
 	if set.MadeDir != "" {
-		if size, err := dirSizeBytes(set.MadeDir); err == nil {
-			snap.madeSize = size
-			snap.madeOK = true
+		size, err := dirSizeBytes(set.MadeDir)
+		if err != nil {
+			return serverSnapshot{}, fmt.Errorf("reading --made-dir %s: %w", set.MadeDir, err)
 		}
+		snap.madeSize = size
+		snap.madeOK = true
 	}
 	if set.StorageProxyURL != "" {
-		snap.storage = readStorageCounts(ctx, set.StorageProxyURL)
+		counts, err := readStorageCounts(ctx, set.StorageProxyURL)
+		if err != nil {
+			return serverSnapshot{}, err
+		}
+		snap.storage = counts
 	}
-	return snap
+	return snap, nil
 }
 
-func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnapshot) capServerMetrics {
-	after := takeServerSnapshot(ctx, set)
+// waitJobsIdle polls the configured logs until every started job belonging to
+// playbackIDs has logged an end record (or the bound expires), preventing
+// trailing ffmpeg work from spilling into the next trial's snapshot.
+func waitJobsIdle(ctx context.Context, set capsOptions, playbackIDs []string, maxWait time.Duration) {
+	if len(set.Logs) == 0 || len(playbackIDs) == 0 || maxWait <= 0 {
+		return
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		var all []logRecord
+		for _, spec := range set.Logs {
+			recs, _, err := parseLogFileRecords(spec)
+			if err != nil {
+				return
+			}
+			all = append(all, recs...)
+		}
+		if !hasActivePlaybackJobs(all, playbackIDs) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func hasActivePlaybackJobs(records []logRecord, playbackIDs []string) bool {
+	jobs := map[string]bool{}
+	for _, pb := range playbackIDs {
+		for job := range playbackJobs(records, pb) {
+			jobs[job] = true
+		}
+	}
+	if len(jobs) == 0 {
+		return false
+	}
+	active := map[string]bool{}
+	for _, r := range records {
+		job := r.Fields["job"]
+		if !jobs[job] {
+			continue
+		}
+		if r.Msg == msgJobStarted && r.Fields["helper"] != "true" {
+			active[job] = true
+		} else if jobEnds[r.Msg] {
+			delete(active, job)
+		}
+	}
+	return len(active) > 0
+}
+
+func titleHasPriorJobs(set capsOptions, titleID string) (known bool, has bool) {
+	if len(set.Logs) == 0 || titleID == "" {
+		return false, false
+	}
+	for _, spec := range set.Logs {
+		recs, _, err := parseLogFileRecords(spec)
+		if err != nil {
+			return false, false
+		}
+		for _, r := range recs {
+			if (r.Msg == msgJobQueued || r.Msg == msgJobStarted || r.Msg == "a playback needs a new conversion") &&
+				(r.Fields["title"] == titleID) {
+				return true, true
+			}
+		}
+	}
+	return true, false
+}
+
+func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnapshot, playbackIDs []string, titleIDs map[string]bool) (capServerMetrics, error) {
+	after, err := takeServerSnapshot(ctx, set)
+	if err != nil {
+		return capServerMetrics{}, err
+	}
 	var metrics capServerMetrics
 	if len(set.Logs) > 0 {
-		if text, err := readLogs(set.Logs); err == nil {
-			metrics = summarizeCapLogs(parseLogText(text), before.logCount)
+		var allRecords, newRecords []logRecord
+		for _, spec := range set.Logs {
+			recs, _, err := parseLogFileRecords(spec)
+			if err != nil {
+				return capServerMetrics{}, err
+			}
+			allRecords = append(allRecords, recs...)
+			from := before.logOffsets[spec]
+			if from > len(recs) {
+				from = len(recs)
+			}
+			newRecords = append(newRecords, recs[from:]...)
 		}
+		metrics = summarizeCapLogs(allRecords, newRecords, playbackIDs, titleIDs)
 	}
 	if before.cpuOK && after.cpuOK && after.cpuTicks >= before.cpuTicks {
 		secs := float64(after.cpuTicks-before.cpuTicks) / userHZ
@@ -810,7 +1321,7 @@ func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnap
 	if before.storage != nil && after.storage != nil {
 		metrics.StorageDelta = storageCountsDelta(before.storage, after.storage)
 	}
-	return metrics
+	return metrics, nil
 }
 
 func fetchMinimumMaxBitrate(ctx context.Context, api *client) *int64 {
@@ -834,34 +1345,40 @@ func fetchMinimumMaxBitrate(ctx context.Context, api *client) *int64 {
 
 const capsPageScript = `
 function capsDevice(profile) {
-  if (profile === "4k-hdr") {
-    return {
-      delivery: ["file", "hls"],
-      file: { containers: ["mp4", "mkv", "mov"], choosesAudio: true, subtitles: [] },
-      video: [
-        { codec: "h264", profiles: ["constrained-baseline", "baseline", "main", "high"], maxLevel: 52, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60, interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] },
-        { codec: "hevc", profiles: ["main", "main10"], maxLevel: 153, maxWidth: 3840, maxHeight: 2160, maxFrameRate: 60, interlaced: false, ranges: ["sdr", "hdr10"], dolbyVisionProfiles: [] },
-      ],
-      audio: [
-        { codec: "aac", maxChannels: 2 },
-        { codec: "ac3", maxChannels: 6 },
-      ],
-    };
+  const videoEl = document.getElementById("film");
+  const canPlay = (mime) => videoEl.canPlayType(mime) !== "";
+  const canMSE = (mime) => window.MediaSource && MediaSource.isTypeSupported && MediaSource.isTypeSupported(mime);
+  const supports = (mime) => canPlay(mime) || canMSE(mime);
+  const containers = [["mp4", "video/mp4"], ["webm", "video/webm"], ["mov", "video/quicktime"]]
+    .filter(([, mime]) => canPlay(mime)).map(([name]) => name);
+
+  const video = [];
+  if (supports('video/mp4; codecs="avc1.640028"')) {
+    video.push({
+      codec: "h264", profiles: ["constrained-baseline", "baseline", "main", "high"], maxLevel: 52,
+      maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60, interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [],
+    });
   }
+  if (profile === "4k-hdr" && supports('video/mp4; codecs="hvc1.2.4.L153.B0"')) {
+    video.push({
+      codec: "hevc", profiles: ["main", "main10"], maxLevel: 153,
+      maxWidth: 3840, maxHeight: 2160, maxFrameRate: 60, interlaced: false, ranges: ["sdr", "hdr10"], dolbyVisionProfiles: [],
+    });
+  }
+  const audio = [];
+  if (supports('audio/mp4; codecs="mp4a.40.2"')) audio.push({ codec: "aac", maxChannels: 2 });
+  if (profile === "4k-hdr" && supports('audio/mp4; codecs="ac-3"')) audio.push({ codec: "ac3", maxChannels: 6 });
+
   return {
     delivery: ["file", "hls"],
-    file: { containers: ["mp4", "mkv", "mov"], choosesAudio: true, subtitles: [] },
-    video: [
-      { codec: "h264", profiles: ["constrained-baseline", "baseline", "main", "high"], maxLevel: 52, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60, interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] },
-    ],
-    audio: [
-      { codec: "aac", maxChannels: 2 },
-    ],
+    file: { containers, choosesAudio: true, subtitles: [] },
+    video,
+    audio,
   };
 }
 
 window.pilotCapPlay = async function pilotCapPlay(job) {
-  const film = document.getElementById("film");
+  const video = document.getElementById("film");
   const api = (path, method, body) => fetch(path, {
     method,
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + job.token },
@@ -880,6 +1397,7 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
   let phase = "initial";
   let stallStart = null;
   let stallPhase = "initial";
+  let isSeeking = false;
   let unthrottleAt = null;
   let recoveryAfterUnthrottleMs = null;
   let stallCount = 0;
@@ -895,6 +1413,17 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
   let minBuf = null;
   let bufferAheadAtDropS = null;
   let seekMs = null;
+  let firstFrameMs = null;
+  let delivered = {};
+  let aborted = false;
+  let fatalReject = null;
+  const pressed = performance.now();
+  let startFilmPos = 0;
+  let playedAccum = 0;
+  let segStartPos = 0;
+
+  const deadlineMs = Math.max(1000, job.timeoutMs - 1000);
+  const deadlineTimer = setTimeout(() => { aborted = true; }, deadlineMs);
 
   const endStall = (now) => {
     if (stallStart === null) return;
@@ -911,15 +1440,51 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
   };
 
   const sampleBuf = () => {
-    if (film.buffered.length === 0) return;
-    const ahead = film.buffered.end(film.buffered.length - 1) - film.currentTime;
+    if (video.buffered.length === 0) return;
+    const ahead = video.buffered.end(video.buffered.length - 1) - video.currentTime;
     if (ahead >= 0 && (minBuf === null || ahead < minBuf)) minBuf = ahead;
   };
 
+  const buildPartial = (status, errCode) => ({
+    status,
+    httpStatus: started ? 201 : 0,
+    playbackId: started ? started.id : "",
+    delivered,
+    firstFrameMs,
+    seekMs,
+    playDurationMs: Math.round(performance.now() - pressed),
+    playedFilmS: Math.max(0, playedAccum + Math.max(0, video.currentTime - segStartPos)),
+    stallCount,
+    stallTotalMs,
+    maxStallMs,
+    stallsBeforeDrop,
+    stallsDuringDrop,
+    stallDuringDropMs,
+    stallsAfterRecovery,
+    recoveryAfterUnthrottleMs,
+    bufferAheadAtDropS,
+    minBufferAheadS: minBuf,
+    hlsStallEvents,
+    hlsFatalErrors: hlsFatal,
+    hlsNonFatalErrors: hlsNonFatal.slice(0, 10),
+    error: errCode || "",
+  });
+
+  const onWaiting = () => {
+    if (isSeeking) return;
+    if (stallStart === null) { stallStart = performance.now(); stallPhase = phase; }
+  };
+  const onPlaying = () => {
+    const now = performance.now();
+    if (unthrottleAt !== null && recoveryAfterUnthrottleMs === null && stallStart !== null) {
+      recoveryAfterUnthrottleMs = Math.round(now - unthrottleAt);
+    }
+    endStall(now);
+  };
+
   try {
-    const reqBody = { titleId: job.titleId, device: capsDevice(job.deviceProfile) };
+    const reqBody = { titleId: job.titleId, startMs: job.startMs || 0, device: capsDevice(job.deviceProfile) };
     if (job.maxBitrateBps > 0) reqBody.maxBitrate = job.maxBitrateBps;
-    const pressed = performance.now();
     const answer = await api("/api/v1/playbacks", "POST", reqBody);
     const body = await answer.json();
     if (answer.status !== 201) {
@@ -928,12 +1493,13 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
         httpStatus: answer.status,
         refusalReason: body.reason || "",
         refusalAction: body.action || "",
+        playDurationMs: Math.round(performance.now() - pressed),
       };
     }
     started = body;
     const pic = (body.how && body.how.picture) || {};
     const snd = (body.how && body.how.sound) || {};
-    const delivered = {
+    delivered = {
       delivery: body.delivery || "",
       howAs: (body.how && body.how.as) || "",
       why: (body.how && body.how.why) || [],
@@ -950,60 +1516,83 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
 
     const isHls = body.delivery === "hls" || (body.mimeType || "").includes("mpegurl");
     const mediaUrl = localLink(body.link);
+    const fatalPromise = new Promise((_, reject) => { fatalReject = reject; });
     if (isHls) {
-      if (!window.Hls) throw new Error("hls-unavailable");
+      if (!window.Hls) return buildPartial("error", "hls-unavailable");
       hls = new Hls({ enableWorker: true });
       hls.on(Hls.Events.ERROR, (_, data) => {
         const label = (data && data.details) || "unknown";
         if (label === "bufferStalledError") hlsStallEvents++;
-        if (data && data.fatal) hlsFatal.push(label);
-        else hlsNonFatal.push(label);
+        if (data && data.fatal) {
+          hlsFatal.push(label);
+          aborted = true;
+          if (fatalReject) fatalReject(new Error("hls-fatal"));
+        } else {
+          hlsNonFatal.push(label);
+        }
       });
       hls.loadSource(mediaUrl);
-      hls.attachMedia(film);
+      hls.attachMedia(video);
     } else {
-      film.src = mediaUrl;
+      video.src = mediaUrl;
     }
 
-    await new Promise((resolve, reject) => {
-      const onMeta = () => resolve();
-      const onErr = () => reject(new Error("media-error"));
-      film.addEventListener("loadedmetadata", onMeta, { once: true });
-      film.addEventListener("error", onErr, { once: true });
-    });
+    await Promise.race([
+      fatalPromise,
+      new Promise((resolve, reject) => {
+        const onMeta = () => resolve();
+        const onErr = () => reject(new Error("media-error"));
+        video.addEventListener("loadedmetadata", onMeta, { once: true });
+        video.addEventListener("error", onErr, { once: true });
+        const checkAbort = setInterval(() => { if (aborted) { clearInterval(checkAbort); reject(new Error("timeout")); } }, 100);
+        video.addEventListener("loadedmetadata", () => clearInterval(checkAbort), { once: true });
+      }),
+    ]);
 
-    const firstShown = film.requestVideoFrameCallback
-      ? new Promise((resolve) => film.requestVideoFrameCallback(() => resolve()))
-      : new Promise((resolve) => film.addEventListener("loadeddata", resolve, { once: true }));
-    await film.play();
-    await firstShown;
-    const firstFrameMs = Math.round(performance.now() - pressed);
+    const seekSeconds = isHls
+      ? Math.max(0, ((body.startMs || 0) - (body.streamStartMs || 0)) / 1000)
+      : Math.max(0, ((body.startMs || 0) - (body.fileStartMs || 0)) / 1000);
+    if (seekSeconds > 0) {
+      isSeeking = true;
+      video.currentTime = seekSeconds;
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 10000);
+        video.addEventListener("seeked", () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+      isSeeking = false;
+    }
 
-    const onWaiting = () => { if (stallStart === null) { stallStart = performance.now(); stallPhase = phase; } };
-    const onPlaying = () => {
-      const now = performance.now();
-      if (unthrottleAt !== null && recoveryAfterUnthrottleMs === null && stallStart !== null) {
-        recoveryAfterUnthrottleMs = Math.round(now - unthrottleAt);
-      }
-      endStall(now);
-    };
-    film.addEventListener("waiting", onWaiting);
-    film.addEventListener("stalled", onWaiting);
-    film.addEventListener("playing", onPlaying);
+    const firstShown = video.requestVideoFrameCallback
+      ? new Promise((resolve) => video.requestVideoFrameCallback(() => resolve()))
+      : new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
+    await video.play();
+    await Promise.race([
+      fatalPromise,
+      firstShown,
+      new Promise((_, reject) => {
+        const check = setInterval(() => { if (aborted) { clearInterval(check); reject(new Error("timeout")); } }, 100);
+        firstShown.then(() => clearInterval(check));
+      }),
+    ]);
+    firstFrameMs = Math.round(performance.now() - pressed);
 
-    const startFilmPos = film.currentTime;
+    video.addEventListener("waiting", onWaiting);
+    video.addEventListener("playing", onPlaying);
+
+    startFilmPos = video.currentTime;
+    segStartPos = startFilmPos;
     let lastReportAt = performance.now();
     const reportEvery = Math.max(1000, Math.min(5000, Math.round((body.reportEveryMs || 10000) / 2)));
     const maybeReport = async (now) => {
       if (now - lastReportAt < reportEvery) return;
       lastReportAt = now;
-      const posMs = Math.round((isHls ? (body.streamStartMs || 0) : (body.fileStartMs || 0)) + film.currentTime * 1000);
+      const posMs = Math.round((isHls ? (body.streamStartMs || 0) : (body.fileStartMs || 0)) + video.currentTime * 1000);
       await api("/api/v1/playbacks/" + body.id + "/reports", "POST", { positionMs: posMs, paused: false }).catch(() => {});
     };
 
     const waitLoop = async (ms) => {
       const until = performance.now() + ms;
-      while (performance.now() < until) {
+      while (!aborted && performance.now() < until) {
         const now = performance.now();
         sampleBuf();
         await maybeReport(now);
@@ -1013,83 +1602,62 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
 
     if (job.dropAfterMs > 0) {
       await waitLoop(job.dropAfterMs);
-      if (film.buffered.length > 0) {
-        bufferAheadAtDropS = Math.max(0, film.buffered.end(film.buffered.length - 1) - film.currentTime);
-      }
-      phase = "throttled";
-      await fetch("/__pilot/throttle?kbps=" + job.dropKbps, { method: "POST" });
-      if (job.dropRecoverAfterMs > 0 && job.dropRecoverAfterMs < job.dropHoldMs) {
-        await waitLoop(job.dropRecoverAfterMs);
-        phase = "recovered";
-        unthrottleAt = performance.now();
-        await fetch("/__pilot/unthrottle", { method: "POST" });
-        await waitLoop(job.dropHoldMs - job.dropRecoverAfterMs);
-      } else {
-        await waitLoop(job.dropHoldMs);
+      if (!aborted) {
+        if (video.buffered.length > 0) {
+          bufferAheadAtDropS = Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
+        }
+        phase = "throttled";
+        await fetch("/__pilot/throttle?kbps=" + job.dropKbps, { method: "POST" });
+        if (job.dropRecoverAfterMs > 0 && job.dropRecoverAfterMs < job.dropHoldMs) {
+          await waitLoop(job.dropRecoverAfterMs);
+          if (!aborted) {
+            phase = "recovered";
+            unthrottleAt = performance.now();
+            await fetch("/__pilot/unthrottle", { method: "POST" });
+            await waitLoop(job.dropHoldMs - job.dropRecoverAfterMs);
+          }
+        } else {
+          await waitLoop(job.dropHoldMs);
+        }
       }
     } else if (job.seekAtMs > 0) {
       await waitLoop(Math.round(job.holdMs / 2));
-      const seekStarted = performance.now();
-      film.currentTime = Math.min(Math.max(0, (body.lengthMs / 1000) - 5), startFilmPos + job.seekAtMs / 1000);
-      await new Promise((resolve) => {
-        const done = () => resolve();
-        film.addEventListener("seeked", done, { once: true });
-        setTimeout(done, 30000);
-      });
-      await new Promise((resolve) => {
-        if (film.requestVideoFrameCallback) film.requestVideoFrameCallback(() => resolve());
-        else setTimeout(resolve, 200);
-      });
-      seekMs = Math.round(performance.now() - seekStarted);
-      await waitLoop(Math.round(job.holdMs / 2));
+      if (!aborted) {
+        playedAccum += Math.max(0, video.currentTime - segStartPos);
+        isSeeking = true;
+        const seekStarted = performance.now();
+        video.currentTime = Math.min(Math.max(0, (body.lengthMs / 1000) - 5), startFilmPos + job.seekAtMs / 1000);
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 30000);
+          video.addEventListener("seeked", () => { clearTimeout(t); resolve(); }, { once: true });
+        });
+        await new Promise((resolve) => {
+          if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => resolve());
+          else setTimeout(resolve, 200);
+        });
+        seekMs = Math.round(performance.now() - seekStarted);
+        segStartPos = video.currentTime;
+        isSeeking = false;
+        await waitLoop(Math.round(job.holdMs / 2));
+      }
     } else {
       await waitLoop(job.holdMs);
     }
 
     endStall(performance.now());
-    film.removeEventListener("waiting", onWaiting);
-    film.removeEventListener("stalled", onWaiting);
-    film.removeEventListener("playing", onPlaying);
-    const playedFilmS = Math.max(0, film.currentTime - startFilmPos);
-    film.pause();
-    if (hls) hls.destroy();
-    await api("/api/v1/playbacks/" + body.id, "DELETE").catch(() => {});
-    started = null;
-    return {
-      status: "ok",
-      httpStatus: 201,
-      playbackId: body.id,
-      delivered,
-      firstFrameMs,
-      seekMs,
-      playedFilmS,
-      stallCount,
-      stallTotalMs,
-      maxStallMs,
-      stallsBeforeDrop,
-      stallsDuringDrop,
-      stallDuringDropMs,
-      stallsAfterRecovery,
-      recoveryAfterUnthrottleMs,
-      bufferAheadAtDropS,
-      minBufferAheadS: minBuf,
-      hlsStallEvents,
-      hlsFatalErrors: hlsFatal,
-      hlsNonFatalErrors: hlsNonFatal.slice(0, 10),
-    };
+    const status = aborted ? "error" : "ok";
+    const errCode = aborted ? (hlsFatal.length > 0 ? "hls-fatal" : "timeout") : "";
+    return buildPartial(status, errCode);
   } catch (err) {
     endStall(performance.now());
+    return buildPartial("error", (err && err.message) || "player-error");
+  } finally {
+    clearTimeout(deadlineTimer);
+    video.removeEventListener("waiting", onWaiting);
+    video.removeEventListener("playing", onPlaying);
+    video.pause();
     if (hls) hls.destroy();
     if (started) await api("/api/v1/playbacks/" + started.id, "DELETE").catch(() => {});
-    return {
-      status: "error",
-      error: (err && err.message) || "player-error",
-      stallCount,
-      stallTotalMs,
-      maxStallMs,
-      hlsStallEvents,
-      hlsFatalErrors: hlsFatal,
-    };
   }
 };
 `
@@ -1107,18 +1675,23 @@ const browser = await chromium.launch({ args: ["--no-sandbox", "--disable-dev-sh
 try {
   const outcomes = await Promise.all(config.jobs.map(async (job) => {
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    let timer = null;
     try {
       const page = await context.newPage();
       await page.goto(job.front + "/", { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => typeof window.pilotCapPlay === "function", null, { timeout: 15000 });
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ status: "error", error: "timeout" }), job.timeoutMs + 5000);
+      });
       const res = await Promise.race([
         page.evaluate((asked) => window.pilotCapPlay(asked), job),
-        new Promise((resolve) => setTimeout(() => resolve({ status: "error", error: "timeout" }), job.timeoutMs)),
+        timeoutPromise,
       ]);
       return { index: job.index, ...res };
     } catch (err) {
       return { index: job.index, status: "error", error: (err && err.message) || "driver-error" };
     } finally {
+      if (timer) clearTimeout(timer);
       await context.close();
     }
   }));
@@ -1133,6 +1706,7 @@ type capsBrowserJob struct {
 	Front              string `json:"front"`
 	TitleID            string `json:"titleId"`
 	Token              string `json:"token"`
+	StartMs            int64  `json:"startMs"`
 	MaxBitrateBps      int64  `json:"maxBitrateBps"`
 	DeviceProfile      string `json:"deviceProfile"`
 	HoldMs             int64  `json:"holdMs"`
@@ -1142,14 +1716,6 @@ type capsBrowserJob struct {
 	DropHoldMs         int64  `json:"dropHoldMs"`
 	DropRecoverAfterMs int64  `json:"dropRecoverAfterMs"`
 	TimeoutMs          int64  `json:"timeoutMs"`
-}
-
-func (set capsOptions) pageHTML() (string, error) {
-	hls, err := os.ReadFile(set.HLSPath)
-	if err != nil {
-		return "", fmt.Errorf("reading hls.js at %s: %w", set.HLSPath, err)
-	}
-	return fmt.Sprintf("<!doctype html>\n<meta charset=\"utf-8\">\n<title>Pilot caps player</title>\n<video id=\"film\" muted playsinline width=\"320\" height=\"180\"></video>\n<script>%s</script>\n<script>%s</script>\n", hls, capsPageScript), nil
 }
 
 func runCapsBrowserBatch(ctx context.Context, set capsOptions, jobs []capsBrowserJob) ([]capTrialResult, error) {
@@ -1187,11 +1753,15 @@ func runCapsBrowserBatch(ctx context.Context, set capsOptions, jobs []capsBrowse
 		if results[i].RefusalReason != "" {
 			results[i].RefusalReason = sanitizeRefusal(results[i].RefusalReason)
 		}
+		results[i].RefusalAction = sanitizeAction(results[i].RefusalAction)
+		results[i].Error = sanitizeCapError(results[i].Error)
+		results[i].HLSFatalErrors = sanitizeHLSTokens(results[i].HLSFatalErrors)
+		results[i].HLSNonFatalErrors = sanitizeHLSTokens(results[i].HLSNonFatalErrors)
 	}
 	return results, nil
 }
 
-func applyProxyStats(res *capTrialResult, cp *capProxy, elapsed time.Duration) {
+func applyProxyStats(res *capTrialResult, cp *capProxy) {
 	if pr := cp.playResponseMs.Load(); pr >= 0 {
 		res.PlayResponseMs = &pr
 	}
@@ -1203,8 +1773,9 @@ func applyProxyStats(res *capTrialResult, cp *capProxy, elapsed time.Duration) {
 	res.BytesInitial = cp.bytesInitial.Load()
 	res.BytesThrottled = cp.bytesThrottled.Load()
 	res.BytesRecovered = cp.bytesRecovered.Load()
-	if elapsed > 0 {
-		res.EffectiveKbps = float64(res.MediaBytes) * 8.0 / 1000.0 / elapsed.Seconds()
+	if res.PlayDurationMs != nil && *res.PlayDurationMs > 0 {
+		kbps := float64(res.MediaBytes) * 8.0 / float64(*res.PlayDurationMs)
+		res.EffectiveKbps = &kbps
 	}
 }
 
@@ -1217,18 +1788,40 @@ func runCaps(ctx context.Context, set capsOptions) error {
 	if set.WorkerCPU, err = normalizeCores(set.WorkerCPU); err != nil {
 		return fmt.Errorf("--worker-cpu: %w", err)
 	}
+	// Fail early if any configured telemetry source is unreadable.
+	if _, err := takeServerSnapshot(ctx, set); err != nil {
+		return err
+	}
+
+	var digest string
+	if set.FilmsDir != "" {
+		states, err := snapshotOriginals(set.FilmsDir)
+		if err != nil {
+			return fmt.Errorf("reading --films-dir %s: %w", set.FilmsDir, err)
+		}
+		names := make([]string, 0, len(states))
+		for n := range states {
+			names = append(names, n)
+		}
+		digest, err = mediaDigest(states, names)
+		if err != nil {
+			return fmt.Errorf("digesting --films-dir %s: %w", set.FilmsDir, err)
+		}
+	}
+
 	api := newClient(set.Target)
-	vocabulary, err := readRefusals(ctx, set.Target)
+	reasons, actions, err := readContractVocabulary(ctx, set.Target)
 	if err != nil {
 		return err
 	}
-	refusalVocabulary = vocabulary
+	refusalVocabulary = reasons
+	actionVocabulary = actions
 
 	ref := &player{Target: set.Target, BrowserDir: set.BrowserDir, HLSPath: set.HLSPath, Timeout: set.Timeout}
 	if err := ref.CheckBrowserTools(ctx); err != nil {
 		return err
 	}
-	page, err := set.pageHTML()
+	page, err := ref.PageHTML(capsPageScript)
 	if err != nil {
 		return err
 	}
@@ -1261,17 +1854,26 @@ func runCaps(ctx context.Context, set capsOptions) error {
 		available = append(available, f.Name)
 	}
 	sort.Strings(available)
-	if err := requireTitles(titleIDs, set.Titles, available); err != nil {
+	rawNames := make([]string, len(set.Titles))
+	for i, t := range set.Titles {
+		rawNames[i] = t.Name
+	}
+	if err := requireTitles(titleIDs, rawNames, available); err != nil {
 		return err
 	}
 
+	minBitrate := fetchMinimumMaxBitrate(ctx, api)
+	netClass := networkClass(set.Target)
 	rep := capsReport{
-		TargetNetwork:      networkClass(set.Target),
+		TargetNetwork:      netClass,
+		Host:               hostClass(netClass),
+		MediaDigest:        digest,
 		StartedAt:          time.Now().Format(time.RFC3339),
 		Evidence:           evidenceLabel,
 		DeviceProfile:      set.DeviceProfile,
 		WorkerCPU:          set.WorkerCPU,
-		MinimumMaxBitrate:  fetchMinimumMaxBitrate(ctx, api),
+		MinimumMaxBitrate:  minBitrate,
+		StartMs:            set.StartMs,
 		HoldMs:             set.Hold.Milliseconds(),
 		SeekAtMs:           set.SeekAt.Milliseconds(),
 		DropAfterMs:        set.DropAfter.Milliseconds(),
@@ -1280,87 +1882,20 @@ func runCaps(ctx context.Context, set capsOptions) error {
 		DropRecoverAfterMs: set.DropRecover.Milliseconds(),
 	}
 
-	// 1. Viewer-chosen bitrate limit sweep per title.
-	for _, title := range set.Titles {
-		for _, capBps := range set.Caps {
-			cp, err := newCapProxy(set.Target, page)
-			if err != nil {
-				return err
-			}
-			before := takeServerSnapshot(ctx, set)
-			started := time.Now()
-			outcomes, err := runCapsBrowserBatch(ctx, set, []capsBrowserJob{{
-				Index:         0,
-				Front:         cp.server.URL,
-				TitleID:       titleIDs[title],
-				Token:         token,
-				MaxBitrateBps: capBps,
-				DeviceProfile: set.DeviceProfile,
-				HoldMs:        set.Hold.Milliseconds(),
-				SeekAtMs:      set.SeekAt.Milliseconds(),
-				TimeoutMs:     set.Timeout.Milliseconds(),
-			}})
-			elapsed := time.Since(started)
-			cp.Close()
-			if err != nil {
-				return err
-			}
-			res := outcomes[0]
-			res.Kind = "cap"
-			res.Title = title
-			res.MaxBitrateBps = capBps
-			applyProxyStats(&res, cp, elapsed)
-			res.Server = diffServerSnapshots(ctx, set, before)
-			rep.Trials = append(rep.Trials, res)
-			fmt.Printf("cap title=%q maxBitrate=%d status=%s delivery=%s/%s pic=%dx%d stalled=%d(%dms) bytes=%d cpu=%v\n",
-				title, capBps, res.Status, res.Delivered.Delivery, res.Delivered.HowAs,
-				res.Delivered.PictureWidth, res.Delivered.PictureHeight, res.StallCount, res.StallTotalMs, res.MediaBytes, formatCPUOpt(res.Server.WorkerCPUSec))
+	runMulti := func() error {
+		if len(set.MultiCaps) == 0 {
+			return nil
 		}
-	}
-
-	// 2. Mid-playback bandwidth drop trial per title.
-	if set.DropAfter > 0 {
-		for _, title := range set.Titles {
-			cp, err := newCapProxy(set.Target, page)
-			if err != nil {
-				return err
-			}
-			before := takeServerSnapshot(ctx, set)
-			started := time.Now()
-			outcomes, err := runCapsBrowserBatch(ctx, set, []capsBrowserJob{{
-				Index:              0,
-				Front:              cp.server.URL,
-				TitleID:            titleIDs[title],
-				Token:              token,
-				MaxBitrateBps:      0,
-				DeviceProfile:      set.DeviceProfile,
-				DropAfterMs:        set.DropAfter.Milliseconds(),
-				DropKbps:           set.DropKbps,
-				DropHoldMs:         set.DropHold.Milliseconds(),
-				DropRecoverAfterMs: set.DropRecover.Milliseconds(),
-				TimeoutMs:          (set.DropAfter + set.DropHold + set.Timeout).Milliseconds(),
-			}})
-			elapsed := time.Since(started)
-			cp.Close()
-			if err != nil {
-				return err
-			}
-			res := outcomes[0]
-			res.Kind = "bandwidth-drop"
-			res.Title = title
-			res.DropKbps = set.DropKbps
-			applyProxyStats(&res, cp, elapsed)
-			res.Server = diffServerSnapshots(ctx, set, before)
-			rep.Trials = append(rep.Trials, res)
-			fmt.Printf("drop title=%q dropKbps=%d status=%s stalls=%d(before=%d,during=%d,after=%d) bytes=%d(init=%d,throt=%d,recov=%d)\n",
-				title, set.DropKbps, res.Status, res.StallCount, res.StallsBeforeDrop, res.StallsDuringDrop, res.StallsAfterRecov,
-				res.MediaBytes, res.BytesInitial, res.BytesThrottled, res.BytesRecovered)
-		}
-	}
-
-	// 3. Concurrent multi-viewer caps on the first title.
-	if len(set.MultiCaps) > 0 {
 		title := set.Titles[0]
+		tID := titleIDs[title.Name]
+		state := "unknown"
+		if known, has := titleHasPriorJobs(set, tID); known {
+			if has {
+				state = "warm"
+			} else {
+				state = "cold"
+			}
+		}
 		proxies := make([]*capProxy, len(set.MultiCaps))
 		jobs := make([]capsBrowserJob, len(set.MultiCaps))
 		for i, capBps := range set.MultiCaps {
@@ -1375,39 +1910,184 @@ func runCaps(ctx context.Context, set capsOptions) error {
 			jobs[i] = capsBrowserJob{
 				Index:         i,
 				Front:         cp.server.URL,
-				TitleID:       titleIDs[title],
+				TitleID:       tID,
 				Token:         tokens[i],
+				StartMs:       set.StartMs,
 				MaxBitrateBps: capBps,
 				DeviceProfile: set.DeviceProfile,
 				HoldMs:        set.Hold.Milliseconds(),
 				TimeoutMs:     set.Timeout.Milliseconds(),
 			}
 		}
-		before := takeServerSnapshot(ctx, set)
-		started := time.Now()
-		outcomes, err := runCapsBrowserBatch(ctx, set, jobs)
-		elapsed := time.Since(started)
+		before, err := takeServerSnapshot(ctx, set)
+		if err != nil {
+			for _, cp := range proxies {
+				cp.Close()
+			}
+			return err
+		}
+		outcomes, runErr := runCapsBrowserBatch(ctx, set, jobs)
 		for _, cp := range proxies {
 			cp.Close()
 		}
+		if runErr != nil {
+			return runErr
+		}
+		var pbIDs []string
+		for i := range outcomes {
+			outcomes[i].Kind = "multi-viewer"
+			outcomes[i].Title = title.Label
+			outcomes[i].MaxBitrateBps = set.MultiCaps[i]
+			outcomes[i].Server = nil
+			applyProxyStats(&outcomes[i], proxies[i])
+			if outcomes[i].PlaybackID != "" {
+				pbIDs = append(pbIDs, outcomes[i].PlaybackID)
+			}
+		}
+		waitJobsIdle(ctx, set, pbIDs, 20*time.Second)
+		mvServer, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
 		if err != nil {
 			return err
 		}
-		for i := range outcomes {
-			outcomes[i].Kind = "multi-viewer"
-			outcomes[i].Title = title
-			outcomes[i].MaxBitrateBps = set.MultiCaps[i]
-			applyProxyStats(&outcomes[i], proxies[i], elapsed)
-		}
-		mvServer := diffServerSnapshots(ctx, set, before)
 		rep.MultiViewer = append(rep.MultiViewer, capMultiRun{
-			Title:   title,
+			Title:   title.Label,
+			State:   state,
 			CapsBps: set.MultiCaps,
 			Viewers: outcomes,
 			Server:  mvServer,
 		})
-		fmt.Printf("multi-viewer title=%q viewers=%d queued=%d joined=%d copy=%d reencode=%d specs=%d cpu=%v\n",
-			title, len(set.MultiCaps), mvServer.JobsQueued, mvServer.JobsJoined, mvServer.JobsCopy, mvServer.JobsReencode, mvServer.UniqueSpecs, formatCPUOpt(mvServer.WorkerCPUSec))
+		if err := rep.write(set.Out); err != nil {
+			return err
+		}
+		fmt.Printf("multi-viewer title=%q state=%s viewers=%d jobs=%s specs=%s cpu=%s\n",
+			title.Label, state, len(set.MultiCaps), fmtJobsCol(&mvServer), fmtIntOpt(mvServer.UniqueSpecs), fmtFloatOpt(mvServer.WorkerCPUSec, 2))
+		return nil
+	}
+
+	if set.MultiFirst {
+		if err := runMulti(); err != nil {
+			return err
+		}
+	}
+
+	if !set.SkipSweep {
+		for _, title := range set.Titles {
+			tID := titleIDs[title.Name]
+			for _, capBps := range set.Caps {
+				cp, err := newCapProxy(set.Target, page)
+				if err != nil {
+					return err
+				}
+				before, err := takeServerSnapshot(ctx, set)
+				if err != nil {
+					cp.Close()
+					return err
+				}
+				outcomes, runErr := runCapsBrowserBatch(ctx, set, []capsBrowserJob{{
+					Index:         0,
+					Front:         cp.server.URL,
+					TitleID:       tID,
+					Token:         token,
+					StartMs:       set.StartMs,
+					MaxBitrateBps: capBps,
+					DeviceProfile: set.DeviceProfile,
+					HoldMs:        set.Hold.Milliseconds(),
+					SeekAtMs:      set.SeekAt.Milliseconds(),
+					TimeoutMs:     set.Timeout.Milliseconds(),
+				}})
+				cp.Close()
+				if runErr != nil {
+					return runErr
+				}
+				res := outcomes[0]
+				res.Kind = "cap"
+				res.Title = title.Label
+				res.MaxBitrateBps = capBps
+				if capBps > 0 && minBitrate != nil && capBps < *minBitrate {
+					res.RefusalProbe = true
+				}
+				applyProxyStats(&res, cp)
+				var pbIDs []string
+				if res.PlaybackID != "" {
+					pbIDs = []string{res.PlaybackID}
+					waitJobsIdle(ctx, set, pbIDs, 20*time.Second)
+				}
+				srv, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
+				if err != nil {
+					return err
+				}
+				res.Server = &srv
+				rep.Trials = append(rep.Trials, res)
+				if err := rep.write(set.Out); err != nil {
+					return err
+				}
+				fmt.Printf("cap title=%q maxBitrate=%d status=%s delivery=%s/%s pic=%dx%d stalled=%d(%dms) bytes=%d jobs=%s cpu=%s\n",
+					title.Label, capBps, res.Status, res.Delivered.Delivery, res.Delivered.HowAs,
+					res.Delivered.PictureWidth, res.Delivered.PictureHeight, res.StallCount, res.StallTotalMs,
+					res.MediaBytes, fmtJobsCol(&srv), fmtFloatOpt(srv.WorkerCPUSec, 2))
+			}
+		}
+	}
+
+	if set.DropAfter > 0 {
+		for _, title := range set.Titles {
+			tID := titleIDs[title.Name]
+			cp, err := newCapProxy(set.Target, page)
+			if err != nil {
+				return err
+			}
+			before, err := takeServerSnapshot(ctx, set)
+			if err != nil {
+				cp.Close()
+				return err
+			}
+			outcomes, runErr := runCapsBrowserBatch(ctx, set, []capsBrowserJob{{
+				Index:              0,
+				Front:              cp.server.URL,
+				TitleID:            tID,
+				Token:              token,
+				StartMs:            set.StartMs,
+				MaxBitrateBps:      0,
+				DeviceProfile:      set.DeviceProfile,
+				DropAfterMs:        set.DropAfter.Milliseconds(),
+				DropKbps:           set.DropKbps,
+				DropHoldMs:         set.DropHold.Milliseconds(),
+				DropRecoverAfterMs: set.DropRecover.Milliseconds(),
+				TimeoutMs:          (set.DropAfter + set.DropHold + set.Timeout).Milliseconds(),
+			}})
+			cp.Close()
+			if runErr != nil {
+				return runErr
+			}
+			res := outcomes[0]
+			res.Kind = "bandwidth-drop"
+			res.Title = title.Label
+			res.DropKbps = set.DropKbps
+			applyProxyStats(&res, cp)
+			var pbIDs []string
+			if res.PlaybackID != "" {
+				pbIDs = []string{res.PlaybackID}
+				waitJobsIdle(ctx, set, pbIDs, 20*time.Second)
+			}
+			srv, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
+			if err != nil {
+				return err
+			}
+			res.Server = &srv
+			rep.Trials = append(rep.Trials, res)
+			if err := rep.write(set.Out); err != nil {
+				return err
+			}
+			fmt.Printf("drop title=%q dropKbps=%d status=%s stalls=%d(b=%d,d=%d,a=%d) bytes=%d(i=%d,t=%d,r=%d)\n",
+				title.Label, set.DropKbps, res.Status, res.StallCount, res.StallsBeforeDrop, res.StallsDuringDrop, res.StallsAfterRecov,
+				res.MediaBytes, res.BytesInitial, res.BytesThrottled, res.BytesRecovered)
+		}
+	}
+
+	if !set.MultiFirst {
+		if err := runMulti(); err != nil {
+			return err
+		}
 	}
 
 	if err := rep.write(set.Out); err != nil {
@@ -1415,11 +2095,4 @@ func runCaps(ctx context.Context, set capsOptions) error {
 	}
 	fmt.Printf("Wrote %s/caps-results.json and %s/caps-summary.md.\n", set.Out, set.Out)
 	return nil
-}
-
-func formatCPUOpt(cpu *float64) string {
-	if cpu == nil {
-		return "unknown"
-	}
-	return fmt.Sprintf("%.2fs", *cpu)
 }

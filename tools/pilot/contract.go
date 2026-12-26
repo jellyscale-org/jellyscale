@@ -14,13 +14,24 @@ import (
 // anything else. A name the contract no longer publishes cannot reach a
 // result; a failure to read it stops the run with the reader's named error.
 func readRefusals(ctx context.Context, target string) (map[string]bool, error) {
+	reasons, _, err := readContractVocabulary(ctx, target)
+	return reasons, err
+}
+
+// readContractVocabulary reads both refusal reasons and refusal actions from
+// the target's published contract.
+func readContractVocabulary(ctx context.Context, target string) (reasons, actions map[string]bool, err error) {
 	contract, err := livecontract.Read(ctx, target)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	vocabulary := make(map[string]bool, len(contract.Reasons))
+	reasons = make(map[string]bool, len(contract.Reasons))
 	for reason := range contract.Reasons {
-		vocabulary[reason] = true
+		reasons[reason] = true
 	}
-	return vocabulary, nil
+	actions = make(map[string]bool, len(contract.Actions))
+	for action := range contract.Actions {
+		actions[action] = true
+	}
+	return reasons, actions, nil
 }
