@@ -257,7 +257,7 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 		}
 	})
 
-	t.Run("offerWebVTT distinguishes bitmap-unsupported, webvtt-unsupported, unreadable, and beside picture", func(t *testing.T) {
+	t.Run("offerWebVTT distinguishes bitmap-unsupported, webvtt-unsupported, and unreadable", func(t *testing.T) {
 		cases := []struct {
 			name string
 			each candidate
@@ -270,15 +270,6 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 					picks:   trackPicks{subtitle: sub, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Image: true}},
 				},
 				want: subtitleBitmapUnsupported,
-			},
-			{
-				name: "picture subtitle beside film when bitmap-cues-png declared",
-				each: candidate{
-					version: collection.Version{ID: versionID},
-					bitmap:  map[string]int{},
-					picks:   trackPicks{subtitle: collection.Track{ID: subtitleID, Kind: "subtitle", Image: true, Beside: true}, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Image: true}},
-				},
-				want: subtitleBitmapUnavailable,
 			},
 			{
 				name: "text subtitle when device refuses WebVTT",
@@ -309,8 +300,24 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 				}
 			})
 		}
-		if subtitleBitmapUnsupported == subtitleWebVTTUnsupported {
-			t.Error("bitmap-unsupported and webvtt-unsupported causes must be distinct")
+	})
+
+	t.Run("beside non-text pick sets besideTrackNotDelivered without rescan fix", func(t *testing.T) {
+		besidePic := collection.Track{ID: "beside.0", Kind: "subtitle", Codec: "vobsub", Image: true, Beside: true}
+		besideAudio := collection.Track{ID: "beside.1", Kind: "audio", Codec: "ac3", Channels: 6, Beside: true}
+		besideText := collection.Track{ID: "beside.2", Kind: "subtitle", Codec: "subrip", Text: true, Beside: true}
+		version := collection.Version{ID: versionID, State: "read", Tracks: []collection.Track{besidePic, besideAudio, besideText}}
+		copies := []collection.Copy{{VersionID: versionID, TrackList: "other"}}
+
+		picID, audID, txtID := besidePic.ID, besideAudio.ID, besideText.ID
+		if each := assess(Request{TitleID: title, VersionID: versionID, SubtitleTrackID: &picID}, version, copies); each.refusal != TrackUnavailable || each.cause != besideTrackNotDelivered || each.cause.fix != "" {
+			t.Errorf("beside picture: got refusal=%q cause=%+v, want besideTrackNotDelivered with empty fix", each.refusal, each.cause)
+		}
+		if each := assess(Request{TitleID: title, VersionID: versionID, AudioTrackID: &audID}, version, copies); each.refusal != TrackUnavailable || each.cause != besideTrackNotDelivered || each.cause.fix != "" {
+			t.Errorf("beside audio: got refusal=%q cause=%+v, want besideTrackNotDelivered with empty fix", each.refusal, each.cause)
+		}
+		if each := assess(Request{TitleID: title, VersionID: versionID, SubtitleTrackID: &txtID}, version, copies); each.refusal != TrackUnavailable || each.cause != trackMissingOnCopy {
+			t.Errorf("missing beside text: got refusal=%q cause=%+v, want trackMissingOnCopy", each.refusal, each.cause)
 		}
 	})
 

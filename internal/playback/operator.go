@@ -48,12 +48,12 @@ var (
 	renditionUnavailable      = cause{"rendition_unavailable", "the chosen rendition is not available for this film on this device", "none on the server: the viewer chooses a rendition the version offers on this device"}
 	accountStreamLimit        = cause{"account_stream_limit", "the viewer's account already holds as many live playbacks as playback.accountLimit allows", "raise playback.accountLimit to allow more at once; otherwise the viewer stops a playback of the account or waits for one to end"}
 	subtitleBitmapUnsupported = cause{"subtitle_bitmap_unsupported", "the device does not declare bitmap-cues-png support, and a picture subtitle cannot be sent as WebVTT", "none on the server: the device must declare bitmap-cues-png support, or the viewer plays without this subtitle"}
-	subtitleBitmapUnavailable = cause{"subtitle_bitmap_unavailable", "the picked picture subtitle cannot be delivered as bitmap cues or WebVTT", ""}
 	subtitleWebVTTUnsupported = cause{"subtitle_webvtt_unsupported", "the device does not accept WebVTT subtitles over this delivery", "none on the server: the device must accept WebVTT, or the viewer plays without this subtitle"}
 	subtitleUnreadable        = cause{"subtitle_unreadable", "the picked subtitle track could not be read from the film", "read the scan report, then replace or repair the file"}
 	subtitleNotWebVTT         = cause{"subtitle_not_webvtt", "the picked subtitle cannot be delivered as WebVTT", ""}
 	audioNotPlayedOverHLS     = cause{"audio_not_played_over_hls", "the picked audio track cannot be delivered in a format this device plays over HLS", ""}
 	audioNotConverted         = cause{"audio_not_converted", "no conversion is available to deliver the picked audio track over HLS", ""}
+	besideTrackNotDelivered   = cause{"beside_track_not_delivered", "a sound or picture subtitle file beside the film cannot be delivered yet", ""}
 	trackMissingOnCopy        = cause{"track_missing_on_copy", "the picked track is not present on the checked copy of the film", "rescan the film"}
 	lockWaitExpired           = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
 	requestWaitRanOut         = cause{"request_wait_ran_out", "the request's wait ran out", ""}

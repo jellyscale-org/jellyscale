@@ -682,11 +682,7 @@ func (each *candidate) offerWebVTT() {
 		case each.picks.subtitleStream.Unreadable:
 			each.cause = subtitleUnreadable
 		case !each.picks.subtitle.Derived && each.picks.subtitle.Image:
-			if each.bitmap == nil {
-				each.cause = subtitleBitmapUnsupported
-			} else {
-				each.cause = subtitleBitmapUnavailable
-			}
+			each.cause = subtitleBitmapUnsupported
 		case each.refusesWebVTT:
 			each.cause = subtitleWebVTTUnsupported
 		default:

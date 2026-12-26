@@ -667,7 +667,11 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		if !subtitleOK {
 			each.refuseTrack("subtitle", each.picks.subtitle.ID)
 		}
-		each.cause = trackMissingOnCopy
+		if (!audioOK && each.picks.audio.Beside) || (!subtitleOK && each.picks.subtitle.Beside && !each.picks.subtitle.Text) {
+			each.cause = besideTrackNotDelivered
+		} else {
+			each.cause = trackMissingOnCopy
+		}
 		return each
 	}
 	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()

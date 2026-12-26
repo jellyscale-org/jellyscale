@@ -143,12 +143,12 @@ var causeCodes = map[string]struct{}{
 	"film_changed":                {},
 	"account_stream_limit":        {},
 	"subtitle_bitmap_unsupported": {},
-	"subtitle_bitmap_unavailable": {},
 	"subtitle_webvtt_unsupported": {},
 	"subtitle_unreadable":         {},
 	"subtitle_not_webvtt":         {},
 	"audio_not_played_over_hls":   {},
 	"audio_not_converted":         {},
+	"beside_track_not_delivered":  {},
 	"track_missing_on_copy":       {},
 }
 
