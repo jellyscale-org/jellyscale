@@ -60,10 +60,101 @@ func nextStreamName(plan Plan) string {
 	}
 }
 
-// streamMoveCompatible enforces identical streamStartMs, duration, and
-// subtitle links between the active stream and a candidate replacement so an
-// in-session HLS reload never shifts cues or timeline bounds.
-func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationMs int64, esc EscalationContext, cand candidate) bool {
+var (
+	errMoveEnded        = errors.New("playback ended before stream move committed")
+	errMoveRaceLost     = errors.New("another stream move already committed")
+	errMoveIncompatible = errors.New("final candidate failed stream-move compatibility")
+)
+
+type streamLanguages struct {
+	audioKnown    bool
+	audio         string
+	subtitleKnown bool
+	subtitle      string
+}
+
+func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStream) streamLanguages {
+	var out streamLanguages
+	var src *collection.Copy
+	for i := range copies {
+		if plan.CopyID != "" && copies[i].ID == plan.CopyID {
+			src = &copies[i]
+			break
+		}
+	}
+	if src == nil && current.ReadingID != "" {
+		for i := range copies {
+			if copies[i].VersionID == current.ReadingID {
+				src = &copies[i]
+				break
+			}
+		}
+	}
+	if src == nil {
+		return out
+	}
+	if current.Spec.AudioIndex < 0 {
+		out.audioKnown = true
+	} else {
+		for _, t := range src.Reading.Tracks {
+			if t.Kind == "audio" && t.Index == current.Spec.AudioIndex {
+				out.audioKnown, out.audio = true, t.Language
+				break
+			}
+		}
+	}
+	if plan.WebVTT != nil {
+		for _, t := range src.Reading.Tracks {
+			if t.Kind != "subtitle" || t.Index != *plan.WebVTT {
+				continue
+			}
+			if plan.Derived && t.Text {
+				continue
+			}
+			if !plan.Derived && !t.Text {
+				continue
+			}
+			out.subtitleKnown, out.subtitle = true, t.Language
+			break
+		}
+		if !out.subtitleKnown && !plan.Derived {
+			for _, file := range src.Besides {
+				if !file.Usable || file.Reading == nil {
+					continue
+				}
+				for i := 0; i < min(len(file.Reading.Tracks), len(file.Numbers)); i++ {
+					t := file.Reading.Tracks[i]
+					if t.Kind == "subtitle" && t.Text && file.Numbers[i] == *plan.WebVTT {
+						out.subtitleKnown, out.subtitle = true, t.Language
+						break
+					}
+				}
+				if out.subtitleKnown {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+func candidateAudioLanguage(cand candidate) string {
+	if cand.conversion == nil || cand.conversion.soundID == "" {
+		return ""
+	}
+	for _, t := range cand.version.Tracks {
+		if t.ID == cand.conversion.soundID {
+			return t.Language
+		}
+	}
+	return ""
+}
+
+// streamMoveCompatible enforces identical streamStartMs, duration, subtitle
+// links, and delivered audio/subtitle languages between the active stream and a
+// candidate replacement so an in-session HLS reload never shifts cues,
+// timeline bounds, or spoken/subtitle language.
+func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, cand candidate) bool {
 	if cand.conversion == nil {
 		return false
 	}
@@ -97,6 +188,12 @@ func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationM
 			return false
 		}
 	}
+	if currentLangs.audioKnown && candidateAudioLanguage(cand) != currentLangs.audio {
+		return false
+	}
+	if currentLangs.subtitleKnown && cand.picks.subtitle.Language != currentLangs.subtitle {
+		return false
+	}
 	return true
 }
 
@@ -114,9 +211,10 @@ func candidateDurationMs(conv *conversion) int64 {
 }
 
 // escalationAllowed enforces opt-in capability, bottleneck rules,
-// anti-oscillation history, stream timeline/subtitle invariants, and explicit
-// lock boundaries for one candidate during an in-session HLS stream move.
-func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, currentDurationMs int64, versionID string, bottleneck bottleneckKind, esc EscalationContext, blocked map[string]bool) bool {
+// anti-oscillation history, stream timeline/subtitle/language invariants, and
+// explicit lock boundaries for one candidate during an in-session HLS stream
+// move.
+func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, bottleneck bottleneckKind, esc EscalationContext, blocked map[string]bool) bool {
 	if !esc.Device.supportsStreamMove() {
 		return false
 	}
@@ -129,7 +227,7 @@ func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, cur
 	if esc.VersionID != "" && !strings.EqualFold(cand.version.ID, esc.VersionID) {
 		return false
 	}
-	if !streamMoveCompatible(currentPlan, current, currentDurationMs, esc, cand) {
+	if !streamMoveCompatible(currentPlan, current, currentDurationMs, currentLangs, cand) {
 		return false
 	}
 	conv := cand.conversion
@@ -154,7 +252,6 @@ func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, cur
 			return false
 		}
 	}
-	_ = versionID
 	return true
 }
 
@@ -200,7 +297,7 @@ func rankEscalationCandidates(device Device, cands []candidate) []int {
 // candidates using Play's own assessment, track-pick, cap, and re-encode gates,
 // enumerating all automatic re-encode options (not just the top one) so
 // previously failed or unsustainable options are skipped cleanly.
-func (service *Service) escalationCandidates(ctx context.Context, who Who, esc EscalationContext, versions []collection.Version, copies []collection.Copy, checking []string, currentPlan Plan, current PlanStream, currentDurationMs int64, currentVersionID string, bottleneck bottleneckKind, blocked map[string]bool) ([]candidate, error) {
+func (service *Service) escalationCandidates(ctx context.Context, who Who, esc EscalationContext, versions []collection.Version, copies []collection.Copy, checking []string, currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, bottleneck bottleneckKind, blocked map[string]bool) ([]candidate, error) {
 	if esc.VersionID != "" {
 		versions = slices.DeleteFunc(slices.Clone(versions), func(v collection.Version) bool {
 			return !strings.EqualFold(v.ID, esc.VersionID)
@@ -228,7 +325,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		if each.copy.ID == "" {
 			continue
 		}
-		if each.conversion != nil && escalationAllowed(each, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
+		if each.conversion != nil && escalationAllowed(each, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
 			out = append(out, each)
 		} else if each.conversion == nil && each.refusal == "" {
 			// A Direct Play candidate cannot replace an HLS link directly, so
@@ -246,7 +343,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				if hintedCopy.webVTT == nil {
 					hintedCopy.offerWebVTT()
 				}
-				if escalationAllowed(hintedCopy, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
+				if escalationAllowed(hintedCopy, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
 					out = append(out, hintedCopy)
 				}
 			}
@@ -309,7 +406,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 					if trial.webVTT == nil {
 						trial.offerWebVTT()
 					}
-					if trial.refusal == "" && !seen[plain.made.Hash()] && escalationAllowed(trial, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
+					if trial.refusal == "" && !seen[plain.made.Hash()] && escalationAllowed(trial, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
 						seen[plain.made.Hash()] = true
 						out = append(out, trial)
 					}
@@ -332,7 +429,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				conv.onDemand = nil
 			}
 			hash := conv.made.Hash()
-			if seen[hash] || !escalationAllowed(trial, currentPlan, current, currentDurationMs, currentVersionID, bottleneck, esc, blocked) {
+			if seen[hash] || !escalationAllowed(trial, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
 				continue
 			}
 			seen[hash] = true
@@ -346,23 +443,24 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 // sustainable HLS alternative from the viewer's current position without
 // splicing encoders inside one rendition or oscillating back to a failed
 // configuration. It returns escalated=true if this call (or a concurrent
-// replica) moved the active stream forward, and lockedRendition=true if an
-// explicit renditionId lock prohibited automatic downgrade.
-func (service *Service) escalate(ctx context.Context, link Link, bottleneck bottleneckKind, because cause) (escalated bool, lockedRendition bool, err error) {
+// replica) moved the active stream forward, applied=true only when this call
+// committed the move, and lockedRendition=true if an explicit renditionId lock
+// prohibited automatic downgrade.
+func (service *Service) escalate(ctx context.Context, link Link, bottleneck bottleneckKind, because cause) (escalated bool, applied bool, lockedRendition bool, err error) {
 	if service.Pool == nil || link.Plan.Delivery != "hls" || link.Plan.Escalation == nil {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	esc := *link.Plan.Escalation
 	if !esc.Device.supportsStreamMove() {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if esc.RenditionID != nil {
-		return false, true, nil
+		return false, false, true, nil
 	}
 	activeName := link.Plan.activeStream()
 	current, ok := link.Plan.Streams[activeName]
 	if !ok {
-		return false, false, nil
+		return false, false, false, nil
 	}
 
 	var currentVersionID string
@@ -375,34 +473,39 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, link.PlaybackID).
 		Scan(&currentVersionID, &failedConfigs, &profileID, &deviceID, &positionMs, &latestPlanRaw)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		return false, false, false, Ended
 	}
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	var latestPlan Plan
 	if err := json.Unmarshal(latestPlanRaw, &latestPlan); err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if latestPlan.activeStream() != activeName {
 		// Another replica already escalated this playback off activeName.
-		return true, false, nil
+		return true, false, false, nil
 	}
 
 	currentKey := configKeyFor(currentVersionID, latestPlan.Delivery, &current)
-	blocked := make(map[string]bool, len(failedConfigs)+1)
+	blocked := make(map[string]bool, len(failedConfigs)+2)
 	for _, k := range failedConfigs {
 		blocked[k] = true
 	}
 	blocked[currentKey] = true
+	var currentFallbackHash string
+	if current.Fallback != nil && current.Fallback.Hash != "" {
+		currentFallbackHash = current.Fallback.Hash
+		blocked["hls:"+currentFallbackHash] = true
+	}
 
 	versions, err := collection.Versions(ctx, service.Pool, link.TitleID)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	copies, checking, err := collection.Copies(ctx, service.Pool, link.TitleID)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	currentDurationMs := current.LengthMs
 	if currentDurationMs <= 0 && !current.Reencoded {
@@ -410,14 +513,15 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 			currentDurationMs = cut.layout.End / ticksPerMs
 		}
 	}
+	currentLangs := activeStreamLanguages(copies, latestPlan, current)
 	who := Who{DeviceID: deviceID, ProfileID: profileID}
-	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, latestPlan, current, currentDurationMs, currentVersionID, bottleneck, blocked)
+	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, latestPlan, current, currentDurationMs, currentLangs, bottleneck, blocked)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	order := rankEscalationCandidates(esc.Device, cands)
 	if len(order) == 0 {
-		return false, false, nil
+		return false, false, false, nil
 	}
 
 	req := Request{
@@ -436,11 +540,18 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 	for _, idx := range order {
 		chosen := cands[idx]
 		if chosen.webVTT != nil {
-			alive, err := service.workerAlive(ctx)
-			if !alive || err != nil {
-				if chosen.hintWebVTT {
-					chosen.fallbackHintSubtitleWithoutWebVTT(req)
-				} else {
+			cached := false
+			if service.Making != nil {
+				var cacheErr error
+				cached, cacheErr = service.Making.CachedWebVTT(ctx, link.TitleID, chosen.copy.ID, chosen.copy.Token, *chosen.webVTT, chosen.picks.subtitle.Derived)
+				if cacheErr != nil {
+					service.log().Warn("checking cached subtitle before stream move failed", "playback", link.PlaybackID, "error", cacheErr)
+				}
+			}
+			if !cached {
+				alive, err := service.workerAlive(ctx)
+				if !alive || err != nil {
+					// Never strip the viewer's subtitle; skip this candidate.
 					continue
 				}
 			}
@@ -451,65 +562,80 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		}
 		// Never wait on joining workers during escalation: pick a ready
 		// sustainable alternative now.
-		commit := func(tx pgx.Tx, final *conversion) (bool, error) {
-			return service.commitEscalationTx(ctx, tx, link.PlaybackID, activeName, current.Hash, currentKey, triedFailed, req, chosen, final, startMs, bottleneck, because)
+		commit := func(tx pgx.Tx, final *conversion) error {
+			return service.commitEscalationTx(ctx, tx, link.PlaybackID, activeName, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
 		}
-		var won, alreadyMoved bool
 		if chosen.conversion.prepared {
+			var kept bool
 			err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
-				kept, err := transcode.SelectPreparedIn(ctx, tx, chosen.conversion.made.Hash())
-				if err != nil || !kept {
-					return err
+				var selErr error
+				kept, selErr = transcode.SelectPreparedIn(ctx, tx, chosen.conversion.made.Hash())
+				if selErr != nil || !kept {
+					return selErr
 				}
-				applied, err := commit(tx, chosen.conversion)
-				won = applied
-				alreadyMoved = !applied
-				return err
+				return commit(tx, chosen.conversion)
 			})
+			if errors.Is(err, errMoveEnded) {
+				return false, false, false, Ended
+			}
+			if errors.Is(err, errMoveRaceLost) {
+				return true, false, false, nil
+			}
+			if errors.Is(err, errMoveIncompatible) {
+				triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+				continue
+			}
 			if err != nil {
-				return false, false, err
+				return false, false, false, err
 			}
-			if won || alreadyMoved {
-				return true, false, nil
+			if !kept {
+				triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+				continue
 			}
+			return true, true, false, nil
+		}
+		_, refusal, _, _, _, err := service.reserve(ctx, who, link.TitleID, chosen.conversion, startMs, link.PlaybackID, false, commit, noJoinWait(), false)
+		if errors.Is(err, errMoveEnded) {
+			return false, false, false, Ended
+		}
+		if errors.Is(err, errMoveRaceLost) {
+			return true, false, false, nil
+		}
+		if errors.Is(err, errMoveIncompatible) {
 			triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+			if chosen.conversion.onDemand != nil {
+				triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
+			}
 			continue
 		}
-		_, refusal, _, _, _, err := service.reserve(ctx, who, link.TitleID, chosen.conversion, startMs, link.PlaybackID, false, func(tx pgx.Tx, final *conversion) error {
-			applied, err := commit(tx, final)
-			if err != nil {
-				return err
-			}
-			won = applied
-			alreadyMoved = !applied
-			return nil
-		}, noJoinWait(), false)
 		if err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
-		if refusal == "" && (won || alreadyMoved) {
-			return true, false, nil
+		if refusal == "" {
+			return true, true, false, nil
 		}
 		triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
 		if chosen.conversion.onDemand != nil {
 			triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
 		}
 	}
-	return false, false, nil
+	return false, false, false, nil
 }
 
 func (service *Service) commitEscalationTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	playbackID, expectedActive, oldHash, currentKey string,
+	playbackID, expectedActive, oldHash, oldFallbackHash, currentKey string,
 	triedFailed []string,
+	currentDurationMs int64,
+	currentLangs streamLanguages,
 	req Request,
 	chosen candidate,
 	final *conversion,
 	startMs int64,
 	bottleneck bottleneckKind,
 	because cause,
-) (bool, error) {
+) error {
 	var planRaw []byte
 	var existingFailed []string
 	var existingLost []string
@@ -517,20 +643,31 @@ func (service *Service) commitEscalationTx(
 		FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).
 		Scan(&planRaw, &existingFailed, &existingLost)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return errMoveEnded
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	var rec recordedPlan
 	if err := json.Unmarshal(planRaw, &rec); err != nil {
-		return false, err
+		return err
 	}
 	if rec.activeStream() != expectedActive {
-		return false, nil
+		return errMoveRaceLost
+	}
+
+	currentStream := rec.Plan.Streams[expectedActive]
+	if currentStream.Fallback != nil && currentStream.Fallback.Hash != "" {
+		oldFallbackHash = currentStream.Fallback.Hash
+	}
+	if currentStream.LengthMs > 0 {
+		currentDurationMs = currentStream.LengthMs
 	}
 
 	chosen.conversion = final
+	if !streamMoveCompatible(rec.Plan, currentStream, currentDurationMs, currentLangs, chosen) {
+		return errMoveIncompatible
+	}
 	started := answer(req, chosen, nil, startMs)
 	nextPlan := planOf(chosen, started)
 	nextName := nextStreamName(rec.Plan)
@@ -572,15 +709,19 @@ func (service *Service) commitEscalationTx(
 	newHow := HowOf(started)
 	newHowRaw, err := json.Marshal(newHow)
 	if err != nil {
-		return false, err
+		return err
 	}
 	newPlanRaw, err := json.Marshal(rec)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	failed := slices.Clone(existingFailed)
-	for _, k := range append([]string{currentKey}, triedFailed...) {
+	toBlock := append([]string{currentKey}, triedFailed...)
+	if oldFallbackHash != "" {
+		toBlock = append(toBlock, "hls:"+oldFallbackHash)
+	}
+	for _, k := range toBlock {
 		if k != "" && !slices.Contains(failed, k) {
 			failed = append(failed, k)
 		}
@@ -608,17 +749,31 @@ func (service *Service) commitEscalationTx(
 			incident_at = NULL,
 			incident_count = 0,
 			healthy_since = NULL,
-			healthy_from_ms = NULL
+			healthy_from_ms = NULL,
+			made_ms = NULL,
+			made_at = NULL,
+			recovery_ms = NULL,
+			recovery_at = NULL,
+			spent_ms = NULL,
+			spent_at = NULL,
+			behind_warned_at = NULL,
+			behind_flagged_at = NULL
 		WHERE id = $1::uuid`,
 		playbackID, chosen.version.ID, newPlanRaw, chosen.copy.StartMs, chosen.version.LengthMs,
 		newHowRaw, bottleneck.fallbackReason(), lost, failed); err != nil {
-		return false, err
+		return err
 	}
-	// Stop only this playback's viewing of the retired stream spec so unshared
-	// workers are freed without interrupting the new stream or other viewers.
-	if service.Making != nil && oldHash != "" && oldHash != newStream.Hash {
-		if err := service.Making.StopSpecTx(ctx, tx, playbackID, oldHash); err != nil {
-			return false, fmt.Errorf("stopping retired stream spec: %w", err)
+	// Stop only this playback's viewing of the retired stream spec (and its
+	// fallback spec, if a copy fell back) so unshared workers are freed without
+	// interrupting the new stream or other viewers.
+	if service.Making != nil {
+		for _, hash := range []string{oldHash, oldFallbackHash} {
+			if hash == "" || hash == newStream.Hash {
+				continue
+			}
+			if err := service.Making.StopSpecTx(ctx, tx, playbackID, hash); err != nil {
+				return fmt.Errorf("stopping retired stream spec: %w", err)
+			}
 		}
 	}
 	service.log().Warn("playback escalated to a new rendition stream",
@@ -627,5 +782,5 @@ func (service *Service) commitEscalationTx(
 		"position_ms", startMs, "bottleneck", string(bottleneck), "cause", because.why,
 		"prepared", final.prepared, "codec", newHow.Picture.Codec, "shown", newHow.Picture.Shown,
 		"width", newHow.Picture.Width, "height", newHow.Picture.Height)
-	return true, nil
+	return nil
 }

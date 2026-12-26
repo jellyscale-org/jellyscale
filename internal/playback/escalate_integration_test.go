@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -578,5 +581,307 @@ func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 	}
 	if finalVersion != lockedVersion {
 		t.Fatalf("playback crossed version: got %s, want locked %s", finalVersion, lockedVersion)
+	}
+}
+
+func hdrWithEnglishSRT(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "hdr.mp4")
+	srt := filepath.Join(dir, "eng.srt")
+	out := filepath.Join(dir, "hdr_sub.mkv")
+	if err := os.WriteFile(src, hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srt, []byte("1\n00:00:00,200 --> 00:00:02,000\nhello world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("ffmpeg", "-v", "error", "-y", "-i", src, "-i", srt,
+		"-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt",
+		"-metadata:s:s:0", "language=eng", out)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("muxing HDR with SRT: %v\n%s", err, msg)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// After moving off a live re-encode to a sustainable rendition, reports judge
+// the new active stream and previous fall-behind anchors are cleared so a
+// healthy playback at 1x returns 204s with no ends-soon warning or slow poison.
+func TestMovedPlaybackIsJudgedOnActiveStreamAndResetsFallBehindAnchors(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Steady Stream (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	device := hlsStreamMoveDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	titleID := deploy.filmID("Steady Stream")
+	versionID := deploy.onlyVersion(titleID).ID
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+	names := deploy.segmentNames(playing)
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+		t.Fatalf("first segment on p: %d %s", got.status, got.body)
+	}
+	if got := deploy.report(deploy.credential, playing.ID, 1_000); got.status != http.StatusNoContent {
+		t.Fatalf("initial report on p: %d %s", got.status, got.body)
+	}
+	deploy.sql(`UPDATE playbacks SET
+			made_ms = 4000, made_at = now() - interval '30 seconds',
+			recovery_ms = 4000, recovery_at = now() - interval '20 seconds',
+			spent_ms = 4000, spent_at = now() - interval '10 seconds',
+			behind_warned_at = now() - interval '10 seconds',
+			behind_flagged_at = now() - interval '10 seconds'
+		WHERE id = $1::uuid`, playing.ID)
+
+	plan := readStoredPlan(t, pool, playing.ID)
+	initialHash := plan.Streams["p"].Hash
+	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
+
+	deploy.worker.Terminate()
+	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
+		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		playing.ID, spec.OutputVersion+50)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, initialHash)
+
+	wantRefused(t, "worker loss moves stream to p1", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+	var anchorsSet bool
+	var active string
+	if err := pool.QueryRow(context.Background(), `SELECT plan->>'activeStream',
+			(made_ms IS NOT NULL OR made_at IS NOT NULL OR recovery_ms IS NOT NULL OR recovery_at IS NOT NULL OR
+			 spent_ms IS NOT NULL OR spent_at IS NOT NULL OR behind_warned_at IS NOT NULL OR behind_flagged_at IS NOT NULL)
+		FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&active, &anchorsSet); err != nil {
+		t.Fatal(err)
+	}
+	if active != "p1" {
+		t.Fatalf("activeStream = %q, want p1", active)
+	}
+	if anchorsSet {
+		t.Fatal("fall-behind anchors were not cleared on stream move")
+	}
+
+	for _, pos := range []int64{11_000, 21_000, 31_000} {
+		deploy.sql(`UPDATE playbacks SET reported_at = now() - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
+		rep := deploy.report(deploy.credential, playing.ID, pos)
+		if rep.status != http.StatusNoContent {
+			t.Fatalf("report at %d ms returned %d %s, want 204", pos, rep.status, rep.body)
+		}
+		if endsSoon := rep.header.Get("Jellyscale-Ends-Soon"); endsSoon != "" {
+			t.Fatalf("report at %d ms carried Jellyscale-Ends-Soon=%q, want empty", pos, endsSoon)
+		}
+	}
+	if slow := deploy.count(`SELECT count(*) FROM spec_generations WHERE spec_hash = $1 AND slow_cause <> ''`, initialHash); slow != 0 {
+		t.Fatalf("retired stream %s was marked slow (%d rows), want 0", initialHash, slow)
+	}
+}
+
+// A segment request already in flight on p when p moves to p1 answers 409
+// stream-moved (never 410 playback-ended) and does not charge p1's budget.
+func TestInFlightSegmentRequestOnRetiredStreamReturns409(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Race Tide (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 12}),
+	}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  10 * time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	device := hlsStreamMoveDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	titleID := deploy.filmID("Race Tide")
+	versionID := deploy.onlyVersion(titleID).ID
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+	names := deploy.segmentNames(playing)
+	if len(names) < 3 {
+		t.Fatalf("expected at least 3 segments, got %v", names)
+	}
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+		t.Fatalf("first segment on p: %d %s", got.status, got.body)
+	}
+
+	plan := readStoredPlan(t, pool, playing.ID)
+	initialHash := plan.Streams["p"].Hash
+	prepSpec := seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
+
+	// Terminate the worker so a request for an unmade segment waits in flight.
+	deploy.worker.Terminate()
+	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+	deploy.sql(`UPDATE transcode_jobs SET state = 'queued' WHERE spec_hash = $1`, initialHash)
+
+	inFlightDone := make(chan answer, 1)
+	go func() {
+		inFlightDone <- fetch(t, deploy.base, playing.in(names[len(names)-1]), nil)
+	}()
+	// Wait deterministically until the in-flight request is watching the job.
+	servertest.WaitUntil(t, "in-flight request waiting on retired stream job", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_viewers WHERE spec_hash = $1 AND play_session_id = $2 AND NOT stopped`, initialHash, playing.ID) == 1 &&
+			deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND held_at IS NOT NULL`, playing.ID) == 1
+	})
+
+	// Move the playback to p1 and stop the retired spec while the request is in flight.
+	movedPlan := plan
+	movedPlan.ActiveStream = "p1"
+	movedPlan.Revision = 10
+	movedPlan.Streams["p1"] = playbacks.PlanStream{
+		Spec:          prepSpec,
+		Hash:          prepSpec.Hash(),
+		OutputVersion: spec.OutputVersion,
+		ReadingID:     versionID,
+		LengthMs:      plan.Streams["p"].LengthMs,
+		Reencoded:     true,
+		StreamStartMs: plan.Streams["p"].StreamStartMs,
+	}
+	rawMoved, err := json.Marshal(movedPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy.sql(`UPDATE playbacks SET plan = $2::jsonb, delivery_revision = 1, incident_used_ms = NULL, incident_at = NULL, incident_count = 0 WHERE id = $1::uuid`,
+		playing.ID, rawMoved)
+	jobs := &transcode.Jobs{Pool: pool, SegmentsURI: "s3://bucket"}
+	tx, err := pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.StopSpecTx(context.Background(), tx, playing.ID, initialHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-inFlightDone
+	wantRefused(t, "in-flight request on retired stream answers 409", got, http.StatusConflict, "stream-moved", "reload-playlist")
+	var charged bool
+	if err := pool.QueryRow(context.Background(), `SELECT ended_at IS NOT NULL OR incident_count <> 0 OR incident_used_ms IS NOT NULL FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&charged); err != nil {
+		t.Fatal(err)
+	}
+	if charged {
+		t.Fatal("retired in-flight request ended playback or charged active stream p1")
+	}
+}
+
+// Cached WebVTT subtitles (both preferred-language and explicit track picks)
+// survive an in-session stream move when the last compatible worker is lost.
+func TestCachedSubtitlesSurviveStreamMoveOnWorkerLoss(t *testing.T) {
+	film := hdrWithEnglishSRT(t)
+	cases := []struct {
+		name     string
+		explicit bool
+	}{
+		{name: "preferred language subtitle", explicit: false},
+		{name: "explicit subtitle track pick", explicit: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := started(t, map[string][]byte{
+				"Subtitled Tide (2020).mkv": film,
+			}, withOptions(rigOptions{
+				workerCores:  16,
+				maxProcs:     16,
+				segmentHold:  time.Second,
+				queueTimeout: 200 * time.Millisecond,
+				recovery:     2 * time.Minute,
+			}))
+			pool := openRigPool(t, deploy)
+			deploy.sql("UPDATE readings SET keyframes = NULL")
+
+			titleID := deploy.filmID("Subtitled Tide")
+			version := deploy.onlyVersion(titleID)
+			var subID string
+			for _, tr := range version.Tracks {
+				if tr.Kind == "subtitle" {
+					subID = tr.ID
+					break
+				}
+			}
+			if subID == "" {
+				t.Fatal("expected embedded subtitle track")
+			}
+
+			device := hlsStreamMoveDevice(
+				capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+				capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+			)
+			req := map[string]any{"titleId": titleID, "device": device}
+			if tc.explicit {
+				req["subtitleTrackId"] = subID
+			} else {
+				req["preferredSubtitleLanguage"] = "eng"
+			}
+			var startedResp struct {
+				converted
+				Subtitles []answeredTrack
+			}
+			deploy.decode(deploy.play(deploy.credential, req), http.StatusCreated, &startedResp)
+			var subLink string
+			for _, s := range startedResp.Subtitles {
+				if s.TrackID == subID && s.Link != "" {
+					subLink = s.Link
+					break
+				}
+			}
+			if subLink == "" {
+				t.Fatalf("expected WebVTT subtitle link for %s, got %+v", subID, startedResp.Subtitles)
+			}
+			playing := startedResp.converted
+			names := deploy.segmentNames(playing)
+			if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+				t.Fatalf("first segment: %d %s", got.status, got.body)
+			}
+			// Fetch WebVTT so it is cached in object storage before worker loss.
+			if got := fetch(t, deploy.base, subLink, nil); got.status != http.StatusOK {
+				t.Fatalf("subtitle before move: %d %s", got.status, got.body)
+			}
+
+			plan := readStoredPlan(t, pool, playing.ID)
+			if plan.WebVTT == nil {
+				t.Fatal("expected plan.WebVTT to be set before move")
+			}
+			initialHash := plan.Streams["p"].Hash
+			seedReadySDRPreparedForVersion(t, pool, deploy, titleID, version.ID, plan)
+
+			deploy.worker.Terminate()
+			deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+			deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
+				VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
+			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+				playing.ID, spec.OutputVersion+50)
+			deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, initialHash)
+
+			wantRefused(t, "cached subtitle survives worker loss move", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+			after := readStoredPlan(t, pool, playing.ID)
+			if after.ActiveStream != "p1" {
+				t.Fatalf("activeStream = %q, want p1", after.ActiveStream)
+			}
+			if after.WebVTT == nil || *after.WebVTT != *plan.WebVTT {
+				t.Fatalf("plan.WebVTT changed from %v to %v", *plan.WebVTT, after.WebVTT)
+			}
+			if got := fetch(t, deploy.base, subLink, nil); got.status != http.StatusOK {
+				t.Fatalf("cached subtitle after move: %d %s, want 200", got.status, got.body)
+			}
+		})
 	}
 }

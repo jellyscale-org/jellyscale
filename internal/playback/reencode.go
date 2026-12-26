@@ -612,8 +612,8 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 		return defaultReencodeFailures(device, versionID), nil
 	}
 	rows, err := service.Pool.Query(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
-			COALESCE(plan->'streams'->'p'->'spec'->>'VideoCodec', ''),
-			COALESCE(plan->'streams'->'p'->'spec'->>'HDR', ''),
+			COALESCE(plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'p')->'spec'->>'VideoCodec', ''),
+			COALESCE(plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'p')->'spec'->>'HDR', ''),
 			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000,
 			COALESCE(plan->>'boundedFallback', 'false') = 'true'
 		FROM playbacks

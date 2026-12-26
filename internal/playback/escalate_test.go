@@ -207,7 +207,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := escalationAllowed(tc.cand, tc.currentPlan, tc.current, tc.current.LengthMs, "v1", tc.bottleneck, tc.esc, tc.blocked)
+			got := escalationAllowed(tc.cand, tc.currentPlan, tc.current, tc.current.LengthMs, streamLanguages{}, tc.bottleneck, tc.esc, tc.blocked)
 			if got != tc.want {
 				t.Errorf("escalationAllowed = %v, want %v", got, tc.want)
 			}
@@ -215,48 +215,81 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 	}
 }
 
-func TestStreamMoveCompatibleRejectsMismatchedStartDurationAndSubtitles(t *testing.T) {
+func TestIncidentIgnoresStaleCountWhenIncidentAtIsNil(t *testing.T) {
+	cols := incidentColumns{count: 3}
+	got := cols.incident()
+	if got.count != 0 || !got.at.IsZero() {
+		t.Fatalf("stale incident_count without incident_at returned %+v, want zero incident", got)
+	}
+	now := clockAt(10)
+	cols.at = &now
+	got = cols.incident()
+	if got.count != 3 || !got.at.Equal(now) {
+		t.Fatalf("active incident_at returned %+v, want count=3 at=%v", got, now)
+	}
+}
+
+func TestStreamMoveCompatibleRejectsMismatchedStartDurationSubtitlesAndLanguages(t *testing.T) {
 	sub2 := 2
 	sub3 := 3
 	basePlan := Plan{Delivery: "hls", WebVTT: &sub2, Bitmap: map[string]int{"sub.1": 4}}
 	baseStream := PlanStream{StreamStartMs: 1000, LengthMs: 60_000}
+	langs := streamLanguages{audioKnown: true, audio: "eng", subtitleKnown: true, subtitle: "eng"}
 	matching := candidate{
-		conversion: &conversion{streamStartMs: 1000, lengthMs: 60_000},
+		version: collection.Version{
+			ID: "v1",
+			Tracks: []collection.Track{
+				{ID: "a1", Kind: "audio", Language: "eng"},
+				{ID: "a2", Kind: "audio", Language: "fra"},
+			},
+		},
+		picks:      trackPicks{subtitle: collection.Track{ID: "s1", Kind: "subtitle", Language: "eng"}},
+		conversion: &conversion{streamStartMs: 1000, lengthMs: 60_000, soundID: "a1"},
 		webVTT:     &sub2,
 		bitmap:     map[string]int{"sub.1": 4},
 	}
-	if !streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, matching) {
+	if !streamMoveCompatible(basePlan, baseStream, 60_000, langs, matching) {
 		t.Fatal("expected matching candidate to be compatible")
 	}
 	diffStart := matching
-	diffStart.conversion = &conversion{streamStartMs: 2000, lengthMs: 60_000}
-	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffStart) {
+	diffStart.conversion = &conversion{streamStartMs: 2000, lengthMs: 60_000, soundID: "a1"}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, diffStart) {
 		t.Error("candidate with different streamStartMs must be rejected")
 	}
 	diffDur := matching
-	diffDur.conversion = &conversion{streamStartMs: 1000, lengthMs: 59_000}
-	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffDur) {
+	diffDur.conversion = &conversion{streamStartMs: 1000, lengthMs: 59_000, soundID: "a1"}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, diffDur) {
 		t.Error("candidate with different duration must be rejected")
 	}
 	diffWebVTT := matching
 	diffWebVTT.webVTT = &sub3
-	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffWebVTT) {
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, diffWebVTT) {
 		t.Error("candidate with different webVTT stream must be rejected")
 	}
 	noWebVTT := matching
 	noWebVTT.webVTT = nil
-	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, noWebVTT) {
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, noWebVTT) {
 		t.Error("candidate missing webVTT link must be rejected")
 	}
 	diffBitmap := matching
 	diffBitmap.bitmap = map[string]int{"sub.1": 5}
-	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, diffBitmap) {
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, diffBitmap) {
 		t.Error("candidate with different bitmap subtitle map must be rejected")
 	}
 	derived := matching
-	derived.picks.subtitle = collection.Track{Derived: true}
-	if streamMoveCompatible(basePlan, baseStream, 60_000, EscalationContext{}, derived) {
+	derived.picks.subtitle = collection.Track{ID: "s1", Kind: "subtitle", Language: "eng", Derived: true}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, derived) {
 		t.Error("candidate with different derived flag must be rejected")
+	}
+	diffAudioLang := matching
+	diffAudioLang.conversion = &conversion{streamStartMs: 1000, lengthMs: 60_000, soundID: "a2"}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, diffAudioLang) {
+		t.Error("candidate with different audio language must be rejected")
+	}
+	diffSubLang := matching
+	diffSubLang.picks.subtitle = collection.Track{ID: "s2", Kind: "subtitle", Language: "spa"}
+	if streamMoveCompatible(basePlan, baseStream, 60_000, langs, diffSubLang) {
+		t.Error("candidate with different subtitle language must be rejected")
 	}
 }
 
@@ -335,5 +368,30 @@ func TestEscalatedRecoveryEventCountedAndLogged(t *testing.T) {
 	}
 	if len(lines) != 1 || lines[0]["event"] != "escalated" || lines[0]["playback"] != playbackID {
 		t.Fatalf("unexpected escalated log line: %v", lines)
+	}
+}
+
+func TestReplacementForReadsActiveStreamAfterMove(t *testing.T) {
+	retiredSpec := spec.Spec{Source: "src", VideoCodec: "hevc", Width: 3840, Height: 2160, Recode: "hevc", HDR: spec.PQ, VideoBitrate: 12_000_000, AudioBitrate: 192_000}
+	activeSpec := spec.Spec{Source: "src", VideoCodec: "h264", Width: 1920, Height: 1080, Recode: "h264", VideoBitrate: 4_000_000, AudioBitrate: 192_000}
+	live := []replacedPlayback{{
+		id: "pb-moved",
+		plan: Plan{
+			Delivery:     "hls",
+			ActiveStream: "p1",
+			Streams: map[string]PlanStream{
+				"p":  {Spec: retiredSpec, Hash: retiredSpec.Hash(), OutputVersion: spec.OutputVersion, Reencoded: true},
+				"p1": {Spec: activeSpec, Hash: activeSpec.Hash(), OutputVersion: spec.OutputVersion, Reencoded: true},
+			},
+		},
+	}}
+	// Same resolution/codec/range as retired p, but strictly above active p1 (4K HDR vs 1080p SDR):
+	// replacement must be judged against p1, not retired p.
+	got := replacementFor(live, retiredSpec)
+	if got == nil || got.PlaySessionID != "pb-moved" || got.SpecHash != activeSpec.Hash() {
+		t.Fatalf("replacementFor = %+v, want active spec %s", got, activeSpec.Hash())
+	}
+	if got.Admitted != nil {
+		t.Fatalf("replacementFor unexpectedly waived admission against retired stream: %+v", got)
 	}
 }

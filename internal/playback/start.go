@@ -201,6 +201,11 @@ func (plan Plan) activeStream() string {
 	return pictureStream
 }
 
+func (plan Plan) activePlanStream() (PlanStream, bool) {
+	stream, ok := plan.Streams[plan.activeStream()]
+	return stream, ok
+}
+
 func escalationContextOf(request Request) *EscalationContext {
 	esc := &EscalationContext{
 		Device:                    request.Device,

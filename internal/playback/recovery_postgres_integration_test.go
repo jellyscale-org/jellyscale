@@ -30,7 +30,7 @@ func TestARefusedAskOfAPlaybackThatEndedMeanwhileIsAnsweredEndedAndChargesNothin
 				if why == storeKeptFailing {
 					kind = bottleneckStore
 				}
-				got = (&Service{Pool: pool}).waitOut(ctx, Link{PlaybackID: playbackID}, segmentAsk{begin: time.Now(), expired: expired}, why, kind, false,
+				got = (&Service{Pool: pool}).waitOut(ctx, Link{PlaybackID: playbackID}, pictureStream, segmentAsk{begin: time.Now(), expired: expired}, why, kind, false,
 					func() { t.Error("a playback that had ended was ended again") })
 			})
 
