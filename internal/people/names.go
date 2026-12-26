@@ -170,6 +170,13 @@ func cleanAccountText(value string, limit int) string {
 	return cleanText(value, limit, true)
 }
 
+// CleanName cleans external name text by replacing line/control characters
+// with spaces, removing unsafe invisible and bidi format characters, and
+// trimming surrounding whitespace and joiners without truncating.
+func CleanName(value string) string {
+	return trimSpaceAndJoiners(dropLeadingMarks(trimSpaceAndJoiners(filterRunes(value, true))))
+}
+
 // Printable keeps external text from breaking tab-separated columns, driving a
 // terminal, reordering adjacent columns, or overflowing across lines while
 // keeping ordinary names in every script (including right-to-left) intact.

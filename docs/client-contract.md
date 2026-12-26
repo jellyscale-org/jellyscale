@@ -14,6 +14,8 @@ Generated documentation of the published contract: every reason, action and oper
 | cannot-convert-now | 503 | ask-operator | This server can't convert films now: no machine that converts films is running, they are being upgraded, they are set up differently, no machine can keep up with converting it, or the place made films are kept keeps failing or can't keep up. The operator's log says which, and what to change: start or add a machine that converts films, finish their upgrade, set them up alike, add a faster one, or restore the place made films are kept. |
 | cannot-play-yet | 422 | choose-another | This kind of film, a disc image or disc folder, can't be played yet. |
 | code-ended | 404 | reload | No TV is waiting with this code: it ran out, was cancelled or already used, or was mistyped. Read the code on the TV again; it shows a new one when the old one ends. |
+| collection-full | 409 | reload | This personal collection already holds as many titles as allowed. Remove one before adding another. |
+| collection-not-found | 404 | reload | No personal collection belonging to this profile has that id. It may have been deleted or belong to another profile: read the list again. |
 | conversion-stopped | 410 | play-again | Converting this film stopped. Playing again starts where the viewer was, or says why it can't. The place is kept. |
 | data-cap-not-met | 422 | choose-another | Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, the film's own picture is not measured to hold the cap and the film can't be re-encoded for this device, or an explicit rendition, the original included, can't be held under the cap. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause. |
 | device-cannot-play | 422 | choose-another | This device can't play this film as it is, converted, or re-encoded. A film whose conversion failed for its own file is refused this way until the file changes. |
@@ -50,6 +52,7 @@ Generated documentation of the published contract: every reason, action and oper
 | title-not-found | 404 | reload | No title in the collection has that id. It may have gone: read the list again. |
 | too-busy | 429 | retry | Too many requests are in progress or were sent recently. Try again shortly. |
 | too-many-codes | 429 | retry | Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again. |
+| too-many-collections | 409 | reload | This profile already has as many personal collections as allowed. Delete one before creating another. |
 | too-many-people | 409 | ask-operator | This account already lists as many people as the operator allows, or keeps four times that many once the people removed from it are counted. Nothing is added. The operator can raise the limit, or purge removed people. |
 | track-not-found | 404 | reload | The title has no matching audio or subtitle track on the requested version. Read the title again. |
 | track-unavailable | 422 | choose-another | The server or player cannot deliver the chosen track. Choose a different track; none was substituted. |
@@ -77,14 +80,18 @@ Generated documentation of the published contract: every reason, action and oper
 
 | Operation | Method | Path | Who may call | Refuses with | Optional fields |
 |---|---|---|---|---|---|
+| addCollectionItem | POST | /api/{version}/collections/{collectionId}/items | signed-in-device | invalid-request, collection-not-found, title-not-found, collection-full, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | approveTvSignIn | POST | /api/{version}/tv-approvals/{code} | signed-in-device | invalid-request, not-signed-in, wrong-origin, sign-in-ended, proof-other-person, cannot-approve, code-ended, too-many-codes, request-timed-out, version-not-served, unavailable, failed | - |
 | contract | GET | /api/{version}/contract | anyone-with-address | version-not-served, not-offered, unavailable, failed | - |
+| createCollection | POST | /api/{version}/collections | signed-in-device | invalid-request, too-many-collections, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | createDevice | POST | /api/{version}/devices | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | name |
 | createProfile | POST | /api/{version}/profiles | signed-in-device | invalid-request, name-not-valid, name-taken, too-many-people, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
+| deleteCollection | DELETE | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | endPlayback | DELETE | /api/{version}/playbacks/{playbackId} | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | findTvApproval | GET | /api/{version}/tv-approvals/{code} | signed-in-device | not-signed-in, wrong-origin, cannot-approve, code-ended, too-many-codes, version-not-served, unavailable, failed | - |
 | finishTvSignIn | POST | /api/{version}/tv-sign-ins/finish | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
 | finishWebSignIn | POST | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
+| getCollection | GET | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | getLanguagePreferences | GET | /api/{version}/preferences/languages | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | getPicture | GET | /api/stream/{version}/pictures/{titleId}/{kind}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
 | getPlaybackBitmapManifest | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found | - |
@@ -101,6 +108,7 @@ Generated documentation of the published contract: every reason, action and oper
 | getTrackPicks | GET | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | identity | GET | /api | anyone-with-address | unavailable, failed | - |
+| listCollections | GET | /api/{version}/collections | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | listDevices | GET | /api/{version}/devices | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | listFilmLetters | GET | /api/{version}/films/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
@@ -109,8 +117,11 @@ Generated documentation of the published contract: every reason, action and oper
 | listShowLetters | GET | /api/{version}/shows/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| removeCollectionItem | DELETE | /api/{version}/collections/{collectionId}/items/{titleId} | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | removeProfile | DELETE | /api/{version}/profiles/{profileId} | signed-in-device | not-allowed, last-person, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| renameCollection | PUT | /api/{version}/collections/{collectionId}/name | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
+| reorderCollectionItems | PUT | /api/{version}/collections/{collectionId}/items/order | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | audioTrackId, hlsRenditionId |
 | searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |

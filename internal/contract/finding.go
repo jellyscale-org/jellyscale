@@ -80,7 +80,7 @@ func picturePath(titleID, rest string) string {
 
 func findingViewer(request *http.Request) finding.Viewer {
 	viewer := viewerOf(request)
-	return finding.Viewer{AccountID: viewer.AccountID, ProfileID: viewer.ProfileID}
+	return finding.Viewer{AccountID: viewer.AccountID, ProfileID: viewer.ProfileID, DeviceID: viewer.DeviceID}
 }
 
 func listing(operation string, kind finding.Kind, field string, shape func(finding.Entry) any) handler {
@@ -132,19 +132,22 @@ func letterIndex(operation string, kind finding.Kind) handler {
 }
 
 func (server *Server) refuseFinding(writer http.ResponseWriter, operation string, err error) {
-	if errors.Is(err, finding.ErrNotFound) {
+	switch {
+	case errors.Is(err, finding.ErrNotFound):
 		server.refuse(writer, "title-not-found", "")
-		return
-	}
-	if errors.Is(err, finding.ErrListChanged) {
+	case errors.Is(err, finding.ErrCollectionNotFound):
+		server.refuse(writer, "collection-not-found", "")
+	case errors.Is(err, finding.ErrTooManyCollections):
+		server.refuse(writer, "too-many-collections", "")
+	case errors.Is(err, finding.ErrCollectionFull):
+		server.refuse(writer, "collection-full", "")
+	case errors.Is(err, finding.ErrListChanged):
 		server.refuse(writer, "list-changed", "")
-		return
-	}
-	if errors.Is(err, finding.ErrInvalid) {
+	case errors.Is(err, finding.ErrInvalid):
 		server.refuse(writer, "invalid-request", "")
-		return
+	default:
+		server.refuseError(writer, operation, err)
 	}
-	server.refuseError(writer, operation, err)
 }
 
 // onceEach reads the declared parameters, refusing one given twice.
