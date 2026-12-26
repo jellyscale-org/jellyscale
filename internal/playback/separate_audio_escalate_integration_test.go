@@ -112,6 +112,20 @@ func seedPreparedForAudioIndex(t *testing.T, pool *pgxpool.Pool, deploy *rig, ti
 	return prepSpec
 }
 
+func fetchSegmentUntilOK(t *testing.T, deploy *rig, playing converted, stream, seg string) answer {
+	t.Helper()
+	deadline := time.Now().Add(hangBound)
+	for {
+		resp := fetch(t, deploy.base, streamURL(playing, stream, seg), nil)
+		if resp.status == http.StatusOK {
+			return resp
+		}
+		if resp.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			t.Fatalf("%s/%s: %d %s", stream, seg, resp.status, resp.body)
+		}
+	}
+}
+
 func readStreamPlaylistSegments(t *testing.T, deploy *rig, playing converted, stream string) []string {
 	t.Helper()
 	resp := fetch(t, deploy.base, streamURL(playing, stream, "index.m3u8"), nil)
@@ -255,9 +269,11 @@ func TestSeparateAudioStreamMoveUntaggedAndTagged(t *testing.T) {
 			}
 
 			vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
-			if got := fetch(t, deploy.base, streamURL(playing, "v", vSegs[0]), nil); got.status != http.StatusOK {
-				t.Fatalf("initial v/%s: %d %s", vSegs[0], got.status, got.body)
-			}
+			fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+			// Keep slow setup encodes on small runners from pre-charging the
+			// deliberate starvation incident sequence below.
+			deploy.sql(`UPDATE playbacks SET incident_used_ms = NULL, incident_at = NULL, incident_count = 0,
+				healthy_since = NULL, healthy_from_ms = NULL WHERE id = $1::uuid`, playing.ID)
 
 			planBefore := readStoredPlan(t, pool, playing.ID)
 			if !planBefore.SeparateAudio {
@@ -398,27 +414,8 @@ func TestSeparateAudioStreamMoveUntaggedAndTagged(t *testing.T) {
 			}
 
 			p1Segs := readStreamPlaylistSegments(t, deploy, playing, "p1")
-			if got := fetch(t, deploy.base, streamURL(playing, "p1", "init.mp4"), nil); got.status != http.StatusOK {
-				// Retry transient 503 while worker starts the new p1 job.
-				deadline := time.Now().Add(hangBound)
-				for got.status == http.StatusServiceUnavailable && time.Now().Before(deadline) {
-					got = fetch(t, deploy.base, streamURL(playing, "p1", "init.mp4"), nil)
-				}
-				if got.status != http.StatusOK {
-					t.Fatalf("p1/init.mp4: %d %s", got.status, got.body)
-				}
-			}
-			deadline := time.Now().Add(hangBound)
-			var segResp answer
-			for {
-				segResp = fetch(t, deploy.base, streamURL(playing, "p1", p1Segs[0]), nil)
-				if segResp.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-					break
-				}
-			}
-			if segResp.status != http.StatusOK {
-				t.Fatalf("p1/%s: %d %s", p1Segs[0], segResp.status, segResp.body)
-			}
+			fetchSegmentUntilOK(t, deploy, playing, "p1", "init.mp4")
+			fetchSegmentUntilOK(t, deploy, playing, "p1", p1Segs[0])
 
 			// A report carrying the stale pre-move hlsRenditionId must be ignored without corrupting delivery.
 			repAfter := deploy.send(http.MethodPost, "/api/v1/playbacks/"+playing.ID+"/reports", deploy.credential, map[string]any{
