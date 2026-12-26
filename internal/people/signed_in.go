@@ -2,6 +2,7 @@ package people
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,6 +34,33 @@ func DeviceProfileIn(ctx context.Context, tx pgx.Tx, deviceID string) (string, e
 	var profileID string
 	err := tx.QueryRow(ctx, `SELECT (`+actingProfileSQL+`)::text FROM devices JOIN accounts ON `+signedInPredicate+`
 		WHERE devices.id = $1::uuid FOR SHARE OF devices`, deviceID).Scan(&profileID)
+	return profileID, err
+}
+
+// ActingProfile returns the profile a signed-in device currently acts as,
+// returning NotSignedIn if the device or account is no longer signed in.
+func ActingProfile(ctx context.Context, pool *pgxpool.Pool, deviceID string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var profileID string
+	err := pool.QueryRow(ctx, `SELECT (`+actingProfileSQL+`)::text FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.id = $1::uuid`, deviceID).Scan(&profileID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", NotSignedIn
+	}
+	return profileID, err
+}
+
+// LockActingProfile locks the account, checks that the device is still signed
+// in, and returns the profile it currently acts as in the caller's transaction.
+func LockActingProfile(ctx context.Context, tx pgx.Tx, accountID, deviceID string) (string, error) {
+	if err := lockAccount(ctx, tx, accountID); err != nil {
+		return "", err
+	}
+	profileID, err := DeviceProfileIn(ctx, tx, deviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", NotSignedIn
+	}
 	return profileID, err
 }
 
