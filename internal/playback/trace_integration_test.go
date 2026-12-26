@@ -110,9 +110,20 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 	if ended.Reason != "film-changed" || ended.Cause != "the film's file was replaced or touched" {
 		t.Errorf("ended is %q with cause %q, want film-changed with its file replaced or touched", ended.Reason, ended.Cause)
 	}
-	// Only a machines-too-slow refusal has machines counted.
-	if refused.Inputs != "" || ended.Inputs != "" {
-		t.Errorf("the refused and the ended failure keep inputs %q and %q, want none", refused.Inputs, ended.Inputs)
+	// track-not-found records only which track kind missed, never the raw id;
+	// an ended failure keeps no inputs.
+	var refusedInputs map[string]any
+	if err := json.Unmarshal([]byte(refused.Inputs), &refusedInputs); err != nil {
+		t.Fatalf("refused inputs %q are not JSON: %v", refused.Inputs, err)
+	}
+	if refusedInputs["audioMissing"] != true || len(refusedInputs) != 1 {
+		t.Errorf("refused inputs = %v, want only audioMissing=true", refusedInputs)
+	}
+	if strings.Contains(refused.Inputs, subtitle) {
+		t.Errorf("refused inputs leak track id %q: %s", subtitle, refused.Inputs)
+	}
+	if ended.Inputs != "" {
+		t.Errorf("the ended failure keeps inputs %q, want none", ended.Inputs)
 	}
 
 	// At the ended failure's moment, it is the nearest.
@@ -254,5 +265,166 @@ func TestAStalledFailureWriteDoesNotDelayARefusedPlay(t *testing.T) {
 	}
 	if !at.Before(releasedAt) {
 		t.Errorf("the record carries %s, after the write was held until %s: it should carry the Play's moment", at, releasedAt)
+	}
+}
+
+// Track refusals persist resolved track ids (for track-unavailable) or missing
+// kind booleans (for track-not-found) in playback_failures.inputs alongside a
+// specific cause, and never echo raw client-supplied track ids.
+func TestTrackRefusalInputsAndCausesAreTraced(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Bitmap Refusal (2004).mkv": pgsFilm(t),
+		"Text Refusal (2004).mkv":   subtitled(t),
+	})
+	bitmapTitle := deploy.filmID("Bitmap Refusal")
+	bitmapVersion := deploy.onlyVersion(bitmapTitle)
+	var bitmapAudio, bitmapSub string
+	for _, track := range bitmapVersion.Tracks {
+		if track.Kind == "audio" {
+			bitmapAudio = track.ID
+		} else if track.Kind == "subtitle" {
+			bitmapSub = track.ID
+		}
+	}
+	textTitle := deploy.filmID("Text Refusal")
+	textVersion := deploy.onlyVersion(textTitle)
+	var textSub string
+	for _, track := range textVersion.Tracks {
+		if track.Kind == "subtitle" {
+			textSub = track.ID
+		}
+	}
+	if bitmapAudio == "" || bitmapSub == "" || textSub == "" {
+		t.Fatalf("missing fixture tracks: bitmap=(%q,%q) text=%q", bitmapAudio, bitmapSub, textSub)
+	}
+
+	// 1. Picture subtitle refused when device lacks bitmap-cues-png.
+	noBitmap := with(phone(), "subtitles", map[string]any{"externalText": []string{"webvtt"}})
+	wantRefused(t, "picture subtitle without bitmap-cues-png", deploy.play(deploy.credential, map[string]any{
+		"titleId": bitmapTitle, "subtitleTrackId": bitmapSub, "device": noBitmap,
+	}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+
+	// 2. Text subtitle refused when device refuses WebVTT.
+	noWebVTT := with(with(phone(), "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": []string{}}),
+		"subtitles", map[string]any{"externalBitmap": []string{"bitmap-cues-png"}})
+	wantRefused(t, "text subtitle when device refuses WebVTT", deploy.play(deploy.credential, map[string]any{
+		"titleId": textTitle, "subtitleTrackId": textSub, "device": noWebVTT,
+	}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+
+	// 3. Audio track refused when device cannot play stereo AAC under a data cap.
+	noAAC := with(mp4Browser(), "audio", []map[string]any{{"codec": "opus", "maxChannels": 2}})
+	wantRefused(t, "audio track refused under data cap", deploy.play(deploy.credential, map[string]any{
+		"titleId": bitmapTitle, "audioTrackId": bitmapAudio, "maxBitrate": 4_000_000, "device": noAAC,
+	}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+
+	// 4. track-not-found with raw client strings records only booleans.
+	const (
+		rawAudio = "raw-client-audio-id-marker"
+		rawSub   = "raw-client-sub-id-marker"
+	)
+	beforeLogs := deploy.logs()
+	wantRefused(t, "invalid audio and subtitle ids", deploy.play(deploy.credential, map[string]any{
+		"titleId": textTitle, "audioTrackId": rawAudio, "subtitleTrackId": rawSub, "device": phone(),
+	}), http.StatusNotFound, "track-not-found", "reload")
+	emitted := strings.TrimPrefix(deploy.logs(), beforeLogs)
+	for _, raw := range []string{rawAudio, rawSub} {
+		if strings.Contains(emitted, raw) {
+			t.Errorf("shared logs echo raw client track id %q", raw)
+		}
+	}
+
+	servertest.WaitUntil(t, "all track refusal failure records", func() bool {
+		return deploy.count("SELECT count(*) FROM playback_failures WHERE title_id IN ($1::uuid, $2::uuid)", bitmapTitle, textTitle) == 4
+	})
+
+	host, port := servertest.PostgresAddress(t)
+	ctx := context.Background()
+	pool, err := db.Open(ctx, db.Settings{
+		Host: host, Port: port, Name: deploy.db.Name, User: deploy.db.User, Password: deploy.db.Password, TLS: "disable",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	parseInputs := func(t *testing.T, f playbacks.Failure) map[string]any {
+		t.Helper()
+		var got map[string]any
+		if err := json.Unmarshal([]byte(f.Inputs), &got); err != nil {
+			t.Fatalf("inputs %q not JSON for %s/%s: %v", f.Inputs, f.Reason, f.Cause, err)
+		}
+		return got
+	}
+
+	bitmapFound, _, err := playbacks.Trace(ctx, pool, "Bitmap Refusal", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bitmapFound) != 2 {
+		t.Fatalf("bitmap trace found %d failures, want 2: %+v", len(bitmapFound), bitmapFound)
+	}
+	var bitmapSubCause, audioCause string
+	for _, f := range bitmapFound {
+		in := parseInputs(t, f)
+		if f.Reason != "track-unavailable" {
+			t.Errorf("unexpected reason %q for %+v", f.Reason, f)
+		}
+		if f.Cause == "the device does not declare bitmap-cues-png support, and a picture subtitle cannot be sent as WebVTT" {
+			bitmapSubCause = f.Cause
+			if in["subtitleTrackId"] != bitmapSub {
+				t.Errorf("bitmap subtitle inputs = %v, want subtitleTrackId=%q", in, bitmapSub)
+			}
+		} else if f.Cause == "the picked audio track cannot be delivered in a format this device plays over HLS" {
+			audioCause = f.Cause
+			if in["audioTrackId"] != bitmapAudio {
+				t.Errorf("audio inputs = %v, want audioTrackId=%q", in, bitmapAudio)
+			}
+		} else {
+			t.Errorf("unexpected bitmap refusal cause %q", f.Cause)
+		}
+	}
+	if bitmapSubCause == "" || audioCause == "" {
+		t.Errorf("missing expected bitmap failures: %+v", bitmapFound)
+	}
+
+	textFound, _, err := playbacks.Trace(ctx, pool, "Text Refusal", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(textFound) != 2 {
+		t.Fatalf("text trace found %d failures, want 2: %+v", len(textFound), textFound)
+	}
+	var textSubCause string
+	var sawNotFound bool
+	for _, f := range textFound {
+		in := parseInputs(t, f)
+		switch f.Reason {
+		case "track-unavailable":
+			textSubCause = f.Cause
+			if f.Cause != "the device does not accept WebVTT subtitles over this delivery" {
+				t.Errorf("text subtitle cause = %q, want webvtt unsupported cause", f.Cause)
+			}
+			if in["subtitleTrackId"] != textSub {
+				t.Errorf("text subtitle inputs = %v, want subtitleTrackId=%q", in, textSub)
+			}
+		case "track-not-found":
+			sawNotFound = true
+			if in["audioMissing"] != true || in["subtitleMissing"] != true || len(in) != 2 {
+				t.Errorf("track-not-found inputs = %v, want audioMissing=true and subtitleMissing=true only", in)
+			}
+			for _, raw := range []string{rawAudio, rawSub} {
+				if strings.Contains(f.Inputs, raw) {
+					t.Errorf("track-not-found inputs echo raw client id %q: %s", raw, f.Inputs)
+				}
+			}
+		default:
+			t.Errorf("unexpected reason %q for %+v", f.Reason, f)
+		}
+	}
+	if textSubCause == "" || !sawNotFound {
+		t.Errorf("missing expected text failures: %+v", textFound)
+	}
+	if bitmapSubCause == textSubCause {
+		t.Errorf("bitmap and text subtitle refusal causes must differ, both %q", bitmapSubCause)
 	}
 }

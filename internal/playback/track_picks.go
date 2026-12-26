@@ -29,14 +29,14 @@ type trackPicks struct {
 	skipOriginal bool
 }
 
-func picksFor(request Request, version collection.Version) (trackPicks, bool) {
+func picksFor(request Request, version collection.Version) (picks trackPicks, audioFound, subtitleFound bool) {
 	audio, audioFound := findPick(version, request.AudioTrackID, "audio")
 	subtitle, subtitleFound := findPick(version, request.SubtitleTrackID, "subtitle")
 	return trackPicks{
 		audio:        audio,
 		subtitle:     subtitle,
 		skipOriginal: !shouldUseOriginal(request, version),
-	}, audioFound && subtitleFound
+	}, audioFound, subtitleFound
 }
 
 // preferredAudioSkipsOriginal reports whether a matching
@@ -678,6 +678,16 @@ func (each *candidate) offerWebVTT() {
 	}
 	if !each.carriesSubtitle() {
 		each.refuseTrack("subtitle", each.picks.subtitle.ID)
+		switch {
+		case each.picks.subtitleStream.Unreadable:
+			each.cause = subtitleUnreadable
+		case !each.picks.subtitle.Derived && each.picks.subtitle.Image:
+			each.cause = subtitleBitmapUnsupported
+		case each.refusesWebVTT:
+			each.cause = subtitleWebVTTUnsupported
+		default:
+			each.cause = subtitleNotWebVTT
+		}
 		return
 	}
 	track := each.picks.subtitleStream
