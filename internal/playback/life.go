@@ -317,7 +317,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		out.notice = service.recordFallBehind(ctx, tx, sample, spanBefore.madeAt)
 	}
 	if live {
-		if service.Making != nil && (activeAudioTrack != "" || activeHLSRend != "") {
+		if audioChanged && service.Making != nil {
 			if _, err := service.stopUnselectedAudioTx(ctx, tx, playbackID, plan, activeAudioTrack, activeHLSRend); err != nil {
 				return out, err
 			}

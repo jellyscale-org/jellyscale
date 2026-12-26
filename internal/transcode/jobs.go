@@ -960,6 +960,42 @@ func (j *Jobs) StopSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHas
 	return err
 }
 
+// AudioBoundFull reports whether every live worker of outputVersion currently
+// holds at least audioBound running audio jobs and specHash has no live running
+// job of its own.
+func (j *Jobs) AudioBoundFull(ctx context.Context, specHash string, outputVersion int) (bool, error) {
+	if specHash == "" {
+		return false, nil
+	}
+	if outputVersion == 0 {
+		outputVersion = playback.OutputVersion
+	}
+	var full bool
+	err := j.Pool.QueryRow(ctx, `
+		WITH live_workers AS (
+			SELECT id FROM transcode_nodes
+			WHERE output_version = $2
+				AND seen_at > now() - make_interval(secs => $3)
+				AND (slots > 0 OR cores > 0)
+				AND (NOT locked OR `+lockHeld("id")+`)
+		),
+		worker_audio AS (
+			SELECT lw.id, count(tj.id) AS n
+			FROM live_workers lw
+			LEFT JOIN transcode_jobs tj
+				ON tj.worker = lw.id AND tj.state = 'running' AND tj.kind = 'audio' AND tj.lease_expires_at > now()
+			GROUP BY lw.id
+		)
+		SELECT EXISTS (SELECT 1 FROM worker_audio)
+			AND NOT EXISTS (SELECT 1 FROM worker_audio WHERE n < $4)
+			AND NOT EXISTS (
+				SELECT 1 FROM transcode_jobs
+				WHERE spec_hash = $1 AND state = 'running' AND lease_expires_at > now()
+			)`,
+		specHash, outputVersion, liveTiming("counted").Seconds(), audioBound).Scan(&full)
+	return full, err
+}
+
 // LeaveSpecTx deletes playSessionID's active (non-stopped) viewer row for
 // specHash inside tx and cancels queued or running non-prepare jobs for that
 // spec if no other viewer watches them. It reports whether a viewer row or job
