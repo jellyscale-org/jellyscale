@@ -1,12 +1,24 @@
 # Optional GPU decode and worker autoscaling
 
-Optional Kustomize components for the reference Kubernetes install ([installing.md](installing.md)). Leave them out to run CPU-only with two fixed worker replicas.
+Optional configuration for the Helm chart (`deploy/helm/jellyscale/`) and Kustomize components (`deploy/kustomize/`) ([installing.md](installing.md)). Leave them off to run CPU-only with two fixed worker replicas.
 
 ## GPU decode (optional)
 
 The reference install requests no GPU. Each worker probes the render devices it finds at start and decodes on the GPU only the profiles that pass a real decode test ([workers.md](../engine/workers.md)); with no usable device it logs one line and runs as before. A job the worker will GPU-decode is priced at the measured saving, so admission counts what that worker really holds; a worker with no GPU, or a job that restarts partway through a film, keeps the CPU price.
 
-**Homelab Intel (the tested example).** Install a device plugin that advertises your i915 render node, set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to that name (`gpu.intel.com/i915` is only an example; no part of jellyscale reads it), then add the component to your storage overlay's `kustomization.yaml`:
+**Helm.** Enable GPU requests and set the resource name your cluster's device plugin advertises:
+
+```yaml
+worker:
+  gpu:
+    enabled: true
+    resourceName: gpu.intel.com/i915 # Intel VAAPI (driver included in linux/amd64 image)
+    count: 1
+```
+
+Vendor examples: `gpu.intel.com/i915` (Intel VAAPI, included in the `linux/amd64` image), `amd.com/gpu` (requires image rebuilt with AMD VAAPI driver), `nvidia.com/gpu` (requires image rebuilt with NVIDIA driver).
+
+**Kustomize (homelab Intel, the tested example).** Install a device plugin that advertises your i915 render node, set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to that name (`gpu.intel.com/i915` is only an example; no part of jellyscale reads it), then add the component to your storage overlay's `kustomization.yaml`:
 
 ```yaml
 components:
@@ -22,7 +34,7 @@ The portable parts — device discovery, CPU fallback, pricing and admission —
 
 ## Add workers as viewing grows (optional)
 
-The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on; tested with 2.21.1), then add the opt-in component to your storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](installing.md#deploy) says:
+The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on; tested with 2.21.1), then enable autoscaling in Helm (`autoscaling.enabled: true` in `values.yaml`) or add the opt-in component to your Kustomize storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](installing.md#raw-manifests-kustomize) says:
 
 ```yaml
 components:
@@ -67,6 +79,8 @@ Nothing else in the install changes, and no jellyscale process knows about KEDA:
      "$(kubectl -n jellyscale get pod -l cnpg.io/cluster=jellyscale-db,cnpg.io/instanceRole=primary -o name)" \
      -- psql -v ON_ERROR_STOP=1 -d jellyscale < deploy/kustomize/components/autoscaling/scaler-grants.sql
    ```
+
+   When installing from the published Helm chart, `scaler-grants.sql` is bundled in the chart and printed in the post-install notes.
 
    **Upgrading an existing autoscaler.** Upgrade Jellyscale first so the `worker_scale_demand` view exists (the migration grants `SELECT` on it automatically when `jellyscale_scaler` already exists). Then apply the updated `ScaledObject` and re-run `scaler-grants.sql` above to revoke direct table and column grants from the earlier manifest. Rolling back to an earlier release's inline query requires re-applying that release's `scaler-grants.sql`.
 

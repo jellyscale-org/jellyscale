@@ -1,0 +1,36 @@
+{{- if eq .Values.storage.mode "filesystem" }}
+{{- if and .Values.storage.filesystem.films.createClaim (not .Values.storage.filesystem.films.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "jellyscale.fullname" . }}-films
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.filesystem.films.accessModes | nindent 4 }}
+  storageClassName: {{ .Values.storage.filesystem.films.storageClassName | quote }}
+  volumeName: {{ default (printf "%s-films" (include "jellyscale.fullname" .)) .Values.storage.filesystem.films.volumeName | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.filesystem.films.size }}
+{{- end }}
+{{- if and .Values.storage.filesystem.made.createClaim (not .Values.storage.filesystem.made.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "jellyscale.fullname" . }}-made
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.filesystem.made.accessModes | nindent 4 }}
+  {{- if .Values.storage.filesystem.made.storageClassName }}
+  storageClassName: {{ .Values.storage.filesystem.made.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.filesystem.made.size }}
+{{- end }}
+{{- end }}

@@ -16,3 +16,15 @@ kind: Component
 resources:
   - databaserole.yaml
   - scaledobject.yaml
+
+# Omit spec.replicas on the worker Deployment so KEDA owns the replica count
+# and server-side apply never conflicts with KEDA's scale subresource.
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: jellyscale-worker
+    patch: |-
+      - op: remove
+        path: /spec/replicas

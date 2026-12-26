@@ -1,0 +1,100 @@
+{{- if and (not .Values.identity.operatorGroup) (eq (len .Values.identity.operators) 0) -}}
+{{- fail "Set identity.operatorGroup and/or identity.operators so at least one operator is configured." -}}
+{{- end -}}
+{{- if and .Values.metrics.enabled (eq (int .Values.listenPort) (int .Values.metrics.port)) -}}
+{{- fail "metrics.port must differ from listenPort." -}}
+{{- end -}}
+{{- if eq .Values.storage.mode "filesystem" -}}
+{{- if and .Values.storage.filesystem.films.prepare (not .Values.storage.filesystem.made.budget) -}}
+{{- fail "storage.filesystem.made.budget is required when storage.filesystem.films.prepare is set." -}}
+{{- end -}}
+{{- else if eq .Values.storage.mode "s3" -}}
+{{- if and .Values.storage.s3.films.prepare (not .Values.storage.s3.made.budget) -}}
+{{- fail "storage.s3.made.budget is required when storage.s3.films.prepare is set." -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "Unsupported storage.mode %q: use filesystem or s3." .Values.storage.mode) -}}
+{{- end -}}
+{{- $caSecret := include "jellyscale.databaseCASecret" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "jellyscale.fullname" . }}-config
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+data:
+  jellyscale.conf: |
+    # Every role reads this file. Secrets come from the environment.
+    listen = 0.0.0.0:{{ .Values.listenPort }}
+    {{- if .Values.metrics.enabled }}
+    metricsListen = 0.0.0.0:{{ .Values.metrics.port }}
+    {{- end }}
+    publicAddress = {{ include "jellyscale.publicAddress" . }}
+
+    database.host = {{ include "jellyscale.databaseHost" . }}
+    database.port = {{ .Values.database.port }}
+    database.name = {{ .Values.database.name }}
+    database.user = {{ .Values.database.user }}
+    {{- if .Values.database.tls }}
+    database.tls = {{ .Values.database.tls }}
+    {{- end }}
+    {{- if $caSecret }}
+    database.caFile = {{ .Values.database.caFile }}
+    {{- end }}
+
+    identity.issuer = {{ .Values.identity.issuer }}
+    identity.clientId = {{ .Values.identity.clientId }}
+    {{- if .Values.identity.groupsScope }}
+    identity.groupsScope = {{ .Values.identity.groupsScope }}
+    {{- end }}
+    {{- if .Values.identity.groupsClaim }}
+    identity.groupsClaim = {{ .Values.identity.groupsClaim }}
+    {{- end }}
+    {{- if .Values.identity.nameClaim }}
+    identity.nameClaim = {{ .Values.identity.nameClaim }}
+    {{- end }}
+    {{- if .Values.identity.operatorGroup }}
+    identity.operatorGroup = {{ .Values.identity.operatorGroup }}
+    {{- end }}
+    {{- if .Values.identity.operators }}
+    identity.operators = {{ join "," .Values.identity.operators }}
+    {{- end }}
+
+    {{- if eq .Values.storage.mode "filesystem" }}
+    location.films.kind = disk
+    location.films.path = {{ .Values.storage.filesystem.films.path }}
+    {{- if .Values.storage.filesystem.films.prepare }}
+    location.films.prepare = {{ .Values.storage.filesystem.films.prepare }}
+    {{- end }}
+    location.made.kind = disk
+    location.made.path = {{ .Values.storage.filesystem.made.path }}
+    made.location = made
+    {{- if .Values.storage.filesystem.made.budget }}
+    made.budget = {{ include "jellyscale.scalar" .Values.storage.filesystem.made.budget }}
+    {{- end }}
+    {{- else }}
+    location.films.kind = s3
+    location.films.endpoint = {{ .Values.storage.s3.films.endpoint }}
+    location.films.bucket = {{ .Values.storage.s3.films.bucket }}
+    location.films.region = {{ .Values.storage.s3.films.region }}
+    {{- if .Values.storage.s3.films.prefix }}
+    location.films.prefix = {{ .Values.storage.s3.films.prefix }}
+    {{- end }}
+    {{- if .Values.storage.s3.films.prepare }}
+    location.films.prepare = {{ .Values.storage.s3.films.prepare }}
+    {{- end }}
+    location.made.kind = s3
+    location.made.endpoint = {{ .Values.storage.s3.made.endpoint }}
+    location.made.bucket = {{ .Values.storage.s3.made.bucket }}
+    location.made.region = {{ .Values.storage.s3.made.region }}
+    {{- if .Values.storage.s3.made.prefix }}
+    location.made.prefix = {{ .Values.storage.s3.made.prefix }}
+    {{- end }}
+    made.location = made
+    {{- if .Values.storage.s3.made.budget }}
+    made.budget = {{ include "jellyscale.scalar" .Values.storage.s3.made.budget }}
+    {{- end }}
+    {{- end }}
+    {{- range $key := keys .Values.extraConfig | sortAlpha }}
+    {{ $key }} = {{ include "jellyscale.scalar" (index $.Values.extraConfig $key) }}
+    {{- end }}
