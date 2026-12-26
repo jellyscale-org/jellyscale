@@ -849,8 +849,10 @@ func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
 // sameViewerAudio reports whether running is an independent audio job watched
 // only by the same viewer or replaced playback as queued, so a replacement
 // waiver at claim ignores it just as admission's viewerJobs filter does.
+// Non-replacement audio jobs (such as brief concurrent two-audio overlap during
+// an in-session switch) never waive or cancel the playback's other audio track.
 func sameViewerAudio(running, queued capJob) bool {
-	if !running.Audio {
+	if !running.Audio || (queued.Audio && queued.Replaces == "") {
 		return false
 	}
 	owned := running.Owner != "" && (running.Owner == queued.Owner || (queued.Replaces != "" && running.Owner == queued.Replaces))
