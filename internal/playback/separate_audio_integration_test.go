@@ -1331,6 +1331,223 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 			t.Fatalf("incoming a0 created %d jobs, want 1 (must not be cancelled by outgoing asks or reports)", created)
 		}
 	})
+
+	t.Run("queued old-track restart after seek and switch does not starve new track", func(t *testing.T) {
+		longDir := t.TempDir()
+		longPath := filepath.Join(longDir, "seekswitch.mkv")
+		if out, err := exec.Command("ffmpeg",
+			"-nostdin", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "color=c=navy:size=320x180:rate=24:duration=600",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=600",
+			"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=600",
+			"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+			"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
+			"-c:a:0", "ac3", "-ac:a:0", "6",
+			"-c:a:1", "ac3", "-ac:a:1", "6",
+			"-metadata:s:a:0", "language=eng", "-disposition:a:0", "default",
+			"-metadata:s:a:1", "language=fra", "-disposition:a:1", "0",
+			longPath,
+		).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg long seekswitch fixture: %v\n%s", err, out)
+		}
+		film, err := os.ReadFile(longPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		realFFmpeg, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateDir := t.TempDir()
+		fillGate := filepath.Join(gateDir, "fill-release")
+		seekGate := filepath.Join(gateDir, "seek-release")
+		seekStarted := filepath.Join(gateDir, "seek-started")
+		binDir := t.TempDir()
+		// Keep the 7 fill audio encodes running on the worker and hold only the
+		// target film's seek audio encode (stream 0:1 with a non-zero -ss) so
+		// all 8 audio slots are real ffmpeg processes when the switch arrives.
+		shim := fmt.Sprintf(`#!/bin/sh
+is_fill=0
+is_audio=0
+is_track0=0
+has_nonzero_ss=0
+prev=""
+for arg in "$@"; do
+  case "$arg" in
+    *Fill\ Audio*) is_fill=1 ;;
+  esac
+  if [ "$arg" = "-vn" ]; then is_audio=1; fi
+  if [ "$prev" = "-map" ] && [ "$arg" = "0:1" ]; then is_track0=1; fi
+  if [ "$prev" = "-ss" ] && [ "$arg" != "0" ] && [ "$arg" != "0.000" ] && [ "$arg" != "0.000000" ]; then has_nonzero_ss=1; fi
+  prev="$arg"
+done
+if [ "$is_fill" = "1" ] && [ "$is_audio" = "1" ]; then
+  i=0
+  while [ ! -f %q ] && [ $i -lt 600 ]; do
+    sleep 0.05
+    i=$((i+1))
+  done
+elif [ "$is_fill" = "0" ] && [ "$is_audio" = "1" ] && [ "$is_track0" = "1" ] && [ "$has_nonzero_ss" = "1" ]; then
+  : > %q
+  i=0
+  while [ ! -f %q ] && [ $i -lt 600 ]; do
+    sleep 0.05
+    i=$((i+1))
+  done
+fi
+exec %q "$@"
+`, fillGate, seekStarted, seekGate, realFFmpeg)
+		if err := os.WriteFile(filepath.Join(binDir, "ffmpeg"), []byte(shim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+		files := map[string][]byte{"Seek Switch Target (2024).mkv": film}
+		for i := range 7 {
+			files[fmt.Sprintf("Fill Audio %d (2024).mkv", i+1)] = film
+		}
+		deploy := started(t, files, func(r *rig) {
+			for i, line := range r.lines {
+				if strings.HasPrefix(line, "worker.cores =") {
+					r.lines[i] = "worker.cores = 4"
+				}
+			}
+		})
+		t.Cleanup(func() {
+			_ = os.WriteFile(seekGate, nil, 0o644)
+			_ = os.WriteFile(fillGate, nil, 0o644)
+		})
+
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+
+		// Start 7 real audio encodes to occupy 7 of the worker's 8 audio slots.
+		var fillWG sync.WaitGroup
+		for i := range 7 {
+			fillTitle := deploy.filmID(fmt.Sprintf("Fill Audio %d", i+1))
+			var fg struct {
+				ID    string `json:"id"`
+				Link  string `json:"link"`
+				Audio []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"audio"`
+			}
+			deploy.decode(deploy.play(deploy.credential, map[string]any{
+				"titleId": fillTitle,
+				"device":  separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+			}), http.StatusCreated, &fg)
+			t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+fg.ID, deploy.credential, nil) })
+			master := string(fetch(t, deploy.base, fg.Link, nil).body)
+			_, aURIs := parseMediaURIs(master)
+			aDir := strings.TrimSuffix(aURIs[fg.Audio[0].HLSRenditionID], "index.m3u8")
+			fillWG.Add(1)
+			go func(link, dir string) {
+				defer fillWG.Done()
+				_ = fetch(t, deploy.base, (converted{Link: link}).in(dir+"0.mp4"), nil)
+			}(fg.Link, aDir)
+		}
+		waitFor(t, "7 fill audio jobs running", func() bool {
+			var n int
+			err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio'`).Scan(&n)
+			return err == nil && n == 7
+		})
+
+		// Start the target playback on t0 and seek to an unmade segment so a0's
+		// seek encode occupies the 8th and final audio slot.
+		titleID := deploy.filmID("Seek Switch Target")
+		ver := deploy.onlyVersion(titleID)
+		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":      titleID,
+			"audioTrackId": t0,
+			"device":       separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		var a0Dir, a1Dir, r1 string
+		for _, a := range got.Audio {
+			if a.TrackID == t0 {
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			} else if a.TrackID == t1 {
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditionID
+			}
+		}
+		a0Name := strings.TrimSuffix(a0Dir, "/")
+		a1Name := strings.TrimSuffix(a1Dir, "/")
+		var a0Hash, a1Hash string
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash', plan->'streams'->$3->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name, a1Name).Scan(&a0Hash, &a1Hash); err != nil {
+			t.Fatal(err)
+		}
+
+		oldDone := make(chan answer, 1)
+		go func() {
+			oldDone <- fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"20.mp4"), nil)
+		}()
+		waitFor(t, "seek encoder process running and held", func() bool {
+			_, err := os.Stat(seekStarted)
+			return err == nil
+		})
+		var seekJobID int64
+		waitFor(t, "8 running audio jobs including a0 seek job", func() bool {
+			var n int
+			err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio'`).Scan(&n)
+			if err != nil || n != 8 {
+				return false
+			}
+			return conn.QueryRow(context.Background(), `SELECT id FROM transcode_jobs WHERE spec_hash = $1 AND state = 'running' ORDER BY id DESC LIMIT 1`, a0Hash).Scan(&seekJobID) == nil
+		})
+
+		// Report switch to a1; the waiting seek request will see cancellation
+		// and place a queued restart while the worker finishes stopping it.
+		if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
+			"positionMs":     0,
+			"paused":         false,
+			"audioTrackId":   t1,
+			"hlsRenditionId": r1,
+		}); rep.status != http.StatusNoContent {
+			t.Fatalf("report switch to a1: %d %s", rep.status, rep.body)
+		}
+		waitFor(t, "old track restart queued after switch report", func() bool {
+			var n int
+			err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND id > $2 AND state = 'queued' AND NOT reserved`, a0Hash, seekJobID).Scan(&n)
+			return err == nil && n > 0
+		})
+
+		// Request the reported new track while the old restart is queued.
+		newAns := fetch(t, deploy.base, (converted{Link: got.Link}).in(a1Dir+"0.mp4"), nil)
+		if newAns.status != http.StatusOK {
+			t.Fatalf("new track a1/0.mp4 returned %d %s, want 200", newAns.status, newAns.body)
+		}
+		var newJobs int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, a1Hash).Scan(&newJobs); err != nil {
+			t.Fatal(err)
+		}
+		if newJobs != 1 {
+			t.Fatalf("new track a1 job count = %d, want 1", newJobs)
+		}
+		var expiredJobs int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE error = 'no worker took the job'`).Scan(&expiredJobs); err != nil {
+			t.Fatal(err)
+		}
+		if expiredJobs != 0 {
+			t.Fatalf("%d jobs ended with 'no worker took the job', want 0", expiredJobs)
+		}
+
+		_ = os.WriteFile(seekGate, nil, 0o644)
+		_ = os.WriteFile(fillGate, nil, 0o644)
+		<-oldDone
+		fillWG.Wait()
+	})
 }
 
 // Measures two-audio re-encode storage and CPU savings (separate vs muxed) on

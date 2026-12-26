@@ -960,9 +960,10 @@ func (j *Jobs) StopSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHas
 	return err
 }
 
-// AudioBoundFull reports whether every live worker of outputVersion currently
-// holds at least audioBound running audio jobs and specHash has no live running
-// job of its own.
+// AudioBoundFull reports whether live workers of outputVersion are saturated at
+// audioBound by running audio jobs and unreserved queued audio jobs within the
+// queue timeout (excluding specHash), and specHash has no live running job of
+// its own.
 func (j *Jobs) AudioBoundFull(ctx context.Context, specHash string, outputVersion int) (bool, error) {
 	if specHash == "" {
 		return false, nil
@@ -970,6 +971,7 @@ func (j *Jobs) AudioBoundFull(ctx context.Context, specHash string, outputVersio
 	if outputVersion == 0 {
 		outputVersion = playback.OutputVersion
 	}
+	queue := orDefault(j.QueueTimeout, queueTimeout)
 	var full bool
 	err := j.Pool.QueryRow(ctx, `
 		WITH live_workers AS (
@@ -979,20 +981,22 @@ func (j *Jobs) AudioBoundFull(ctx context.Context, specHash string, outputVersio
 				AND (slots > 0 OR cores > 0)
 				AND (NOT locked OR `+lockHeld("id")+`)
 		),
-		worker_audio AS (
-			SELECT lw.id, count(tj.id) AS n
-			FROM live_workers lw
-			LEFT JOIN transcode_jobs tj
-				ON tj.worker = lw.id AND tj.state = 'running' AND tj.kind = 'audio' AND tj.lease_expires_at > now()
-			GROUP BY lw.id
+		live_count AS (
+			SELECT count(*) AS workers FROM live_workers
+		),
+		audio_load AS (
+			SELECT count(*) AS jobs FROM transcode_jobs
+			WHERE kind = 'audio' AND spec_hash <> $1
+				AND ((state = 'running' AND lease_expires_at > now() AND worker IN (SELECT id FROM live_workers))
+					OR (state = 'queued' AND NOT reserved AND created_at > now() - make_interval(secs => $5)))
 		)
-		SELECT EXISTS (SELECT 1 FROM worker_audio)
-			AND NOT EXISTS (SELECT 1 FROM worker_audio WHERE n < $4)
+		SELECT (SELECT workers FROM live_count) > 0
+			AND (SELECT jobs FROM audio_load) >= $4 * (SELECT workers FROM live_count)
 			AND NOT EXISTS (
 				SELECT 1 FROM transcode_jobs
 				WHERE spec_hash = $1 AND state = 'running' AND lease_expires_at > now()
 			)`,
-		specHash, outputVersion, liveTiming("counted").Seconds(), audioBound).Scan(&full)
+		specHash, outputVersion, liveTiming("counted").Seconds(), audioBound, queue.Seconds()).Scan(&full)
 	return full, err
 }
 
