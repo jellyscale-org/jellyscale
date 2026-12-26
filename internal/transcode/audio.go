@@ -18,7 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jellyscale/internal/library"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -242,7 +241,7 @@ type audioRunResult struct {
 // rather than writing segments onto the wrong grid. Copy layouts additionally
 // require a non-nil AudioOriginTicks matching keyframes[0].
 func (w *Worker) resolveAudioLayout(ctx context.Context, sourceID string, spec playback.Spec, film playback.Source) (playback.Layout, error) {
-	regular := film.Layout(false)
+	regular := playback.AudioEncodedLayout(spec.LengthMs, film)
 	if spec.AudioLayout == "" {
 		return regular, nil
 	}
@@ -260,14 +259,14 @@ func (w *Worker) resolveAudioLayout(ctx context.Context, sourceID string, spec p
 		return l, true
 	}
 	keyframes, videoEnd, err := w.Sources.Keyframes(ctx, sourceID)
-	if err != nil && !errors.Is(err, library.ErrUnchecked) {
+	if err != nil {
 		return playback.Layout{}, fromPool(err)
 	}
 	if l, ok := matchesCopy(keyframes, videoEnd); ok {
 		return l, nil
 	}
 	dropped, droppedEnd, err := w.Sources.DroppedKeyframes(ctx, sourceID)
-	if err != nil && !errors.Is(err, library.ErrUnchecked) {
+	if err != nil {
 		return playback.Layout{}, fromPool(err)
 	}
 	if l, ok := matchesCopy(dropped, droppedEnd); ok {
@@ -287,9 +286,6 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 		return errors.New("the source file has changed or is gone")
 	}
 	film := playback.Source{RunTimeTicks: source.RunTimeTicks, Streams: source.Streams}
-	if job.Spec.LengthMs > 0 {
-		film.RunTimeTicks = job.Spec.LengthMs * (ticksPerSecond / 1000)
-	}
 	layout, err := w.resolveAudioLayout(ctx, source.ID, job.Spec, film)
 	if err != nil {
 		return err

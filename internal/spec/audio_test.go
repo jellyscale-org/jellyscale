@@ -261,10 +261,98 @@ func TestLayoutFingerprintDeterminismAndSensitivity(t *testing.T) {
 		t.Fatalf("distinct irregular layouts collided on fingerprint %s", irrA.Fingerprint())
 	}
 
-	// Tail length change (same Starts, different End) produces a distinct fingerprint.
+	// Tail length change (same Starts, different whole-millisecond End) produces a distinct fingerprint.
 	tailDiff := EncodedLayout(20*ticksPerSecond + 5_000_000)
 	if tailDiff.Fingerprint() == regA.Fingerprint() {
 		t.Fatalf("different End with identical Starts collided on fingerprint %s", regA.Fingerprint())
+	}
+
+	// Sub-millisecond End differences (e.g., 23.976 fps MP4 measured length vs
+	// millisecond LengthMs) produce the exact same fingerprint, while a 1 ms
+	// difference produces a distinct fingerprint.
+	raw23976 := EncodedLayout(208_541_660)   // 20.854166 s
+	ms23976 := EncodedLayout(20_854 * 10000) // 20.854 s
+	msNext := EncodedLayout(20_855 * 10000)  // 20.855 s
+	if raw23976.Fingerprint() != ms23976.Fingerprint() {
+		t.Fatalf("sub-millisecond End mismatch: %s vs %s", raw23976.Fingerprint(), ms23976.Fingerprint())
+	}
+	if msNext.Fingerprint() == ms23976.Fingerprint() {
+		t.Fatalf("distinct whole-millisecond End collided on fingerprint %s", ms23976.Fingerprint())
+	}
+}
+
+func TestNewAudioSpecUsesLengthMsAndSetsSpecLengthMs(t *testing.T) {
+	// Source whose declared container duration is 27 s (audio outlasts video),
+	// while the planned picture length is 20 s.
+	src := Source{
+		ETag:         "etag-len",
+		RunTimeTicks: 27 * ticksPerSecond,
+		Streams: []Stream{
+			{Type: "Video", Index: 0, Codec: "h264", Width: 1920, Height: 1080},
+			{Type: "Audio", Index: 1, Codec: "ac3", Channels: 2, BitRate: 192_000},
+		},
+	}
+	s, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		LengthMs:     20_000,
+	}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LengthMs != 20_000 {
+		t.Fatalf("LengthMs = %d, want 20000", s.LengthMs)
+	}
+	wantLayout := EncodedLayout(20_000 * ticksPerMs).Fingerprint()
+	if s.AudioLayout != wantLayout {
+		t.Fatalf("AudioLayout = %s, want %s (from LengthMs)", s.AudioLayout, wantLayout)
+	}
+	// AudioEncodedLayout prefers LengthMs even if source declares a shorter video duration.
+	shorter := src
+	shorter.RunTimeTicks = 12 * ticksPerSecond
+	if got := AudioEncodedLayout(s.LengthMs, shorter).Fingerprint(); got != wantLayout {
+		t.Fatalf("AudioEncodedLayout(LengthMs, shorter) = %s, want %s", got, wantLayout)
+	}
+	// Without LengthMs, NewAudioSpec falls back to source.Ticks() and sets LengthMs.
+	fallback, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+	}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.LengthMs != 27_000 {
+		t.Fatalf("fallback LengthMs = %d, want 27000", fallback.LengthMs)
+	}
+	if fallback.AudioLayout != EncodedLayout(27_000*ticksPerMs).Fingerprint() {
+		t.Fatalf("fallback AudioLayout = %s, want 27 s layout", fallback.AudioLayout)
+	}
+	if fallback.Hash() == s.Hash() {
+		t.Fatalf("27 s layout collided with 20 s layout hash %s", s.Hash())
+	}
+
+	// CopyLayout ending at a sub-millisecond fraction matches the regular layout
+	// truncated to the same whole millisecond when Starts and origin match.
+	copySubMs := Source{
+		ETag:         "etag-subms",
+		RunTimeTicks: 208_541_660,
+		Keyframes:    []int64{0, 4 * ticksPerSecond, 8 * ticksPerSecond, 12 * ticksPerSecond, 16 * ticksPerSecond},
+		VideoEnd:     208_541_660,
+		Streams:      src.Streams,
+	}
+	zero := int64(0)
+	regSpec, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, LengthMs: 20_854, OriginTicks: &zero}, copySubMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copySpec, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true}, copySubMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regSpec.Hash() != copySpec.Hash() {
+		t.Fatalf("matching sub-ms copy and ms-truncated regular re-encode differed: %s vs %s", copySpec.Hash(), regSpec.Hash())
 	}
 }
 

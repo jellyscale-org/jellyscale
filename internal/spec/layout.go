@@ -13,7 +13,10 @@ import (
 // seek: at 40 Mbps, 12 seconds is 60 MB. It still lets through x264's and
 // x265's default of a keyframe every 250 frames at 21 fps and up. A file with
 // a longer gap is re-encoded instead.
-const MaxCopySegment = 12 * ticksPerSecond
+const (
+	MaxCopySegment = 12 * ticksPerSecond
+	ticksPerMs     = ticksPerSecond / 1000
+)
 
 // Layout says where a stream's segments start and how long they are. It is
 // known before anything is encoded, and the playlist is built from it.
@@ -57,9 +60,10 @@ func (l Layout) longest() int64 {
 }
 
 // Fingerprint returns a deterministic 32-hex-character SHA-256 digest of the
-// layout's segment boundaries (Starts and End), or "" when the layout is empty.
-// Two layouts with identical segment starts and end produce the same
-// fingerprint regardless of how the video stream was encoded or copied.
+// layout's segment boundaries (Starts at 100 ns precision and End truncated to
+// whole milliseconds), or "" when the layout is empty. Truncating End to whole
+// milliseconds matches LengthMs and stream-playlist timing so sub-millisecond
+// container noise cannot break layout matching or miss cache reuse.
 func (l Layout) Fingerprint() string {
 	if len(l.Starts) == 0 {
 		return ""
@@ -70,7 +74,7 @@ func (l Layout) Fingerprint() string {
 	for _, s := range l.Starts {
 		_ = binary.Write(h, binary.BigEndian, s)
 	}
-	_ = binary.Write(h, binary.BigEndian, l.End)
+	_ = binary.Write(h, binary.BigEndian, l.End/ticksPerMs)
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 

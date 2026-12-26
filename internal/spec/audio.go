@@ -37,10 +37,13 @@ type AudioParams struct {
 	MaxAudioChannels int
 	AudioEncode      string
 	AudioChannels    int
+	// LengthMs is the planned picture length in milliseconds for a regular
+	// re-encode layout (matching Spec.LengthMs). When zero and CopyLayout is
+	// false, NewAudioSpec derives it from source.Ticks().
+	LengthMs int64
 	// CopyLayout requests the source's copied-video keyframe layout
 	// (source.Layout(true)) and anchors OriginTicks to source.Keyframes[0] when
-	// OriginTicks is nil. When false, NewAudioSpec uses the regular
-	// EncodedLayout(source.Ticks()) when the source has a positive duration.
+	// OriginTicks is nil. When false, NewAudioSpec uses AudioEncodedLayout.
 	CopyLayout bool
 	// OriginTicks optionally pins the timeline origin (in 100 ns ticks from the
 	// source clock, including an explicit 0). Nil leaves the origin unpinned so
@@ -48,6 +51,19 @@ type AudioParams struct {
 	// CopyLayout is true and OriginTicks is non-nil, it must match
 	// source.Keyframes[0].
 	OriginTicks *int64
+}
+
+// AudioEncodedLayout returns the regular re-encode segment layout derived from
+// lengthMs (when positive) or source.Ticks(). Both NewAudioSpec and workers
+// call this helper so they cannot disagree on segment boundaries.
+func AudioEncodedLayout(lengthMs int64, source Source) Layout {
+	if lengthMs > 0 {
+		return EncodedLayout(lengthMs * ticksPerMs)
+	}
+	if source.Ticks() > 0 {
+		return EncodedLayout(source.Ticks())
+	}
+	return Layout{}
 }
 
 // NewAudioSpec turns validated audio parameters into an independent audio-only
@@ -60,6 +76,7 @@ func NewAudioSpec(item string, p AudioParams, source Source) (Spec, error) {
 	}
 	var audioLayout string
 	var originTicks *int64
+	var lengthMs int64
 	if p.CopyLayout {
 		layout, ok := source.copyLayout()
 		if !ok {
@@ -72,8 +89,12 @@ func NewAudioSpec(item string, p AudioParams, source Source) (Spec, error) {
 		audioLayout = layout.Fingerprint()
 		originTicks = &origin
 	} else {
-		if source.Ticks() > 0 {
-			audioLayout = source.Layout(false).Fingerprint()
+		lengthMs = p.LengthMs
+		if lengthMs <= 0 && source.Ticks() > 0 {
+			lengthMs = source.Ticks() / ticksPerMs
+		}
+		if lengthMs > 0 {
+			audioLayout = AudioEncodedLayout(lengthMs, source).Fingerprint()
 		}
 		if p.OriginTicks != nil {
 			origin := *p.OriginTicks
@@ -85,6 +106,7 @@ func NewAudioSpec(item string, p AudioParams, source Source) (Spec, error) {
 		Source:           p.SourceID,
 		ETag:             source.ETag,
 		AudioIndex:       p.AudioIndex,
+		LengthMs:         lengthMs,
 		AudioOnly:        true,
 		AudioLayout:      audioLayout,
 		AudioOriginTicks: originTicks,

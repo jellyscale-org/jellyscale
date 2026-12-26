@@ -39,13 +39,16 @@ func makeIrregularAudioFixture(t *testing.T, r *rig) audioLayoutFixture {
 	mediaDir := t.TempDir()
 	const filmName = "irregular.mkv"
 	filmPath := filepath.Join(mediaDir, filmName)
-	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+	data := testenv.FFmpegFixture(t, ".mkv",
 		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=20",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
 		"-c:v", "libx264", "-preset", "ultrafast",
 		"-x264-params", "scenecut=0:keyint=600:min-keyint=1",
 		"-force_key_frames", "0,5,11,16",
-		"-c:a", "pcm_s16le", filmPath)
+		"-c:a", "pcm_s16le")
+	if err := os.WriteFile(filmPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	info, err := os.Stat(filmPath)
 	if err != nil {
@@ -589,5 +592,322 @@ func TestAudioLayoutZeroOriginVsProbedStartSeparation(t *testing.T) {
 	}
 	if copyPTS == reencPTS {
 		t.Fatalf("zero-origin copy and probed-origin re-encode produced identical seg 1 pts %d", copyPTS)
+	}
+}
+
+// Re-encode specs work on a 23.976 fps MP4 whose measured video length has a
+// sub-millisecond fraction and on an untagged MKV where audio runs 7 s past the
+// picture, because builder and worker derive the layout from LengthMs and hash
+// End in whole milliseconds.
+func TestAudioLayoutReencodeSubMsMP4AndAudioOutlastsVideo(t *testing.T) {
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+
+	t.Run("23.976fps MP4 sub-millisecond measured end", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+		mediaDir := t.TempDir()
+		const filmName = "ntsc_subms.mp4"
+		filmPath := filepath.Join(mediaDir, filmName)
+		data := testenv.FFmpegFixture(t, ".mp4",
+			"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24000/1001",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=21",
+			"-frames:v", "500", "-shortest",
+			"-c:v", "libx264", "-preset", "ultrafast", "-g", "96",
+			"-c:a", "aac", "-b:a", "128k")
+		if err := os.WriteFile(filmPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filmPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, err := library.ProbeInput(ctx, filmPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readingRaw, err := json.Marshal(probe.Reading())
+		if err != nil {
+			t.Fatal(err)
+		}
+		films := store.NewPosix(mediaDir)
+		stat, err := films.Stat(ctx, filmName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyframes, err := library.ReadKeyframes(ctx, films, filmName, info.Size(), "mp4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		videoEnd, err := library.ReadVideoEnd(ctx, filmPath, keyframes[len(keyframes)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		lengthTicks := videoEnd - keyframes[0]
+		if lengthTicks%10_000 == 0 {
+			t.Fatalf("expected sub-millisecond MP4 length, got %d ticks", lengthTicks)
+		}
+		lengthMs := lengthTicks / 10_000
+		seq := time.Now().UnixNano() % 1_000_000_000_000
+		itemID := fmt.Sprintf("00000000-0000-0000-7000-%012d", seq)
+		srcID := fmt.Sprintf("00000000-0000-0000-8000-%012d", seq)
+		readingID := fmt.Sprintf("00000000-0000-0000-9000-%012d", seq)
+		r.exec(t, `INSERT INTO items (id) VALUES ($1::uuid)`, itemID)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, object_etag, location, size, state)
+			VALUES ($1::uuid, $2::uuid, $3, $4, 'films', $5, 'present')`, srcID, itemID, filmName, stat.ETag, info.Size())
+		r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, length_ms, start_ms, keyframes, video_end, keyframe_state)
+			VALUES ($1::uuid, 'video', $2::uuid, $3, 'read', 'mp4', $4::jsonb, $5, 0, $6, $7, 'read')`,
+			readingID, srcID, stat.ETag, string(readingRaw), lengthMs, keyframes, videoEnd)
+		r.exec(t, `UPDATE media_sources SET reading_id = $2::uuid, checked_token = object_etag WHERE id = $1::uuid`, srcID, readingID)
+
+		src := playback.Source{
+			ID:           strings.ReplaceAll(srcID, "-", ""),
+			ETag:         stat.ETag,
+			RunTimeTicks: lengthMs * 10_000,
+			Streams:      probe.Reading().Streams(),
+		}
+		// Pin the raw sub-millisecond measured layout as reencode.go constructs it.
+		rawPlanLayout := playback.EncodedLayout(lengthTicks)
+		audioSpec, err := playback.NewAudioSpec(strings.ReplaceAll(itemID, "-", ""), playback.AudioParams{
+			SourceID:     src.ID,
+			AudioIndex:   1,
+			AudioBitrate: 128_000,
+			LengthMs:     lengthMs,
+		}, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audioSpec.AudioLayout = rawPlanLayout.Fingerprint()
+
+		segs := store.NewPosix(t.TempDir())
+		w := newLayoutAudioWorker(t, r, "w1", films, segs)
+		_, state, errText := runQueuedAudioJobAt(t, r, w, audioSpec, psid(1), 0)
+		if state != "done" || errText != nil {
+			t.Fatalf("sub-ms MP4 audio job failed: state=%q err=%v", state, errText)
+		}
+		for n := -1; n < rawPlanLayout.Count(); n++ {
+			if _, err := segs.Stat(ctx, pieceKey(audioSpec.Hash(), 0, n)); err != nil {
+				t.Errorf("missing piece %d of %d: %v", n, rawPlanLayout.Count(), err)
+			}
+		}
+	})
+
+	t.Run("untagged MKV where audio outlasts video by 7s", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+		mediaDir := t.TempDir()
+		const filmName = "long_audio_untagged.mkv"
+		filmPath := filepath.Join(mediaDir, filmName)
+		data := testenv.FFmpegFixture(t, ".mkv",
+			"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=20",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=27",
+			"-c:v", "libx264", "-preset", "ultrafast", "-g", "48",
+			"-c:a", "pcm_s16le")
+		if err := os.WriteFile(filmPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filmPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, err := library.ProbeInput(ctx, filmPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reading := probe.Reading()
+		// Clear per-stream duration tags to simulate an untagged MKV where
+		// container length reflects the 27 s audio stream while video ends at 20 s.
+		if reading.Picture != nil {
+			reading.Picture.LengthMs = 0
+		}
+		readingRaw, err := json.Marshal(reading)
+		if err != nil {
+			t.Fatal(err)
+		}
+		films := store.NewPosix(mediaDir)
+		stat, err := films.Stat(ctx, filmName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq := time.Now().UnixNano() % 1_000_000_000_000
+		itemID := fmt.Sprintf("00000000-0000-0000-a000-%012d", seq)
+		srcID := fmt.Sprintf("00000000-0000-0000-b000-%012d", seq)
+		readingID := fmt.Sprintf("00000000-0000-0000-c000-%012d", seq)
+		r.exec(t, `INSERT INTO items (id) VALUES ($1::uuid)`, itemID)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, object_etag, location, size, state)
+			VALUES ($1::uuid, $2::uuid, $3, $4, 'films', $5, 'present')`, srcID, itemID, filmName, stat.ETag, info.Size())
+		r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, length_ms, start_ms)
+			VALUES ($1::uuid, 'video', $2::uuid, $3, 'read', 'mkv', $4::jsonb, 27000, 0)`,
+			readingID, srcID, stat.ETag, string(readingRaw))
+		r.exec(t, `UPDATE media_sources SET reading_id = $2::uuid, checked_token = object_etag WHERE id = $1::uuid`, srcID, readingID)
+
+		src := playback.Source{
+			ID:           strings.ReplaceAll(srcID, "-", ""),
+			ETag:         stat.ETag,
+			RunTimeTicks: 27 * ticksPerSecond,
+			Streams:      reading.Streams(),
+		}
+		audioSpec, err := playback.NewAudioSpec(strings.ReplaceAll(itemID, "-", ""), playback.AudioParams{
+			SourceID:     src.ID,
+			AudioIndex:   1,
+			AudioBitrate: 128_000,
+			LengthMs:     20_000,
+		}, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if audioSpec.LengthMs != 20_000 {
+			t.Fatalf("audioSpec.LengthMs = %d, want 20000", audioSpec.LengthMs)
+		}
+
+		segs := store.NewPosix(t.TempDir())
+		w := newLayoutAudioWorker(t, r, "w1", films, segs)
+		_, state, errText := runQueuedAudioJobAt(t, r, w, audioSpec, psid(1), 0)
+		if state != "done" || errText != nil {
+			t.Fatalf("untagged MKV audio job failed: state=%q err=%v", state, errText)
+		}
+		for n := -1; n < 5; n++ {
+			if _, err := segs.Stat(ctx, pieceKey(audioSpec.Hash(), 0, n)); err != nil {
+				t.Errorf("missing expected segment %d: %v", n, err)
+			}
+		}
+		if _, err := segs.Stat(ctx, pieceKey(audioSpec.Hash(), 0, 5)); err == nil {
+			t.Fatalf("unexpected segment 5 stored past 20 s picture length")
+		}
+	})
+}
+
+// A copied-video source whose first keyframe is non-zero exercises both the
+// worker's pinned-origin anchor and its rejection of a mismatched origin.
+func TestAudioLayoutNonZeroFirstKeyframe(t *testing.T) {
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+
+	mediaDir := t.TempDir()
+	const filmName = "nonzero_kf.mkv"
+	filmPath := filepath.Join(mediaDir, filmName)
+	data := testenv.FFmpegFixture(t, ".mkv",
+		"-itsoffset", "0.500", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=20",
+		"-itsoffset", "0.500", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-x264-params", "scenecut=0:keyint=600:min-keyint=1",
+		"-force_key_frames", "0,5,11,16",
+		"-c:a", "pcm_s16le")
+	if err := os.WriteFile(filmPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := library.ProbeInput(ctx, filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readingRaw, err := json.Marshal(probe.Reading())
+	if err != nil {
+		t.Fatal(err)
+	}
+	films := store.NewPosix(mediaDir)
+	stat, err := films.Stat(ctx, filmName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyframes, err := library.ReadKeyframes(ctx, films, filmName, info.Size(), "mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keyframes) < 4 || keyframes[0] == 0 {
+		t.Fatalf("expected non-zero first keyframe, got %v", keyframes)
+	}
+	videoEnd, err := library.ReadVideoEnd(ctx, filmPath, keyframes[len(keyframes)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := time.Now().UnixNano() % 1_000_000_000_000
+	itemID := fmt.Sprintf("00000000-0000-0000-d000-%012d", seq)
+	srcID := fmt.Sprintf("00000000-0000-0000-e000-%012d", seq)
+	readingID := fmt.Sprintf("00000000-0000-0000-f000-%012d", seq)
+	r.exec(t, `INSERT INTO items (id) VALUES ($1::uuid)`, itemID)
+	r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, object_etag, location, size, state)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 'films', $5, 'present')`, srcID, itemID, filmName, stat.ETag, info.Size())
+	r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, length_ms, start_ms, keyframes, video_end, keyframe_state)
+		VALUES ($1::uuid, 'video', $2::uuid, $3, 'read', 'mkv', $4::jsonb, $5, 0, $6, $7, 'read')`,
+		readingID, srcID, stat.ETag, string(readingRaw), (videoEnd-keyframes[0])/10_000, keyframes, videoEnd)
+	r.exec(t, `UPDATE media_sources SET reading_id = $2::uuid, checked_token = object_etag WHERE id = $1::uuid`, srcID, readingID)
+
+	src := playback.Source{
+		ID:           strings.ReplaceAll(srcID, "-", ""),
+		ETag:         stat.ETag,
+		RunTimeTicks: videoEnd - keyframes[0],
+		Streams:      probe.Reading().Streams(),
+		Keyframes:    keyframes,
+		VideoEnd:     videoEnd,
+	}
+	copyLayout, ok := playback.CopyLayout(keyframes, videoEnd-keyframes[0])
+	if !ok {
+		t.Fatalf("CopyLayout failed for keyframes=%v videoEnd=%d", keyframes, videoEnd)
+	}
+	copySpec, err := playback.NewAudioSpec(strings.ReplaceAll(itemID, "-", ""), playback.AudioParams{
+		SourceID:     src.ID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segs := store.NewPosix(t.TempDir())
+	w := newLayoutAudioWorker(t, r, "w1", films, segs)
+	_, state, errText := runQueuedAudioJobAt(t, r, w, copySpec, psid(1), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("non-zero-origin copy audio job failed: state=%q err=%v", state, errText)
+	}
+	originDTS := int64(tsOffset)*audioRate + int64(math.Round(float64(keyframes[0])*audioRate/ticksPerSecond))
+	initPath := fetchStoredPiece(t, ctx, segs, copySpec.Hash(), -1)
+	for n := 1; n < copyLayout.Count(); n++ {
+		startTicks, _ := copyLayout.Segment(n)
+		boundary := originDTS + int64(math.Ceil(float64(startTicks)*audioRate/ticksPerSecond-1e-6))
+		pts := firstPacketPTS(t, initPath, fetchStoredPiece(t, ctx, segs, copySpec.Hash(), n))
+		if pts < boundary || pts >= boundary+1024 {
+			t.Errorf("seg %d first pts %d outside [%d, %d)", n, pts, boundary, boundary+1024)
+		}
+	}
+
+	// Wrong origin (0 instead of non-zero keyframes[0]) must fail with ErrAudioLayoutMismatch.
+	wrongOrigin := copySpec.WithAudioLayout(copyLayout, 0)
+	badSegs := store.NewPosix(t.TempDir())
+	wBad := newLayoutAudioWorker(t, r, "w1", films, badSegs)
+	_, state, errText = runQueuedAudioJobAt(t, r, wBad, wrongOrigin, psid(2), 0)
+	if state != "failed" || errText == nil || !strings.Contains(*errText, ErrAudioLayoutMismatch.Error()) {
+		t.Fatalf("mismatched origin job ended state=%q err=%v, want failed with %q", state, errText, ErrAudioLayoutMismatch)
+	}
+}
+
+// A momentary rescan (ErrUnchecked) during keyframe lookup returns a retryable
+// error matching the muxed path instead of failing with ErrAudioLayoutMismatch.
+func TestAudioLayoutUncheckedSourceRetries(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	fix := makeIrregularAudioFixture(t, r)
+	copySpec, err := playback.NewAudioSpec(fix.itemID, playback.AudioParams{
+		SourceID:     fix.srcID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, fix.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE media_sources SET checked_token = NULL WHERE id = $1::uuid`, fix.srcID)
+	w := newLayoutAudioWorker(t, r, "w1", fix.films, store.NewPosix(t.TempDir()))
+	_, err = w.resolveAudioLayout(ctx, fix.srcID, copySpec, fix.source)
+	if err == nil {
+		t.Fatal("expected error when source is unchecked")
+	}
+	if _, again := whose(err, w.Scratch); !again {
+		t.Fatalf("resolveAudioLayout on unchecked source returned %v (again=false), want retryable error (again=true)", err)
 	}
 }
