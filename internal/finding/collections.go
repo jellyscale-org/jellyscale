@@ -32,6 +32,8 @@ var (
 	ErrTooManyCollections = errors.New("too many collections")
 	// ErrCollectionFull is returned when adding a title to a collection already at MaxItemsPerCollection.
 	ErrCollectionFull = errors.New("collection is full")
+	// ErrCollectionChanged is returned when a well-formed reorder payload no longer matches the collection's listed membership.
+	ErrCollectionChanged = errors.New("collection membership changed")
 )
 
 // PersonalCollectionSummary describes one profile-private collection without its items.
@@ -529,13 +531,13 @@ func ReorderCollectionItems(ctx context.Context, pool *pgxpool.Pool, viewer View
 		}
 
 		if len(wantOrder) != len(listedByCanonical) {
-			return ErrInvalid
+			return ErrCollectionChanged
 		}
 		orderedIDs := make([]string, 0, len(wantOrder)+len(unlisted))
 		for _, id := range wantOrder {
 			raws, exists := listedByCanonical[id]
 			if !exists {
-				return ErrInvalid
+				return ErrCollectionChanged
 			}
 			orderedIDs = append(orderedIDs, raws...)
 		}

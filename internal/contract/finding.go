@@ -141,6 +141,8 @@ func (server *Server) refuseFinding(writer http.ResponseWriter, operation string
 		server.refuse(writer, "too-many-collections", "")
 	case errors.Is(err, finding.ErrCollectionFull):
 		server.refuse(writer, "collection-full", "")
+	case errors.Is(err, finding.ErrCollectionChanged):
+		server.refuse(writer, "collection-changed", "")
 	case errors.Is(err, finding.ErrListChanged):
 		server.refuse(writer, "list-changed", "")
 	case errors.Is(err, finding.ErrInvalid):

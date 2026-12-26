@@ -710,13 +710,32 @@ func TestPersonalCollectionsHiddenRemovedMergedAndValidationAndBounds(t *testing
 		wantRefusal(t, http.StatusNotFound, "title-not-found", "reload")
 	env.do(&device, "", "", http.MethodGet, "/api/v1/collections/not-a-uuid", nil).
 		wantRefusal(t, http.StatusNotFound, "collection-not-found", "reload")
-	// Reorder missing an item, extra item, or duplicate item.
+	// Reorder with stale/mismatched membership returns 409 collection-changed (reload);
+	// duplicate IDs in the request remain 400 invalid-request (update-app).
 	env.do(&device, "", "", http.MethodPut, "/api/v1/collections/"+col.ID+"/items/order", map[string][]string{"titleIds": {filmD, filmA}}).
-		wantRefusal(t, http.StatusBadRequest, "invalid-request", "update-app")
+		wantRefusal(t, http.StatusConflict, "collection-changed", "reload")
 	env.do(&device, "", "", http.MethodPut, "/api/v1/collections/"+col.ID+"/items/order", map[string][]string{"titleIds": {filmD, filmA, filmB, "99999999-9999-4999-8999-999999999999"}}).
-		wantRefusal(t, http.StatusBadRequest, "invalid-request", "update-app")
+		wantRefusal(t, http.StatusConflict, "collection-changed", "reload")
 	env.do(&device, "", "", http.MethodPut, "/api/v1/collections/"+col.ID+"/items/order", map[string][]string{"titleIds": {filmD, filmD, filmA}}).
 		wantRefusal(t, http.StatusBadRequest, "invalid-request", "update-app")
+
+	// Cross-device stale reorder: deviceB adds a title after deviceA reads the collection;
+	// deviceA's stale reorder answers 409 collection-changed with zero state change.
+	deviceB := env.addNativeDevice(accountID, profileID)
+	staleFilm := env.addTitle("film", "Cross Device Film", intPtr(2024), "")
+	if r := env.do(&deviceB, "", "", http.MethodPost, "/api/v1/collections/"+col.ID+"/items", map[string]string{"titleId": staleFilm}); r.status != http.StatusOK {
+		t.Fatalf("deviceB add: status %d: %s", r.status, r.body)
+	}
+	env.do(&device, "", "", http.MethodPut, "/api/v1/collections/"+col.ID+"/items/order", map[string][]string{"titleIds": {filmB, filmA, filmD}}).
+		wantRefusal(t, http.StatusConflict, "collection-changed", "reload")
+	detail = colDetail{}
+	env.do(&device, "", "", http.MethodGet, "/api/v1/collections/"+col.ID, nil).json(t, &detail)
+	if !slices.Equal(detail.itemIDs(t), []string{filmD, filmA, filmB, staleFilm}) {
+		t.Fatalf("stale reorder mutated collection: ids=%v", detail.itemIDs(t))
+	}
+	if r := env.do(&device, "", "", http.MethodDelete, "/api/v1/collections/"+col.ID+"/items/"+staleFilm, nil); r.status != http.StatusNoContent {
+		t.Fatalf("remove staleFilm: status %d: %s", r.status, r.body)
+	}
 
 	// Bounds: 50 collections per profile (1 already exists).
 	for i := 1; i < finding.MaxCollectionsPerProfile; i++ {

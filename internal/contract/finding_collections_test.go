@@ -63,6 +63,7 @@ func TestContractPublishesPersonalCollectionsForSignedInDevices(t *testing.T) {
 		"collection-not-found": 404,
 		"too-many-collections": 409,
 		"collection-full":      409,
+		"collection-changed":   409,
 	} {
 		reason := document.Reasons[name]
 		if reason == nil {
@@ -84,7 +85,7 @@ func TestContractPublishesPersonalCollectionsForSignedInDevices(t *testing.T) {
 		{"/api/{version}/collections/{collectionId}/name", "put", "renameCollection", []string{"invalid-request", "collection-not-found", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served"}},
 		{"/api/{version}/collections/{collectionId}/items", "post", "addCollectionItem", []string{"invalid-request", "collection-not-found", "title-not-found", "collection-full", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served"}},
 		{"/api/{version}/collections/{collectionId}/items/{titleId}", "delete", "removeCollectionItem", []string{"invalid-request", "collection-not-found", "not-signed-in", "wrong-origin", "version-not-served"}},
-		{"/api/{version}/collections/{collectionId}/items/order", "put", "reorderCollectionItems", []string{"invalid-request", "collection-not-found", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served"}},
+		{"/api/{version}/collections/{collectionId}/items/order", "put", "reorderCollectionItems", []string{"invalid-request", "collection-not-found", "collection-changed", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served"}},
 	}
 	for _, op := range operations {
 		entry := document.Paths[op.path][op.method]
