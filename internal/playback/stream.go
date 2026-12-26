@@ -120,7 +120,22 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if cut.fellBack && stream.Fallback != nil && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
+	// If a switch was already reported and this ask is for the reported active
+	// audio stream, leave any unselected audio stream first so a leftover
+	// request for an abandoned track cannot keep its slot at audioBound.
+	if link.Plan.SeparateAudio && stream.Spec.AudioOnly {
+		if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
+			slog.Warn("leaving unselected audio streams before starting the active track failed", "playback", link.PlaybackID, "stream", name, "error", stopErr)
+		}
+	}
 	found, err := service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.SeparateAudio && stream.Spec.AudioOnly; attempts++ {
+		stopped, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name)
+		if stopErr != nil || !stopped {
+			break
+		}
+		found, err = service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+	}
 	var failed transcode.FailedError
 	if errors.As(err, &failed) && !cut.fellBack && stream.Fallback != nil {
 		// The job that failed may have found the index wrong under this very request.

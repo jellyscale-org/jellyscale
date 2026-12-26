@@ -317,8 +317,8 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		out.notice = service.recordFallBehind(ctx, tx, sample, spanBefore.madeAt)
 	}
 	if live {
-		if audioChanged && service.Making != nil {
-			if err := service.stopUnselectedAudioTx(ctx, tx, playbackID, plan, activeAudioTrack, activeHLSRend); err != nil {
+		if service.Making != nil && (activeAudioTrack != "" || activeHLSRend != "") {
+			if _, err := service.stopUnselectedAudioTx(ctx, tx, playbackID, plan, activeAudioTrack, activeHLSRend); err != nil {
 				return out, err
 			}
 		}
@@ -336,30 +336,80 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 }
 
 // stopUnselectedAudioTx removes this playback's active viewer rows (and cancels
-// any unshared audio jobs) for audio streams other than the newly reported
-// active rendition so an in-session language switch frees its old slot at
-// audioBound while still allowing the live playback to switch back later.
-func (service *Service) stopUnselectedAudioTx(ctx context.Context, tx pgx.Tx, playbackID string, planRaw []byte, activeTrackID, activeRendID string) error {
+// any unshared audio jobs) for audio streams other than the reported active
+// rendition so an in-session language switch frees its old slot at audioBound
+// while still allowing the live playback to switch back later. It reports
+// whether any viewer row or job for an unselected audio stream was left.
+func (service *Service) stopUnselectedAudioTx(ctx context.Context, tx pgx.Tx, playbackID string, planRaw []byte, activeTrackID, activeRendID string) (bool, error) {
 	var parsed Plan
 	if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.SeparateAudio {
-		return nil
+		return false, nil
 	}
 	active, ok := findPlanAudioMember(parsed, activeTrackID, activeRendID)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	activeHash := parsed.Streams[active.Stream].Hash
 	stopped := map[string]bool{}
+	changed := false
 	for _, stream := range parsed.Streams {
 		if !stream.Spec.AudioOnly || stream.Hash == "" || stream.Hash == activeHash || stopped[stream.Hash] {
 			continue
 		}
 		stopped[stream.Hash] = true
-		if err := service.Making.LeaveSpecTx(ctx, tx, playbackID, stream.Hash); err != nil {
-			return err
+		left, err := service.Making.LeaveSpecTx(ctx, tx, playbackID, stream.Hash)
+		if err != nil {
+			return changed, err
+		}
+		if left {
+			changed = true
 		}
 	}
-	return nil
+	return changed, nil
+}
+
+// stopUnselectedAudio runs stopUnselectedAudioTx when playbackID is live and
+// has an explicitly reported active audio rendition matching streamName.
+// Requests sent before any switch report (both delivered columns empty) leave
+// concurrent audio overlap untouched.
+func (service *Service) stopUnselectedAudio(ctx context.Context, playbackID, streamName string) (bool, error) {
+	if service.Pool == nil || service.Making == nil || playbackID == "" || streamName == "" {
+		return false, nil
+	}
+	var changed bool
+	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+		var planRaw []byte
+		var trackID, rendID *string
+		if err := tx.QueryRow(ctx, `SELECT plan, delivered_audio_track_id, delivered_hls_rendition_id
+			FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR SHARE`, playbackID).Scan(&planRaw, &trackID, &rendID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		var t, r string
+		if trackID != nil {
+			t = *trackID
+		}
+		if rendID != nil {
+			r = *rendID
+		}
+		if t == "" && r == "" {
+			return nil
+		}
+		var parsed Plan
+		if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.SeparateAudio {
+			return nil
+		}
+		active, ok := findPlanAudioMember(parsed, t, r)
+		if !ok || active.Stream != streamName {
+			return nil
+		}
+		var err error
+		changed, err = service.stopUnselectedAudioTx(ctx, tx, playbackID, planRaw, t, r)
+		return err
+	})
+	return changed, err
 }
 
 // fellBehindEnd is the playback a report ended as fallen behind, for the operator's log.

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/testenv/servertest"
@@ -1070,6 +1071,145 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil)
 		if sEnded := fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"0.mp4"), nil); sEnded.status != http.StatusGone {
 			t.Fatalf("ended playback a0/0.mp4 returned %d %s, want 410 playback-ended", sEnded.status, sEnded.body)
+		}
+	})
+
+	t.Run("leftover old-track request at full audio bound cannot starve reported switch", func(t *testing.T) {
+		longDir := t.TempDir()
+		longPath := filepath.Join(longDir, "leftover.mkv")
+		if out, err := exec.Command("ffmpeg",
+			"-nostdin", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "color=c=navy:size=320x180:rate=24:duration=600",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=600",
+			"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=600",
+			"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+			"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
+			"-c:a:0", "eac3", "-ac:a:0", "6",
+			"-c:a:1", "eac3", "-ac:a:1", "6",
+			"-metadata:s:a:0", "language=eng", "-disposition:a:0", "default",
+			"-metadata:s:a:1", "language=fra", "-disposition:a:1", "0",
+			longPath,
+		).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg long leftover fixture: %v\n%s", err, out)
+		}
+		film, err := os.ReadFile(longPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deploy := started(t, map[string][]byte{"Leftover Switch (2024).mkv": film})
+		titleID := deploy.filmID("Leftover Switch")
+		ver := deploy.onlyVersion(titleID)
+		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":      titleID,
+			"audioTrackId": t0,
+			"device":       separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "eac3", "maxChannels": 6}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		var a0Dir, a1Dir, r1 string
+		for _, a := range got.Audio {
+			if a.TrackID == t0 {
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			} else if a.TrackID == t1 {
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditionID
+			}
+		}
+		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("v/0.mp4: %d %s", s.status, s.body)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("a0/0.mp4: %d %s", s.status, s.body)
+		}
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		var workerID string
+		if err := conn.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE cores > 0 LIMIT 1`).Scan(&workerID); err != nil {
+			t.Fatal(err)
+		}
+		a0Name := strings.TrimSuffix(a0Dir, "/")
+		var a0Hash string
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name).Scan(&a0Hash); err != nil {
+			t.Fatal(err)
+		}
+		var origJobID int64
+		if err := conn.QueryRow(context.Background(), `SELECT id FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, a0Hash).Scan(&origJobID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET state = 'running', worker = $2, lease_expires_at = now() + interval '1 hour', next_segment = 1 WHERE id = $1`, origJobID, workerID); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 7 {
+			specJSON := fmt.Sprintf(`{"Item":"fill","Source":"l%d","ETag":"e","AudioIndex":1,"AudioBitrate":128000,"AudioCopy":"eac3","AudioOnly":true}`, i)
+			if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+				VALUES ($1, $2::jsonb, $3, 0, 0, 19, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
+				fmt.Sprintf("leftoverfill-%d", i), specJSON, fmt.Sprintf("ps-leftoverfill-%d", i), workerID); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Hold an unmade old-track request open across the reported switch.
+		oldDone := make(chan answer, 1)
+		go func() {
+			oldDone <- fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"50.mp4"), nil)
+		}()
+		waitFor(t, "waiting old-track request to enter WatchFirst for segment 50", func() bool {
+			var seg int
+			err := conn.QueryRow(context.Background(), `SELECT segment FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 AND NOT stopped`, strings.ToLower(got.ID), a0Hash).Scan(&seg)
+			return err == nil && seg == 50
+		})
+
+		rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
+			"positionMs":     0,
+			"paused":         false,
+			"audioTrackId":   t1,
+			"hlsRenditionId": r1,
+		})
+		if rep.status != http.StatusNoContent {
+			t.Fatalf("report switch: %d %s", rep.status, rep.body)
+		}
+
+		// Wait until the waiting old-track request sees the report-time
+		// cancellation and restarts a0 into the freed 8th slot.
+		waitFor(t, "waiting old-track request to restart a0 after cancellation", func() bool {
+			var count int
+			err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND id > $2 AND state IN ('queued', 'running')`, a0Hash, origJobID).Scan(&count)
+			return err == nil && count > 0
+		})
+
+		// Asking for the reported active track must reclaim the freed slot from
+		// the restarted abandoned track and succeed on the first ask.
+		sNew := fetch(t, deploy.base, (converted{Link: got.Link}).in(a1Dir+"0.mp4"), nil)
+		if sNew.status != http.StatusOK {
+			t.Fatalf("reported active track a1/0.mp4 returned %d %s, want 200 on first ask", sNew.status, sNew.body)
+		}
+		var runningAudio int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio' AND worker = $1`, workerID).Scan(&runningAudio); err != nil {
+			t.Fatal(err)
+		}
+		if runningAudio > 8 {
+			t.Fatalf("running audio jobs = %d, exceeds audioBound 8", runningAudio)
+		}
+		var endedAt *time.Time
+		if err := conn.QueryRow(context.Background(), `SELECT ended_at FROM playbacks WHERE id = $1::uuid`, got.ID).Scan(&endedAt); err != nil {
+			t.Fatal(err)
+		}
+		if endedAt != nil {
+			t.Fatalf("playback ended unexpectedly at %v", *endedAt)
+		}
+		oldAns := <-oldDone
+		if oldAns.status == http.StatusGone {
+			t.Fatalf("old-track request returned 410 %s on a live playback", oldAns.body)
 		}
 	})
 }
