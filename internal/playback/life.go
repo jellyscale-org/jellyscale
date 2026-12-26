@@ -335,9 +335,10 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	return out, nil
 }
 
-// stopUnselectedAudioTx stops this playback's viewer rows (and cancels any
-// unshared audio jobs) for audio streams other than the newly reported active
-// rendition so an in-session language switch frees its old slot at audioBound.
+// stopUnselectedAudioTx removes this playback's active viewer rows (and cancels
+// any unshared audio jobs) for audio streams other than the newly reported
+// active rendition so an in-session language switch frees its old slot at
+// audioBound while still allowing the live playback to switch back later.
 func (service *Service) stopUnselectedAudioTx(ctx context.Context, tx pgx.Tx, playbackID string, planRaw []byte, activeTrackID, activeRendID string) error {
 	var parsed Plan
 	if err := json.Unmarshal(planRaw, &parsed); err != nil || !parsed.SeparateAudio {
@@ -354,7 +355,7 @@ func (service *Service) stopUnselectedAudioTx(ctx context.Context, tx pgx.Tx, pl
 			continue
 		}
 		stopped[stream.Hash] = true
-		if err := service.Making.StopSpecTx(ctx, tx, playbackID, stream.Hash); err != nil {
+		if err := service.Making.LeaveSpecTx(ctx, tx, playbackID, stream.Hash); err != nil {
 			return err
 		}
 	}
