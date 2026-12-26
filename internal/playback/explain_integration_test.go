@@ -667,6 +667,105 @@ func TestPictureSubtitleInFileSubtitlesMatchesAcrossPlayAndSimulate(t *testing.T
 	}
 }
 
+// device.file.subtitlesByContainer decides in-file vs bitmap-cues/webvtt per
+// container across both Play and Simulate, ignoring flat device.file.subtitles
+// when provided.
+func TestSubtitlesByContainerMatchesAcrossPlayAndSimulate(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	srt := media.Track{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}
+	pgs := media.Track{Index: 3, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"}
+
+	mkvTitle, mkvVersions := seedFilm(t, pool, seededPicture, stereo, srt, pgs)
+	if _, err := pool.Exec(ctx, `UPDATE readings SET container = 'mkv' WHERE id = (SELECT reading_id FROM media_sources WHERE item_id = $1::uuid)`, mkvTitle); err != nil {
+		t.Fatal(err)
+	}
+	tsTitle, tsVersions := seedFilm(t, pool, seededPicture, stereo, srt, pgs)
+	if _, err := pool.Exec(ctx, `UPDATE readings SET container = 'ts' WHERE id = (SELECT reading_id FROM media_sources WHERE item_id = $1::uuid)`, tsTitle); err != nil {
+		t.Fatal(err)
+	}
+
+	device := Device{
+		Delivery: []string{"file"},
+		File: FileCapability{
+			Containers:   []string{"mkv", "ts"},
+			ChoosesAudio: true,
+			Subtitles:    []string{"subrip", "hdmv_pgs_subtitle"},
+			SubtitlesByContainer: map[string][]string{
+				"mkv": {"subrip", "hdmv_pgs_subtitle"},
+				"ts":  {"dvb_subtitle"},
+			},
+		},
+		Video: []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Subtitles: LinkedSubtitles{
+			ExternalText:   []string{"webvtt"},
+			ExternalBitmap: []string{bitmapCuesPNG},
+		},
+	}
+
+	for _, tc := range []struct {
+		name           string
+		title          string
+		versions       []collection.Version
+		pickIndex      int
+		wantDelivery   string
+		wantFileOrder  *int
+		wantExplainSub string
+		wantInPlan     bool
+	}{
+		{"mkv pgs stays in-file", mkvTitle, mkvVersions, 2, "in-file", media.Ptr(1), "", false},
+		{"ts pgs falls back to bitmap-cues", tsTitle, tsVersions, 2, "bitmap-cues", nil, "bitmap-cues", true},
+		{"mkv subrip stays in-file", mkvTitle, mkvVersions, 1, "in-file", media.Ptr(0), "", false},
+		{"ts subrip falls back to webvtt", tsTitle, tsVersions, 1, "webvtt", nil, "webvtt", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			picked := tc.versions[0].Tracks[tc.pickIndex].ID
+			req := Request{TitleID: tc.title, Versions: tc.versions, Device: device, SubtitleTrackID: &picked}
+			started, err := service.Start(ctx, who, req)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			var got TrackSent
+			for _, sub := range started.Subtitles {
+				if sub.TrackID == picked {
+					got = sub
+				}
+			}
+			if got.Delivery != tc.wantDelivery || !reflect.DeepEqual(got.FileOrder, tc.wantFileOrder) {
+				t.Errorf("Start track = %+v, want delivery=%q fileOrder=%v", got, tc.wantDelivery, tc.wantFileOrder)
+			}
+			sim, err := service.Simulate(ctx, req)
+			if err != nil {
+				t.Fatalf("Simulate: %v", err)
+			}
+			if sim.Delivery == nil || sim.Delivery.Subtitle != tc.wantExplainSub {
+				t.Errorf("Simulate delivery.Subtitle = %+v, want %q", sim.Delivery, tc.wantExplainSub)
+			}
+			var rawPlan []byte
+			if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+				t.Fatal(err)
+			}
+			var stored recordedPlan
+			if err := json.Unmarshal(rawPlan, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if _, inPlan := stored.Bitmap[picked]; inPlan != tc.wantInPlan {
+				t.Errorf("stored plan.Bitmap[%s] present=%v, want %v (bitmap=%v)", picked, inPlan, tc.wantInPlan, stored.Bitmap)
+			}
+			if tc.wantDelivery == "in-file" {
+				if _, err := service.bitmapStream(Link{TitleID: tc.title, Plan: stored.Plan}, picked); !errors.Is(err, TrackUnavailable) {
+					t.Errorf("bitmapStream(%s) err = %v, want TrackUnavailable", picked, err)
+				}
+			}
+		})
+	}
+}
+
 // One look lists only the newest ten of a title's Plays, and what a Play kept
 // goes with its playback, a week after it ended.
 func TestKeptExplanationsAreBoundedAndGoWithTheirPlayback(t *testing.T) {

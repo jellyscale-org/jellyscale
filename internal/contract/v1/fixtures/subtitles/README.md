@@ -11,7 +11,7 @@ An app sends `device.subtitles` only when identity lists it, and identity lists 
 What an app that sends it is given:
 
 - `externalText: ["webvtt"]`: a text file beside the film is delivered as WebVTT, at `selected.vtt`.
-- `externalBitmap: ["bitmap-cues-png"]`: a picture subtitle is delivered as `bitmap-cues`, picked or offered, except that on `file` delivery an embedded picture subtitle whose format is listed in `device.file.subtitles` (and not named in `cannotPlay`) stays `in-file` with its `fileOrder`. Its `link` is the manifest, `/subtitles/{trackId}/bitmap/manifest.json`; its window packs are at `/subtitles/{trackId}/bitmap/windows/{window}.pack`, beside it under `bitmap/`.
+- `externalBitmap: ["bitmap-cues-png"]`: a picture subtitle is delivered as `bitmap-cues`, picked or offered, except that on `file` delivery an embedded picture subtitle whose format is listed for the file's container in `device.file.subtitlesByContainer` (or in `device.file.subtitles` when omitted) and not named in `cannotPlay` stays `in-file` with its `fileOrder`. Its `link` is the manifest, `/subtitles/{trackId}/bitmap/manifest.json`; its window packs are at `/subtitles/{trackId}/bitmap/windows/{window}.pack`, beside it under `bitmap/`.
 - A format the app does not list is never delivered to it.
 - A track the app has not picked is never `webvtt`: it has no link or, if it is a picture track and the app listed `bitmap-cues-png`, a `bitmap-cues` link as an offer.
 - Nothing here asks the server to burn a subtitle into the picture.

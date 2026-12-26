@@ -450,7 +450,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if fallback, shown, ok := directPlayWithoutCopy(request, version, each.copy, each.picks); ok {
 					each.refusal, each.cause, each.shown, each.picks = "", cause{}, shown, fallback
 					played, _ := defaultAudio(version)
-					if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.picks.subtitle, played.ID) != "" {
+					if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 						each.offerWebVTT()
 					}
 					if each.refusal == "" {
@@ -594,7 +594,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 			each.copy.Peak.Measured() && spec.CapHolds(request.MaxBitrate, each.copy.Peak.Bps) {
 			each.refusal, each.cause, each.shown, each.picks = "", cause{}, shown, fallback
 			played, _ := defaultAudio(each.version)
-			if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+			if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 				each.offerWebVTT()
 			}
 			return nil
@@ -749,7 +749,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	played, _ := defaultAudio(version)
-	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, picks.subtitle, played.ID) != "" {
+	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, each.copy.Container, picks.subtitle, played.ID) != "" {
 		each.offerWebVTT()
 	}
 	each.shown = shown
@@ -931,7 +931,7 @@ func fallbackToUnhintedDirectPlay(request Request, each *candidate) bool {
 	direct.shown, direct.picks = shown, fallback
 	direct.hintAudio, direct.webVTT, direct.hintWebVTT, direct.hintSubtitle = false, nil, false, false
 	played, _ := defaultAudio(direct.version)
-	if direct.picks.subtitle.ID != "" && unavailableBecause(request.Device, direct.version.ID, direct.picks.subtitle, played.ID) != "" {
+	if direct.picks.subtitle.ID != "" && unavailableBecause(request.Device, direct.version.ID, direct.copy.Container, direct.picks.subtitle, played.ID) != "" {
 		direct.offerWebVTT()
 	}
 	if direct.refusal != "" {
@@ -957,10 +957,10 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		}
 	}
 	plays := fileWhy == ""
-	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.picks.audio, played.ID) == ""
+	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.audio, played.ID) == ""
 	if plays && audioPlayable {
 		each.shown = shown
-		if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+		if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 			each.offerWebVTT()
 		}
 		if request.MaxBitrate == 0 {
@@ -980,7 +980,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 	if converted == nil {
 		if fallback, s, ok := directPlayWithoutCopy(request, each.version, each.copy, each.picks); ok {
 			each.picks, each.shown = fallback, s
-			if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+			if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 				each.offerWebVTT()
 			}
 			if request.MaxBitrate == 0 {
@@ -1677,7 +1677,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
-		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks, chosen.webVTT != nil)
+		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.copy.Container, chosen.picks, chosen.webVTT != nil)
 		markCues(started.Subtitles, chosen.bitmap)
 		started.Rendition = renditionOfStarted(started)
 		return started
@@ -1818,7 +1818,7 @@ func planOf(chosen candidate, started Started) Plan {
 
 // tracksSent lists every track of the version, each as itself: in the file for
 // the player to pick, or unavailable and why. A derived pick follows them.
-func tracksSent(device Device, version collection.Version, picks trackPicks, webVTT bool) (audio, subtitles []TrackSent) {
+func tracksSent(device Device, version collection.Version, container string, picks trackPicks, webVTT bool) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
 	played, _ := defaultAudio(version)
 	order := map[string]int{}
@@ -1829,7 +1829,7 @@ func tracksSent(device Device, version collection.Version, picks trackPicks, web
 			order[track.Kind]++
 			sent.FileOrder = &position
 		}
-		sent.Reason = unavailableBecause(device, version.ID, track, played.ID)
+		sent.Reason = unavailableBecause(device, version.ID, container, track, played.ID)
 		if sent.Reason != "" {
 			sent.Delivery = "unavailable"
 		}
@@ -1856,7 +1856,7 @@ func derivedSent(derived collection.Track) TrackSent {
 }
 
 // unavailableBecause is why the player can't have the track, "" when it can.
-func unavailableBecause(device Device, versionID string, track collection.Track, defaultAudioID string) string {
+func unavailableBecause(device Device, versionID, container string, track collection.Track, defaultAudioID string) string {
 	switch {
 	case track.Derived:
 		// It is read from a picture subtitle, so no file holds it: it is always sent as WebVTT.
@@ -1865,7 +1865,7 @@ func unavailableBecause(device Device, versionID string, track collection.Track,
 		return "not-yet"
 	case device.cannot(versionID, track.ID):
 		return "cannot-play"
-	case track.Kind == "subtitle" && !slices.Contains(device.File.Subtitles, track.Codec):
+	case track.Kind == "subtitle" && !device.showsFileSubtitle(container, track.Codec):
 		return "player-cannot-show"
 	case track.Kind != "audio":
 		return ""
