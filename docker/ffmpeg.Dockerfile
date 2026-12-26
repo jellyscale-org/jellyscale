@@ -6,7 +6,7 @@
 #   test:    adds gcc, curl, docker CLI, git, procps, python3 for integration tests.
 #   browser: adds Node.js and Chromium/Firefox libraries for Playwright tests.
 
-FROM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e AS runtime
+FROM docker.io/library/debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a AS runtime
 LABEL org.opencontainers.image.source="https://github.com/jellyscale-org/jellyscale"
 LABEL org.opencontainers.image.description="Minimal Debian runtime with FFmpeg 9.1, the free VAAPI decode driver, fontconfig, and CA certificates for Jellyscale."
 ENV DEBIAN_FRONTEND=noninteractive
