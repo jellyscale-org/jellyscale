@@ -32,4 +32,12 @@ func TestSameViewerAudioIgnoresSharedJob(t *testing.T) {
 	if sameViewerAudio(shared, queued) {
 		t.Fatal("shared running audio job watched by another viewer must not match replacement waiver")
 	}
+	claimOwn := capJob{Audio: true, Owner: "ps-old", Watched: true, Watchers: []string{"ps-old"}, ViewerKey: "u1:d1"}
+	if !sameViewerAudio(claimOwn, queued) {
+		t.Fatal("at claim, a job watched only by the replaced playback must match replacement waiver")
+	}
+	claimShared := capJob{Audio: true, Owner: "ps-old", Watched: true, Watchers: []string{"ps-old", "ps-third"}, ViewerKey: "u1:d1"}
+	if sameViewerAudio(claimShared, queued) {
+		t.Fatal("at claim, a job watched by a third playback must not match replacement waiver")
+	}
 }

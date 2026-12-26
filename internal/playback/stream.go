@@ -42,12 +42,19 @@ func (service *Service) Playlist(link Link) (string, error) {
 
 // StreamPlaylist is one stream's playlist, cut from the index its playback was
 // planned on.
+func isActiveOrAudioStream(plan Plan, name string, stream PlanStream) bool {
+	if plan.SeparateAudio && stream.Spec.AudioOnly {
+		return true
+	}
+	return name == plan.activeStream()
+}
+
 func (service *Service) StreamPlaylist(ctx context.Context, link Link, name string) (string, error) {
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
 		return "", NotOffered
 	}
-	if name != link.Plan.activeStream() {
+	if !isActiveOrAudioStream(link.Plan, name, stream) {
 		return "", StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
@@ -83,7 +90,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	// A retired rendition stream (after an in-session stream move) answers
 	// stream-moved (409) for every request (media segment, init segment, and
 	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
-	if name != link.Plan.activeStream() {
+	if !isActiveOrAudioStream(link.Plan, name, stream) {
 		return nil, StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
@@ -244,15 +251,65 @@ func (service *Service) streamRetired(ctx context.Context, playbackID, streamNam
 	if err := json.Unmarshal(planRaw, &plan); err != nil {
 		return false, err
 	}
+	if s, ok := plan.Streams[streamName]; ok {
+		return !isActiveOrAudioStream(plan, streamName, s), nil
+	}
 	return plan.activeStream() != streamName, nil
+}
+
+// isActiveAudioStream reports whether streamName is the active audio rendition
+// for a separate-audio playback (falling back to the default plan member when
+// the client has not reported an active rendition yet).
+func (service *Service) isActiveAudioStream(ctx context.Context, link Link, streamName string) bool {
+	if service.Pool == nil || link.PlaybackID == "" {
+		return false
+	}
+	var trackID, rendID *string
+	if err := service.Pool.QueryRow(ctx, `SELECT delivered_audio_track_id, delivered_hls_rendition_id
+		FROM playbacks WHERE id = $1::uuid`, link.PlaybackID).Scan(&trackID, &rendID); err != nil {
+		return false
+	}
+	var t, r string
+	if trackID != nil {
+		t = *trackID
+	}
+	if rendID != nil {
+		r = *rendID
+	}
+	if member, ok := findPlanAudioMember(link.Plan, t, r); ok {
+		return member.Stream == streamName
+	}
+	if member, ok := defaultPlanAudioMember(link.Plan); ok {
+		return member.Stream == streamName
+	}
+	return false
 }
 
 // segmentFailed is what a segment that could not be had means for its playback.
 // What the server cannot make or read for now is waited out within the playback's
-// recovery budget; what no wait will mend ends the playback at once.
+// recovery budget; what no wait will mend ends the playback at once. A failure
+// on a non-active alternate audio rendition fails only that stream so video and
+// the active audio track continue undisturbed.
 func (service *Service) segmentFailed(ctx context.Context, link Link, streamName string, stream PlanStream, ask segmentAsk, err error) error {
 	if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
 		return StreamMoved
+	}
+	if link.Plan.SeparateAudio && stream.Spec.AudioOnly && !service.isActiveAudioStream(ctx, link, streamName) {
+		var failed transcode.FailedError
+		switch {
+		case errors.Is(err, transcode.ErrStopped):
+			return Ended
+		case errors.Is(err, transcode.ErrOtherVersion):
+			slog.Warn("an alternate audio rendition could not start: no worker of its output version", "playback", link.PlaybackID, "stream", streamName, "error", err)
+			return NotOffered
+		case errors.As(err, &failed):
+			slog.Warn("an alternate audio rendition failed; keeping playback alive", "playback", link.PlaybackID, "stream", streamName, "why", failed.Reason)
+			return NotOffered
+		case errors.Is(err, transcode.ErrSuperseded):
+			return service.heldBack(ctx, err)
+		default:
+			return WaitAgain
+		}
 	}
 	var failed transcode.FailedError
 	switch {

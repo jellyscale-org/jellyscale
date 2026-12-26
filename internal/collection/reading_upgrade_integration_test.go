@@ -491,11 +491,11 @@ func TestUpgradeConvertsStoredReadingNamesAndPreservesIdentities(t *testing.T) {
 		var gotTrackList, gotTracks string
 		var gotChapters *string
 		var tracksEqual, chaptersEqual bool
-		// Strip additive audio startMs before comparing against the legacy
+		// Strip additive audio startTicks before comparing against the legacy
 		// migrated snapshot, which predates per-track audio origin probing.
 		err := pool.QueryRow(ctx, `SELECT track_list_id::text, tracks::text, chapters::text,
 				jsonb_set(tracks, '{tracks}', COALESCE((
-					SELECT jsonb_agg(elem - 'startMs' ORDER BY ord)
+					SELECT jsonb_agg(elem - 'startTicks' ORDER BY ord)
 					FROM jsonb_array_elements(tracks->'tracks') WITH ORDINALITY AS t(elem, ord)
 				), '[]'::jsonb)) = $2::jsonb,
 				chapters IS NOT DISTINCT FROM $3::jsonb

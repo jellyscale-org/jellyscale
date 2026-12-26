@@ -73,8 +73,10 @@ func TestAudioCompleteMP4WithDamagedFrameSucceeds(t *testing.T) {
 	if pos <= 0 || size <= 4 || pos+size > len(data) {
 		t.Fatalf("unexpected audio packet bounds pos=%d size=%d len=%d", pos, size, len(data))
 	}
+	// Zeroing the packet triggers "invalid data found when processing input"
+	// during decoding so this test catches any regression of the stderr filter.
 	for i := pos; i < pos+size; i++ {
-		data[i] = 0xFF
+		data[i] = 0x00
 	}
 	if err := os.WriteFile(filmPath, data, 0o644); err != nil {
 		t.Fatal(err)
@@ -200,20 +202,25 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ownRunningHash string
 	for i := range audioBound {
 		a := makeAudio(fmt.Sprintf("s%d", i), 1)
 		raw, _ := json.Marshal(a)
 		owner := fmt.Sprintf("ps-other-%d", i)
+		userID := fmt.Sprintf("00000000-0000-0000-0000-%012d", 100+i)
 		if i == 0 {
 			owner = "ps-old"
-			ownRunningHash = a.Hash()
+			userID = "00000000-0000-0000-0000-000000000001"
 		}
-		r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
-			VALUES ($1, $2, $3, 0, 0, $4, 'running', 'w1', now() + interval '1 hour', $5, $6, $7, 'audio')`,
-			a.Hash(), raw, owner, playback.OutputVersion, a.Cost(), memNeed, scratchNeed)
+		var jid int64
+		if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+			VALUES ($1, $2, $3, 0, 0, $4, 'running', 'w1', now() + interval '1 hour', $5, $6, $7, 'audio') RETURNING id`,
+			a.Hash(), raw, owner, playback.OutputVersion, a.Cost(), memNeed, scratchNeed).Scan(&jid); err != nil {
+			t.Fatal(err)
+		}
+		r.exec(t, `INSERT INTO transcode_viewers (spec_hash, play_session_id, user_id, device_id, item_id, job_id, last_seen_at)
+			VALUES ($1, $2, $3::uuid, $2, 'item1', $4, now())`,
+			a.Hash(), owner, userID, jid)
 	}
-	_ = ownRunningHash
 
 	// Unrelated viewer is blocked by audioBound.
 	freshSpec := makeAudio("fresh", 1)
@@ -226,7 +233,9 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 		t.Fatalf("unrelated LookAt at audioBound = %+v, want %s", adm, playback.NoWorkerWithFreeCores)
 	}
 
-	// Replacement viewer replacing ps-old (which owns s0) IS admitted and claimed.
+	// Replacement viewer replacing ps-old (whose live viewer row watches s0)
+	// IS admitted and claimed while ps-old's viewer row is still active, and
+	// claiming cancels s0 so running audio does not exceed audioBound.
 	replSpec := makeAudio("repl", 2)
 	var replID int64
 	adms, err := jobs.ReserveBatch(ctx, []Reservation{{
@@ -249,5 +258,122 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 	got, ok, err := w.claim(ctx)
 	if err != nil || !ok || got.ID != replID {
 		t.Fatalf("replacement claim at audioBound = (%+v, %v, %v), want job %d", got, ok, err, replID)
+	}
+	var runningAudio int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio' AND worker = 'w1'`).Scan(&runningAudio); err != nil {
+		t.Fatal(err)
+	}
+	if runningAudio > audioBound {
+		t.Fatalf("running audio after replacement claim = %d, exceeds audioBound %d", runningAudio, audioBound)
+	}
+	var oldState string
+	if err := r.pool.QueryRow(ctx, `SELECT state FROM transcode_jobs WHERE owner = 'ps-old' AND kind = 'audio'`).Scan(&oldState); err != nil {
+		t.Fatal(err)
+	}
+	if oldState != "cancelled" {
+		t.Fatalf("replaced audio job state = %q, want cancelled", oldState)
+	}
+}
+
+// ReserveBatch must count an inserted video job once (not twice) and roll back
+// cleanly when the second reservation in the batch is refused.
+func TestReserveBatchCountsOnceAndRollsBackSecondFailure(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	// Sized above 1× (1.40 + 0.05 = 1.45) and strictly below 2× (2.85) so
+	// double-counting the first job causes the second to fail.
+	r.addBudgetNode(t, "w1", 2.0, 8*playback.GiB, 8*playback.GiB)
+	r.exec(t, "UPDATE transcode_nodes SET start_cores = 2.0 WHERE id = 'w1'")
+	jobs := r.jobs(t)
+
+	video := playback.Spec{
+		Item: "itemb", Source: "srcb", ETag: "etagb",
+		AudioIndex: -1, Level: 41, Width: 1280, Height: 720, VideoBitrate: 4_000_000,
+	}
+	audio := playback.Spec{
+		Item: "itemb", Source: "srcb", ETag: "etagb",
+		AudioIndex: 1, AudioBitrate: 128_000, AudioEncode: "aac", AudioEncodeChannels: 2, AudioOnly: true,
+	}
+	viewer := Viewer{PlaySessionID: "ps-batch-ok", UserID: "00000000-0000-0000-0000-000000000001", DeviceID: "ps-batch-ok", Item: "itemb"}
+	adms, err := jobs.ReserveBatch(ctx, []Reservation{
+		{Spec: video, Start: 0, Segments: 4, Viewer: viewer, UserID: viewer.UserID, GraceUntil: time.Now().Add(time.Second)},
+		{Spec: audio, Start: 0, Segments: 4, Viewer: viewer, UserID: viewer.UserID, GraceUntil: time.Now().Add(time.Second)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adms[0].Reason != "" || adms[1].Reason != "" {
+		t.Fatalf("ReserveBatch on 2.0-core worker refused: %+v", adms)
+	}
+
+	// Now fill all audioBound slots so the second reservation (audio) fails
+	// while the first (video) would fit; verify zero orphan rows remain.
+	memNeed, scratchNeed, _ := audio.Price()
+	for i := range audioBound {
+		a := audio
+		a.Source = fmt.Sprintf("fill-%d", i)
+		raw, _ := json.Marshal(a)
+		r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+			VALUES ($1, $2, $3, 0, 0, $4, 'running', 'w1', now() + interval '1 hour', $5, $6, $7, 'audio')`,
+			a.Hash(), raw, fmt.Sprintf("ps-fill-%d", i), playback.OutputVersion, a.Cost(), memNeed, scratchNeed)
+	}
+	r.exec(t, "DELETE FROM transcode_jobs WHERE owner = 'ps-batch-ok'")
+	r.exec(t, "DELETE FROM transcode_viewers WHERE play_session_id = 'ps-batch-ok'")
+	video2 := video
+	video2.Source = "srcb2"
+	audio2 := audio
+	audio2.Source = "srcb2"
+	viewer2 := Viewer{PlaySessionID: "ps-batch-fail", UserID: "00000000-0000-0000-0000-000000000002", DeviceID: "ps-batch-fail", Item: "itemb"}
+	adms, err = jobs.ReserveBatch(ctx, []Reservation{
+		{Spec: video2, Start: 0, Segments: 4, Viewer: viewer2, UserID: viewer2.UserID, GraceUntil: time.Now().Add(time.Second)},
+		{Spec: audio2, Start: 0, Segments: 4, Viewer: viewer2, UserID: viewer2.UserID, GraceUntil: time.Now().Add(time.Second)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adms[1].Reason == "" {
+		t.Fatalf("expected second reservation to be refused at audioBound, got %+v", adms)
+	}
+	var orphans int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs WHERE owner = 'ps-batch-fail'`).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 {
+		t.Fatalf("failed batch left %d orphan job rows", orphans)
+	}
+}
+
+// Verify readCapacity marks a job as Own when the replaced session only watches
+// it via transcode_viewers (not as job owner).
+func TestReadCapacityMarksReplacedViewerJobOwn(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 4*playback.GiB, 4*playback.GiB)
+	a := playback.Spec{
+		Item: "itemv", Source: "srcv", ETag: "etagv",
+		AudioIndex: 1, AudioBitrate: 128_000, AudioEncode: "aac", AudioEncodeChannels: 2, AudioOnly: true,
+	}
+	raw, _ := json.Marshal(a)
+	memNeed, scratchNeed, _ := a.Price()
+	var jid int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+		VALUES ($1, $2, 'ps-original-owner', 0, 0, $3, 'running', 'w1', now() + interval '1 hour', $4, $5, $6, 'audio') RETURNING id`,
+		a.Hash(), raw, playback.OutputVersion, a.Cost(), memNeed, scratchNeed).Scan(&jid); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `INSERT INTO transcode_viewers (spec_hash, play_session_id, user_id, device_id, item_id, job_id, last_seen_at)
+		VALUES ($1, 'ps-replacing-target', '00000000-0000-0000-0000-000000000001'::uuid, 'dev1', 'itemv', $2, now())`,
+		a.Hash(), jid)
+	_, jobs, err := readCapacity(ctx, r.pool, capQuery{
+		Filter:         "true",
+		Queue:          time.Minute,
+		Reserve:        time.Minute,
+		ReplaceSession: "ps-replacing-target",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || !jobs[0].Own {
+		t.Fatalf("expected watched job to be marked Own for ReplaceSession, got %+v", jobs)
 	}
 }

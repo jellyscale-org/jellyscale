@@ -509,7 +509,23 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 	if converted.onDemand != nil {
 		candidate = converted.onDemand
 	}
-	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
+	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) {
+		adm, err := ask(candidate)
+		if err != nil || adm.Reason == "" || candidate.separate == nil {
+			return adm, err
+		}
+		// Declaring separateAudio permits separate delivery without requiring it:
+		// when only the separate batch is refused (for example at the audio bound
+		// or on a tight worker), serve combined delivery instead.
+		combined := *candidate
+		combined.separate = nil
+		combined.combinedReason = "separate-admission-refused"
+		combAdm, combErr := ask(&combined)
+		if combErr == nil && combAdm.Reason == "" {
+			return combAdm, nil
+		}
+		return adm, err
+	})
 	if err != nil {
 		return "", "", cause{}, nil, false, err
 	}
