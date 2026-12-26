@@ -31,6 +31,13 @@ var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 // (ConversionStopped while its conversion is falling behind real time) and
 // DeliveryRevision (positive while delivered playback differs from Play's plan).
 func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) (ReportNotice, error) {
+	return service.ReportAudio(ctx, deviceID, playbackID, positionMs, paused, "", "")
+}
+
+// ReportAudio is Report with the client's currently active audio track and
+// STABLE-RENDITION-ID for separate video and audio delivery. Both are treated
+// as current state; unknown values are ignored and never end playback.
+func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool, audioTrackID, hlsRenditionID string) (ReportNotice, error) {
 	if !idShape.MatchString(playbackID) {
 		return ReportNotice{}, Ended
 	}
@@ -40,7 +47,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	var out reportOutcome
 	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var reportErr error
-		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, joinCheck)
+		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, audioTrackID, hlsRenditionID, joinCheck)
 		return reportErr
 	})
 	if err != nil {
@@ -62,7 +69,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 			var reportErr error
-			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, decision)
+			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, audioTrackID, hlsRenditionID, decision)
 			return reportErr
 		})
 		if err != nil {
@@ -125,7 +132,7 @@ type reportOutcome struct {
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, decision joinDecision) (reportOutcome, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, audioTrackID, hlsRenditionID string, decision joinDecision) (reportOutcome, error) {
 	var out reportOutcome
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
 		return out, err
@@ -140,6 +147,8 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var length *int64
 	var neverMoved, wasLive bool
 	var plan []byte
+	var deliveredRaw []byte
+	var prevAudioTrack, prevHLSRend *string
 	var spanBefore spanColumns
 	var behindWarned *time.Time
 	var held, wasPaused bool
@@ -151,12 +160,12 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan,
 			made_ms, made_at, recovery_ms, recovery_at, spent_ms, spent_at, behind_warned_at,
 			COALESCE(held_at > reported_at, false), reported_at, paused, incident_used_ms, incident_at, incident_count, healthy_since, healthy_from_ms,
-			delivery_revision
+			delivery_revision, delivered_how, delivered_audio_track_id, delivered_hls_rendition_id
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
 		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan,
 		&spanBefore.madeMs, &spanBefore.madeAt, &spanBefore.recoveryMs, &spanBefore.recoveryAt, &spanBefore.spentMs, &spanBefore.spentAt, &behindWarned, &held,
 		&reportedAt, &wasPaused, &incidentBefore.usedMs, &incidentBefore.at, &incidentBefore.count, &incidentBefore.healthy, &incidentBefore.fromMs,
-		&deliveryRevision)
+		&deliveryRevision, &deliveredRaw, &prevAudioTrack, &prevHLSRend)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -196,6 +205,21 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	}
 	moved := acts && (far || finishesNow(move, lastMoved-fileStart, neverMoved))
 
+	var activeAudioTrack, activeHLSRend string
+	if prevAudioTrack != nil {
+		activeAudioTrack = *prevAudioTrack
+	}
+	if prevHLSRend != nil {
+		activeHLSRend = *prevHLSRend
+	}
+	var updatedHow []byte
+	audioChanged := false
+	if wasLive && (audioTrackID != "" || hlsRenditionID != "") {
+		if trackID, rendID, nextHow, changed := applyReportedAudio(plan, deliveredRaw, activeAudioTrack, activeHLSRend, audioTrackID, hlsRenditionID); changed {
+			activeAudioTrack, activeHLSRend, updatedHow, audioChanged = trackID, rendID, nextHow, true
+		}
+	}
+
 	var sample madeSample
 	var nearing, fellBehind bool
 	incidentNow := incidentBefore.incident()
@@ -203,7 +227,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		// A playback that waits out an incident is judged as a paused one: film that
 		// is not made while no machine answers is the incident's, and the budget, not
 		// the fall behind, says how long it is waited for.
-		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused || incidentNow.open(clock), clock, spanBefore.span())
+		sample, fellBehind = service.fallBehindForAudio(ctx, tx, plan, activeAudioTrack, activeHLSRend, positionMs, lastReported, paused || incidentNow.open(clock), clock, spanBefore.span())
 		sample.held = held
 		switch {
 		case fellBehind && decision == joinCheck:
@@ -241,6 +265,10 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var because string
 	written := sample.span.columns()
 	incidentWritten := incidentNow.columns()
+	var writeAudioTrack, writeHLSRend *string
+	if audioChanged {
+		writeAudioTrack, writeHLSRend = &activeAudioTrack, &activeHLSRend
+	}
 	// moved_at is taken at the row write, after the row lock: a move that
 	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
@@ -260,6 +288,10 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			incident_count = CASE WHEN `+liveAtSQL(9, 8)+` THEN $19::integer ELSE incident_count END,
 			healthy_since = CASE WHEN `+liveAtSQL(9, 8)+` THEN $17::timestamptz ELSE healthy_since END,
 			healthy_from_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $18::bigint ELSE healthy_from_ms END,
+			delivery_revision = CASE WHEN `+liveAtSQL(9, 8)+` AND $20 THEN delivery_revision + 1 ELSE delivery_revision END,
+			delivered_how = CASE WHEN `+liveAtSQL(9, 8)+` AND $20 THEN $21::jsonb ELSE delivered_how END,
+			delivered_audio_track_id = CASE WHEN `+liveAtSQL(9, 8)+` AND $20 THEN $22 ELSE delivered_audio_track_id END,
+			delivered_hls_rendition_id = CASE WHEN `+liveAtSQL(9, 8)+` AND $20 THEN $23 ELSE delivered_hls_rendition_id END,
 			ended_because = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN '`+string(ConversionStopped)+`'
 				WHEN `+liveAtSQL(9, 8)+` THEN NULL
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
@@ -267,10 +299,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 				WHEN `+liveAtSQL(9, 8)+` THEN NULL
 				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
-		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
+		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at, delivery_revision`,
 		playbackID, positionMs, moved, written.madeMs, written.madeAt, sample.write, fellBehind, service.silenceMs(), clock, paused,
 		written.recoveryMs, written.recoveryAt, written.spentMs, written.spentAt,
-		incidentWritten.usedMs, incidentWritten.at, incidentWritten.healthy, incidentWritten.fromMs, incidentWritten.count).Scan(&live, &because, &move.At)
+		incidentWritten.usedMs, incidentWritten.at, incidentWritten.healthy, incidentWritten.fromMs, incidentWritten.count,
+		audioChanged, updatedHow, writeAudioTrack, writeHLSRend).Scan(&live, &because, &move.At, &deliveryRevision)
 	if err != nil {
 		return out, err
 	}

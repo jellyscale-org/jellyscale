@@ -477,7 +477,9 @@ func readCapacity(ctx context.Context, q interface {
 	reserve := orDefault(c.Reserve, reserveTimeout)
 	rows, err := q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
 			(owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4)
-				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND spec_hash = $9))
+				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND spec_hash = $9)
+						OR EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = transcode_jobs.spec_hash AND NOT v.stopped
+							AND v.last_seen_at > now() - make_interval(secs => $5) AND v.play_session_id = $8))
 					AND NOT EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 						AND w.last_seen_at > now() - make_interval(secs => $5) AND w.play_session_id <> $8))),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, spec,
@@ -838,11 +840,11 @@ func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
 	return l.checkRoomWith(worker, r, job, true)
 }
 
-// sameViewerAudio reports whether running is an independent audio job belonging
-// to the same viewer as queued, so a replacement video waiver at claim ignores
-// it just as admission's viewerJobs filter does.
+// sameViewerAudio reports whether running is an unshared independent audio job
+// belonging to the same viewer as queued, so a replacement waiver at claim
+// ignores it just as admission's viewerJobs filter does.
 func sameViewerAudio(running, queued capJob) bool {
-	if !running.Audio {
+	if !running.Audio || running.Watched {
 		return false
 	}
 	if running.Owner != "" && (running.Owner == queued.Owner || (queued.Replaces != "" && running.Owner == queued.Replaces)) {

@@ -520,7 +520,7 @@ func ensureVerdictError(verdict Admission, lockless int) error {
 // translated Admission verdict. rehearseRestart applies the restart GPU price
 // to tone-map rehearsal checks (true for Play, looks, and expired-reservation
 // re-admission; false for early starts).
-func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob, replace *Replacement, rehearseRestart bool) (verdict Admission, nodes []capNode, usedBasis bool, lockless int, err error) {
+func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob, replace *Replacement, rehearseRestart bool, extra ...capJob) (verdict Admission, nodes []capNode, usedBasis bool, lockless int, err error) {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
@@ -560,6 +560,9 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		if err != nil {
 			return verdict, nil, false, 0, err
 		}
+		if len(extra) > 0 {
+			jobs = append(jobs, extra...)
+		}
 		judged, usedBasis = judgeReplacementAt(nodes, jobs, job, basis, rehearseRestart)
 		judged = j.applySlow(ctx, tx, hash, judged)
 	}
@@ -591,191 +594,273 @@ func recordViewer(ctx context.Context, tx pgx.Tx, v Viewer, hash string, jobID i
 // arrives, kept alive by WatchFirst and live Reports, cancelled on End, or
 // expired after ReserveTimeout if abandoned.
 func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx.Tx, admission Admission) error) (admission Admission, err error) {
-	queue, reserve, hash := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout), req.Spec.Hash()
-	job, admission := priceCapJob(req.Spec, req.Start)
-	if admission.Reason != "" {
-		return admission, nil
-	}
-	raw, err := json.Marshal(req.Spec)
+	admissions, err := j.ReserveBatch(ctx, []Reservation{req}, func(tx pgx.Tx, all []Admission) error {
+		if onAdmit == nil {
+			return nil
+		}
+		return onAdmit(tx, all[0])
+	})
 	if err != nil {
-		return admission, err
+		return Admission{}, err
 	}
+	return admissions[0], nil
+}
+
+// ReserveBatch atomically admits and reserves every spec in reqs (for example
+// a separate video stream and its selected audio stream) under one placement
+// lock and one transaction alongside onAdmit. Subsequent specs see the room
+// already claimed by earlier specs in the same batch, and any refusal or
+// onAdmit error rolls back the entire batch leaving zero orphaned reservations.
+// When a spec is refused, the returned slice has that refusal at its index.
+func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit func(tx pgx.Tx, admissions []Admission) error) ([]Admission, error) {
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
+	type preparedReq struct {
+		req  Reservation
+		hash string
+		job  capJob
+		raw  []byte
+	}
+	prepared := make([]preparedReq, len(reqs))
+	admissions := make([]Admission, len(reqs))
+	hashes := make([]string, 0, len(reqs))
+	for i, req := range reqs {
+		hash := req.Spec.Hash()
+		job, adm := priceCapJob(req.Spec, req.Start)
+		admissions[i] = adm
+		if adm.Reason != "" {
+			return admissions, nil
+		}
+		raw, err := json.Marshal(req.Spec)
+		if err != nil {
+			return nil, err
+		}
+		prepared[i] = preparedReq{req: req, hash: hash, job: job, raw: raw}
+		if !slices.Contains(hashes, hash) {
+			hashes = append(hashes, hash)
+		}
+	}
+	slices.Sort(hashes)
 	if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
-		return admission, err
+		return nil, err
 	}
-	deadline := req.GraceUntil
+	var deadline time.Time
+	for _, req := range reqs {
+		if !req.GraceUntil.IsZero() && (deadline.IsZero() || req.GraceUntil.Before(deadline)) {
+			deadline = req.GraceUntil
+		}
+	}
 	if deadline.IsZero() {
 		deadline = time.Now().Add(liveTiming("grace"))
 	}
 	for {
 		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
-			return admission, err
+			return nil, err
 		}
-		// Acquire the same locks in the same order as ensureVersion and tryHelper
-		// so concurrent admissions and job insertions cannot spend the same room.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
+		// Acquire the helpers lock then every unique spec hash lock in sorted
+		// order so concurrent batches and helpers cannot deadlock or double-spend.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0))"); err != nil {
 			tx.Rollback(ctx) //nolint:errcheck
-			return admission, err
+			return nil, err
 		}
-		liveID, liveStart, liveAdmitted, live, err := liveJobAtInfo(ctx, tx, hash, req.Start, queue, reserve)
-		if err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return admission, err
-		}
-		if live {
-			delivery := DeliveryInProgress
-			if req.Segments > 0 {
-				if end, made, err := madeRun(ctx, tx, hash, max(req.Start, 0)); err != nil {
-					tx.Rollback(ctx) //nolint:errcheck
-					return admission, err
-				} else if made && end >= req.Segments {
-					delivery = DeliveryMade
-				}
-			}
-			// Joining an unfetched reserved job refreshes its reservation window
-			// so the joining viewer gets the full reserveTimeout before its first
-			// media request arrives.
-			if _, err := tx.Exec(ctx, `UPDATE transcode_jobs SET created_at = now() WHERE id = $1 AND state = 'queued' AND reserved`, liveID); err != nil {
+		for _, hash := range hashes {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
+				return nil, err
 			}
-			nodes, err := readNodes(ctx, tx, capQuery{Filter: "NOT locked OR " + lockHeld("id"), OutputVersion: playback.OutputVersion})
+		}
+		alreadyReplacedCache := map[string]bool{}
+		batchAdmissions := make([]Admission, len(prepared))
+		var placed []capJob
+		type usedLog struct {
+			hash, playback, replaces string
+			judged                   Admission
+		}
+		var logged []usedLog
+		retryLockless := false
+		for i, item := range prepared {
+			req, hash, job := item.req, item.hash, item.job
+			var adm Admission
+			liveID, liveStart, liveAdmitted, live, err := liveJobAtInfo(ctx, tx, hash, req.Start, queue, reserve)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
+				return nil, err
 			}
-			joined := job
-			joined.Start = liveStart
-			joined.Admitted = liveAdmitted
-			admission.Admitted = effectiveAdmittedBasis(nodes, joined)
-			admission.Delivery = delivery
-			admission.JobID = liveID
-			if err := recordViewer(ctx, tx, req.Viewer, hash, liveID, req.Start); err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-			if onAdmit != nil {
-				if err := onAdmit(tx, admission); err != nil {
+			if live {
+				delivery := DeliveryInProgress
+				if req.Segments > 0 {
+					if end, made, err := madeRun(ctx, tx, hash, max(req.Start, 0)); err != nil {
+						tx.Rollback(ctx) //nolint:errcheck
+						return nil, err
+					} else if made && end >= req.Segments {
+						delivery = DeliveryMade
+					}
+				}
+				// Joining an unfetched reserved job refreshes its reservation window
+				// so the joining viewer gets the full reserveTimeout before its first
+				// media request arrives.
+				if _, err := tx.Exec(ctx, `UPDATE transcode_jobs SET created_at = now() WHERE id = $1 AND state = 'queued' AND reserved`, liveID); err != nil {
 					tx.Rollback(ctx) //nolint:errcheck
-					return admission, err
+					return nil, err
+				}
+				nodes, err := readNodes(ctx, tx, capQuery{Filter: "NOT locked OR " + lockHeld("id"), OutputVersion: playback.OutputVersion})
+				if err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+				joined := job
+				joined.Start = liveStart
+				joined.Admitted = liveAdmitted
+				adm.Admitted = effectiveAdmittedBasis(nodes, joined)
+				adm.Delivery = delivery
+				adm.JobID = liveID
+				if err := recordViewer(ctx, tx, req.Viewer, hash, liveID, req.Start); err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+				batchAdmissions[i] = adm
+				continue
+			}
+			effectiveReplace := req.Replacement
+			if effectiveReplace != nil && effectiveReplace.PlaySessionID != "" {
+				// A replaced playback's room may be consumed at most once while an
+				// earlier committed replacement of it is still live.
+				alreadyReplaced, checked := alreadyReplacedCache[effectiveReplace.PlaySessionID]
+				if !checked {
+					if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
+						WHERE replaces = $1
+							AND `+liveJobSQL("", "$2", "$3")+`)`,
+						effectiveReplace.PlaySessionID, queue.Seconds(), reserve.Seconds()).Scan(&alreadyReplaced); err != nil {
+						tx.Rollback(ctx) //nolint:errcheck
+						return nil, err
+					}
+					alreadyReplacedCache[effectiveReplace.PlaySessionID] = alreadyReplaced
+				}
+				if alreadyReplaced {
+					effectiveReplace = nil
 				}
 			}
-			if err := tx.Commit(ctx); err != nil {
-				return admission, err
+			if effectiveReplace != nil && effectiveReplace.SpecHash != "" && effectiveReplace.PlaySessionID != "" {
+				// When another live viewer is watching the replaced spec, ending this
+				// playback releases zero capacity, so judge it as a fresh Play.
+				var sharedWithOther bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_viewers
+					WHERE spec_hash = $1 AND NOT stopped
+						AND last_seen_at > now() - make_interval(secs => $2)
+						AND play_session_id <> $3)`,
+					effectiveReplace.SpecHash, defaultIdle.Seconds(), effectiveReplace.PlaySessionID).Scan(&sharedWithOther); err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+				if sharedWithOther {
+					effectiveReplace = nil
+				}
 			}
-			return admission, nil
-		}
-		effectiveReplace := req.Replacement
-		if effectiveReplace != nil && effectiveReplace.PlaySessionID != "" {
-			// A replaced playback's room may be consumed at most once while an
-			// earlier replacement of it is still live.
-			var alreadyReplaced bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
-				WHERE replaces = $1
-					AND `+liveJobSQL("", "$2", "$3")+`)`,
-				effectiveReplace.PlaySessionID, queue.Seconds(), reserve.Seconds()).Scan(&alreadyReplaced); err != nil {
+			judged, nodes, usedBasis, lockless, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true, placed...)
+			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
+				return nil, err
 			}
-			if alreadyReplaced {
-				effectiveReplace = nil
+			if waitsForLockless(judged.Reason) && lockless > 0 && time.Now().Before(deadline) {
+				retryLockless = true
+				break
 			}
-		}
-		if effectiveReplace != nil && effectiveReplace.SpecHash != "" && effectiveReplace.PlaySessionID != "" {
-			// When another live viewer is watching the replaced spec, ending this
-			// playback releases zero capacity, so judge it as a fresh Play.
-			var sharedWithOther bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_viewers
-				WHERE spec_hash = $1 AND NOT stopped
-					AND last_seen_at > now() - make_interval(secs => $2)
-					AND play_session_id <> $3)`,
-				effectiveReplace.SpecHash, defaultIdle.Seconds(), effectiveReplace.PlaySessionID).Scan(&sharedWithOther); err != nil {
+			judged, err = j.finalizeAdmission(ctx, tx, hash, playback.OutputVersion, queue, job, judged)
+			if err != nil || judged.Reason != "" {
 				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
+				batchAdmissions[i] = judged
+				return batchAdmissions, err
 			}
-			if sharedWithOther {
-				effectiveReplace = nil
+			admittedJob := job
+			replacesSession := ""
+			if effectiveReplace != nil {
+				replacesSession = effectiveReplace.PlaySessionID
 			}
+			if usedBasis && effectiveReplace != nil {
+				admittedJob.Admitted = effectiveReplace.Admitted
+			}
+			judged.Admitted = effectiveAdmittedBasis(nodes, admittedJob)
+			var rowAdmitted *string
+			if usedBasis {
+				if rowAdmitted, err = marshalAdmittedBasis(judged.Admitted); err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+			}
+			alreadyMade := false
+			if req.Segments > 0 {
+				end, made, err := madeRun(ctx, tx, hash, max(req.Start, 0))
+				if err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+				alreadyMade = made && end >= req.Segments
+			}
+			if alreadyMade {
+				judged.Delivery = DeliveryMade
+			} else {
+				startSeg := max(req.Start, 0)
+				var jobID int64
+				err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved, admitted, replaces, kind)
+					VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true, $9::jsonb, $10, $11) RETURNING id`,
+					hash, item.raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch, rowAdmitted, replacesSession, jobKindOf(req.Spec)).Scan(&jobID)
+				if err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+				if err := recordViewer(ctx, tx, req.Viewer, hash, jobID, -1); err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return nil, err
+				}
+				judged.Delivery = DeliveryNew
+				judged.JobID = jobID
+				placedJob := admittedJob
+				placedJob.ID = jobID
+				placedJob.Owner = req.Viewer.PlaySessionID
+				placedJob.Replaces = replacesSession
+				placedJob.Reserved = true
+				if judged.How == AdmittedShared && len(judged.Workers) >= 2 {
+					share, helper := sharedPair(placedJob)
+					share.Worker = judged.Workers[0]
+					helper.Worker = judged.Workers[1]
+					placed = append(placed, share, helper)
+				} else if len(judged.Workers) >= 1 {
+					placedJob.Worker = judged.Workers[0]
+					placed = append(placed, placedJob)
+				}
+			}
+			if usedBasis && effectiveReplace != nil {
+				logged = append(logged, usedLog{hash: hash, playback: req.Viewer.PlaySessionID, replaces: replacesSession, judged: judged})
+			}
+			batchAdmissions[i] = judged
 		}
-		judged, nodes, usedBasis, lockless, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job, effectiveReplace, true)
-		if err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return admission, err
-		}
-		if waitsForLockless(judged.Reason) && lockless > 0 && time.Now().Before(deadline) {
+		if retryLockless {
 			tx.Rollback(ctx) //nolint:errcheck
 			select {
 			case <-ctx.Done():
-				return admission, fmt.Errorf("%w: %w", ErrLockWaitExpired, ctx.Err())
+				return nil, fmt.Errorf("%w: %w", ErrLockWaitExpired, ctx.Err())
 			case <-time.After(liveTiming("refusalPoll")):
 			}
 			continue
 		}
-		judged, err = j.finalizeAdmission(ctx, tx, hash, playback.OutputVersion, queue, job, judged)
-		if err != nil || judged.Reason != "" {
-			tx.Rollback(ctx) //nolint:errcheck
-			return judged, err
-		}
-		admittedJob := job
-		replacesSession := ""
-		if effectiveReplace != nil {
-			replacesSession = effectiveReplace.PlaySessionID
-		}
-		if usedBasis && effectiveReplace != nil {
-			admittedJob.Admitted = effectiveReplace.Admitted
-		}
-		judged.Admitted = effectiveAdmittedBasis(nodes, admittedJob)
-		var rowAdmitted *string
-		if usedBasis {
-			if rowAdmitted, err = marshalAdmittedBasis(judged.Admitted); err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-		}
-		alreadyMade := false
-		if req.Segments > 0 {
-			end, made, err := madeRun(ctx, tx, hash, max(req.Start, 0))
-			if err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-			alreadyMade = made && end >= req.Segments
-		}
-		if alreadyMade {
-			judged.Delivery = DeliveryMade
-		} else {
-			startSeg := max(req.Start, 0)
-			var jobID int64
-			err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved, admitted, replaces, kind)
-				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true, $9::jsonb, $10, $11) RETURNING id`,
-				hash, raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch, rowAdmitted, replacesSession, jobKindOf(req.Spec)).Scan(&jobID)
-			if err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-			if err := recordViewer(ctx, tx, req.Viewer, hash, jobID, -1); err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-			judged.Delivery = DeliveryNew
-			judged.JobID = jobID
-		}
 		if onAdmit != nil {
-			if err := onAdmit(tx, judged); err != nil {
+			if err := onAdmit(tx, batchAdmissions); err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
+				return nil, err
 			}
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return admission, err
+			return nil, err
 		}
-		if usedBasis && effectiveReplace != nil {
+		for _, entry := range logged {
 			j.log().Info("a replacement conversion was admitted on its unchanged-worker baseline",
-				"spec", hash, "playback", req.Viewer.PlaySessionID, "replaces", replacesSession,
-				"how", judged.How, "cost", judged.Cost, "learned", judged.Machines, "applied", judged.Capacities)
+				"spec", entry.hash, "playback", entry.playback, "replaces", entry.replaces,
+				"how", entry.judged.How, "cost", entry.judged.Cost, "learned", entry.judged.Machines, "applied", entry.judged.Capacities)
 		}
-		return judged, nil
+		return batchAdmissions, nil
 	}
 }
 
@@ -789,26 +874,71 @@ func AdmissionGrace() time.Duration { return liveTiming("grace") }
 // Only workers forget dead workers (lookForTheDead): a replica holds no
 // liveness lock, so it counts a worker only while its lock is held.
 func (j *Jobs) LookAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
-	queue, reserve, hash := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout), spec.Hash()
-	job, admission := priceCapJob(spec, start)
-	if admission.Reason != "" {
-		return admission, nil
+	all, err := j.LookAtBatch(ctx, []Reservation{{Spec: spec, Start: start, UserID: userID, DeviceID: deviceID}})
+	if err != nil {
+		return Admission{}, err
+	}
+	return all[0], nil
+}
+
+// LookAtBatch reports ReserveBatch's admission verdict across reqs in one
+// read-only snapshot without locking, writing, expiring stale jobs, or waiting.
+func (j *Jobs) LookAtBatch(ctx context.Context, reqs []Reservation) ([]Admission, error) {
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
+	admissions := make([]Admission, len(reqs))
+	jobs := make([]capJob, len(reqs))
+	hashes := make([]string, len(reqs))
+	for i, req := range reqs {
+		hashes[i] = req.Spec.Hash()
+		job, adm := priceCapJob(req.Spec, req.Start)
+		admissions[i] = adm
+		jobs[i] = job
+		if adm.Reason != "" {
+			return admissions, nil
+		}
 	}
 	// One snapshot for the live-job check, worker count, capacity, store
 	// agreement, and joining check.
 	tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return admission, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
-	if _, live, err := liveJobAtID(ctx, tx, hash, start, queue, reserve); err != nil || live {
-		return admission, err // A live job is joined, whatever failed before.
+	var placed []capJob
+	for i, req := range reqs {
+		if _, live, err := liveJobAtID(ctx, tx, hashes[i], req.Start, queue, reserve); err != nil {
+			return nil, err
+		} else if live {
+			continue
+		}
+		verdict, _, _, _, err := j.judgeInTx(ctx, tx, hashes[i], playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, jobs[i], nil, true, placed...)
+		if err != nil {
+			return nil, err
+		}
+		verdict, err = j.finalizeAdmission(ctx, tx, hashes[i], playback.OutputVersion, queue, jobs[i], verdict)
+		if err != nil {
+			return nil, err
+		}
+		admissions[i] = verdict
+		if verdict.Reason != "" {
+			return admissions, nil
+		}
+		placedJob := jobs[i]
+		placedJob.Reserved = true
+		if verdict.How == AdmittedShared && len(verdict.Workers) >= 2 {
+			share, helper := sharedPair(placedJob)
+			share.Worker = verdict.Workers[0]
+			helper.Worker = verdict.Workers[1]
+			placed = append(placed, share, helper)
+		} else if len(verdict.Workers) >= 1 {
+			placedJob.Worker = verdict.Workers[0]
+			placed = append(placed, placedJob)
+		}
 	}
-	verdict, _, _, _, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job, nil, true)
-	if err != nil {
-		return admission, err
-	}
-	return j.finalizeAdmission(ctx, tx, hash, playback.OutputVersion, queue, job, verdict)
+	return admissions, nil
 }
 
 // Stop ends a user's viewing: every spec of the play session, or, when the

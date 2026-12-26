@@ -388,6 +388,10 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				if rate, err := strconv.Atoi(stream.SampleRate); err == nil {
 					track.SampleRate = rate
 				}
+				if start, err := strconv.ParseFloat(stream.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
+					start = max(min(start, maxDuration), -maxDuration)
+					track.StartMs = media.Ptr(int64(math.Round(start * 1000)))
+				}
 			case "subtitle":
 				track.Text = slices.Contains(textSubtitleCodecs, stream.CodecName)
 				track.Image = slices.Contains(drawableImageSubtitleCodecs, stream.CodecName)
