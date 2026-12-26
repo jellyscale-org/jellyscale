@@ -405,6 +405,7 @@ type showDetails struct {
 	PosterPath          string      `json:"poster_path"`
 	BackdropPath        string      `json:"backdrop_path"`
 	Genres              []named     `json:"genres"`
+	CreatedBy           []named     `json:"created_by"`
 	ProductionCompanies []named     `json:"production_companies"`
 	Networks            []named     `json:"networks"`
 	VoteAverage         *float64    `json:"vote_average"`
@@ -621,6 +622,14 @@ func directorOf(crew []crewMember) *string {
 	return boundedText(joined, maxDescriptionBytes)
 }
 
+func creatorOf(values []named) *string {
+	names := namesOf(values, maxDirectorCount)
+	if len(names) == 0 {
+		return nil
+	}
+	return boundedText(strings.Join(names, ", "), maxDescriptionBytes)
+}
+
 func studioOf(companies ...[]named) *string {
 	for _, group := range companies {
 		for _, company := range group {
@@ -725,6 +734,7 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 		Facts: Facts{
 			Description:      textPointer(details.Overview),
 			Genres:           namesOf(details.Genres, maxGenreCount),
+			Creator:          creatorOf(details.CreatedBy),
 			Cast:             namesOfCast(details.AggregateCredits.Cast, maxCastCount),
 			Rating:           ratingOf(details.VoteAverage),
 			Studio:           studioOf(details.ProductionCompanies, details.Networks),

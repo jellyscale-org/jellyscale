@@ -16,6 +16,7 @@ type Facts struct {
 	Description      *string  `json:"description,omitempty"`
 	Genres           []string `json:"genres,omitempty"`
 	Director         *string  `json:"director,omitempty"`
+	Creator          *string  `json:"creator,omitempty"`
 	Cast             []string `json:"cast,omitempty"`
 	Rating           *float64 `json:"rating,omitempty"`
 	Studio           *string  `json:"studio,omitempty"`
