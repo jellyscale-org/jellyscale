@@ -151,6 +151,18 @@ type Spec struct {
 	// timeline-aligned grid. Its hash ignores video and subtitle fields and
 	// uses its own output compatibility version slot (AudioOutputVersion).
 	AudioOnly bool `json:",omitempty"`
+	// AudioLayout is the deterministic fingerprint of the effective segment
+	// boundary layout (relative starts and end) for an AudioOnly rendition.
+	// It prevents incompatible segment grids (such as irregular copied-video
+	// keyframes vs a regular re-encode grid) from colliding in cache or jobs
+	// while keeping compatible layouts identical across video resolutions,
+	// codecs, bitrates, and encoder families.
+	AudioLayout string `json:",omitempty"`
+	// AudioOriginTicks is the explicit timeline origin (in 100 ns ticks from
+	// the source clock) that anchors an AudioOnly rendition when pinned (for
+	// example, keyframes[0] of a copied video). Zero means the source's probed
+	// first video frame.
+	AudioOriginTicks int64 `json:",omitempty"`
 }
 
 // Per-encoder preset and CRF values for prepared renditions, which no viewer waits on.

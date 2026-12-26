@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -221,5 +222,218 @@ func TestAudioCopyAligned(t *testing.T) {
 	}
 	if !AudioCopyAligned(-0.085, 0, "flac", 48000) {
 		t.Error("85 ms early 48 kHz FLAC (85.3 ms frame) should be aligned")
+	}
+}
+
+func TestLayoutFingerprintDeterminismAndSensitivity(t *testing.T) {
+	if got := (Layout{}).Fingerprint(); got != "" {
+		t.Fatalf("empty layout fingerprint = %q, want empty", got)
+	}
+
+	regA := EncodedLayout(20 * ticksPerSecond)
+	regB := EncodedLayout(20 * ticksPerSecond)
+	if regA.Fingerprint() == "" || regA.Fingerprint() != regB.Fingerprint() {
+		t.Fatalf("identical regular layouts produced %q vs %q", regA.Fingerprint(), regB.Fingerprint())
+	}
+
+	// Regular copied-video layout with identical boundaries shares the exact fingerprint.
+	sameAsReg, ok := CopyLayout([]int64{0, 4 * ticksPerSecond, 8 * ticksPerSecond, 12 * ticksPerSecond, 16 * ticksPerSecond}, 20*ticksPerSecond)
+	if !ok {
+		t.Fatal("expected regular CopyLayout to succeed")
+	}
+	if sameAsReg.Fingerprint() != regA.Fingerprint() {
+		t.Fatalf("matching regular copy layout fingerprint %s != encode layout fingerprint %s", sameAsReg.Fingerprint(), regA.Fingerprint())
+	}
+
+	// Irregular keyframes produce a distinct fingerprint from regular grid and from each other.
+	irrA, ok := CopyLayout([]int64{0, 5 * ticksPerSecond, 11 * ticksPerSecond, 16 * ticksPerSecond}, 20*ticksPerSecond)
+	if !ok {
+		t.Fatal("expected irrA CopyLayout to succeed")
+	}
+	irrB, ok := CopyLayout([]int64{0, 6 * ticksPerSecond, 11 * ticksPerSecond, 16 * ticksPerSecond}, 20*ticksPerSecond)
+	if !ok {
+		t.Fatal("expected irrB CopyLayout to succeed")
+	}
+	if irrA.Fingerprint() == regA.Fingerprint() {
+		t.Fatalf("irregular layout collided with regular layout fingerprint %s", regA.Fingerprint())
+	}
+	if irrA.Fingerprint() == irrB.Fingerprint() {
+		t.Fatalf("distinct irregular layouts collided on fingerprint %s", irrA.Fingerprint())
+	}
+
+	// Tail length change (same Starts, different End) produces a distinct fingerprint.
+	tailDiff := EncodedLayout(20*ticksPerSecond + 5_000_000)
+	if tailDiff.Fingerprint() == regA.Fingerprint() {
+		t.Fatalf("different End with identical Starts collided on fingerprint %s", regA.Fingerprint())
+	}
+}
+
+func TestAudioLayoutIdentityCompatibilityAndSeparation(t *testing.T) {
+	const duration = 20 * ticksPerSecond
+	baseSource := Source{
+		ETag:         "etag1",
+		RunTimeTicks: duration,
+		Streams: []Stream{
+			{Type: "Video", Index: 0, Codec: "h264", Width: 1920, Height: 1080},
+			{Type: "Audio", Index: 1, Codec: "ac3", Channels: 6, BitRate: 384_000},
+		},
+	}
+
+	// Compatible regular-grid audio specs across different video resolutions,
+	// codecs, bitrates, and encoder families produce the exact same audio hash.
+	h264CPU, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+	}, baseSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h264CPU.AudioLayout == "" {
+		t.Fatal("expected NewAudioSpec to populate AudioLayout for source with duration")
+	}
+
+	// Simulate 720p H.264 VAAPI and 4K HEVC/AV1 video contexts on the same regular grid.
+	vaapi720 := h264CPU
+	vaapi720.Item = "item-2"
+	vaapi720.Width, vaapi720.Height, vaapi720.VideoBitrate, vaapi720.GPUDecode = 1280, 720, 4_000_000, DecodeH264
+
+	hevc4K := h264CPU
+	hevc4K.Item = "item-3"
+	hevc4K.Width, hevc4K.Height, hevc4K.VideoBitrate, hevc4K.VideoCodec, hevc4K.HDR, hevc4K.SourceHeight = 3840, 2160, 25_000_000, "hevc", PQ, 2160
+
+	av11080 := h264CPU
+	av11080.Item = "item-4"
+	av11080.Width, av11080.Height, av11080.VideoBitrate, av11080.VideoCodec, av11080.HDR = 1920, 1080, 8_000_000, "av1", PQ
+
+	for name, other := range map[string]Spec{
+		"720p H.264 VAAPI": vaapi720,
+		"4K HEVC":          hevc4K,
+		"1080p AV1":        av11080,
+	} {
+		if other.Hash() != h264CPU.Hash() {
+			t.Errorf("%s audio hash %s != 1080p H.264 CPU hash %s", name, other.Hash(), h264CPU.Hash())
+		}
+	}
+
+	// A copied video with matching regular boundaries and origin 0 shares the exact same hash.
+	regCopySrc := baseSource
+	regCopySrc.Keyframes = []int64{0, 4 * ticksPerSecond, 8 * ticksPerSecond, 12 * ticksPerSecond, 16 * ticksPerSecond}
+	regCopySrc.VideoEnd = duration
+	regCopyAudio, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, regCopySrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regCopyAudio.Hash() != h264CPU.Hash() {
+		t.Fatalf("regular copied-video audio hash %s != regular re-encode audio hash %s", regCopyAudio.Hash(), h264CPU.Hash())
+	}
+
+	// Irregular copied-video layout vs regular re-encode grid produce distinct hashes.
+	irrSrc := baseSource
+	irrSrc.Keyframes = []int64{0, 5 * ticksPerSecond, 11 * ticksPerSecond, 16 * ticksPerSecond}
+	irrSrc.VideoEnd = duration
+	irrAudio, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, irrSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if irrAudio.Hash() == h264CPU.Hash() {
+		t.Fatalf("irregular copied-video audio collided with regular re-encode hash %s", h264CPU.Hash())
+	}
+
+	// Distinct irregular keyframe layouts produce distinct hashes.
+	irrSrc2 := baseSource
+	irrSrc2.Keyframes = []int64{0, 6 * ticksPerSecond, 11 * ticksPerSecond, 16 * ticksPerSecond}
+	irrSrc2.VideoEnd = duration
+	irrAudio2, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, irrSrc2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if irrAudio2.Hash() == irrAudio.Hash() {
+		t.Fatalf("distinct irregular layouts collided on audio hash %s", irrAudio.Hash())
+	}
+
+	// Same layout boundaries with distinct timeline origins produce distinct hashes.
+	const lateOrigin = 70_550_000 // 7.055 s
+	shiftedReg := h264CPU.WithAudioLayout(EncodedLayout(duration), lateOrigin)
+	shiftedReg2 := h264CPU.WithAudioLayout(EncodedLayout(duration), lateOrigin+10_000)
+	if shiftedReg.Hash() == h264CPU.Hash() {
+		t.Fatalf("shifted timeline origin collided with zero origin hash %s", h264CPU.Hash())
+	}
+	if shiftedReg2.Hash() == shiftedReg.Hash() {
+		t.Fatalf("distinct non-zero timeline origins collided on hash %s", shiftedReg.Hash())
+	}
+
+	// Copied layout with non-zero first keyframe pins AudioOriginTicks and matches
+	// a re-encode pinned to the same layout and origin.
+	lateCopySrc := baseSource
+	lateCopySrc.Keyframes = []int64{lateOrigin, lateOrigin + 5*ticksPerSecond, lateOrigin + 11*ticksPerSecond, lateOrigin + 16*ticksPerSecond}
+	lateCopySrc.VideoEnd = lateOrigin + duration
+	lateCopyAudio, err := NewAudioSpec("item-1", AudioParams{
+		SourceID:     "src1",
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, lateCopySrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lateCopyAudio.AudioOriginTicks != lateOrigin {
+		t.Fatalf("lateCopyAudio.AudioOriginTicks = %d, want %d", lateCopyAudio.AudioOriginTicks, lateOrigin)
+	}
+	if lateCopyAudio.Hash() == irrAudio.Hash() {
+		t.Fatalf("late-origin irregular copy collided with zero-origin irregular copy hash %s", irrAudio.Hash())
+	}
+
+	// Spec with AudioLayout set does not collide with an un-pinned spec.
+	unpinned := h264CPU
+	unpinned.AudioLayout = ""
+	if unpinned.Hash() == h264CPU.Hash() {
+		t.Fatalf("unpinned audio spec collided with layout-pinned hash %s", h264CPU.Hash())
+	}
+
+	// CopyLayout fails clearly when keyframes are missing or OriginTicks disagrees.
+	if _, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true}, baseSource); err == nil {
+		t.Fatal("expected error when CopyLayout is requested without keyframes")
+	}
+	if _, err := NewAudioSpec("item-1", AudioParams{SourceID: "src1", AudioIndex: 1, AudioBitrate: 128_000, CopyLayout: true, OriginTicks: 123}, lateCopySrc); err == nil {
+		t.Fatal("expected error when OriginTicks disagrees with first keyframe")
+	}
+
+	// Muxed Spec.Hash() ignores AudioLayout and AudioOriginTicks and omits them from JSON.
+	muxedBase := Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}
+	muxedWithFields := muxedBase
+	muxedWithFields.AudioLayout = h264CPU.AudioLayout
+	muxedWithFields.AudioOriginTicks = lateOrigin
+	if muxedWithFields.Hash() != muxedBase.Hash() {
+		t.Fatalf("muxed hash changed when audio layout fields were set: %s vs %s", muxedWithFields.Hash(), muxedBase.Hash())
+	}
+	raw, err := json.Marshal(muxedBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["AudioLayout"]; ok {
+		t.Errorf("muxed JSON unexpectedly included AudioLayout: %s", raw)
+	}
+	if _, ok := m["AudioOriginTicks"]; ok {
+		t.Errorf("muxed JSON unexpectedly included AudioOriginTicks: %s", raw)
 	}
 }

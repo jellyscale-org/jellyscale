@@ -1,0 +1,457 @@
+//go:build integration
+
+package transcode
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"jellyscale/internal/library"
+	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
+)
+
+type audioLayoutFixture struct {
+	itemID     string
+	srcID      string
+	readingID  string
+	etag       string
+	filmName   string
+	films      store.Store
+	source     playback.Source
+	copyLayout playback.Layout
+	regLayout  playback.Layout
+}
+
+func makeIrregularAudioFixture(t *testing.T, r *rig) audioLayoutFixture {
+	t.Helper()
+	testenv.FFmpeg(t)
+	ctx := context.Background()
+	mediaDir := t.TempDir()
+	const filmName = "irregular.mkv"
+	filmPath := filepath.Join(mediaDir, filmName)
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=20",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-x264-params", "scenecut=0:keyint=600:min-keyint=1",
+		"-force_key_frames", "0,5,11,16",
+		"-c:a", "pcm_s16le", filmPath)
+
+	info, err := os.Stat(filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := library.ProbeInput(ctx, filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readingRaw, err := json.Marshal(probe.Reading())
+	if err != nil {
+		t.Fatal(err)
+	}
+	films := store.NewPosix(mediaDir)
+	stat, err := films.Stat(ctx, filmName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyframes, err := library.ReadKeyframes(ctx, films, filmName, info.Size(), "mkv")
+	if err != nil {
+		t.Fatalf("ReadKeyframes: %v", err)
+	}
+	if len(keyframes) < 4 {
+		t.Fatalf("expected >= 4 keyframes in irregular fixture, got %v", keyframes)
+	}
+	videoEnd, err := library.ReadVideoEnd(ctx, filmPath, keyframes[len(keyframes)-1])
+	if err != nil {
+		t.Fatalf("ReadVideoEnd: %v", err)
+	}
+	seq := time.Now().UnixNano() % 1_000_000_000_000
+	itemID := fmt.Sprintf("00000000-0000-0000-1000-%012d", seq)
+	srcID := fmt.Sprintf("00000000-0000-0000-2000-%012d", seq)
+	readingID := fmt.Sprintf("00000000-0000-0000-3000-%012d", seq)
+	r.exec(t, `INSERT INTO items (id) VALUES ($1::uuid)`, itemID)
+	r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, object_etag, location, size, state)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 'films', $5, 'present')`, srcID, itemID, filmName, stat.ETag, info.Size())
+	r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, length_ms, start_ms, keyframes, video_end, keyframe_state)
+		VALUES ($1::uuid, 'video', $2::uuid, $3, 'read', 'mkv', $4::jsonb, $5, 0, $6, $7, 'read')`,
+		readingID, srcID, stat.ETag, string(readingRaw), probe.RunTimeTicks/10_000, keyframes, videoEnd)
+	r.exec(t, `UPDATE media_sources SET reading_id = $2::uuid, checked_token = object_etag WHERE id = $1::uuid`, srcID, readingID)
+
+	src := playback.Source{
+		ID:           strings.ReplaceAll(srcID, "-", ""),
+		ETag:         stat.ETag,
+		RunTimeTicks: (probe.RunTimeTicks / 10_000) * 10_000,
+		Streams:      probe.Reading().Streams(),
+		Keyframes:    keyframes,
+		VideoEnd:     videoEnd,
+	}
+	copyLayout, ok := playback.CopyLayout(keyframes, videoEnd-keyframes[0])
+	if !ok {
+		t.Fatalf("CopyLayout failed for irregular fixture keyframes=%v videoEnd=%d", keyframes, videoEnd)
+	}
+	regLayout := src.Layout(false)
+	if copyLayout.Fingerprint() == regLayout.Fingerprint() {
+		t.Fatalf("fixture keyframes unexpectedly match regular grid: copy=%+v reg=%+v", copyLayout, regLayout)
+	}
+	return audioLayoutFixture{
+		itemID:     strings.ReplaceAll(itemID, "-", ""),
+		srcID:      strings.ReplaceAll(srcID, "-", ""),
+		readingID:  readingID,
+		etag:       stat.ETag,
+		filmName:   filmName,
+		films:      films,
+		source:     src,
+		copyLayout: copyLayout,
+		regLayout:  regLayout,
+	}
+}
+
+func newLayoutAudioWorker(t *testing.T, r *rig, id string, films store.Store, segs store.Store) *Worker {
+	t.Helper()
+	return &Worker{
+		Pool:          r.pool,
+		Sources:       &library.Sources{Pool: r.pool, Made: "made"},
+		Segments:      segs,
+		SegmentsURI:   "made",
+		Media:         func(string) (store.Store, error) { return films, nil },
+		ID:            id,
+		Cores:         2,
+		MemoryBudget:  2 * playback.GiB,
+		ScratchBudget: 2 * playback.GiB,
+		Scratch:       t.TempDir(),
+		Log:           r.log,
+		NoSweep:       true,
+		NoAssetSweep:  true,
+	}
+}
+
+func fetchStoredPiece(t *testing.T, ctx context.Context, segs store.Store, hash string, n int) string {
+	t.Helper()
+	rc, _, err := segs.Open(ctx, pieceKey(hash, 0, n), 0, "")
+	if err != nil {
+		t.Fatalf("open stored piece %s/%d: %v", hash, n, err)
+	}
+	defer rc.Close()
+	out := filepath.Join(t.TempDir(), strconv.Itoa(n)+".m4s")
+	if n < 0 {
+		out = filepath.Join(t.TempDir(), "init.mp4")
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.ReadFrom(rc); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func runQueuedAudioJobAt(t *testing.T, r *rig, w *Worker, audioSpec playback.Spec, owner string, start int) (int64, string, *string) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := json.Marshal(audioSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memNeed, scratchNeed, err := audioSpec.Price()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, kind)
+		VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, 'audio') RETURNING id`,
+		audioSpec.Hash(), raw, owner, start, playback.OutputVersion, audioSpec.Cost(), memNeed, scratchNeed).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, job_id, segment)
+		VALUES ($1, $2, $3::uuid, $4, $5, $6)`, owner, audioSpec.Hash(), r.user, owner, id, start)
+	job, ok, err := w.claim(ctx)
+	if err != nil || !ok || job.ID != id {
+		t.Fatalf("claim(start=%d) = (%+v, %v, %v), want job %d", start, job, ok, err, id)
+	}
+	job.progress = w.track(job)
+	defer w.untrack(job.ID)
+	w.run(ctx, job)
+	var state string
+	var errText *string
+	if err := r.pool.QueryRow(ctx, "SELECT state, error FROM transcode_jobs WHERE id = $1", id).Scan(&state, &errText); err != nil {
+		t.Fatal(err)
+	}
+	return id, state, errText
+}
+
+// Compatible regular-grid audio specs across different video resolutions, codecs,
+// bitrates, and encoder families share the exact same job identity and cached segments.
+func TestAudioLayoutCompatibleVideoSpecsShareJobAndSegments(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+	fix := makeIrregularAudioFixture(t, r)
+
+	base, err := playback.NewAudioSpec(fix.itemID, playback.AudioParams{
+		SourceID:     fix.srcID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+	}, fix.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vaapi720 := base
+	vaapi720.Width, vaapi720.Height, vaapi720.VideoBitrate, vaapi720.GPUDecode = 1280, 720, 4_000_000, playback.DecodeH264
+	hevc4K := base
+	hevc4K.Width, hevc4K.Height, hevc4K.VideoBitrate, hevc4K.VideoCodec, hevc4K.HDR = 3840, 2160, 25_000_000, "hevc", playback.PQ
+	if vaapi720.Hash() != base.Hash() || hevc4K.Hash() != base.Hash() {
+		t.Fatalf("compatible regular-grid video contexts produced distinct audio hashes: base=%s vaapi=%s hevc=%s",
+			base.Hash(), vaapi720.Hash(), hevc4K.Hash())
+	}
+
+	segs := store.NewPosix(t.TempDir())
+	w := newLayoutAudioWorker(t, r, "w1", fix.films, segs)
+	j := r.jobs(t)
+
+	admit1, err := j.Reserve(ctx, Reservation{
+		Spec:     base,
+		Start:    0,
+		Segments: fix.regLayout.Count(),
+		Viewer:   Viewer{PlaySessionID: psid(1), UserID: r.user, DeviceID: "d1", Item: base.Item},
+		UserID:   r.user,
+	}, nil)
+	if err != nil || admit1.Reason != "" || admit1.JobID == 0 {
+		t.Fatalf("Reserve(base) = (%+v, %v)", admit1, err)
+	}
+	// A second compatible video context joins the exact same reserved audio job.
+	admit2, err := j.Reserve(ctx, Reservation{
+		Spec:     vaapi720,
+		Start:    0,
+		Segments: fix.regLayout.Count(),
+		Viewer:   Viewer{PlaySessionID: psid(2), UserID: r.user, DeviceID: "d2", Item: vaapi720.Item},
+		UserID:   r.user,
+	}, nil)
+	if err != nil || admit2.Reason != "" || admit2.JobID != admit1.JobID {
+		t.Fatalf("Reserve(vaapi720) = (%+v, %v), want reused job %d", admit2, err, admit1.JobID)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET reserved = false WHERE id = $1", admit1.JobID)
+	job, ok, err := w.claim(ctx)
+	if err != nil || !ok || job.ID != admit1.JobID {
+		t.Fatalf("claim = (%+v, %v, %v), want %d", job, ok, err, admit1.JobID)
+	}
+	job.progress = w.track(job)
+	defer w.untrack(job.ID)
+	w.run(ctx, job)
+	var state string
+	if err := r.pool.QueryRow(ctx, "SELECT state FROM transcode_jobs WHERE id = $1", job.ID).Scan(&state); err != nil || state != "done" {
+		t.Fatalf("shared audio job state=%q err=%v, want done", state, err)
+	}
+	if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE kind = 'audio'"); jobs != 1 {
+		t.Fatalf("expected 1 audio job shared across compatible layouts, got %d", jobs)
+	}
+	for n := -1; n < fix.regLayout.Count(); n++ {
+		if _, err := segs.Stat(ctx, pieceKey(hevc4K.Hash(), 0, n)); err != nil {
+			t.Errorf("4K HEVC compatible spec missing cached piece %d: %v", n, err)
+		}
+	}
+}
+
+// Irregular copied-video keyframes and a regular re-encode grid produce distinct
+// audio hashes, distinct transcode_jobs rows, distinct storage prefixes, and
+// segment boundaries matching their respective effective layouts.
+func TestAudioLayoutIncompatibleCopyVsReencodeSeparation(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+	fix := makeIrregularAudioFixture(t, r)
+
+	regSpec, err := playback.NewAudioSpec(fix.itemID, playback.AudioParams{
+		SourceID:     fix.srcID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+	}, fix.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copySpec, err := playback.NewAudioSpec(fix.itemID, playback.AudioParams{
+		SourceID:     fix.srcID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, fix.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regSpec.Hash() == copySpec.Hash() {
+		t.Fatalf("incompatible copy and re-encode audio layouts share hash %s", regSpec.Hash())
+	}
+
+	segs := store.NewPosix(t.TempDir())
+	w := newLayoutAudioWorker(t, r, "w1", fix.films, segs)
+
+	regID, state, errText := runQueuedAudioJobAt(t, r, w, regSpec, psid(1), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("regular audio job failed: state=%q err=%v", state, errText)
+	}
+	copyID, state, errText := runQueuedAudioJobAt(t, r, w, copySpec, psid(2), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("copy-layout audio job failed: state=%q err=%v", state, errText)
+	}
+	if regID == copyID {
+		t.Fatalf("expected distinct job rows for incompatible layouts, both got %d", regID)
+	}
+
+	checkBoundaries := func(name, hash string, layout playback.Layout, originTicks int64) {
+		t.Helper()
+		originDTS := int64(tsOffset)*audioRate + int64(math.Round(float64(originTicks)*audioRate/ticksPerSecond))
+		initPath := fetchStoredPiece(t, ctx, segs, hash, -1)
+		for n := 1; n < layout.Count(); n++ {
+			segPath := fetchStoredPiece(t, ctx, segs, hash, n)
+			startTicks, _ := layout.Segment(n)
+			boundary := originDTS + int64(math.Ceil(float64(startTicks)*audioRate/ticksPerSecond-1e-6))
+			pts := firstPacketPTS(t, initPath, segPath)
+			if pts < boundary || pts >= boundary+1024 {
+				t.Errorf("%s seg %d first pts %d outside [%d, %d) (drift=%.3f ms)",
+					name, n, pts, boundary, boundary+1024, float64(pts-boundary)*1000/audioRate)
+			}
+		}
+		if _, err := segs.Stat(ctx, pieceKey(hash, 0, layout.Count())); err == nil {
+			t.Errorf("%s unexpectedly stored segment %d past layout count %d", name, layout.Count(), layout.Count())
+		}
+	}
+	checkBoundaries("regular", regSpec.Hash(), fix.regLayout, 0)
+	checkBoundaries("copy-irregular", copySpec.Hash(), fix.copyLayout, fix.source.Keyframes[0])
+}
+
+// Seeks, worker handoffs / warm restarts, the Spec.Hash() claim guard, and
+// fallback transitions (after DropKeyframes moves keyframes to dropped_keyframes)
+// remain cache-safe and preserve exact sample-grid parity.
+func TestAudioLayoutSeekHandoffClaimGuardAndFallbackSafety(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.addBudgetNode(t, "w1", 2, 2*playback.GiB, 2*playback.GiB)
+	r.addBudgetNode(t, "w2", 2, 2*playback.GiB, 2*playback.GiB)
+	fix := makeIrregularAudioFixture(t, r)
+
+	copySpec, err := playback.NewAudioSpec(fix.itemID, playback.AudioParams{
+		SourceID:     fix.srcID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+		CopyLayout:   true,
+	}, fix.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regSpec, err := playback.NewAudioSpec(fix.itemID, playback.AudioParams{
+		SourceID:     fix.srcID,
+		AudioIndex:   1,
+		AudioBitrate: 128_000,
+	}, fix.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fullSegs := store.NewPosix(t.TempDir())
+	w1 := newLayoutAudioWorker(t, r, "w1", fix.films, fullSegs)
+	_, state, errText := runQueuedAudioJobAt(t, r, w1, copySpec, psid(1), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("full irregular audio run failed: state=%q err=%v", state, errText)
+	}
+
+	// Claim guard: mutating AudioLayout in spec_json without updating spec_hash
+	// leaves the job queued untouched rather than claiming or failing it.
+	tampered := copySpec
+	tampered.AudioLayout = regSpec.AudioLayout
+	tamperedRaw, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var badID int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, kind)
+		VALUES ($1, $2, $3, 0, 0, $4, 0.05, $5, $6, 'audio') RETURNING id`,
+		copySpec.Hash(), tamperedRaw, psid(9), playback.OutputVersion, playback.LightMemory, playback.MiB).Scan(&badID); err != nil {
+		t.Fatal(err)
+	}
+	w2Segs := store.NewPosix(t.TempDir())
+	w2 := newLayoutAudioWorker(t, r, "w2", fix.films, w2Segs)
+	if got, ok, err := w2.claim(ctx); err != nil || ok {
+		t.Fatalf("worker claimed audio job with mismatched AudioLayout: (%+v, %v, %v)", got, ok, err)
+	}
+	var badState string
+	var badWorker, badErr *string
+	if err := r.pool.QueryRow(ctx, "SELECT state, worker, error FROM transcode_jobs WHERE id = $1", badID).Scan(&badState, &badWorker, &badErr); err != nil {
+		t.Fatal(err)
+	}
+	if badState != "queued" || badWorker != nil || badErr != nil {
+		t.Fatalf("mismatched AudioLayout job was modified: state=%q worker=%v err=%v", badState, badWorker, badErr)
+	}
+	r.exec(t, "DELETE FROM transcode_jobs WHERE id = $1", badID)
+
+	// Worker handoff + seek at irregular boundary start=2 produces 0-sample parity.
+	_, state, errText = runQueuedAudioJobAt(t, r, w2, copySpec, psid(2), 2)
+	if state != "done" || errText != nil {
+		t.Fatalf("handoff seek run failed: state=%q err=%v", state, errText)
+	}
+	wantPTS := firstPacketPTS(t, fetchStoredPiece(t, ctx, fullSegs, copySpec.Hash(), -1), fetchStoredPiece(t, ctx, fullSegs, copySpec.Hash(), 2))
+	gotPTS := firstPacketPTS(t, fetchStoredPiece(t, ctx, w2Segs, copySpec.Hash(), -1), fetchStoredPiece(t, ctx, w2Segs, copySpec.Hash(), 2))
+	if gotPTS != wantPTS {
+		t.Fatalf("irregular handoff seek seg 2 pts = %d, want %d (diff=%d)", gotPTS, wantPTS, gotPTS-wantPTS)
+	}
+
+	// Fallback transition: DropKeyframes empties keyframes and moves them to dropped_keyframes.
+	dropped, err := w1.Sources.DropKeyframes(ctx, fix.srcID, fix.etag)
+	if err != nil || !dropped {
+		t.Fatalf("DropKeyframes = (%v, %v), want true", dropped, err)
+	}
+	// An in-flight fallback audio job pinned to the dropped irregular layout still
+	// resolves DroppedKeyframes and matches the pre-drop segment boundaries exactly.
+	fbSegs := store.NewPosix(t.TempDir())
+	wFB := newLayoutAudioWorker(t, r, "w2", fix.films, fbSegs)
+	_, state, errText = runQueuedAudioJobAt(t, r, wFB, copySpec, psid(3), 1)
+	if state != "done" || errText != nil {
+		t.Fatalf("fallback dropped-keyframe audio run failed: state=%q err=%v", state, errText)
+	}
+	wantFB := firstPacketPTS(t, fetchStoredPiece(t, ctx, fullSegs, copySpec.Hash(), -1), fetchStoredPiece(t, ctx, fullSegs, copySpec.Hash(), 1))
+	gotFB := firstPacketPTS(t, fetchStoredPiece(t, ctx, fbSegs, copySpec.Hash(), -1), fetchStoredPiece(t, ctx, fbSegs, copySpec.Hash(), 1))
+	if gotFB != wantFB {
+		t.Fatalf("fallback irregular seg 1 pts = %d, want %d (diff=%d)", gotFB, wantFB, gotFB-wantFB)
+	}
+
+	// A new playback planned on the regular re-encode grid after DropKeyframes gets
+	// a distinct hash and writes its own regular segments without colliding with copySpec.
+	_, state, errText = runQueuedAudioJobAt(t, r, wFB, regSpec, psid(4), 0)
+	if state != "done" || errText != nil {
+		t.Fatalf("post-drop regular audio run failed: state=%q err=%v", state, errText)
+	}
+	if regSpec.Hash() == copySpec.Hash() {
+		t.Fatal("post-drop regular spec collided with dropped irregular copy spec")
+	}
+	originDTS := int64(tsOffset) * audioRate
+	regInit := fetchStoredPiece(t, ctx, fbSegs, regSpec.Hash(), -1)
+	regSeg1 := fetchStoredPiece(t, ctx, fbSegs, regSpec.Hash(), 1)
+	regBoundary := originDTS + int64(math.Ceil(float64(fix.regLayout.Starts[1])*audioRate/ticksPerSecond-1e-6))
+	regPTS := firstPacketPTS(t, regInit, regSeg1)
+	if regPTS < regBoundary || regPTS >= regBoundary+1024 {
+		t.Fatalf("post-drop regular seg 1 pts %d outside [%d, %d)", regPTS, regBoundary, regBoundary+1024)
+	}
+
+	// A spec whose AudioLayout matches neither regular, active keyframes, nor dropped keyframes fails clearly.
+	staleLayout := playback.Layout{Starts: []int64{0, 7 * ticksPerSecond, 14 * ticksPerSecond}, End: 20 * ticksPerSecond}
+	staleSpec := copySpec.WithAudioLayout(staleLayout, 0)
+	staleSegs := store.NewPosix(t.TempDir())
+	wStale := newLayoutAudioWorker(t, r, "w1", fix.films, staleSegs)
+	_, state, errText = runQueuedAudioJobAt(t, r, wStale, staleSpec, psid(5), 0)
+	if state != "failed" || errText == nil || !strings.Contains(*errText, ErrAudioLayoutMismatch.Error()) {
+		t.Fatalf("stale AudioLayout job ended state=%q err=%v, want failed with %q", state, errText, ErrAudioLayoutMismatch)
+	}
+	if _, err := staleSegs.Stat(ctx, pieceKey(staleSpec.Hash(), 0, 0)); err == nil {
+		t.Fatalf("stale AudioLayout job unexpectedly stored segment 0")
+	}
+}

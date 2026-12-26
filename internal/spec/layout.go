@@ -1,6 +1,11 @@
 package spec
 
-import "slices"
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"slices"
+)
 
 // MaxCopySegment is the longest segment a copied stream may have. A segment
 // can't be shorter than the gap between two keyframes, and a client must
@@ -49,6 +54,24 @@ func (l Layout) longest() int64 {
 		longest = max(longest, length)
 	}
 	return longest
+}
+
+// Fingerprint returns a deterministic 32-hex-character SHA-256 digest of the
+// layout's segment boundaries (Starts and End), or "" when the layout is empty.
+// Two layouts with identical segment starts and end produce the same
+// fingerprint regardless of how the video stream was encoded or copied.
+func (l Layout) Fingerprint() string {
+	if len(l.Starts) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("l1|"))
+	_ = binary.Write(h, binary.BigEndian, int64(len(l.Starts)))
+	for _, s := range l.Starts {
+		_ = binary.Write(h, binary.BigEndian, s)
+	}
+	_ = binary.Write(h, binary.BigEndian, l.End)
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // EncodedLayout is the layout of a re-encoded stream: a fixed grid of
