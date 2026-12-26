@@ -700,7 +700,7 @@ func TestInFlightSegmentRequestOnRetiredStreamReturns409(t *testing.T) {
 		workerCores:  16,
 		maxProcs:     16,
 		segmentHold:  10 * time.Second,
-		queueTimeout: 200 * time.Millisecond,
+		queueTimeout: time.Minute,
 		recovery:     2 * time.Minute,
 	}))
 	pool := openRigPool(t, deploy)
@@ -725,20 +725,32 @@ func TestInFlightSegmentRequestOnRetiredStreamReturns409(t *testing.T) {
 	initialHash := plan.Streams["p"].Hash
 	prepSpec := seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
 
-	// Terminate the worker so a request for an unmade segment waits in flight.
+	// Terminate the in-process worker so nothing encodes the next segment,
+	// while keeping its node row registered so the request stays queued and
+	// genuinely in flight instead of hitting ErrNoWorker and moving itself.
+	deploy.sql(`CREATE TABLE saved_worker AS SELECT * FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.worker.Terminate()
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+	deploy.sql(`UPDATE saved_worker SET seen_at = now()`)
+	deploy.sql(`INSERT INTO transcode_nodes SELECT * FROM saved_worker`)
+	deploy.sql(`DROP TABLE saved_worker`)
 	deploy.sql(`UPDATE transcode_jobs SET state = 'queued' WHERE spec_hash = $1`, initialHash)
 
+	targetName := names[len(names)-1]
+	targetSeg := len(names) - 2
 	inFlightDone := make(chan answer, 1)
 	go func() {
-		inFlightDone <- fetch(t, deploy.base, playing.in(names[len(names)-1]), nil)
+		inFlightDone <- fetch(t, deploy.base, playing.in(targetName), nil)
 	}()
-	// Wait deterministically until the in-flight request is watching the job.
+	// Wait deterministically until this exact segment ask is watching the job.
 	servertest.WaitUntil(t, "in-flight request waiting on retired stream job", func() bool {
-		return deploy.count(`SELECT count(*) FROM transcode_viewers WHERE spec_hash = $1 AND play_session_id = $2 AND NOT stopped`, initialHash, playing.ID) == 1 &&
-			deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND held_at IS NOT NULL`, playing.ID) == 1
+		return deploy.count(`SELECT count(*) FROM transcode_viewers WHERE spec_hash = $1 AND play_session_id = $2 AND NOT stopped AND segment = $3`, initialHash, playing.ID, targetSeg) == 1
 	})
+	select {
+	case early := <-inFlightDone:
+		t.Fatalf("in-flight request resolved before stream move: %d %s", early.status, early.body)
+	default:
+	}
 
 	// Move the playback to p1 and stop the retired spec while the request is in flight.
 	movedPlan := plan
