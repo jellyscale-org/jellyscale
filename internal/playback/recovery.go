@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -15,12 +16,19 @@ import (
 // again.
 const RecoveryBudget = 20 * time.Second
 
+// EscalationIncidentThreshold is the distinct starvation incident count within
+// the healthy reset window that triggers escalation on unlocked playback.
+const escalationIncidentThreshold = 2
+
 // incident is what a playback row keeps of its recovery: the budget its refused
-// asks have spent since the playback last played on healthily, and the clocks
-// that tell when. The zero incident is none.
+// asks have spent since the playback last played on healthily, the distinct
+// incident count within the healthy reset window, and the clocks that tell when.
+// The zero incident is none.
 //
 //	used    is the budget spent: the time the viewer waited on refusals, the hold
 //	        each was answered after included.
+//	count   is the number of distinct starvation incidents since the last 40 s
+//	        healthy reset window (retries inside an open incident do not add).
 //	at      is when the latest wait charged ends; none means no incident.
 //	healthy is when the healthy stretch since the latest refusal began; none
 //	        means none has.
@@ -28,6 +36,7 @@ const RecoveryBudget = 20 * time.Second
 //	        is held to keep the clock's time from.
 type incident struct {
 	used    time.Duration
+	count   int
 	at      time.Time
 	healthy time.Time
 	from    int64
@@ -60,6 +69,9 @@ func (i incident) refuse(now time.Time, waited, remaining, budget time.Duration)
 		until = now
 	}
 	i.used += max(until.Sub(from), 0)
+	if began {
+		i.count++
+	}
 	i.at, i.healthy, i.from = laterOf(i.at, until), time.Time{}, 0
 	return i, began, spent
 }
@@ -119,9 +131,10 @@ func (i incident) reported(now time.Time, position int64, interval reportInterva
 }
 
 // incidentColumns are a playback row's incident columns as read: all NULL until
-// a refusal is charged.
+// a refusal is charged (count defaults to 0).
 type incidentColumns struct {
 	usedMs, fromMs *int64
+	count          int
 	at, healthy    *time.Time
 }
 
@@ -133,6 +146,7 @@ func (c incidentColumns) incident() incident {
 	}
 	if c.at != nil {
 		row.at = *c.at
+		row.count = c.count
 	}
 	if c.healthy != nil {
 		row.healthy = *c.healthy
@@ -143,14 +157,14 @@ func (c incidentColumns) incident() incident {
 	return row
 }
 
-// columns are the incident's row values, a none as NULL.
+// columns are the incident's row values, a none as NULL (count 0).
 func (i incident) columns() incidentColumns {
 	var c incidentColumns
 	if i.at.IsZero() {
 		return c
 	}
 	usedMs := i.used.Milliseconds()
-	c.usedMs, c.at = &usedMs, &i.at
+	c.usedMs, c.at, c.count = &usedMs, &i.at, i.count
 	if !i.healthy.IsZero() {
 		c.healthy, c.fromMs = &i.healthy, &i.from
 	}
@@ -162,6 +176,7 @@ type recoveryEvent string
 
 const (
 	recoveryStarted   recoveryEvent = "started"   // A refused ask began an incident.
+	recoveryEscalated recoveryEvent = "escalated" // Repeated starvation or worker loss moved playback to a sustainable alternative.
 	recoveryExhausted recoveryEvent = "exhausted" // The budget was spent and the playback ended.
 	recoveryReset     recoveryEvent = "reset"     // Healthy playback forgave the incident.
 )
@@ -179,6 +194,8 @@ func (service *Service) recordRecovery(event recoveryEvent, playbackID string, w
 	switch event {
 	case recoveryStarted:
 		service.log().Warn("a playback's ask was refused; it waits and asks again within its recovery budget", append(attrs, "cause", why.why, "fix", why.fix)...)
+	case recoveryEscalated:
+		service.log().Warn("a playback escalated to a sustainable alternative rendition", append(attrs, "cause", why.why, "fix", why.fix)...)
 	case recoveryExhausted:
 		recoverySpent.WithLabelValues(string(event)).Observe(used.Seconds())
 		service.log().Warn("a playback's recovery budget is spent; it ends at the viewer's position", append(attrs, "cause", why.why, "fix", why.fix)...)
@@ -203,6 +220,8 @@ type segmentAsk struct {
 	expired chan struct{}
 }
 
+var errStreamMoved = errors.New("active stream moved")
+
 // waitOut is what an ask the server cannot answer for now means for its
 // playback: a segment no machine takes the job for, or a made location that
 // fails. The wait the viewer is given, the ask's whole hold, is charged to the
@@ -210,11 +229,14 @@ type segmentAsk struct {
 // it, so the player's retries pass no faster than the wait does, then answered to
 // be asked again. The ask whose hold the budget cannot pay ends the playback at
 // the viewer's place, for why, after beforeStop has said so.
-func (service *Service) waitOut(ctx context.Context, link Link, ask segmentAsk, why cause, beforeStop func()) error {
+func (service *Service) waitOut(ctx context.Context, link Link, streamName string, ask segmentAsk, why cause, bottleneck bottleneckKind, immediateEscalate bool, beforeStop func()) error {
 	waited := min(time.Since(ask.begin), service.hold())
-	row, began, spent, err := service.charge(ctx, link.PlaybackID, waited, service.hold()-waited, why == storeKeptFailing)
+	row, began, spent, err := service.charge(ctx, link.PlaybackID, streamName, waited, service.hold()-waited, why == storeKeptFailing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ended // The playback ended while its ask was refused.
+	}
+	if errors.Is(err, errStreamMoved) {
+		return StreamMoved // Another ask moved the active stream; do not charge the new stream.
 	}
 	if err != nil {
 		// Nothing says what the viewer has waited, so the wait goes on: a playback is not ended on a guess.
@@ -224,14 +246,42 @@ func (service *Service) waitOut(ctx context.Context, link Link, ask segmentAsk, 
 	if began {
 		service.recordRecovery(recoveryStarted, link.PlaybackID, why, row.used)
 	}
+	// Escalate on 2nd distinct starvation incident within the 40 s reset window,
+	// when the recovery budget is exhausted, or immediately when the last
+	// compatible worker/pipeline is lost.
+	var lockedRendition bool
+	if immediateEscalate || row.count >= escalationIncidentThreshold || spent {
+		var escalated, applied bool
+		var escErr error
+		escalated, applied, lockedRendition, escErr = service.escalate(ctx, link, bottleneck, why)
+		if errors.Is(escErr, Ended) {
+			return Ended
+		}
+		if escErr != nil {
+			service.log().Warn("escalating a starved playback failed", "playback", link.PlaybackID, "error", escErr)
+		}
+		if escalated {
+			if applied {
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, why, row.used)
+			}
+			return StreamMoved
+		}
+	}
 	if spent {
-		return service.endWith(ctx, link, ConversionStopped, why, func() {
-			service.recordRecovery(recoveryExhausted, link.PlaybackID, why, row.used)
+		endCause := why
+		if lockedRendition {
+			endCause = renditionLockedUnsustainable
+		}
+		return service.endWith(ctx, link, ConversionStopped, endCause, func() {
+			service.recordRecovery(recoveryExhausted, link.PlaybackID, endCause, row.used)
 			beforeStop()
 		})
 	}
 	select {
 	case <-ask.expired:
+		if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
+			return StreamMoved
+		}
 		return WaitAgain
 	case <-ctx.Done():
 		return ctx.Err()
@@ -242,21 +292,32 @@ func (service *Service) waitOut(ctx context.Context, link Link, ask segmentAsk, 
 // remaining more, to the live playback's incident, and says whether the refusal
 // began an incident and whether the budget is spent. A made location that fails
 // is also noted on the playback, for the next Play and the autoscaler's figures.
-// A playback that has ended has no row to charge: pgx.ErrNoRows.
-func (service *Service) charge(ctx context.Context, playbackID string, waited, remaining time.Duration, store bool) (row incident, began, spent bool, err error) {
+// A playback that has ended has no row to charge: pgx.ErrNoRows. A request on a
+// stream that is no longer active returns errStreamMoved without charging.
+func (service *Service) charge(ctx context.Context, playbackID, streamName string, waited, remaining time.Duration, store bool) (row incident, began, spent bool, err error) {
 	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+		var planRaw []byte
 		var read incidentColumns
 		var now time.Time
 		// A refusal ends the healthy stretch, so the row's is not read.
-		if err := tx.QueryRow(ctx, `SELECT incident_used_ms, incident_at, clock_timestamp()
-			FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).Scan(&read.usedMs, &read.at, &now); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT plan, incident_used_ms, incident_at, incident_count, clock_timestamp()
+			FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).Scan(&planRaw, &read.usedMs, &read.at, &read.count, &now); err != nil {
 			return err
+		}
+		if streamName != "" {
+			var plan Plan
+			if err := json.Unmarshal(planRaw, &plan); err != nil {
+				return err
+			}
+			if plan.activeStream() != streamName {
+				return errStreamMoved
+			}
 		}
 		row, began, spent = read.incident().refuse(now, waited, remaining, service.recovery())
 		written := row.columns()
-		_, err := tx.Exec(ctx, `UPDATE playbacks SET incident_used_ms = $2, incident_at = $3, healthy_since = $4, healthy_from_ms = $5,
-			store_failing_since = CASE WHEN $6 THEN COALESCE(store_failing_since, $3) ELSE store_failing_since END
-			WHERE id = $1::uuid`, playbackID, written.usedMs, written.at, written.healthy, written.fromMs, store)
+		_, err := tx.Exec(ctx, `UPDATE playbacks SET incident_used_ms = $2, incident_at = $3, incident_count = $4, healthy_since = $5, healthy_from_ms = $6,
+			store_failing_since = CASE WHEN $7 THEN COALESCE(store_failing_since, $3) ELSE store_failing_since END
+			WHERE id = $1::uuid`, playbackID, written.usedMs, written.at, written.count, written.healthy, written.fromMs, store)
 		return err
 	})
 	return row, began, spent, err

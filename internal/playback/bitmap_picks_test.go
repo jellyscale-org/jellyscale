@@ -65,9 +65,9 @@ func TestAPictureSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsCues(t *t
 				t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, cued(inFile))
 			}
 			plan := planOf(each, started)
-			if plan.Revision != planRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+			if plan.Revision != bitmapPlanRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
 				t.Errorf("the plan is of revision %d for copy %q with WebVTT %v and cues %v, want revision %d for copy, no WebVTT and %v",
-					plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+					plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, bitmapPlanRevision, cueStreams)
 			}
 		})
 	}
@@ -102,8 +102,8 @@ func TestATextSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsWebVTTWithCu
 		t.Errorf("the answer selects %q and lists %+v, want %q and %+v", started.SelectedSubtitleTrackID, started.Subtitles, "list.1", cued(text))
 	}
 	plan := planOf(each, started)
-	if plan.Revision != planRevision || plan.WebVTT == nil || *plan.WebVTT != 2 || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
-		t.Errorf("the plan is of revision %d with WebVTT %v and cues %v, want revision %d, 2 and %v", plan.Revision, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+	if plan.Revision != bitmapPlanRevision || plan.WebVTT == nil || *plan.WebVTT != 2 || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+		t.Errorf("the plan is of revision %d with WebVTT %v and cues %v, want revision %d, 2 and %v", plan.Revision, plan.WebVTT, plan.Bitmap, bitmapPlanRevision, cueStreams)
 	}
 }
 
@@ -193,9 +193,9 @@ func TestAPictureSubtitleIsDeliveredAsBitmapCuesOverHLS(t *testing.T) {
 		t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)
 	}
 	plan := planOf(each, started)
-	if plan.Revision != planRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+	if plan.Revision != bitmapPlanRevision || plan.CopyID != "copy" || plan.WebVTT != nil || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
 		t.Errorf("the plan is of revision %d for copy %q with WebVTT %v and cues %v, want revision %d for copy, no WebVTT and %v",
-			plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, planRevision, cueStreams)
+			plan.Revision, plan.CopyID, plan.WebVTT, plan.Bitmap, bitmapPlanRevision, cueStreams)
 	}
 }
 
@@ -280,9 +280,9 @@ func TestAPlanOfBitmapCuesIsOfARevisionOlderBuildsWaitOn(t *testing.T) {
 		want    int
 		hasCues bool
 	}{
-		{"of cues beside the file", cues, Started{Delivery: "file"}, planRevision, true},
-		{"of cues, with a picture copied", copied, Started{Delivery: "hls"}, planRevision, true},
-		{"of cues, with a picture re-encoded in HDR above 1080p", reencoded, Started{Delivery: "hls"}, planRevision, true},
+		{"of cues beside the file", cues, Started{Delivery: "file"}, bitmapPlanRevision, true},
+		{"of cues, with a picture copied", copied, Started{Delivery: "hls"}, bitmapPlanRevision, true},
+		{"of cues, with a picture re-encoded in HDR above 1080p", reencoded, Started{Delivery: "hls"}, bitmapPlanRevision, true},
 		{"of a text track in the file", text, Started{Delivery: "file"}, webVTTPlanRevision, false},
 		{"of no track", candidate{version: version, copy: found}, Started{Delivery: "file"}, avPlanRevision, false},
 	} {

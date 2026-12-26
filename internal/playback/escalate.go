@@ -1,0 +1,786 @@
+package playback
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
+)
+
+// bottleneckKind identifies why escalation was triggered so fallback choice
+// matches the bottleneck (for example, never turning a storage-bound copy into
+// a live re-encode).
+type bottleneckKind string
+
+const (
+	bottleneckStarvation bottleneckKind = "starvation"
+	bottleneckWorkerLost bottleneckKind = "worker-lost"
+	bottleneckStore      bottleneckKind = "store"
+)
+
+func (b bottleneckKind) fallbackReason() string {
+	switch b {
+	case bottleneckWorkerLost:
+		return "worker-lost-escalated"
+	case bottleneckStore:
+		return "store-escalated"
+	default:
+		return "starvation-escalated"
+	}
+}
+
+// configKeyFor uniquely identifies a delivered configuration on a playback so
+// recovery never oscillates back to a configuration that already failed.
+func configKeyFor(versionID, delivery string, stream *PlanStream) string {
+	if stream == nil || delivery != "hls" {
+		return "file:" + versionID
+	}
+	return "hls:" + stream.Hash
+}
+
+// nextStreamName picks the next unused stream key on plan ("p1", "p2", ...) so
+// a different encoder never overwrites or splices into an existing rendition.
+func nextStreamName(plan Plan) string {
+	for n := 1; ; n++ {
+		name := pictureStream + strconv.Itoa(n)
+		if _, exists := plan.Streams[name]; !exists {
+			return name
+		}
+	}
+}
+
+var (
+	errMoveEnded        = errors.New("playback ended before stream move committed")
+	errMoveRaceLost     = errors.New("another stream move already committed")
+	errMoveIncompatible = errors.New("final candidate failed stream-move compatibility")
+)
+
+type streamLanguages struct {
+	audioKnown    bool
+	audio         string
+	subtitleKnown bool
+	subtitle      string
+}
+
+func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStream) streamLanguages {
+	var out streamLanguages
+	var src *collection.Copy
+	for i := range copies {
+		if plan.CopyID != "" && copies[i].ID == plan.CopyID {
+			src = &copies[i]
+			break
+		}
+	}
+	if src == nil && current.ReadingID != "" {
+		for i := range copies {
+			if copies[i].VersionID == current.ReadingID {
+				src = &copies[i]
+				break
+			}
+		}
+	}
+	if src == nil {
+		return out
+	}
+	if current.Spec.AudioIndex < 0 {
+		out.audioKnown = true
+	} else {
+		for _, t := range src.Reading.Tracks {
+			if t.Kind == "audio" && t.Index == current.Spec.AudioIndex {
+				out.audioKnown, out.audio = true, t.Language
+				break
+			}
+		}
+	}
+	if plan.WebVTT != nil {
+		for _, t := range src.Reading.Tracks {
+			if t.Kind != "subtitle" || t.Index != *plan.WebVTT {
+				continue
+			}
+			if plan.Derived && t.Text {
+				continue
+			}
+			if !plan.Derived && !t.Text {
+				continue
+			}
+			out.subtitleKnown, out.subtitle = true, t.Language
+			break
+		}
+		if !out.subtitleKnown && !plan.Derived {
+			for _, file := range src.Besides {
+				if !file.Usable || file.Reading == nil {
+					continue
+				}
+				for i := 0; i < min(len(file.Reading.Tracks), len(file.Numbers)); i++ {
+					t := file.Reading.Tracks[i]
+					if t.Kind == "subtitle" && t.Text && file.Numbers[i] == *plan.WebVTT {
+						out.subtitleKnown, out.subtitle = true, t.Language
+						break
+					}
+				}
+				if out.subtitleKnown {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+func candidateAudioLanguage(cand candidate) string {
+	if cand.conversion == nil || cand.conversion.soundID == "" {
+		return ""
+	}
+	for _, t := range cand.version.Tracks {
+		if t.ID == cand.conversion.soundID {
+			return t.Language
+		}
+	}
+	return ""
+}
+
+// streamMoveCompatible enforces identical streamStartMs, duration, subtitle
+// links, and delivered audio/subtitle languages between the active stream and a
+// candidate replacement so an in-session HLS reload never shifts cues,
+// timeline bounds, or spoken/subtitle language.
+func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, cand candidate) bool {
+	if cand.conversion == nil {
+		return false
+	}
+	conv := cand.conversion
+	if conv.streamStartMs != current.StreamStartMs {
+		return false
+	}
+	candDurationMs := candidateDurationMs(conv)
+	if currentDurationMs <= 0 || candDurationMs != currentDurationMs {
+		return false
+	}
+	if (currentPlan.WebVTT == nil) != (cand.webVTT == nil) {
+		return false
+	}
+	if currentPlan.WebVTT != nil && *currentPlan.WebVTT != *cand.webVTT {
+		return false
+	}
+	if currentPlan.Derived != cand.picks.subtitle.Derived {
+		return false
+	}
+	if !maps.Equal(currentPlan.Bitmap, cand.bitmap) {
+		return false
+	}
+	if currentPlan.SubtitleTracks != nil {
+		_, subs := tracksInStream(cand.version, cand.picks, conv.soundID)
+		candSubs := make([]string, len(subs))
+		for i, s := range subs {
+			candSubs[i] = s.TrackID
+		}
+		if !slices.Equal(currentPlan.SubtitleTracks, candSubs) {
+			return false
+		}
+	}
+	if currentLangs.audioKnown && candidateAudioLanguage(cand) != currentLangs.audio {
+		return false
+	}
+	if currentLangs.subtitleKnown && cand.picks.subtitle.Language != currentLangs.subtitle {
+		return false
+	}
+	return true
+}
+
+func candidateDurationMs(conv *conversion) int64 {
+	if conv == nil {
+		return 0
+	}
+	if conv.lengthMs > 0 {
+		return conv.lengthMs
+	}
+	if conv.layout.Count() > 0 {
+		return conv.layout.End / ticksPerMs
+	}
+	return 0
+}
+
+// escalationAllowed enforces opt-in capability, bottleneck rules,
+// anti-oscillation history, stream timeline/subtitle/language invariants, and
+// explicit lock boundaries for one candidate during an in-session HLS stream
+// move.
+func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, bottleneck bottleneckKind, esc EscalationContext, blocked map[string]bool) bool {
+	if !esc.Device.supportsStreamMove() {
+		return false
+	}
+	if cand.refusal != "" || cand.conversion == nil {
+		return false
+	}
+	if esc.RenditionID != nil {
+		return false
+	}
+	if esc.VersionID != "" && !strings.EqualFold(cand.version.ID, esc.VersionID) {
+		return false
+	}
+	if !streamMoveCompatible(currentPlan, current, currentDurationMs, currentLangs, cand) {
+		return false
+	}
+	conv := cand.conversion
+	if bottleneck == bottleneckStore {
+		if conv.reencoded && !conv.prepared {
+			return false
+		}
+		if !current.Reencoded && conv.reencoded {
+			return false
+		}
+	}
+	hash := conv.made.Hash()
+	if blocked["hls:"+hash] {
+		return false
+	}
+	if esc.MaxBitrate > 0 {
+		if conv.reencoded {
+			if !spec.CapHolds(esc.MaxBitrate, conv.made.VideoBitrate+conv.made.SoundBitrate()) {
+				return false
+			}
+		} else if !cand.copy.Peak.Measured() || !spec.CapHolds(esc.MaxBitrate, copyRate(cand.copy.Peak, conv.made)) {
+			return false
+		}
+	}
+	return true
+}
+
+// rankEscalationCandidates orders valid HLS escalation candidates using Play's
+// fidelity ranking with two starvation-aware rules:
+//   - untouched sustainable copies follow Play's bestPictureFirst ranking;
+//   - among re-encodes, HDR stays ahead of SDR, and within the same range an
+//     already-ready prepared rendition ranks ahead of new live encoding work.
+func rankEscalationCandidates(device Device, cands []candidate) []int {
+	order := bestPictureFirst(device, cands)
+	if len(order) <= 1 {
+		return order
+	}
+	slices.SortStableFunc(order, func(leftIdx, rightIdx int) int {
+		left, right := cands[leftIdx], cands[rightIdx]
+		leftDel, rightDel := deliveredBy(device, left), deliveredBy(device, right)
+		if leftDel.kept != rightDel.kept {
+			if leftDel.kept {
+				return -1
+			}
+			return 1
+		}
+		if leftDel.kept {
+			return leftDel.compare(rightDel)
+		}
+		if order := firstTrue(leftDel.hdr, rightDel.hdr); order != 0 {
+			return order
+		}
+		leftPrep := left.conversion != nil && left.conversion.prepared
+		rightPrep := right.conversion != nil && right.conversion.prepared
+		if order := firstTrue(leftPrep, rightPrep); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(rightDel.pixels, leftDel.pixels); order != 0 {
+			return order
+		}
+		return 0
+	})
+	return order
+}
+
+// escalationCandidates expands every allowed version into concrete HLS
+// candidates using Play's own assessment, track-pick, cap, and re-encode gates,
+// enumerating all automatic re-encode options (not just the top one) so
+// previously failed or unsustainable options are skipped cleanly.
+func (service *Service) escalationCandidates(ctx context.Context, who Who, esc EscalationContext, versions []collection.Version, copies []collection.Copy, checking []string, currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, bottleneck bottleneckKind, blocked map[string]bool) ([]candidate, error) {
+	if esc.VersionID != "" {
+		versions = slices.DeleteFunc(slices.Clone(versions), func(v collection.Version) bool {
+			return !strings.EqualFold(v.ID, esc.VersionID)
+		})
+	}
+	if len(versions) == 0 {
+		return nil, nil
+	}
+	req := Request{
+		Versions:                  versions,
+		Device:                    esc.Device,
+		VersionID:                 esc.VersionID,
+		AudioTrackID:              esc.AudioTrackID,
+		SubtitleTrackID:           esc.SubtitleTrackID,
+		PreferredAudioLanguage:    esc.PreferredAudioLanguage,
+		PreferredSubtitleLanguage: esc.PreferredSubtitleLanguage,
+		MaxBitrate:                esc.MaxBitrate,
+	}
+	base, err := service.candidates(ctx, who, req, copies, checking)
+	if err != nil {
+		return nil, err
+	}
+	var out []candidate
+	for _, each := range base {
+		if each.copy.ID == "" {
+			continue
+		}
+		if each.conversion != nil && escalationAllowed(each, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
+			out = append(out, each)
+		} else if each.conversion == nil && each.refusal == "" {
+			// A Direct Play candidate cannot replace an HLS link directly, so
+			// also consider its HLS copy when allowed.
+			hintedCopy := each
+			if req.PreferredAudioLanguage != "" || req.PreferredSubtitleLanguage != "" {
+				softPicksConverted(req, &hintedCopy)
+			}
+			copied, err := service.converts(ctx, req.Device, each.version, each.copy, hintedCopy.picks)
+			if err != nil {
+				return nil, err
+			}
+			if copied != nil {
+				hintedCopy.conversion = copied
+				if hintedCopy.webVTT == nil {
+					hintedCopy.offerWebVTT()
+				}
+				if escalationAllowed(hintedCopy, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
+					out = append(out, hintedCopy)
+				}
+			}
+		}
+		// Expand all remaining automatic re-encode options for this version so
+		// lower sustainable HDR sizes and ready prepared renditions are weighed
+		// alongside the top option.
+		if req.Device.reencodeFact(each.version, each.copy) != "" {
+			continue
+		}
+		if bottleneck == bottleneckStore && !current.Reencoded {
+			continue
+		}
+		failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, req.Device, each.version.ID)
+		if err != nil {
+			return nil, err
+		}
+		opts := automaticReencodeOptions(req.Device, *each.copy.Reading.Picture, req.MaxBitrate, failures)
+		seen := map[string]bool{}
+		if each.conversion != nil {
+			seen[each.conversion.made.Hash()] = true
+		}
+		hinted := each
+		hinted.refusal, hinted.cause, hinted.inputs, hinted.conversion, hinted.fallbacks = "", cause{}, nil, nil, nil
+		if req.PreferredAudioLanguage != "" || req.PreferredSubtitleLanguage != "" {
+			softPicksConverted(req, &hinted)
+		}
+		for _, opt := range opts {
+			var hdrFallback Refusal
+			if current.Reencoded && opt.target == sdrTarget && !strings.EqualFold(each.copy.Reading.Picture.HDR(), "sdr") {
+				if bottleneck == bottleneckStarvation {
+					hdrFallback = MachinesBusy
+				} else {
+					hdrFallback = MachinesTooSlow
+				}
+			}
+			conv, err := service.reencodesWithFailures(ctx, req.Device, each.version, each.copy, hinted.picks,
+				opt.boxWidth, opt.boxHeight, req.MaxBitrate, false, opt.target, failures, hdrFallback)
+			if err != nil {
+				return nil, err
+			}
+			if conv == nil {
+				continue
+			}
+			if !conv.prepared && hinted.hintAudio && req.AudioTrackID == nil {
+				fb, plain, _, ok, err := readyPreparedFallback(req, hinted,
+					func(p trackPicks) (*conversion, []reencodeOption, error) {
+						c, err := service.reencodesWithFailures(ctx, req.Device, each.version, each.copy, p,
+							opt.boxWidth, opt.boxHeight, req.MaxBitrate, false, opt.target, failures, hdrFallback)
+						return c, nil, err
+					},
+					func(*conversion) bool { return true })
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					trial := fb
+					trial.conversion = plain
+					applyReencodeAudio(req, &trial)
+					if trial.webVTT == nil {
+						trial.offerWebVTT()
+					}
+					if trial.refusal == "" && !seen[plain.made.Hash()] && escalationAllowed(trial, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
+						seen[plain.made.Hash()] = true
+						out = append(out, trial)
+					}
+				}
+			}
+			trial := hinted
+			trial.conversion = conv
+			applyReencodeAudio(req, &trial)
+			if trial.webVTT == nil {
+				trial.offerWebVTT()
+				if trial.refusal == TrackUnavailable && trial.hintWebVTT {
+					trial.refusal, trial.cause, trial.unavailableSubtitle = "", cause{}, ""
+					trial.clearHintSubtitle()
+				}
+			}
+			if trial.refusal != "" {
+				continue
+			}
+			if conv.onDemand != nil && blocked["hls:"+conv.onDemand.made.Hash()] {
+				conv.onDemand = nil
+			}
+			hash := conv.made.Hash()
+			if seen[hash] || !escalationAllowed(trial, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
+				continue
+			}
+			seen[hash] = true
+			out = append(out, trial)
+		}
+	}
+	return out, nil
+}
+
+// escalate moves an unlocked live HLS playback to the highest-fidelity
+// sustainable HLS alternative from the viewer's current position without
+// splicing encoders inside one rendition or oscillating back to a failed
+// configuration. It returns escalated=true if this call (or a concurrent
+// replica) moved the active stream forward, applied=true only when this call
+// committed the move, and lockedRendition=true if an explicit renditionId lock
+// prohibited automatic downgrade.
+func (service *Service) escalate(ctx context.Context, link Link, bottleneck bottleneckKind, because cause) (escalated bool, applied bool, lockedRendition bool, err error) {
+	if service.Pool == nil || link.Plan.Delivery != "hls" || link.Plan.Escalation == nil {
+		return false, false, false, nil
+	}
+	esc := *link.Plan.Escalation
+	if !esc.Device.supportsStreamMove() {
+		return false, false, false, nil
+	}
+	if esc.RenditionID != nil {
+		return false, false, true, nil
+	}
+	activeName := link.Plan.activeStream()
+	current, ok := link.Plan.Streams[activeName]
+	if !ok {
+		return false, false, false, nil
+	}
+
+	var currentVersionID string
+	var failedConfigs []string
+	var profileID, deviceID string
+	var positionMs int64
+	var latestPlanRaw []byte
+	err = service.Pool.QueryRow(ctx, `SELECT version_id::text, failed_configs, profile_id::text, device_id::text,
+			COALESCE(reported_position_ms, position_ms, file_start_ms), plan
+		FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, link.PlaybackID).
+		Scan(&currentVersionID, &failedConfigs, &profileID, &deviceID, &positionMs, &latestPlanRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, false, Ended
+	}
+	if err != nil {
+		return false, false, false, err
+	}
+	var latestPlan Plan
+	if err := json.Unmarshal(latestPlanRaw, &latestPlan); err != nil {
+		return false, false, false, err
+	}
+	if latestPlan.activeStream() != activeName {
+		// Another replica already escalated this playback off activeName.
+		return true, false, false, nil
+	}
+
+	currentKey := configKeyFor(currentVersionID, latestPlan.Delivery, &current)
+	blocked := make(map[string]bool, len(failedConfigs)+2)
+	for _, k := range failedConfigs {
+		blocked[k] = true
+	}
+	blocked[currentKey] = true
+	var currentFallbackHash string
+	if current.Fallback != nil && current.Fallback.Hash != "" {
+		currentFallbackHash = current.Fallback.Hash
+		blocked["hls:"+currentFallbackHash] = true
+	}
+
+	versions, err := collection.Versions(ctx, service.Pool, link.TitleID)
+	if err != nil {
+		return false, false, false, err
+	}
+	copies, checking, err := collection.Copies(ctx, service.Pool, link.TitleID)
+	if err != nil {
+		return false, false, false, err
+	}
+	currentDurationMs := current.LengthMs
+	if currentDurationMs <= 0 && !current.Reencoded {
+		if cut, known, cutErr := service.index(ctx, current); cutErr == nil && known {
+			currentDurationMs = cut.layout.End / ticksPerMs
+		}
+	}
+	currentLangs := activeStreamLanguages(copies, latestPlan, current)
+	who := Who{DeviceID: deviceID, ProfileID: profileID}
+	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, checking, latestPlan, current, currentDurationMs, currentLangs, bottleneck, blocked)
+	if err != nil {
+		return false, false, false, err
+	}
+	order := rankEscalationCandidates(esc.Device, cands)
+	if len(order) == 0 {
+		return false, false, false, nil
+	}
+
+	req := Request{
+		TitleID:                   link.TitleID,
+		Versions:                  versions,
+		VersionID:                 esc.VersionID,
+		AudioTrackID:              esc.AudioTrackID,
+		SubtitleTrackID:           esc.SubtitleTrackID,
+		PreferredAudioLanguage:    esc.PreferredAudioLanguage,
+		PreferredSubtitleLanguage: esc.PreferredSubtitleLanguage,
+		Device:                    esc.Device,
+		MaxBitrate:                esc.MaxBitrate,
+	}
+
+	var triedFailed []string
+	for _, idx := range order {
+		chosen := cands[idx]
+		if chosen.webVTT != nil {
+			cached := false
+			if service.Making != nil {
+				var cacheErr error
+				cached, cacheErr = service.Making.CachedWebVTT(ctx, link.TitleID, chosen.copy.ID, chosen.copy.Token, *chosen.webVTT, chosen.picks.subtitle.Derived)
+				if cacheErr != nil {
+					service.log().Warn("checking cached subtitle before stream move failed", "playback", link.PlaybackID, "error", cacheErr)
+				}
+			}
+			if !cached {
+				alive, err := service.workerAlive(ctx)
+				if !alive || err != nil {
+					// Never strip the viewer's subtitle; skip this candidate.
+					continue
+				}
+			}
+		}
+		startMs := max(positionMs, chosen.copy.StartMs)
+		if length := chosen.version.LengthMs; length != nil {
+			startMs = min(startMs, chosen.copy.StartMs+*length)
+		}
+		// Never wait on joining workers during escalation: pick a ready
+		// sustainable alternative now.
+		commit := func(tx pgx.Tx, final *conversion) error {
+			return service.commitEscalationTx(ctx, tx, link.PlaybackID, activeName, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
+		}
+		if chosen.conversion.prepared {
+			var kept bool
+			err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+				var selErr error
+				kept, selErr = transcode.SelectPreparedIn(ctx, tx, chosen.conversion.made.Hash())
+				if selErr != nil || !kept {
+					return selErr
+				}
+				return commit(tx, chosen.conversion)
+			})
+			if errors.Is(err, errMoveEnded) {
+				return false, false, false, Ended
+			}
+			if errors.Is(err, errMoveRaceLost) {
+				return true, false, false, nil
+			}
+			if errors.Is(err, errMoveIncompatible) {
+				triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+				continue
+			}
+			if err != nil {
+				return false, false, false, err
+			}
+			if !kept {
+				triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+				continue
+			}
+			return true, true, false, nil
+		}
+		_, refusal, _, _, _, err := service.reserve(ctx, who, link.TitleID, chosen.conversion, startMs, link.PlaybackID, false, commit, noJoinWait(), false)
+		if errors.Is(err, errMoveEnded) {
+			return false, false, false, Ended
+		}
+		if errors.Is(err, errMoveRaceLost) {
+			return true, false, false, nil
+		}
+		if errors.Is(err, errMoveIncompatible) {
+			triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+			if chosen.conversion.onDemand != nil {
+				triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
+			}
+			continue
+		}
+		if err != nil {
+			return false, false, false, err
+		}
+		if refusal == "" {
+			return true, true, false, nil
+		}
+		triedFailed = append(triedFailed, "hls:"+chosen.conversion.made.Hash())
+		if chosen.conversion.onDemand != nil {
+			triedFailed = append(triedFailed, "hls:"+chosen.conversion.onDemand.made.Hash())
+		}
+	}
+	return false, false, false, nil
+}
+
+func (service *Service) commitEscalationTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	playbackID, expectedActive, oldHash, oldFallbackHash, currentKey string,
+	triedFailed []string,
+	currentDurationMs int64,
+	currentLangs streamLanguages,
+	req Request,
+	chosen candidate,
+	final *conversion,
+	startMs int64,
+	bottleneck bottleneckKind,
+	because cause,
+) error {
+	var planRaw []byte
+	var existingFailed []string
+	var existingLost []string
+	err := tx.QueryRow(ctx, `SELECT plan, failed_configs, COALESCE(fallback_lost, '{}')
+		FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).
+		Scan(&planRaw, &existingFailed, &existingLost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errMoveEnded
+	}
+	if err != nil {
+		return err
+	}
+	var rec recordedPlan
+	if err := json.Unmarshal(planRaw, &rec); err != nil {
+		return err
+	}
+	if rec.activeStream() != expectedActive {
+		return errMoveRaceLost
+	}
+
+	currentStream := rec.Plan.Streams[expectedActive]
+	if currentStream.Fallback != nil && currentStream.Fallback.Hash != "" {
+		oldFallbackHash = currentStream.Fallback.Hash
+	}
+	if currentStream.LengthMs > 0 {
+		currentDurationMs = currentStream.LengthMs
+	}
+
+	chosen.conversion = final
+	if !streamMoveCompatible(rec.Plan, currentStream, currentDurationMs, currentLangs, chosen) {
+		return errMoveIncompatible
+	}
+	started := answer(req, chosen, nil, startMs)
+	nextPlan := planOf(chosen, started)
+	nextName := nextStreamName(rec.Plan)
+	newStream := nextPlan.Streams[pictureStream]
+	if newStream.LengthMs <= 0 {
+		newStream.LengthMs = candidateDurationMs(final)
+	}
+
+	// Preserve existing streams (never splice encoders into an existing key)
+	// and keep the original Play decision's PlannedHow and Escalation locks.
+	merged := rec.Plan
+	if merged.Streams == nil {
+		merged.Streams = map[string]PlanStream{}
+	}
+	merged.Streams[nextName] = newStream
+	merged.ActiveStream = nextName
+	merged.Revision = max(merged.Revision, planRevision)
+	merged.Delivery = "hls"
+	merged.Location = nextPlan.Location
+	merged.Key = nextPlan.Key
+	merged.Token = nextPlan.Token
+	merged.Size = nextPlan.Size
+	merged.Extension = nextPlan.Extension
+	merged.MimeType = nextPlan.MimeType
+	merged.CopyID = nextPlan.CopyID
+	merged.StartMs = startMs
+	merged.WebVTT = nextPlan.WebVTT
+	merged.Derived = nextPlan.Derived
+	merged.Bitmap = nextPlan.Bitmap
+	merged.SubtitleTracks = nextPlan.SubtitleTracks
+	merged.Reencoded = nextPlan.Reencoded
+	merged.BoundedFallback = nextPlan.BoundedFallback
+	if merged.PlannedHow == nil {
+		planned := HowOf(started)
+		merged.PlannedHow = &planned
+	}
+	rec.Plan = merged
+
+	newHow := HowOf(started)
+	newHowRaw, err := json.Marshal(newHow)
+	if err != nil {
+		return err
+	}
+	newPlanRaw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+
+	failed := slices.Clone(existingFailed)
+	toBlock := append([]string{currentKey}, triedFailed...)
+	if oldFallbackHash != "" {
+		toBlock = append(toBlock, "hls:"+oldFallbackHash)
+	}
+	for _, k := range toBlock {
+		if k != "" && !slices.Contains(failed, k) {
+			failed = append(failed, k)
+		}
+	}
+	lost := slices.Clone(existingLost)
+	if chosen.copy.Reading.Picture != nil {
+		for _, item := range lostProperties(*chosen.copy.Reading.Picture, final.made, true) {
+			if !slices.Contains(lost, item) {
+				lost = append(lost, item)
+			}
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE playbacks SET
+			version_id = $2::uuid,
+			plan = $3::jsonb,
+			file_start_ms = $4,
+			length_ms = $5,
+			delivery_revision = delivery_revision + 1,
+			delivered_how = $6::jsonb,
+			fallback_reason = $7,
+			fallback_lost = $8,
+			failed_configs = $9,
+			incident_used_ms = NULL,
+			incident_at = NULL,
+			incident_count = 0,
+			healthy_since = NULL,
+			healthy_from_ms = NULL,
+			made_ms = NULL,
+			made_at = NULL,
+			recovery_ms = NULL,
+			recovery_at = NULL,
+			spent_ms = NULL,
+			spent_at = NULL,
+			behind_warned_at = NULL,
+			behind_flagged_at = NULL
+		WHERE id = $1::uuid`,
+		playbackID, chosen.version.ID, newPlanRaw, chosen.copy.StartMs, chosen.version.LengthMs,
+		newHowRaw, bottleneck.fallbackReason(), lost, failed); err != nil {
+		return err
+	}
+	// Stop only this playback's viewing of the retired stream spec (and its
+	// fallback spec, if a copy fell back) so unshared workers are freed without
+	// interrupting the new stream or other viewers.
+	if service.Making != nil {
+		for _, hash := range []string{oldHash, oldFallbackHash} {
+			if hash == "" || hash == newStream.Hash {
+				continue
+			}
+			if err := service.Making.StopSpecTx(ctx, tx, playbackID, hash); err != nil {
+				return fmt.Errorf("stopping retired stream spec: %w", err)
+			}
+		}
+	}
+	service.log().Warn("playback escalated to a new rendition stream",
+		"playback", playbackID, "from_stream", expectedActive, "to_stream", nextName,
+		"from_spec", oldHash, "to_spec", newStream.Hash, "version", chosen.version.ID,
+		"position_ms", startMs, "bottleneck", string(bottleneck), "cause", because.why,
+		"prepared", final.prepared, "codec", newHow.Picture.Codec, "shown", newHow.Picture.Shown,
+		"width", newHow.Picture.Width, "height", newHow.Picture.Height)
+	return nil
+}

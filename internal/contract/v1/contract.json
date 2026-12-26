@@ -24,6 +24,7 @@
     "sign-in": "Start sign-in.",
     "check-address": "The address is wrong. The same address keeps failing.",
     "reload": "What the app holds is out of date. Read it again before acting.",
+    "reload-playlist": "The active stream moved to a new rendition. Reload main.m3u8 and resume from the current position.",
     "play-again": "Start the playback again with Play; it starts where the app asks.",
     "choose-another": "This can't play now on this device. Offer another rendition, data cap, version or title; the same request keeps failing until the film, the device or the server changes."
   }

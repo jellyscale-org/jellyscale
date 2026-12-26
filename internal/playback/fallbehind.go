@@ -87,7 +87,7 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	if json.Unmarshal(rawPlan, &plan) != nil {
 		return madeSample{}, false
 	}
-	stream, ok := plan.Streams[pictureStream]
+	stream, ok := plan.activePlanStream()
 	if !ok || !stream.Reencoded || service.Making == nil {
 		return madeSample{}, false
 	}

@@ -174,6 +174,17 @@
         "reason": "conversion-stopped",
         "action": "play-again"
       }
+    },
+    "stream-moved": {
+      "status": 409,
+      "action": "reload-playlist",
+      "owner": "Playback",
+      "meaning": "The active stream moved to a new rendition. On a media link, HTTP 409 means only that the active stream moved; reload main.m3u8 and resume from the current position.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "stream-moved",
+        "action": "reload-playlist"
+      }
     }
   },
   "paths": {
@@ -1112,6 +1123,7 @@
         "x-optional-fields": [
           "device.hls",
           "device.hls.separateAudio",
+          "device.hls.streamMove",
           "device.cannotPlay.picture",
           "device.cannotPlay.reason",
           "device.subtitles",
@@ -2291,7 +2303,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
         "x-served-by": "stream",
-        "description": "One stream's media playlist: a complete VOD list (#EXT-X-PLAYLIST-TYPE:VOD, #EXT-X-MAP:URI=\"init.mp4\", all segments 0..N, #EXT-X-ENDLIST) of fragmented-MP4 segments with their init segment, known before any is made. For separate video and audio, every audio media playlist uses the same EXT-X-TARGETDURATION as the video media playlist and aligns segments 1..N within one audio frame of video against the shared streamStartMs origin. Clients should use bounded concurrent prefetch across active streams (for example at most one or two in-flight segment requests per active stream, plus the incoming audio stream during a brief switch overlap) and must not prefetch unselected EXT-X-MEDIA tracks before a switch or eagerly fetch a whole VOD playlist. A 503 unavailable response with Retry-After is a transient wait that will pass (ask again after Retry-After), distinct from final errors such as 410 playback-ended or 404 not-offered. Gzipped when asked. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "description": "One stream's media playlist: a complete VOD list (#EXT-X-PLAYLIST-TYPE:VOD, #EXT-X-MAP:URI=\"init.mp4\", all segments 0..N, #EXT-X-ENDLIST) of fragmented-MP4 segments with their init segment, known before any is made. For separate video and audio, every audio media playlist uses the same EXT-X-TARGETDURATION as the video media playlist and aligns segments 1..N within one audio frame of video against the shared streamStartMs origin. Clients should use bounded concurrent prefetch across active streams (for example at most one or two in-flight segment requests per active stream, plus the incoming audio stream during a brief switch overlap) and must not prefetch unselected EXT-X-MEDIA tracks before a switch or eagerly fetch a whole VOD playlist. A 503 unavailable response with Retry-After is a transient wait that will pass (ask again after Retry-After), distinct from final errors such as 410 playback-ended or 404 not-offered. For a playback whose device declared device.hls.streamMove, HTTP 409 on a media link means only that the active stream moved to a new rendition; reload main.m3u8 and resume from the current position. Gzipped when asked. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
         "parameters": [
           {
             "name": "version",
@@ -2316,7 +2328,7 @@
             "name": "stream",
             "in": "path",
             "required": true,
-            "description": "A stream's name from main.m3u8: p for combined picture and sound; v for video-only; or a followed by a non-negative integer without sign or leading zero (for example a0, a1) for a separate audio-only stream. Clients read every stream name from main.m3u8 and never construct one themselves. Any other name, or one main.m3u8 does not list, is not-offered.",
+            "description": "A stream's name from main.m3u8: p for combined picture and sound (or p1, p2, ... after an in-session stream move); v for video-only; or a followed by a non-negative integer without sign or leading zero (for example a0, a1) for a separate audio-only stream. Clients read every stream name from main.m3u8 and never construct one themselves. A retired stream after an in-session stream move answers stream-moved (409). Any other name, or one main.m3u8 does not list, is not-offered.",
             "schema": {
               "type": "string"
             },
@@ -2324,6 +2336,7 @@
           }
         ],
         "x-refusals": [
+          "stream-moved",
           "playback-ended",
           "not-offered",
           "version-not-served",
@@ -2353,6 +2366,21 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stream-moved. On a media link, HTTP 409 means only that the active stream moved; reload main.m3u8 and resume from the current position.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "stream-moved",
+                  "action": "reload-playlist"
                 }
               }
             }
@@ -2460,7 +2488,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
         "x-served-by": "stream",
-        "description": "One segment of a stream, or its init segment, made from the film as the stored playback says, never as the request says. A segment still being made is waited for; a wait that will pass is answered 503 unavailable with a timely Retry-After header (never held open indefinitely), distinct from final errors such as 410 playback-ended or 404 not-offered. Ask again after Retry-After while keeping already-buffered media playing; a 503 without Retry-After may not pass soon, so the client backs off and bounds its own total wait. During an in-session audio switch, brief two-audio overlap is permitted concurrently alongside video without interrupting video; if retries for an incoming audio segment are exhausted or refused, the client leaves the outgoing audio track playing. Clients should use bounded concurrent prefetch across active streams and never eagerly download unselected audio tracks or an entire VOD playlist. When the segment can't be made, the playback ends and this is playback-ended; its report then says conversion-stopped, film-changed or film-gone. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "description": "One segment of a stream, or its init segment, made from the film as the stored playback says, never as the request says. A segment still being made is waited for; a wait that will pass is answered 503 unavailable with a timely Retry-After header (never held open indefinitely), distinct from final errors such as 410 playback-ended or 404 not-offered. Ask again after Retry-After while keeping already-buffered media playing; a 503 without Retry-After may not pass soon, so the client backs off and bounds its own total wait. For a playback whose device declared device.hls.streamMove, HTTP 409 on a media link means only that the active stream moved to a new rendition; reload main.m3u8 and resume from the current position. During an in-session audio switch, brief two-audio overlap is permitted concurrently alongside video without interrupting video; if retries for an incoming audio segment are exhausted or refused, the client leaves the outgoing audio track playing. Clients should use bounded concurrent prefetch across active streams and never eagerly download unselected audio tracks or an entire VOD playlist. When the segment can't be made, the playback ends and this is playback-ended; its report then says conversion-stopped, film-changed or film-gone. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
         "parameters": [
           {
             "name": "version",
@@ -2485,7 +2513,7 @@
             "name": "stream",
             "in": "path",
             "required": true,
-            "description": "A stream's name from main.m3u8: p for combined picture and sound; v for video-only; or a followed by a non-negative integer without sign or leading zero (for example a0, a1) for a separate audio-only stream. Clients read every stream name from main.m3u8 and never construct one themselves. Any other name, or one main.m3u8 does not list, is not-offered.",
+            "description": "A stream's name from main.m3u8: p for combined picture and sound (or p1, p2, ... after an in-session stream move); v for video-only; or a followed by a non-negative integer without sign or leading zero (for example a0, a1) for a separate audio-only stream. Clients read every stream name from main.m3u8 and never construct one themselves. A retired stream after an in-session stream move answers stream-moved (409). Any other name, or one main.m3u8 does not list, is not-offered.",
             "schema": {
               "type": "string"
             },
@@ -2503,6 +2531,7 @@
           }
         ],
         "x-refusals": [
+          "stream-moved",
           "playback-ended",
           "not-offered",
           "version-not-served",
@@ -2538,6 +2567,21 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stream-moved. On a media link, HTTP 409 means only that the active stream moved; reload main.m3u8 and resume from the current position.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "stream-moved",
+                  "action": "reload-playlist"
                 }
               }
             }
@@ -2772,6 +2816,10 @@
               "separateAudio": {
                 "type": "boolean",
                 "description": "Optional capability opt-in (default false). true permits the server to deliver separate video (v/index.m3u8) and audio (EXT-X-MEDIA TYPE=AUDIO, a0/index.m3u8, ...) HLS streams when beneficial. It never requires separate delivery: the server may still answer with a combined stream (in-stream, p/index.m3u8) for any playback. Omitted or false guarantees no change from combined delivery."
+              },
+              "streamMove": {
+                "type": "boolean",
+                "description": "Optional: true when the player handles in-session HLS stream moves by reloading main.m3u8 and resuming from its current position upon receiving HTTP 409 (stream-moved / reload-playlist) on a retired stream playlist, init segment, or media segment. An app that omits this or sets it false never gets an in-session stream move; its playback keeps the standard ending behavior. Send only when identity names device.hls.streamMove among startPlayback's optional fields."
               }
             }
           },
