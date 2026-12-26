@@ -611,9 +611,10 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	if service.Pool == nil || deviceID == "" {
 		return defaultReencodeFailures(device, versionID), nil
 	}
+	activeStream := `COALESCE(NULLIF(plan->>'activeStream', ''), CASE WHEN COALESCE(plan->>'separateAudio', 'false') = 'true' THEN 'v' ELSE 'p' END)`
 	rows, err := service.Pool.Query(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
-			COALESCE(NULLIF(plan->'streams'->NULLIF(plan->>'activeStream', '')->'spec'->>'VideoCodec', ''), NULLIF(plan->'streams'->'v'->'spec'->>'VideoCodec', ''), plan->'streams'->'p'->'spec'->>'VideoCodec', ''),
-			COALESCE(NULLIF(plan->'streams'->NULLIF(plan->>'activeStream', '')->'spec'->>'HDR', ''), NULLIF(plan->'streams'->'v'->'spec'->>'HDR', ''), plan->'streams'->'p'->'spec'->>'HDR', ''),
+			COALESCE(plan->'streams'->`+activeStream+`->'spec'->>'VideoCodec', ''),
+			COALESCE(plan->'streams'->`+activeStream+`->'spec'->>'HDR', ''),
 			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000,
 			COALESCE(plan->>'boundedFallback', 'false') = 'true'
 		FROM playbacks
