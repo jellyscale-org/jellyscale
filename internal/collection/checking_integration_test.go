@@ -213,6 +213,7 @@ func TestCopiesShareAReadingUnlessTheirDescriptionsDiffer(t *testing.T) {
 	single.startOn(alone)
 	single.awaitRead("films", "Shared (2001).mkv")
 	readAll(single)
+	single.awaitReadersAtRest()
 
 	setting, started, letGo := heldProbe(t)
 	runs := func() int { return len(strings.Fields(started())) }
@@ -237,6 +238,7 @@ func TestCopiesShareAReadingUnlessTheirDescriptionsDiffer(t *testing.T) {
 	first := deploy.awaitRead("films", "Shared (2001).mkv")
 	other := deploy.awaitRead("shelf", "Shared (2001).mkv")
 	readAll(deploy)
+	deploy.awaitReadersAtRest()
 	if first.ID != other.ID || runs() != aloneRuns() {
 		t.Errorf("two equal copies, two workers: readings %s and %s, %d ffprobe runs; want one reading, and %d runs as with one copy", first.ID, other.ID, runs(), aloneRuns())
 	}
@@ -358,7 +360,9 @@ func (deploy *rig) queuesNoMore(table string) {
 const busyReaders = `SELECT
 	(SELECT count(*) FROM media_sources WHERE state = 'present'
 		AND (checked_token IS DISTINCT FROM object_etag OR worker IS NOT NULL)) +
-	(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL)`
+	(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL) +
+	(SELECT count(*) FROM peak_scans s JOIN readings r ON r.id = s.id
+		WHERE s.reason IS NULL AND r.state = 'read' AND r.peak_exact = false)`
 
 // awaitReadersAtRest waits until the readers have nothing left to do. They work
 // behind the scans, so until then they may still write rows, or find a file gone.
