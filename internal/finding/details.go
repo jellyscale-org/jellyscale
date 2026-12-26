@@ -34,7 +34,8 @@ type Film struct {
 // Show is a show with its listed seasons.
 type Show struct {
 	Entry
-	Seasons []Season
+	Seasons    []Season
+	Enrichment collection.Enrichment
 }
 
 // Season is a season with its listed episodes.
@@ -182,7 +183,11 @@ func showDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details,
 	if err := addEpisodes(ctx, pool, found.name, seasons); err != nil {
 		return Details{}, err
 	}
-	return Details{Show: &Show{Entry: found.entry(), Seasons: seasons}}, nil
+	enrichment, err := collection.EnrichmentOf(ctx, pool, found.id)
+	if err != nil {
+		return Details{}, err
+	}
+	return Details{Show: &Show{Entry: found.entry(), Seasons: seasons, Enrichment: enrichment}}, nil
 }
 
 // addEpisodes gives each season its listed episodes. All seasons are read at
