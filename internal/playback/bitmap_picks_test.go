@@ -99,8 +99,8 @@ func TestMixedPictureFormatsOnFileDelivery(t *testing.T) {
 	}
 	plan := planOf(each, started)
 	wantCues := map[string]int{"list.3": 4}
-	if plan.Revision != planRevision || !reflect.DeepEqual(plan.Bitmap, wantCues) {
-		t.Errorf("plan revision=%d bitmap=%v, want revision=%d bitmap=%v", plan.Revision, plan.Bitmap, planRevision, wantCues)
+	if plan.Revision != bitmapPlanRevision || !reflect.DeepEqual(plan.Bitmap, wantCues) {
+		t.Errorf("plan revision=%d bitmap=%v, want revision=%d bitmap=%v", plan.Revision, plan.Bitmap, bitmapPlanRevision, wantCues)
 	}
 	expl := explanationOf(t.Context(), request, []candidate{each}, &each, started, "")
 	if expl.Delivery == nil || expl.Delivery.Subtitle != "" {
@@ -447,6 +447,7 @@ func TestAPlanOfBitmapCuesIsOfARevisionOlderBuildsWaitOn(t *testing.T) {
 		{"of cues beside the file", cues, Started{Delivery: "file", Subtitles: []TrackSent{{TrackID: "list.2", Delivery: "bitmap-cues"}}}, bitmapPlanRevision, true},
 		{"of cues, with a picture copied", copied, Started{Delivery: "hls", Subtitles: []TrackSent{{TrackID: "list.2", Delivery: "bitmap-cues"}}}, bitmapPlanRevision, true},
 		{"of cues, with a picture re-encoded in HDR above 1080p", reencoded, Started{Delivery: "hls", Subtitles: []TrackSent{{TrackID: "list.2", Delivery: "bitmap-cues"}}}, bitmapPlanRevision, true},
+		{"of a text track in the file", text, Started{Delivery: "file"}, webVTTPlanRevision, false},
 		{"of no track", candidate{version: version, copy: found}, Started{Delivery: "file"}, avPlanRevision, false},
 	} {
 		plan := planOf(test.each, test.started)

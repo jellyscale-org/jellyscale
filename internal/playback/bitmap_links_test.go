@@ -137,9 +137,9 @@ func TestAPlanOfBitmapCuesRecordsTheSubtitleTracksListed(t *testing.T) {
 	each = assess(nativeReq, nativeVer, []collection.Copy{nativeCopy})
 	started = answer(nativeReq, each, nil, 0)
 	plan = planOf(each, started)
-	if plan.Revision != planRevision || plan.Bitmap == nil || len(plan.Bitmap) != 0 {
+	if plan.Revision != bitmapPlanRevision || plan.Bitmap == nil || len(plan.Bitmap) != 0 {
 		t.Fatalf("native direct play plan = revision %d bitmap %v, want revision %d and empty bitmap map",
-			plan.Revision, plan.Bitmap, planRevision)
+			plan.Revision, plan.Bitmap, bitmapPlanRevision)
 	}
 	service := &Service{Making: &transcode.Jobs{}}
 	if _, err := service.bitmapStream(Link{TitleID: "title", Plan: plan}, "list.2"); !errors.Is(err, TrackUnavailable) {
