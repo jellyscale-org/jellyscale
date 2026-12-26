@@ -328,8 +328,10 @@ func (seen *notes) delivery(request Request, sent candidate, all []candidate, st
 	if started.Sound.Sent == "converted" {
 		delivery.Sound.From = fmt.Sprintf("%s %dch", started.Sound.FilmCodec, started.Sound.FilmChannels)
 	}
-	switch _, cues := sent.bitmap[sent.picks.subtitle.ID]; {
-	case cues:
+	switch {
+	case started.SelectedSubtitleTrackID != "" && slices.ContainsFunc(started.Subtitles, func(track TrackSent) bool {
+		return track.TrackID == started.SelectedSubtitleTrackID && track.Delivery == "bitmap-cues"
+	}):
 		delivery.Subtitle = "bitmap-cues"
 	case sent.webVTT != nil && sent.picks.subtitle.Derived:
 		delivery.Subtitle = "recognised-webvtt"

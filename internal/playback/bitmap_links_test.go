@@ -130,4 +130,19 @@ func TestAPlanOfBitmapCuesRecordsTheSubtitleTracksListed(t *testing.T) {
 		t.Errorf("the plan is revision %d with bitmap %v and subtitle tracks %v, want revision %d, empty cues and [list.1]",
 			plan.Revision, plan.Bitmap, plan.SubtitleTracks, bitmapPlanRevision)
 	}
+
+	// Picture subtitles kept in-file on direct play are listed in SubtitleTracks
+	// but absent from plan.Bitmap, so cue requests are refused TrackUnavailable.
+	nativeReq, nativeVer, nativeCopy := drawing(cuesAndText, "list.2", pictures...)
+	each = assess(nativeReq, nativeVer, []collection.Copy{nativeCopy})
+	started = answer(nativeReq, each, nil, 0)
+	plan = planOf(each, started)
+	if plan.Revision != planRevision || plan.Bitmap == nil || len(plan.Bitmap) != 0 {
+		t.Fatalf("native direct play plan = revision %d bitmap %v, want revision %d and empty bitmap map",
+			plan.Revision, plan.Bitmap, planRevision)
+	}
+	service := &Service{Making: &transcode.Jobs{}}
+	if _, err := service.bitmapStream(Link{TitleID: "title", Plan: plan}, "list.2"); !errors.Is(err, TrackUnavailable) {
+		t.Errorf("bitmapStream(in-file list.2) err = %v, want TrackUnavailable", err)
+	}
 }

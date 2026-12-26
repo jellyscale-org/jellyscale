@@ -1779,7 +1779,7 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	if chosen.bitmap != nil {
-		plan.Revision, plan.CopyID, plan.Bitmap = bitmapPlanRevision, chosen.copy.ID, chosen.bitmap
+		plan.Revision, plan.CopyID, plan.Bitmap = bitmapPlanRevision, chosen.copy.ID, cueTracks(started.Subtitles, chosen.bitmap)
 		plan.SubtitleTracks = make([]string, len(started.Subtitles))
 		for at, sent := range started.Subtitles {
 			plan.SubtitleTracks[at] = sent.TrackID

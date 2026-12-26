@@ -5,6 +5,7 @@ package playback
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -559,6 +560,110 @@ func TestARecordSaysAPictureSubtitleSentAsImages(t *testing.T) {
 	}
 	if got.Delivery == nil || got.Delivery.Way != "file" || got.Delivery.Subtitle != "bitmap-cues" {
 		t.Errorf("the picked pictures are explained as %q and %+v; want the file, with the subtitle as bitmap-cues", got.Refused, got.Delivery)
+	}
+}
+
+// On file delivery, a picture subtitle whose format is listed in
+// device.file.subtitles stays in-file with its fileOrder even when the client
+// also declares bitmap-cues-png: Play and Simulate agree, the stored plan omits
+// it from bitmap, cue requests answer TrackUnavailable, and no extraction job
+// is queued. On HLS delivery or when the format is omitted from
+// device.file.subtitles, it is delivered as bitmap-cues as before.
+func TestPictureSubtitleInFileSubtitlesMatchesAcrossPlayAndSimulate(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
+	pgs := media.Track{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"}
+	title, versions := seedFilm(t, pool, seededPicture, stereo, pgs)
+	picked := versions[0].Tracks[1].ID
+
+	nativeFile := mp4Browser()
+	nativeFile.File.Subtitles = []string{"hdmv_pgs_subtitle"}
+	nativeFile.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
+
+	noNativeFile := mp4Browser()
+	noNativeFile.File.Subtitles = []string{"subrip"}
+	noNativeFile.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
+
+	hlsWithNative := mp4Browser()
+	hlsWithNative.Delivery = []string{"hls"}
+	hlsWithNative.File.Subtitles = []string{"hdmv_pgs_subtitle"}
+	hlsWithNative.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
+
+	webClient := mp4Browser()
+	webClient.File.Subtitles = nil
+	webClient.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
+
+	for _, tc := range []struct {
+		name           string
+		device         Device
+		wantWay        string
+		wantSub        string
+		wantFileOrder  bool
+		wantExplainSub string
+		wantInPlan     bool
+	}{
+		{"file with native format and bitmap-cues-png", nativeFile, "file", "in-file", true, "", false},
+		{"file without native format and bitmap-cues-png", noNativeFile, "file", "bitmap-cues", false, "bitmap-cues", true},
+		{"hls with native format and bitmap-cues-png", hlsWithNative, "hls", "bitmap-cues", false, "bitmap-cues", true},
+		{"web client with no picture formats", webClient, "file", "bitmap-cues", false, "bitmap-cues", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{TitleID: title, Versions: versions, Device: tc.device, SubtitleTrackID: &picked}
+			started, err := service.Start(ctx, who, req)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if started.Delivery != tc.wantWay {
+				t.Fatalf("Start delivery = %q, want %q", started.Delivery, tc.wantWay)
+			}
+			if len(started.Subtitles) != 1 {
+				t.Fatalf("Start subtitles = %+v, want 1 track", started.Subtitles)
+			}
+			sub := started.Subtitles[0]
+			if sub.Delivery != tc.wantSub || (sub.FileOrder != nil) != tc.wantFileOrder || (tc.wantFileOrder && *sub.FileOrder != 0) {
+				t.Errorf("Start subtitle = %+v, want delivery=%q fileOrder=%v", sub, tc.wantSub, tc.wantFileOrder)
+			}
+
+			sim, err := service.Simulate(ctx, req)
+			if err != nil {
+				t.Fatalf("Simulate: %v", err)
+			}
+			if sim.Delivery == nil || sim.Delivery.Subtitle != tc.wantExplainSub {
+				t.Errorf("Simulate delivery.Subtitle = %+v, want %q", sim.Delivery, tc.wantExplainSub)
+			}
+
+			var rawPlan []byte
+			if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&rawPlan); err != nil {
+				t.Fatal(err)
+			}
+			var stored recordedPlan
+			if err := json.Unmarshal(rawPlan, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Explain.Delivery == nil || stored.Explain.Delivery.Subtitle != tc.wantExplainSub {
+				t.Errorf("Play stored explain.delivery.Subtitle = %+v, want %q", stored.Explain.Delivery, tc.wantExplainSub)
+			}
+			_, inPlan := stored.Bitmap[picked]
+			if inPlan != tc.wantInPlan {
+				t.Errorf("stored plan.Bitmap[%s] present=%v, want %v (bitmap=%v)", picked, inPlan, tc.wantInPlan, stored.Bitmap)
+			}
+			if !tc.wantInPlan {
+				if _, err := service.bitmapStream(Link{TitleID: title, Plan: stored.Plan}, picked); !errors.Is(err, TrackUnavailable) {
+					t.Errorf("bitmapStream(%s) err = %v, want TrackUnavailable", picked, err)
+				}
+				var jobs int
+				if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND key LIKE '%.bitmap.json'`, title).Scan(&jobs); err != nil {
+					t.Fatal(err)
+				}
+				if jobs != 0 {
+					t.Errorf("subtitle_jobs count = %d, want 0", jobs)
+				}
+			}
+		})
 	}
 }
 
