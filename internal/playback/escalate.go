@@ -700,6 +700,7 @@ func (service *Service) commitEscalationTx(
 	merged.SubtitleTracks = nextPlan.SubtitleTracks
 	merged.Reencoded = nextPlan.Reencoded
 	merged.BoundedFallback = nextPlan.BoundedFallback
+	merged.SelectedAudioTrackID = nextPlan.SelectedAudioTrackID
 	if merged.PlannedHow == nil {
 		planned := HowOf(started)
 		merged.PlannedHow = &planned

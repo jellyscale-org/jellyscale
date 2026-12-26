@@ -11,19 +11,7 @@
   "streamStartMs": 42,
   "startMs": 0,
   "selectedAudioTrackId": "a1b2c3d4-0004-4000-8000-000000000004.0",
-  "rendition": {
-    "id": "original",
-    "delivery": "hls",
-    "picture": {
-      "sent": "as-it-is",
-      "codec": "hevc",
-      "width": 3840,
-      "height": 2160,
-      "hdr": "hdr10",
-      "shown": "hdr10",
-      "rangePreservation": "full-preservation"
-    }
-  },
+  "renditionId": "original",
   "how": {
     "as": "converted",
     "picture": {
@@ -60,8 +48,7 @@
       "trackId": "a1b2c3d4-0004-4000-8000-000000000004.1",
       "delivery": "unavailable",
       "fileOrder": null,
-      "reason": "not-yet",
-      "switch": "new-play"
+      "reason": "not-yet"
     }
   ],
   "subtitles": [],

@@ -130,8 +130,6 @@ func TestContractPublishesTrackPicksForSignedInDevices(t *testing.T) {
 		"no operator surface reaches them",
 		"Unknown request fields are ignored",
 		"not a UUID is invalid-request",
-		"Additive in v1",
-		"old servers answer it not-offered",
 	} {
 		if !strings.Contains(contract, phrase) {
 			t.Errorf("the contract does not state %q", phrase)

@@ -31,13 +31,13 @@ var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 // (ConversionStopped while its conversion is falling behind real time) and
 // DeliveryRevision (positive while delivered playback differs from Play's plan).
 func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) (ReportNotice, error) {
-	return service.ReportAudio(ctx, deviceID, playbackID, positionMs, paused, "", "")
+	return service.ReportAudio(ctx, deviceID, playbackID, positionMs, paused, "")
 }
 
-// ReportAudio is Report with the client's currently active audio track and
-// STABLE-RENDITION-ID for separate video and audio delivery. Both are treated
-// as current state; unknown values are ignored and never end playback.
-func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool, audioTrackID, hlsRenditionID string) (ReportNotice, error) {
+// ReportAudio is Report with the client's currently active STABLE-RENDITION-ID
+// for separate video and audio delivery. It is treated as current state;
+// unknown values are ignored and never end playback.
+func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool, hlsRenditionID string) (ReportNotice, error) {
 	if !idShape.MatchString(playbackID) {
 		return ReportNotice{}, Ended
 	}
@@ -47,7 +47,7 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 	var out reportOutcome
 	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var reportErr error
-		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, audioTrackID, hlsRenditionID, joinCheck)
+		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, hlsRenditionID, joinCheck)
 		return reportErr
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 			var reportErr error
-			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, audioTrackID, hlsRenditionID, decision)
+			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, hlsRenditionID, decision)
 			return reportErr
 		})
 		if err != nil {
@@ -132,7 +132,7 @@ type reportOutcome struct {
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, audioTrackID, hlsRenditionID string, decision joinDecision) (reportOutcome, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, hlsRenditionID string, decision joinDecision) (reportOutcome, error) {
 	var out reportOutcome
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
 		return out, err
@@ -214,8 +214,8 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	}
 	var updatedHow []byte
 	audioChanged := false
-	if wasLive && (audioTrackID != "" || hlsRenditionID != "") {
-		if trackID, rendID, nextHow, changed := applyReportedAudio(plan, deliveredRaw, activeAudioTrack, activeHLSRend, audioTrackID, hlsRenditionID); changed {
+	if wasLive && hlsRenditionID != "" {
+		if trackID, rendID, nextHow, changed := applyReportedAudio(plan, deliveredRaw, activeAudioTrack, activeHLSRend, "", hlsRenditionID); changed {
 			activeAudioTrack, activeHLSRend, updatedHow, audioChanged = trackID, rendID, nextHow, true
 		}
 	}

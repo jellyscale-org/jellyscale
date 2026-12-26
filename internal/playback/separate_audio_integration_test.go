@@ -309,10 +309,9 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 			SelectedAudioTrackID string `json:"selectedAudioTrackId"`
 			StreamStartMs        *int64 `json:"streamStartMs"`
 			Audio                []struct {
-				TrackID        string `json:"trackId"`
-				Delivery       string `json:"delivery"`
-				HLSRenditionID string `json:"hlsRenditionId"`
-				HLSRenditions  []struct {
+				TrackID       string `json:"trackId"`
+				Delivery      string `json:"delivery"`
+				HLSRenditions []struct {
 					HLSRenditionID string `json:"hlsRenditionId"`
 					GroupID        string `json:"groupId"`
 					Codec          string `json:"codec"`
@@ -342,7 +341,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		}
 		vPL := string(fetch(t, deploy.base, strings.TrimSuffix(play0.Link, "main.m3u8")+videoURI, nil).body)
 		vTD := parseTargetDuration(vPL)
-		a0URI := audioURIs[play0.Audio[0].HLSRenditionID]
+		a0URI := audioURIs[play0.Audio[0].HLSRenditions[0].HLSRenditionID]
 		a0PL := string(fetch(t, deploy.base, strings.TrimSuffix(play0.Link, "main.m3u8")+a0URI, nil).body)
 		if a0TD := parseTargetDuration(a0PL); a0TD != vTD {
 			t.Fatalf("TARGETDURATION mismatch: v=%d a0=%d", vTD, a0TD)
@@ -366,8 +365,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+play0.ID+"/reports", deploy.credential, map[string]any{
 			"positionMs":     4000,
 			"paused":         false,
-			"audioTrackId":   t1,
-			"hlsRenditionId": play0.Audio[1].HLSRenditionID,
+			"hlsRenditionId": play0.Audio[1].HLSRenditions[0].HLSRenditionID,
 		})
 		if rep.status != http.StatusNoContent {
 			t.Fatalf("report switch: status %d %s", rep.status, rep.body)
@@ -377,7 +375,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		}
 		var deliv playbacks.PlaybackDelivery
 		deploy.decode(fetch(t, deploy.base, "/api/v1/playbacks/"+play0.ID+"/delivery", map[string]string{"Authorization": "Bearer " + deploy.credential}), http.StatusOK, &deliv)
-		if deliv.SelectedAudioTrackID != t1 || deliv.Revision != 1 || deliv.How.Picture.Sent != "as-it-is" {
+		if deliv.VersionID == "" || deliv.SelectedAudioTrackID == nil || *deliv.SelectedAudioTrackID != t1 || deliv.Revision != 1 || deliv.How.Picture.Sent != "as-it-is" {
 			t.Fatalf("delivery after switch = %+v", deliv)
 		}
 
@@ -414,7 +412,9 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 			Link          string `json:"link"`
 			StreamStartMs *int64 `json:"streamStartMs"`
 			Audio         []struct {
-				HLSRenditionID string `json:"hlsRenditionId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -429,7 +429,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		if videoURI != "v/index.m3u8" {
 			t.Fatalf("video URI = %q, want v/index.m3u8", videoURI)
 		}
-		a0URI := audioURIs[got.Audio[0].HLSRenditionID]
+		a0URI := audioURIs[got.Audio[0].HLSRenditions[0].HLSRenditionID]
 		a0Dir := strings.TrimSuffix(a0URI, "index.m3u8")
 
 		vInit := deploy.segment(converted{Link: got.Link}, "v/init.mp4").body
@@ -621,8 +621,10 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "audioTrackId": t0, "device": dev}), http.StatusCreated, &p0)
@@ -655,8 +657,10 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "audioTrackId": t0, "device": dev}), http.StatusCreated, &got)
@@ -666,9 +670,9 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 		var a0Dir, a1Dir string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
-				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			} else if a.TrackID == t1 {
-				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			}
 		}
 		// Start v and a0 normally.
@@ -716,7 +720,9 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 		ID    string `json:"id"`
 		Link  string `json:"link"`
 		Audio []struct {
-			HLSRenditionID string `json:"hlsRenditionId"`
+			HLSRenditions []struct {
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"hlsRenditions"`
 		} `json:"audio"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -725,7 +731,7 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	}), http.StatusCreated, &got)
 	master := string(fetch(t, deploy.base, got.Link, nil).body)
 	_, audioURIs := parseMediaURIs(master)
-	a0Dir := strings.TrimSuffix(audioURIs[got.Audio[0].HLSRenditionID], "index.m3u8")
+	a0Dir := strings.TrimSuffix(audioURIs[got.Audio[0].HLSRenditions[0].HLSRenditionID], "index.m3u8")
 
 	// Start both streams while only deploy.worker exists so deploy.worker is
 	// guaranteed to own the audio job before the second worker joins.
@@ -791,8 +797,10 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -806,9 +814,9 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 		var a0Dir, a1Dir string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
-				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			} else if a.TrackID == t1 {
-				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			}
 		}
 		var wg sync.WaitGroup
@@ -895,7 +903,9 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				HLSRenditionID string `json:"hlsRenditionId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -905,7 +915,7 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
 		_, audioURIs := parseMediaURIs(master)
-		a0Dir := strings.TrimSuffix(audioURIs[got.Audio[0].HLSRenditionID], "index.m3u8")
+		a0Dir := strings.TrimSuffix(audioURIs[got.Audio[0].HLSRenditions[0].HLSRenditionID], "index.m3u8")
 		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
 			t.Fatalf("v/0.mp4: %d %s", s.status, s.body)
 		}
@@ -970,8 +980,10 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -985,11 +997,11 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		var a0Dir, a1Dir, r0, r1 string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
-				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
-				r0 = a.HLSRenditionID
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
+				r0 = a.HLSRenditions[0].HLSRenditionID
 			} else if a.TrackID == t1 {
-				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
-				r1 = a.HLSRenditionID
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditions[0].HLSRenditionID
 			}
 		}
 		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
@@ -1025,7 +1037,6 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
 			"positionMs":     0,
 			"paused":         false,
-			"audioTrackId":   t1,
 			"hlsRenditionId": r1,
 		})
 		if rep.status != http.StatusNoContent {
@@ -1055,7 +1066,6 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		repBack := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
 			"positionMs":     0,
 			"paused":         false,
-			"audioTrackId":   t0,
 			"hlsRenditionId": r0,
 		})
 		if repBack.status != http.StatusNoContent {
@@ -1104,8 +1114,10 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -1119,10 +1131,10 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		var a0Dir, a1Dir, r1 string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
-				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			} else if a.TrackID == t1 {
-				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
-				r1 = a.HLSRenditionID
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditions[0].HLSRenditionID
 			}
 		}
 		if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
@@ -1172,7 +1184,6 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
 			"positionMs":     0,
 			"paused":         false,
-			"audioTrackId":   t1,
 			"hlsRenditionId": r1,
 		})
 		if rep.status != http.StatusNoContent {
@@ -1239,8 +1250,10 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -1257,17 +1270,16 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		var a0Dir, a1Dir, r1 string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
-				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			} else if a.TrackID == t1 {
-				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
-				r1 = a.HLSRenditionID
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditions[0].HLSRenditionID
 			}
 		}
 		// Report switch to a1 and confirm a1/0.mp4 is served cleanly.
 		if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
 			"positionMs":     0,
 			"paused":         false,
-			"audioTrackId":   t1,
 			"hlsRenditionId": r1,
 		}); rep.status != http.StatusNoContent {
 			t.Fatalf("report switch to a1: %d %s", rep.status, rep.body)
@@ -1429,7 +1441,9 @@ exec %q "$@"
 				ID    string `json:"id"`
 				Link  string `json:"link"`
 				Audio []struct {
-					HLSRenditionID string `json:"hlsRenditionId"`
+					HLSRenditions []struct {
+						HLSRenditionID string `json:"hlsRenditionId"`
+					} `json:"hlsRenditions"`
 				} `json:"audio"`
 			}
 			deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -1439,7 +1453,7 @@ exec %q "$@"
 			t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+fg.ID, deploy.credential, nil) })
 			master := string(fetch(t, deploy.base, fg.Link, nil).body)
 			_, aURIs := parseMediaURIs(master)
-			aDir := strings.TrimSuffix(aURIs[fg.Audio[0].HLSRenditionID], "index.m3u8")
+			aDir := strings.TrimSuffix(aURIs[fg.Audio[0].HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			fillWG.Add(1)
 			go func(link, dir string) {
 				defer fillWG.Done()
@@ -1461,8 +1475,10 @@ exec %q "$@"
 			ID    string `json:"id"`
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -1476,10 +1492,10 @@ exec %q "$@"
 		var a0Dir, a1Dir, r1 string
 		for _, a := range got.Audio {
 			if a.TrackID == t0 {
-				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 			} else if a.TrackID == t1 {
-				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
-				r1 = a.HLSRenditionID
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditions[0].HLSRenditionID
 			}
 		}
 		a0Name := strings.TrimSuffix(a0Dir, "/")
@@ -1512,7 +1528,6 @@ exec %q "$@"
 		if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
 			"positionMs":     0,
 			"paused":         false,
-			"audioTrackId":   t1,
 			"hlsRenditionId": r1,
 		}); rep.status != http.StatusNoContent {
 			t.Fatalf("report switch to a1: %d %s", rep.status, rep.body)
@@ -1596,8 +1611,10 @@ func TestSeparateAudioTwoAudioSavingsMeasurement(t *testing.T) {
 		var r0, r1 struct {
 			Link  string `json:"link"`
 			Audio []struct {
-				TrackID        string `json:"trackId"`
-				HLSRenditionID string `json:"hlsRenditionId"`
+				TrackID       string `json:"trackId"`
+				HLSRenditions []struct {
+					HLSRenditionID string `json:"hlsRenditionId"`
+				} `json:"hlsRenditions"`
 			} `json:"audio"`
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -1610,8 +1627,10 @@ func TestSeparateAudioTwoAudioSavingsMeasurement(t *testing.T) {
 		}), http.StatusCreated, &r1)
 
 		fetchAll := func(link string, targetTrack string, audioList []struct {
-			TrackID        string `json:"trackId"`
-			HLSRenditionID string `json:"hlsRenditionId"`
+			TrackID       string `json:"trackId"`
+			HLSRenditions []struct {
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"hlsRenditions"`
 		}) {
 			master := string(fetch(t, deploy.base, link, nil).body)
 			vURI, aURIs := parseMediaURIs(master)
@@ -1627,7 +1646,7 @@ func TestSeparateAudioTwoAudioSavingsMeasurement(t *testing.T) {
 			if separate {
 				for _, a := range audioList {
 					if a.TrackID == targetTrack {
-						aDir := strings.TrimSuffix(aURIs[a.HLSRenditionID], "index.m3u8")
+						aDir := strings.TrimSuffix(aURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
 						for _, seg := range []string{"init.mp4", "0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
 							if s := deploy.segment(converted{Link: link}, aDir+seg); s.status != http.StatusOK {
 								t.Fatalf("%s%s: %d", aDir, seg, s.status)

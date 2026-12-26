@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"jellyscale/internal/collection"
@@ -15,10 +16,10 @@ func init() {
 // playableHereAnswer is one version's answer for the declared device. Reason
 // and action are given exactly when playable is false.
 type playableHereAnswer struct {
-	Playable   bool              `json:"playable"`
-	Renditions []renditionAnswer `json:"renditions,omitempty"`
-	Reason     string            `json:"reason,omitempty"`
-	Action     string            `json:"action,omitempty"`
+	Playable   bool               `json:"playable"`
+	Renditions *[]renditionAnswer `json:"renditions,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
+	Action     string             `json:"action,omitempty"`
 }
 
 // playableVersionAnswer is one ready version's answer, named by its id.
@@ -35,17 +36,18 @@ type playabilityAnswer struct {
 
 func (server *Server) playabilityDevice(writer http.ResponseWriter, request *http.Request) (playback.Device, bool) {
 	var body struct {
-		Device *playback.Device `json:"device"`
+		Device json.RawMessage `json:"device"`
 	}
 	if !server.readBody(writer, request, "getTitlePlayability", playRequestLimit, &body) {
 		return playback.Device{}, false
 	}
-	if body.Device == nil {
+	device, ok := parseDeviceStatement(body.Device)
+	if !ok {
 		server.refuse(writer, "invalid-request", "")
 		return playback.Device{}, false
 	}
-	body.Device.LearnFromUserAgent(request.UserAgent())
-	return *body.Device, true
+	device.LearnFromUserAgent(request.UserAgent())
+	return *device, true
 }
 
 func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *http.Request, params map[string]string) {
@@ -86,10 +88,11 @@ func (server *Server) playabilityAnswerOf(versions []collection.Version, playabl
 		}
 		here := playableHereAnswer{Playable: result.Playable}
 		if result.Playable {
-			here.Renditions = make([]renditionAnswer, len(result.Renditions))
+			renditions := make([]renditionAnswer, len(result.Renditions))
 			for index, rendition := range result.Renditions {
-				here.Renditions[index] = renditionOf(rendition)
+				renditions[index] = renditionOf(rendition)
 			}
+			here.Renditions = &renditions
 		} else {
 			here.Reason = string(playback.DeviceCannotPlay)
 			here.Action = server.reasons[here.Reason].Action

@@ -11,22 +11,7 @@
   "streamStartMs": 0,
   "startMs": 12000,
   "selectedAudioTrackId": "a1b2c3d4-0001-4000-8000-000000000001.0",
-  "rendition": {
-    "id": "re-encoded-1920x1080",
-    "delivery": "hls",
-    "picture": {
-      "sent": "re-encoded",
-      "codec": "h264",
-      "width": 1920,
-      "height": 1080,
-      "hdr": "sdr",
-      "shown": "sdr",
-      "rangePreservation": "full-preservation",
-      "filmCodec": "hevc",
-      "filmWidth": 3840,
-      "filmHeight": 2160
-    }
-  },
+  "renditionId": "re-encoded-1920x1080",
   "how": {
     "as": "converted",
     "picture": {
@@ -64,12 +49,6 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.0",
-      "groupId": "audio-aac",
-      "name": "English (Stereo)",
-      "codec": "aac",
-      "channels": 2,
-      "switch": "in-session",
       "hlsRenditions": [
         {
           "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.0",
@@ -85,12 +64,6 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.1",
-      "groupId": "audio-aac",
-      "name": "French (Stereo)",
-      "codec": "aac",
-      "channels": 2,
-      "switch": "in-session",
       "hlsRenditions": [
         {
           "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.1",
@@ -106,12 +79,6 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.2",
-      "groupId": "audio-aac",
-      "name": "English (Commentary)",
-      "codec": "aac",
-      "channels": 2,
-      "switch": "in-session",
       "hlsRenditions": [
         {
           "hlsRenditionId": "a1b2c3d4-0001-4000-8000-000000000001.2",
@@ -126,8 +93,7 @@
       "trackId": "a1b2c3d4-0001-4000-8000-000000000001.3",
       "delivery": "unavailable",
       "fileOrder": null,
-      "reason": "not-yet",
-      "switch": "new-play"
+      "reason": "not-yet"
     }
   ],
   "subtitles": [],

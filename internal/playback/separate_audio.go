@@ -148,14 +148,14 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 			continue
 		}
 		if pos >= len(found.Reading.Tracks) {
-			excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"}
+			excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
 			continue
 		}
 		rt := found.Reading.Tracks[pos]
 		st := rt.Stream()
 		isSelected := track.ID == converted.soundID
 		if !isSelected && device.cannot(version.ID, track.ID) {
-			excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "cannot-play", Switch: "new-play"}
+			excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "cannot-play"}
 			continue
 		}
 		copyable := canCopySeparateAudio(device, st, track, maxBitrate)
@@ -165,15 +165,15 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 			// natively and misaligned copyable tracks stay new-play so switching
 			// never silently degrades fidelity or breaks the shared timeline origin.
 			if isLosslessOrPassthroughAudio(track.Codec) && !copyable {
-				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"}
+				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
 				continue
 			}
 			if copyable && !isSupportedSeparateAudioCodec(track.Codec) {
-				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"}
+				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
 				continue
 			}
 			if copyable && !aligned {
-				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"}
+				excluded[track.ID] = TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
 				continue
 			}
 		}
@@ -430,25 +430,25 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	for id, entry := range excluded {
 		trackEntries[id] = entry
 	}
+	// Order hlsRenditions primary-first so clients can read the default/selected
+	// group entry at index 0.
 	for _, m := range members {
 		all := byTrack[m.track.ID]
-		primary := all[0]
+		ordered := make([]AudioHLSRendition, 0, len(all))
 		for _, r := range all {
 			if r.GroupID == groups[primaryIdx].GroupID {
-				primary = r
-				break
+				ordered = append(ordered, r)
+			}
+		}
+		for _, r := range all {
+			if r.GroupID != groups[primaryIdx].GroupID {
+				ordered = append(ordered, r)
 			}
 		}
 		trackEntries[m.track.ID] = TrackSent{
-			TrackID:        m.track.ID,
-			Delivery:       "separate-stream",
-			Switch:         "in-session",
-			HLSRenditionID: primary.HLSRenditionID,
-			HLSRenditions:  all,
-			GroupID:        primary.GroupID,
-			Name:           primary.Name,
-			Codec:          primary.Codec,
-			Channels:       primary.Channels,
+			TrackID:       m.track.ID,
+			Delivery:      "separate-stream",
+			HLSRenditions: ordered,
 		}
 	}
 

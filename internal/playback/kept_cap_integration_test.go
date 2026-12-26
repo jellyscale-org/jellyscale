@@ -33,7 +33,7 @@ type cappedPlay struct {
 		Sound   map[string]any `json:"sound"`
 		Why     []string       `json:"why"`
 	} `json:"how"`
-	Rendition map[string]any `json:"rendition"`
+	RenditionID string `json:"renditionId"`
 }
 
 func (deploy *rig) playCapped(titleID string, device map[string]any, maxBitrate int64) cappedPlay {
@@ -78,8 +78,8 @@ func (deploy *rig) wantOriginalDelivered(titleID string, maxBitrate int64, deliv
 	var got cappedPlay
 	deploy.decode(deploy.playOriginal(titleID, maxBitrate), http.StatusCreated, &got)
 	got.wantDelivered(t, delivery, "as-it-is", dataCap)
-	if got.Rendition["id"] != "original" || got.Rendition["delivery"] != delivery {
-		t.Errorf("rendition %v, want the original over %s", got.Rendition, delivery)
+	if got.RenditionID != "original" || got.Delivery != delivery {
+		t.Errorf("renditionId=%q delivery=%q, want original over %s", got.RenditionID, got.Delivery, delivery)
 	}
 }
 
@@ -507,8 +507,8 @@ func (got cappedPlay) wantPicture(t *testing.T, id string) {
 	if _, err := fmt.Sscanf(id, "re-encoded-%dx%d", &width, &height); err != nil {
 		t.Fatalf("the rendition id %q is not a re-encoded size: %v", id, err)
 	}
-	if got.Rendition["id"] != id || got.How.Picture["width"] != float64(width) || got.How.Picture["height"] != float64(height) {
-		t.Errorf("the Play confirms %v and sends %vx%v, want %s", got.Rendition["id"], got.How.Picture["width"], got.How.Picture["height"], id)
+	if got.RenditionID != id || got.How.Picture["width"] != float64(width) || got.How.Picture["height"] != float64(height) {
+		t.Errorf("the Play confirms %q and sends %vx%v, want %s", got.RenditionID, got.How.Picture["width"], got.How.Picture["height"], id)
 	}
 }
 

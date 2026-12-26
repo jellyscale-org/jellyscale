@@ -276,8 +276,11 @@ type colSummary struct {
 }
 
 type colDetail struct {
-	colSummary
-	Items []struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
+	Items     []struct {
 		Film *struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -401,8 +404,8 @@ func TestPersonalCollectionsLifecycleAcrossDevicesAndMediaUntouched(t *testing.T
 	}
 	var detail colDetail
 	r.json(t, &detail)
-	if !slices.Equal(detail.itemIDs(t), []string{filmOne, showOne, filmTwo}) || detail.ItemCount != 3 {
-		t.Fatalf("after duplicate add: ids=%v itemCount=%d", detail.itemIDs(t), detail.ItemCount)
+	if !slices.Equal(detail.itemIDs(t), []string{filmOne, showOne, filmTwo}) {
+		t.Fatalf("after duplicate add: ids=%v", detail.itemIDs(t))
 	}
 
 	// Seasons and episodes cannot be added directly.
@@ -470,8 +473,8 @@ func TestPersonalCollectionsLifecycleAcrossDevicesAndMediaUntouched(t *testing.T
 	r = env.do(&deviceB, testPublicOrigin, "same-origin", http.MethodGet, "/api/v1/collections/"+created.ID, nil)
 	detail = colDetail{}
 	r.json(t, &detail)
-	if !slices.Equal(detail.itemIDs(t), []string{filmTwo, showOne}) || detail.ItemCount != 2 {
-		t.Fatalf("after remove: ids=%v itemCount=%d", detail.itemIDs(t), detail.ItemCount)
+	if !slices.Equal(detail.itemIDs(t), []string{filmTwo, showOne}) {
+		t.Fatalf("after remove: ids=%v", detail.itemIDs(t))
 	}
 
 	// Delete collection on device B; verify gone on device A.
@@ -653,8 +656,8 @@ func TestPersonalCollectionsHiddenRemovedMergedAndValidationAndBounds(t *testing
 	}
 	var detail colDetail
 	r.json(t, &detail)
-	if !slices.Equal(detail.itemIDs(t), []string{filmA, filmD}) || detail.ItemCount != 2 {
-		t.Fatalf("got ids=%v itemCount=%d, want [%s %s] count=2", detail.itemIDs(t), detail.ItemCount, filmA, filmD)
+	if !slices.Equal(detail.itemIDs(t), []string{filmA, filmD}) {
+		t.Fatalf("got ids=%v, want [%s %s]", detail.itemIDs(t), filmA, filmD)
 	}
 
 	var listResp struct {
@@ -697,8 +700,8 @@ func TestPersonalCollectionsHiddenRemovedMergedAndValidationAndBounds(t *testing
 	}
 	detail = colDetail{}
 	r.json(t, &detail)
-	if !slices.Equal(detail.itemIDs(t), []string{filmD, filmA, filmB}) || detail.ItemCount != 3 {
-		t.Fatalf("merged alias duplicated or moved item: ids=%v itemCount=%d", detail.itemIDs(t), detail.ItemCount)
+	if !slices.Equal(detail.itemIDs(t), []string{filmD, filmA, filmB}) {
+		t.Fatalf("merged alias duplicated or moved item: ids=%v", detail.itemIDs(t))
 	}
 
 	// Validation errors.

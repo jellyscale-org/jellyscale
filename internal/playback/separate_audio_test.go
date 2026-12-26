@@ -307,8 +307,8 @@ func TestSeparateAudioParallelGroupsAndMasterPlaylist(t *testing.T) {
 	if sep0.groups[0].Members[3].Autoselect {
 		t.Errorf("commentary member should have AUTOSELECT=NO: %+v", sep0.groups[0].Members[3])
 	}
-	if entry := sep0.trackEntries["v1.4"]; entry.Delivery != "unavailable" || entry.Switch != "new-play" || len(entry.HLSRenditions) != 0 {
-		t.Errorf("TrueHD entry = %+v, want unavailable/new-play with no hlsRenditions", entry)
+	if entry := sep0.trackEntries["v1.4"]; entry.Delivery != "unavailable" || entry.Reason != "not-yet" || len(entry.HLSRenditions) != 0 {
+		t.Errorf("TrueHD entry = %+v, want unavailable/not-yet with no hlsRenditions", entry)
 	}
 
 	// Changing selected audio track must yield the exact same video Spec.Hash().

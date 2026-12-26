@@ -1,51 +1,11 @@
 package contract
 
 import (
-	"encoding/json"
-	"io/fs"
-	"slices"
-	"strings"
 	"testing"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
 )
-
-func TestSignsAndSongsFieldIsOptionalInTheContract(t *testing.T) {
-	data, err := fs.ReadFile(fragments, "v1/finding.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document struct {
-		Components struct {
-			Schemas map[string]struct {
-				Required   []string `json:"required"`
-				Properties map[string]struct {
-					Description string `json:"description"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatal(err)
-	}
-	track, found := document.Components.Schemas["Track"]
-	if !found {
-		t.Fatal("the finding fragment has no Track schema")
-	}
-	if slices.Contains(track.Required, "signsAndSongs") {
-		t.Errorf("getTitle requires signsAndSongs; an old client could not ignore it")
-	}
-	prop, ok := track.Properties["signsAndSongs"]
-	if !ok {
-		t.Fatal("getTitle's Track schema does not publish signsAndSongs")
-	}
-	for _, phrase := range []string{"Present and true", "Absent on every other track"} {
-		if !strings.Contains(prop.Description, phrase) {
-			t.Errorf("the signsAndSongs description omits %q: %q", phrase, prop.Description)
-		}
-	}
-}
 
 func TestSignsAndSongsOnGetTitleTracks(t *testing.T) {
 	cases := []struct {

@@ -82,21 +82,33 @@
       "action": "reload",
       "owner": "Playback",
       "meaning": "The title has no matching audio or subtitle track on the requested version. Read the title again.",
-      "example": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" }
+      "example": {
+        "service": "jellyscale",
+        "reason": "track-not-found",
+        "action": "reload"
+      }
     },
     "track-unavailable": {
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
       "meaning": "The server or player cannot deliver the chosen track. Choose a different track; none was substituted.",
-      "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" }
+      "example": {
+        "service": "jellyscale",
+        "reason": "track-unavailable",
+        "action": "choose-another"
+      }
     },
     "rendition-unavailable": {
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
       "meaning": "The server or player cannot deliver the chosen rendition for this version and device. Choose a different rendition; none was substituted.",
-      "example": { "service": "jellyscale", "reason": "rendition-unavailable", "action": "choose-another" }
+      "example": {
+        "service": "jellyscale",
+        "reason": "rendition-unavailable",
+        "action": "choose-another"
+      }
     },
     "playback-ended": {
       "status": 410,
@@ -196,18 +208,155 @@
         "x-served-by": "stream",
         "description": "The selected text subtitle when its delivery is webvtt. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; while it is still being read, the server answers 503 unavailable with Retry-After: 1 so the app asks again then. A 503 without Retry-After may not pass soon, so the app backs off and bounds its own total wait. Sent with Cache-Control: private, no-store, and never a cookie.",
         "parameters": [
-          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
-          { "name": "link", "in": "path", "required": true, "schema": { "type": "string" }, "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4" }
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          }
         ],
-        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable"],
+        "x-refusals": [
+          "playback-ended",
+          "not-offered",
+          "version-not-served",
+          "too-busy",
+          "unavailable",
+          "failed",
+          "track-unavailable"
+        ],
         "responses": {
-          "200": { "description": "The selected subtitle.", "content": { "text/vtt": { "schema": { "type": "string" }, "example": "WEBVTT\n\n00:01.000 --> 00:03.000\nA cue.\n" } } },
-          "404": { "description": "not-offered or version-not-served", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } } } } },
-          "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
-          "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
-          "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
-          "503": { "description": "unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }, "headers": { "Retry-After": { "schema": { "type": "integer" }, "description": "Sent when the wait will pass: ask again then." } } },
-          "500": { "description": "failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } } }
+          "200": {
+            "description": "The selected subtitle.",
+            "content": {
+              "text/vtt": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "WEBVTT\n\n00:01.000 --> 00:03.000\nA cue.\n"
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered or version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "track-unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "track-unavailable",
+                  "action": "choose-another"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Sent when the wait will pass: ask again then."
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -362,19 +511,7 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "rendition": {
-                        "id": "original",
-                        "delivery": "file",
-                        "picture": {
-                          "sent": "as-it-is",
-                          "codec": "hevc",
-                          "width": 3840,
-                          "height": 2160,
-                          "hdr": "hdr10-plus",
-                          "shown": "hdr10",
-                          "rangePreservation": "base-layer-preservation"
-                        }
-                      },
+                      "renditionId": "original",
                       "how": {
                         "as": "as-it-is",
                         "picture": {
@@ -441,19 +578,7 @@
                       "startMs": 0,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "rendition": {
-                        "id": "original",
-                        "delivery": "file",
-                        "picture": {
-                          "sent": "as-it-is",
-                          "codec": "hevc",
-                          "width": 3840,
-                          "height": 2160,
-                          "hdr": "hdr10",
-                          "shown": "hdr10",
-                          "rangePreservation": "full-preservation"
-                        }
-                      },
+                      "renditionId": "original",
                       "how": {
                         "as": "as-it-is",
                         "picture": {
@@ -516,19 +641,7 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "rendition": {
-                        "id": "original",
-                        "delivery": "hls",
-                        "picture": {
-                          "sent": "as-it-is",
-                          "codec": "hevc",
-                          "width": 3840,
-                          "height": 2160,
-                          "hdr": "hdr10",
-                          "shown": "hdr10",
-                          "rangePreservation": "full-preservation"
-                        }
-                      },
+                      "renditionId": "original",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -599,19 +712,7 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3.ocr",
-                      "rendition": {
-                        "id": "original",
-                        "delivery": "hls",
-                        "picture": {
-                          "sent": "as-it-is",
-                          "codec": "hevc",
-                          "width": 3840,
-                          "height": 2160,
-                          "hdr": "hdr10",
-                          "shown": "hdr10",
-                          "rangePreservation": "full-preservation"
-                        }
-                      },
+                      "renditionId": "original",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -694,22 +795,7 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "rendition": {
-                        "id": "re-encoded-1920x802",
-                        "delivery": "hls",
-                        "picture": {
-                          "sent": "re-encoded",
-                          "codec": "h264",
-                          "width": 1920,
-                          "height": 802,
-                          "hdr": "dolby-vision",
-                          "shown": "sdr",
-                          "rangePreservation": "range-conversion",
-                          "filmCodec": "hevc",
-                          "filmWidth": 3840,
-                          "filmHeight": 1606
-                        }
-                      },
+                      "renditionId": "re-encoded-1920x802",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -785,19 +871,7 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "rendition": {
-                        "id": "original",
-                        "delivery": "hls",
-                        "picture": {
-                          "sent": "as-it-is",
-                          "codec": "hevc",
-                          "width": 3840,
-                          "height": 2160,
-                          "hdr": "hdr10",
-                          "shown": "hdr10",
-                          "rangePreservation": "full-preservation"
-                        }
-                      },
+                      "renditionId": "original",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -869,19 +943,7 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "rendition": {
-                        "id": "original",
-                        "delivery": "hls",
-                        "picture": {
-                          "sent": "as-it-is",
-                          "codec": "hevc",
-                          "width": 3840,
-                          "height": 2160,
-                          "hdr": "hdr10",
-                          "shown": "hdr10",
-                          "rangePreservation": "full-preservation"
-                        }
-                      },
+                      "renditionId": "original",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -915,12 +977,6 @@
                           "delivery": "separate-stream",
                           "fileOrder": null,
                           "reason": null,
-                          "hlsRenditionId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0",
-                          "groupId": "audio-aac",
-                          "name": "English (Stereo)",
-                          "codec": "aac",
-                          "channels": 2,
-                          "switch": "in-session",
                           "hlsRenditions": [
                             {
                               "hlsRenditionId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0",
@@ -936,12 +992,6 @@
                           "delivery": "separate-stream",
                           "fileOrder": null,
                           "reason": null,
-                          "hlsRenditionId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
-                          "groupId": "audio-aac",
-                          "name": "French (Stereo)",
-                          "codec": "aac",
-                          "channels": 2,
-                          "switch": "in-session",
                           "hlsRenditions": [
                             {
                               "hlsRenditionId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
@@ -956,8 +1006,7 @@
                           "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
                           "delivery": "unavailable",
                           "fileOrder": null,
-                          "reason": "not-yet",
-                          "switch": "new-play"
+                          "reason": "not-yet"
                         }
                       ],
                       "subtitles": [
@@ -1001,10 +1050,18 @@
                 },
                 "examples": {
                   "track-unavailable": {
-                    "value": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" }
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "track-unavailable",
+                      "action": "choose-another"
+                    }
                   },
                   "rendition-unavailable": {
-                    "value": { "service": "jellyscale", "reason": "rendition-unavailable", "action": "choose-another" }
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "rendition-unavailable",
+                      "action": "choose-another"
+                    }
                   },
                   "cannot-play-yet": {
                     "value": {
@@ -1014,7 +1071,11 @@
                     }
                   },
                   "data-cap-not-met": {
-                    "value": { "service": "jellyscale", "reason": "data-cap-not-met", "action": "choose-another" }
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "data-cap-not-met",
+                      "action": "choose-another"
+                    }
                   },
                   "machines-too-slow": {
                     "value": {
@@ -1065,7 +1126,11 @@
                 },
                 "examples": {
                   "track-not-found": {
-                    "value": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" }
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "track-not-found",
+                      "action": "reload"
+                    }
                   },
                   "version-not-found": {
                     "value": {
@@ -1224,7 +1289,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. For a playback with separate video and audio (separate-stream), the app sends the currently active track's trackId in audioTrackId and its exact STABLE-RENDITION-ID in hlsRenditionId on every report (not only once on a switch), and the server treats them as current state so lost reports, rolling upgrades, and player-initiated codec-group switches converge cleanly; switching audio never starts a new Play, leaves video undisturbed, and an unknown or unplayable audioTrackId or hlsRenditionId never ends playback (and is ignored by servers that do not track in-session audio switches). When a track appears in multiple compatible codec groups (hlsRenditions), sending hlsRenditionId causes getPlaybackDelivery's how.sound to reflect that specific entry's codec and channels; omitting hlsRenditionId causes how.sound to reflect the track's primary entry (its default/selected group). The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. While the device's selected profile differs from the profile the playback started under, a report writes no place or watched state for either profile and the playback keeps running unchanged. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the conversion is falling behind real time and the playback may end, and why, if it stays behind; a refusal can still come without one. A 204 may also carry Jellyscale-Delivery-Revision once any change from Play's original plan has been recorded; it stays present on every later 204 until the playback ends and increments on any further change, and the app may call getPlaybackDelivery to read the full current how without interrupting playback. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. For a playback with separate video and audio (separate-stream), the app sends the currently active rendition's exact STABLE-RENDITION-ID in hlsRenditionId on every report (not only once on a switch), and the server treats them as current state so lost reports and player-initiated codec-group switches converge cleanly; switching audio never starts a new Play, leaves video undisturbed, and an unknown or unplayable hlsRenditionId never ends playback. When a track appears in multiple compatible codec groups (hlsRenditions), sending hlsRenditionId causes getPlaybackDelivery's how.sound to reflect that specific entry's codec and channels; the server resolves the track from the playback plan. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. While the device's selected profile differs from the profile the playback started under, a report writes no place or watched state for either profile and the playback keeps running unchanged. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the conversion is falling behind real time and the playback may end, and why, if it stays behind; a refusal can still come without one. A 204 may also carry Jellyscale-Delivery-Revision once any change from Play's original plan has been recorded; it stays present on every later 204 until the playback ends and increments on any further change, and the app may call getPlaybackDelivery to read the full current how without interrupting playback. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1290,7 +1355,7 @@
                   "type": "string"
                 },
                 "example": "1",
-                "description": "Optional. Present once any change from Play's original plan has been recorded (for example after a mid-play copy fallback to a re-encode or an in-session audio switch). Omitted before any change is recorded. The value is a positive monotonic integer encoded as a decimal string (1, 2, ...), scoped to this playback id (starting fresh on a new Play), and incrementing on each further change. Once any change is recorded, the header stays on every later 204 until playback ends (even if delivery later returns to Play's plan). An absent header says nothing and never undoes what an app has already read (for example when a report hits an older replica during a rolling upgrade). When present or changed from the last revision it saw, an app may call getPlaybackDelivery to read the full current how without interrupting playback and keeps the revision from that response body (which can be higher than the header that prompted it); a failed read leaves playback running. An older app ignores this header."
+                "description": "Optional. Present once any change from Play's original plan has been recorded (for example after a mid-play copy fallback to a re-encode or an in-session audio switch). Omitted before any change is recorded. The value is a positive monotonic integer encoded as a decimal string (1, 2, ...), scoped to this playback id (starting fresh on a new Play), and incrementing on each further change. Once any change is recorded, the header stays on every later 204 until playback ends (even if delivery later returns to Play's plan). An absent header says nothing and never undoes what an app has already read. When present or changed from the last revision it saw, an app may call getPlaybackDelivery to read the full current how without interrupting playback and keeps the revision from that response body (which can be higher than the header that prompted it); a failed read leaves playback running."
               }
             }
           },
@@ -1426,7 +1491,6 @@
           }
         },
         "x-optional-fields": [
-          "audioTrackId",
           "hlsRenditionId"
         ]
       }
@@ -1444,7 +1508,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 before any change is recorded; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode or an in-session audio switch). For a playback with separate video and audio, an in-session audio switch updates selectedAudioTrackId and how.sound while leaving how.picture unchanged; when the switch report included hlsRenditionId for a track present in multiple codec groups, how.sound reflects that specific entry in hlsRenditions, and when omitted it reflects the track's primary entry. A failed or refused alternate audio leaves the previous track playing and records no change. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen. Revisions belong to one playback id and start fresh on a new Play; an app keeps the revision from this response body, which can be higher than the Jellyscale-Delivery-Revision header that prompted the read. Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 before any change is recorded; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode, a stream move, or an in-session audio switch), the versionId currently playing (updated on a stream move), and selectedAudioTrackId (the active or default audio track, or null for video-only media). For a playback with separate video and audio, an in-session audio switch updates selectedAudioTrackId and how.sound while leaving how.picture unchanged; when the switch report included hlsRenditionId for a track present in multiple codec groups, how.sound reflects that specific entry in hlsRenditions, and when omitted it reflects the track's primary entry. A failed or refused alternate audio leaves the previous track playing and records no change. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen. Revisions belong to one playback id and start fresh on a new Play; an app keeps the revision from this response body, which can be higher than the Jellyscale-Delivery-Revision header that prompted the read. Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1487,6 +1551,8 @@
                 },
                 "example": {
                   "revision": 1,
+                  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                  "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0",
                   "how": {
                     "as": "converted",
                     "picture": {
@@ -2859,7 +2925,11 @@
                 },
                 "description": "Optional map from container name (using device.file.containers vocabulary: mkv, webm, mp4, mov, ts, or ffprobe's demuxer name) to ffprobe's codec names of both text and picture subtitles the player shows from inside that container. When present (even empty), only this map is consulted and device.file.subtitles is ignored: an exact container key wins over its wider kind (mkv covers webm, mp4 covers mov). A text track whose format is not listed for the container falls back to WebVTT, and a picture track falls back to bitmap-cues when bitmap-cues-png is declared. When omitted, device.file.subtitles applies. Send only when identity lists device.file.subtitlesByContainer under startPlayback."
               }
-            }
+            },
+            "required": [
+              "containers",
+              "choosesAudio"
+            ]
           },
           "video": {
             "type": "array",
@@ -2928,7 +2998,12 @@
               }
             }
           }
-        }
+        },
+        "required": [
+          "delivery",
+          "video",
+          "audio"
+        ]
       },
       "VideoCapability": {
         "type": "object",
@@ -3047,7 +3122,8 @@
           "audio",
           "subtitles",
           "reportEveryMs",
-          "endsAfterSilenceMs"
+          "endsAfterSilenceMs",
+          "renditionId"
         ],
         "properties": {
           "id": {
@@ -3131,9 +3207,10 @@
             "description": "The honored subtitle pick, present only when an explicit subtitleTrackId or an honored preferredSubtitleLanguage (including under maxBitrate) named it. Select its in-file fileOrder or render its external link: WebVTT, or bitmap cues for an app that sent device.subtitles. A track marked derived in getTitle is named only by an explicit subtitleTrackId, and its pick is always at its external WebVTT link. The server never burns the pick into the picture, and this answer's selected ids are authoritative over any hint or label.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
           },
-          "rendition": {
-            "$ref": "#/components/schemas/Rendition",
-            "description": "The rendition this playback actually delivers, present on a build supporting renditions; an older replica in a rolling upgrade may omit it, like any field not in Playback.required, so an app treats its absence as unknown rather than an error (send renditionId only if identity lists it under startPlayback). For an uncapped Play on a build supporting renditions its id always matches a rendition getTitlePlayability publishes for the played version and declared device, and its picture and delivery are exactly what how.picture and delivery report. Under maxBitrate its id is original where the film's own picture is delivered, as the file or copied into an HLS stream, and otherwise names the re-encoded picture delivered under the cap, which may be at the film's own size. Because that list is uncapped, the original's delivery may differ from the list's (hls where it says file), and a re-encoded picture need not appear in it. With no explicit renditionId this is the automatic best rendition Play chose; with one it is the chosen rendition. It is not a promise beyond the playback the link opens."
+          "renditionId": {
+            "type": "string",
+            "description": "The id of the rendition this playback actually delivers. For an uncapped Play it always matches a rendition getTitlePlayability publishes for the played version and declared device; how.picture and delivery carry the delivered picture and delivery mode. Under maxBitrate it is original where the film's own picture is delivered, as the file or copied into an HLS stream, and otherwise names the re-encoded picture delivered under the cap, which may be at the film's own size. With no explicit renditionId this is the automatic best rendition Play chose; with one it is the chosen rendition.",
+            "example": "original"
           },
           "streamStartMs": {
             "type": "integer",
@@ -3174,54 +3251,7 @@
             "description": "as-it-is: the file is sent as it is; converted: some part is converted, as picture, sound and container say. Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "picture": {
-            "type": "object",
-            "required": [
-              "sent",
-              "codec",
-              "width",
-              "height",
-              "hdr",
-              "shown"
-            ],
-            "properties": {
-              "sent": {
-                "type": "string",
-                "description": "as-it-is. Open: an app shows a value it doesn't know as converted, or by its action."
-              },
-              "codec": {
-                "type": "string"
-              },
-              "width": {
-                "type": "integer"
-              },
-              "height": {
-                "type": "integer"
-              },
-              "hdr": {
-                "type": "string",
-                "description": "The picture's own range: sdr, hdr10, hdr10-plus, hlg or dolby-vision."
-              },
-              "shown": {
-                "type": "string",
-                "description": "The range this player shows it in. Open: an app shows a value it doesn't know as converted, or by its action."
-              },
-              "rangePreservation": {
-                "type": "string",
-                "description": "What the delivery keeps of the film's own range, judged from the film's own picture and not from hdr, which names only the base layer once a Dolby Vision profile 7 film's Dolby Vision layers are removed. full-preservation: its range, HDR metadata and enhancement layers all arrive; an SDR film sent as SDR is this, re-encoded or not, and so is an HDR10 or HLG film re-encoded in 10-bit HDR10 or HLG. base-layer-preservation: the film's own compatible base layer arrives, and the HDR enhancements or metadata above it are lost or unavailable here: HDR10+ shown as HDR10, or a Dolby Vision film sent as its HDR10, HLG or SDR base layer (for profile 7, with its Dolby Vision layers removed), as the file, copied into HLS or re-encoded to that base layer. range-conversion: the range was transformed on the way, HDR tone mapped to SDR. unknown: preservation can't be established. It is separate from sent, which says how the picture is sent, and from shown, the range the player shows it in. In startPlayback it describes the delivery planned at Play, and in getTitlePlayability what choosing that rendition delivers, never what the player's screen rendered; if a copy's fallback re-encode runs mid-play (for example after a wrong keyframe index), reportPlayback emits Jellyscale-Delivery-Revision and getPlaybackDelivery returns the updated how, where rangePreservation reflects what the fallback actually preserves. Absent, as from an older replica in a rolling upgrade, is unknown, never a claim of preservation. Open: an app reads a value it doesn't know as unknown."
-              },
-              "filmCodec": {
-                "type": "string",
-                "description": "With sent re-encoded: the film's own codec."
-              },
-              "filmWidth": {
-                "type": "integer",
-                "description": "With sent re-encoded: the film's own width."
-              },
-              "filmHeight": {
-                "type": "integer",
-                "description": "With sent re-encoded: the film's own height."
-              }
-            }
+            "$ref": "#/components/schemas/DeliveredPicture"
           },
           "sound": {
             "type": "object",
@@ -3268,7 +3298,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer's data cap changed what is delivered, so the picture is re-encoded to hold it, or is copied into an HLS stream where the device would have played the file, or the sound is converted, or stepped down to a smaller format, to hold it. A film sent as it is, or with the picture and sound it would have without the cap, has none. rendition-chosen, after data-cap when given: the viewer asked for an explicit re-encoded rendition, so the picture is re-encoded as chosen. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit, or its codec can't be copied over HLS. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fallback-re-encoded (additive): a mid-play copy fallback replaced the planned copied picture with a re-encode of the same codec (for example after the film's keyframe index proved wrong); older clients may safely treat this value as unknown. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. machines-too-slow: no machine here is fast enough to keep the film's HDR in a re-encode, so it is mapped to standard range instead. sound-did-not-start, first among the sound's reasons, after any data-cap, rendition-chosen, picture and container reasons: the app reported with cannotPlay reason sound-did-not-start the sound it was sent, the film's or the same-language track sent in its place, so the sound is converted, or another track replaces it. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. Beside a picture sent as it is, a film sound with six or more channels is encoded to the first surround format this device declared over HLS with six or more channels: eac3, then ac3, then aac; fewer channels, and nothing declared taking it, is stereo aac. The sound's codec and channels in how.sound say which. fewer-channels: the converted sound has fewer channels than the film's. HDR extras dropped from a picture are no reason of their own: how.picture.rangePreservation says what range was kept, whether or not anything is converted. Open: an app shows a value it doesn't know as converted, or by its action. An app looks for a reason in the list, never at a position such as why[0]."
+            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer's data cap changed what is delivered, so the picture is re-encoded to hold it, or is copied into an HLS stream where the device would have played the file, or the sound is converted, or stepped down to a smaller format, to hold it. A film sent as it is, or with the picture and sound it would have without the cap, has none. rendition-chosen, after data-cap when given: the viewer asked for an explicit re-encoded rendition, so the picture is re-encoded as chosen. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit, or its codec can't be copied over HLS. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fallback-re-encoded: a mid-play copy fallback replaced the planned copied picture with a re-encode of the same codec (for example after the film's keyframe index proved wrong); older clients may safely treat this value as unknown. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. machines-too-slow: no machine here is fast enough to keep the film's HDR in a re-encode, so it is mapped to standard range instead. sound-did-not-start, first among the sound's reasons, after any data-cap, rendition-chosen, picture and container reasons: the app reported with cannotPlay reason sound-did-not-start the sound it was sent, the film's or the same-language track sent in its place, so the sound is converted, or another track replaces it. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. Beside a picture sent as it is, a film sound with six or more channels is encoded to the first surround format this device declared over HLS with six or more channels: eac3, then ac3, then aac; fewer channels, and nothing declared taking it, is stereo aac. The sound's codec and channels in how.sound say which. fewer-channels: the converted sound has fewer channels than the film's. HDR extras dropped from a picture are no reason of their own: how.picture.rangePreservation says what range was kept, whether or not anything is converted. Open: an app shows a value it doesn't know as converted, or by its action. An app looks for a reason in the list, never at a position such as why[0]."
           }
         }
       },
@@ -3287,7 +3317,7 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, matched by hlsRenditionId; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer, or in device.file.subtitles when omitted, and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, listed in hlsRenditions; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer, or in device.file.subtitles when omitted, and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "link": {
             "type": "string",
@@ -3308,42 +3338,12 @@
             ],
             "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a track not carried by this playback. An in-file audio or text subtitle track may be requested on a new Play. Open: an app shows a value it doesn't know as converted, or by its action."
           },
-          "hlsRenditionId": {
-            "type": "string",
-            "description": "Optional, audio only. With separate-stream, the exact STABLE-RENDITION-ID of this track's entry in the default/selected EXT-X-MEDIA GROUP-ID in main.m3u8 (using RFC 8216bis characters [A-Za-z0-9+/=._-]). Independent of display name and unique across the entire playlist even across GROUP-IDs. Always matches one entry in hlsRenditions. Clients build the complete STABLE-RENDITION-ID to trackId map from hlsRenditions so entries in parallel codec groups resolve unambiguously, never matching by display name alone (looking up STABLE-RENDITION-ID via the exact (GROUP-ID, NAME) pair, or matching (NAME, codec/channels) or the active rendition playlist URI against hlsRenditions[] when a runtime does not expose GROUP-ID or STABLE-RENDITION-ID, is allowed). Omitted for non-declaring apps and non-separate deliveries.",
-            "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0"
-          },
           "hlsRenditions": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AudioHLSRendition"
             },
-            "description": "Optional, audio only. With separate-stream, lists every playable EXT-X-MEDIA entry emitted for this track in main.m3u8 across every compatible audio GROUP-ID (including the default/selected entry mirrored by hlsRenditionId, groupId, name, codec, and channels). Every STABLE-RENDITION-ID in main.m3u8 appears exactly once across Playback.audio[].hlsRenditions so clients can resolve trackId for reporting regardless of which codec group is playing, without ever matching by display NAME alone (looking up STABLE-RENDITION-ID via the exact (GROUP-ID, NAME) pair, or matching (NAME, codec/channels) or the active rendition playlist URI against hlsRenditions[] when a runtime does not expose GROUP-ID or STABLE-RENDITION-ID, is allowed). Omitted for non-declaring apps, non-separate deliveries, and new-play/unavailable tracks."
-          },
-          "groupId": {
-            "type": "string",
-            "description": "Optional, audio only. With separate-stream, the EXT-X-MEDIA GROUP-ID containing this track in main.m3u8. Incompatible audio codecs never share a GROUP-ID. Omitted for non-declaring apps and non-separate deliveries.",
-            "example": "audio-aac"
-          },
-          "name": {
-            "type": "string",
-            "description": "Optional, audio only. With separate-stream, the human-readable display name matching the EXT-X-MEDIA NAME attribute in main.m3u8, disambiguated within its GROUP-ID and identical across parallel codec groups for the same track. Never used as track identity alone (looking up STABLE-RENDITION-ID via the exact (GROUP-ID, NAME) pair, or matching (NAME, codec/channels) or the active rendition playlist URI against hlsRenditions[] when a runtime does not expose GROUP-ID or STABLE-RENDITION-ID, is allowed). Omitted for non-declaring apps and non-separate deliveries.",
-            "example": "English (Stereo)"
-          },
-          "codec": {
-            "type": "string",
-            "description": "Optional, audio only. ffprobe's codec name for the delivered audio (for example aac, eac3, ac3), as in how.sound.codec. Present on separate-stream entries; omitted for non-declaring apps.",
-            "example": "aac"
-          },
-          "channels": {
-            "type": "integer",
-            "description": "Optional, audio only. Delivered audio channel count (for example 2, 6, 8), as in how.sound.channels. In HLS EXT-X-MEDIA, Dolby Digital Plus with Dolby Atmos uses uppercase JOC in CHANNELS (such as 16/JOC). Present on separate-stream entries; omitted for non-declaring apps.",
-            "example": 2
-          },
-          "switch": {
-            "type": "string",
-            "description": "Optional, audio only. How the app switches to this track from the current playback: in-session (listed as a playable EXT-X-MEDIA entry in main.m3u8; may be switched in place without a new Play) or new-play (excluded from main.m3u8; requires calling startPlayback again with audioTrackId, as for late- or early-starting copied audio or incompatible codecs). Omitted for non-declaring apps. Open: an app treats any value it doesn't know as new-play.",
-            "example": "in-session"
+            "description": "Audio only, present when delivery is separate-stream and omitted otherwise (including non-separate deliveries and unavailable/new-play tracks). Lists every playable EXT-X-MEDIA entry emitted for this track in main.m3u8 across every compatible audio GROUP-ID, ordered with the primary/default-group entry first (hlsRenditions[0]). Every STABLE-RENDITION-ID in main.m3u8 appears exactly once across Playback.audio[].hlsRenditions so clients can resolve track identity regardless of which codec group is playing, without ever matching by display NAME alone (looking up STABLE-RENDITION-ID via the exact (GROUP-ID, NAME) pair, or matching (NAME, codec/channels) or the active rendition playlist URI against hlsRenditions[] when a runtime does not expose GROUP-ID or STABLE-RENDITION-ID, is allowed)."
           }
         }
       },
@@ -3387,7 +3387,11 @@
       },
       "Rendition": {
         "type": "object",
-        "required": ["id", "delivery", "picture"],
+        "required": [
+          "id",
+          "delivery",
+          "picture"
+        ],
         "description": "One delivered picture quality: the film's own picture or a re-encode of it. Its id is the opaque choice token getTitlePlayability publishes and startPlayback accepts as renditionId; its picture is exactly what Play delivers for that choice, and its delivery is the route for this version and device before any other pick is applied. Available renditions are the uncapped choices, best first, and every field is taken from the version's ready facts and the declared device statement, never a guess.",
         "properties": {
           "id": {
@@ -3400,7 +3404,7 @@
             "description": "file: the rendition is the film's own file sent as it is; hls: the rendition is delivered as an HLS stream (the film's own picture repackaged or copied, or a re-encode). Open: an app treats a delivery it doesn't know as one it cannot play and does not choose that rendition, or acts by its action."
           },
           "picture": {
-            "$ref": "#/components/schemas/RenditionPicture"
+            "$ref": "#/components/schemas/DeliveredPicture"
           }
         },
         "example": {
@@ -3420,10 +3424,18 @@
           }
         }
       },
-      "RenditionPicture": {
+      "DeliveredPicture": {
         "type": "object",
-        "required": ["sent", "codec", "width", "height", "hdr", "shown"],
-        "description": "The picture a rendition delivers, with the same fields and meanings as how.picture: codec, width and height are the picture actually sent, hdr is the film's own range, shown is the range the player shows it in and rangePreservation is what the delivery keeps of it.",
+        "required": [
+          "sent",
+          "codec",
+          "width",
+          "height",
+          "hdr",
+          "shown",
+          "rangePreservation"
+        ],
+        "description": "The picture a delivery or rendition sends: codec, width and height are the picture actually sent, hdr is the film's own range, shown is the range the player shows it in, and rangePreservation is what the delivery keeps of it.",
         "properties": {
           "sent": {
             "type": "string",
@@ -3451,7 +3463,7 @@
           },
           "rangePreservation": {
             "type": "string",
-            "description": "What the delivery keeps of the film's own range, judged from the film's own picture and not from hdr, which names only the base layer once a Dolby Vision profile 7 film's Dolby Vision layers are removed. full-preservation: its range, HDR metadata and enhancement layers all arrive; an SDR film sent as SDR is this, re-encoded or not, and so is an HDR10 or HLG film re-encoded in 10-bit HDR10 or HLG. base-layer-preservation: the film's own compatible base layer arrives, and the HDR enhancements or metadata above it are lost or unavailable here: HDR10+ shown as HDR10, or a Dolby Vision film sent as its HDR10, HLG or SDR base layer (for profile 7, with its Dolby Vision layers removed), as the file, copied into HLS or re-encoded to that base layer. range-conversion: the range was transformed on the way, HDR tone mapped to SDR. unknown: preservation can't be established. It is separate from sent, which says how the picture is sent, and from shown, the range the player shows it in. It describes the delivery planned at Play, and in getTitlePlayability what choosing that rendition delivers, never what the player's screen rendered: a copy's fallback re-encode, started only if the copy's keyframe index proves wrong during playback, keeps the range but loses HDR10+ and Dolby Vision dynamic metadata, and this does not follow it. Absent, as from an older replica in a rolling upgrade, is unknown, never a claim of preservation. Open: an app reads a value it doesn't know as unknown."
+            "description": "What the delivery keeps of the film's own range, judged from the film's own picture and not from hdr, which names only the base layer once a Dolby Vision profile 7 film's Dolby Vision layers are removed. full-preservation: its range, HDR metadata and enhancement layers all arrive; an SDR film sent as SDR is this, re-encoded or not, and so is an HDR10 or HLG film re-encoded in 10-bit HDR10 or HLG. base-layer-preservation: the film's own compatible base layer arrives, and the HDR enhancements or metadata above it are lost or unavailable here: HDR10+ shown as HDR10, or a Dolby Vision film sent as its HDR10, HLG or SDR base layer (for profile 7, with its Dolby Vision layers removed), as the file, copied into HLS or re-encoded to that base layer. range-conversion: the range was transformed on the way, HDR tone mapped to SDR. unknown: preservation can't be established. It is separate from sent, which says how the picture is sent, and from shown, the range the player shows it in. In startPlayback it describes the delivery planned at Play, and in getTitlePlayability what choosing that rendition delivers, never what the player's screen rendered; if a copy's fallback re-encode runs mid-play (for example after a wrong keyframe index), reportPlayback emits Jellyscale-Delivery-Revision and getPlaybackDelivery returns the updated how, where rangePreservation reflects what the fallback actually preserves. Open: an app reads a value it doesn't know as unknown."
           },
           "filmCodec": {
             "type": "string",
@@ -3471,6 +3483,8 @@
         "type": "object",
         "required": [
           "revision",
+          "versionId",
+          "selectedAudioTrackId",
           "how"
         ],
         "description": "The playback's current delivered state, returned by getPlaybackDelivery. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen.",
@@ -3480,9 +3494,17 @@
             "minimum": 0,
             "description": "0 before any change is recorded; increments monotonically (1, 2, ...) on each mid-play change for this playback id (starting fresh on a new Play), matching reportPlayback's Jellyscale-Delivery-Revision header. An app keeps the revision from this body, which can be higher than the header that prompted the read."
           },
-          "selectedAudioTrackId": {
+          "versionId": {
             "type": "string",
-            "description": "Optional. The audio track currently active on this playback after an in-session audio switch (or as planned at Play when recorded). Omitted by older replicas or when unchanged on combined playbacks.",
+            "description": "The version currently playing (updated when an in-session stream move switches versions).",
+            "example": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69"
+          },
+          "selectedAudioTrackId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The audio track currently active on this playback (after an in-session audio switch, or as planned/defaulted at Play), or null for video-only media.",
             "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1"
           },
           "how": {
@@ -3493,7 +3515,8 @@
       "PlaybackReport": {
         "type": "object",
         "required": [
-          "positionMs"
+          "positionMs",
+          "paused"
         ],
         "properties": {
           "positionMs": {
@@ -3503,14 +3526,9 @@
           "paused": {
             "type": "boolean"
           },
-          "audioTrackId": {
-            "type": "string",
-            "description": "Optional. For a playback with separate video and audio (separate-stream), the trackId currently active on the player. Send on every report while playing separate-stream (not only once on switch); the server treats it as current state so lost reports and rolling upgrades converge cleanly. Omit for combined (in-stream) or file playbacks. An unknown or unplayable value never ends playback and is ignored by servers that do not track in-session switches. Send only when identity lists audioTrackId under reportPlayback.",
-            "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1"
-          },
           "hlsRenditionId": {
             "type": "string",
-            "description": "Optional. For a playback with separate video and audio (separate-stream), the exact STABLE-RENDITION-ID of the active EXT-X-MEDIA rendition. Send on every report while playing separate-stream (not only once on switch), including after player-initiated codec-group switches; the server treats it as current state. When sent for a track present in multiple compatible codec groups (hlsRenditions), getPlaybackDelivery's how.sound reflects that specific entry's codec and channels; when omitted, how.sound reflects the track's primary entry (its default/selected group). An unknown value never ends playback and is ignored by servers that do not track in-session switches. Send only when identity lists hlsRenditionId under reportPlayback.",
+            "description": "Optional. For a playback with separate video and audio (separate-stream), the exact STABLE-RENDITION-ID of the active EXT-X-MEDIA rendition. Send on every report while playing separate-stream (not only once on switch), including after player-initiated codec-group switches; the server treats it as current state and resolves the trackId from the playback plan. When sent for a track present in multiple compatible codec groups (hlsRenditions), getPlaybackDelivery's how.sound reflects that specific entry's codec and channels. An unknown value never ends playback. Send only when identity lists hlsRenditionId under reportPlayback.",
             "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1.aac"
           }
         }

@@ -11,19 +11,7 @@
   "streamStartMs": 42,
   "startMs": 2712000,
   "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-  "rendition": {
-    "id": "original",
-    "delivery": "hls",
-    "picture": {
-      "sent": "as-it-is",
-      "codec": "hevc",
-      "width": 3840,
-      "height": 2160,
-      "hdr": "hdr10",
-      "shown": "hdr10",
-      "rangePreservation": "full-preservation"
-    }
-  },
+  "renditionId": "original",
   "how": {
     "as": "converted",
     "picture": {
