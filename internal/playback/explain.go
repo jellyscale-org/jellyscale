@@ -27,13 +27,15 @@ type Explanation struct {
 
 // Delivery is what is sent, and what was done to it.
 type Delivery struct {
-	VersionID string           `json:"versionId"`
-	Way       string           `json:"way"`              // file, remux, audio-conversion, live or prepared.
-	Ranked    string           `json:"ranked,omitempty"` // Why it stands first of the ways the device permits.
-	Why       []string         `json:"why,omitempty"`    // Why the Play converts, as it answers the player.
-	Picture   DeliveredPicture `json:"picture"`
-	Sound     DeliveredSound   `json:"sound"`
-	Subtitle  string           `json:"subtitle,omitempty"` // webvtt, recognised-webvtt or bitmap-cues, when one is sent beside.
+	VersionID      string           `json:"versionId"`
+	Way            string           `json:"way"`              // file, remux, audio-conversion, live or prepared.
+	Ranked         string           `json:"ranked,omitempty"` // Why it stands first of the ways the device permits.
+	Why            []string         `json:"why,omitempty"`    // Why the Play converts, as it answers the player.
+	Picture        DeliveredPicture `json:"picture"`
+	Sound          DeliveredSound   `json:"sound"`
+	Subtitle       string           `json:"subtitle,omitempty"`       // webvtt, recognised-webvtt or bitmap-cues, when one is sent beside.
+	AudioLayout    string           `json:"audioLayout,omitempty"`    // separate or combined for HLS delivery.
+	CombinedReason string           `json:"combinedReason,omitempty"` // Why an HLS delivery stayed combined.
 }
 
 // DeliveredPicture is the picture as sent. From is the film's own, when re-encoded.
@@ -324,6 +326,14 @@ func (seen *notes) delivery(request Request, sent candidate, all []candidate, st
 		delivery.Picture.From = fmt.Sprintf("%s %dx%d %s", film.Codec, film.Width, film.Height, film.HDR())
 	case converted.made.StripDolbyVision:
 		delivery.Picture.Sent = "dolby-vision-removed"
+	}
+	if converted := sent.conversion; converted != nil {
+		if converted.separate != nil {
+			delivery.AudioLayout = "separate"
+		} else {
+			delivery.AudioLayout = "combined"
+			delivery.CombinedReason = converted.combinedReason
+		}
 	}
 	if started.Sound.Sent == "converted" {
 		delivery.Sound.From = fmt.Sprintf("%s %dch", started.Sound.FilmCodec, started.Sound.FilmChannels)

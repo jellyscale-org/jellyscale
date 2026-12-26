@@ -236,6 +236,11 @@ type conversion struct {
 	// admitted is the unchanged-worker capacity baseline returned by Making
 	// when this conversion was admitted.
 	admitted *transcode.AdmittedBasis
+	// separate holds the separate video and audio plan when serving separate
+	// streams to a declaring client; combinedReason explains why an HLS
+	// playback stayed combined.
+	separate       *separateAudioPlan
+	combinedReason string
 }
 
 // copySource is what a version's picture is copied over HLS from: the film's
@@ -402,6 +407,71 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 	// jobs of other titles on the device keep their room as playbacks of their own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
 	ask := func(candidate *conversion) (transcode.Admission, error) {
+		viewer := transcode.Viewer{
+			PlaySessionID: playbackID,
+			UserID:        who.ProfileID,
+			DeviceID:      playbackID,
+			Item:          candidate.made.Item,
+		}
+		if candidate.separate != nil {
+			audioStream := candidate.separate.streams[candidate.separate.selectedStream]
+			reqs := []transcode.Reservation{
+				{
+					Spec:        candidate.separate.videoSpec,
+					Start:       start,
+					Segments:    candidate.layout.Count(),
+					Viewer:      viewer,
+					UserID:      who.ProfileID,
+					Replacement: replacementFor(live, candidate.separate.videoSpec),
+					GraceUntil:  join.grace,
+				},
+				{
+					Spec:        audioStream.Spec,
+					Start:       start,
+					Segments:    candidate.layout.Count(),
+					Viewer:      viewer,
+					UserID:      who.ProfileID,
+					Replacement: audioReplacementFor(live),
+					GraceUntil:  join.grace,
+				},
+			}
+			if dry {
+				all, err := service.Making.LookAtBatch(ctx, reqs)
+				if err != nil {
+					return transcode.Admission{}, err
+				}
+				for _, a := range all {
+					if a.Reason != "" {
+						return a, nil
+					}
+				}
+				return all[0], onAdmit(nil, candidate)
+			}
+			all, err := service.Making.ReserveBatch(ctx, reqs, func(tx pgx.Tx, admissions []transcode.Admission) error {
+				admitted := *candidate
+				sep := *candidate.separate
+				sep.videoAdmitted = admissions[0].Admitted
+				sep.audioAdmitted = admissions[1].Admitted
+				admitted.separate = &sep
+				admitted.admitted = admissions[0].Admitted
+				if err := onAdmit(tx, &admitted); err != nil {
+					return err
+				}
+				if candidate.preparedHash != "" {
+					return transcode.DemandPreparedIn(ctx, tx, candidate.preparedHash)
+				}
+				return nil
+			})
+			if err != nil {
+				return transcode.Admission{}, err
+			}
+			for _, a := range all {
+				if a.Reason != "" {
+					return a, nil
+				}
+			}
+			return all[0], nil
+		}
 		if dry {
 			admission, err := service.Making.LookAt(ctx, candidate.made, start, who.ProfileID, playbackID)
 			if err == nil && admission.Reason == "" {
@@ -410,15 +480,10 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return admission, err
 		}
 		return service.Making.Reserve(ctx, transcode.Reservation{
-			Spec:     candidate.made,
-			Start:    start,
-			Segments: candidate.layout.Count(),
-			Viewer: transcode.Viewer{
-				PlaySessionID: playbackID,
-				UserID:        who.ProfileID,
-				DeviceID:      playbackID,
-				Item:          candidate.made.Item,
-			},
+			Spec:        candidate.made,
+			Start:       start,
+			Segments:    candidate.layout.Count(),
+			Viewer:      viewer,
 			UserID:      who.ProfileID,
 			Replacement: replacementFor(live, candidate.made),
 			GraceUntil:  join.grace,

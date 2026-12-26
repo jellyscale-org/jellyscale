@@ -506,6 +506,10 @@ type Track struct {
 	// nil when it says nothing. Only the file's mark is kept: what follows from it
 	// is worked out when it is asked for.
 	Original *bool `json:"original,omitempty"`
+	// StartMs is where an audio track starts on the file's clock in whole
+	// milliseconds, when the probe reported it. Nil when unknown (such as
+	// readings recorded before it was stored).
+	StartMs *int64 `json:"startMs,omitempty"`
 }
 
 var engineImageCodecs = map[string]string{

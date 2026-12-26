@@ -493,12 +493,43 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// A prepared rendition waits behind the helpers too: no viewer waits on it. Of the helpers, the one whose
 	// viewers have the least film ahead goes first.
 	sort.SliceStable(jobs, func(i, j int) bool { return claimsBefore(jobs[i], jobs[j]) })
-	// Build a waiver-aware ledger for a replacement video job that excludes the
-	// asker's own running audio jobs on this worker, matching admission's
-	// viewerJobs filter so a quality switch beside the viewer's own audio is
-	// not admitted and then stranded at claim.
+	// Build a waiver-aware ledger for a replacement job that excludes the
+	// asker's own unshared running audio jobs on this worker, matching
+	// admission's viewerJobs filter so a quality or audio switch beside the
+	// viewer's own audio is not admitted and then stranded at claim (including
+	// when the worker is at audioBound).
 	mineFor := func(queued capJob) *ledger {
-		if queued.Admitted == nil || queued.Audio {
+		if queued.Audio {
+			ownAudioCount := 0
+			var ownAudioCores float64
+			for _, j := range jobs {
+				if j.Worker == w.ID && sameViewerAudio(j, queued) {
+					ownAudioCount++
+					ownAudioCores += mine.realNeed(w.ID, j)
+				}
+			}
+			if ownAudioCount == 0 {
+				return mine
+			}
+			adjusted := *mine
+			adjusted.used = make(map[string]float64, len(mine.used))
+			adjusted.free = make(map[string]float64, len(mine.free))
+			adjusted.audio = make(map[string]int, len(mine.audio))
+			for id, v := range mine.used {
+				adjusted.used[id] = v
+			}
+			for id, v := range mine.free {
+				adjusted.free[id] = v
+			}
+			for id, v := range mine.audio {
+				adjusted.audio[id] = v
+			}
+			adjusted.used[w.ID] = max(0, adjusted.used[w.ID]-ownAudioCores)
+			adjusted.free[w.ID] = adjusted.cores[w.ID] - adjusted.used[w.ID]
+			adjusted.audio[w.ID] = max(0, adjusted.audio[w.ID]-ownAudioCount)
+			return &adjusted
+		}
+		if queued.Admitted == nil {
 			return mine
 		}
 		var ownAudio float64

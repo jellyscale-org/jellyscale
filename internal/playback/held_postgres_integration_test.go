@@ -189,7 +189,7 @@ func TestAReportReadsWhetherAnAskWasHeldSinceTheReportBefore(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			out, err := service.report(ctx, tx, deviceID, playbackID, 0, false, joinExpired)
+			out, err := service.report(ctx, tx, deviceID, playbackID, 0, false, "", "", joinExpired)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,7 +257,7 @@ func reportOnce(ctx context.Context, pool *pgxpool.Pool, service *Service, devic
 		return reportOutcome{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Rolls back only a report that did not commit.
-	out, err := service.report(ctx, tx, deviceID, playbackID, 0, false, joinExpired)
+	out, err := service.report(ctx, tx, deviceID, playbackID, 0, false, "", "", joinExpired)
 	if err != nil {
 		return out, err
 	}
