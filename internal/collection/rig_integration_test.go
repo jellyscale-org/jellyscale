@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -212,6 +213,9 @@ func (deploy *rig) report() []string {
 // finishLine is the line a worker writes when it has finished a scan.
 var finishLine = regexp.MustCompile(`(?m)^Scan \S+ finished: `)
 
+// scanIDPattern extracts the queued scan ID printed by scan request.
+var scanIDPattern = regexp.MustCompile(`(?m)^Scan ([0-9]+) is waiting to run since `)
+
 // finished counts the scans a worker has finished, as its own output says.
 func finished(process *servertest.Process) int {
 	return len(finishLine.FindAllString(process.Out().String(), -1))
@@ -229,14 +233,70 @@ func (deploy *rig) awaitFinished(process *servertest.Process, n int) {
 	}
 }
 
-// scan asks for a scan and waits until the running worker finishes it.
-func (deploy *rig) scan(process *servertest.Process, gone ...string) {
+// requestScan queues a scan with gone confirmed gone and returns its scan ID.
+func (deploy *rig) requestScan(gone ...string) int64 {
 	deploy.t.Helper()
-	before := finished(process)
-	if code, out := deploy.request(gone...); code != 0 {
+	code, out := deploy.request(gone...)
+	if code != 0 {
 		deploy.t.Fatalf("scan request exited %d:\n%s", code, out)
 	}
-	deploy.awaitFinished(process, before+1)
+	found := scanIDPattern.FindStringSubmatch(out)
+	if found == nil {
+		deploy.t.Fatalf("scan request printed no scan ID:\n%s", out)
+	}
+	id, err := strconv.ParseInt(found[1], 10, 64)
+	if err != nil {
+		deploy.t.Fatalf("parse scan ID %q: %v", found[1], err)
+	}
+	return id
+}
+
+// awaitScan waits until the scan with id has finished, failing early if it stopped.
+func (deploy *rig) awaitScan(process *servertest.Process, id int64) {
+	deploy.t.Helper()
+	done := regexp.MustCompile(fmt.Sprintf(`(?m)^Scan %d finished: `, id))
+	deadline := time.Now().Add(waitBound)
+	for {
+		if done.MatchString(process.Out().String()) {
+			return
+		}
+		var state string
+		conn := servertest.Connect(deploy.t, deploy.db.Name)
+		err := conn.QueryRow(context.Background(), "SELECT state FROM scans WHERE id = $1", id).Scan(&state)
+		_ = conn.Close(context.Background())
+		if err == nil && state == "finished" {
+			return
+		}
+		if err == nil && state == "stopped" {
+			deploy.t.Fatalf("scan %d stopped; worker output:\n%s", id, process.Out().String())
+		}
+		if time.Now().After(deadline) {
+			deploy.t.Fatalf("scan %d did not finish within %v (last state %q); worker output:\n%s", id, waitBound, state, process.Out().String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// reportNotes returns the stored report lines for scan id.
+func (deploy *rig) reportNotes(id int64) []string {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	rows, err := conn.Query(context.Background(), "SELECT line FROM scan_notes WHERE scan_id = $1 ORDER BY id", id)
+	if err != nil {
+		deploy.t.Fatalf("read notes of scan %d: %v", id, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		deploy.t.Fatalf("collect notes of scan %d: %v", id, err)
+	}
+	return lines
+}
+
+// scan asks for a scan and waits until that exact scan finishes.
+func (deploy *rig) scan(process *servertest.Process, gone ...string) {
+	deploy.t.Helper()
+	deploy.awaitScan(process, deploy.requestScan(gone...))
 }
 
 // put writes content under key in the location called name.

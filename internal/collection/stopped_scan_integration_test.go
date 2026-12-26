@@ -51,7 +51,7 @@ func TestAScanStoppedByAnErrorHoldsNothingItAdded(t *testing.T) {
 	steps := append(stoppedScan(),
 		removeFilms("films", "St", 1, 6)...)
 	steps = append(steps,
-		scanNow(),
+		scanWithoutReaders(),
 		expectFiles("held", 6),
 		expectFiles("hidden", 0),
 	)
@@ -63,7 +63,7 @@ func TestAScanStoppedByAnErrorHoldsNothingItAdded(t *testing.T) {
 func TestAFileAStoppedScanAddedThenMissingIsHeld(t *testing.T) {
 	steps := append(stoppedScan(), removeCommittedAddition("St Added "))
 	steps = append(steps,
-		scanNow(),
+		scanWithoutReaders(),
 		expectFiles("held", 1),
 		expectFiles("hidden", 0),
 	)

@@ -29,6 +29,7 @@ import (
 type frozenFile struct {
 	object  store.Object
 	body    []byte
+	missing bool
 	entered chan struct{}
 	letGo   chan struct{}
 	enter   sync.Once
@@ -81,6 +82,9 @@ func (files *heldFiles) holds(key string) *frozenFile {
 
 func (files *heldFiles) Stat(ctx context.Context, key string) (store.Object, error) {
 	if frozen := files.holds(key); frozen != nil {
+		if frozen.missing {
+			return store.Object{}, store.ErrNotFound
+		}
 		return frozen.object, nil
 	}
 	return files.Files.Stat(ctx, key)
@@ -248,6 +252,61 @@ func TestAFirstReadHeldWhileItsFileBecomesADiscImageCommitsNothingLate(t *testin
 			}
 			if read := deploy.number("SELECT count(*) FROM readings WHERE state = 'read'"); read != 0 {
 				t.Errorf("%d readings hold what the late first read found; want none", read)
+			}
+		})
+	}
+}
+
+func TestACheckHeldWhileAScanMovesOrHidesItsFileQueuesNoScan(t *testing.T) {
+	rows := []struct {
+		name string
+		act  func(t *testing.T, server *racingServer, plain, moved string)
+		want string
+	}{
+		{"moved with identical version", func(t *testing.T, server *racingServer, plain, moved string) {
+			if err := os.Rename(filepath.Join(server.folder, plain), filepath.Join(server.folder, moved)); err != nil {
+				t.Fatal(err)
+			}
+		}, "present"},
+		{"hidden by the scan", func(t *testing.T, server *racingServer, plain, _ string) {
+			if err := os.Remove(filepath.Join(server.folder, plain)); err != nil {
+				t.Fatal(err)
+			}
+		}, "hidden"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			server := startRacing(t, deploy, "films")
+			const (
+				plain = "Held move (2001).mkv"
+				other = "Held keep (2001).mkv"
+				moved = "Moved (2001).mkv"
+			)
+			deploy.put("films", plain, smallFilm(t, ".mkv", "red"))
+			deploy.put("films", other, smallFilm(t, ".mkv", "blue"))
+			server.scans()
+			deploy.awaitRead("films", plain)
+			deploy.awaitRead("films", other)
+
+			frozen := server.files.freeze(t, plain)
+			frozen.missing = true
+			deploy.uncheck("media_sources")
+			awaitHeld(t, frozen)
+			row.act(t, server, plain, moved)
+			server.scans()
+			frozen.release()
+			deploy.awaitNumber("end of the held check", 0, liveClaims)
+
+			if got := deploy.number("SELECT count(*) FROM media_sources WHERE missing"); got != 0 {
+				t.Errorf("%d rows marked missing after late check; want 0", got)
+			}
+			if got := deploy.number("SELECT count(*) FROM scans WHERE state = 'waiting'"); got != 0 {
+				t.Errorf("%d waiting scans queued after late check; want 0", got)
+			}
+			if got := deploy.number("SELECT count(*) FROM media_sources WHERE state = $1 AND store_key <> $2", row.want, other); got != 1 {
+				t.Errorf("want 1 %s row for the changed film, got %d", row.want, got)
 			}
 		})
 	}

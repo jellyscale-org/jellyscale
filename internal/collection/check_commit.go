@@ -24,7 +24,9 @@ func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func
 		err := tx.QueryRow(ctx, `SELECT COALESCE(reason, '') FROM media_sources
 			WHERE id = $1::uuid AND ($6 <> '' OR worker = $2 AND lease_expires_at > clock_timestamp())
 				AND changes = $3 AND object_etag = $4 AND content_identity = $5
-			FOR UPDATE`, job.sourceID, reader.Worker, job.changes, job.etag, job.identity, job.firstReading).Scan(&reason)
+				AND state = 'present' AND location = $7 AND store_key = $8
+			FOR UPDATE`, job.sourceID, reader.Worker, job.changes, job.etag, job.identity, job.firstReading,
+			job.location, job.key).Scan(&reason)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return reader.dropOvertakenCheck(ctx, tx, job)
 		}
