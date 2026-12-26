@@ -590,10 +590,13 @@ func TestSeparateAudioSecondMoveKeepsSwitchedTrack(t *testing.T) {
 
 			// Unblock worker and switch p1 to a live encode so move 2 moves to live SDR p2.
 			deploy.sql(`DELETE FROM transcode_jobs WHERE spec_hash = 'blocker-spec'`)
-			deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, evicted_at = NULL WHERE spec_hash = $1`, prepSpec.Hash())
+			deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, evicted_at = now() WHERE spec_hash = $1`, prepSpec.Hash())
 			p1Segs := readStreamPlaylistSegments(t, deploy, playing, "p1")
 			fetchSegmentUntilOK(t, deploy, playing, "p1", p1Segs[0])
 
+			// Stop any in-flight p1 encode before forcing ErrOtherVersion so move 2
+			// never races with p1's job completing or handing off its lock.
+			deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, plan1.Streams["p1"].Hash)
 			// Force ErrOtherVersion on p1 while the worker stays live on spec.OutputVersion so p2 is admitted immediately.
 			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 				playing.ID, spec.OutputVersion+50)
@@ -903,4 +906,195 @@ func TestSeparateAudioRetiredAlternateAskReturns409AndLeavesNoJob(t *testing.T) 
 	if live := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running') AND NOT prepare`, altStream.Hash); live != 0 {
 		t.Fatalf("retired %s left %d live jobs, want 0", altStreamName, live)
 	}
+}
+
+func singleUntaggedHDRFixture(t *testing.T, seconds int, width, height int, codec string) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "single.mkv")
+	args := []string{
+		"-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=" + intStr(width) + "x" + intStr(height) + ":rate=24:duration=" + intStr(seconds),
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=" + intStr(seconds),
+		"-map", "0:v:0", "-map", "1:a:0",
+	}
+	if codec == "hevc" {
+		args = append(args, "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "veryfast", "-x265-params", "keyint=48:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc")
+	} else {
+		args = append(args, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0")
+	}
+	args = append(args, "-c:a", "aac", "-ac", "2", "-disposition:a:0", "default", out)
+	if combined, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg singleUntaggedHDRFixture failed: %v\n%s", err, combined)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// A non-declaring client playing a single-audio untagged version still moves
+// across versions to another equal-length single-audio untagged version on
+// worker loss.
+func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing.T) {
+	v1Fixture := singleUntaggedHDRFixture(t, 20, 640, 360, "h264")
+	v2Fixture := singleUntaggedHDRFixture(t, 20, 640, 360, "h264")
+	// Add a distinct stream/container detail so the scanner keeps both as separate versions.
+	deploy := started(t, map[string][]byte{
+		"Untagged Cross (2024) - Copy A.mkv": v1Fixture,
+		"Untagged Cross (2024) - Copy B.mkv": v2Fixture,
+	}, withOptions(rigOptions{
+		workerCores:  16,
+		maxProcs:     16,
+		segmentHold:  time.Second,
+		queueTimeout: 200 * time.Millisecond,
+		recovery:     2 * time.Minute,
+	}))
+	pool := openRigPool(t, deploy)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	titleID := deploy.filmID("Untagged Cross")
+	versions, err := collection.Versions(context.Background(), pool, titleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 2 {
+		t.Fatalf("expected 2 versions, got %d", len(versions))
+	}
+	// Accept only H.264 up to 512x288 so both 640x360 H.264 versions re-encode live at the same size.
+	device := hlsStreamMoveDevice(
+		capVideo("h264", []string{"high"}, 52, 512, 288, "sdr"),
+	)
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+	pSegs := readStreamPlaylistSegments(t, deploy, playing, "p")
+	fetchSegmentUntilOK(t, deploy, playing, "p", pSegs[0])
+
+	var startVersionID string
+	if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&startVersionID); err != nil {
+		t.Fatal(err)
+	}
+	var otherVersionID string
+	for _, v := range versions {
+		if v.ID != startVersionID {
+			otherVersionID = v.ID
+		}
+	}
+	planBefore := readStoredPlan(t, pool, playing.ID)
+
+	// Force ErrOtherVersion on the playing version's stream while keeping startVersionID
+	// in media_sources so activeStreamLanguages sees its single untagged audio track.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		playing.ID, spec.OutputVersion+50)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["p"].Hash)
+
+	wantRefused(t, "worker loss moves to other single-audio untagged version",
+		fetch(t, deploy.base, streamURL(playing, "p", pSegs[len(pSegs)-1]), nil),
+		http.StatusConflict, "stream-moved", "reload-playlist")
+
+	var movedVersionID string
+	if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&movedVersionID); err != nil {
+		t.Fatal(err)
+	}
+	if movedVersionID != otherVersionID {
+		t.Fatalf("moved version = %s, want other version %s", movedVersionID, otherVersionID)
+	}
+	p1Segs := readStreamPlaylistSegments(t, deploy, playing, "p1")
+	fetchSegmentUntilOK(t, deploy, playing, "p1", p1Segs[0])
+}
+
+// When the playing file is removed from collection.Copies during a separate-audio
+// playback and a move is needed, escalate must not loop 503 forever: it either
+// moves cleanly to another compatible version or ends conversion-stopped once
+// the recovery budget is spent.
+func TestSeparateAudioMoveWhenPlayingFileRemovedDoesNotLoop503(t *testing.T) {
+	t.Run("no other version ends cleanly", func(t *testing.T) {
+		taggedFilm := dualAudioHDRFixture(t, 24, true)
+		deploy := started(t, map[string][]byte{"Gone File (2024).mkv": taggedFilm}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Gone File")
+		playing, _ := startSeparatePlayback(t, deploy, titleID, nil)
+		vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+		fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+
+		planBefore := readStoredPlan(t, pool, playing.ID)
+		// Remove the playing copy from collection.Copies and force ErrOtherVersion with no compatible alternative.
+		deploy.sql(`DELETE FROM media_sources WHERE id = $1::uuid`, planBefore.CopyID)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)),
+			incident_used_ms = 120000, incident_at = clock_timestamp() - interval '25 seconds', incident_count = 1
+			WHERE id = $1::uuid`, playing.ID, spec.OutputVersion+50)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+			ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["v"].Hash)
+
+		wantRefused(t, "removed file ends playback instead of looping 503",
+			fetch(t, deploy.base, streamURL(playing, "v", vSegs[len(vSegs)-1]), nil),
+			http.StatusGone, "playback-ended", "play-again")
+
+		var endedBecause string
+		if err := pool.QueryRow(context.Background(), `SELECT COALESCE(ended_because, '') FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&endedBecause); err != nil {
+			t.Fatal(err)
+		}
+		if endedBecause != "conversion-stopped" {
+			t.Fatalf("ended_because = %q, want conversion-stopped", endedBecause)
+		}
+	})
+
+	t.Run("compatible other version moves cleanly", func(t *testing.T) {
+		v1Film := dualAudioHDRFixture(t, 24, true)
+		v2Film := dualAudioHDRFixture(t, 24, true)
+		deploy := started(t, map[string][]byte{
+			"Gone Move (2024) - Copy A.mkv": v1Film,
+			"Gone Move (2024) - Copy B.mkv": v2Film,
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Gone Move")
+		playing, _ := startSeparatePlayback(t, deploy, titleID, nil)
+		vSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+		fetchSegmentUntilOK(t, deploy, playing, "v", vSegs[0])
+
+		planBefore := readStoredPlan(t, pool, playing.ID)
+		var startVersionID string
+		if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&startVersionID); err != nil {
+			t.Fatal(err)
+		}
+		// Remove the playing file so activeStreamLanguages returns empty, while the second version remains ready.
+		deploy.sql(`DELETE FROM media_sources WHERE id = $1::uuid`, planBefore.CopyID)
+		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+			playing.ID, spec.OutputVersion+50)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+			ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["v"].Hash)
+
+		wantRefused(t, "removed file moves to surviving version instead of looping 503",
+			fetch(t, deploy.base, streamURL(playing, "v", vSegs[len(vSegs)-1]), nil),
+			http.StatusConflict, "stream-moved", "reload-playlist")
+
+		var movedVersionID string
+		if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&movedVersionID); err != nil {
+			t.Fatal(err)
+		}
+		if movedVersionID == startVersionID {
+			t.Fatalf("expected move off removed version %s, stayed on %s", startVersionID, movedVersionID)
+		}
+		p1Segs := readStreamPlaylistSegments(t, deploy, playing, "p1")
+		fetchSegmentUntilOK(t, deploy, playing, "p1", p1Segs[0])
+	})
 }

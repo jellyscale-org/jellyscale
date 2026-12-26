@@ -510,6 +510,47 @@ func TestSeparateAudioActiveStreamLanguagesAndCompatibility(t *testing.T) {
 			t.Fatal("stale hlsRenditionId report must be ignored on healed moved row")
 		}
 	})
+
+	t.Run("single-audio untagged allows cross-version move while multi-track untagged does not", func(t *testing.T) {
+		singleCopy := []collection.Copy{makeCopy([]string{""})}
+		p1 := PlanStream{
+			Spec:          spec.Spec{AudioIndex: 1, Recode: "h264"},
+			Hash:          "p1-hash",
+			ReadingID:     "v1",
+			StreamStartMs: 0,
+			LengthMs:      60_000,
+		}
+		plan := Plan{
+			Delivery:             "hls",
+			ActiveStream:         "p",
+			SelectedAudioTrackID: "v1.0",
+			CopyID:               "c1",
+			Streams:              map[string]PlanStream{"p": p1},
+		}
+		langs := activeStreamLanguages(singleCopy, plan, p1, "", "")
+		if !langs.audioSingleTrack {
+			t.Fatalf("expected audioSingleTrack=true for single-audio copy, got %+v", langs)
+		}
+		otherVer := candidate{
+			version: collection.Version{
+				ID:     "v2",
+				Tracks: []collection.Track{{ID: "v2.0", Kind: "audio", Language: ""}},
+			},
+			conversion: &conversion{streamStartMs: 0, lengthMs: 60_000, soundID: "v2.0"},
+		}
+		if !streamMoveCompatible(plan, p1, 60_000, langs, otherVer) {
+			t.Error("expected single-audio untagged cross-version candidate to be compatible")
+		}
+
+		multiCopy := []collection.Copy{makeCopy([]string{"", ""})}
+		multiLangs := activeStreamLanguages(multiCopy, plan, p1, "", "")
+		if multiLangs.audioSingleTrack {
+			t.Fatalf("expected audioSingleTrack=false for multi-track copy, got %+v", multiLangs)
+		}
+		if streamMoveCompatible(plan, p1, 60_000, multiLangs, otherVer) {
+			t.Error("expected multi-track untagged cross-version candidate to be rejected")
+		}
+	})
 }
 
 func TestRankEscalationCandidatesPrefersKeptThenHDRThenPreparedThenSize(t *testing.T) {

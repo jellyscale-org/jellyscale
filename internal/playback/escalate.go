@@ -68,12 +68,13 @@ var (
 )
 
 type streamLanguages struct {
-	audioKnown     bool
-	audio          string
-	audioTrackID   string
-	audioVersionID string
-	subtitleKnown  bool
-	subtitle       string
+	audioKnown       bool
+	audio            string
+	audioTrackID     string
+	audioVersionID   string
+	audioSingleTrack bool
+	subtitleKnown    bool
+	subtitle         string
 }
 
 func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStream, activeAudioTrack, activeAudioRend string) streamLanguages {
@@ -96,6 +97,13 @@ func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStre
 	if src == nil {
 		return out
 	}
+	audioCount := 0
+	for _, t := range src.Reading.Tracks {
+		if t.Kind == "audio" && !t.Beside {
+			audioCount++
+		}
+	}
+	out.audioSingleTrack = audioCount <= 1
 	if plan.isSeparateAudio() {
 		member, ok := findPlanAudioMember(plan, activeAudioTrack, activeAudioRend)
 		if !ok {
@@ -222,8 +230,8 @@ func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationM
 			if conv.soundID != currentLangs.audioTrackID {
 				return false
 			}
-		} else if !currentLangs.audioKnown || currentLangs.audio == "" {
-			// Untagged audio has no language identity to match across versions.
+		} else if !currentLangs.audioSingleTrack && (!currentLangs.audioKnown || currentLangs.audio == "") {
+			// Untagged multi-track audio has no language identity to match across versions.
 			return false
 		}
 	}
@@ -378,14 +386,18 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				base = append(base, versionCandidate{cand: c, req: sameReq})
 			}
 		}
-		if esc.VersionID == "" && currentLangs.audioKnown && currentLangs.audio != "" {
+		taggedMatch := currentLangs.audioKnown && currentLangs.audio != ""
+		singleUntagged := currentLangs.audioSingleTrack && esc.AudioTrackID == nil
+		if esc.VersionID == "" && (taggedMatch || singleUntagged) {
 			otherVersions := slices.DeleteFunc(slices.Clone(versions), func(v collection.Version) bool {
 				return strings.EqualFold(v.ID, currentLangs.audioVersionID)
 			})
 			if len(otherVersions) > 0 {
 				otherReq := req
 				otherReq.Versions = otherVersions
-				otherReq.AudioTrackID = nil
+				if taggedMatch {
+					otherReq.AudioTrackID = nil
+				}
 				otherReq.PreferredAudioLanguage = currentLangs.audio
 				otherBase, err := service.candidates(ctx, who, otherReq, copies, checking)
 				if err != nil {
@@ -776,7 +788,7 @@ func (service *Service) commitEscalationTx(
 	if curDeliveredRend != nil {
 		curRend = *curDeliveredRend
 	}
-	if rec.Plan.isSeparateAudio() {
+	if rec.Plan.isSeparateAudio() && currentLangs.audioTrackID != "" {
 		curMember, ok := findPlanAudioMember(rec.Plan, curTrack, curRend)
 		if !ok {
 			curMember, ok = defaultPlanAudioMember(rec.Plan)
