@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -382,7 +383,6 @@ type capDeliverySummary struct {
 	SoundCodec        string   `json:"soundCodec,omitempty"`
 	SoundChannels     int      `json:"soundChannels,omitempty"`
 	RenditionID       string   `json:"renditionId,omitempty"`
-	RenditionBitrate  int64    `json:"renditionBitrate,omitempty"`
 }
 
 // capTrialResult is the complete measurement of one cap, drop, or viewer run.
@@ -636,14 +636,26 @@ func (rep capsReport) markdown() string {
 }
 
 // throttledWriter paces downstream HTTP response bytes through limiter,
-// captures the HTTP status code, and emits byte counts only for 2xx responses.
+// captures the HTTP status code, and counts 2xx requests and bytes as soon
+// as the 2xx status is written (so aborted or reset streams are still counted).
 type throttledWriter struct {
 	http.ResponseWriter
 	ctx     context.Context
 	limiter *bytePacer
 	onBytes func(n int64)
+	on2xx   func()
 	status  int
 	wrote   bool
+	counted bool
+}
+
+func (w *throttledWriter) record2xx() {
+	if !w.counted && w.is2xx() {
+		w.counted = true
+		if w.on2xx != nil {
+			w.on2xx()
+		}
+	}
 }
 
 func (w *throttledWriter) WriteHeader(code int) {
@@ -651,6 +663,7 @@ func (w *throttledWriter) WriteHeader(code int) {
 		w.status = code
 		w.wrote = true
 	}
+	w.record2xx()
 	w.ResponseWriter.WriteHeader(code)
 }
 
@@ -672,6 +685,7 @@ func (w *throttledWriter) Write(p []byte) (int, error) {
 		w.status = http.StatusOK
 		w.wrote = true
 	}
+	w.record2xx()
 	total := 0
 	for len(p) > 0 {
 		if err := w.ctx.Err(); err != nil {
@@ -711,18 +725,9 @@ type bytePacer struct {
 	rateBps   float64 // bytes/sec; 0 = unlimited
 	nextReady time.Time
 	changed   chan struct{}
-	// nowFn and sleepFn default to time.Now and channel-wait when nil; tests
-	// may inject them to verify pacing deterministically without wall-clock races.
-	nowFn   func() time.Time
-	waitFn  func(ctx context.Context, d time.Duration, changed <-chan struct{}) error
-	onEnter func() // optional test hook called right before blocking wait
-}
-
-func (p *bytePacer) now() time.Time {
-	if p.nowFn != nil {
-		return p.nowFn()
-	}
-	return time.Now()
+	// waitFn overrides the blocking wait when non-nil so tests can verify
+	// pacing, cancellation, and rate-change wakeups deterministically.
+	waitFn func(ctx context.Context, d time.Duration, changed <-chan struct{}) error
 }
 
 func (p *bytePacer) ensureChanged() {
@@ -743,7 +748,7 @@ func (p *bytePacer) setKbps(kbps int64) {
 		return
 	}
 	p.rateBps = float64(kbps) * 1000.0 / 8.0
-	p.nextReady = p.now()
+	p.nextReady = time.Now()
 }
 
 func (p *bytePacer) wait(ctx context.Context, n int) error {
@@ -755,7 +760,7 @@ func (p *bytePacer) wait(ctx context.Context, n int) error {
 			p.mu.Unlock()
 			return ctx.Err()
 		}
-		now := p.now()
+		now := time.Now()
 		if p.nextReady.Before(now) {
 			p.nextReady = now
 		}
@@ -763,15 +768,11 @@ func (p *bytePacer) wait(ctx context.Context, n int) error {
 		sendAt := p.nextReady
 		p.nextReady = sendAt.Add(delay)
 		changed := p.changed
-		onEnter := p.onEnter
 		p.mu.Unlock()
 
 		waitFor := sendAt.Sub(now)
 		if waitFor <= 0 {
 			return ctx.Err()
-		}
-		if onEnter != nil {
-			onEnter()
 		}
 		if p.waitFn != nil {
 			if err := p.waitFn(ctx, waitFor, changed); err != nil {
@@ -925,6 +926,9 @@ func newCapProxy(targetURL, page string) (*capProxy, error) {
 				ResponseWriter: w,
 				ctx:            r.Context(),
 				limiter:        cp.pacer,
+				on2xx: func() {
+					cp.mediaRequests.Add(1)
+				},
 				onBytes: func(n int64) {
 					cp.mediaBytes.Add(n)
 					switch cp.phase.Load().(string) {
@@ -941,9 +945,6 @@ func newCapProxy(targetURL, page string) (*capProxy, error) {
 				},
 			}
 			forward.ServeHTTP(tw, r)
-			if tw.is2xx() {
-				cp.mediaRequests.Add(1)
-			}
 			return
 		}
 		forward.ServeHTTP(w, r)
@@ -1119,6 +1120,9 @@ func dirSizeBytes(dir string) (int64, error) {
 	var total int64
 	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		if d.IsDir() {
@@ -1126,6 +1130,9 @@ func dirSizeBytes(dir string) (int64, error) {
 		}
 		fi, err := d.Info()
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		total += fi.Size()
@@ -1269,37 +1276,53 @@ func hasActivePlaybackJobs(records []logRecord, playbackIDs []string) bool {
 	return len(active) > 0
 }
 
-func titleHasPriorJobs(set capsOptions, titleID string) (known bool, has bool) {
-	if len(set.Logs) == 0 || titleID == "" {
-		return false, false
-	}
-	for _, spec := range set.Logs {
-		recs, _, err := parseLogFileRecords(spec)
-		if err != nil {
-			return false, false
-		}
-		for _, r := range recs {
-			if (r.Msg == msgJobQueued || r.Msg == msgJobStarted || r.Msg == "a playback needs a new conversion") &&
-				(r.Fields["title"] == titleID) {
-				return true, true
-			}
+// multiViewerState determines whether a concurrent multi-viewer run was cold
+// or warm purely from what its own playbacks logged: reuse lines or joining an
+// in-progress job mean warm; new conversion lines with no reuse mean cold;
+// otherwise unknown (for example direct play only or no logs).
+func multiViewerState(newRecords []logRecord, playbackIDs []string) string {
+	pbSet := map[string]bool{}
+	for _, pb := range playbackIDs {
+		if pb != "" {
+			pbSet[pb] = true
 		}
 	}
-	return true, false
+	if len(pbSet) == 0 {
+		return "unknown"
+	}
+	sawNew := false
+	for _, r := range newRecords {
+		if !pbSet[r.Fields["playback"]] {
+			continue
+		}
+		switch r.Msg {
+		case "a playback reuses a delivery already made",
+			"a playback reuses a conversion in progress",
+			msgJobJoined:
+			return "warm"
+		case "a playback needs a new conversion":
+			sawNew = true
+		}
+	}
+	if sawNew {
+		return "cold"
+	}
+	return "unknown"
 }
 
-func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnapshot, playbackIDs []string, titleIDs map[string]bool) (capServerMetrics, error) {
+func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnapshot, playbackIDs []string, titleIDs map[string]bool) (capServerMetrics, string, error) {
 	after, err := takeServerSnapshot(ctx, set)
 	if err != nil {
-		return capServerMetrics{}, err
+		return capServerMetrics{}, "unknown", err
 	}
 	var metrics capServerMetrics
+	state := "unknown"
 	if len(set.Logs) > 0 {
 		var allRecords, newRecords []logRecord
 		for _, spec := range set.Logs {
 			recs, _, err := parseLogFileRecords(spec)
 			if err != nil {
-				return capServerMetrics{}, err
+				return capServerMetrics{}, "unknown", err
 			}
 			allRecords = append(allRecords, recs...)
 			from := before.logOffsets[spec]
@@ -1309,6 +1332,7 @@ func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnap
 			newRecords = append(newRecords, recs[from:]...)
 		}
 		metrics = summarizeCapLogs(allRecords, newRecords, playbackIDs, titleIDs)
+		state = multiViewerState(newRecords, playbackIDs)
 	}
 	if before.cpuOK && after.cpuOK && after.cpuTicks >= before.cpuTicks {
 		secs := float64(after.cpuTicks-before.cpuTicks) / userHZ
@@ -1321,7 +1345,7 @@ func diffServerSnapshots(ctx context.Context, set capsOptions, before serverSnap
 	if before.storage != nil && after.storage != nil {
 		metrics.StorageDelta = storageCountsDelta(before.storage, after.storage)
 	}
-	return metrics, nil
+	return metrics, state, nil
 }
 
 func fetchMinimumMaxBitrate(ctx context.Context, api *client) *int64 {
@@ -1416,14 +1440,22 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
   let firstFrameMs = null;
   let delivered = {};
   let aborted = false;
-  let fatalReject = null;
+  let rejectAbort = null;
+  const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
+  abortPromise.catch(() => {});
   const pressed = performance.now();
   let startFilmPos = 0;
   let playedAccum = 0;
   let segStartPos = 0;
 
   const deadlineMs = Math.max(1000, job.timeoutMs - 1000);
-  const deadlineTimer = setTimeout(() => { aborted = true; }, deadlineMs);
+  const triggerAbort = (reason) => {
+    if (aborted) return;
+    aborted = true;
+    if (rejectAbort) rejectAbort(new Error(reason));
+  };
+  const deadlineTimer = setTimeout(() => triggerAbort("timeout"), deadlineMs);
+  const awaitOrAbort = (p) => Promise.race([p, abortPromise]);
 
   const endStall = (now) => {
     if (stallStart === null) return;
@@ -1510,13 +1542,11 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
       rangePreservation: pic.rangePreservation || "",
       soundCodec: snd.codec || "",
       soundChannels: snd.channels || 0,
-      renditionId: (body.rendition && body.rendition.id) || "",
-      renditionBitrate: (body.rendition && body.rendition.bitrate) || 0,
+      renditionId: body.renditionId || "",
     };
 
     const isHls = body.delivery === "hls" || (body.mimeType || "").includes("mpegurl");
     const mediaUrl = localLink(body.link);
-    const fatalPromise = new Promise((_, reject) => { fatalReject = reject; });
     if (isHls) {
       if (!window.Hls) return buildPartial("error", "hls-unavailable");
       hls = new Hls({ enableWorker: true });
@@ -1525,8 +1555,7 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
         if (label === "bufferStalledError") hlsStallEvents++;
         if (data && data.fatal) {
           hlsFatal.push(label);
-          aborted = true;
-          if (fatalReject) fatalReject(new Error("hls-fatal"));
+          triggerAbort("hls-fatal");
         } else {
           hlsNonFatal.push(label);
         }
@@ -1537,17 +1566,10 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
       video.src = mediaUrl;
     }
 
-    await Promise.race([
-      fatalPromise,
-      new Promise((resolve, reject) => {
-        const onMeta = () => resolve();
-        const onErr = () => reject(new Error("media-error"));
-        video.addEventListener("loadedmetadata", onMeta, { once: true });
-        video.addEventListener("error", onErr, { once: true });
-        const checkAbort = setInterval(() => { if (aborted) { clearInterval(checkAbort); reject(new Error("timeout")); } }, 100);
-        video.addEventListener("loadedmetadata", () => clearInterval(checkAbort), { once: true });
-      }),
-    ]);
+    await awaitOrAbort(new Promise((resolve, reject) => {
+      video.addEventListener("loadedmetadata", () => resolve(), { once: true });
+      video.addEventListener("error", () => reject(new Error("media-error")), { once: true });
+    }));
 
     const seekSeconds = isHls
       ? Math.max(0, ((body.startMs || 0) - (body.streamStartMs || 0)) / 1000)
@@ -1555,25 +1577,18 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
     if (seekSeconds > 0) {
       isSeeking = true;
       video.currentTime = seekSeconds;
-      await new Promise((resolve) => {
+      await awaitOrAbort(new Promise((resolve) => {
         const t = setTimeout(resolve, 10000);
         video.addEventListener("seeked", () => { clearTimeout(t); resolve(); }, { once: true });
-      });
+      }));
       isSeeking = false;
     }
 
     const firstShown = video.requestVideoFrameCallback
       ? new Promise((resolve) => video.requestVideoFrameCallback(() => resolve()))
       : new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
-    await video.play();
-    await Promise.race([
-      fatalPromise,
-      firstShown,
-      new Promise((_, reject) => {
-        const check = setInterval(() => { if (aborted) { clearInterval(check); reject(new Error("timeout")); } }, 100);
-        firstShown.then(() => clearInterval(check));
-      }),
-    ]);
+    await awaitOrAbort(video.play());
+    await awaitOrAbort(firstShown);
     firstFrameMs = Math.round(performance.now() - pressed);
 
     video.addEventListener("waiting", onWaiting);
@@ -1627,14 +1642,14 @@ window.pilotCapPlay = async function pilotCapPlay(job) {
         isSeeking = true;
         const seekStarted = performance.now();
         video.currentTime = Math.min(Math.max(0, (body.lengthMs / 1000) - 5), startFilmPos + job.seekAtMs / 1000);
-        await new Promise((resolve) => {
+        await awaitOrAbort(new Promise((resolve) => {
           const t = setTimeout(resolve, 30000);
           video.addEventListener("seeked", () => { clearTimeout(t); resolve(); }, { once: true });
-        });
-        await new Promise((resolve) => {
+        }));
+        await awaitOrAbort(new Promise((resolve) => {
           if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => resolve());
           else setTimeout(resolve, 200);
-        });
+        }));
         seekMs = Math.round(performance.now() - seekStarted);
         segStartPos = video.currentTime;
         isSeeking = false;
@@ -1779,6 +1794,22 @@ func applyProxyStats(res *capTrialResult, cp *capProxy) {
 	}
 }
 
+func capsMediaDigest(filmsDir string, titles []capTitle) (string, error) {
+	states, err := snapshotOriginals(filmsDir)
+	if err != nil {
+		return "", fmt.Errorf("reading --films-dir %s: %w", filmsDir, err)
+	}
+	names := make([]string, len(titles))
+	for i, t := range titles {
+		names[i] = t.Name
+	}
+	digest, err := mediaDigest(states, names)
+	if err != nil {
+		return "", fmt.Errorf("digesting --films-dir %s: %w", filmsDir, err)
+	}
+	return digest, nil
+}
+
 func runCaps(ctx context.Context, set capsOptions) error {
 	set.defaults()
 	if err := set.validate(); err != nil {
@@ -1795,17 +1826,9 @@ func runCaps(ctx context.Context, set capsOptions) error {
 
 	var digest string
 	if set.FilmsDir != "" {
-		states, err := snapshotOriginals(set.FilmsDir)
+		digest, err = capsMediaDigest(set.FilmsDir, set.Titles)
 		if err != nil {
-			return fmt.Errorf("reading --films-dir %s: %w", set.FilmsDir, err)
-		}
-		names := make([]string, 0, len(states))
-		for n := range states {
-			names = append(names, n)
-		}
-		digest, err = mediaDigest(states, names)
-		if err != nil {
-			return fmt.Errorf("digesting --films-dir %s: %w", set.FilmsDir, err)
+			return err
 		}
 	}
 
@@ -1888,14 +1911,6 @@ func runCaps(ctx context.Context, set capsOptions) error {
 		}
 		title := set.Titles[0]
 		tID := titleIDs[title.Name]
-		state := "unknown"
-		if known, has := titleHasPriorJobs(set, tID); known {
-			if has {
-				state = "warm"
-			} else {
-				state = "cold"
-			}
-		}
 		proxies := make([]*capProxy, len(set.MultiCaps))
 		jobs := make([]capsBrowserJob, len(set.MultiCaps))
 		for i, capBps := range set.MultiCaps {
@@ -1945,7 +1960,7 @@ func runCaps(ctx context.Context, set capsOptions) error {
 			}
 		}
 		waitJobsIdle(ctx, set, pbIDs, 20*time.Second)
-		mvServer, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
+		mvServer, state, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
 		if err != nil {
 			return err
 		}
@@ -2012,11 +2027,15 @@ func runCaps(ctx context.Context, set capsOptions) error {
 					pbIDs = []string{res.PlaybackID}
 					waitJobsIdle(ctx, set, pbIDs, 20*time.Second)
 				}
-				srv, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
-				if err != nil {
-					return err
+				if res.PlaybackID == "" && res.Status != "refused" {
+					res.Server = nil
+				} else {
+					srv, _, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
+					if err != nil {
+						return err
+					}
+					res.Server = &srv
 				}
-				res.Server = &srv
 				rep.Trials = append(rep.Trials, res)
 				if err := rep.write(set.Out); err != nil {
 					return err
@@ -2024,7 +2043,7 @@ func runCaps(ctx context.Context, set capsOptions) error {
 				fmt.Printf("cap title=%q maxBitrate=%d status=%s delivery=%s/%s pic=%dx%d stalled=%d(%dms) bytes=%d jobs=%s cpu=%s\n",
 					title.Label, capBps, res.Status, res.Delivered.Delivery, res.Delivered.HowAs,
 					res.Delivered.PictureWidth, res.Delivered.PictureHeight, res.StallCount, res.StallTotalMs,
-					res.MediaBytes, fmtJobsCol(&srv), fmtFloatOpt(srv.WorkerCPUSec, 2))
+					res.MediaBytes, fmtJobsCol(res.Server), fmtFloatOpt(cpuOpt(res.Server), 2))
 			}
 		}
 	}
@@ -2069,11 +2088,15 @@ func runCaps(ctx context.Context, set capsOptions) error {
 				pbIDs = []string{res.PlaybackID}
 				waitJobsIdle(ctx, set, pbIDs, 20*time.Second)
 			}
-			srv, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
-			if err != nil {
-				return err
+			if res.PlaybackID == "" && res.Status != "refused" {
+				res.Server = nil
+			} else {
+				srv, _, err := diffServerSnapshots(ctx, set, before, pbIDs, map[string]bool{tID: true})
+				if err != nil {
+					return err
+				}
+				res.Server = &srv
 			}
-			res.Server = &srv
 			rep.Trials = append(rep.Trials, res)
 			if err := rep.write(set.Out); err != nil {
 				return err
@@ -2095,4 +2118,11 @@ func runCaps(ctx context.Context, set capsOptions) error {
 	}
 	fmt.Printf("Wrote %s/caps-results.json and %s/caps-summary.md.\n", set.Out, set.Out)
 	return nil
+}
+
+func cpuOpt(s *capServerMetrics) *float64 {
+	if s == nil {
+		return nil
+	}
+	return s.WorkerCPUSec
 }

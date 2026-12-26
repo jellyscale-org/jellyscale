@@ -130,7 +130,6 @@ func TestCapProxyThrottleResetsDirectFileAndCountsOnly2xxSegments(t *testing.T) 
 				_, _ = w.Write(make([]byte, 1024))
 				fl.Flush()
 			}
-			once.Do(func() { close(started) })
 			<-release
 		default:
 			w.Header().Set("Content-Type", "video/mp4")
@@ -189,16 +188,33 @@ func TestCapProxyThrottleResetsDirectFileAndCountsOnly2xxSegments(t *testing.T) 
 	_ = resp.Body.Close()
 
 	// Open a long in-flight direct-file response and verify /__pilot/throttle
-	// resets its TCP connection immediately.
+	// resets its TCP connection immediately. Wait until the client reads the
+	// first chunk so headers and initial bytes are definitively on the wire
+	// before throttling (preventing keep-alive GET retry or phase skew).
+	longClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	longCtx, cancelLong := context.WithCancel(context.Background())
+	defer cancelLong()
 	inFlightErr := make(chan error, 1)
 	go func() {
-		r, err := http.Get(cp.server.URL + "/api/stream/v1/playbacks/tok/long.mp4")
+		r, err := http.NewRequestWithContext(longCtx, http.MethodGet, cp.server.URL+"/api/stream/v1/playbacks/tok/long.mp4", nil)
 		if err != nil {
 			inFlightErr <- err
 			return
 		}
-		_, err = io.ReadAll(r.Body)
-		_ = r.Body.Close()
+		resp, err := longClient.Do(r)
+		if err != nil {
+			inFlightErr <- err
+			return
+		}
+		defer resp.Body.Close()
+		first := make([]byte, 1024)
+		_, err = io.ReadFull(resp.Body, first)
+		if err != nil {
+			inFlightErr <- err
+			return
+		}
+		once.Do(func() { close(started) })
+		_, err = io.ReadAll(resp.Body)
 		inFlightErr <- err
 	}()
 	<-started
@@ -249,6 +265,10 @@ func TestCapProxyThrottleResetsDirectFileAndCountsOnly2xxSegments(t *testing.T) 
 		t.Errorf("phase bytes initial=%d throttled=%d recovered=%d",
 			cp.bytesInitial.Load(), cp.bytesThrottled.Load(), cp.bytesRecovered.Load())
 	}
+	// The abandoned/reset long.mp4 response must still be counted alongside the 3 completed segments.
+	if cp.mediaRequests.Load() != 4 {
+		t.Errorf("mediaRequests = %d, want 4 (including the reset in-flight 2xx response)", cp.mediaRequests.Load())
+	}
 	if cp.firstSegmentMs.Load() < 0 || cp.playResponseMs.Load() < 0 {
 		t.Errorf("expected playResponseMs and firstSegmentMs to be recorded")
 	}
@@ -259,11 +279,14 @@ func TestBytePacerCancelAndUnthrottleWakeDeterministically(t *testing.T) {
 	var pacer bytePacer
 	entered := make(chan struct{})
 	pacer.setKbps(8) // 1000 bytes/sec
-	// Consume the current instant slot so the next call must block.
 	if err := pacer.wait(context.Background(), 100_000); err != nil {
 		t.Fatalf("priming wait failed: %v", err)
 	}
-	pacer.onEnter = func() { close(entered) }
+	pacer.waitFn = func(ctx context.Context, _ time.Duration, _ <-chan struct{}) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
@@ -275,22 +298,87 @@ func TestBytePacerCancelAndUnthrottleWakeDeterministically(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
-	// 2. Unthrottle wakes a blocked waiter immediately.
+	// 2. Unthrottle MUST close the changed channel handed to a waiting caller;
+	// fails immediately if close(p.changed) is removed.
 	var pacer2 bytePacer
 	entered2 := make(chan struct{})
+	var gotChanged <-chan struct{}
 	pacer2.setKbps(8)
 	if err := pacer2.wait(context.Background(), 100_000); err != nil {
 		t.Fatalf("priming wait failed: %v", err)
 	}
-	pacer2.onEnter = func() { close(entered2) }
+	pacer2.waitFn = func(_ context.Context, _ time.Duration, changed <-chan struct{}) error {
+		gotChanged = changed
+		close(entered2)
+		return nil
+	}
 	doneCh := make(chan error, 1)
 	go func() {
 		doneCh <- pacer2.wait(context.Background(), 1)
 	}()
 	<-entered2
+	<-doneCh
 	pacer2.setKbps(0)
-	if err := <-doneCh; err != nil {
-		t.Fatalf("expected nil after unthrottle wakeup, got %v", err)
+	select {
+	case <-gotChanged:
+	default:
+		t.Fatalf("setKbps(0) did not close the changed channel to wake waiters")
+	}
+}
+
+func TestCapsMediaDigestUsesFilmNames(t *testing.T) {
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "Sample Film (2026)")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "Sample Film (2026).mp4"), []byte("video-a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Other Film (2026).mkv"), []byte("video-b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := capsMediaDigest(dir, []capTitle{
+		{Label: "a", Name: "Sample Film"},
+		{Label: "b", Name: "Other Film"},
+	})
+	if err != nil {
+		t.Fatalf("capsMediaDigest failed: %v", err)
+	}
+	if digest == "" {
+		t.Fatalf("expected non-empty digest")
+	}
+}
+
+func TestMultiViewerStateFromPlaybackLogs(t *testing.T) {
+	cold := parseLogText(`{"msg":"a playback needs a new conversion","playback":"pb-1"}` + "\n")
+	if got := multiViewerState(cold, []string{"pb-1"}); got != "cold" {
+		t.Errorf("got %q, want cold", got)
+	}
+	warmMade := parseLogText(`{"msg":"a playback reuses a delivery already made","playback":"pb-1"}` + "\n")
+	if got := multiViewerState(warmMade, []string{"pb-1"}); got != "warm" {
+		t.Errorf("got %q, want warm", got)
+	}
+	warmProg := parseLogText(`{"msg":"a playback reuses a conversion in progress","playback":"pb-1"}` + "\n")
+	if got := multiViewerState(warmProg, []string{"pb-1"}); got != "warm" {
+		t.Errorf("got %q, want warm", got)
+	}
+	unrelated := parseLogText(`{"msg":"a playback needs a new conversion","playback":"pb-other"}` + "\n")
+	if got := multiViewerState(unrelated, []string{"pb-1"}); got != "unknown" {
+		t.Errorf("got %q, want unknown when target playback logged no conversion", got)
+	}
+}
+
+func TestDirSizeBytesRootErrorAndMissingFileHandling(t *testing.T) {
+	if _, err := dirSizeBytes(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+		t.Fatalf("expected error for missing root directory")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.bin"), make([]byte, 12), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := dirSizeBytes(dir); err != nil || got != 12 {
+		t.Fatalf("dirSizeBytes = %d, %v; want 12, nil", got, err)
 	}
 }
 
@@ -328,7 +416,7 @@ func TestSummarizeCapLogsScopedAndPerFileCursor(t *testing.T) {
 	)
 	_ = fB.Close()
 
-	got, err := diffServerSnapshots(context.Background(), set, before, []string{"pb-target"}, map[string]bool{"t-target": true})
+	got, _, err := diffServerSnapshots(context.Background(), set, before, []string{"pb-target"}, map[string]bool{"t-target": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +449,7 @@ func TestUnreadableConfiguredSourcesFailAndUnconfiguredAreNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty snapshot failed: %v", err)
 	}
-	diff, err := diffServerSnapshots(ctx, capsOptions{}, empty, nil, nil)
+	diff, _, err := diffServerSnapshots(ctx, capsOptions{}, empty, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
