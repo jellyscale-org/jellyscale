@@ -357,18 +357,31 @@ func (deploy *rig) queuesNoMore(table string) {
 }
 
 // busyReaders counts what the readers still have to do or are doing.
+// $1 is the test rig's disk locations (eligible for eager peak scans).
 const busyReaders = `SELECT
 	(SELECT count(*) FROM media_sources WHERE state = 'present'
 		AND (checked_token IS DISTINCT FROM object_etag OR worker IS NOT NULL)) +
 	(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL) +
 	(SELECT count(*) FROM peak_scans s JOIN readings r ON r.id = s.id
-		WHERE s.reason IS NULL AND r.state = 'read' AND r.peak_exact = false)`
+		WHERE (s.reason IS NULL OR s.reason = 'eager-retry') AND r.state = 'read' AND r.peak_exact = false) +
+	(SELECT count(*) FROM readings r
+		WHERE r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false AND r.peak_bps IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM peak_scans s WHERE s.id = r.id)
+			AND EXISTS (SELECT 1 FROM media_sources m WHERE m.reading_id = r.id AND m.location = ANY($1)
+				AND m.state = 'present' AND NOT m.unchecked
+				AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())))`
 
 // awaitReadersAtRest waits until the readers have nothing left to do. They work
 // behind the scans, so until then they may still write rows, or find a file gone.
 func (deploy *rig) awaitReadersAtRest() {
 	deploy.t.Helper()
-	deploy.awaitNumber("the readers with nothing left to do", 0, busyReaders)
+	var disk []string
+	for name, placed := range deploy.places {
+		if placed.folder != "" {
+			disk = append(disk, name)
+		}
+	}
+	deploy.awaitNumber("the readers with nothing left to do", 0, busyReaders, disk)
 }
 
 // replacedUnseen is a rig whose one film was replaced without a scan seeing it,

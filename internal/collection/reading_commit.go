@@ -82,7 +82,7 @@ func dropOvertaken(ctx context.Context, tx pgx.Tx, job readingJob) error {
 // finishRead stores everything the attempt read, at once.
 func (reader *Reader) finishRead(ctx context.Context, job readingJob, probe library.Probe) {
 	reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
-		if err := storeFacts(ctx, tx, job.readingID, held, probe, reader.eagerPeak(job.location)); err != nil {
+		if err := storeFacts(ctx, tx, job.readingID, held, probe); err != nil {
 			return err
 		}
 		return clearCopyFault(ctx, tx, job)
@@ -107,7 +107,7 @@ func clearCopyFault(ctx context.Context, tx pgx.Tx, job readingJob) error {
 	return err
 }
 
-func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReading, probe library.Probe, eagerPeak bool) error {
+func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReading, probe library.Probe) error {
 	found := probe.Reading()
 	trackList := uuid.NewString()
 	if held.tracks != nil && held.trackList != "" && sameTrackList(*held.tracks, found) {
@@ -132,7 +132,7 @@ func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReadi
 	if _, _, err := decodeFacts(tracks, chapters); err != nil {
 		return storeUndecodable(ctx, tx, readingID, held, err)
 	}
-	return storePeak(ctx, tx, readingID, probe.Peak, eagerPeak)
+	return storePeak(ctx, tx, readingID, probe.Peak)
 }
 
 // storeUndecodable records facts that do not decode as a failed read, to be

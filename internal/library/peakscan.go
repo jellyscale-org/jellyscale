@@ -23,12 +23,16 @@ import (
 // not a matter of packets.
 func ScanPeak(ctx context.Context, films store.Store, object store.Object, picture int) (media.Peak, error) {
 	film := Open(films, object)
+	perSecond, err := matroskaPerSecond(ctx, film)
+	if err != nil {
+		return media.Peak{}, err
+	}
 	var peak media.Peak
 	// All of the film is read once, and what ffprobe asks of its ends first is
 	// read again, within what a reading may be given beyond it.
-	err := film.withInputUpTo(ctx, object.Size+maxToolBytes, func(input string, _ *servedStore, reading *readingInput) error {
+	err = film.withInputUpTo(ctx, object.Size+maxToolBytes, func(input string, _ *servedStore, reading *readingInput) error {
 		var err error
-		peak, err = scanPeak(ctx, input, picture, object.Size, reading)
+		peak, err = scanPeak(ctx, input, picture, object.Size, perSecond, reading)
 		return err
 	})
 	if err != nil {
@@ -37,8 +41,53 @@ func ScanPeak(ctx context.Context, films store.Store, object store.Object, pictu
 	return peak, nil
 }
 
-func scanPeak(ctx context.Context, input string, picture int, size int64, reading *readingInput) (media.Peak, error) {
-	listing := newPacketListing(picture, size)
+// matroskaPerSecond reads a Matroska file's TimestampScale before streaming
+// packets so the 4 s sliding window uses the file's real tick clock (not only
+// 1 ms). Store faults are returned immediately; non-Matroska or headerless
+// inputs fall back to assumedPerSecond and let ffprobe validate the clock.
+func matroskaPerSecond(ctx context.Context, film *Film) (int64, error) {
+	file := &indexFile{
+		ctx:     ctx,
+		store:   film.films,
+		key:     film.object.Key,
+		size:    film.object.Size,
+		version: film.object.ETag,
+		bounded: &film.index,
+	}
+	_, where, _, err := file.seekHead()
+	if err != nil {
+		if storeFault(err) {
+			return 0, err
+		}
+		return assumedPerSecond, nil
+	}
+	unit := int64(1_000_000)
+	if at, ok := where[mkvInfo]; ok {
+		_, info, _, err := file.element(at, ebml)
+		if err != nil {
+			if storeFault(err) {
+				return 0, err
+			}
+			return assumedPerSecond, nil
+		}
+		ebmlChildren(info, func(id uint32, value []byte) {
+			if id == mkvTimecodeUnit {
+				unit = int64(ebmlUint(value))
+			}
+		})
+	}
+	if unit <= 0 || 1_000_000_000%unit != 0 {
+		return assumedPerSecond, nil
+	}
+	perSecond := int64(1_000_000_000) / unit
+	if perSecond <= 0 || perSecond > maxPeakScale {
+		return assumedPerSecond, nil
+	}
+	return perSecond, nil
+}
+
+func scanPeak(ctx context.Context, input string, picture int, size, perSecond int64, reading *readingInput) (media.Peak, error) {
+	listing := newPacketListingPerSecond(picture, size, perSecond)
 	options := readingOptions(reading)
 	// The run takes hours, and what it writes is more than a result may hold.
 	options.Uncounted, options.Stdout = true, listing
@@ -191,12 +240,19 @@ type packetListing struct {
 }
 
 func newPacketListing(picture int, size int64) *packetListing {
+	return newPacketListingPerSecond(picture, size, assumedPerSecond)
+}
+
+func newPacketListingPerSecond(picture int, size, perSecond int64) *packetListing {
+	if perSecond <= 0 || perSecond > maxPeakScale {
+		perSecond = assumedPerSecond
+	}
 	return &packetListing{
 		picture: picture,
 		size:    size,
 		streams: map[int]*listedStream{},
-		video:   newSlidingPeak(assumedPerSecond),
-		all:     newSlidingPeak(assumedPerSecond),
+		video:   newSlidingPeak(perSecond),
+		all:     newSlidingPeak(perSecond),
 	}
 }
 

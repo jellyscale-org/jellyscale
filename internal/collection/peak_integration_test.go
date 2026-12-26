@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,11 +208,10 @@ func TestAFilmReadHasItsPeakStoredWithIt(t *testing.T) {
 			if each.measured && stored.peak() != want || !each.measured && !stored.none() {
 				t.Errorf("the reading stores %+v; want %+v, and every column NULL when there is none", stored, want)
 			}
-			// Disk locations queue a scan automatically when the peak is a Cue bound;
-			// exact or unmeasured peaks queue none.
-			wantScan := each.measured && !each.exact
-			if stored.Scan != wantScan {
-				t.Errorf("stored.Scan = %t; want %t for disk location", stored.Scan, wantScan)
+			// Reads write no row to peak_scans: Play-asked scans are queued by QueueScan,
+			// and eligible disk Matroska bounds are claimed eagerly at claim time.
+			if stored.Scan {
+				t.Error("a read queued a scan row; want none until claimed eagerly or requested by Play")
 			}
 
 			present, err := PresentCopies(context.Background(), pool, title)
@@ -231,38 +231,47 @@ func TestAFilmReadHasItsPeakStoredWithIt(t *testing.T) {
 	}
 }
 
-// An S3-backed Matroska film is NOT queued for peak counting on initial read;
-// it keeps its Cue bound until QueueScan asks for the exact count.
-func TestAnS3MatroskaFilmStaysOnDemandUntilAPlayAsks(t *testing.T) {
-	pool := tracedPool(t, nil)
-	mkv := peakFilm(t, ".mkv")
-	sum := md5.Sum(mkv)
+// newFakeS3 returns a minimal single-object *store.S3 backed by httptest, plus
+// a counter of GET requests received.
+func newFakeS3(t *testing.T, key string, body []byte) (*store.S3, *atomic.Int64) {
+	t.Helper()
+	sum := md5.Sum(body)
 	etag := `"` + hex.EncodeToString(sum[:]) + `"`
-	const key = "film.mkv"
-
+	var gets atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodHead && strings.TrimPrefix(r.URL.Path, "/bucket/") == key:
 			w.Header().Set("ETag", etag)
-			w.Header().Set("Content-Length", strconv.Itoa(len(mkv)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && strings.TrimPrefix(r.URL.Path, "/bucket/") == key:
+			gets.Add(1)
 			w.Header().Set("ETag", etag)
 			w.Header().Set("Accept-Ranges", "bytes")
-			http.ServeContent(w, r, key, time.Unix(0, 0), bytes.NewReader(mkv))
+			http.ServeContent(w, r, key, time.Unix(0, 0), bytes.NewReader(body))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
-
 	s3Store, err := store.NewS3(store.S3Location{
-		Name: "films", Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1",
+		Name: "s3films", Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1",
 		AccessKeyID: "k", SecretAccessKey: "s",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return s3Store, &gets
+}
+
+// An S3-backed Matroska film is NOT scanned eagerly; it keeps its Cue bound
+// until QueueScan asks for the exact count.
+func TestAnS3MatroskaFilmStaysOnDemandUntilAPlayAsks(t *testing.T) {
+	pool := tracedPool(t, nil)
+	mkv := peakFilm(t, ".mkv")
+	const key = "film.mkv"
+	s3Store, gets := newFakeS3(t, key, mkv)
+
 	ctx := context.Background()
 	object, err := s3Store.Stat(ctx, key)
 	if err != nil {
@@ -275,11 +284,11 @@ func TestAnS3MatroskaFilmStaysOnDemandUntilAPlayAsks(t *testing.T) {
 	item, copyID := uuid.NewString(), uuid.NewString()
 	run(t, pool, "INSERT INTO items (id, kind) VALUES ($1, 'film')", item)
 	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state)
-		VALUES ($1, $2, 'films', $3, $4, $4, $5, $6, '', 'present')`, copyID, item, key, object.ETag, object.Size, identity)
+		VALUES ($1, $2, 's3films', $3, $4, $4, $5, $6, '', 'present')`, copyID, item, key, object.ETag, object.Size, identity)
 
 	reader := &Reader{
 		Pool: pool, Worker: "w",
-		Locations: []Location{{Name: "films", Files: s3Store}},
+		Locations: []Location{{Name: "s3films", Files: s3Store}},
 		Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
 	}
 	takeEverythingDue(t, reader)
@@ -296,6 +305,7 @@ func TestAnS3MatroskaFilmStaysOnDemandUntilAPlayAsks(t *testing.T) {
 		t.Fatal("reader scanned an S3 MKV nobody asked for")
 	}
 
+	gets.Store(0)
 	scanAsked(t, pool, reading)
 	if !storedPeakOf(t, pool, reading).Scan {
 		t.Fatal("QueueScan did not queue the S3 MKV")
@@ -303,9 +313,290 @@ func TestAnS3MatroskaFilmStaysOnDemandUntilAPlayAsks(t *testing.T) {
 	if !scanCounts(t, reader) {
 		t.Fatal("reader did not take the queued S3 MKV scan")
 	}
+	if gets.Load() == 0 {
+		t.Error("expected Play-asked scan to read from S3")
+	}
 	counted := storedPeakOf(t, pool, reading)
 	if counted.Exact == nil || !*counted.Exact || counted.Scan {
 		t.Fatalf("after QueueScan completed, reading holds %+v; want exact peak and no scan", counted)
+	}
+}
+
+// An unasked eager scan reads only disk copies and never object storage: even
+// when an S3 copy is older, when the disk copy vanishes, or after a transient
+// error on the disk copy. QueueScan promotes an eager-retry row so Play-asked
+// counts can jump ahead and fall over to S3.
+func TestEagerDiskScanNeverReadsObjectStorage(t *testing.T) {
+	mkv := peakFilm(t, ".mkv")
+	const key = "dual.mkv"
+	ctx := context.Background()
+
+	setup := func(t *testing.T) (*pgxpool.Pool, *Reader, *store.Posix, *atomic.Int64, string, string, string) {
+		t.Helper()
+		pool := tracedPool(t, nil)
+		s3Store, gets := newFakeS3(t, key, mkv)
+		dir := t.TempDir()
+		diskStore := store.NewPosix(dir)
+		if err := diskStore.Put(ctx, key, bytes.NewReader(mkv)); err != nil {
+			t.Fatal(err)
+		}
+		diskObj, err := diskStore.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s3Obj, err := s3Store.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := contentIdentity(ctx, diskStore, video{Key: diskObj.Key, Size: diskObj.Size, Token: diskObj.ETag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, s3Copy, diskCopy := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		run(t, pool, "INSERT INTO items (id, kind) VALUES ($1, 'film')", item)
+		// S3 copy is older than disk copy.
+		run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state, added_at)
+			VALUES ($1, $2, 's3films', $3, $4, $4, $5, $6, '', 'present', clock_timestamp() - interval '1 hour')`,
+			s3Copy, item, key, s3Obj.ETag, s3Obj.Size, identity)
+		reader := &Reader{
+			Pool: pool, Worker: "w",
+			Locations: []Location{{Name: "s3films", Files: s3Store}, {Name: "films", Files: diskStore}},
+			Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+		}
+		takeEverythingDue(t, reader)
+		var reading string
+		if err := pool.QueryRow(ctx, `SELECT reading_id::text FROM media_sources WHERE id = $1::uuid`, s3Copy).Scan(&reading); err != nil {
+			t.Fatal(err)
+		}
+		// Attach a checked disk copy of the same reading (simulating dual storage / S3-to-disk move).
+		run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, checked_token, size, content_identity, reading_id, read_key, state, added_at)
+			VALUES ($1, $2, 'films', $3, $4, $4, $4, $5, $6, $7::uuid, '', 'present', clock_timestamp())`,
+			diskCopy, item, key, diskObj.ETag, diskObj.Size, identity, reading)
+		gets.Store(0)
+		return pool, reader, diskStore, gets, reading, diskCopy, s3Copy
+	}
+
+	t.Run("picks disk ahead of older s3 copy", func(t *testing.T) {
+		pool, reader, _, gets, reading, _, _ := setup(t)
+		if !scanCounts(t, reader) {
+			t.Fatal("eager scan did not claim dual-location reading")
+		}
+		if gets.Load() != 0 {
+			t.Errorf("eager scan issued %d GETs to S3; want 0", gets.Load())
+		}
+		if got := storedPeakOf(t, pool, reading); got.Exact == nil || !*got.Exact || got.Scan {
+			t.Errorf("reading holds %+v; want exact peak and no scan row", got)
+		}
+	})
+
+	t.Run("vanished disk file never fails over to s3", func(t *testing.T) {
+		pool, reader, diskStore, gets, reading, diskCopy, _ := setup(t)
+		if err := diskStore.Delete(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		if !scanCounts(t, reader) {
+			t.Fatal("eager scan did not attempt disk copy")
+		}
+		if scanCounts(t, reader) {
+			t.Error("eager scan fell over to S3 after disk copy vanished")
+		}
+		if gets.Load() != 0 {
+			t.Errorf("S3 received %d GETs after disk vanished; want 0", gets.Load())
+		}
+		if got := storedPeakOf(t, pool, reading); got.Scan || *got.Exact {
+			t.Errorf("after disk store fault, reading holds %+v; want no scan row left and peak still a bound", got)
+		}
+		if !holds(t, pool, "(SELECT reason IS NOT NULL FROM media_sources WHERE id = $1::uuid)", diskCopy) {
+			t.Error("expected store fault recorded on the vanished disk copy")
+		}
+		// QueueScan promotes to Play-asked, which IS allowed to read S3 when disk is unavailable.
+		scanAsked(t, pool, reading)
+		if !scanCounts(t, reader) {
+			t.Fatal("Play-asked scan did not fall back to S3")
+		}
+		if gets.Load() == 0 {
+			t.Error("expected Play-asked scan to read from S3 when disk is gone")
+		}
+		if got := storedPeakOf(t, pool, reading); got.Exact == nil || !*got.Exact {
+			t.Errorf("reading holds %+v; want exact peak", got)
+		}
+	})
+
+	t.Run("transient non-store failure keeps retry strictly on disk", func(t *testing.T) {
+		pool, reader, _, gets, reading, _, _ := setup(t)
+		job, err := reader.claimScan(ctx)
+		if err != nil || job == nil || !job.eager || job.location != "films" {
+			t.Fatalf("claiming eager disk scan: %+v, %v", job, err)
+		}
+		origDisk := reader.Locations[1].Files
+		reader.Locations[1].Files = brokenFiles{origDisk}
+		reader.scan(ctx, *job)
+		got := storedPeakOf(t, pool, reading)
+		if got.Reason == nil || *got.Reason != eagerScanMarker || got.Worker != nil || got.Attempts != 1 {
+			t.Fatalf("after transient eager failure, reading holds %+v; want reason=%q, worker=nil, attempts=1", got, eagerScanMarker)
+		}
+		run(t, pool, "UPDATE peak_scans SET retry_at = NULL WHERE id = $1::uuid", reading)
+		reader.Locations[1].Files = origDisk
+		if !scanCounts(t, reader) {
+			t.Fatal("eager retry did not run")
+		}
+		if gets.Load() != 0 {
+			t.Errorf("eager retry issued %d GETs to S3; want 0", gets.Load())
+		}
+		if got := storedPeakOf(t, pool, reading); got.Exact == nil || !*got.Exact || got.Scan {
+			t.Errorf("after eager retry succeeded, reading holds %+v; want exact peak and no scan row", got)
+		}
+	})
+}
+
+// Play-asked scans are always claimed ahead of unasked eager disk scans, even
+// when the eager disk films are newer. When a Play-asked reading has both disk
+// and S3 copies, the disk copy is chosen first.
+func TestPlayAskedScansAreClaimedBeforeEagerDiskScans(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	mkv := peakFilm(t, ".mkv")
+	const s3Key = "older-s3.mkv"
+	s3Store, gets := newFakeS3(t, s3Key, mkv)
+
+	dir := t.TempDir()
+	diskStore := store.NewPosix(dir)
+	var diskReadings []string
+	reader := &Reader{
+		Pool: pool, Worker: "w",
+		Locations: []Location{{Name: "s3films", Files: s3Store}, {Name: "films", Files: diskStore}},
+		Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+	}
+	// Insert older S3 reading first.
+	s3Obj, err := s3Store.Stat(ctx, s3Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3ID, err := contentIdentity(ctx, s3Store, video{Key: s3Obj.Key, Size: s3Obj.Size, Token: s3Obj.ETag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3Item, s3Copy := uuid.NewString(), uuid.NewString()
+	run(t, pool, "INSERT INTO items (id, kind) VALUES ($1, 'film')", s3Item)
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state, added_at)
+		VALUES ($1, $2, 's3films', $3, $4, $4, $5, $6, '', 'present', clock_timestamp() - interval '2 hours')`,
+		s3Copy, s3Item, s3Key, s3Obj.ETag, s3Obj.Size, s3ID)
+	takeEverythingDue(t, reader)
+	var askedReading string
+	if err := pool.QueryRow(ctx, `SELECT reading_id::text FROM media_sources WHERE id = $1::uuid`, s3Copy).Scan(&askedReading); err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert three newer disk MKVs (unasked, eligible for eager scan).
+	for i := range 3 {
+		k := fmt.Sprintf("disk-%d.mkv", i)
+		body := testenv.FFmpegFixture(t, ".mkv", "-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=160x90:rate=24:duration=4", []string{"red", "green", "blue"}[i]),
+			"-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
+		if err := diskStore.Put(ctx, k, bytes.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+		obj, err := diskStore.Stat(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := contentIdentity(ctx, diskStore, video{Key: obj.Key, Size: obj.Size, Token: obj.ETag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, cid := uuid.NewString(), uuid.NewString()
+		run(t, pool, "INSERT INTO items (id, kind) VALUES ($1, 'film')", item)
+		run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state, added_at)
+			VALUES ($1, $2, 'films', $3, $4, $4, $5, $6, '', 'present', clock_timestamp())`,
+			cid, item, k, obj.ETag, obj.Size, id)
+		takeEverythingDue(t, reader)
+		var rid string
+		if err := pool.QueryRow(ctx, `SELECT reading_id::text FROM media_sources WHERE id = $1::uuid`, cid).Scan(&rid); err != nil {
+			t.Fatal(err)
+		}
+		diskReadings = append(diskReadings, rid)
+	}
+
+	// Play asks for the older S3 reading; it must be claimed before all 3 newer disk films.
+	scanAsked(t, pool, askedReading)
+	first, err := reader.claimScan(ctx)
+	if err != nil || first == nil {
+		t.Fatalf("claimScan: %v, %v", first, err)
+	}
+	if first.readingID != askedReading || first.eager {
+		t.Fatalf("claimed %s (eager=%t) first; want Play-asked reading %s (eager=false)", first.readingID, first.eager, askedReading)
+	}
+	reader.scan(ctx, *first)
+	if gets.Load() == 0 {
+		t.Error("expected Play-asked S3 reading to read from S3")
+	}
+	// Remaining 3 disk MKVs are then claimed eagerly.
+	for i := range diskReadings {
+		job, err := reader.claimScan(ctx)
+		if err != nil || job == nil || !job.eager || job.location != "films" {
+			t.Fatalf("eager claim %d: %+v, %v; want eager disk claim", i, job, err)
+		}
+		reader.scan(ctx, *job)
+	}
+}
+
+// An already-read film moved from S3 to disk (or already holding a bound with
+// no peak_scans row) is counted eagerly with no re-read and no QueueScan.
+func TestAlreadyReadDiskFilmsAndS3ToDiskMovesAreCountedEagerly(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	mkv := peakFilm(t, ".mkv")
+	const key = "moved.mkv"
+	s3Store, gets := newFakeS3(t, key, mkv)
+	dir := t.TempDir()
+	diskStore := store.NewPosix(dir)
+	if err := diskStore.Put(ctx, key, bytes.NewReader(mkv)); err != nil {
+		t.Fatal(err)
+	}
+	s3Obj, err := s3Store.Stat(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskObj, err := diskStore.Stat(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := contentIdentity(ctx, diskStore, video{Key: diskObj.Key, Size: diskObj.Size, Token: diskObj.ETag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, s3Copy, diskCopy := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	run(t, pool, "INSERT INTO items (id, kind) VALUES ($1, 'film')", item)
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state)
+		VALUES ($1, $2, 's3films', $3, $4, $4, $5, $6, '', 'present')`, s3Copy, item, key, s3Obj.ETag, s3Obj.Size, identity)
+	reader := &Reader{
+		Pool: pool, Worker: "w",
+		Locations: []Location{{Name: "s3films", Files: s3Store}, {Name: "films", Files: diskStore}},
+		Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+	}
+	takeEverythingDue(t, reader)
+	var reading string
+	if err := pool.QueryRow(ctx, `SELECT reading_id::text FROM media_sources WHERE id = $1::uuid`, s3Copy).Scan(&reading); err != nil {
+		t.Fatal(err)
+	}
+	if scanCounts(t, reader) {
+		t.Fatal("S3-only reading was scanned eagerly")
+	}
+
+	// Simulate moving the copy to disk (add checked disk copy, remove S3 copy).
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, checked_token, size, content_identity, reading_id, read_key, state)
+		VALUES ($1, $2, 'films', $3, $4, $4, $4, $5, $6, $7::uuid, '', 'present')`,
+		diskCopy, item, key, diskObj.ETag, diskObj.Size, identity, reading)
+	run(t, pool, `UPDATE media_sources SET state = 'hidden' WHERE id = $1::uuid`, s3Copy)
+	gets.Store(0)
+
+	if !scanCounts(t, reader) {
+		t.Fatal("moved disk copy was not scanned eagerly")
+	}
+	if gets.Load() != 0 {
+		t.Errorf("eager scan touched S3 (%d GETs)", gets.Load())
+	}
+	if got := storedPeakOf(t, pool, reading); got.Exact == nil || !*got.Exact || got.Scan {
+		t.Errorf("after eager backfill, reading holds %+v; want exact peak and no scan row", got)
 	}
 }
 
@@ -420,9 +711,9 @@ func TestAReadThatDoesNotDecodeLeavesNoPeakAndNoScan(t *testing.T) {
 	run(t, pool, "DROP TRIGGER spoil_chapters ON readings")
 	madeDue(t, pool)
 	takeEverythingDue(t, reader)
-	// On a disk location the reopened Matroska read queues its scan again automatically.
-	if again := storedPeakOf(t, pool, reading); again.peak() != before.peak() || !again.Scan {
-		t.Errorf("the film read again holds %+v; want its peak %+v and a scan queued on disk", again, before.peak())
+	// Reads write no scan row; the claim loop picks up the disk bound eagerly.
+	if again := storedPeakOf(t, pool, reading); again.peak() != before.peak() || again.Scan {
+		t.Errorf("the film read again holds %+v; want its peak %+v and no scan row written at read time", again, before.peak())
 	}
 }
 

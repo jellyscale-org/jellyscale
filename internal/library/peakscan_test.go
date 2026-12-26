@@ -357,6 +357,54 @@ func TestAListingStreamingMatchesOfflinePeakBitrate(t *testing.T) {
 	}
 }
 
+// Non-1 ms clocks (e.g. Matroska TimestampScale = 100 us, 1/10000 ticks/s)
+// stream and evict accurately when initialized with their real clock.
+func TestAListingStreamsNonMillisecondClockWithBoundedMemory(t *testing.T) {
+	const perSecond = 10_000
+	listing := newPacketListingPerSecond(0, 1<<40, perSecond)
+	var video, others []peakSample
+	var buf strings.Builder
+	// Emit > streamFlushPackets packets spanning ~140 s at 1/10000 ticks/s.
+	const totalSteps = streamFlushPackets + 10_000
+	for i := int64(0); i < totalSteps; i++ {
+		at := i * 20 // 2 ms per packet -> ~151 s total (> 64 s horizon).
+		vsize := int64(50)
+		if at >= 40*perSecond && at < 44*perSecond {
+			vsize = 500
+		}
+		buf.WriteString("packet,0,")
+		buf.WriteString(strconv.FormatInt(at, 10))
+		buf.WriteByte(',')
+		buf.WriteString(strconv.FormatInt(vsize, 10))
+		buf.WriteByte('\n')
+		video = append(video, peakSample{at: at, size: vsize})
+		if buf.Len() >= 256<<10 {
+			if _, err := io.WriteString(listing, buf.String()); err != nil {
+				t.Fatal(err)
+			}
+			buf.Reset()
+		}
+	}
+	buf.WriteString("stream,0,1/10000,0\n")
+	if _, err := io.WriteString(listing, buf.String()); err != nil {
+		t.Fatal(err)
+	}
+	if !listing.video.evicted {
+		t.Fatal("non-1ms streaming window did not evict; test proves nothing")
+	}
+	got, err := listing.peak()
+	if err != nil {
+		t.Fatalf("non-1ms streaming peak: %v", err)
+	}
+	want, err := peakOf(video, others, perSecond)
+	if err != nil {
+		t.Fatalf("offline peakOf: %v", err)
+	}
+	if got != want {
+		t.Errorf("non-1ms streaming %+v != offline %+v", got, want)
+	}
+}
+
 // A line that does not end is not held for ever: the listing is refused as it is
 // written, and not when it is found to have no end.
 func TestAListingWithALineThatNeverEndsIsRefusedAsItIsWritten(t *testing.T) {

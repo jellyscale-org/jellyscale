@@ -4,8 +4,11 @@ package playback_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -15,6 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library"
+	"jellyscale/internal/spec"
+	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
@@ -224,18 +230,53 @@ func TestAKeptCopysSegmentsHoldTheCapOverTheirOwnLength(t *testing.T) {
 	deploy.wantUnderCap(t, got.converted, maxBitrate)
 }
 
-// A disk Matroska film has its packets counted in the background automatically
-// on initial reading, so its very first capped Play copies the original picture
+// boundOverCapMKV is a 12 s H.264/AAC MKV with a 1 MiB attachment ahead of
+// the first Cluster: its Cue bound exceeds 1.5 Mb/s (with 25% headroom) while
+// its exact packet peak fits well under it.
+func boundOverCapMKV(t *testing.T) []byte {
+	t.Helper()
+	attach := filepath.Join(t.TempDir(), "font.bin")
+	if err := os.WriteFile(attach, make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=gray:size=320x180:rate=24:duration=12",
+		"-f", "lavfi", "-i", "sine=duration=12", "-ac", "2", "-c:a", "aac",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+		"-attach", attach, "-metadata:s:t:0", "mimetype=application/octet-stream")
+}
+
+// A disk Matroska film whose Cue bound is over the cap is counted automatically
+// in the background, so its very first capped Play copies the original picture
 // without re-encoding. When a reading still holds a loose Cue bound over the cap
 // (as on object storage before a Play asks), Play re-encodes and queues the
 // count, and the next Play copies once the count finishes.
 func TestACappedPlayOfAMatroskaFilmAsksForItsPacketsToBeCountedOnlyWhenItsCuesAreOverTheCap(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Cued Sea (2004).mkv": stereo(t, ".mkv", "gray", 12)}, withMetrics())
-	titleID := deploy.filmID("Cued Sea")
+	film := boundOverCapMKV(t)
 	const maxBitrate = 1_500_000
+	// Verify before starting the server that the Cue bound alone fails the cap.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bound.mkv"), film, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	films := store.NewPosix(dir)
+	obj, err := films.Stat(context.Background(), "bound.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := library.ReadFilm(context.Background(), films, obj, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Peak.Exact || !probe.Peak.Measured() || spec.CapHolds(maxBitrate, probe.Peak.Bps) {
+		t.Fatalf("fixture Cue bound %+v must be non-exact and OVER the %d cap", probe.Peak, maxBitrate)
+	}
 
-	// On disk, the eager background peak scan finishes automatically so the very
-	// first capped Play copies the original picture.
+	deploy := started(t, map[string][]byte{"Cued Sea (2004).mkv": film}, withMetrics())
+	titleID := deploy.filmID("Cued Sea")
+
+	// On disk, the eager background peak scan finishes automatically with no
+	// QueueScan call, so the very first capped Play copies the original picture.
 	servertest.WaitUntil(t, "the eager count of the disk film's packets", func() bool {
 		return deploy.count(`SELECT count(*) FROM readings WHERE peak_exact AND peak_bps * 125 <= $1`, maxBitrate*100) == 1
 	})

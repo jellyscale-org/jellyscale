@@ -24,12 +24,10 @@ const (
 	// peakBitsPerByte turns the bytes of one window into bits per second.
 	peakBitsPerByte = 8 / peakWindow
 
-	// maxPeakSamples bounds the packets a peak is counted over, at the 16 bytes
-	// each takes: no more memory than an index may be read into.
-	//
-	// shortcut: a TrueHD sound track alone is 1,200 packets a second, so a film with
-	// one passes this after about an hour and keeps its bound; count over a window
-	// of the film, not all of it, when such films must have their peak.
+	// maxPeakSamples bounds MP4 sample tables (and non-advancing streaming
+	// horizons in ScanPeak) at 16 bytes per entry: no more memory than an index
+	// may be read into. Advancing Matroska packet streams in ScanPeak evict past
+	// windows and count beyond this limit.
 	maxPeakSamples = maxIndexBytes / 16
 	// maxPeakScale bounds the common clock of a file's tracks; a file whose
 	// timescales need a finer one is not measured.
