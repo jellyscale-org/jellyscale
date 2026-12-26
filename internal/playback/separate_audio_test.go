@@ -356,18 +356,20 @@ func TestSeparateAudioParallelGroupsAndMasterPlaylist(t *testing.T) {
 
 func TestSeparateAudioUniqueNamesAndHLSQuoting(t *testing.T) {
 	zero := int64(0)
-	version, found := separateTestFixture(0, []*int64{&zero, &zero, &zero}, nil)
+	version, found := separateTestFixture(0, []*int64{&zero, &zero, &zero, &zero, &zero}, nil)
 	version.Tracks = []collection.Track{
 		{ID: "t.0", Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, Default: true},
 		{ID: "t.1", Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6},
 		{ID: "t.2", Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, Title: "2"},
 		{ID: "t.3", Kind: "audio", Codec: "eac3", Language: "fra", Channels: 6, Title: "The \"Director\"\nMix\u00a0Stéréo"},
+		{ID: "t.4", Kind: "audio", Codec: "eac3", Language: "fra", Channels: 6, Title: "The 'Director' Mix\u00a0Stéréo"},
 	}
 	found.Reading.Tracks = []media.Track{
 		{Index: 1, Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, SampleRate: 48000, BitRate: 640_000, Default: true, StartTicks: &zero},
 		{Index: 2, Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
 		{Index: 3, Kind: "audio", Codec: "eac3", Language: "eng", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
 		{Index: 4, Kind: "audio", Codec: "eac3", Language: "fra", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
+		{Index: 5, Kind: "audio", Codec: "eac3", Language: "fra", Channels: 6, SampleRate: 48000, BitRate: 640_000, StartTicks: &zero},
 	}
 	dev := Device{
 		Delivery: []string{"hls"},
@@ -384,6 +386,9 @@ func TestSeparateAudioUniqueNamesAndHLSQuoting(t *testing.T) {
 			t.Errorf("duplicate NAME %q in group %s", m.Name, sep.groups[0].GroupID)
 		}
 		seen[m.Name] = true
+		if strings.ContainsAny(m.Name, "\"\r\n") {
+			t.Errorf("unsanitized API name %q", m.Name)
+		}
 	}
 	m3u8 := formatSeparateMasterPlaylist(Plan{
 		Revision: separateAudioPlanRevision, Delivery: "hls", SeparateAudio: true,
@@ -394,6 +399,37 @@ func TestSeparateAudioUniqueNamesAndHLSQuoting(t *testing.T) {
 	}
 	if !strings.Contains(m3u8, "\u00a0Stéréo") {
 		t.Errorf("master playlist should preserve raw UTF-8 non-breaking space:\n%s", m3u8)
+	}
+	if strings.Count(m3u8, `NAME="French (The 'Director' Mix`+"\u00a0"+`Stéréo)"`) != 1 {
+		t.Errorf("expected quote-colliding titles to be disambiguated before rendering:\n%s", m3u8)
+	}
+}
+
+func TestSeparateAudioUncappedReencodeMatchesPlannedStereoSound(t *testing.T) {
+	zero := int64(0)
+	version, found := separateTestFixture(0, []*int64{&zero}, nil)
+	version.Tracks = version.Tracks[:1]
+	found.Reading.Tracks = found.Reading.Tracks[:1]
+	// Picture re-encode with AudioEncode="" and sound={aac, 2ch} on a 6-ch-capable device.
+	reenc := testCopyConversion(version, found, 0, "aac", 2, false, 0)
+	reenc.reencoded = true
+	reenc.made.Copy = false
+	reenc.made.Level = 41
+	reenc.made.AudioEncode = ""
+	reenc.made.AudioEncodeChannels = 0
+	reenc.made.AudioBitrate = 0
+	dev := Device{
+		Delivery: []string{"hls"},
+		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
+	}
+	sep, reason := planSeparateAudio(dev, version, found, reenc, 0)
+	if sep == nil || reason != "" {
+		t.Fatalf("planSeparateAudio failed: %q", reason)
+	}
+	a0 := sep.streams[sep.selectedStream].Spec
+	if a0.AudioEncode != "aac" || a0.AudioEncodeChannels != 2 || a0.AudioBitrate != convertedAudioBitrate {
+		t.Fatalf("uncapped re-encode audio = (%q, %dch, %dbps), want (aac, 2ch, %dbps)",
+			a0.AudioEncode, a0.AudioEncodeChannels, a0.AudioBitrate, convertedAudioBitrate)
 	}
 }
 

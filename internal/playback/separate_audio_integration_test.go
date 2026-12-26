@@ -708,8 +708,6 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	film := dualAudioMKV(t, 24, 0, "ac3", 6)
 	deploy := started(t, map[string][]byte{"Lost Audio (2024).mkv": film})
-	w2 := deploy.anotherWorker()
-	defer w2.Terminate()
 
 	titleID := deploy.filmID("Lost Audio")
 	var got struct {
@@ -727,29 +725,36 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	_, audioURIs := parseMediaURIs(master)
 	a0Dir := strings.TrimSuffix(audioURIs[got.Audio[0].HLSRenditionID], "index.m3u8")
 
-	// Start both streams.
+	// Start both streams while only deploy.worker exists so deploy.worker is
+	// guaranteed to own the audio job before the second worker joins.
 	if s := deploy.segment(converted{Link: got.Link}, "v/0.mp4"); s.status != http.StatusOK {
 		t.Fatalf("v/0.mp4: %d %s", s.status, s.body)
 	}
 	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"0.mp4"); s.status != http.StatusOK {
 		t.Fatalf("a0/0.mp4: %d %s", s.status, s.body)
 	}
-	// Ensure segment 5 is not yet stored on disk and not marked finished in DB
-	// before killing worker 1, so worker 2 must genuinely recover and produce it.
 	conn := servertest.Connect(t, deploy.db.Name)
 	defer conn.Close(context.Background())
 	a0Name := strings.TrimSuffix(a0Dir, "/")
-	var a0Hash string
+	var a0Hash, origWorker string
 	if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name).Scan(&a0Hash); err != nil {
 		t.Fatal(err)
 	}
+	if err := conn.QueryRow(context.Background(), `SELECT COALESCE(worker, '') FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, a0Hash).Scan(&origWorker); err != nil || origWorker == "" {
+		t.Fatalf("expected deploy.worker to own a0 job before kill, got worker=%q err=%v", origWorker, err)
+	}
+
+	w2 := deploy.anotherWorker()
+	defer w2.Terminate()
+	// Ensure segment 5 is not yet stored on disk and mark the job still running
+	// on origWorker before killing it, so w2 must genuinely recover and produce it.
 	_ = filepath.WalkDir(filepath.Join(deploy.madePath(), "segments"), func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.Contains(p, a0Hash) && strings.HasSuffix(p, "/5.mp4") {
 			_ = os.Remove(p)
 		}
 		return nil
 	})
-	if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET next_segment = 1, state = 'running' WHERE spec_hash = $1`, a0Hash); err != nil {
+	if _, err := conn.Exec(context.Background(), `UPDATE transcode_jobs SET next_segment = 1, state = 'running', worker = $2, lease_expires_at = now() - interval '1 second' WHERE spec_hash = $1`, a0Hash, origWorker); err != nil {
 		t.Fatal(err)
 	}
 	deploy.worker.Kill()
@@ -758,6 +763,13 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	}
 	if s := deploy.segment(converted{Link: got.Link}, a0Dir+"5.mp4"); s.status != http.StatusOK {
 		t.Fatalf("audio a0/5.mp4 failed to recover after worker loss: %d %s", s.status, s.body)
+	}
+	var newWorker string
+	if err := conn.QueryRow(context.Background(), `SELECT COALESCE(worker, '') FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, a0Hash).Scan(&newWorker); err != nil {
+		t.Fatal(err)
+	}
+	if newWorker == "" || newWorker == origWorker {
+		t.Fatalf("expected surviving worker to take over a0 job (orig=%q new=%q)", origWorker, newWorker)
 	}
 }
 
