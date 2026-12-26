@@ -962,24 +962,25 @@ func (j *Jobs) StopSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHas
 
 // LeaveSpecTx deletes playSessionID's active (non-stopped) viewer row for
 // specHash inside tx and cancels queued or running non-prepare jobs for that
-// spec if no other viewer watches them. Unlike StopSpecTx, it leaves a
-// previously stopped row untouched and allows a live playback to return to the
-// same audio track later without answering playback-ended.
-func (j *Jobs) LeaveSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHash string) error {
+// spec if no other viewer watches them. It reports whether a viewer row or job
+// was changed. Unlike StopSpecTx, it leaves a previously stopped row untouched
+// and allows a live playback to return to the same audio track later without
+// answering playback-ended.
+func (j *Jobs) LeaveSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHash string) (bool, error) {
 	if playSessionID == "" || specHash == "" {
-		return nil
+		return false, nil
 	}
 	playSessionID = strings.ToLower(playSessionID)
 	tag, err := tx.Exec(ctx, `DELETE FROM transcode_viewers
 		WHERE play_session_id = $1 AND spec_hash = $2 AND NOT stopped`, playSessionID, specHash)
 	if err != nil || tag.RowsAffected() == 0 {
-		return err
+		return false, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now()
+	jtag, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now()
 		WHERE state IN ('queued', 'running') AND NOT j.prepare AND j.spec_hash = $1
 			AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
 				AND (j.helper OR v.job_id IN (j.id, 0)))`, specHash)
-	return err
+	return tag.RowsAffected() > 0 || jtag.RowsAffected() > 0, err
 }
 
 type stopQuerier interface {
