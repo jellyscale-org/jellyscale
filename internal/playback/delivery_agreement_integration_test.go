@@ -326,7 +326,11 @@ func TestPreviewAndPlayAgreeUntilACapAndAnUnmeasuredPeakMovePlay(t *testing.T) {
 		same(t, "the preview "+what, deploy.previewOf(titleID, versionID, device), asJSON(t, preview))
 	}
 
-	// The Cues bound the peak under the cap.
+	// Wait for the eager disk scan so it cannot race the simulated loose bound below.
+	servertest.WaitUntil(t, "the eager count of the disk film's packets", func() bool {
+		return deploy.count(`SELECT count(*) FROM readings WHERE peak_exact`) == 1
+	})
+	// The exact peak holds the cap.
 	held := deploy.playCapped(titleID, device, maxBitrate)
 	held.wantDelivered(t, "hls", "as-it-is", false)
 	wantFirstRendition(t, "a peak the cap holds", preview, held.RenditionID, held.Delivery, held.How.Picture)

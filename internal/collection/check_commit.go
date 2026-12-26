@@ -188,7 +188,7 @@ func (reader *Reader) storeAttempt(ctx context.Context, tx pgx.Tx, job checkJob,
 	case found.probe.Picture == nil:
 		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, "no-picture", "")
 	}
-	return storeFacts(ctx, tx, target.id, target.heldReading, found.probe)
+	return storeFacts(ctx, tx, target.id, target.heldReading, found.probe, reader.eagerPeak(job.location))
 }
 
 func giveUpRecheck(ctx context.Context, tx pgx.Tx, job checkJob, found examined) error {

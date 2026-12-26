@@ -7,14 +7,23 @@ package collection
 // interleaving is the one a test names.
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -80,6 +89,24 @@ func (found peakStored) peak() media.Peak {
 // none says whether every one of the four columns is NULL.
 func (found peakStored) none() bool {
 	return found.Bps == nil && found.VideoBps == nil && found.InitBytes == nil && found.Exact == nil
+}
+
+// nonDiskFiles wraps a store so eagerPeak treats it like object storage
+// (on-demand peak counting) without modifying the underlying store.
+type nonDiskFiles struct{ Files }
+
+// peakReadNonDisk is peakRead against a non-disk location, where Matroska peak
+// scans stay on-demand until QueueScan is called.
+func peakReadNonDisk(t *testing.T, pool *pgxpool.Pool, film []byte, key string) (reader *Reader, reading, title string) {
+	t.Helper()
+	reader, copies := listedFilm(t, pool, film, key)
+	reader.Locations[0].Files = nonDiskFiles{reader.Locations[0].Files}
+	takeEverythingDue(t, reader)
+	err := pool.QueryRow(context.Background(), "SELECT reading_id::text, item_id::text FROM media_sources WHERE id = $1::uuid", copies[0]).Scan(&reading, &title)
+	if err != nil || !holds(t, pool, "(SELECT state = 'read' FROM readings WHERE id = $1::uuid)", reading) {
+		t.Fatalf("the film was not read: %v", err)
+	}
+	return reader, reading, title
 }
 
 // peakRead has the reader read the one film it lists, and returns its reading
@@ -180,9 +207,11 @@ func TestAFilmReadHasItsPeakStoredWithIt(t *testing.T) {
 			if each.measured && stored.peak() != want || !each.measured && !stored.none() {
 				t.Errorf("the reading stores %+v; want %+v, and every column NULL when there is none", stored, want)
 			}
-			// A film's packets are read whole to be counted, so only a Play that needs them asks.
-			if stored.Scan {
-				t.Error("a read queued a scan; want none until a Play asks for one")
+			// Disk locations queue a scan automatically when the peak is a Cue bound;
+			// exact or unmeasured peaks queue none.
+			wantScan := each.measured && !each.exact
+			if stored.Scan != wantScan {
+				t.Errorf("stored.Scan = %t; want %t for disk location", stored.Scan, wantScan)
 			}
 
 			present, err := PresentCopies(context.Background(), pool, title)
@@ -202,12 +231,90 @@ func TestAFilmReadHasItsPeakStoredWithIt(t *testing.T) {
 	}
 }
 
+// An S3-backed Matroska film is NOT queued for peak counting on initial read;
+// it keeps its Cue bound until QueueScan asks for the exact count.
+func TestAnS3MatroskaFilmStaysOnDemandUntilAPlayAsks(t *testing.T) {
+	pool := tracedPool(t, nil)
+	mkv := peakFilm(t, ".mkv")
+	sum := md5.Sum(mkv)
+	etag := `"` + hex.EncodeToString(sum[:]) + `"`
+	const key = "film.mkv"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead && strings.TrimPrefix(r.URL.Path, "/bucket/") == key:
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Content-Length", strconv.Itoa(len(mkv)))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && strings.TrimPrefix(r.URL.Path, "/bucket/") == key:
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Accept-Ranges", "bytes")
+			http.ServeContent(w, r, key, time.Unix(0, 0), bytes.NewReader(mkv))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	s3Store, err := store.NewS3(store.S3Location{
+		Name: "films", Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1",
+		AccessKeyID: "k", SecretAccessKey: "s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	object, err := s3Store.Stat(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := contentIdentity(ctx, s3Store, video{Key: object.Key, Size: object.Size, Token: object.ETag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, copyID := uuid.NewString(), uuid.NewString()
+	run(t, pool, "INSERT INTO items (id, kind) VALUES ($1, 'film')", item)
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state)
+		VALUES ($1, $2, 'films', $3, $4, $4, $5, $6, '', 'present')`, copyID, item, key, object.ETag, object.Size, identity)
+
+	reader := &Reader{
+		Pool: pool, Worker: "w",
+		Locations: []Location{{Name: "films", Files: s3Store}},
+		Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+	}
+	takeEverythingDue(t, reader)
+
+	var reading string
+	if err := pool.QueryRow(ctx, `SELECT reading_id::text FROM media_sources WHERE id = $1::uuid`, copyID).Scan(&reading); err != nil {
+		t.Fatal(err)
+	}
+	stored := storedPeakOf(t, pool, reading)
+	if stored.Exact == nil || *stored.Exact || stored.Scan {
+		t.Fatalf("S3 MKV after initial read holds %+v; want non-exact bound and no scan queued", stored)
+	}
+	if scanCounts(t, reader) {
+		t.Fatal("reader scanned an S3 MKV nobody asked for")
+	}
+
+	scanAsked(t, pool, reading)
+	if !storedPeakOf(t, pool, reading).Scan {
+		t.Fatal("QueueScan did not queue the S3 MKV")
+	}
+	if !scanCounts(t, reader) {
+		t.Fatal("reader did not take the queued S3 MKV scan")
+	}
+	counted := storedPeakOf(t, pool, reading)
+	if counted.Exact == nil || !*counted.Exact || counted.Scan {
+		t.Fatalf("after QueueScan completed, reading holds %+v; want exact peak and no scan", counted)
+	}
+}
+
 func TestAScanCountsAMatroskaFilmsPacketsOnceAndNeverAgain(t *testing.T) {
 	pool := tracedPool(t, nil)
-	reader, reading, title := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader, reading, title := peakReadNonDisk(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	bound := storedPeakOf(t, pool, reading)
 	if bound.Exact == nil || *bound.Exact || bound.Scan {
-		t.Fatalf("a Matroska film is read with a bound and no scan; its reading holds %+v", bound)
+		t.Fatalf("a Matroska film on object storage is read with a bound and no scan; its reading holds %+v", bound)
 	}
 	if scanCounts(t, reader) {
 		t.Fatal("the reader counted the packets of a film nobody asked about")
@@ -313,9 +420,9 @@ func TestAReadThatDoesNotDecodeLeavesNoPeakAndNoScan(t *testing.T) {
 	run(t, pool, "DROP TRIGGER spoil_chapters ON readings")
 	madeDue(t, pool)
 	takeEverythingDue(t, reader)
-	// The scan a Play asked for was lost with the read; the next Play asks again.
-	if again := storedPeakOf(t, pool, reading); again.peak() != before.peak() || again.Scan {
-		t.Errorf("the film read again holds %+v; want its peak %+v and no scan", again, before.peak())
+	// On a disk location the reopened Matroska read queues its scan again automatically.
+	if again := storedPeakOf(t, pool, reading); again.peak() != before.peak() || !again.Scan {
+		t.Errorf("the film read again holds %+v; want its peak %+v and a scan queued on disk", again, before.peak())
 	}
 }
 
@@ -395,7 +502,7 @@ func TestAPlayQueuesTheScanOfAFilmWhosePeakIsABoundAndOfNoOther(t *testing.T) {
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			pool := tracedPool(t, nil)
-			_, reading, _ := peakRead(t, pool, each.film, each.key)
+			_, reading, _ := peakReadNonDisk(t, pool, each.film, each.key)
 			before := storedPeakOf(t, pool, reading)
 
 			scanAsked(t, pool, reading)

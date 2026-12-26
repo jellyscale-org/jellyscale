@@ -7,14 +7,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/media"
+	"jellyscale/internal/store"
 )
 
-// storePeak records the peak a read measured on its reading. A read queues no
-// count of the film's packets, which reads the whole film: only a Play that needs
-// the count asks for one (QueueScan). A film read again keeps an exact peak it
-// has: the packets are those of the same content. A release that counts an exact
-// peak otherwise must clear the ones stored.
-func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak) error {
+// storePeak records the peak a read measured on its reading. When eager is true
+// (disk locations, which incur no egress), a non-exact Cue bound is queued in
+// peak_scans automatically so the first capped Play can copy the original
+// picture. When eager is false (object storage), reads queue no scan: only a
+// Play that needs the count asks for one (QueueScan). A film read again keeps
+// an exact peak it has: the packets are those of the same content. A release
+// that counts an exact peak otherwise must clear the ones stored.
+func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak, eager bool) error {
 	var counted bool
 	if err := tx.QueryRow(ctx, "SELECT COALESCE(peak_exact, false) FROM readings WHERE id = $1::uuid", readingID).Scan(&counted); err != nil {
 		return err
@@ -34,9 +37,30 @@ func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak
 		return err
 	}
 	if peak.Measured() && !exact {
+		if eager {
+			return queueAndReopenScan(ctx, tx, readingID)
+		}
 		return reopenScan(ctx, tx, readingID)
 	}
 	return dropScan(ctx, tx, readingID)
+}
+
+// queueAndReopenScan inserts a scan row for readingID when none exists, or
+// reopens one that is not currently leased by a worker.
+func queueAndReopenScan(ctx context.Context, tx pgx.Tx, readingID string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO peak_scans (id) VALUES ($1::uuid)
+		ON CONFLICT (id) DO UPDATE SET attempts = 0, retry_at = NULL, reason = NULL
+		WHERE peak_scans.worker IS NULL`, readingID)
+	return err
+}
+
+// eagerPeak reports whether a non-exact peak read from location is queued in
+// peak_scans automatically. Disk folders incur no egress cost, so counting
+// their packets in the background avoids re-encoding a first capped Play;
+// object storage stays on-demand so unwatched films are never read whole.
+func (reader *Reader) eagerPeak(location string) bool {
+	_, onDisk := reader.films(location).(*store.Posix)
+	return onDisk
 }
 
 // QueueScan asks for the packets of a film to be counted in the background, so

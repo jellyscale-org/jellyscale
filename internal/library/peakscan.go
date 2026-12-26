@@ -2,8 +2,11 @@ package library
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,7 +38,7 @@ func ScanPeak(ctx context.Context, films store.Store, object store.Object, pictu
 }
 
 func scanPeak(ctx context.Context, input string, picture int, size int64, reading *readingInput) (media.Peak, error) {
-	listing := &packetListing{picture: picture, size: size, streams: map[int]*listedStream{}}
+	listing := newPacketListing(picture, size)
 	options := readingOptions(reading)
 	// The run takes hours, and what it writes is more than a result may hold.
 	options.Uncounted, options.Stdout = true, listing
@@ -57,18 +60,144 @@ func scanPeak(ctx context.Context, input string, picture int, size int64, readin
 // under it, so a longer one is not the listing this counts.
 const maxListedLine = 256
 
+const (
+	// assumedPerSecond is Matroska's default TimestampScale (1 ms ticks), used
+	// to bound the streaming 4 s sliding window before ffprobe prints stream
+	// time bases at EOF. If EOF reports another clock and no packet was evicted,
+	// peak() recomputes from the retained buffer.
+	assumedPerSecond = 1000
+	// streamHorizonSeconds is how far behind the furthest seen picture decode
+	// time a packet may still arrive out of order while streaming. A 60 s margin
+	// covers B-frame reordering and muxer interleaving across tracks in bounded
+	// memory (about 1.3 MiB for a 1,300 pkt/s TrueHD remux).
+	streamHorizonSeconds = 60
+	// streamFlushStep bounds how often compactions run once the buffer is full.
+	streamFlushStep = 10
+	// streamFlushPackets is the buffer size above which old windows are scored
+	// and evicted.
+	streamFlushPackets = 1 << 16
+)
+
+func byPeakTime(a, b peakSample) int { return cmp.Compare(a.at, b.at) }
+
+// slidingPeak tracks the heaviest rolling peakWindow seconds (in bytes) across
+// a stream of packets using bounded memory once decode time advances past the
+// window plus reorder margin.
+type slidingPeak struct {
+	pending      []peakSample
+	perSecond    int64
+	heaviest     int64 // Most bytes seen in any completed [t, t+4s) window.
+	evicted      bool
+	evictedUntil int64 // Any later packet with at < evictedUntil is past the scored horizon.
+	hasFlush     bool
+	lastFlush    int64
+}
+
+func newSlidingPeak(perSecond int64) slidingPeak {
+	return slidingPeak{perSecond: perSecond}
+}
+
+func (w *slidingPeak) add(sample peakSample) error {
+	if sample.at < -maxPeakTicks || sample.at > maxPeakTicks || sample.size < 0 {
+		return noPeak("a packet has a time or size out of range")
+	}
+	if w.evicted && sample.at < w.evictedUntil {
+		return noPeak("a packet arrived out of order past the streaming window")
+	}
+	if len(w.pending) >= maxPeakSamples {
+		return noPeak("the film has more packets than are counted")
+	}
+	w.pending = append(w.pending, sample)
+	return nil
+}
+
+// compact scores and evicts packets whose [t, t+4s) windows end at or before
+// anchorAt - margin, guaranteeing all packets inside those windows have arrived
+// within the reorder horizon.
+func (w *slidingPeak) compact(anchorAt int64) error {
+	if w.perSecond <= 0 || w.perSecond > maxPeakScale || len(w.pending) < streamFlushPackets {
+		return nil
+	}
+	width := peakWindow * w.perSecond
+	margin := streamHorizonSeconds * w.perSecond
+	if anchorAt < -maxPeakTicks+width+margin {
+		return nil
+	}
+	step := streamFlushStep * w.perSecond
+	if w.hasFlush && anchorAt-w.lastFlush < step {
+		return nil
+	}
+	cutoff := anchorAt - width - margin
+	if w.evicted && cutoff < w.evictedUntil-width {
+		return nil
+	}
+	slices.SortFunc(w.pending, byPeakTime)
+	var held int64
+	start, end := 0, 0
+	for start < len(w.pending) && w.pending[start].at < cutoff {
+		first := w.pending[start]
+		for end < len(w.pending) && w.pending[end].at-first.at < width {
+			if held > math.MaxInt64-w.pending[end].size {
+				return noPeak("a packet has a time or size out of range")
+			}
+			held += w.pending[end].size
+			end++
+		}
+		w.heaviest = max(w.heaviest, held)
+		held -= first.size
+		start++
+	}
+	w.lastFlush, w.hasFlush = anchorAt, true
+	if start == 0 {
+		return nil
+	}
+	remaining := copy(w.pending, w.pending[start:])
+	w.pending = w.pending[:remaining]
+	w.evicted = true
+	w.evictedUntil = cutoff + width
+	return nil
+}
+
+// finish returns the heaviest rolling window in bits per second on perSecond.
+func (w *slidingPeak) finish(perSecond int64) (int64, error) {
+	if perSecond != w.perSecond && w.evicted {
+		return 0, noPeak("the film's clock does not match the streaming window")
+	}
+	slices.SortFunc(w.pending, byPeakTime)
+	tailBps, err := peakBitrate(w.pending, perSecond)
+	if err != nil {
+		return 0, err
+	}
+	if w.heaviest > math.MaxInt64/peakBitsPerByte {
+		return 0, noPeak("the bytes of a window do not fit in bits")
+	}
+	return max(w.heaviest*peakBitsPerByte, tailBps), nil
+}
+
 // A packetListing is the output of ffprobe's listing of a film's packets, taken
 // as it is written: a "packet,<stream>,<dts>,<size>" line for each packet in the
 // order the file holds them, and a "stream,<index>,<time base>,<attached>" line
 // for each stream, after them. What it cannot count it does not skip, since a
 // packet left out makes a peak less than it is: the film is not measured.
 type packetListing struct {
-	picture       int    // The index of the picture's stream.
-	size          int64  // What the film holds, which its packets cannot hold more than.
-	total         int64  // What its packets hold so far.
-	partial       []byte // The start of the line the last write ended in.
-	streams       map[int]*listedStream
-	video, others []peakSample
+	picture    int    // The index of the picture's stream.
+	size       int64  // What the film holds, which its packets cannot hold more than.
+	total      int64  // What its packets hold so far.
+	partial    []byte // The start of the line the last write ended in.
+	streams    map[int]*listedStream
+	video, all slidingPeak
+	hasAnchor  bool
+	anchorAt   int64
+}
+
+func newPacketListing(picture int, size int64) *packetListing {
+	return &packetListing{
+		picture: picture,
+		size:    size,
+		streams: map[int]*listedStream{},
+		video:   newSlidingPeak(assumedPerSecond),
+		all:     newSlidingPeak(assumedPerSecond),
+	}
 }
 
 type listedStream struct {
@@ -137,9 +266,6 @@ func (l *packetListing) packet(index, dts, size string) error {
 	if l.total += payload; l.total > l.size {
 		return noPeak("the packets hold more than the file does")
 	}
-	if len(l.video)+len(l.others) >= maxPeakSamples {
-		return noPeak("the film has more packets than are counted")
-	}
 	stream := l.stream(of)
 	stream.packets = true
 	if dts == "N/A" {
@@ -152,10 +278,22 @@ func (l *packetListing) packet(index, dts, size string) error {
 	}
 	sample := peakSample{at: at, size: payload + stream.waiting}
 	stream.timed, stream.waiting = true, 0
+	if err := l.all.add(sample); err != nil {
+		return err
+	}
 	if of == l.picture {
-		l.video = append(l.video, sample)
-	} else {
-		l.others = append(l.others, sample)
+		if err := l.video.add(sample); err != nil {
+			return err
+		}
+		if !l.hasAnchor || at > l.anchorAt {
+			l.anchorAt, l.hasAnchor = at, true
+		}
+		if err := l.video.compact(l.anchorAt); err != nil {
+			return err
+		}
+		if err := l.all.compact(l.anchorAt); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -186,7 +324,14 @@ func (l *packetListing) peak() (media.Peak, error) {
 	var perSecond int64
 	for _, stream := range l.streams {
 		switch {
-		case !stream.packets || stream.attached:
+		case !stream.packets:
+		case stream.attached:
+			// Cover art normally has dts=N/A and stays in stream.waiting. If a
+			// carried picture ever emitted a timed packet it entered the
+			// streaming window and cannot be subtracted safely.
+			if stream.timed {
+				return media.Peak{}, noPeak("a carried picture stream has timed packets")
+			}
 		case !stream.timed:
 			return media.Peak{}, noPeak("no packet of a stream has a decode time")
 		case stream.waiting > 0:
@@ -198,5 +343,16 @@ func (l *packetListing) peak() (media.Peak, error) {
 			perSecond = stream.den
 		}
 	}
-	return peakOf(l.video, l.others, perSecond)
+	videoBps, err := l.video.finish(perSecond)
+	if err != nil {
+		return media.Peak{}, err
+	}
+	if videoBps == 0 {
+		return media.Peak{}, noPeak("the picture has no packets")
+	}
+	wholeBps, err := l.all.finish(perSecond)
+	if err != nil {
+		return media.Peak{}, err
+	}
+	return media.Peak{Bps: wholeBps, VideoBps: videoBps, Exact: true}, nil
 }
