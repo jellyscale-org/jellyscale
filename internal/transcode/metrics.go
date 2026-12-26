@@ -101,6 +101,13 @@ func kindOf(copied bool) string {
 	return "reencode"
 }
 
+func jobMetricKind(job liveJob) string {
+	if job.audio {
+		return "audio"
+	}
+	return kindOf(job.copied)
+}
+
 // observeSegment records one segment request. source is "" if the request
 // ended before it looked at the store.
 func observeSegment(began time.Time, copied bool, source string, err error) {
@@ -142,6 +149,7 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 // liveJob is what a worker knows of a job it is running, for /metrics.
 type liveJob struct {
 	copied      bool
+	audio       bool   // An independent audio-only job: bounded separately and never teaches video capacity.
 	prepare     bool   // A lowest-class prepare job: its speed is not an admission guard.
 	fallback    bool   // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
 	provisional bool   // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
@@ -179,13 +187,13 @@ func (w *Worker) track(job claimed) *progress {
 	if job.Prepare && registeredCores > 0 {
 		cost = min(cost, registeredCores)
 	}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
 
-// holding is the cores, the copies, the memory, the scratch and the count of the jobs the worker runs now.
-func (w *Worker) holding() (cores float64, copies int, memory, scratch int64, live int) {
+// holding is the cores, the copies, the audio jobs, the memory, the scratch and the count of the jobs the worker runs now.
+func (w *Worker) holding() (cores float64, copies, audio int, memory, scratch int64, live int) {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
@@ -199,8 +207,11 @@ func (w *Worker) holding() (cores float64, copies int, memory, scratch int64, li
 		if job.copied {
 			copies++
 		}
+		if job.audio {
+			audio++
+		}
 	}
-	return cores, copies, memory, scratch, len(w.live)
+	return cores, copies, audio, memory, scratch, len(w.live)
 }
 
 func (w *Worker) untrack(id int64) {
@@ -211,7 +222,7 @@ func (w *Worker) untrack(id int64) {
 }
 
 var (
-	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy).", []string{"kind"}, nil)
+	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio).", []string{"kind"}, nil)
 	speedDesc        = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
 	pausedDesc       = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
 	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's overall capacity, in the reference machine's cores the jobs' prices are in (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less. Admission fits a classed job against the smaller of its class rating and this overall figure.", nil, nil)
@@ -275,9 +286,9 @@ func (w *Worker) collectCapacity(ch chan<- prometheus.Metric) {
 // Collect reports the worker's jobs and cores, and the cluster's queue.
 func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 	w.liveMu.Lock()
-	byKind := map[string]int{"reencode": 0, "copy": 0}
+	byKind := map[string]int{"reencode": 0, "copy": 0, "audio": 0}
 	for id, job := range w.live {
-		kind := kindOf(job.copied)
+		kind := jobMetricKind(job)
 		byKind[kind]++
 		name := strconv.FormatInt(id, 10)
 		if speed, ok := job.progress.speed(); ok {
@@ -286,7 +297,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(pausedDesc, prometheus.GaugeValue, job.progress.pausedValue(), name)
 	}
 	w.liveMu.Unlock()
-	busy, _, memory, scratch, _ := w.holding()
+	busy, _, _, memory, scratch, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}
@@ -397,6 +408,12 @@ func (p *progress) activeLocked(now time.Time) float64 {
 		paused += now.Sub(p.pausedAt)
 	}
 	return (now.Sub(p.began) - paused).Seconds()
+}
+
+func (p *progress) addFilm(film float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.add(film)
 }
 
 func (p *progress) add(film float64) {

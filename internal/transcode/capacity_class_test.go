@@ -188,13 +188,13 @@ func TestAHeldSharedHelperChargesOnlyItsShare(t *testing.T) {
 	w := &Worker{}
 	spec := playback.Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080, ToneMap: playback.PQ, VideoBitrate: 5_000_000, AudioBitrate: 128_000}
 	w.track(claimed{ID: 1, Spec: spec, Shared: true})
-	cores, _, _, _, _ := w.holding()
+	cores, _, _, _, _, _ := w.holding()
 	if want := spec.Cost() * shareFraction; math.Abs(cores-want) > 1e-9 {
 		t.Errorf("a shared helper holds %g cores, want its share %g", cores, want)
 	}
 	w.untrack(1)
 	w.track(claimed{ID: 2, Spec: spec})
-	cores, _, _, _, _ = w.holding()
+	cores, _, _, _, _, _ = w.holding()
 	if want := spec.Cost(); math.Abs(cores-want) > 1e-9 {
 		t.Errorf("an ordinary job holds %g cores, want its whole cost %g", cores, want)
 	}

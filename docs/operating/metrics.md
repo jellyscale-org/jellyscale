@@ -86,7 +86,7 @@ The worker's own gauges, `worker` only (read at scrape time; busy figures follow
 
 | Metric | Meaning |
 |---|---|
-| `jellyscale_transcode_jobs_running{kind}` | Jobs this worker runs, paused ones included, by `reencode` or `copy`. |
+| `jellyscale_transcode_jobs_running{kind}` | Jobs this worker runs, paused ones included, by `reencode`, `copy` or `audio`. |
 | `jellyscale_transcode_job_speed_ratio{job,kind}` | Seconds of film a running job encodes per second of its own running time, over its last 10 seconds; absent until the job has run a second, gone when it ends. |
 | `jellyscale_transcode_job_paused{job}` | 1 while a job's ffmpeg is paused at its lead limit. |
 | `jellyscale_transcode_cores` | This worker's overall capacity, in reference cores. Admission fits a classed job against the smaller of its class rating and this overall figure. |
