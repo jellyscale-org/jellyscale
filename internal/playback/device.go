@@ -28,10 +28,12 @@ type Device struct {
 	MisplacesMP4EmptyEdits bool `json:"-"`
 }
 
-// HLSCapability is what a player takes over HLS where it takes less than from a file.
+// HLSCapability is what a player takes over HLS where it takes less than from a
+// file, plus optional opt-in for separate video and audio HLS delivery.
 type HLSCapability struct {
-	Video []VideoCapability `json:"video"`
-	Audio []AudioCapability `json:"audio"`
+	Video         []VideoCapability `json:"video"`
+	Audio         []AudioCapability `json:"audio"`
+	SeparateAudio bool              `json:"separateAudio,omitempty"`
 }
 
 // LinkedSubtitles are the formats a player draws from links: text and picture

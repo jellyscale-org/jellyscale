@@ -60,8 +60,9 @@ type HowPart struct {
 // PlaybackDelivery is the playback's current delivered state and its monotonic
 // delivery revision (0 while delivery still matches Play's original plan).
 type PlaybackDelivery struct {
-	Revision int `json:"revision"`
-	How      How `json:"how"`
+	Revision             int    `json:"revision"`
+	SelectedAudioTrackID string `json:"selectedAudioTrackId,omitempty"`
+	How                  How    `json:"how"`
 }
 
 // ReportNotice carries optional additive notices returned on a live playback's

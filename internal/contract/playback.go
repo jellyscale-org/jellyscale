@@ -88,11 +88,17 @@ type chosenOne struct {
 }
 
 type trackAsked struct {
-	TrackID   string  `json:"trackId"`
-	Delivery  string  `json:"delivery"`
-	FileOrder *int    `json:"fileOrder"`
-	Reason    *string `json:"reason"`
-	Link      string  `json:"link,omitempty"`
+	TrackID        string  `json:"trackId"`
+	Delivery       string  `json:"delivery"`
+	FileOrder      *int    `json:"fileOrder"`
+	Reason         *string `json:"reason"`
+	Link           string  `json:"link,omitempty"`
+	HLSRenditionID string  `json:"hlsRenditionId,omitempty"`
+	GroupID        string  `json:"groupId,omitempty"`
+	Name           string  `json:"name,omitempty"`
+	Codec          string  `json:"codec,omitempty"`
+	Channels       int     `json:"channels,omitempty"`
+	Switch         string  `json:"switch,omitempty"`
 }
 
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
@@ -198,8 +204,9 @@ func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 
 func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		PositionMs *int64 `json:"positionMs"`
-		Paused     bool   `json:"paused"`
+		PositionMs   *int64  `json:"positionMs"`
+		Paused       bool    `json:"paused"`
+		AudioTrackID *string `json:"audioTrackId"`
 	}
 	if !server.readBody(writer, request, "reportPlayback", bodyLimit, &body) {
 		return

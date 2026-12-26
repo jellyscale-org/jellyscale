@@ -1,0 +1,35 @@
+{
+  "revision": 1,
+  "selectedAudioTrackId": "a1b2c3d4-0001-4000-8000-000000000001.1",
+  "how": {
+    "as": "converted",
+    "picture": {
+      "sent": "re-encoded",
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "hdr": "sdr",
+      "shown": "sdr",
+      "rangePreservation": "full-preservation",
+      "filmCodec": "hevc",
+      "filmWidth": 3840,
+      "filmHeight": 2160
+    },
+    "sound": {
+      "sent": "converted",
+      "codec": "aac",
+      "channels": 2,
+      "filmCodec": "ac3",
+      "filmChannels": 6
+    },
+    "container": {
+      "sent": "converted"
+    },
+    "why": [
+      "picture-not-played",
+      "fewer-lines",
+      "sound-not-played",
+      "fewer-channels"
+    ]
+  }
+}
