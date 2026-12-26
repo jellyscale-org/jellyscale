@@ -26,7 +26,11 @@ func TestARefusedAskOfAPlaybackThatEndedMeanwhileIsAnsweredEndedAndChargesNothin
 
 			var got error
 			lines := logged(t, func() {
-				got = (&Service{Pool: pool}).waitOut(ctx, Link{PlaybackID: playbackID}, segmentAsk{begin: time.Now(), expired: expired}, why,
+				kind := bottleneckStarvation
+				if why == storeKeptFailing {
+					kind = bottleneckStore
+				}
+				got = (&Service{Pool: pool}).waitOut(ctx, Link{PlaybackID: playbackID}, segmentAsk{begin: time.Now(), expired: expired}, why, kind, false,
 					func() { t.Error("a playback that had ended was ended again") })
 			})
 

@@ -126,13 +126,14 @@ type TrackSent struct {
 // of a later shape is never read as this one.
 const (
 	avPlanRevision         = 2
-	webVTTPlanRevision     = 3 // Adds a separately served WebVTT track.
-	hdrPlanRevision        = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
-	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
-	preparedPlanRevision   = 6 // Adds prepared 10-bit HDR re-encode specs.
-	besidePlanRevision     = 7 // Adds a WebVTT track read from a subtitle file beside the film.
-	derivedPlanRevision    = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
-	planRevision           = 9 // Adds image subtitles of the film served as bitmap cues.
+	webVTTPlanRevision     = 3  // Adds a separately served WebVTT track.
+	hdrPlanRevision        = 4  // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
+	hdrAboveHDPlanRevision = 5  // Adds above-1080p 10-bit HDR live-grid re-encode specs.
+	preparedPlanRevision   = 6  // Adds prepared 10-bit HDR re-encode specs.
+	besidePlanRevision     = 7  // Adds a WebVTT track read from a subtitle file beside the film.
+	derivedPlanRevision    = 8  // Adds a WebVTT track recognised from an image subtitle of the film.
+	bitmapPlanRevision     = 9  // Adds image subtitles of the film served as bitmap cues.
+	planRevision           = 10 // Adds mid-playback escalation stream switching via activeStream.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -169,6 +170,58 @@ type Plan struct {
 	// disclosure and getPlaybackDelivery report Play's exact schema without
 	// reconstructing it from other fields.
 	PlannedHow *How `json:"how,omitempty"`
+	// ActiveStream names the current rendition stream in Streams (default "p").
+	// Escalation appends a new stream name (for example "p1") rather than
+	// overwriting "p", so different encoders are never spliced inside one
+	// rendition.
+	ActiveStream string `json:"activeStream,omitempty"`
+	// Escalation captures the initial Play request's device statement and
+	// explicit locks so any api or stream replica can evaluate sustainable
+	// alternatives mid-playback using Play's own candidate ranking logic.
+	Escalation *EscalationContext `json:"escalation,omitempty"`
+}
+
+// EscalationContext stores the device statement and explicit viewer locks from
+// initial Play so mid-playback recovery respects every lock across replicas.
+type EscalationContext struct {
+	Device                    Device  `json:"device"`
+	VersionID                 string  `json:"versionId,omitempty"`
+	RenditionID               *string `json:"renditionId,omitempty"`
+	AudioTrackID              *string `json:"audioTrackId,omitempty"`
+	SubtitleTrackID           *string `json:"subtitleTrackId,omitempty"`
+	PreferredAudioLanguage    string  `json:"preferredAudioLanguage,omitempty"`
+	PreferredSubtitleLanguage string  `json:"preferredSubtitleLanguage,omitempty"`
+	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
+}
+
+func (plan Plan) activeStream() string {
+	if plan.ActiveStream != "" {
+		return plan.ActiveStream
+	}
+	return pictureStream
+}
+
+func escalationContextOf(request Request) *EscalationContext {
+	esc := &EscalationContext{
+		Device:                    request.Device,
+		VersionID:                 request.VersionID,
+		PreferredAudioLanguage:    request.PreferredAudioLanguage,
+		PreferredSubtitleLanguage: request.PreferredSubtitleLanguage,
+		MaxBitrate:                request.MaxBitrate,
+	}
+	if request.RenditionID != nil {
+		v := *request.RenditionID
+		esc.RenditionID = &v
+	}
+	if request.AudioTrackID != nil {
+		v := *request.AudioTrackID
+		esc.AudioTrackID = &v
+	}
+	if request.SubtitleTrackID != nil {
+		v := *request.SubtitleTrackID
+		esc.SubtitleTrackID = &v
+	}
+	return esc
 }
 
 // PlanStream is one stream of a converted playback, as decided at Play and
@@ -1511,7 +1564,11 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			return nil
 		}
 		started.Secret = secret
-		plan, err := json.Marshal(recordedPlan{planOf(chosen, started), explanationOf(ctx, request, *all, &chosen, started, "")})
+		planned := planOf(chosen, started)
+		if started.Delivery == "hls" {
+			planned.Escalation = escalationContextOf(request)
+		}
+		plan, err := json.Marshal(recordedPlan{planned, explanationOf(ctx, request, *all, &chosen, started, "")})
 		if err != nil {
 			return err
 		}
@@ -1717,7 +1774,7 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	if chosen.bitmap != nil {
-		plan.Revision, plan.CopyID, plan.Bitmap = planRevision, chosen.copy.ID, chosen.bitmap
+		plan.Revision, plan.CopyID, plan.Bitmap = bitmapPlanRevision, chosen.copy.ID, chosen.bitmap
 		plan.SubtitleTracks = make([]string, len(started.Subtitles))
 		for at, sent := range started.Subtitles {
 			plan.SubtitleTracks[at] = sent.TrackID
