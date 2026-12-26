@@ -460,3 +460,57 @@ only, on disk and on S3-compatible storage, with or without relocating
 originals to change worker count (`tools/devserver -storage s3` is the
 disposable form). A single-node-only filesystem arrangement is not
 recovery-capable and should be recorded as such, not measured around.
+
+## Bandwidth drop and viewer caps (`caps`)
+
+The `caps` subcommand measures viewer-chosen bitrate limits (`maxBitrate`),
+mid-playback bandwidth drops, and the server work caused by limits:
+
+```sh
+go run ./tools/pilot caps \
+  --target http://localhost:8420 \
+  --token-file ~/.config/jellyscale-pilot/tv.token \
+  --titles "direct-1080p=Aldervane,hdr-4k=Emberfell" \
+  --caps "0,16000000,8000000,4000000,2000000,1000000" \
+  --drop-after 8s --drop-kbps 1500 --drop-hold 28s --drop-recover-after 16s \
+  --log devserver.log \
+  --storage-proxy-url http://127.0.0.1:36951/__counts__ \
+  --films-dir pilot-fixtures \
+  --out ~/pilot-caps-results
+```
+
+It writes `caps-results.json` and `caps-summary.md` incrementally after each
+trial, publishing anonymous labels (`label=Title`, or `title-1`, `title-2`, …
+when omitted) rather than film names, a host class digest, and an optional
+media content digest (`--films-dir`). Refusal reasons and actions are admitted
+only through the target's live contract vocabulary, and player errors through
+a fixed code vocabulary.
+
+- **Proxy throttling and connection reset:** every HTTP response flows through
+  a local loopback reverse proxy (`/__pilot/throttle?kbps=N` and
+  `/__pilot/unthrottle`). When throttling starts, the proxy resets active
+  media TCP connections (`SetLinger(0)` + close) so already-buffered bytes on
+  a long direct-file response cannot bypass the cap; the browser re-requests
+  from its unread offset under the shared token-bucket pacer. Only `2xx` media
+  segment responses (excluding playlists, captions, and `init.mp4`) count in
+  `mediaBytes`, `mediaRequests`, and `firstSegmentMs`.
+- **Resume control and measurements:** every Play sends an explicit
+  `startMs` (default `0`) and seeks direct files and HLS streams accordingly.
+  Each device statement gates claimed codecs and containers on the measuring
+  browser's `canPlayType` and `MediaSource.isTypeSupported`. Rebuffers count
+  `waiting` events outside seeks (ignoring `stalled`), and seek jumps are
+  subtracted from `playedFilmS`. `effectiveKbps` divides `mediaBytes` by the
+  page's playback window rather than driver lifetime.
+- **Server-work attribution:** each configured `--log` file keeps its own
+  record cursor, and job/warning counts are scoped to the trial's playback IDs
+  after waiting for started jobs to finish. Missing or unreadable configured
+  sources (`--log`, `--made-dir`, `--storage-proxy-url`) fail the run;
+  unconfigured sources are omitted (`-`), never reported as zero.
+- **Cold vs warm multi-viewer runs:** `--multi-caps` runs concurrent viewers
+  with distinct token files (`--extra-token-files`). Pass `--multi-first` or
+  `--skip-sweep` to measure concurrent caps on an untouched title before the
+  sequential sweep; the report explicitly records `cold`, `warm`, or `unknown`
+  state for each multi-viewer run.
+- **Refusal cap:** any cap below the server's published
+  `minimums.startPlayback.maxBitrate` (1,006,800 bps by default) is labelled as
+  a refusal probe. Caps between 1 and 999 bps are rejected as likely unit typos.
