@@ -194,7 +194,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is permission for just the selected track, while the playback lives and its device is signed in. No sign-in credential is read.",
         "x-served-by": "stream",
-        "description": "The selected text subtitle when its delivery is webvtt. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; an unavailable response may be retried. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "description": "The selected text subtitle when its delivery is webvtt. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; while it is still being read, the server answers 503 unavailable with Retry-After: 1 so the app asks again then. A 503 without Retry-After may not pass soon, so the app backs off and bounds its own total wait. Sent with Cache-Control: private, no-store, and never a cookie.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "link", "in": "path", "required": true, "schema": { "type": "string" }, "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4" }
@@ -206,7 +206,7 @@
           "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
           "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
           "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
-          "503": { "description": "unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } } },
+          "503": { "description": "unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }, "headers": { "Retry-After": { "schema": { "type": "integer" }, "description": "Sent when the wait will pass: ask again then." } } },
           "500": { "description": "failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } } }
         }
       }
@@ -420,6 +420,80 @@
                           "delivery": "unavailable",
                           "fileOrder": null,
                           "reason": "not-yet"
+                        }
+                      ],
+                      "reportEveryMs": 10000,
+                      "endsAfterSilenceMs": 120000
+                    }
+                  },
+                  "file-mixed-bitmap-subtitles": {
+                    "summary": "File delivery where one picture subtitle format is listed for mkv in device.file.subtitlesByContainer (stays in-file with fileOrder) and another is not (delivered as bitmap-cues with its manifest link).",
+                    "value": {
+                      "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "chosen": null,
+                      "delivery": "file",
+                      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/film.mkv",
+                      "mimeType": "video/x-matroska",
+                      "lengthMs": 5712000,
+                      "fileStartMs": 0,
+                      "startMs": 0,
+                      "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "rendition": {
+                        "id": "original",
+                        "delivery": "file",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10",
+                          "rangePreservation": "full-preservation"
+                        }
+                      },
+                      "how": {
+                        "as": "as-it-is",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10",
+                          "rangePreservation": "full-preservation"
+                        },
+                        "sound": {
+                          "sent": "as-it-is"
+                        },
+                        "container": {
+                          "sent": "as-it-is"
+                        },
+                        "why": []
+                      },
+                      "audio": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                          "delivery": "in-file",
+                          "fileOrder": 0,
+                          "reason": null
+                        }
+                      ],
+                      "subtitles": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                          "delivery": "in-file",
+                          "fileOrder": 0,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4",
+                          "delivery": "bitmap-cues",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/manifest.json",
+                          "fileOrder": null,
+                          "reason": null
                         }
                       ],
                       "reportEveryMs": 10000,
@@ -1127,6 +1201,7 @@
           "device.cannotPlay.picture",
           "device.cannotPlay.reason",
           "device.subtitles",
+          "device.file.subtitlesByContainer",
           "audioTrackId",
           "subtitleTrackId",
           "renditionId",
@@ -2712,7 +2787,7 @@
           },
           "subtitleTrackId": {
             "type": "string",
-            "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. WebVTT delivery is for embedded text, for a text file beside the film (read from that file alone, never from the film), and for a track marked derived in getTitle (text read from a picture subtitle of the same version); a picture track picked as itself is never converted, and a picture or sound file beside the film can't be picked yet. Where identity names device.subtitles, a text file beside the film is delivered as WebVTT and a picture track as bitmap cues, each only in a format the app listed; where it does not, device.subtitles is ignored and a text file beside the film is delivered as WebVTT. A derived pick is delivered only as WebVTT, never in-file, under the same version, refusal and retry rules as any WebVTT subtitle, and no other track is ever substituted for it. Omit for no explicit selection. Send only if identity lists subtitleTrackId under startPlayback.",
+            "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. WebVTT delivery is for embedded text, for a text file beside the film (read from that file alone, never from the film), and for a track marked derived in getTitle (text read from a picture subtitle of the same version); a picture track picked as itself is never converted, and a picture or sound file beside the film can't be picked yet. Where identity names device.subtitles, a text file beside the film is delivered as WebVTT and a picture track as bitmap cues, each only in a format the app listed, except that on file delivery an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer (or in device.file.subtitles when subtitlesByContainer is omitted) and not named in cannotPlay stays in-file with its fileOrder; where it does not, device.subtitles is ignored and a text file beside the film is delivered as WebVTT. A derived pick is delivered only as WebVTT, never in-file, under the same version, refusal and retry rules as any WebVTT subtitle, and no other track is ever substituted for it. Omit for no explicit selection. Send only if identity lists subtitleTrackId under startPlayback.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
           },
           "renditionId": {
@@ -2727,7 +2802,7 @@
           },
           "preferredSubtitleLanguage": {
             "type": "string",
-            "description": "A soft subtitle-language hint, with the same non-strict rules as preferredAudioLanguage: exact language before a base-language match; within the same language match, plain full dialogue before hearing-impaired (SDH), before title-word forced or signs-and-songs (excluding negated and compound full-dialogue titles), before disposition-flagged forced; within the same language and kind, text subtitles before picture subtitles; and the first declared track on a tie. Exact language outranks kind and format, so an exact forced picture track beats a base-language full text one, and a lower-ranked track is still chosen when nothing ranks higher. All matching deliverable non-commentary subtitles are ranked before delivery is decided, so an exact-language WebVTT or bitmap-cues candidate beats a base-language in-file one, and an unreadable text track needing WebVTT is skipped in favor of the next deliverable matching track (including a drawable picture subtitle). Commentary subtitle tracks (by published flag or title) are never selected by a hint. A track marked derived in getTitle is never among the matching subtitles: no hint selects one. Nor is a text file beside the film: only an explicit subtitleTrackId picks one. The winning declared in-file text subtitle the device can show is sent in-file on a direct file; one the player cannot show (or on a converted, re-encoded, or capped maxBitrate HLS playback) may still be delivered through the answer's external WebVTT link, exactly as an explicit subtitle pick is, WebVTT only while a worker can deliver it: with none, or with its liveness unreadable, Play falls back to the next deliverable matching track that needs no WebVTT worker (in-file or bitmap cues), and the hint is unmet only when no other matching track can be delivered, refusing nothing. For an app declaring bitmap-cue support (device.subtitles.externalBitmap containing bitmap-cues-png), a drawable picture subtitle may be honored as bitmap-cues wherever an explicit pick would work (including Direct Play, capped slow-start HLS copies, and converted or re-encoded playback), with text still preferred over pictures within the same language and kind. An explicit subtitleTrackId never gives way to it, and the answer's selected ids are authoritative: every honored hint is named in selectedSubtitleTrackId (including under maxBitrate), so a sent hint with no matching selectedSubtitleTrackId signals unmet. Omit for none. Send only if identity lists preferredSubtitleLanguage under startPlayback.",
+            "description": "A soft subtitle-language hint, with the same non-strict rules as preferredAudioLanguage: exact language before a base-language match; within the same language match, plain full dialogue before hearing-impaired (SDH), before title-word forced or signs-and-songs (excluding negated and compound full-dialogue titles), before disposition-flagged forced; within the same language and kind, text subtitles before picture subtitles; and the first declared track on a tie. Exact language outranks kind and format, so an exact forced picture track beats a base-language full text one, and a lower-ranked track is still chosen when nothing ranks higher. All matching deliverable non-commentary subtitles are ranked before delivery is decided, so an exact-language WebVTT or bitmap-cues candidate beats a base-language in-file one, and an unreadable text track needing WebVTT is skipped in favor of the next deliverable matching track (including a drawable picture subtitle). Commentary subtitle tracks (by published flag or title) are never selected by a hint. A track marked derived in getTitle is never among the matching subtitles: no hint selects one. Nor is a text file beside the film: only an explicit subtitleTrackId picks one. The winning declared in-file text subtitle the device can show is sent in-file on a direct file; one the player cannot show (or on a converted, re-encoded, or capped maxBitrate HLS playback) may still be delivered through the answer's external WebVTT link, exactly as an explicit subtitle pick is, WebVTT only while a worker can deliver it: with none, or with its liveness unreadable, Play falls back to the next deliverable matching track that needs no WebVTT worker (in-file or bitmap cues), and the hint is unmet only when no other matching track can be delivered, refusing nothing. For an app declaring bitmap-cue support (device.subtitles.externalBitmap containing bitmap-cues-png), a drawable picture subtitle may be honored as bitmap-cues wherever an explicit pick would work (including Direct Play when its format is not listed for the file's container in device.file.subtitlesByContainer or, when omitted, device.file.subtitles, capped slow-start HLS copies, and converted or re-encoded playback), while on file delivery a picture subtitle whose format is listed for that container (and not named in cannotPlay) stays in-file with its fileOrder; text is still preferred over pictures within the same language and kind. An explicit subtitleTrackId never gives way to it, and the answer's selected ids are authoritative: every honored hint is named in selectedSubtitleTrackId (including under maxBitrate), so a sent hint with no matching selectedSubtitleTrackId signals unmet. Omit for none. Send only if identity lists preferredSubtitleLanguage under startPlayback.",
             "example": "eng"
           },
           "maxBitrate": {
@@ -2744,7 +2819,7 @@
       },
       "DeviceStatement": {
         "type": "object",
-        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none. startPlayback and getTitlePlayability take this one statement: identity's optionalFields.startPlayback is the only list that gates its optional fields, device.hls, device.cannotPlay.picture, device.cannotPlay.reason and device.subtitles, for both.",
+        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none. startPlayback and getTitlePlayability take this one statement: identity's optionalFields.startPlayback is the only list that gates its optional fields, device.hls, device.cannotPlay.picture, device.cannotPlay.reason, device.subtitles and device.file.subtitlesByContainer, for both.",
         "properties": {
           "delivery": {
             "type": "array",
@@ -2772,7 +2847,17 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "ffprobe's codec names of the subtitles the player shows from inside a file."
+                "description": "ffprobe's codec names of the subtitles the player shows from inside a file. Used when subtitlesByContainer is omitted."
+              },
+              "subtitlesByContainer": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": "Optional map from container name (using device.file.containers vocabulary: mkv, webm, mp4, mov, ts, or ffprobe's demuxer name) to ffprobe's codec names of both text and picture subtitles the player shows from inside that container. When present (even empty), only this map is consulted and device.file.subtitles is ignored: an exact container key wins over its wider kind (mkv covers webm, mp4 covers mov). A text track whose format is not listed for the container falls back to WebVTT, and a picture track falls back to bitmap-cues when bitmap-cues-png is declared. When omitted, device.file.subtitles applies. Send only when identity lists device.file.subtitlesByContainer under startPlayback."
               }
             }
           },
@@ -2825,7 +2910,7 @@
           },
           "subtitles": {
             "type": "object",
-            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that also serves the manifests and window packs of bitmap-cues tracks, and any other server ignores it. Where identity names it, what it lists is what the app is given: a text file beside the film as WebVTT, a picture track as bitmap-cues, picked or offered, and a format it does not list is never delivered. A track the app has not picked is never WebVTT; if it is a picture track and the app listed bitmap-cues-png, it may carry a bitmap-cues link as an offer. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
+            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that also serves the manifests and window packs of bitmap-cues tracks, and any other server ignores it. Where identity names it, what it lists is what the app is given: a text file beside the film as WebVTT, a picture track as bitmap-cues, picked or offered, and a format it does not list is never delivered. On file delivery, an embedded picture track whose format is also listed for the file's container in device.file.subtitlesByContainer (or in device.file.subtitles when subtitlesByContainer is omitted) and not named in cannotPlay stays in-file with its fileOrder and carries no bitmap-cues link. A track the app has not picked is never WebVTT; if it is a picture track and the app listed bitmap-cues-png (and it is not delivered in-file), it may carry a bitmap-cues link as an offer. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
             "properties": {
               "externalText": {
                 "type": "array",
@@ -2839,7 +2924,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "The picture subtitle formats the player draws from a link: bitmap-cues-png, timed PNG cues the app draws over the picture (TrackDelivery delivery bitmap-cues). A missing list means none: an app that does not list bitmap-cues-png is never given bitmap-cues. Open: a value the server doesn't know is ignored."
+                "description": "The picture subtitle formats the player draws from a link: bitmap-cues-png, timed PNG cues the app draws over the picture (TrackDelivery delivery bitmap-cues). On file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer (or in device.file.subtitles when subtitlesByContainer is omitted) and not named in cannotPlay stays in-file with its fileOrder instead. A missing list means none: an app that does not list bitmap-cues-png is never given bitmap-cues. Open: a value the server doesn't know is ignored."
               }
             }
           }
@@ -3202,7 +3287,7 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, matched by hlsRenditionId; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to; unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, matched by hlsRenditionId; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer, or in device.file.subtitles when omitted, and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "link": {
             "type": "string",

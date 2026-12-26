@@ -72,9 +72,28 @@ func (device Device) refusesWebVTT() bool {
 
 // FileCapability is how the player takes a whole file.
 type FileCapability struct {
-	Containers   []string `json:"containers"`
-	ChoosesAudio bool     `json:"choosesAudio"`
-	Subtitles    []string `json:"subtitles"`
+	Containers           []string            `json:"containers"`
+	ChoosesAudio         bool                `json:"choosesAudio"`
+	Subtitles            []string            `json:"subtitles"`
+	SubtitlesByContainer map[string][]string `json:"subtitlesByContainer,omitempty"`
+}
+
+// showsFileSubtitle says whether the player shows a subtitle track of codec
+// from inside a file of container. When SubtitlesByContainer is provided
+// (non-nil), only that map is consulted: an exact container key wins over the
+// wider kind covering it (mkv covers webm, mp4 covers mov). Otherwise the flat
+// Subtitles list applies.
+func (device Device) showsFileSubtitle(container, codec string) bool {
+	if device.File.SubtitlesByContainer == nil {
+		return slices.Contains(device.File.Subtitles, codec)
+	}
+	if listed, ok := device.File.SubtitlesByContainer[container]; ok {
+		return slices.Contains(listed, codec)
+	}
+	if wider, covered := widerKinds[container]; covered {
+		return slices.Contains(device.File.SubtitlesByContainer[wider], codec)
+	}
+	return false
 }
 
 // VideoCapability is one kind of picture the player shows.
