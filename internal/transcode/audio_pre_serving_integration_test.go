@@ -273,6 +273,37 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 	if oldState != "cancelled" {
 		t.Fatalf("replaced audio job state = %q, want cancelled", oldState)
 	}
+
+	// An in-session language switch by ps-other-1 (queued by PlanSegment with
+	// the same owner and empty replaces) at a full audioBound must cancel
+	// ps-other-1's previous unshared audio job on claim so running audio stays
+	// at or below audioBound.
+	inSessionSpec := makeAudio("insession", 2)
+	inSessionRaw, _ := json.Marshal(inSessionSpec)
+	inMem, inScratch, _ := inSessionSpec.Price()
+	var inSessionID int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, cost, memory, scratch, kind)
+		VALUES ($1, $2, 'ps-other-1', 0, 0, $3, 'queued', $4, $5, $6, 'audio') RETURNING id`,
+		inSessionSpec.Hash(), inSessionRaw, playback.OutputVersion, inSessionSpec.Cost(), inMem, inScratch).Scan(&inSessionID); err != nil {
+		t.Fatal(err)
+	}
+	gotIn, ok, err := w.claim(ctx)
+	if err != nil || !ok || gotIn.ID != inSessionID {
+		t.Fatalf("in-session claim at audioBound = (%+v, %v, %v), want job %d", gotIn, ok, err, inSessionID)
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND kind = 'audio' AND worker = 'w1'`).Scan(&runningAudio); err != nil {
+		t.Fatal(err)
+	}
+	if runningAudio > audioBound {
+		t.Fatalf("running audio after in-session claim = %d, exceeds audioBound %d", runningAudio, audioBound)
+	}
+	var prevState string
+	if err := r.pool.QueryRow(ctx, `SELECT state FROM transcode_jobs WHERE owner = 'ps-other-1' AND id <> $1 AND kind = 'audio'`, inSessionID).Scan(&prevState); err != nil {
+		t.Fatal(err)
+	}
+	if prevState != "cancelled" {
+		t.Fatalf("previous in-session audio job state = %q, want cancelled", prevState)
+	}
 }
 
 // ReserveBatch must count an inserted video job once (not twice) and roll back
@@ -280,12 +311,6 @@ func TestAudioReplacementIgnoresOwnAudioAtBound(t *testing.T) {
 func TestReserveBatchCountsOnceAndRollsBackSecondFailure(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil)
-	// Sized above 1× (1.40 + 0.05 = 1.45) and strictly below 2× (2.85) so
-	// double-counting the first job causes the second to fail.
-	r.addBudgetNode(t, "w1", 2.0, 8*playback.GiB, 8*playback.GiB)
-	r.exec(t, "UPDATE transcode_nodes SET start_cores = 2.0 WHERE id = 'w1'")
-	jobs := r.jobs(t)
-
 	video := playback.Spec{
 		Item: "itemb", Source: "srcb", ETag: "etagb",
 		AudioIndex: -1, Level: 41, Width: 1280, Height: 720, VideoBitrate: 4_000_000,
@@ -294,6 +319,12 @@ func TestReserveBatchCountsOnceAndRollsBackSecondFailure(t *testing.T) {
 		Item: "itemb", Source: "srcb", ETag: "etagb",
 		AudioIndex: 1, AudioBitrate: 128_000, AudioEncode: "aac", AudioEncodeChannels: 2, AudioOnly: true,
 	}
+	// Sized strictly inside [2*vCost, 2*vCost+aCost): passes when video is
+	// counted once (vCost+aCost), fails if video is double-counted (2*vCost+aCost).
+	workerCores := 2*video.Cost() + audio.Cost()*0.5
+	r.addBudgetNode(t, "w1", workerCores, 8*playback.GiB, 8*playback.GiB)
+	r.exec(t, "UPDATE transcode_nodes SET start_cores = $1 WHERE id = 'w1'", workerCores)
+	jobs := r.jobs(t)
 	viewer := Viewer{PlaySessionID: "ps-batch-ok", UserID: "00000000-0000-0000-0000-000000000001", DeviceID: "ps-batch-ok", Item: "itemb"}
 	adms, err := jobs.ReserveBatch(ctx, []Reservation{
 		{Spec: video, Start: 0, Segments: 4, Viewer: viewer, UserID: viewer.UserID, GraceUntil: time.Now().Add(time.Second)},

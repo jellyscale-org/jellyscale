@@ -103,7 +103,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	if !device.SeparateAudio() {
 		return nil, "not-declared"
 	}
-	if converted.prepared || converted.made.Prepared || converted.onDemand != nil {
+	if converted.prepared || converted.made.Prepared {
 		return nil, "prepared-rendition"
 	}
 	if converted.made.AudioIndex < 0 {
@@ -112,7 +112,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	if !isSupportedSeparateAudioCodec(converted.sound.Codec) {
 		return nil, "audio-codec-combined"
 	}
-	if maxBitrate > 0 && (converted.made.AudioCopy != "" || converted.made.AudioEncode != "aac") {
+	if maxBitrate > 0 && (converted.made.AudioCopy != "" || (converted.made.AudioEncode != "" && converted.made.AudioEncode != "aac")) {
 		return nil, "capped-audio"
 	}
 	videoStartTicks := converted.firstKeyframe
@@ -297,15 +297,24 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 				}
 			} else {
 				encChannels, encBitrate := encodeTargetForGroup(device, gCodec, m.track.Channels)
-				if maxBitrate > 0 || (m.isSelected && gCodec == converted.sound.Codec && converted.made.AudioEncode == gCodec) {
+				matchesPlanned := gCodec == converted.sound.Codec && (converted.made.AudioEncode == "" || converted.made.AudioEncode == gCodec)
+				if matchesPlanned && (maxBitrate > 0 || m.isSelected) {
 					if converted.made.AudioEncodeChannels > 0 {
 						encChannels = converted.made.AudioEncodeChannels
-					} else if maxBitrate > 0 {
+					} else if converted.sound.Channels > 0 {
+						encChannels = converted.sound.Channels
+					} else {
 						encChannels = convertedAudioChannels
 					}
 					if converted.made.AudioBitrate > 0 {
 						encBitrate = converted.made.AudioBitrate
-					} else if maxBitrate > 0 {
+					} else if encChannels <= 2 {
+						encBitrate = convertedAudioBitrate
+					} else {
+						encBitrate = aacSurroundBitrate
+					}
+					if !m.isSelected && m.track.Channels > 0 && m.track.Channels <= 2 && encChannels > 2 {
+						encChannels = convertedAudioChannels
 						encBitrate = convertedAudioBitrate
 					}
 				}
@@ -578,8 +587,9 @@ func formatChannelsAttr(track collection.Track, profile string, copied bool, cha
 
 func audioDisplayName(track collection.Track, isCommentary, isAD bool) string {
 	lang := spec.LanguageDisplayName(track.Language)
+	title := sanitizeHLSName(strings.TrimSpace(track.Title))
 	if lang == "" {
-		if title := strings.TrimSpace(track.Title); title != "" {
+		if title != "" {
 			return title
 		}
 		lang = "Unknown"
@@ -588,12 +598,12 @@ func audioDisplayName(track collection.Track, isCommentary, isAD bool) string {
 	case isAD:
 		return lang + " (Audio Description)"
 	case isCommentary:
-		if title := strings.TrimSpace(track.Title); title != "" && strings.Contains(strings.ToLower(title), "commentary") {
+		if title != "" && strings.Contains(strings.ToLower(title), "commentary") {
 			return lang + " (" + title + ")"
 		}
 		return lang + " (Commentary)"
 	default:
-		if title := strings.TrimSpace(track.Title); title != "" {
+		if title != "" {
 			if !strings.EqualFold(title, lang) {
 				return lang + " (" + title + ")"
 			}
@@ -602,11 +612,18 @@ func audioDisplayName(track collection.Track, isCommentary, isAD bool) string {
 	}
 }
 
+// sanitizeHLSName replaces characters forbidden in RFC 8216 section 4.2
+// quoted-strings so API names and EXT-X-MEDIA NAME values match before
+// uniqueness disambiguation runs.
+func sanitizeHLSName(s string) string {
+	return strings.NewReplacer(`"`, "'", "\r", " ", "\n", " ").Replace(s)
+}
+
 // hlsQuote formats an RFC 8216 section 4.2 quoted-string without Go's
 // backslash/unicode escaping: double quotes and line breaks are replaced, and
 // UTF-8 characters such as non-breaking spaces are written directly.
 func hlsQuote(s string) string {
-	return `"` + strings.NewReplacer(`"`, "'", "\r", " ", "\n", " ").Replace(s) + `"`
+	return `"` + sanitizeHLSName(s) + `"`
 }
 
 // formatSeparateMasterPlaylist renders the RFC 8216bis v7 multivariant
