@@ -197,7 +197,29 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 	asked := make([]trackAsked, len(tracks))
 	for index, track := range tracks {
-		asked[index] = trackAsked{TrackID: track.TrackID, Delivery: track.Delivery, FileOrder: track.FileOrder}
+		asked[index] = trackAsked{
+			TrackID:        track.TrackID,
+			Delivery:       track.Delivery,
+			FileOrder:      track.FileOrder,
+			HLSRenditionID: track.HLSRenditionID,
+			GroupID:        track.GroupID,
+			Name:           track.Name,
+			Codec:          track.Codec,
+			Channels:       track.Channels,
+			Switch:         track.Switch,
+		}
+		if len(track.HLSRenditions) > 0 {
+			asked[index].HLSRenditions = make([]audioHLSRendition, len(track.HLSRenditions))
+			for i, r := range track.HLSRenditions {
+				asked[index].HLSRenditions[i] = audioHLSRendition{
+					HLSRenditionID: r.HLSRenditionID,
+					GroupID:        r.GroupID,
+					Name:           r.Name,
+					Codec:          r.Codec,
+					Channels:       r.Channels,
+				}
+			}
+		}
 		switch track.Delivery {
 		case "webvtt":
 			asked[index].Link = folder + selectedSubtitlePath
@@ -225,7 +247,14 @@ func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.R
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	notice, err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
+	var audioTrackID, hlsRenditionID string
+	if body.AudioTrackID != nil {
+		audioTrackID = *body.AudioTrackID
+	}
+	if body.HLSRenditionID != nil {
+		hlsRenditionID = *body.HLSRenditionID
+	}
+	notice, err := server.deps.Playback.ReportAudio(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused, audioTrackID, hlsRenditionID)
 	if err != nil {
 		server.refusePlayback(writer, "reportPlayback", err)
 		return

@@ -20,6 +20,12 @@ import (
 // playback's start, unless that is the stream's own start or before it: a
 // negative offset would count from the end.
 func (service *Service) Playlist(link Link) (string, error) {
+	if link.Plan.SeparateAudio {
+		if _, ok := link.Plan.Streams[videoStream]; !ok {
+			return "", NotOffered
+		}
+		return formatSeparateMasterPlaylist(link.Plan), nil
+	}
 	active := link.Plan.activeStream()
 	stream, ok := link.Plan.Streams[active]
 	if !ok {
@@ -36,19 +42,26 @@ func (service *Service) Playlist(link Link) (string, error) {
 
 // StreamPlaylist is one stream's playlist, cut from the index its playback was
 // planned on.
+func isActiveOrAudioStream(plan Plan, name string, stream PlanStream) bool {
+	if plan.SeparateAudio && stream.Spec.AudioOnly {
+		return true
+	}
+	return name == plan.activeStream()
+}
+
 func (service *Service) StreamPlaylist(ctx context.Context, link Link, name string) (string, error) {
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
 		return "", NotOffered
 	}
-	if name != link.Plan.activeStream() {
+	if !isActiveOrAudioStream(link.Plan, name, stream) {
 		return "", StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
 		return "", err
 	}
-	if cut.fellBack && !link.FallbackRecorded {
+	if cut.fellBack && stream.Fallback != nil && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
 	return spec.Playlist(cut.layout), nil
@@ -77,7 +90,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	// A retired rendition stream (after an in-session stream move) answers
 	// stream-moved (409) for every request (media segment, init segment, and
 	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
-	if name != link.Plan.activeStream() {
+	if !isActiveOrAudioStream(link.Plan, name, stream) {
 		return nil, StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
@@ -104,14 +117,46 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if stream.Reencoded {
 		defer service.watchHold(ctx, link.PlaybackID)()
 	}
-	if cut.fellBack && !link.FallbackRecorded {
+	if cut.fellBack && stream.Fallback != nil && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
-	found, err := service.made(reading, stream, cut.fellBack, viewer, n, start)
+	// Only when every live worker is at audioBound and this reported active
+	// audio stream has neither a running job nor the requested segment stored,
+	// leave any unselected audio stream first so a leftover request for an
+	// abandoned track cannot keep the slot. When there is room or a segment is
+	// already stored, concurrent overlap with an incoming track proceeds
+	// undisturbed.
+	if link.Plan.SeparateAudio && stream.Spec.AudioOnly && !cut.fellBack {
+		if full, fErr := service.Making.AudioBoundFull(reading, stream.Hash, stream.OutputVersion); fErr == nil && full {
+			if _, gen, wErr := service.Making.WatchFirst(reading, viewer, stream.Hash, n); wErr == nil {
+				if stored, sErr := service.Making.Stored(reading, stream.Hash, gen, n); sErr == nil {
+					if held.Stop() {
+						service.storeAnswers(ctx, link)
+						return &Segment{StoredSegment: stored, cancel: cancel}, nil
+					}
+					stored.Close()
+					cancel()
+					return nil, WaitAgain
+				} else if errors.Is(sErr, store.ErrNotFound) {
+					if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
+						slog.Warn("leaving unselected audio streams at audio bound failed", "playback", link.PlaybackID, "stream", name, "error", stopErr)
+					}
+				}
+			}
+		}
+	}
+	found, err := service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.SeparateAudio && stream.Spec.AudioOnly; attempts++ {
+		stopped, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name)
+		if stopErr != nil || !stopped {
+			break
+		}
+		found, err = service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+	}
 	var failed transcode.FailedError
-	if errors.As(err, &failed) && !cut.fellBack {
+	if errors.As(err, &failed) && !cut.fellBack && stream.Fallback != nil {
 		// The job that failed may have found the index wrong under this very request.
-		if now, known, cutErr := service.index(reading, stream); cutErr == nil && known && now.fellBack {
+		if now, known, cutErr := service.index(reading, stream, true); cutErr == nil && known && now.fellBack {
 			if !link.FallbackRecorded {
 				service.recordFallback(ctx, link, stream)
 			}
@@ -133,7 +178,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return nil, service.segmentFailed(ctx, link, name, ask, err)
+	return nil, service.segmentFailed(ctx, link, name, stream, ask, err)
 }
 
 // made is segment n of the stream (-1 its init). Once its index proved wrong,
@@ -148,7 +193,7 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 			return nil, err
 		}
 		found, err := service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
-		if err == nil && stream.Reencoded {
+		if err == nil && stream.Reencoded && !stream.Spec.AudioOnly {
 			service.keepAhead(ctx, stream, generation, viewer, n)
 		}
 		return found, err
@@ -238,15 +283,65 @@ func (service *Service) streamRetired(ctx context.Context, playbackID, streamNam
 	if err := json.Unmarshal(planRaw, &plan); err != nil {
 		return false, err
 	}
+	if s, ok := plan.Streams[streamName]; ok {
+		return !isActiveOrAudioStream(plan, streamName, s), nil
+	}
 	return plan.activeStream() != streamName, nil
+}
+
+// isActiveAudioStream reports whether streamName is the active audio rendition
+// for a separate-audio playback (falling back to the default plan member when
+// the client has not reported an active rendition yet).
+func (service *Service) isActiveAudioStream(ctx context.Context, link Link, streamName string) bool {
+	if service.Pool == nil || link.PlaybackID == "" {
+		return false
+	}
+	var trackID, rendID *string
+	if err := service.Pool.QueryRow(ctx, `SELECT delivered_audio_track_id, delivered_hls_rendition_id
+		FROM playbacks WHERE id = $1::uuid`, link.PlaybackID).Scan(&trackID, &rendID); err != nil {
+		return false
+	}
+	var t, r string
+	if trackID != nil {
+		t = *trackID
+	}
+	if rendID != nil {
+		r = *rendID
+	}
+	if member, ok := findPlanAudioMember(link.Plan, t, r); ok {
+		return member.Stream == streamName
+	}
+	if member, ok := defaultPlanAudioMember(link.Plan); ok {
+		return member.Stream == streamName
+	}
+	return false
 }
 
 // segmentFailed is what a segment that could not be had means for its playback.
 // What the server cannot make or read for now is waited out within the playback's
-// recovery budget; what no wait will mend ends the playback at once.
-func (service *Service) segmentFailed(ctx context.Context, link Link, streamName string, ask segmentAsk, err error) error {
+// recovery budget; what no wait will mend ends the playback at once. A failure
+// on a non-active alternate audio rendition fails only that stream so video and
+// the active audio track continue undisturbed.
+func (service *Service) segmentFailed(ctx context.Context, link Link, streamName string, stream PlanStream, ask segmentAsk, err error) error {
 	if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
 		return StreamMoved
+	}
+	if link.Plan.SeparateAudio && stream.Spec.AudioOnly && !service.isActiveAudioStream(ctx, link, streamName) {
+		var failed transcode.FailedError
+		switch {
+		case errors.Is(err, transcode.ErrStopped):
+			return Ended
+		case errors.Is(err, transcode.ErrOtherVersion):
+			slog.Warn("an alternate audio rendition could not start: no worker of its output version", "playback", link.PlaybackID, "stream", streamName, "error", err)
+			return NotOffered
+		case errors.As(err, &failed):
+			slog.Warn("an alternate audio rendition failed; keeping playback alive", "playback", link.PlaybackID, "stream", streamName, "why", failed.Reason)
+			return NotOffered
+		case errors.Is(err, transcode.ErrSuperseded):
+			return service.heldBack(ctx, err)
+		default:
+			return WaitAgain
+		}
 	}
 	var failed transcode.FailedError
 	switch {
@@ -282,7 +377,7 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 		})
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
-		why, storeHash := service.whyFailed(ctx, link)
+		why, storeHash := service.whyFailed(ctx, link, stream)
 		if storeHash != "" {
 			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckStore, storeSlow)
 			if errors.Is(escErr, Ended) {
@@ -325,10 +420,9 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 		}
 		return service.end(ctx, link, why, causeOf(why))
 	case transcode.IsStoreError(err):
-		hash := link.Plan.Streams[link.Plan.activeStream()].Hash
 		return service.waitOut(ctx, link, streamName, ask, storeKeptFailing, bottleneckStore, false, func() {
 			slog.Error("a conversion stopped: the made location kept failing")
-			service.noteSlowEnd(ctx, hash, "store")
+			service.noteSlowEnd(ctx, stream.Hash, "store")
 		})
 	case errors.Is(err, transcode.ErrSuperseded): // The viewer seeked on: the player asks again where it landed.
 		return service.heldBack(ctx, err)
@@ -362,7 +456,7 @@ func (service *Service) heldBack(ctx context.Context, err error) error {
 // film changed or went, else its conversion stopped. storeHash is the spec hash
 // when the playback's own job ended because the made location failed or could
 // not keep up, so the next Play answers cannot-convert-now.
-func (service *Service) whyFailed(ctx context.Context, link Link) (Refusal, string) {
+func (service *Service) whyFailed(ctx context.Context, link Link, stream PlanStream) (Refusal, string) {
 	state, err := collection.CopyState(ctx, service.Pool, link.Plan.CopyID, link.Plan.Token)
 	switch {
 	case err != nil:
@@ -375,10 +469,15 @@ func (service *Service) whyFailed(ctx context.Context, link Link) (Refusal, stri
 	if service.Making == nil {
 		return ConversionStopped, ""
 	}
-	stream := link.Plan.Streams[link.Plan.activeStream()]
 	hashes := []string{stream.Hash}
 	if stream.Fallback != nil && stream.Fallback.Hash != "" {
 		hashes = append(hashes, stream.Fallback.Hash)
+	}
+	if video, ok := primaryVideoStream(link.Plan); ok && video.Hash != "" && video.Hash != stream.Hash {
+		hashes = append(hashes, video.Hash)
+		if video.Fallback != nil && video.Fallback.Hash != "" {
+			hashes = append(hashes, video.Fallback.Hash)
+		}
 	}
 	if hash, ok := service.Making.StoreCaused(ctx, link.PlaybackID, hashes...); ok {
 		return ConversionStopped, hash
@@ -423,15 +522,21 @@ type streamCut struct {
 // re-encoded stream is cut on the fixed grid over its length, which no index
 // can change.
 func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (streamCut, error) {
-	if stream.Reencoded {
+	if stream.Reencoded || (stream.Spec.AudioOnly && stream.IndexDigest == "") {
 		// The output's own start is where the film's picture starts, as a copy's
 		// is its first keyframe: the plan's stream start and its grid agree.
 		return streamCut{layout: spec.EncodedLayout(stream.LengthMs * ticksPerMs), firstKeyframe: stream.StreamStartMs * ticksPerMs}, nil
 	}
+	allowDropped := stream.Fallback != nil
+	if stream.Spec.AudioOnly {
+		if video, ok := link.Plan.Streams[videoStream]; ok && video.Fallback != nil {
+			allowDropped = true
+		}
+	}
 	var cut streamCut
 	var known bool
 	err := service.readAgain(ctx, func() (err error) {
-		cut, known, err = service.index(ctx, stream)
+		cut, known, err = service.index(ctx, stream, allowDropped)
 		return err
 	})
 	if err != nil {
@@ -445,14 +550,15 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 }
 
 // index cuts the stream from the index it was planned on: the version's, or,
-// once a job found it wrong, the same index set aside, when the stream has a
-// fallback to go on with. known is false when neither is that index.
-func (service *Service) index(ctx context.Context, stream PlanStream) (cut streamCut, known bool, err error) {
+// once a job found it wrong, the same index set aside, when the stream (or its
+// paired video stream) has a fallback to go on with. known is false when
+// neither is that index.
+func (service *Service) index(ctx context.Context, stream PlanStream, allowDropped bool) (cut streamCut, known bool, err error) {
 	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, stream.ReadingID)
 	if err != nil {
 		return streamCut{}, false, err
 	}
-	if len(keyframes) == 0 && stream.Fallback != nil {
+	if len(keyframes) == 0 && allowDropped {
 		cut.fellBack = true
 		keyframes, end, err = collection.DroppedKeyframeIndex(ctx, service.Pool, stream.ReadingID)
 		if err != nil {

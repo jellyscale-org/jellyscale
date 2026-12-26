@@ -7,6 +7,9 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
 )
 
 // Rendition kinds stored in transcode_jobs.kind.
@@ -230,6 +233,54 @@ func (s Spec) audioOnlyCost() float64 {
 		return AudioCopyCost
 	}
 	return AudioEncodeCost + s.audioEncodeCost()
+}
+
+// BCP47Language maps a stored ISO 639-3 (or BCP 47) language code to a
+// canonical RFC 5646 BCP 47 tag for HLS EXT-X-MEDIA LANGUAGE attributes,
+// preserving script/region subtags (e.g. por-BR -> pt-BR) and falling back to
+// "und" when empty or unknown.
+func BCP47Language(code string) string {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" || strings.EqualFold(trimmed, "und") {
+		return "und"
+	}
+	parts := strings.Split(trimmed, "-")
+	if len(parts) > 3 {
+		return "und"
+	}
+	if len(parts[0]) != 2 && len(parts[0]) != 3 {
+		return "und"
+	}
+	tag, err := language.Parse(trimmed)
+	if err != nil || len(tag.Extensions()) > 0 {
+		return "und"
+	}
+	base, confidence := tag.Base()
+	if confidence != language.Exact || base.String() == "und" {
+		return "und"
+	}
+	out := base.String()
+	if script, conf := tag.Script(); conf == language.Exact {
+		out += "-" + script.String()
+	}
+	if region, conf := tag.Region(); conf == language.Exact {
+		out += "-" + region.String()
+	}
+	return out
+}
+
+// LanguageDisplayName returns the English display name for a stored language
+// code (for example "eng" -> "English"), or "" when unknown or undetermined.
+func LanguageDisplayName(code string) string {
+	tagStr := BCP47Language(code)
+	if tagStr == "und" {
+		return ""
+	}
+	tag, err := language.Parse(tagStr)
+	if err != nil {
+		return ""
+	}
+	return display.English.Languages().Name(tag)
 }
 
 func (s Spec) audioOnlyPrice() (memory, scratch int64, err error) {

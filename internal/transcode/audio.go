@@ -40,19 +40,22 @@ var ErrAudioCopyMisaligned = errors.New("copied audio is not aligned with the vi
 // boundary layout and timeline origin pinned in the audio job's spec.
 var ErrAudioLayoutMismatch = errors.New("audio layout does not match the job spec")
 
-// audioStartAndRate probes the first packet presentation timestamp (in seconds)
-// and sample rate of audio stream index.
-func audioStartAndRate(ctx context.Context, input string, index int, before ...string) (start float64, sampleRate int, err error) {
+// audioStartAndRate probes the first packet presentation timestamp (in seconds),
+// sample rate, and container format name of audio stream index.
+func audioStartAndRate(ctx context.Context, input string, index int, before ...string) (start float64, sampleRate int, formatName string, err error) {
 	out, err := ffprobe(ctx, slices.Concat(before, []string{
 		"-select_streams", strconv.Itoa(index),
 		"-read_intervals", "%+#1",
-		"-show_entries", "stream=sample_rate:packet=pts_time",
+		"-show_entries", "format=format_name:stream=sample_rate:packet=pts_time",
 		"-of", "json", input,
 	})...)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, "", err
 	}
 	var parsed struct {
+		Format struct {
+			FormatName string `json:"format_name"`
+		} `json:"format"`
 		Streams []struct {
 			SampleRate string `json:"sample_rate"`
 		} `json:"streams"`
@@ -61,19 +64,19 @@ func audioStartAndRate(ctx context.Context, input string, index int, before ...s
 		} `json:"packets"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		return 0, 0, fmt.Errorf("reading audio start time: %w", err)
+		return 0, 0, "", fmt.Errorf("reading audio start time: %w", err)
 	}
 	if len(parsed.Packets) == 0 {
-		return 0, 0, fmt.Errorf("audio stream %d has no packets", index)
+		return 0, 0, "", fmt.Errorf("audio stream %d has no packets", index)
 	}
 	start, err = strconv.ParseFloat(parsed.Packets[0].PTS, 64)
 	if err != nil {
-		return 0, 0, fmt.Errorf("parsing audio start time %q: %w", parsed.Packets[0].PTS, err)
+		return 0, 0, "", fmt.Errorf("parsing audio start time %q: %w", parsed.Packets[0].PTS, err)
 	}
 	if len(parsed.Streams) > 0 && parsed.Streams[0].SampleRate != "" {
 		sampleRate, _ = strconv.Atoi(parsed.Streams[0].SampleRate)
 	}
-	return start, sampleRate, nil
+	return start, sampleRate, parsed.Format.FormatName, nil
 }
 
 // audioRestartPlan computes the seek position, warm-up first_pts anchor, and
@@ -95,7 +98,9 @@ func audioRestartPlan(base, videoStart float64, frameSamples, seekShift int64, c
 
 // truncatedAudioStderr reports whether ffmpeg stderr indicates the source
 // container ended prematurely or hit a read error even when ffmpeg exited 0
-// after apad padded the tail with silence.
+// after apad padded the tail with silence. A single damaged frame in a complete
+// file (which logs "invalid data found when processing input") is not treated
+// as truncation.
 func truncatedAudioStderr(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	for _, marker := range []string{
@@ -105,7 +110,6 @@ func truncatedAudioStderr(stderr string) bool {
 		"partial file",
 		"input/output error",
 		"end of file",
-		"invalid data found when processing input",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -164,11 +168,13 @@ func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout 
 			return nil, err
 		}
 	}
+	var formatName string
 	if copied {
-		audioStart, sampleRate, err := audioStartAndRate(ctx, input, spec.AudioIndex, confined...)
+		audioStart, sampleRate, fmtName, err := audioStartAndRate(ctx, input, spec.AudioIndex, confined...)
 		if err != nil {
 			return nil, err
 		}
+		formatName = fmtName
 		if !playback.AudioCopyAligned(audioStart, videoStart, spec.AudioCopy, sampleRate) {
 			return nil, fmt.Errorf("%w: audio starts at %.3fs, video starts at %.3fs (%s @ %dHz)", ErrAudioCopyMisaligned, audioStart, videoStart, spec.AudioCopy, sampleRate)
 		}
@@ -213,8 +219,16 @@ func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout 
 	} else {
 		args = append(args, audioEncodeArgs(spec)...)
 	}
+	var bsf []string
 	if drop != "" {
-		args = append(args, "-bsf:a", drop)
+		bsf = append(bsf, drop)
+	}
+	if copied && strings.EqualFold(spec.AudioCopy, "aac") && strings.Contains(strings.ToLower(formatName), "mpegts") {
+		// MPEG-TS carries ADTS-framed AAC; fMP4 requires AudioSpecificConfig.
+		bsf = append(bsf, "aac_adtstoasc")
+	}
+	if len(bsf) > 0 {
+		args = append(args, "-bsf:a", strings.Join(bsf, ","))
 	}
 	args = append(args,
 		"-output_ts_offset", strconv.Itoa(tsOffset),

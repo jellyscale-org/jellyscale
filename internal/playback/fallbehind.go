@@ -83,6 +83,10 @@ const (
 //   - no earlier report found the film spent, or less than a piece was lost since
 //     one did: a dip that recovers is not an end.
 func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byte, positionMs, lastPosition int64, paused bool, now time.Time, row *span) (madeSample, bool) {
+	return service.fallBehindForAudio(ctx, tx, rawPlan, "", "", positionMs, lastPosition, paused, now, row)
+}
+
+func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPlan []byte, activeTrackID, activeRendID string, positionMs, lastPosition int64, paused bool, now time.Time, row *span) (madeSample, bool) {
 	var plan Plan
 	if json.Unmarshal(rawPlan, &plan) != nil {
 		return madeSample{}, false
@@ -128,9 +132,39 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		return int64(segment) * spec.SegmentSeconds * 1000
 	}
 	sample := madeSample{valid: true, hash: stream.Hash, version: stream.OutputVersion, item: stream.Spec.Item, madeMs: atMs(end), at: now, stepped: stepped}
+	// Dual-frontier check for separate video and audio: judge against the
+	// trailing unfinished rendition so a stalled audio job is detected too.
+	audioDone := true
+	if plan.SeparateAudio {
+		member, found := findPlanAudioMember(plan, activeTrackID, activeRendID)
+		if !found {
+			member, found = defaultPlanAudioMember(plan)
+		}
+		if found {
+			if audioStream, ok := plan.Streams[member.Stream]; ok && audioStream.Hash != "" {
+				audioEnd, audioCovered, audioStepped, err := service.Making.MadeRunIn(ctx, tx, audioStream.Hash, from)
+				if err != nil {
+					slog.Warn("reading an audio stream's made pieces failed; judging video frontier only", "error", err)
+				} else {
+					if !audioCovered {
+						audioEnd = from
+					}
+					audioDone = layout.Count() > 0 && audioEnd >= layout.Count()
+					if !audioDone {
+						audioMadeMs := atMs(audioEnd)
+						if audioMadeMs < sample.madeMs {
+							sample.madeMs = audioMadeMs
+							sample.hash = audioStream.Hash
+						}
+						sample.stepped = sample.stepped || audioStepped
+					}
+				}
+			}
+		}
+	}
 	sample.aheadMs = max(sample.madeMs-position, 0)
-	// A film already made to its last segment can never fall behind.
-	if layout.Count() > 0 && end >= layout.Count() {
+	// A film already made to its last segment on every active stream can never fall behind.
+	if layout.Count() > 0 && end >= layout.Count() && audioDone {
 		return sample, false
 	}
 	if sample.starts(row, paused, distance(positionMs, lastPosition)) {

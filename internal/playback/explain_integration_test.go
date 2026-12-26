@@ -114,8 +114,9 @@ func TestDryRunShowsTheSoundConvertedForADeviceThatCannotPlayIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &Delivery{VersionID: versions[0].ID, Way: "audio-conversion", Ranked: "picture-copied", Why: []string{"sound-not-played", "fewer-channels"},
-		Picture: DeliveredPicture{Sent: "as-it-is", Codec: "h264", Width: 1920, Height: 1080, Shown: "sdr"},
-		Sound:   DeliveredSound{Sent: "converted", Codec: "aac", Channels: 2, From: "dts 8ch"}}
+		Picture:     DeliveredPicture{Sent: "as-it-is", Codec: "h264", Width: 1920, Height: 1080, Shown: "sdr"},
+		Sound:       DeliveredSound{Sent: "converted", Codec: "aac", Channels: 2, From: "dts 8ch"},
+		AudioLayout: "combined", CombinedReason: "not-declared"}
 	if got.Refused != "" || !reflect.DeepEqual(got.Delivery, want) {
 		t.Errorf("the browser is answered %q and %+v; want %+v", got.Refused, got.Delivery, want)
 	}

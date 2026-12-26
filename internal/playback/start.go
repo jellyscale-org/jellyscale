@@ -116,24 +116,33 @@ type PictureSent struct {
 
 // TrackSent is how one track of the version reaches the player.
 type TrackSent struct {
-	TrackID   string
-	Delivery  string // in-file, in-stream, webvtt or unavailable.
-	FileOrder *int   // Its place among the file's tracks of its kind; nil for one beside the film.
-	Reason    string // Why it is unavailable.
+	TrackID        string              // Public track identity.
+	Delivery       string              // in-file, in-stream, separate-stream, webvtt, bitmap-cues or unavailable.
+	FileOrder      *int                // Its place among the file's tracks of its kind; nil for one beside the film.
+	Reason         string              // Why it is unavailable.
+	HLSRenditionID string              // Primary STABLE-RENDITION-ID for separate-stream audio.
+	HLSRenditions  []AudioHLSRendition // All playable EXT-X-MEDIA entries across codec groups.
+	GroupID        string              // Primary EXT-X-MEDIA GROUP-ID.
+	Name           string              // Display name matching EXT-X-MEDIA NAME.
+	Codec          string              // Audio codec in the primary group.
+	Channels       int                 // Audio channels in the primary group.
+	Switch         string              // in-session or new-play for separate-audio-aware clients.
 }
 
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
 const (
-	avPlanRevision         = 2
-	webVTTPlanRevision     = 3  // Adds a separately served WebVTT track.
-	hdrPlanRevision        = 4  // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
-	hdrAboveHDPlanRevision = 5  // Adds above-1080p 10-bit HDR live-grid re-encode specs.
-	preparedPlanRevision   = 6  // Adds prepared 10-bit HDR re-encode specs.
-	besidePlanRevision     = 7  // Adds a WebVTT track read from a subtitle file beside the film.
-	derivedPlanRevision    = 8  // Adds a WebVTT track recognised from an image subtitle of the film.
-	bitmapPlanRevision     = 9  // Adds image subtitles of the film served as bitmap cues.
-	planRevision           = 10 // Adds mid-playback escalation stream switching via activeStream.
+	avPlanRevision            = 2
+	webVTTPlanRevision        = 3  // Adds a separately served WebVTT track.
+	hdrPlanRevision           = 4  // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
+	hdrAboveHDPlanRevision    = 5  // Adds above-1080p 10-bit HDR live-grid re-encode specs.
+	preparedPlanRevision      = 6  // Adds prepared 10-bit HDR re-encode specs.
+	besidePlanRevision        = 7  // Adds a WebVTT track read from a subtitle file beside the film.
+	derivedPlanRevision       = 8  // Adds a WebVTT track recognised from an image subtitle of the film.
+	bitmapPlanRevision        = 9  // Adds image subtitles of the film served as bitmap cues.
+	escalationPlanRevision    = 10 // Adds mid-playback escalation stream switching via activeStream.
+	separateAudioPlanRevision = 11 // Adds separate video and audio HLS streams and codec groups.
+	planRevision              = separateAudioPlanRevision
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -170,15 +179,23 @@ type Plan struct {
 	// disclosure and getPlaybackDelivery report Play's exact schema without
 	// reconstructing it from other fields.
 	PlannedHow *How `json:"how,omitempty"`
-	// ActiveStream names the current rendition stream in Streams (default "p").
-	// Escalation appends a new stream name (for example "p1") rather than
-	// overwriting "p", so different encoders are never spliced inside one
-	// rendition.
+	// ActiveStream names the current rendition stream in Streams (default "p",
+	// or "v" for separate video and audio). Escalation appends a new stream
+	// name (for example "p1") rather than overwriting "p", so different
+	// encoders are never spliced inside one rendition.
 	ActiveStream string `json:"activeStream,omitempty"`
 	// Escalation captures the initial Play request's device statement and
 	// explicit locks so any api or stream replica can evaluate sustainable
 	// alternatives mid-playback using Play's own candidate ranking logic.
 	Escalation *EscalationContext `json:"escalation,omitempty"`
+	// SeparateAudio is true when Streams holds separate video (v) and audio
+	// (a<n>) streams described by AudioGroups.
+	SeparateAudio bool `json:"separateAudio,omitempty"`
+	// AudioGroups describes the EXT-X-MEDIA groups and #EXT-X-STREAM-INF lines
+	// of a separate-audio multivariant playlist.
+	AudioGroups []PlanAudioGroup `json:"audioGroups,omitempty"`
+	// CombinedReason explains why an HLS playback stayed combined (muxed).
+	CombinedReason string `json:"combinedReason,omitempty"`
 }
 
 // EscalationContext stores the device statement and explicit viewer locks from
@@ -197,6 +214,9 @@ type EscalationContext struct {
 func (plan Plan) activeStream() string {
 	if plan.ActiveStream != "" {
 		return plan.ActiveStream
+	}
+	if plan.SeparateAudio {
+		return videoStream
 	}
 	return pictureStream
 }
@@ -1551,6 +1571,30 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			return Started{}, "", false, CannotConvertNow
 		}
 	}
+	if each.conversion != nil {
+		target := each.conversion
+		if target.onDemand != nil {
+			target = target.onDemand
+		}
+		if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, target, request.MaxBitrate); sep != nil {
+			target.separate = sep
+			target.combinedReason = ""
+		} else {
+			target.separate = nil
+			target.combinedReason = reason
+		}
+		if target != each.conversion && each.conversion.separate == nil {
+			// Also populate the live fallback's separate plan in case on-demand
+			// prepared cannot be held and falls back to live.
+			if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, each.conversion, request.MaxBitrate); sep != nil {
+				each.conversion.separate = sep
+				each.conversion.combinedReason = ""
+			} else {
+				each.conversion.separate = nil
+				each.conversion.combinedReason = reason
+			}
+		}
+	}
 	playbackID := uuid.NewString()
 	secret, hash, err := newSecret()
 	if err != nil {
@@ -1686,10 +1730,46 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	started.Delivery, started.MimeType = "hls", "application/vnd.apple.mpegurl"
 	started.StreamStartMs = &converted.streamStartMs
 	started.Sound, started.Why = converted.sound, converted.why
-	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+	if converted.separate != nil {
+		started.SelectedAudioTrackID = converted.soundID
+		started.Audio, started.Subtitles = tracksSeparate(chosen.version, chosen.picks, converted.separate.trackEntries)
+	} else {
+		started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+		if request.Device.SeparateAudio() {
+			for i := range started.Audio {
+				if started.Audio[i].Delivery == "unavailable" {
+					started.Audio[i].Switch = "new-play"
+				}
+			}
+		}
+	}
 	markCues(started.Subtitles, chosen.bitmap)
 	started.Rendition = renditionOfStarted(started)
 	return started
+}
+
+// tracksSeparate lists every track of a separate-AV converted playback.
+func tracksSeparate(version collection.Version, picks trackPicks, entries map[string]TrackSent) (audio, subtitles []TrackSent) {
+	audio, subtitles = []TrackSent{}, []TrackSent{}
+	for _, track := range version.Tracks {
+		if track.Kind == "audio" {
+			if sent, ok := entries[track.ID]; ok {
+				audio = append(audio, sent)
+			} else {
+				audio = append(audio, TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"})
+			}
+			continue
+		}
+		sent := TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
+		if track.ID == picks.subtitle.ID {
+			sent.Delivery, sent.Reason = "webvtt", ""
+		}
+		subtitles = append(subtitles, sent)
+	}
+	if picks.subtitle.Derived {
+		subtitles = append(subtitles, derivedSent(picks.subtitle))
+	}
+	return audio, subtitles
 }
 
 // pictureSent is the picture the player receives from the chosen version: the
@@ -1802,13 +1882,29 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
-	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
-		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
-		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
 	planned := HowOf(started)
 	plan.PlannedHow = &planned
 	plan.Reencoded = converted.reencoded
 	plan.BoundedFallback = converted.boundedFallback
+	if converted.separate != nil {
+		plan.Revision = max(plan.Revision, separateAudioPlanRevision)
+		plan.SeparateAudio = true
+		plan.AudioGroups = converted.separate.groups
+		plan.Streams = make(map[string]PlanStream, len(converted.separate.streams))
+		for name, ps := range converted.separate.streams {
+			if name == videoStream {
+				ps.Admitted = converted.separate.videoAdmitted
+			} else if name == converted.separate.selectedStream {
+				ps.Admitted = converted.separate.audioAdmitted
+			}
+			plan.Streams[name] = ps
+		}
+		return plan
+	}
+	plan.CombinedReason = converted.combinedReason
+	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
+		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
+		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
 	if converted.fallback != nil {
 		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash(), Source: chosen.copy.Reading.Picture}
 	}

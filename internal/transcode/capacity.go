@@ -337,6 +337,10 @@ type capJob struct {
 	Share bool
 	// Watched: a viewer other than the asker is watching the job's spec.
 	Watched bool
+	// Watchers lists every live, non-stopped play_session_id watching the
+	// job's spec so claim-time replacement waivers can tell whether only the
+	// replaced or replacing playback watches it.
+	Watchers []string
 	// Memory and Scratch are what the job holds in bytes (Spec.Price).
 	Memory, Scratch int64
 	// Decode is the source profile the worker may decode on the GPU. GPUCost
@@ -477,7 +481,9 @@ func readCapacity(ctx context.Context, q interface {
 	reserve := orDefault(c.Reserve, reserveTimeout)
 	rows, err := q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
 			(owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4)
-				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND spec_hash = $9))
+				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND spec_hash = $9)
+						OR EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = transcode_jobs.spec_hash AND NOT v.stopped
+							AND v.last_seen_at > now() - make_interval(secs => $5) AND v.play_session_id = $8))
 					AND NOT EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 						AND w.last_seen_at > now() - make_interval(secs => $5) AND w.play_session_id <> $8))),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, spec,
@@ -486,7 +492,9 @@ func readCapacity(ctx context.Context, q interface {
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6 AND ($8 = '' OR w.play_session_id <> $8)),
 			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare, shared, admitted, kind,
 			owner, COALESCE(replaces, ''),
-			COALESCE((SELECT v.user_id::text || ':' || v.device_id FROM transcode_viewers v WHERE v.play_session_id = transcode_jobs.owner ORDER BY v.last_seen_at DESC LIMIT 1), '')
+			COALESCE((SELECT v.user_id::text || ':' || v.device_id FROM transcode_viewers v WHERE v.play_session_id = transcode_jobs.owner ORDER BY v.last_seen_at DESC LIMIT 1), ''),
+			COALESCE((SELECT array_agg(DISTINCT w.play_session_id) FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
+				AND w.last_seen_at > now() - make_interval(secs => $5)), '{}')
 		FROM transcode_jobs WHERE output_version = $1
 			AND kind = ANY($10)
 			AND `+liveJobSQL("", "$2", "$7")+`
@@ -501,7 +509,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey, &job.Watchers); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -838,17 +846,29 @@ func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
 	return l.checkRoomWith(worker, r, job, true)
 }
 
-// sameViewerAudio reports whether running is an independent audio job belonging
-// to the same viewer as queued, so a replacement video waiver at claim ignores
-// it just as admission's viewerJobs filter does.
+// sameViewerAudio reports whether running is an independent audio job watched
+// only by the same viewer or replaced playback as queued, so a replacement
+// waiver at claim ignores it just as admission's viewerJobs filter does.
+// Non-replacement audio jobs (such as brief concurrent two-audio overlap during
+// an in-session switch) never waive or cancel the playback's other audio track.
 func sameViewerAudio(running, queued capJob) bool {
-	if !running.Audio {
+	if !running.Audio || (queued.Audio && queued.Replaces == "") {
 		return false
 	}
-	if running.Owner != "" && (running.Owner == queued.Owner || (queued.Replaces != "" && running.Owner == queued.Replaces)) {
+	owned := running.Owner != "" && (running.Owner == queued.Owner || (queued.Replaces != "" && running.Owner == queued.Replaces))
+	sameKey := running.ViewerKey != "" && running.ViewerKey == queued.ViewerKey
+	if !owned && !sameKey {
+		return false
+	}
+	if len(running.Watchers) > 0 {
+		for _, watcher := range running.Watchers {
+			if watcher != queued.Owner && (queued.Replaces == "" || watcher != queued.Replaces) {
+				return false
+			}
+		}
 		return true
 	}
-	return running.ViewerKey != "" && running.ViewerKey == queued.ViewerKey
+	return !running.Watched
 }
 
 func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver bool) fitCheck {
