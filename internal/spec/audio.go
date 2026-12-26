@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -36,21 +37,79 @@ type AudioParams struct {
 	MaxAudioChannels int
 	AudioEncode      string
 	AudioChannels    int
+	// LengthMs is the planned picture length in milliseconds for a regular
+	// re-encode layout (matching Spec.LengthMs). When zero and CopyLayout is
+	// false, NewAudioSpec derives it from source.Ticks().
+	LengthMs int64
+	// CopyLayout requests the source's copied-video keyframe layout
+	// (source.Layout(true)) and anchors OriginTicks to source.Keyframes[0] when
+	// OriginTicks is nil. When false, NewAudioSpec uses AudioEncodedLayout.
+	CopyLayout bool
+	// OriginTicks optionally pins the timeline origin (in 100 ns ticks from the
+	// source clock, including an explicit 0). Nil leaves the origin unpinned so
+	// workers probe the source's first video frame for regular layouts. When
+	// CopyLayout is true and OriginTicks is non-nil, it must match
+	// source.Keyframes[0].
+	OriginTicks *int64
+}
+
+// AudioEncodedLayout returns the regular re-encode segment layout derived from
+// lengthMs (when positive) or source.Ticks(). Both NewAudioSpec and workers
+// call this helper so they cannot disagree on segment boundaries.
+func AudioEncodedLayout(lengthMs int64, source Source) Layout {
+	if lengthMs > 0 {
+		return EncodedLayout(lengthMs * ticksPerMs)
+	}
+	if source.Ticks() > 0 {
+		return EncodedLayout(source.Ticks())
+	}
+	return Layout{}
 }
 
 // NewAudioSpec turns validated audio parameters into an independent audio-only
-// Spec whose identity depends only on its own audio output facts.
+// Spec whose identity depends only on its own audio output facts and effective
+// segment boundary layout.
 func NewAudioSpec(item string, p AudioParams, source Source) (Spec, error) {
 	stream, ok := source.audio(p.AudioIndex)
 	if !ok {
 		return Spec{}, fmt.Errorf("source has no audio stream %d", p.AudioIndex)
 	}
+	var audioLayout string
+	var originTicks *int64
+	var lengthMs int64
+	if p.CopyLayout {
+		layout, ok := source.copyLayout()
+		if !ok {
+			return Spec{}, errors.New("source has no usable keyframe layout for audio")
+		}
+		origin := source.Keyframes[0]
+		if p.OriginTicks != nil && *p.OriginTicks != origin {
+			return Spec{}, fmt.Errorf("audio origin %d does not match first keyframe %d", *p.OriginTicks, origin)
+		}
+		audioLayout = layout.Fingerprint()
+		originTicks = &origin
+	} else {
+		lengthMs = p.LengthMs
+		if lengthMs <= 0 && source.Ticks() > 0 {
+			lengthMs = source.Ticks() / ticksPerMs
+		}
+		if lengthMs > 0 {
+			audioLayout = AudioEncodedLayout(lengthMs, source).Fingerprint()
+		}
+		if p.OriginTicks != nil {
+			origin := *p.OriginTicks
+			originTicks = &origin
+		}
+	}
 	out := Spec{
-		Item:       strings.ReplaceAll(strings.ToLower(item), "-", ""),
-		Source:     p.SourceID,
-		ETag:       source.ETag,
-		AudioIndex: p.AudioIndex,
-		AudioOnly:  true,
+		Item:             strings.ReplaceAll(strings.ToLower(item), "-", ""),
+		Source:           p.SourceID,
+		ETag:             source.ETag,
+		AudioIndex:       p.AudioIndex,
+		LengthMs:         lengthMs,
+		AudioOnly:        true,
+		AudioLayout:      audioLayout,
+		AudioOriginTicks: originTicks,
 	}
 	copyCap := int64(Unlimited)
 	if p.AudioBitrate > 0 {
@@ -132,8 +191,19 @@ func (s Spec) audioCodec() (codec string, channels int) {
 	return codec, channels
 }
 
+// WithAudioLayout returns a copy of s pinned to the given effective segment
+// boundary layout fingerprint and explicit timeline origin (in 100 ns ticks
+// from the source clock, including 0).
+func (s Spec) WithAudioLayout(layout Layout, originTicks int64) Spec {
+	origin := originTicks
+	s.AudioLayout = layout.Fingerprint()
+	s.AudioOriginTicks = &origin
+	return s
+}
+
 // audioHash derives an independent audio rendition's identity solely from its
-// own output facts and per-kind compatibility version, ignoring item, video,
+// own output facts, effective segment boundary layout, optional explicit
+// timeline origin, and per-kind compatibility version, ignoring item, video,
 // and subtitle fields.
 func (s Spec) audioHash() string {
 	var text string
@@ -144,6 +214,12 @@ func (s Spec) audioHash() string {
 		codec, channels := s.audioCodec()
 		text = fmt.Sprintf("av%d|audio|%s|%s|a%d|seg%d|aenc%s%d|ab%d",
 			AudioOutputVersion, s.Source, s.ETag, s.AudioIndex, SegmentSeconds, codec, channels, s.AudioBitrate)
+	}
+	if s.AudioLayout != "" {
+		text += "|layout" + s.AudioLayout
+	}
+	if s.AudioOriginTicks != nil {
+		text += "|orig" + strconv.FormatInt(*s.AudioOriginTicks, 10)
 	}
 	sum := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", sum[:16])

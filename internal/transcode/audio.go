@@ -35,6 +35,11 @@ const (
 // as an independent rendition without re-encoding away fidelity.
 var ErrAudioCopyMisaligned = errors.New("copied audio is not aligned with the video start")
 
+// ErrAudioLayoutMismatch reports that neither the source's regular grid, its
+// active keyframe index, nor its dropped keyframe index matches the effective
+// boundary layout and timeline origin pinned in the audio job's spec.
+var ErrAudioLayoutMismatch = errors.New("audio layout does not match the job spec")
+
 // audioStartAndRate probes the first packet presentation timestamp (in seconds)
 // and sample rate of audio stream index.
 func audioStartAndRate(ctx context.Context, input string, index int, before ...string) (start float64, sampleRate int, err error) {
@@ -228,6 +233,48 @@ type audioRunResult struct {
 	ffmpegErr   error
 }
 
+// resolveAudioLayout returns the effective segment boundary layout for spec.
+// When spec pins AudioLayout, the worker accepts only a layout whose
+// fingerprint matches it—checking the regular re-encode grid first, then
+// active copied-video keyframes, then dropped keyframes (so a copy-to-recode
+// fallback keeps cutting on its planned boundaries)—and rejects any mismatch
+// rather than writing segments onto the wrong grid. Copy layouts additionally
+// require a non-nil AudioOriginTicks matching keyframes[0].
+func (w *Worker) resolveAudioLayout(ctx context.Context, sourceID string, spec playback.Spec, film playback.Source) (playback.Layout, error) {
+	regular := playback.AudioEncodedLayout(spec.LengthMs, film)
+	if spec.AudioLayout == "" {
+		return regular, nil
+	}
+	if fp := regular.Fingerprint(); fp != "" && fp == spec.AudioLayout {
+		return regular, nil
+	}
+	matchesCopy := func(keyframes []int64, videoEnd int64) (playback.Layout, bool) {
+		if len(keyframes) == 0 || spec.AudioOriginTicks == nil {
+			return playback.Layout{}, false
+		}
+		l, ok := playback.CopyLayout(keyframes, videoEnd-keyframes[0])
+		if !ok || l.Fingerprint() != spec.AudioLayout || keyframes[0] != *spec.AudioOriginTicks {
+			return playback.Layout{}, false
+		}
+		return l, true
+	}
+	keyframes, videoEnd, err := w.Sources.Keyframes(ctx, sourceID)
+	if err != nil {
+		return playback.Layout{}, fromPool(err)
+	}
+	if l, ok := matchesCopy(keyframes, videoEnd); ok {
+		return l, nil
+	}
+	dropped, droppedEnd, err := w.Sources.DroppedKeyframes(ctx, sourceID)
+	if err != nil {
+		return playback.Layout{}, fromPool(err)
+	}
+	if l, ok := matchesCopy(dropped, droppedEnd); ok {
+		return l, nil
+	}
+	return playback.Layout{}, fmt.Errorf("%w: %s", ErrAudioLayoutMismatch, spec.AudioLayout)
+}
+
 // encodeAudio produces an independent audio-only rendition aligned to the
 // video's deterministic start and shared Layout boundaries.
 func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
@@ -239,10 +286,10 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 		return errors.New("the source file has changed or is gone")
 	}
 	film := playback.Source{RunTimeTicks: source.RunTimeTicks, Streams: source.Streams}
-	if job.Spec.LengthMs > 0 {
-		film.RunTimeTicks = job.Spec.LengthMs * (ticksPerSecond / 1000)
+	layout, err := w.resolveAudioLayout(ctx, source.ID, job.Spec, film)
+	if err != nil {
+		return err
 	}
-	layout := film.Layout(false)
 	if layout.Count() == 0 {
 		return errors.New("the source has no duration to lay out audio segments")
 	}
@@ -264,8 +311,10 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	}
 	defer closeInput()
 	confined := mediatool.Confined(input, mediatool.FilmFormats)
-	videoStart, _, err := filmStart(ctx, input, confined...)
-	if err != nil {
+	var videoStart float64
+	if job.Spec.AudioOriginTicks != nil {
+		videoStart = float64(*job.Spec.AudioOriginTicks) / ticksPerSecond
+	} else if videoStart, _, err = filmStart(ctx, input, confined...); err != nil {
 		return err
 	}
 	scratch, err := w.workFolder()
