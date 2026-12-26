@@ -11,19 +11,7 @@
   "streamStartMs": 42,
   "startMs": 12042,
   "selectedAudioTrackId": "a1b2c3d4-0002-4000-8000-000000000002.0",
-  "rendition": {
-    "id": "original",
-    "delivery": "hls",
-    "picture": {
-      "sent": "as-it-is",
-      "codec": "hevc",
-      "width": 3840,
-      "height": 2160,
-      "hdr": "hdr10",
-      "shown": "hdr10",
-      "rangePreservation": "full-preservation"
-    }
-  },
+  "renditionId": "original",
   "how": {
     "as": "converted",
     "picture": {
@@ -55,12 +43,6 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.eac3",
-      "groupId": "audio-eac3",
-      "name": "English",
-      "codec": "eac3",
-      "channels": 6,
-      "switch": "in-session",
       "hlsRenditions": [
         {
           "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.0.eac3",
@@ -83,12 +65,6 @@
       "delivery": "separate-stream",
       "fileOrder": null,
       "reason": null,
-      "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.1.eac3",
-      "groupId": "audio-eac3",
-      "name": "English (Director Commentary)",
-      "codec": "eac3",
-      "channels": 6,
-      "switch": "in-session",
       "hlsRenditions": [
         {
           "hlsRenditionId": "a1b2c3d4-0002-4000-8000-000000000002.1.eac3",
@@ -110,8 +86,7 @@
       "trackId": "a1b2c3d4-0002-4000-8000-000000000002.2",
       "delivery": "unavailable",
       "fileOrder": null,
-      "reason": "not-yet",
-      "switch": "new-play"
+      "reason": "not-yet"
     }
   ],
   "subtitles": [],

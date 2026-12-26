@@ -37,7 +37,7 @@ type picked struct {
 	How       struct {
 		Picture map[string]any `json:"picture"`
 	} `json:"how"`
-	Rendition map[string]any `json:"rendition"`
+	RenditionID string `json:"renditionId"`
 }
 
 // pick plays the request and ends the playback, so the next request starts with
@@ -153,8 +153,8 @@ func TestPlayChoosesTheVersionWithTheBestOriginalPicture(t *testing.T) {
 				}
 				same(t, what+": picture", got.How.Picture, each.picture)
 				same(t, what+": chosen", got.Chosen, `null`)
-				if got.Rendition["id"] != "original" {
-					t.Errorf("%s: rendition %v, want original", what, got.Rendition)
+				if got.RenditionID != "original" {
+					t.Errorf("%s: renditionId %q, want original", what, got.RenditionID)
 				}
 			}
 		})

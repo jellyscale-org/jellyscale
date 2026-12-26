@@ -3,6 +3,7 @@
 package playback_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 			} `json:"picture"`
 			Why []string `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	request := map[string]any{"titleId": titleID, "device": hdr10Only()}
 	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
@@ -75,7 +76,9 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 	if len(offered) == 0 {
 		t.Fatal("the title lists no rendition for the device")
 	}
-	same(t, "the rendition Play confirms", got.Rendition, asJSON(t, offered[0]))
+	if got.RenditionID != fmt.Sprint(offered[0]["id"]) {
+		t.Errorf("renditionId = %q, want %v", got.RenditionID, offered[0]["id"])
+	}
 	if listed, _ := offered[0]["picture"].(map[string]any); listed["sent"] != "as-it-is" || listed["rangePreservation"] != "base-layer-preservation" {
 		t.Errorf("the title lists the copy as %v, want it sent as it is with only its base layer kept", listed)
 	}

@@ -154,8 +154,6 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 		"unknown request fields, including any client-supplied account or ownership claim, are ignored",
 		"requiring no re-authentication, password or provider proof",
 		"shared storage so every replica resolves",
-		"Additive in v1",
-		"old clients never call it, and old servers answer it not-offered",
 	} {
 		if !strings.Contains(contract, phrase) {
 			t.Errorf("the contract does not state %q", phrase)

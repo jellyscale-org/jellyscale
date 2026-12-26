@@ -10,19 +10,7 @@
   "fileStartMs": 0,
   "streamStartMs": 42,
   "startMs": 300000,
-  "rendition": {
-    "id": "original",
-    "delivery": "hls",
-    "picture": {
-      "sent": "as-it-is",
-      "codec": "hevc",
-      "width": 3840,
-      "height": 2160,
-      "hdr": "hdr10",
-      "shown": "hdr10",
-      "rangePreservation": "full-preservation"
-    }
-  },
+  "renditionId": "original",
   "how": {
     "as": "converted",
     "picture": {

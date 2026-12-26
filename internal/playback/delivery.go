@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -37,7 +38,7 @@ type HowPicture struct {
 	Height            int    `json:"height"`
 	HDR               string `json:"hdr"`
 	Shown             string `json:"shown"`
-	RangePreservation string `json:"rangePreservation,omitempty"`
+	RangePreservation string `json:"rangePreservation"`
 	FilmCodec         string `json:"filmCodec,omitempty"`
 	FilmWidth         int    `json:"filmWidth,omitempty"`
 	FilmHeight        int    `json:"filmHeight,omitempty"`
@@ -60,9 +61,10 @@ type HowPart struct {
 // PlaybackDelivery is the playback's current delivered state and its monotonic
 // delivery revision (0 while delivery still matches Play's original plan).
 type PlaybackDelivery struct {
-	Revision             int    `json:"revision"`
-	SelectedAudioTrackID string `json:"selectedAudioTrackId,omitempty"`
-	How                  How    `json:"how"`
+	Revision             int     `json:"revision"`
+	VersionID            string  `json:"versionId"`
+	SelectedAudioTrackID *string `json:"selectedAudioTrackId"`
+	How                  How     `json:"how"`
 }
 
 // ReportNotice carries optional additive notices returned on a live playback's
@@ -402,13 +404,13 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var live bool
-	var because string
+	var because, versionID string
 	var planRaw, deliveredRaw []byte
 	var deliveredAudioTrack *string
 	var revision int
-	err := service.Pool.QueryRow(ctx, `SELECT `+liveSQL(3)+`, COALESCE(ended_because, ''), plan, delivered_how, delivery_revision, delivered_audio_track_id
+	err := service.Pool.QueryRow(ctx, `SELECT `+liveSQL(3)+`, COALESCE(ended_because, ''), version_id::text, plan, delivered_how, delivery_revision, delivered_audio_track_id
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid`,
-		playbackID, deviceID, service.silenceMs()).Scan(&live, &because, &planRaw, &deliveredRaw, &revision, &deliveredAudioTrack)
+		playbackID, deviceID, service.silenceMs()).Scan(&live, &because, &versionID, &planRaw, &deliveredRaw, &revision, &deliveredAudioTrack)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PlaybackDelivery{}, Ended
 	}
@@ -433,25 +435,62 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 	if current.Why == nil {
 		current.Why = []string{}
 	}
-	selectedAudio := ""
-	if deliveredAudioTrack != nil {
-		selectedAudio = *deliveredAudioTrack
-	} else if trackID, ok := defaultAudioTrackFromPlan(planRaw); ok {
-		selectedAudio = trackID
+	if current.Picture.RangePreservation == "" {
+		current.Picture.RangePreservation = unknownPreservation
 	}
-	return PlaybackDelivery{Revision: revision, SelectedAudioTrackID: selectedAudio, How: current}, nil
+	var selectedAudio *string
+	if deliveredAudioTrack != nil && *deliveredAudioTrack != "" {
+		id := *deliveredAudioTrack
+		selectedAudio = &id
+	} else if trackID, ok := selectedAudioTrackFromPlan(planRaw); ok {
+		selectedAudio = &trackID
+	} else if trackID, ok := service.soleAudioTrackFromReading(ctx, versionID); ok {
+		selectedAudio = &trackID
+	}
+	return PlaybackDelivery{Revision: revision, VersionID: versionID, SelectedAudioTrackID: selectedAudio, How: current}, nil
 }
 
-// applyReportedAudio resolves a client-reported audioTrackId / hlsRenditionId
-// against a separate-audio plan's playable AudioGroups and returns the updated
+// soleAudioTrackFromReading resolves a pre-upgrade playback row's active audio
+// track when its version contains exactly one in-file audio track.
+func (service *Service) soleAudioTrackFromReading(ctx context.Context, versionID string) (string, bool) {
+	if !idShape.MatchString(versionID) {
+		return "", false
+	}
+	var trackList string
+	var readingRaw []byte
+	if err := service.Pool.QueryRow(ctx, `SELECT COALESCE(track_list_id::text, ''), tracks FROM readings WHERE id = $1::uuid`, versionID).Scan(&trackList, &readingRaw); err != nil || trackList == "" || len(readingRaw) == 0 {
+		return "", false
+	}
+	var reading media.Reading
+	if json.Unmarshal(readingRaw, &reading) != nil {
+		return "", false
+	}
+	sole := -1
+	for i, track := range reading.Tracks {
+		if track.Kind != "audio" || track.Beside {
+			continue
+		}
+		if sole >= 0 {
+			return "", false
+		}
+		sole = i
+	}
+	if sole < 0 {
+		return "", false
+	}
+	return trackList + "." + strconv.Itoa(sole), true
+}
+
+// applyReportedAudio resolves a client-reported hlsRenditionId against a
+// separate-audio plan's playable AudioGroups and returns the updated
 // delivered_how JSON when the active audio rendition changed. Unknown values
 // return changed=false without error.
-func applyReportedAudio(planRaw, deliveredRaw []byte, prevTrack, prevRend, reqTrack, reqRend string) (trackID, rendID string, nextHow []byte, changed bool) {
+func applyReportedAudio(planRaw, deliveredRaw []byte, prevTrack, prevRend, reqRend string) (trackID, rendID string, nextHow []byte, changed bool) {
 	var plan Plan
 	if json.Unmarshal(planRaw, &plan) != nil || !plan.SeparateAudio {
 		return "", "", nil, false
 	}
-	member, found := findPlanAudioMember(plan, reqTrack, reqRend)
+	member, found := findPlanAudioMember(plan, "", reqRend)
 	if !found {
 		return "", "", nil, false
 	}
@@ -507,9 +546,15 @@ func defaultPlanAudioMember(plan Plan) (PlanAudioMember, bool) {
 	return PlanAudioMember{}, false
 }
 
-func defaultAudioTrackFromPlan(planRaw []byte) (string, bool) {
+func selectedAudioTrackFromPlan(planRaw []byte) (string, bool) {
 	var plan Plan
-	if json.Unmarshal(planRaw, &plan) != nil || !plan.SeparateAudio {
+	if json.Unmarshal(planRaw, &plan) != nil {
+		return "", false
+	}
+	if plan.SelectedAudioTrackID != "" {
+		return plan.SelectedAudioTrackID, true
+	}
+	if !plan.SeparateAudio {
 		return "", false
 	}
 	m, ok := defaultPlanAudioMember(plan)

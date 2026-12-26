@@ -10,22 +10,7 @@
   "fileStartMs": 0,
   "streamStartMs": 0,
   "startMs": 0,
-  "rendition": {
-    "id": "re-encoded-1920x1080",
-    "delivery": "hls",
-    "picture": {
-      "sent": "re-encoded",
-      "codec": "h264",
-      "width": 1920,
-      "height": 1080,
-      "hdr": "sdr",
-      "shown": "sdr",
-      "rangePreservation": "full-preservation",
-      "filmCodec": "hevc",
-      "filmWidth": 3840,
-      "filmHeight": 2160
-    }
-  },
+  "renditionId": "re-encoded-1920x1080",
   "how": {
     "as": "converted",
     "picture": {

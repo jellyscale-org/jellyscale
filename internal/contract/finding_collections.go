@@ -29,8 +29,11 @@ type personalCollectionSummaryAnswer struct {
 }
 
 type personalCollectionAnswer struct {
-	personalCollectionSummaryAnswer
-	Items []foundAnswer `json:"items"`
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	CreatedAt string        `json:"createdAt"`
+	UpdatedAt string        `json:"updatedAt"`
+	Items     []foundAnswer `json:"items"`
 }
 
 func collectionSummaryOf(col finding.PersonalCollectionSummary) personalCollectionSummaryAnswer {
@@ -49,8 +52,11 @@ func collectionOf(col finding.PersonalCollection) personalCollectionAnswer {
 		items[i] = foundOf(entry)
 	}
 	return personalCollectionAnswer{
-		personalCollectionSummaryAnswer: collectionSummaryOf(col.PersonalCollectionSummary),
-		Items:                           items,
+		ID:        col.ID,
+		Name:      col.Name,
+		CreatedAt: col.CreatedAt.UTC().Format(time.RFC3339Nano),
+		UpdatedAt: col.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		Items:     items,
 	}
 }
 

@@ -788,3 +788,70 @@ func TestFailedJobRetryRecordsFallback(t *testing.T) {
 		t.Errorf("retry delivery=%+v, want rev=1 re-encoded base-layer-preservation", got)
 	}
 }
+
+// Pre-upgrade rows lack plan.selectedAudioTrackId: getPlaybackDelivery derives
+// the track id when the version has a single in-file audio track and answers
+// null when multiple audio tracks make it ambiguous.
+func TestDeliverySelectedAudioTrackOnPreUpgradeRows(t *testing.T) {
+	ctx := context.Background()
+	env := newDisclosureEnv(t)
+
+	// Single audio track (seeded by startCopyPlayback).
+	picture := media.Picture{
+		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: spec.PQ, LengthMs: 600_000,
+	}
+	playbackID, _, _ := env.startCopyPlayback(t, "Single Audio Legacy", picture, []string{"hdr10"}, nil)
+	var versionID, trackList string
+	if err := env.pool.QueryRow(ctx, `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playbackID).Scan(&versionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT track_list_id::text FROM readings WHERE id = $1::uuid`, versionID).Scan(&trackList); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE playbacks SET plan = plan - 'selectedAudioTrackId', delivered_audio_track_id = NULL WHERE id = $1::uuid`, playbackID); err != nil {
+		t.Fatal(err)
+	}
+	status, _, raw := env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("single-audio delivery: %d %s", status, raw)
+	}
+	var single playbacks.PlaybackDelivery
+	if err := json.Unmarshal(raw, &single); err != nil {
+		t.Fatal(err)
+	}
+	wantSingle := trackList + ".0"
+	if single.SelectedAudioTrackID == nil || *single.SelectedAudioTrackID != wantSingle {
+		t.Fatalf("single-audio pre-upgrade selectedAudioTrackId = %v, want %q", single.SelectedAudioTrackID, wantSingle)
+	}
+
+	// Add a second audio track to the reading: without plan.selectedAudioTrackId,
+	// getPlaybackDelivery cannot determine which track was chosen and answers null.
+	var tracksRaw []byte
+	if err := env.pool.QueryRow(ctx, `SELECT tracks FROM readings WHERE id = $1::uuid`, versionID).Scan(&tracksRaw); err != nil {
+		t.Fatal(err)
+	}
+	var reading media.Reading
+	if err := json.Unmarshal(tracksRaw, &reading); err != nil {
+		t.Fatal(err)
+	}
+	reading.Tracks = append(reading.Tracks, media.Track{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"})
+	updated, err := json.Marshal(reading)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE readings SET tracks = $2::jsonb WHERE id = $1::uuid`, versionID, updated); err != nil {
+		t.Fatal(err)
+	}
+	status, _, raw = env.do(t, "GET", "/api/v1/playbacks/"+playbackID+"/delivery", env.token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("multi-audio delivery: %d %s", status, raw)
+	}
+	var multi playbacks.PlaybackDelivery
+	if err := json.Unmarshal(raw, &multi); err != nil {
+		t.Fatal(err)
+	}
+	if multi.SelectedAudioTrackID != nil {
+		t.Fatalf("multi-audio pre-upgrade selectedAudioTrackId = %q, want nil", *multi.SelectedAudioTrackID)
+	}
+}

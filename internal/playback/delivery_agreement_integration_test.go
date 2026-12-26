@@ -32,7 +32,7 @@ type deliveryPlay struct {
 		Sound   map[string]any `json:"sound"`
 		Why     []string       `json:"why"`
 	} `json:"how"`
-	Rendition map[string]any `json:"rendition"`
+	RenditionID string `json:"renditionId"`
 }
 
 // delivered plays the request, which must be accepted. The caller ends the
@@ -61,12 +61,16 @@ func renditionIDs(renditions []map[string]any) []string {
 
 // wantFirstRendition fails the check unless the rendition a Play delivered is the
 // one the preview listed first.
-func wantFirstRendition(t *testing.T, what string, preview []map[string]any, delivered map[string]any) {
+func wantFirstRendition(t *testing.T, what string, preview []map[string]any, renditionID, delivery string, picture map[string]any) {
 	t.Helper()
 	if len(preview) == 0 {
 		t.Fatalf("%s: the preview lists no rendition", what)
 	}
-	same(t, what+": the rendition Play delivers", delivered, asJSON(t, preview[0]))
+	want := preview[0]
+	if renditionID != fmt.Sprint(want["id"]) || delivery != fmt.Sprint(want["delivery"]) {
+		t.Errorf("%s: delivered renditionId=%q delivery=%q, want id=%v delivery=%v", what, renditionID, delivery, want["id"], want["delivery"])
+	}
+	same(t, what+": how.picture matches offered rendition", picture, asJSON(t, want["picture"]))
 }
 
 // trackDelivery is how a Play says a track is sent.
@@ -114,7 +118,7 @@ func TestPreviewAndPlayAgreeOnACopyable4KHDRPictureWhoseSoundTheDeviceDoesNotPla
 	same(t, "the HDR player's first rendition", preview[0],
 		`{"id":"original","delivery":"hls","picture":{"sent":"as-it-is","codec":"hevc","width":3840,"height":2160,"hdr":"hdr10","shown":"hdr10","rangePreservation":"full-preservation"}}`)
 	got := deploy.delivered(map[string]any{"titleId": titleID, "device": hdrPlayer})
-	wantFirstRendition(t, "the HDR player", preview, got.Rendition)
+	wantFirstRendition(t, "the HDR player", preview, got.RenditionID, got.Delivery, got.How.Picture)
 	if got.Delivery != "hls" || got.How.Picture["sent"] != "as-it-is" {
 		t.Errorf("the HDR player is delivered %s with the picture %v, want HLS with it as it is", got.Delivery, got.How.Picture)
 	}
@@ -146,7 +150,7 @@ func TestPreviewAndPlayAgreeOnACopyable4KHDRPictureWhoseSoundTheDeviceDoesNotPla
 
 	deploy.anotherWorker(workerOptions{cores: 8, maxProcs: 16})
 	faster := deploy.delivered(map[string]any{"titleId": titleID, "device": sdrPlayer})
-	wantFirstRendition(t, "the SDR player on a faster worker", sdrPreview, faster.Rendition)
+	wantFirstRendition(t, "the SDR player on a faster worker", sdrPreview, faster.RenditionID, faster.Delivery, faster.How.Picture)
 	if !slices.Contains(faster.How.Why, "standard-range") || slices.Contains(faster.How.Why, "machines-too-slow") {
 		t.Errorf("the SDR player on a faster worker has the why %v, want the standard range and no word of the worker", faster.How.Why)
 	}
@@ -233,7 +237,7 @@ func TestPreviewAndPlayAgreeWhateverSubtitleIsPickedAndForcedTracksAreNotBurned(
 				request[field] = value
 			}
 			got := inside.delivered(request)
-			wantFirstRendition(t, c.name, preview, got.Rendition)
+			wantFirstRendition(t, c.name, preview, got.RenditionID, got.Delivery, got.How.Picture)
 			if got.SelectedSubtitleTrackID != c.wantSelected {
 				t.Errorf("the subtitle named as shown is %q, want %q", got.SelectedSubtitleTrackID, c.wantSelected)
 			}
@@ -286,7 +290,10 @@ func TestPreviewAndPlayAgreeOnWhichExplicitRenditionsAreAvailable(t *testing.T) 
 			}
 			for _, listed := range preview {
 				got := inside.delivered(asking(fmt.Sprint(listed["id"])))
-				same(t, fmt.Sprintf("%v as asked for", listed["id"]), got.Rendition, asJSON(t, listed))
+				if got.RenditionID != fmt.Sprint(listed["id"]) {
+					t.Errorf("%v as asked for: renditionId=%q, want %v", listed["id"], got.RenditionID, listed["id"])
+				}
+				same(t, fmt.Sprintf("%v picture as asked for", listed["id"]), got.How.Picture, asJSON(t, listed["picture"]))
 				inside.end(inside.credential, got.ID)
 			}
 			for _, id := range c.unavailable {
@@ -322,7 +329,7 @@ func TestPreviewAndPlayAgreeUntilACapAndAnUnmeasuredPeakMovePlay(t *testing.T) {
 	// The Cues bound the peak under the cap.
 	held := deploy.playCapped(titleID, device, maxBitrate)
 	held.wantDelivered(t, "hls", "as-it-is", false)
-	wantFirstRendition(t, "a peak the cap holds", preview, held.Rendition)
+	wantFirstRendition(t, "a peak the cap holds", preview, held.RenditionID, held.Delivery, held.How.Picture)
 	deploy.end(deploy.credential, held.ID)
 
 	// A loose bound is no proof that the film is over the cap: its packets are counted, and then it is held.
@@ -333,7 +340,9 @@ func TestPreviewAndPlayAgreeUntilACapAndAnUnmeasuredPeakMovePlay(t *testing.T) {
 	}
 	loose := deploy.playCapped(titleID, device, maxBitrate)
 	loose.wantDelivered(t, "hls", "re-encoded", true)
-	same(t, "a bound over the cap", loose.Rendition, reencodedRenditionJSON(320, 180, 320, 180))
+	if loose.RenditionID != "re-encoded-320x180" {
+		t.Errorf("a bound over the cap: renditionId=%q, want re-encoded-320x180", loose.RenditionID)
+	}
 	deploy.wantNotSentBecause("counting")
 	deploy.end(deploy.credential, loose.ID)
 	servertest.WaitUntil(t, "the count of the film's packets", func() bool {
@@ -341,7 +350,7 @@ func TestPreviewAndPlayAgreeUntilACapAndAnUnmeasuredPeakMovePlay(t *testing.T) {
 	})
 	counted := deploy.playCapped(titleID, device, maxBitrate)
 	counted.wantDelivered(t, "hls", "as-it-is", false)
-	wantFirstRendition(t, "a peak counted under the cap", preview, counted.Rendition)
+	wantFirstRendition(t, "a peak counted under the cap", preview, counted.RenditionID, counted.Delivery, counted.How.Picture)
 	deploy.end(deploy.credential, counted.ID)
 
 	// A peak never measured.
@@ -349,7 +358,9 @@ func TestPreviewAndPlayAgreeUntilACapAndAnUnmeasuredPeakMovePlay(t *testing.T) {
 	wantPreviewUnchanged("with no peak measured")
 	unmeasured := deploy.playCapped(titleID, device, maxBitrate)
 	unmeasured.wantDelivered(t, "hls", "re-encoded", true)
-	same(t, "no peak measured", unmeasured.Rendition, reencodedRenditionJSON(320, 180, 320, 180))
+	if unmeasured.RenditionID != "re-encoded-320x180" {
+		t.Errorf("no peak measured: renditionId=%q, want re-encoded-320x180", unmeasured.RenditionID)
+	}
 	deploy.wantNotSentBecause("unmeasured")
 	deploy.end(deploy.credential, unmeasured.ID)
 }
@@ -393,14 +404,14 @@ func TestPreviewAndPlayAgreeOnTheVersionsOfOneTitle(t *testing.T) {
 			if got.VersionID != want {
 				t.Fatalf("Play delivered version %s, want %s", got.VersionID, want)
 			}
-			wantFirstRendition(t, "the version Play chose", previews[got.VersionID], got.Rendition)
+			wantFirstRendition(t, "the version Play chose", previews[got.VersionID], got.RenditionID, got.Delivery, got.How.Picture)
 			for _, each := range versions {
 				if len(previews[each.ID]) == 0 {
 					continue
 				}
 				explicit := inside.delivered(map[string]any{"titleId": titleID, "versionId": each.ID, "device": c.device})
 				inside.end(inside.credential, explicit.ID)
-				wantFirstRendition(t, "the version asked for", previews[each.ID], explicit.Rendition)
+				wantFirstRendition(t, "the version asked for", previews[each.ID], explicit.RenditionID, explicit.Delivery, explicit.How.Picture)
 			}
 		})
 	}
@@ -435,7 +446,10 @@ func TestPreviewAndPlayAgreeWhereAPreparedRenditionExpiresAfterThePreview(t *tes
 	}
 
 	kept := deploy.delivered(map[string]any{"titleId": titleID, "device": device})
-	same(t, "the prepared rendition", kept.Rendition, asJSON(t, preview[2]))
+	if kept.RenditionID != fmt.Sprint(preview[2]["id"]) {
+		t.Errorf("the prepared rendition: renditionId=%q, want %v", kept.RenditionID, preview[2]["id"])
+	}
+	same(t, "the prepared rendition picture", kept.How.Picture, asJSON(t, preview[2]["picture"]))
 	if !prepared(kept.ID) || !slices.Contains(kept.How.Why, "machines-too-slow") {
 		t.Errorf("the rendition is prepared: %t, with the why %v, want prepared and the machines too slow", prepared(kept.ID), kept.How.Why)
 	}
@@ -448,7 +462,9 @@ func TestPreviewAndPlayAgreeWhereAPreparedRenditionExpiresAfterThePreview(t *tes
 	})
 	same(t, "the preview after the eviction", deploy.previewOf(titleID, versionID, device), asJSON(t, preview))
 	expired := deploy.delivered(map[string]any{"titleId": titleID, "device": device})
-	same(t, "the rendition after the eviction", expired.Rendition, asJSON(t, kept.Rendition))
+	if expired.RenditionID != kept.RenditionID {
+		t.Errorf("the rendition after the eviction: renditionId=%q, want %q", expired.RenditionID, kept.RenditionID)
+	}
 	if prepared(expired.ID) || !slices.Contains(expired.How.Why, "machines-too-slow") {
 		t.Errorf("the rendition is prepared: %t, with the why %v, want one made now and the machines too slow", prepared(expired.ID), expired.How.Why)
 	}
@@ -471,5 +487,5 @@ func TestPreviewAndPlayAgreeOnAFilmWhoseIndexHasNoEnd(t *testing.T) {
 		t.Fatalf("the preview lists %v, want %v", got, want)
 	}
 	got := deploy.delivered(map[string]any{"titleId": titleID, "device": device})
-	wantFirstRendition(t, "a film whose index has no end", preview, got.Rendition)
+	wantFirstRendition(t, "a film whose index has no end", preview, got.RenditionID, got.Delivery, got.How.Picture)
 }

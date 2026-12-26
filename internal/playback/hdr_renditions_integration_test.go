@@ -4,6 +4,7 @@ package playback_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -138,20 +139,20 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 					Picture map[string]any `json:"picture"`
 					Why     []string       `json:"why"`
 				} `json:"how"`
-				Rendition map[string]any `json:"rendition"`
+				RenditionID string `json:"renditionId"`
 			}
 			deploy.decode(deploy.play(deploy.credential, map[string]any{
 				"titleId": titleID, "versionId": versionID, "renditionId": tc.renditionID, "device": fullDevice,
 			}), http.StatusCreated, &got)
-			if got.Rendition["id"] != tc.renditionID {
-				t.Errorf("rendition id = %v, want %s", got.Rendition["id"], tc.renditionID)
+			if got.RenditionID != tc.renditionID {
+				t.Errorf("rendition id = %v, want %s", got.RenditionID, tc.renditionID)
 			}
 			if got.How.Picture["sent"] != "re-encoded" || got.How.Picture["codec"] != tc.wantCodec ||
 				got.How.Picture["shown"] != tc.wantShown || got.How.Picture["rangePreservation"] != tc.wantPreservation {
 				t.Errorf("how.picture = %v, want codec=%s shown=%s rangePreservation=%s",
 					got.How.Picture, tc.wantCodec, tc.wantShown, tc.wantPreservation)
 			}
-			same(t, "rendition.picture matches how.picture", got.Rendition["picture"], asJSON(t, got.How.Picture))
+			// how.picture is the single authoritative delivered picture object.
 			if slices.Contains(got.How.Why, "standard-range") {
 				t.Errorf("HDR re-encode unexpectedly reported standard-range in why: %v", got.How.Why)
 			}
@@ -190,14 +191,14 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": pqTitle, "versionId": pqVersion, "device": fullDevice,
 	}), http.StatusCreated, &auto)
-	if auto.Rendition["id"] != "re-encoded-av1-hdr10-640x360" || auto.How.Picture["codec"] != "av1" ||
+	if auto.RenditionID != "re-encoded-av1-hdr10-640x360" || auto.How.Picture["codec"] != "av1" ||
 		auto.How.Picture["shown"] != "hdr10" || auto.How.Picture["rangePreservation"] != "full-preservation" {
-		t.Errorf("automatic Play on HDR device = rendition=%v picture=%v, want av1 hdr10 full-preservation", auto.Rendition, auto.How.Picture)
+		t.Errorf("automatic Play on HDR device = rendition=%v picture=%v, want av1 hdr10 full-preservation", auto.RenditionID, auto.How.Picture)
 	}
 	if slices.Contains(auto.How.Why, "standard-range") || slices.Contains(auto.How.Why, "rendition-chosen") {
 		t.Errorf("automatic HDR Play unexpected why: %v", auto.How.Why)
@@ -213,14 +214,14 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 		How struct {
 			Picture map[string]any `json:"picture"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": pqTitle, "versionId": pqVersion, "device": sdrOnly,
 	}), http.StatusCreated, &autoSDR)
-	if autoSDR.Rendition["id"] != "re-encoded-640x360" || autoSDR.How.Picture["codec"] != "h264" ||
+	if autoSDR.RenditionID != "re-encoded-640x360" || autoSDR.How.Picture["codec"] != "h264" ||
 		autoSDR.How.Picture["shown"] != "sdr" || autoSDR.How.Picture["rangePreservation"] != "range-conversion" {
-		t.Errorf("automatic Play on SDR-only device = rendition=%v picture=%v", autoSDR.Rendition, autoSDR.How.Picture)
+		t.Errorf("automatic Play on SDR-only device = rendition=%v picture=%v", autoSDR.RenditionID, autoSDR.How.Picture)
 	}
 	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, autoSDR.ID); rev != 2 {
 		t.Errorf("SDR plan revision = %d, want 2", rev)
@@ -240,14 +241,14 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 
 	var cappedHDR struct {
 		converted
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": pqTitle, "versionId": pqVersion, "renditionId": "re-encoded-hevc-hdr10-640x360",
 		"maxBitrate": 1_392_000, "device": fullDevice,
 	}), http.StatusCreated, &cappedHDR)
-	if cappedHDR.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
-		t.Errorf("capped HDR rendition = %v", cappedHDR.Rendition)
+	if cappedHDR.RenditionID != "re-encoded-hevc-hdr10-640x360" {
+		t.Errorf("capped HDR rendition = %v", cappedHDR.RenditionID)
 	}
 	// A stored plan of a revision later than planRevision answers 503 WaitAgain on OpenLink.
 	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', to_jsonb($2::int)) WHERE id = $1::uuid`, cappedHDR.ID, playbacks.PlanRevision+1)
@@ -283,14 +284,14 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 		How struct {
 			Picture map[string]any `json:"picture"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": device,
 	}), http.StatusCreated, &got)
 	if got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" ||
-		got.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
-		t.Errorf("explicit HDR pick with ready prepared SDR got picture=%v rendition=%v", got.How.Picture, got.Rendition)
+		got.RenditionID != "re-encoded-hevc-hdr10-640x360" {
+		t.Errorf("explicit HDR pick with ready prepared SDR got picture=%v rendition=%v", got.How.Picture, got.RenditionID)
 	}
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
 		t.Error("explicit HDR pick refreshed prepared SDR rendition kept_at")
@@ -619,7 +620,7 @@ func TestAutomaticHDRSelectionAndMultiCodecCascade(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 
 	for _, tc := range []struct {
@@ -646,16 +647,19 @@ func TestAutomaticHDRSelectionAndMultiCodecCascade(t *testing.T) {
 			deploy.decode(deploy.play(deploy.credential, map[string]any{
 				"titleId": titleID, "device": fullDevice,
 			}), http.StatusCreated, &got)
-			if got.Rendition["id"] != tc.wantRendition || got.How.Picture["codec"] != tc.wantCodec ||
+			if got.RenditionID != tc.wantRendition || got.How.Picture["codec"] != tc.wantCodec ||
 				got.How.Picture["shown"] != tc.wantShown || got.How.Picture["rangePreservation"] != tc.wantPreservation {
 				t.Errorf("got rendition=%v picture=%v, want %s %s %s %s",
-					got.Rendition["id"], got.How.Picture, tc.wantRendition, tc.wantCodec, tc.wantShown, tc.wantPreservation)
+					got.RenditionID, got.How.Picture, tc.wantRendition, tc.wantCodec, tc.wantShown, tc.wantPreservation)
 			}
 			offered := playableRenditionMaps(t, deploy.playability(titleID, fullDevice).entry(t, versionID))
 			if len(offered) == 0 {
 				t.Fatal("playability returned no renditions")
 			}
-			same(t, "automatic Play matches first offered rendition", got.Rendition, asJSON(t, offered[0]))
+			if got.RenditionID != fmt.Sprint(offered[0]["id"]) {
+				t.Errorf("automatic Play renditionId=%q, want %v", got.RenditionID, offered[0]["id"])
+			}
+			same(t, "automatic Play how.picture matches first offered rendition", got.How.Picture, asJSON(t, offered[0]["picture"]))
 			if tc.probeMedia {
 				whole := deploy.whole(got.converted)
 				if media := probed(t, whole, "v:0", "stream=codec_name,pix_fmt,color_transfer"); media != tc.wantCodec+",yuv420p10le,"+tc.wantTransfer {
@@ -689,8 +693,8 @@ func TestAutomaticHDRSelectionAndMultiCodecCascade(t *testing.T) {
 	var step2 autoAnswer
 	deploy.decode(deploy.play(cascadeCred, map[string]any{"titleId": pqTitle, "device": bareFailed}), http.StatusCreated, &step2)
 	if step2.How.Picture["codec"] != "hevc" || step2.How.Picture["shown"] != "hdr10" ||
-		step2.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
-		t.Fatalf("step 2 after AV1 failure = %v (%v), want hevc hdr10", step2.How.Picture, step2.Rendition)
+		step2.RenditionID != "re-encoded-hevc-hdr10-640x360" {
+		t.Fatalf("step 2 after AV1 failure = %v (%v), want hevc hdr10", step2.How.Picture, step2.RenditionID)
 	}
 	deploy.report(cascadeCred, step2.ID, step2.StartMs)
 	deploy.end(cascadeCred, step2.ID)
@@ -699,8 +703,8 @@ func TestAutomaticHDRSelectionAndMultiCodecCascade(t *testing.T) {
 	deploy.decode(deploy.play(cascadeCred, map[string]any{"titleId": pqTitle, "device": bareFailed}), http.StatusCreated, &step3)
 	if step3.How.Picture["codec"] != "h264" || step3.How.Picture["shown"] != "sdr" ||
 		step3.How.Picture["rangePreservation"] != "range-conversion" ||
-		step3.Rendition["id"] != "re-encoded-640x360" {
-		t.Fatalf("step 3 after AV1+HEVC failure = %v (%v), want h264 sdr", step3.How.Picture, step3.Rendition)
+		step3.RenditionID != "re-encoded-640x360" {
+		t.Fatalf("step 3 after AV1+HEVC failure = %v (%v), want h264 sdr", step3.How.Picture, step3.RenditionID)
 	}
 	if slices.Contains(step3.How.Why, "machines-too-slow") {
 		t.Errorf("failure-memory SDR fallback unexpectedly included machines-too-slow: %v", step3.How.Why)
@@ -729,8 +733,8 @@ func TestAutomaticHDRSelectionAndMultiCodecCascade(t *testing.T) {
 		"titleId": midDeploy.filmID("Mid Cascade"), "device": hevcBiggerAV1Smaller,
 	}), http.StatusCreated, &mid)
 	if mid.How.Picture["codec"] != "av1" || mid.How.Picture["shown"] != "hdr10" ||
-		mid.Rendition["id"] != "re-encoded-av1-hdr10-426x238" {
-		t.Errorf("3-core admission cascade = %v (%v), want av1 hdr10 426x238", mid.How.Picture, mid.Rendition)
+		mid.RenditionID != "re-encoded-av1-hdr10-426x238" {
+		t.Errorf("3-core admission cascade = %v (%v), want av1 hdr10 426x238", mid.How.Picture, mid.RenditionID)
 	}
 	if slices.Contains(mid.How.Why, "standard-range") || slices.Contains(mid.How.Why, "machines-too-slow") {
 		t.Errorf("HDR-to-HDR admission cascade unexpected why: %v", mid.How.Why)
@@ -760,7 +764,7 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 
 	// 1. Ready prepared SDR + fast worker: live 10-bit HDR wins and does not touch kept_at.
@@ -776,8 +780,8 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 		"titleId": fastPrep.filmID("Prep Auto"), "device": hevcDevice,
 	}), http.StatusCreated, &liveWins)
 	if liveWins.How.Picture["codec"] != "hevc" || liveWins.How.Picture["shown"] != "hdr10" ||
-		liveWins.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
-		t.Errorf("fast worker with ready prepared SDR got %v (%v), want live hevc hdr10", liveWins.How.Picture, liveWins.Rendition)
+		liveWins.RenditionID != "re-encoded-hevc-hdr10-640x360" {
+		t.Errorf("fast worker with ready prepared SDR got %v (%v), want live hevc hdr10", liveWins.How.Picture, liveWins.RenditionID)
 	}
 	if fastPrep.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
 		t.Error("live automatic HDR win refreshed prepared SDR kept_at")
@@ -801,8 +805,8 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 	}), http.StatusCreated, &prepFallback)
 	if prepFallback.How.Picture["codec"] != "h264" || prepFallback.How.Picture["shown"] != "sdr" ||
 		prepFallback.How.Picture["rangePreservation"] != "range-conversion" ||
-		prepFallback.Rendition["id"] != "re-encoded-640x360" {
-		t.Errorf("slow worker prepared fallback = %v (%v), want h264 sdr", prepFallback.How.Picture, prepFallback.Rendition)
+		prepFallback.RenditionID != "re-encoded-640x360" {
+		t.Errorf("slow worker prepared fallback = %v (%v), want h264 sdr", prepFallback.How.Picture, prepFallback.RenditionID)
 	}
 	if !slices.Contains(prepFallback.How.Why, "standard-range") || !slices.Contains(prepFallback.How.Why, "machines-too-slow") {
 		t.Errorf("slow worker prepared fallback why = %v, want standard-range and machines-too-slow", prepFallback.How.Why)
@@ -933,7 +937,7 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 
 	// 1,392,000 bps is the exact 640x360 HDR threshold (4 bpp/s + 192k + 25%);
@@ -943,10 +947,10 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "maxBitrate": 1_392_000, "device": fullDevice,
 	}), http.StatusCreated, &at360)
-	if at360.Rendition["id"] != "re-encoded-av1-hdr10-640x360" || at360.How.Picture["codec"] != "av1" ||
+	if at360.RenditionID != "re-encoded-av1-hdr10-640x360" || at360.How.Picture["codec"] != "av1" ||
 		at360.How.Picture["shown"] != "hdr10" || !slices.Contains(at360.How.Why, "data-cap") {
 		t.Errorf("capped 1,392,000 = %v %v why=%v, want av1 hdr10 640x360 with data-cap",
-			at360.Rendition, at360.How.Picture, at360.How.Why)
+			at360.RenditionID, at360.How.Picture, at360.How.Why)
 	}
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
 		t.Error("capped automatic HDR touched prepared SDR kept_at")
@@ -958,8 +962,8 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "maxBitrate": 1_391_999, "device": fullDevice,
 	}), http.StatusCreated, &at240)
-	if at240.Rendition["id"] != "re-encoded-av1-hdr10-426x238" || at240.How.Picture["shown"] != "hdr10" {
-		t.Errorf("capped 1,391,999 = %v %v, want av1 hdr10 426x238", at240.Rendition, at240.How.Picture)
+	if at240.RenditionID != "re-encoded-av1-hdr10-426x238" || at240.How.Picture["shown"] != "hdr10" {
+		t.Errorf("capped 1,391,999 = %v %v, want av1 hdr10 426x238", at240.RenditionID, at240.How.Picture)
 	}
 	deploy.end(deploy.credential, at240.ID)
 
@@ -972,8 +976,8 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "maxBitrate": 2_000_000, "device": smallHDRBigSDR,
 	}), http.StatusCreated, &smallerHDR)
-	if smallerHDR.Rendition["id"] != "re-encoded-hevc-hdr10-426x238" || smallerHDR.How.Picture["shown"] != "hdr10" {
-		t.Errorf("smaller HDR vs larger SDR under cap = %v %v, want hevc hdr10 426x238", smallerHDR.Rendition, smallerHDR.How.Picture)
+	if smallerHDR.RenditionID != "re-encoded-hevc-hdr10-426x238" || smallerHDR.How.Picture["shown"] != "hdr10" {
+		t.Errorf("smaller HDR vs larger SDR under cap = %v %v, want hevc hdr10 426x238", smallerHDR.RenditionID, smallerHDR.How.Picture)
 	}
 	deploy.end(deploy.credential, smallerHDR.ID)
 
@@ -987,9 +991,9 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	deploy.decode(deploy.play(expiredCred, map[string]any{
 		"titleId": titleID, "device": bareFailed,
 	}), http.StatusCreated, &bounded)
-	if bounded.Rendition["id"] != "re-encoded-640x360" || bounded.How.Picture["codec"] != "h264" ||
+	if bounded.RenditionID != "re-encoded-640x360" || bounded.How.Picture["codec"] != "h264" ||
 		bounded.How.Picture["shown"] != "sdr" || bounded.How.Picture["rangePreservation"] != "range-conversion" {
-		t.Errorf("expired bare automatic Play = %v %v, want bounded h264 sdr fallback", bounded.Rendition, bounded.How.Picture)
+		t.Errorf("expired bare automatic Play = %v %v, want bounded h264 sdr fallback", bounded.RenditionID, bounded.How.Picture)
 	}
 	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->>'boundedFallback')::boolean, false)`, bounded.ID) != 1 {
 		t.Error("expired bare automatic Play did not mark plan.boundedFallback = true")
@@ -1021,7 +1025,7 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	assertWholePreparedSDR := func(t *testing.T, deploy *rig, titleID string, device map[string]any, label string) {
 		t.Helper()
@@ -1031,9 +1035,9 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 		}), http.StatusCreated, &got)
 		if got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" ||
 			got.How.Picture["rangePreservation"] != "range-conversion" ||
-			got.Rendition["id"] != "re-encoded-640x360" {
+			got.RenditionID != "re-encoded-640x360" {
 			t.Errorf("%s: got picture=%v rendition=%v, want h264 sdr range-conversion re-encoded-640x360",
-				label, got.How.Picture, got.Rendition)
+				label, got.How.Picture, got.RenditionID)
 		}
 		if !slices.Contains(got.How.Why, "standard-range") {
 			t.Errorf("%s: why=%v missing standard-range", label, got.How.Why)
@@ -1192,7 +1196,7 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 
 	// 1. 8-core / 8 GiB worker: automatic Play selects 4K AV1 HDR (revision 5),
@@ -1211,10 +1215,10 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	big.decode(big.play(big.credential, map[string]any{
 		"titleId": bigTitle, "device": fourKDevice,
 	}), http.StatusCreated, &auto4K)
-	if auto4K.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" ||
+	if auto4K.RenditionID != "re-encoded-av1-hdr10-3840x2160" ||
 		auto4K.How.Picture["codec"] != "av1" || auto4K.How.Picture["shown"] != "hdr10" ||
 		auto4K.How.Picture["width"] != float64(3840) || auto4K.How.Picture["height"] != float64(2160) {
-		t.Errorf("8c/8G automatic Play = %v %v, want av1 hdr10 3840x2160", auto4K.Rendition, auto4K.How.Picture)
+		t.Errorf("8c/8G automatic Play = %v %v, want av1 hdr10 3840x2160", auto4K.RenditionID, auto4K.How.Picture)
 	}
 	if slices.Contains(auto4K.How.Why, "fewer-lines") || slices.Contains(auto4K.How.Why, "machines-too-slow") {
 		t.Errorf("4K automatic Play unexpected why: %v", auto4K.How.Why)
@@ -1246,8 +1250,8 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-av1-hdr10-3840x2160",
 		"maxBitrate": 41_712_000, "device": fourKDevice,
 	}), http.StatusCreated, &cap4K)
-	if cap4K.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" {
-		t.Errorf("capped 4K pick = %v", cap4K.Rendition)
+	if cap4K.RenditionID != "re-encoded-av1-hdr10-3840x2160" {
+		t.Errorf("capped 4K pick = %v", cap4K.RenditionID)
 	}
 	big.end(big.credential, cap4K.ID)
 
@@ -1260,8 +1264,8 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		"titleId": bigTitle, "versionId": bigVersion, "renditionId": "re-encoded-av1-hdr10-2560x1440",
 		"maxBitrate": 18_672_000, "device": fourKDevice,
 	}), http.StatusCreated, &cap1440)
-	if cap1440.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" {
-		t.Errorf("capped 1440p pick = %v", cap1440.Rendition)
+	if cap1440.RenditionID != "re-encoded-av1-hdr10-2560x1440" {
+		t.Errorf("capped 1440p pick = %v", cap1440.RenditionID)
 	}
 	big.end(big.credential, cap1440.ID)
 
@@ -1278,9 +1282,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	big.decode(big.play(big.signIn(), map[string]any{
 		"titleId": bigTitle, "device": fourKDevice,
 	}), http.StatusCreated, &busy4K)
-	if busy4K.Rendition["id"] != "re-encoded-1920x1080" ||
+	if busy4K.RenditionID != "re-encoded-1920x1080" ||
 		busy4K.How.Picture["codec"] != "h264" || busy4K.How.Picture["shown"] != "sdr" {
-		t.Errorf("busy 8c worker automatic Play = %v %v, want h264 sdr 1920x1080", busy4K.Rendition, busy4K.How.Picture)
+		t.Errorf("busy 8c worker automatic Play = %v %v, want h264 sdr 1920x1080", busy4K.RenditionID, busy4K.How.Picture)
 	}
 	if !slices.Contains(busy4K.How.Why, "standard-range") || !slices.Contains(busy4K.How.Why, "machines-busy") {
 		t.Errorf("busy 8c worker why = %v, want standard-range and machines-busy", busy4K.How.Why)
@@ -1305,9 +1309,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	memBound.decode(memBound.play(memBound.credential, map[string]any{
 		"titleId": memTitle, "device": fourKDevice,
 	}), http.StatusCreated, &step1440)
-	if step1440.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" ||
+	if step1440.RenditionID != "re-encoded-av1-hdr10-2560x1440" ||
 		step1440.How.Picture["codec"] != "av1" || step1440.How.Picture["shown"] != "hdr10" {
-		t.Errorf("8c/3.2G step-down = %v %v, want av1 hdr10 2560x1440", step1440.Rendition, step1440.How.Picture)
+		t.Errorf("8c/3.2G step-down = %v %v, want av1 hdr10 2560x1440", step1440.RenditionID, step1440.How.Picture)
 	}
 	if !slices.Contains(step1440.How.Why, "fewer-lines") || slices.Contains(step1440.How.Why, "machines-too-slow") {
 		t.Errorf("1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", step1440.How.Why)
@@ -1331,9 +1335,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	defaultPod.decode(defaultPod.play(defaultPod.credential, map[string]any{
 		"titleId": defaultPod.filmID("UHD Default"), "device": fourKDevice,
 	}), http.StatusCreated, &step1080)
-	if step1080.Rendition["id"] != "re-encoded-av1-hdr10-1920x1080" ||
+	if step1080.RenditionID != "re-encoded-av1-hdr10-1920x1080" ||
 		step1080.How.Picture["codec"] != "av1" || step1080.How.Picture["shown"] != "hdr10" {
-		t.Errorf("4c/3.2G step-down = %v %v, want av1 hdr10 1920x1080", step1080.Rendition, step1080.How.Picture)
+		t.Errorf("4c/3.2G step-down = %v %v, want av1 hdr10 1920x1080", step1080.RenditionID, step1080.How.Picture)
 	}
 	if !slices.Contains(step1080.How.Why, "fewer-lines") || slices.Contains(step1080.How.Why, "machines-too-slow") {
 		t.Errorf("1080p HDR step-down why = %v, want fewer-lines without machines-too-slow", step1080.How.Why)
@@ -1354,9 +1358,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	sdrFall.decode(sdrFall.play(sdrFall.credential, map[string]any{
 		"titleId": sdrFall.filmID("UHD SDRFall"), "device": hevcOnly4K,
 	}), http.StatusCreated, &stepSDR)
-	if stepSDR.Rendition["id"] != "re-encoded-1920x1080" ||
+	if stepSDR.RenditionID != "re-encoded-1920x1080" ||
 		stepSDR.How.Picture["codec"] != "h264" || stepSDR.How.Picture["shown"] != "sdr" {
-		t.Errorf("3.6c HEVC-only step-down = %v %v, want h264 sdr 1920x1080", stepSDR.Rendition, stepSDR.How.Picture)
+		t.Errorf("3.6c HEVC-only step-down = %v %v, want h264 sdr 1920x1080", stepSDR.RenditionID, stepSDR.How.Picture)
 	}
 	for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-too-slow"} {
 		if !slices.Contains(stepSDR.How.Why, wantWhy) {
@@ -1383,9 +1387,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	mixed.decode(mixed.play(mixed.credential, map[string]any{
 		"titleId": mixed.filmID("UHD Mixed"), "device": fourKDevice,
 	}), http.StatusCreated, &mixedGot)
-	if mixedGot.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" ||
+	if mixedGot.RenditionID != "re-encoded-av1-hdr10-2560x1440" ||
 		mixedGot.How.Picture["codec"] != "av1" || mixedGot.How.Picture["shown"] != "hdr10" {
-		t.Errorf("mixed cluster (16c/4G + 2c/9G) = %v %v, want av1 hdr10 2560x1440", mixedGot.Rendition, mixedGot.How.Picture)
+		t.Errorf("mixed cluster (16c/4G + 2c/9G) = %v %v, want av1 hdr10 2560x1440", mixedGot.RenditionID, mixedGot.How.Picture)
 	}
 	if !slices.Contains(mixedGot.How.Why, "fewer-lines") || slices.Contains(mixedGot.How.Why, "machines-too-slow") {
 		t.Errorf("mixed cluster 1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", mixedGot.How.Why)
@@ -1441,7 +1445,7 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	titleID := deploy.filmID("UHD Prep HDR")
 	versionID := deploy.onlyVersion(titleID).ID
@@ -1451,8 +1455,8 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "device": hevcOnlyDevice,
 	}), http.StatusCreated, &demandPlay)
-	if demandPlay.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" {
-		t.Fatalf("HEVC-only demand Play = %v, want re-encoded-hevc-hdr10-3840x2160", demandPlay.Rendition)
+	if demandPlay.RenditionID != "re-encoded-hevc-hdr10-3840x2160" {
+		t.Fatalf("HEVC-only demand Play = %v, want re-encoded-hevc-hdr10-3840x2160", demandPlay.RenditionID)
 	}
 	_ = deploy.whole(demandPlay.converted)
 	deploy.end(deploy.credential, demandPlay.ID)
@@ -1469,8 +1473,8 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "device": dualCodecDevice,
 	}), http.StatusCreated, &onlineReuse)
-	if onlineReuse.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" {
-		t.Fatalf("online dual-codec automatic 4K HDR Play = %v, want reused re-encoded-hevc-hdr10-3840x2160", onlineReuse.Rendition)
+	if onlineReuse.RenditionID != "re-encoded-hevc-hdr10-3840x2160" {
+		t.Fatalf("online dual-codec automatic 4K HDR Play = %v, want reused re-encoded-hevc-hdr10-3840x2160", onlineReuse.RenditionID)
 	}
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions`); n != 1 {
 		t.Fatalf("%d prepared_renditions rows after online dual-codec Play, want 1 (must not start duplicate AV1 row)", n)
@@ -1494,11 +1498,11 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "device": dualCodecDevice,
 	}), http.StatusCreated, &auto)
-	if auto.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" ||
+	if auto.RenditionID != "re-encoded-hevc-hdr10-3840x2160" ||
 		auto.How.Picture["codec"] != "hevc" || auto.How.Picture["shown"] != "hdr10" ||
 		auto.How.Picture["width"] != float64(3840) || auto.How.Picture["height"] != float64(2160) ||
 		auto.How.Picture["rangePreservation"] != "full-preservation" {
-		t.Errorf("dual-codec automatic 4K HDR Play = %v %v, want reused ready hevc hdr10 3840x2160", auto.Rendition, auto.How.Picture)
+		t.Errorf("dual-codec automatic 4K HDR Play = %v %v, want reused ready hevc hdr10 3840x2160", auto.RenditionID, auto.How.Picture)
 	}
 	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 6 {
 		t.Errorf("prepared 4K HDR plan revision = %d, want 6", rev)
@@ -1529,8 +1533,8 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-3840x2160", "device": dualCodecDevice,
 	}), http.StatusCreated, &picked)
-	if picked.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" {
-		t.Errorf("explicit offline 4K HEVC pick = %v", picked.Rendition)
+	if picked.RenditionID != "re-encoded-hevc-hdr10-3840x2160" {
+		t.Errorf("explicit offline 4K HEVC pick = %v", picked.RenditionID)
 	}
 	deploy.end(deploy.credential, picked.ID)
 
@@ -1544,8 +1548,8 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "maxBitrate": 41_712_000, "device": dualCodecDevice,
 	}), http.StatusCreated, &cappedOK)
-	if cappedOK.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" {
-		t.Errorf("capped offline 4K HDR Play = %v, want re-encoded-hevc-hdr10-3840x2160", cappedOK.Rendition)
+	if cappedOK.RenditionID != "re-encoded-hevc-hdr10-3840x2160" {
+		t.Errorf("capped offline 4K HDR Play = %v, want re-encoded-hevc-hdr10-3840x2160", cappedOK.RenditionID)
 	}
 	deploy.end(deploy.credential, cappedOK.ID)
 
@@ -1570,9 +1574,9 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-3840x2160", "device": dualCodecDevice,
 	}), http.StatusCreated, &regen)
-	if regen.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" ||
+	if regen.RenditionID != "re-encoded-hevc-hdr10-3840x2160" ||
 		regen.How.Picture["codec"] != "hevc" || regen.How.Picture["shown"] != "hdr10" {
-		t.Errorf("regenerated explicit 4K HEVC pick = %v %v", regen.Rendition, regen.How.Picture)
+		t.Errorf("regenerated explicit 4K HEVC pick = %v %v", regen.RenditionID, regen.How.Picture)
 	}
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE evicted_at IS NULL`) != 1 {
 		t.Error("playing an expired 4K HDR rendition did not clear its evicted_at tombstone")
@@ -1598,7 +1602,7 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 
 	t.Run("5.0 and 5.0 pair keeps 1080p HEVC HDR10", func(t *testing.T) {
@@ -1612,9 +1616,9 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": deploy.filmID("Shared HDR"), "device": hevcDevice,
 		}), http.StatusCreated, &got)
-		if got.Rendition["id"] != "re-encoded-hevc-hdr10-1920x1080" ||
+		if got.RenditionID != "re-encoded-hevc-hdr10-1920x1080" ||
 			got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
-			t.Errorf("5.0+5.0 pair = %v %v, want hevc hdr10 1920x1080", got.Rendition, got.How.Picture)
+			t.Errorf("5.0+5.0 pair = %v %v, want hevc hdr10 1920x1080", got.RenditionID, got.How.Picture)
 		}
 		if slices.Contains(got.How.Why, "standard-range") || slices.Contains(got.How.Why, "machines-too-slow") {
 			t.Errorf("5.0+5.0 pair why = %v, unexpected fallback", got.How.Why)
@@ -1639,9 +1643,9 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID, "device": hevcDevice,
 		}), http.StatusCreated, &got)
-		if got.Rendition["id"] != "re-encoded-1920x1080" ||
+		if got.RenditionID != "re-encoded-1920x1080" ||
 			got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
-			t.Errorf("3.0+3.5 pair = %v %v, want h264 sdr 1920x1080", got.Rendition, got.How.Picture)
+			t.Errorf("3.0+3.5 pair = %v %v, want h264 sdr 1920x1080", got.RenditionID, got.How.Picture)
 		}
 		for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-too-slow"} {
 			if !slices.Contains(got.How.Why, wantWhy) {
@@ -1696,9 +1700,9 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 		deploy.decode(deploy.play(viewer2, map[string]any{
 			"titleId": hdrTitle, "device": hevcDevice,
 		}), http.StatusCreated, &got)
-		if got.Rendition["id"] != "re-encoded-1920x1080" ||
+		if got.RenditionID != "re-encoded-1920x1080" ||
 			got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
-			t.Errorf("busy 5.0+5.0 automatic Play = %v %v, want h264 sdr 1920x1080", got.Rendition, got.How.Picture)
+			t.Errorf("busy 5.0+5.0 automatic Play = %v %v, want h264 sdr 1920x1080", got.RenditionID, got.How.Picture)
 		}
 		for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-busy"} {
 			if !slices.Contains(got.How.Why, wantWhy) {

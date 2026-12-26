@@ -1,10 +1,7 @@
 package contract
 
 import (
-	"encoding/json"
-	"io/fs"
 	"reflect"
-	"slices"
 	"testing"
 
 	"jellyscale/internal/collection"
@@ -74,39 +71,5 @@ func TestGetTitleAnswersWhichSoundIsOriginal(t *testing.T) {
 	want := []map[string]any{{"original": true, "originalSource": "file"}, {"original": false, "originalSource": "file"}, {}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("getTitle's tracks say %v, want %v", got, want)
-	}
-}
-
-// The published Track schema publishes both fields and requires neither, so a
-// client built against the older fragment still accepts an answer.
-func TestTrackOriginalFactsAreOptionalInTheContract(t *testing.T) {
-	data, err := fs.ReadFile(fragments, "v1/finding.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document struct {
-		Components struct {
-			Schemas map[string]struct {
-				Required   []string `json:"required"`
-				Properties map[string]struct {
-					Type any `json:"type"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatal(err)
-	}
-	track, found := document.Components.Schemas["Track"]
-	if !found {
-		t.Fatal("the finding fragment has no Track schema")
-	}
-	for name, kind := range map[string]string{"original": "boolean", "originalSource": "string"} {
-		if slices.Contains(track.Required, name) {
-			t.Errorf("getTitle requires %s; an old client could not ignore it", name)
-		}
-		if got := track.Properties[name].Type; got != kind {
-			t.Errorf("the Track schema publishes %s as %v, want %q", name, got, kind)
-		}
 	}
 }

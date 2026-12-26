@@ -42,8 +42,8 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	if fields := identity.Versions[0].OptionalFields["startPlayback"]; !slices.Contains(fields, "device.hls.separateAudio") {
 		t.Errorf("startPlayback optionalFields = %v, want device.hls.separateAudio", fields)
 	}
-	if fields := identity.Versions[0].OptionalFields["reportPlayback"]; !slices.Contains(fields, "audioTrackId") || !slices.Contains(fields, "hlsRenditionId") {
-		t.Errorf("reportPlayback optionalFields = %v, want audioTrackId and hlsRenditionId", fields)
+	if fields := identity.Versions[0].OptionalFields["reportPlayback"]; !slices.Contains(fields, "hlsRenditionId") || slices.Contains(fields, "audioTrackId") {
+		t.Errorf("reportPlayback optionalFields = %v, want [hlsRenditionId]", fields)
 	}
 
 	docRec := httptest.NewRecorder()
@@ -95,32 +95,38 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	}
 
 	td := doc.Components.Schemas.TrackDelivery
-	for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
-		if _, ok := td.Properties[field]; !ok {
-			t.Errorf("TrackDelivery missing optional field %s", field)
-		}
-		if slices.Contains(td.Required, field) {
-			t.Errorf("TrackDelivery requires %s, breaking non-declaring clients", field)
+	if _, ok := td.Properties["hlsRenditions"]; !ok {
+		t.Error("TrackDelivery missing optional field hlsRenditions")
+	}
+	if slices.Contains(td.Required, "hlsRenditions") {
+		t.Error("TrackDelivery requires hlsRenditions, breaking non-separate deliveries")
+	}
+	for _, removed := range []string{"hlsRenditionId", "groupId", "name", "codec", "channels", "switch"} {
+		if _, ok := td.Properties[removed]; ok {
+			t.Errorf("TrackDelivery still publishes removed mirrored field %s", removed)
 		}
 	}
 	if !strings.Contains(td.Properties["delivery"].Description, "separate-stream") {
 		t.Error("TrackDelivery.delivery does not describe separate-stream")
 	}
-	if !strings.Contains(td.Properties["switch"].Description, "in-session") ||
-		!strings.Contains(td.Properties["switch"].Description, "new-play") ||
-		!strings.Contains(td.Properties["switch"].Description, "Open:") {
-		t.Errorf("TrackDelivery.switch missing expected values or open-value guidance: %q", td.Properties["switch"].Description)
-	}
 
-	if slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "audioTrackId") ||
-		slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "hlsRenditionId") {
-		t.Error("PlaybackReport requires audioTrackId or hlsRenditionId, breaking existing clients")
+	if !slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "paused") {
+		t.Error("PlaybackReport must require paused")
+	}
+	if _, ok := doc.Components.Schemas.PlaybackReport.Properties["audioTrackId"]; ok {
+		t.Error("PlaybackReport still publishes removed audioTrackId")
+	}
+	if slices.Contains(doc.Components.Schemas.PlaybackReport.Required, "hlsRenditionId") {
+		t.Error("PlaybackReport requires hlsRenditionId, breaking combined/file clients")
 	}
 	if _, ok := doc.Components.Schemas.PlaybackReport.Properties["hlsRenditionId"]; !ok {
 		t.Error("PlaybackReport missing optional hlsRenditionId")
 	}
-	if slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "selectedAudioTrackId") {
-		t.Error("PlaybackDelivery requires selectedAudioTrackId, breaking older replicas")
+	if !slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "selectedAudioTrackId") {
+		t.Error("PlaybackDelivery must require selectedAudioTrackId")
+	}
+	if !slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "versionId") {
+		t.Error("PlaybackDelivery must require versionId")
 	}
 
 	start := doc.Paths["/api/{version}/playbacks"]["post"]
@@ -171,35 +177,6 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	for _, want := range []string{"503 unavailable", "Retry-After", "410 playback-ended", "404 not-offered", "two-audio overlap"} {
 		if !strings.Contains(segmentDesc, want) {
 			t.Errorf("getPlaybackSegment description missing %q", want)
-		}
-	}
-}
-
-// Combined playbacks without separate-audio metadata serialize none of the new
-// TrackDelivery fields, preserving zero wire change for non-declaring apps.
-func TestCombinedTrackDeliveryOmitsSeparateAudioFields(t *testing.T) {
-	started := playback.Started{
-		ID: "playback", TitleID: "title", VersionID: "version", Delivery: "hls",
-		Audio: []playback.TrackSent{
-			{TrackID: "tl.0", Delivery: "in-stream"},
-			{TrackID: "tl.1", Delivery: "unavailable", Reason: "not-yet"},
-		},
-	}
-	encoded, err := json.Marshal(playAnswerOf(started, "v1", &playback.Service{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Audio []map[string]any `json:"audio"`
-	}
-	if err := json.Unmarshal(encoded, &got); err != nil {
-		t.Fatal(err)
-	}
-	for i, track := range got.Audio {
-		for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
-			if _, present := track[field]; present {
-				t.Errorf("audio[%d] unexpectedly emitted %s for combined playback", i, field)
-			}
 		}
 	}
 }
@@ -488,10 +465,8 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					if entry["delivery"] == "separate-stream" {
 						t.Errorf("undeclared audio[%d] unexpectedly uses separate-stream", i)
 					}
-					for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
-						if _, present := entry[field]; present {
-							t.Errorf("undeclared audio[%d] leaked new field %s", i, field)
-						}
+					if _, present := entry["hlsRenditions"]; present {
+						t.Errorf("undeclared audio[%d] leaked hlsRenditions", i)
 					}
 				}
 			} else if req.Device.HLS == nil || !req.Device.HLS.SeparateAudio {
@@ -504,10 +479,8 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					if entry["delivery"] == "separate-stream" {
 						t.Errorf("combined-fallback audio[%d] unexpectedly uses separate-stream", i)
 					}
-					for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels"} {
-						if _, present := entry[field]; present {
-							t.Errorf("combined-fallback audio[%d] leaked separate-stream field %s", i, field)
-						}
+					if _, present := entry["hlsRenditions"]; present {
+						t.Errorf("combined-fallback audio[%d] leaked hlsRenditions", i)
 					}
 				}
 			}
@@ -715,16 +688,9 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 					if track.FileOrder != nil {
 						t.Errorf("separate-stream track %s has non-nil fileOrder", track.TrackID)
 					}
-					if track.Switch != "in-session" {
-						t.Errorf("separate-stream track %s switch=%q, want in-session", track.TrackID, track.Switch)
-					}
-					if track.Codec == "" || track.Channels <= 0 || track.GroupID == "" || track.Name == "" || track.HLSRenditionID == "" {
-						t.Errorf("separate-stream track %s missing metadata: %+v", track.TrackID, track)
-					}
 					if len(track.HLSRenditions) == 0 {
 						t.Errorf("separate-stream track %s missing hlsRenditions", track.TrackID)
 					}
-					primaryMatched := false
 					for _, r := range track.HLSRenditions {
 						if r.HLSRenditionID == "" || r.GroupID == "" || r.Name == "" || r.Codec == "" || r.Channels <= 0 {
 							t.Errorf("track %s has incomplete hlsRenditions entry: %+v", track.TrackID, r)
@@ -756,18 +722,8 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 									track.TrackID, r.HLSRenditionID, r.Codec, r.GroupID, wantCodec)
 							}
 						}
-						if r.HLSRenditionID == track.HLSRenditionID &&
-							r.GroupID == track.GroupID &&
-							r.Name == track.Name &&
-							r.Codec == track.Codec &&
-							r.Channels == track.Channels {
-							primaryMatched = true
-						}
 					}
-					if !primaryMatched {
-						t.Errorf("separate-stream track %s primary fields do not match any entry in hlsRenditions", track.TrackID)
-					}
-				} else if track.Delivery == "unavailable" && track.Switch == "new-play" {
+				} else if track.Delivery == "unavailable" && track.Reason != nil && *track.Reason == "not-yet" {
 					if len(track.HLSRenditions) != 0 {
 						t.Errorf("new-play track %s must not carry hlsRenditions: %+v", track.TrackID, track.HLSRenditions)
 					}
@@ -791,10 +747,11 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 				}
 			}
 			for _, track := range resp.Audio {
-				if track.TrackID == resp.SelectedAudioTrackID && track.Delivery == "separate-stream" {
-					if track.Codec != resp.How.Sound.Codec || track.Channels != resp.How.Sound.Channels {
+				if track.TrackID == resp.SelectedAudioTrackID && track.Delivery == "separate-stream" && len(track.HLSRenditions) > 0 {
+					primary := track.HLSRenditions[0]
+					if primary.Codec != resp.How.Sound.Codec || primary.Channels != resp.How.Sound.Channels {
 						t.Errorf("selected track %s primary (codec=%q,ch=%d) != how.sound (codec=%q,ch=%d)",
-							track.TrackID, track.Codec, track.Channels, resp.How.Sound.Codec, resp.How.Sound.Channels)
+							track.TrackID, primary.Codec, primary.Channels, resp.How.Sound.Codec, resp.How.Sound.Channels)
 					}
 				}
 			}
@@ -850,15 +807,14 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 	t.Run("switch-and-refusals", func(t *testing.T) {
 		var swReq struct {
 			PositionMs     *int64 `json:"positionMs"`
-			Paused         bool   `json:"paused"`
-			AudioTrackID   string `json:"audioTrackId"`
+			Paused         *bool  `json:"paused"`
 			HLSRenditionID string `json:"hlsRenditionId"`
 		}
 		raw, err := os.ReadFile(filepath.Join(base, "switch-report-request.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(raw, &swReq); err != nil || swReq.PositionMs == nil || swReq.AudioTrackID == "" || swReq.HLSRenditionID == "" {
+		if err := json.Unmarshal(raw, &swReq); err != nil || swReq.PositionMs == nil || swReq.Paused == nil || swReq.HLSRenditionID == "" {
 			t.Fatalf("invalid switch-report-request.json: %+v (%v)", swReq, err)
 		}
 		var swDel playback.PlaybackDelivery
@@ -866,7 +822,7 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(raw, &swDel); err != nil || swDel.Revision < 1 || swDel.SelectedAudioTrackID == "" {
+		if err := json.Unmarshal(raw, &swDel); err != nil || swDel.Revision < 1 || swDel.VersionID == "" || swDel.SelectedAudioTrackID == nil || *swDel.SelectedAudioTrackID == "" {
 			t.Fatalf("invalid switch-delivery-response.json: %+v (%v)", swDel, err)
 		}
 		for _, ref := range []struct {

@@ -30,25 +30,25 @@ func init() {
 }
 
 type playAnswer struct {
-	ID                      string          `json:"id"`
-	TitleID                 string          `json:"titleId"`
-	VersionID               string          `json:"versionId"`
-	Chosen                  *chosenOne      `json:"chosen"`
-	Delivery                string          `json:"delivery"`
-	Link                    string          `json:"link"`
-	MimeType                string          `json:"mimeType"`
-	LengthMs                int64           `json:"lengthMs"`
-	FileStartMs             int64           `json:"fileStartMs"`
-	StreamStartMs           *int64          `json:"streamStartMs,omitempty"`
-	StartMs                 int64           `json:"startMs"`
-	How                     playback.How    `json:"how"`
-	Audio                   []trackAsked    `json:"audio"`
-	Subtitles               []trackAsked    `json:"subtitles"`
-	SelectedAudioTrackID    string          `json:"selectedAudioTrackId,omitempty"`
-	SelectedSubtitleTrackID string          `json:"selectedSubtitleTrackId,omitempty"`
-	Rendition               renditionAnswer `json:"rendition"`
-	ReportEveryMs           int64           `json:"reportEveryMs"`
-	EndsAfterSilenceMs      int64           `json:"endsAfterSilenceMs"`
+	ID                      string       `json:"id"`
+	TitleID                 string       `json:"titleId"`
+	VersionID               string       `json:"versionId"`
+	Chosen                  *chosenOne   `json:"chosen"`
+	Delivery                string       `json:"delivery"`
+	Link                    string       `json:"link"`
+	MimeType                string       `json:"mimeType"`
+	LengthMs                int64        `json:"lengthMs"`
+	FileStartMs             int64        `json:"fileStartMs"`
+	StreamStartMs           *int64       `json:"streamStartMs,omitempty"`
+	StartMs                 int64        `json:"startMs"`
+	How                     playback.How `json:"how"`
+	Audio                   []trackAsked `json:"audio"`
+	Subtitles               []trackAsked `json:"subtitles"`
+	SelectedAudioTrackID    string       `json:"selectedAudioTrackId,omitempty"`
+	SelectedSubtitleTrackID string       `json:"selectedSubtitleTrackId,omitempty"`
+	RenditionID             string       `json:"renditionId"`
+	ReportEveryMs           int64        `json:"reportEveryMs"`
+	EndsAfterSilenceMs      int64        `json:"endsAfterSilenceMs"`
 }
 
 // renditionAnswer is one delivered picture quality: an id from
@@ -70,8 +70,7 @@ type renditionPictureAnswer struct {
 	FilmWidth  int    `json:"filmWidth,omitempty"`
 	FilmHeight int    `json:"filmHeight,omitempty"`
 
-	// RangePreservation is left out when a delivery says nothing, which is read as unknown.
-	RangePreservation string `json:"rangePreservation,omitempty"`
+	RangePreservation string `json:"rangePreservation"`
 }
 
 func renditionOf(rendition playback.Rendition) renditionAnswer {
@@ -96,37 +95,80 @@ type audioHLSRendition struct {
 }
 
 type trackAsked struct {
-	TrackID        string              `json:"trackId"`
-	Delivery       string              `json:"delivery"`
-	FileOrder      *int                `json:"fileOrder"`
-	Reason         *string             `json:"reason"`
-	Link           string              `json:"link,omitempty"`
-	HLSRenditionID string              `json:"hlsRenditionId,omitempty"`
-	HLSRenditions  []audioHLSRendition `json:"hlsRenditions,omitempty"`
-	GroupID        string              `json:"groupId,omitempty"`
-	Name           string              `json:"name,omitempty"`
-	Codec          string              `json:"codec,omitempty"`
-	Channels       int                 `json:"channels,omitempty"`
-	Switch         string              `json:"switch,omitempty"`
+	TrackID       string              `json:"trackId"`
+	Delivery      string              `json:"delivery"`
+	FileOrder     *int                `json:"fileOrder"`
+	Reason        *string             `json:"reason"`
+	Link          string              `json:"link,omitempty"`
+	HLSRenditions []audioHLSRendition `json:"hlsRenditions,omitempty"`
+}
+
+// parseDeviceStatement checks required DeviceStatement fields (delivery, video,
+// audio, and file.containers / file.choosesAudio when file is present) before
+// decoding into playback.Device.
+func parseDeviceStatement(raw json.RawMessage) (*playback.Device, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, false
+	}
+	for _, key := range []string{"delivery", "video", "audio"} {
+		if !isJSONArray(fields[key]) {
+			return nil, false
+		}
+	}
+	if fileRaw, hasFile := fields["file"]; hasFile {
+		var fileFields map[string]json.RawMessage
+		if err := json.Unmarshal(fileRaw, &fileFields); err != nil || fileFields == nil {
+			return nil, false
+		}
+		if !isJSONArray(fileFields["containers"]) || !isJSONBool(fileFields["choosesAudio"]) {
+			return nil, false
+		}
+	}
+	var device playback.Device
+	if err := json.Unmarshal(raw, &device); err != nil {
+		return nil, false
+	}
+	return &device, true
+}
+
+func isJSONArray(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var arr []json.RawMessage
+	return json.Unmarshal(raw, &arr) == nil && arr != nil
+}
+
+func isJSONBool(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var b *bool
+	return json.Unmarshal(raw, &b) == nil && b != nil
 }
 
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		TitleID                   string           `json:"titleId"`
-		VersionID                 string           `json:"versionId"`
-		AudioTrackID              *string          `json:"audioTrackId"`
-		SubtitleTrackID           *string          `json:"subtitleTrackId"`
-		RenditionID               *string          `json:"renditionId"`
-		PreferredAudioLanguage    *string          `json:"preferredAudioLanguage"`
-		PreferredSubtitleLanguage *string          `json:"preferredSubtitleLanguage"`
-		StartMs                   *int64           `json:"startMs"`
-		MaxBitrate                *int64           `json:"maxBitrate"`
-		Device                    *playback.Device `json:"device"`
+		TitleID                   string          `json:"titleId"`
+		VersionID                 string          `json:"versionId"`
+		AudioTrackID              *string         `json:"audioTrackId"`
+		SubtitleTrackID           *string         `json:"subtitleTrackId"`
+		RenditionID               *string         `json:"renditionId"`
+		PreferredAudioLanguage    *string         `json:"preferredAudioLanguage"`
+		PreferredSubtitleLanguage *string         `json:"preferredSubtitleLanguage"`
+		StartMs                   *int64          `json:"startMs"`
+		MaxBitrate                *int64          `json:"maxBitrate"`
+		Device                    json.RawMessage `json:"device"`
 	}
 	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
 		return
 	}
-	if body.Device == nil || (body.MaxBitrate != nil && *body.MaxBitrate <= 0) {
+	device, ok := parseDeviceStatement(body.Device)
+	if !ok || (body.MaxBitrate != nil && *body.MaxBitrate <= 0) {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
@@ -144,14 +186,14 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	body.Device.LearnFromUserAgent(request.UserAgent())
+	device.LearnFromUserAgent(request.UserAgent())
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
 		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
-			Device: *body.Device, MaxBitrate: maxBitrate})
+			Device: *device, MaxBitrate: maxBitrate})
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
 		return
@@ -185,7 +227,7 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 		How:   playback.HowOf(started),
 		Audio: tracksAsked(started.Audio, folder), Subtitles: tracksAsked(started.Subtitles, folder),
 		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
-		Rendition:     renditionOf(started.Rendition),
+		RenditionID:   started.Rendition.ID,
 		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
 	}
 	if started.Chosen != nil {
@@ -198,15 +240,9 @@ func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 	asked := make([]trackAsked, len(tracks))
 	for index, track := range tracks {
 		asked[index] = trackAsked{
-			TrackID:        track.TrackID,
-			Delivery:       track.Delivery,
-			FileOrder:      track.FileOrder,
-			HLSRenditionID: track.HLSRenditionID,
-			GroupID:        track.GroupID,
-			Name:           track.Name,
-			Codec:          track.Codec,
-			Channels:       track.Channels,
-			Switch:         track.Switch,
+			TrackID:   track.TrackID,
+			Delivery:  track.Delivery,
+			FileOrder: track.FileOrder,
 		}
 		if len(track.HLSRenditions) > 0 {
 			asked[index].HLSRenditions = make([]audioHLSRendition, len(track.HLSRenditions))
@@ -236,25 +272,21 @@ func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
 		PositionMs     *int64  `json:"positionMs"`
-		Paused         bool    `json:"paused"`
-		AudioTrackID   *string `json:"audioTrackId"`
+		Paused         *bool   `json:"paused"`
 		HLSRenditionID *string `json:"hlsRenditionId"`
 	}
 	if !server.readBody(writer, request, "reportPlayback", bodyLimit, &body) {
 		return
 	}
-	if body.PositionMs == nil {
+	if body.PositionMs == nil || body.Paused == nil {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	var audioTrackID, hlsRenditionID string
-	if body.AudioTrackID != nil {
-		audioTrackID = *body.AudioTrackID
-	}
+	var hlsRenditionID string
 	if body.HLSRenditionID != nil {
 		hlsRenditionID = *body.HLSRenditionID
 	}
-	notice, err := server.deps.Playback.ReportAudio(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused, audioTrackID, hlsRenditionID)
+	notice, err := server.deps.Playback.ReportAudio(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, *body.Paused, hlsRenditionID)
 	if err != nil {
 		server.refusePlayback(writer, "reportPlayback", err)
 		return

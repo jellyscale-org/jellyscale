@@ -116,17 +116,11 @@ type PictureSent struct {
 
 // TrackSent is how one track of the version reaches the player.
 type TrackSent struct {
-	TrackID        string              // Public track identity.
-	Delivery       string              // in-file, in-stream, separate-stream, webvtt, bitmap-cues or unavailable.
-	FileOrder      *int                // Its place among the file's tracks of its kind; nil for one beside the film.
-	Reason         string              // Why it is unavailable.
-	HLSRenditionID string              // Primary STABLE-RENDITION-ID for separate-stream audio.
-	HLSRenditions  []AudioHLSRendition // All playable EXT-X-MEDIA entries across codec groups.
-	GroupID        string              // Primary EXT-X-MEDIA GROUP-ID.
-	Name           string              // Display name matching EXT-X-MEDIA NAME.
-	Codec          string              // Audio codec in the primary group.
-	Channels       int                 // Audio channels in the primary group.
-	Switch         string              // in-session or new-play for separate-audio-aware clients.
+	TrackID       string              // Public track identity.
+	Delivery      string              // in-file, in-stream, separate-stream, webvtt, bitmap-cues or unavailable.
+	FileOrder     *int                // Its place among the file's tracks of its kind; nil for one beside the film.
+	Reason        string              // Why it is unavailable.
+	HLSRenditions []AudioHLSRendition // All playable EXT-X-MEDIA entries across codec groups, primary first.
 }
 
 // planRevision is the shape of the plans this build writes and reads. A plan
@@ -196,6 +190,9 @@ type Plan struct {
 	AudioGroups []PlanAudioGroup `json:"audioGroups,omitempty"`
 	// CombinedReason explains why an HLS playback stayed combined (muxed).
 	CombinedReason string `json:"combinedReason,omitempty"`
+	// SelectedAudioTrackID records the initial active or default audio track so
+	// getPlaybackDelivery reports it consistently across all deliveries.
+	SelectedAudioTrackID string `json:"selectedAudioTrackId,omitempty"`
 }
 
 // EscalationContext stores the device statement and explicit viewer locks from
@@ -1735,13 +1732,6 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		started.Audio, started.Subtitles = tracksSeparate(chosen.version, chosen.picks, converted.separate.trackEntries)
 	} else {
 		started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
-		if request.Device.SeparateAudio() {
-			for i := range started.Audio {
-				if started.Audio[i].Delivery == "unavailable" {
-					started.Audio[i].Switch = "new-play"
-				}
-			}
-		}
 	}
 	markCues(started.Subtitles, chosen.bitmap)
 	started.Rendition = renditionOfStarted(started)
@@ -1756,7 +1746,7 @@ func tracksSeparate(version collection.Version, picks trackPicks, entries map[st
 			if sent, ok := entries[track.ID]; ok {
 				audio = append(audio, sent)
 			} else {
-				audio = append(audio, TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet", Switch: "new-play"})
+				audio = append(audio, TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"})
 			}
 			continue
 		}
@@ -1846,6 +1836,16 @@ type recordedPlan struct {
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
+	switch {
+	case started.SelectedAudioTrackID != "":
+		plan.SelectedAudioTrackID = started.SelectedAudioTrackID
+	case chosen.conversion != nil && chosen.conversion.soundID != "":
+		plan.SelectedAudioTrackID = chosen.conversion.soundID
+	default:
+		if def, ok := defaultAudio(chosen.version); ok {
+			plan.SelectedAudioTrackID = def.ID
+		}
+	}
 	if chosen.webVTT != nil {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
 		switch {
