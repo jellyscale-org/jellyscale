@@ -1212,6 +1212,125 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 			t.Fatalf("old-track request returned 410 %s on a live playback", oldAns.body)
 		}
 	})
+
+	t.Run("outgoing asks and reports after switch never cancel incoming track", func(t *testing.T) {
+		film := dualAudioMKV(t, 16, 0, "ac3", 6)
+		realFFmpeg, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateDir := t.TempDir()
+		gateFile := filepath.Join(gateDir, "release")
+		binDir := t.TempDir()
+		// Hold only the incoming track's audio encode (stream index 1) until
+		// the test releases it so every outgoing ask and report lands while an
+		// incoming job is genuinely queued or running.
+		shim := fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"0:1\" ]; then\n    i=0\n    while [ ! -f %q ] && [ $i -lt 300 ]; do\n      sleep 0.05\n      i=$((i+1))\n    done\n    break\n  fi\ndone\nexec %q \"$@\"\n", gateFile, realFFmpeg)
+		if err := os.WriteFile(filepath.Join(binDir, "ffmpeg"), []byte(shim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+		deploy := started(t, map[string][]byte{"Incoming Overlap (2024).mkv": film})
+		titleID := deploy.filmID("Incoming Overlap")
+		ver := deploy.onlyVersion(titleID)
+		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
+		var got struct {
+			ID    string `json:"id"`
+			Link  string `json:"link"`
+			Audio []struct {
+				TrackID        string `json:"trackId"`
+				HLSRenditionID string `json:"hlsRenditionId"`
+			} `json:"audio"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":      titleID,
+			"audioTrackId": t0,
+			"device":       separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		}), http.StatusCreated, &got)
+		t.Cleanup(func() {
+			_ = os.WriteFile(gateFile, nil, 0o644)
+			deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil)
+		})
+		master := string(fetch(t, deploy.base, got.Link, nil).body)
+		_, audioURIs := parseMediaURIs(master)
+		var a0Dir, a1Dir, r1 string
+		for _, a := range got.Audio {
+			if a.TrackID == t0 {
+				a0Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+			} else if a.TrackID == t1 {
+				a1Dir = strings.TrimSuffix(audioURIs[a.HLSRenditionID], "index.m3u8")
+				r1 = a.HLSRenditionID
+			}
+		}
+		// Report switch to a1 and confirm a1/0.mp4 is served cleanly.
+		if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
+			"positionMs":     0,
+			"paused":         false,
+			"audioTrackId":   t1,
+			"hlsRenditionId": r1,
+		}); rep.status != http.StatusNoContent {
+			t.Fatalf("report switch to a1: %d %s", rep.status, rep.body)
+		}
+		if s := deploy.segment(converted{Link: got.Link}, a1Dir+"0.mp4"); s.status != http.StatusOK {
+			t.Fatalf("a1/0.mp4: %d %s", s.status, s.body)
+		}
+		conn := servertest.Connect(t, deploy.db.Name)
+		defer conn.Close(context.Background())
+		a0Name := strings.TrimSuffix(a0Dir, "/")
+		var a0Hash string
+		if err := conn.QueryRow(context.Background(), `SELECT plan->'streams'->$2->>'hash' FROM playbacks WHERE id = $1::uuid`, got.ID, a0Name).Scan(&a0Hash); err != nil {
+			t.Fatal(err)
+		}
+		var beforeJobs int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, a0Hash).Scan(&beforeJobs); err != nil {
+			t.Fatal(err)
+		}
+
+		// Start fetching the incoming track a0 while its encoder is held.
+		a0Done := make(chan answer, 1)
+		go func() {
+			a0Done <- fetch(t, deploy.base, (converted{Link: got.Link}).in(a0Dir+"0.mp4"), nil)
+		}()
+
+		// Four times, wait until an a0 job is queued or running, then fetch the
+		// outgoing track and send a periodic report naming a1. If either path
+		// cancels the incoming track, it restarts until failing with 404.
+		for i := range 4 {
+			waitFor(t, fmt.Sprintf("a0 job queued or running (round %d)", i+1), func() bool {
+				var count int
+				err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running')`, a0Hash).Scan(&count)
+				return err == nil && count > 0
+			})
+			if s := fetch(t, deploy.base, (converted{Link: got.Link}).in(a1Dir+"0.mp4"), nil); s.status != http.StatusOK {
+				t.Fatalf("outgoing a1/0.mp4 (round %d): %d %s", i+1, s.status, s.body)
+			}
+			if rep := deploy.send(http.MethodPost, "/api/v1/playbacks/"+got.ID+"/reports", deploy.credential, map[string]any{
+				"positionMs":     0,
+				"paused":         false,
+				"audioTrackId":   t1,
+				"hlsRenditionId": r1,
+			}); rep.status != http.StatusNoContent {
+				t.Fatalf("periodic report naming a1 (round %d): %d %s", i+1, rep.status, rep.body)
+			}
+		}
+
+		// Release the incoming encoder; a0 must complete cleanly on its single job.
+		if err := os.WriteFile(gateFile, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a0Ans := <-a0Done
+		if a0Ans.status != http.StatusOK {
+			t.Fatalf("incoming a0/0.mp4 returned %d %s, want 200", a0Ans.status, a0Ans.body)
+		}
+		var afterJobs int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, a0Hash).Scan(&afterJobs); err != nil {
+			t.Fatal(err)
+		}
+		if created := afterJobs - beforeJobs; created != 1 {
+			t.Fatalf("incoming a0 created %d jobs, want 1 (must not be cancelled by outgoing asks or reports)", created)
+		}
+	})
 }
 
 // Measures two-audio re-encode storage and CPU savings (separate vs muxed) on

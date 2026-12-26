@@ -120,12 +120,29 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if cut.fellBack && stream.Fallback != nil && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
-	// If a switch was already reported and this ask is for the reported active
-	// audio stream, leave any unselected audio stream first so a leftover
-	// request for an abandoned track cannot keep its slot at audioBound.
-	if link.Plan.SeparateAudio && stream.Spec.AudioOnly {
-		if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
-			slog.Warn("leaving unselected audio streams before starting the active track failed", "playback", link.PlaybackID, "stream", name, "error", stopErr)
+	// Only when every live worker is at audioBound and this reported active
+	// audio stream has neither a running job nor the requested segment stored,
+	// leave any unselected audio stream first so a leftover request for an
+	// abandoned track cannot keep the slot. When there is room or a segment is
+	// already stored, concurrent overlap with an incoming track proceeds
+	// undisturbed.
+	if link.Plan.SeparateAudio && stream.Spec.AudioOnly && !cut.fellBack {
+		if full, fErr := service.Making.AudioBoundFull(reading, stream.Hash, stream.OutputVersion); fErr == nil && full {
+			if _, gen, wErr := service.Making.WatchFirst(reading, viewer, stream.Hash, n); wErr == nil {
+				if stored, sErr := service.Making.Stored(reading, stream.Hash, gen, n); sErr == nil {
+					if held.Stop() {
+						service.storeAnswers(ctx, link)
+						return &Segment{StoredSegment: stored, cancel: cancel}, nil
+					}
+					stored.Close()
+					cancel()
+					return nil, WaitAgain
+				} else if errors.Is(sErr, store.ErrNotFound) {
+					if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
+						slog.Warn("leaving unselected audio streams at audio bound failed", "playback", link.PlaybackID, "stream", name, "error", stopErr)
+					}
+				}
+			}
 		}
 	}
 	found, err := service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
