@@ -52,6 +52,8 @@ Secrets come from the environment only:
 
 `people.profileLimit` is optional: the most people one account may list, the first included, as a whole number above 0 such as `6`. Unset, it is 10. A person a device removes leaves the list at once but is kept until you purge them, so an account keeps at most four times the limit in all, the removed ones included ([Removed people](sign-in.md#removed-people)). The `api` role reads it when it starts, so after a change restart every `api` pod and keep the same value on all of them; it applies to additions asked after that and removes no one, so an account already over a lowered limit keeps its people and can still rename them, but adds none until it is under it. A limit of 1 lets no account add a person. A device that adds a person over the limit, or past that most kept, is refused with `too-many-people`, which tells the viewer to ask you. Every role and command that reads the file refuses a key its release doesn't know, so upgrade all of them before you add the line, and remove the line before rolling back.
 
+`scan.interval` is optional: how often workers run a scheduled scan across the cluster, as a Go duration between `1s` and `168h` (such as `5m`, `15m`, or `1h`), or `off` to disable scheduled scans. **Unset, scheduled scans run every `15m` by default.** Workers coordinate through Postgres so one interval produces one scan across all replicas. Keep the same value on every worker and restart workers after a change. Every role and command that reads the file refuses a key its release doesn't know, so upgrade all of them before you add `scan.interval`, and remove the line before rolling back ([Scanning](collection.md#scanning)).
+
 ## Roles
 
 Each is a Deployment of the same image.

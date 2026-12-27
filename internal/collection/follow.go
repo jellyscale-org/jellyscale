@@ -135,9 +135,10 @@ func (known *catalogue) followShows() {
 			},
 		}
 		from := follows.keyFrom(present)
-		if from == nil {
+		if from == nil || known.heldByGrace(show) {
 			continue
 		}
+		known.markSettled(show)
 		named := from.file.read.Show
 		show.Name, show.Year, show.NameKey = named.Name, named.Year, showKey(named.Name, named.Year)
 		if named.TMDB != "" {
@@ -158,7 +159,8 @@ func (known *catalogue) followTitles() {
 		if len(present) == 0 || known.waits(owner) {
 			continue
 		}
-		if from := known.follows(owner).keyFrom(present); from != nil {
+		if from := known.follows(owner).keyFrom(present); from != nil && !known.heldByGrace(owner) {
+			known.markSettled(owner)
 			known.takeName(owner, from.file.read)
 		}
 	}
@@ -208,8 +210,13 @@ func (known *catalogue) leavingVersions(owner *title) [][]*row {
 // splitVersions moves each version that was renamed away from its title.
 // Versions leaving one episode for one name stay together.
 func (known *catalogue) splitVersions(owner *title) {
+	leaving := known.leavingVersions(owner)
+	if len(leaving) == 0 || known.heldByGrace(owner) {
+		return
+	}
+	known.markSettled(owner)
 	episodes := map[string]*title{}
-	for _, version := range known.leavingVersions(owner) {
+	for _, version := range leaving {
 		present := known.presentRows(version)
 		from := firstListed(present)
 		var target *title

@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -21,6 +22,11 @@ func noYear(other *title) string {
 func (known *catalogue) assign() {
 	var exact, sameNameGone, rest []*foundFile
 	for _, file := range known.unmatched() {
+		if known.scheduled && file.doubt != "" && known.hasHolder(file) {
+			known.deferred = true
+			known.note("", fmt.Sprintf("Skipped %s in location %s for now: %s. A scheduled scan waits in case a move, rename, or swap is still in progress.", file.Key, file.Location, file.doubt))
+			continue
+		}
 		switch {
 		case file.read.Kind == kindFilm && known.filmTargetByIdentifierMode(file.read, nil, true) != nil:
 			exact = append(exact, file)

@@ -13,8 +13,9 @@ import (
 // to that.
 
 const (
-	atStart   = "start"
-	onRequest = "request"
+	atStart    = "start"
+	onRequest  = "request"
+	onSchedule = "scheduled"
 )
 
 // Queued is the scan that waits to run.

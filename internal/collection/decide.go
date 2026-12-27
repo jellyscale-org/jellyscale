@@ -42,6 +42,10 @@ func (known *catalogue) refreshNames() {
 		if first.file == nil || first.file.read.Name == owner.Name && first.file.read.Label == owner.Label {
 			continue
 		}
+		if known.heldByGrace(owner) {
+			continue
+		}
+		known.markSettled(owner)
 		owner.Name, owner.Label = first.file.read.Name, first.file.read.Label
 		known.index.add(owner)
 	}

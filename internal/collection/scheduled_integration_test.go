@@ -1,0 +1,498 @@
+//go:build integration
+
+package collection_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/config"
+	"jellyscale/internal/db"
+	"jellyscale/internal/store"
+	"jellyscale/internal/testenv/servertest"
+)
+
+func (deploy *rig) setConfig(line string) {
+	key, _, _ := strings.Cut(line, "=")
+	key = strings.TrimSpace(key)
+	var kept []string
+	for _, existing := range deploy.lines {
+		ek, _, _ := strings.Cut(existing, "=")
+		if strings.TrimSpace(ek) == key {
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	deploy.lines = append(kept, line)
+}
+
+func (deploy *rig) openConn(t *testing.T) *pgx.Conn {
+	t.Helper()
+	return servertest.Connect(t, deploy.db.Name)
+}
+
+func openTestPool(t *testing.T, deploy *rig) *collection.Scanner {
+	t.Helper()
+	cfgPath := deploy.config()
+	cfg, err := config.Read(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.OpenMigrated(context.Background(), db.Settings{
+		Host: cfg.Database.Host, Port: cfg.Database.Port, Name: cfg.Database.Name,
+		User: cfg.Database.User, Password: deploy.db.Password, TLS: cfg.Database.TLS, CAFile: cfg.Database.CAFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	var films []collection.Location
+	for name, p := range deploy.places {
+		if name == "made" {
+			continue
+		}
+		films = append(films, collection.Location{Name: name, Files: reachableStore{Store: p.remote}})
+	}
+	return &collection.Scanner{
+		Pool: pool, Locations: films, Worker: "test-worker", Out: io.Discard,
+		Disagree: func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+	}
+}
+
+func runOneScheduled(t *testing.T, deploy *rig, scanner *collection.Scanner) int64 {
+	t.Helper()
+	conn := deploy.openConn(t)
+	defer conn.Close(context.Background())
+	var id int64
+	if err := conn.QueryRow(context.Background(), "INSERT INTO scans (trigger) VALUES ('scheduled') RETURNING id").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanner.Run(ctx)
+	}()
+	servertest.WaitUntil(t, fmt.Sprintf("scheduled scan %d to finish", id), func() bool {
+		c := deploy.openConn(t)
+		defer c.Close(context.Background())
+		var state string
+		if err := c.QueryRow(context.Background(), "SELECT state FROM scans WHERE id = $1", id).Scan(&state); err != nil {
+			return false
+		}
+		if state == "stopped" {
+			t.Fatalf("scheduled scan %d stopped unexpectedly", id)
+		}
+		return state == "finished"
+	})
+	cancel()
+	<-done
+	return id
+}
+
+func TestScheduledScanDefaultIntervalAndOffConfig(t *testing.T) {
+	t.Run("default enabled", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.migrate()
+		worker := deploy.worker()
+		deploy.awaitFinished(worker, 1)
+		out := worker.Out().String()
+		if !strings.Contains(out, "scheduled scans enabled") || !strings.Contains(out, `"interval":"15m0s"`) || !strings.Contains(out, `"grace":"1h0m0s"`) {
+			t.Fatalf("expected default scheduled scans enabled log with interval=15m0s and grace=1h0m0s, got:\n%s", out)
+		}
+	})
+
+	t.Run("off disables scheduled scans", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.setConfig("scan.interval = off")
+		deploy.migrate()
+		worker := deploy.worker()
+		deploy.awaitFinished(worker, 1)
+		out := worker.Out().String()
+		if !strings.Contains(out, "scheduled scans disabled") {
+			t.Fatalf("expected scheduled scans disabled log, got:\n%s", out)
+		}
+		if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled'"); n != 0 {
+			t.Fatalf("got %d scheduled scans with scan.interval = off; want 0", n)
+		}
+	})
+}
+
+func TestScheduledScanPicksUpNewYearlessFilmAndIsPlayableOnDisk(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.setConfig("scan.interval = 1s")
+	deploy.migrate()
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+
+	deploy.put("films", "Yearless Signal.mkv", smallFilm(t, ".mkv", "red"))
+
+	servertest.WaitUntil(t, "scheduled scan lists and reads yearless film", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'") >= 1 &&
+			servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM checked_sources WHERE reading_state = 'read' AND store_key = 'Yearless Signal.mkv'") == 1
+	})
+	listedFilms := listed(deploy.titles())
+	count := 0
+	for _, item := range listedFilms {
+		if item.Kind == "film" && item.Name == "Yearless Signal" && item.Year == -1 {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("want 1 listed yearless film, got %d (%v)", count, listedFilms)
+	}
+}
+
+func TestScheduledScanPicksUpNewFilmOnS3(t *testing.T) {
+	deploy := newRig(t)
+	deploy.objects("films", "seaweedfs")
+	deploy.setConfig("scan.interval = 1s")
+	deploy.migrate()
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+
+	deploy.put("films", "Harbor Dawn.mkv", smallFilm(t, ".mkv", "blue"))
+
+	servertest.WaitUntil(t, "scheduled scan lists and reads yearless S3 film", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'") >= 1 &&
+			servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM checked_sources WHERE reading_state = 'read' AND store_key = 'Harbor Dawn.mkv'") == 1
+	})
+}
+
+func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.setConfig("scan.interval = 2s")
+	deploy.migrate()
+
+	first := deploy.worker()
+	second := deploy.worker()
+	// Wait until the first scheduled scan completes, then confirm a second
+	// scheduled scan was not queued simultaneously for the same interval.
+	servertest.WaitUntil(t, "first scheduled scan to finish", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'") >= 1
+	})
+	if running := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'running'"); running != 0 {
+		t.Errorf("got %d concurrent running scheduled scans", running)
+	}
+	// Check across scanners racing directly on the advisory lock.
+	conn := deploy.openConn(t)
+	defer conn.Close(context.Background())
+	var lastEnd time.Time
+	if err := conn.QueryRow(context.Background(), "SELECT max(ended_at) FROM scans").Scan(&lastEnd); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate last end beyond the interval and race 3 scanners concurrently.
+	servertest.RunSQL(t, deploy.db.Name, "UPDATE scans SET ended_at = now() - interval '10 seconds'")
+	before := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled'")
+	first.Kill()
+	second.Kill()
+	// Use a dedicated pool with 3 goroutines calling QueueScheduled directly.
+	scanner := openTestPool(t, deploy)
+	scanner.Interval = 5 * time.Second
+	var wg sync.WaitGroup
+	var queuedCount int
+	var mu sync.Mutex
+	start := make(chan struct{})
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			queued, _, err := collection.QueueScheduled(context.Background(), scanner.Pool, 5*time.Second)
+			if err != nil {
+				t.Errorf("queueScheduled: %v", err)
+				return
+			}
+			if queued {
+				mu.Lock()
+				queuedCount++
+				mu.Unlock()
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if queuedCount != 1 {
+		t.Fatalf("expected exactly 1 scheduled scan queued across 3 racing workers, got %d", queuedCount)
+	}
+	after := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled'")
+	if after != before+1 {
+		t.Fatalf("expected scheduled scan count %d, got %d", before+1, after)
+	}
+}
+
+func TestGradualLossAcrossScheduledScansHoldsRest(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	for i := 1; i <= 10; i++ {
+		key := fmt.Sprintf("Grad %02d (2001).mkv", i)
+		deploy.put("films", key, content(key, 2048))
+	}
+	deploy.migrate()
+	scanner := openTestPool(t, deploy)
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	// Remove 4 films (40% <= 50%): scheduled scan #1 hides them.
+	for i := 1; i <= 4; i++ {
+		deploy.remove("films", fmt.Sprintf("Grad %02d (2001).mkv", i))
+	}
+	runOneScheduled(t, deploy, scanner)
+	if hidden := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'hidden' AND lost_since_request"); hidden != 4 {
+		t.Fatalf("after 4 removed: hidden lost_since_request=%d, want 4", hidden)
+	}
+
+	// Remove 2 more films (cumulative 6/10 = 60% > 50%): scheduled scan #2 holds them!
+	for i := 5; i <= 6; i++ {
+		deploy.remove("films", fmt.Sprintf("Grad %02d (2001).mkv", i))
+	}
+	scan2 := runOneScheduled(t, deploy, scanner)
+	if held := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'held'"); held != 2 {
+		t.Fatalf("after 6 removed across 2 scheduled scans: held=%d, want 2", held)
+	}
+	if hidden := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'hidden'"); hidden != 4 {
+		t.Fatalf("after 6 removed across 2 scheduled scans: hidden=%d, want 4", hidden)
+	}
+	notes := strings.Join(deploy.reportNotes(scan2), "\n")
+	if !strings.Contains(notes, "2 of 10 files of location films are not found in any location (4 more were already hidden since the last requested scan, 6 of 10 lost in all).") {
+		t.Fatalf("report missing gradual loss explanation:\n%s", notes)
+	}
+
+	// Remove 1 more (7/10): still held!
+	deploy.remove("films", "Grad 07 (2001).mkv")
+	runOneScheduled(t, deploy, scanner)
+	if held := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'held'"); held != 3 {
+		t.Fatalf("after 7 removed: held=%d, want 3", held)
+	}
+
+	// Operator confirms gone with scan request --gone films.
+	reqID := deploy.requestScan("films")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); scanner.Run(ctx) }()
+	servertest.WaitUntil(t, "request --gone scan to finish", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, fmt.Sprintf("SELECT count(*) FROM scans WHERE id = %d AND state = 'finished'", reqID)) == 1
+	})
+	cancel()
+	<-done
+	if held := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'held'"); held != 0 {
+		t.Fatalf("after --gone films: held=%d, want 0", held)
+	}
+	if tracked := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE lost_since_request"); tracked != 0 {
+		t.Fatalf("after request scan: lost_since_request=%d, want 0", tracked)
+	}
+}
+
+func TestScheduledScanHalfDoneMoveRenameAndSwapRespectGrace(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", "Show One (2001)/Season 01/Show One - S01E01.mkv", content("show-a-e1", 2048))
+	deploy.put("films", "Show Two (2002)/Season 01/Show Two - S01E01.mkv", content("show-b-e1", 2048))
+	deploy.put("films", "Twin Film (2005) {tmdb-555}.mkv", content("twin-v1", 2048))
+	deploy.put("films", "Twin Film (2005) 4K {tmdb-555}.mkv", content("twin-v2", 3072))
+	deploy.migrate()
+
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	var showOneID, showTwoID, twinID string
+	for _, r := range deploy.titles() {
+		switch {
+		case r.Kind == "show" && r.Name == "Show One":
+			showOneID = r.ID
+		case r.Kind == "show" && r.Name == "Show Two":
+			showTwoID = r.ID
+		case r.Kind == "film" && r.Name == "Twin Film":
+			twinID = r.ID
+		}
+	}
+	if showOneID == "" || showTwoID == "" || twinID == "" {
+		t.Fatalf("missing initial titles: showOne=%q showTwo=%q twin=%q", showOneID, showTwoID, twinID)
+	}
+	initialTwinRows := 0
+	for _, f := range deploy.files() {
+		if f.ItemID == twinID && f.State == "present" {
+			initialTwinRows++
+		}
+	}
+	if initialTwinRows != 2 {
+		t.Fatalf("expected Twin Film to start with 2 versions, got %d", initialTwinRows)
+	}
+	// Seed watch history (places) for Twin Film and verify it stays intact.
+	const profileID = "11111111-1111-1111-1111-111111111111"
+	servertest.RunSQL(t, deploy.db.Name, "INSERT INTO places (profile_id, title_id, position_ms) VALUES ($1::uuid, $2::uuid, 123456)", profileID, twinID)
+
+	// Half-done rename of Twin Film (only version 1 renamed), mid-swap of Show One and Show Two,
+	// and a brand new film elsewhere.
+	deploy.rename("films", "Twin Film (2005) {tmdb-555}.mkv", "Twin Renamed (2005) {tmdb-555}.mkv")
+	deploy.rename("films", "Show One (2001)/Season 01/Show One - S01E01.mkv", "tmp/Show One - S01E01.mkv")
+	deploy.rename("films", "Show Two (2002)/Season 01/Show Two - S01E01.mkv", "Show One (2001)/Season 01/Show One - S01E01.mkv")
+	deploy.put("films", "Fresh Arrival (2024).mkv", content("fresh", 2048))
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	scanner := openTestPool(t, deploy)
+	scanner.Grace = 60 * time.Minute
+	scanner.Now = func() time.Time { return now }
+	runOneScheduled(t, deploy, scanner)
+
+	// Within grace: no joins, no splits, no renames; Fresh Arrival appears immediately.
+	byID := map[string]titleRow{}
+	foundFresh := false
+	for _, r := range deploy.titles() {
+		byID[r.ID] = r
+		if r.Kind == "film" && r.Name == "Fresh Arrival" && !r.Hidden && r.MergedInto == "" {
+			foundFresh = true
+		}
+	}
+	if !foundFresh {
+		t.Fatal("Fresh Arrival did not appear immediately during mid-swap scheduled scan")
+	}
+	if byID[twinID].Name != "Twin Film" {
+		t.Fatalf("Twin Film renamed within grace: got %q", byID[twinID].Name)
+	}
+	twinRows := 0
+	for _, f := range deploy.files() {
+		if f.ItemID == twinID && f.State == "present" {
+			twinRows++
+		}
+	}
+	if twinRows != 2 {
+		t.Fatalf("Twin Film versions split within grace: got %d present rows, want 2", twinRows)
+	}
+	if byID[showOneID].MergedInto != "" || byID[showTwoID].MergedInto != "" {
+		t.Fatalf("shows joined during mid-swap: one=%q two=%q", byID[showOneID].MergedInto, byID[showTwoID].MergedInto)
+	}
+	if byID[showOneID].Name != "Show One" || byID[showTwoID].Name != "Show Two" {
+		t.Fatalf("shows renamed during mid-swap: one=%q two=%q", byID[showOneID].Name, byID[showTwoID].Name)
+	}
+
+	// Finish the rename of Twin Film's 4K version and advance past grace.
+	deploy.rename("films", "Twin Film (2005) 4K {tmdb-555}.mkv", "Twin Renamed (2005) 4K {tmdb-555}.mkv")
+	now = now.Add(61 * time.Minute)
+	runOneScheduled(t, deploy, scanner)
+
+	for _, r := range deploy.titles() {
+		if r.ID == twinID && r.Name != "Twin Renamed" {
+			t.Fatalf("Twin Film did not rename after grace expired: got %q", r.Name)
+		}
+	}
+	twinRows = 0
+	for _, f := range deploy.files() {
+		if f.ItemID == twinID && f.State == "present" {
+			twinRows++
+		}
+	}
+	if twinRows != 2 {
+		t.Fatalf("Twin Film versions did not stay together after grace: got %d rows, want 2", twinRows)
+	}
+	if pos := servertest.CountRows(t, deploy.db.Name, fmt.Sprintf("SELECT count(*) FROM places WHERE profile_id = '%s'::uuid AND title_id = '%s'::uuid AND position_ms = 123456", profileID, twinID)); pos != 1 {
+		t.Fatalf("Twin Film watch history did not stay intact (count=%d)", pos)
+	}
+}
+
+func TestScheduledScanPreservesWaitingGoneConfirmationAndReportAcrossQuietScans(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	for i := 1; i <= 10; i++ {
+		key := fmt.Sprintf("Keep %02d (2001).mkv", i)
+		deploy.put("films", key, content(key, 2048))
+	}
+	deploy.migrate()
+	scanner := openTestPool(t, deploy)
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	// Remove 6 films and hold them with a scheduled scan.
+	for i := 1; i <= 6; i++ {
+		deploy.remove("films", fmt.Sprintf("Keep %02d (2001).mkv", i))
+	}
+	heldScan := runOneScheduled(t, deploy, scanner)
+	if held := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'held'"); held != 6 {
+		t.Fatalf("expected 6 held files, got %d", held)
+	}
+
+	// Run 12 quiet scheduled scans (exceeding reportsKept = 10).
+	for range 12 {
+		runOneScheduled(t, deploy, scanner)
+	}
+	report := strings.Join(deploy.report(), "\n")
+	if !strings.Contains(report, fmt.Sprintf("Scan %d finished:", heldScan)) || !strings.Contains(report, "Held Keep 01 (2001).mkv") {
+		t.Fatalf("quiet scheduled scans buried held scan %d:\n%s", heldScan, report)
+	}
+	if !regexp.MustCompile(`Latest scheduled scan [0-9]+ finished at .+ with no changes \(6 held\)\.`).MatchString(report) {
+		t.Fatalf("missing quiet scheduled scan notice in report:\n%s", report)
+	}
+
+	// Queue an operator --gone confirmation and verify scheduled queueing does not drop it.
+	if code, out := deploy.request("films"); code != 0 {
+		t.Fatalf("scan request --gone films exited %d:\n%s", code, out)
+	}
+	servertest.RunSQL(t, deploy.db.Name, "UPDATE scans SET ended_at = now() - interval '1 hour' WHERE state = 'finished'")
+	queued, _, err := collection.QueueScheduled(context.Background(), scanner.Pool, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued {
+		t.Fatal("scheduled scan queued on top of waiting operator confirmation")
+	}
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE state = 'waiting' AND trigger = 'request' AND gone = '{films}'"); n != 1 {
+		t.Fatalf("operator waiting confirmation was modified or dropped (count=%d)", n)
+	}
+}
+
+func TestUnresponsiveLocationChangesNothingOnScheduledScan(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	for i := 1; i <= 3; i++ {
+		key := fmt.Sprintf("Safe %02d (2001).mkv", i)
+		deploy.put("films", key, content(key, 2048))
+	}
+	deploy.migrate()
+	scanner := openTestPool(t, deploy)
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	// Replace store with an unreachable store to simulate an unanswered location.
+	scanner.Locations = []collection.Location{{Name: "films", Files: unreachableStore{}}}
+	scanID := runOneScheduled(t, deploy, scanner)
+	if present := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'present'"); present != 3 {
+		t.Fatalf("expected all 3 files still present, got %d", present)
+	}
+	if !strings.Contains(strings.Join(deploy.reportNotes(scanID), "\n"), "Location films did not answer, so nothing in it changed") {
+		t.Fatalf("expected unanswered line in scan %d notes: %v", scanID, deploy.reportNotes(scanID))
+	}
+}
+
+type reachableStore struct {
+	store.Store
+}
+
+func (reachableStore) Check(context.Context) string { return "" }
+
+type unreachableStore struct {
+	store.Store
+}
+
+func (unreachableStore) List(context.Context, string) ([]store.Object, []store.Skipped, error) {
+	return nil, nil, store.ErrUnreachable
+}
+
+func (unreachableStore) Check(context.Context) string { return "storage unreachable" }

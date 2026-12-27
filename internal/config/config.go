@@ -9,7 +9,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// DefaultScanInterval is how often scheduled scans run across the cluster when
+// scan.interval is not set in the configuration file.
+const DefaultScanInterval = 15 * time.Minute
 
 // Config is what the file sets. Values have passed their shape checks.
 type Config struct {
@@ -42,6 +47,23 @@ type Config struct {
 	// people.profileLimit; 0 where not set, and then the people domain's default
 	// applies.
 	PeopleProfileLimit int
+	// ScanInterval is how often scheduled scans run across the cluster, from
+	// scan.interval; 0 with ScanIntervalOff false means use DefaultScanInterval.
+	ScanInterval time.Duration
+	// ScanIntervalOff is true when scan.interval is set to off.
+	ScanIntervalOff bool
+}
+
+// EffectiveScanInterval returns the scheduled scan interval and whether
+// scheduled scans are enabled.
+func (cfg Config) EffectiveScanInterval() (time.Duration, bool) {
+	if cfg.ScanIntervalOff {
+		return 0, false
+	}
+	if cfg.ScanInterval > 0 {
+		return cfg.ScanInterval, true
+	}
+	return DefaultScanInterval, true
 }
 
 // key is one setting the release knows.
@@ -53,7 +75,32 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey, scanIntervalKey})
+}
+
+const (
+	minScanInterval = time.Second
+	maxScanInterval = 7 * 24 * time.Hour
+)
+
+// scanIntervalKey is scan.interval: off, or a Go duration between 1s and 168h.
+var scanIntervalKey = key{name: "scan.interval", rule: "off or a duration between 1s and 168h, such as 15m or 1h", valid: func(v string) bool {
+	if v == "off" {
+		return true
+	}
+	d, err := time.ParseDuration(v)
+	return err == nil && d >= minScanInterval && d <= maxScanInterval
+}}
+
+func scanIntervalOf(value string) (interval time.Duration, off bool) {
+	if value == "off" {
+		return 0, true
+	}
+	if value == "" {
+		return 0, false
+	}
+	d, _ := time.ParseDuration(value)
+	return d, false
 }
 
 // profileLimitKey is people.profileLimit, a whole number of people above 0, bounded to 32 bits as accountLimitKey is.
@@ -192,6 +239,7 @@ func Read(path string) (Config, error) {
 	port, _ := strconv.ParseUint(values["database.port"], 10, 16)
 	accountLimit, _ := strconv.ParseInt(values[accountLimitKey.name], 10, 32)
 	profileLimit, _ := strconv.ParseInt(values[profileLimitKey.name], 10, 32)
+	scanInterval, scanIntervalOff := scanIntervalOf(values[scanIntervalKey.name])
 	tls := values["database.tls"]
 	if tls == "" {
 		tls = "verify-full"
@@ -217,5 +265,7 @@ func Read(path string) (Config, error) {
 		},
 		PlaybackAccountLimit: int(accountLimit),
 		PeopleProfileLimit:   int(profileLimit),
+		ScanInterval:         scanInterval,
+		ScanIntervalOff:      scanIntervalOff,
 	}, nil
 }

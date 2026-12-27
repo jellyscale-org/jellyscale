@@ -82,13 +82,25 @@ func (known *catalogue) joinAll(kind string, partnersOf func(*title) []*title) {
 	for _, keeper := range known.live(kind) {
 		for keeper.MergedInto == "" && !unsure[keeper] && !known.waits(keeper) {
 			partners := partnersOf(keeper)
-			newer := slices.IndexFunc(partners, func(other *title) bool {
-				return other.created > keeper.created && !unsure[other] && !known.waits(other)
-			})
-			if newer < 0 {
+			var joinable *title
+			for _, other := range partners {
+				if other.created <= keeper.created || unsure[other] || known.waits(other) {
+					continue
+				}
+				keeperHeld := known.heldByGrace(keeper)
+				otherHeld := known.heldByGrace(other)
+				if keeperHeld || otherHeld {
+					continue
+				}
+				joinable = other
 				break
 			}
-			known.join(keeper, partners[newer])
+			if joinable == nil {
+				break
+			}
+			known.markSettled(keeper)
+			known.markSettled(joinable)
+			known.join(keeper, joinable)
 		}
 	}
 }
@@ -267,6 +279,13 @@ func (known *catalogue) joinConfirmedReplacements() {
 		case !titlesAgree(keeper, replacements[0]):
 			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with "+replacements[0].ID+": their identifiers disagree.")
 		default:
+			keeperHeld := known.heldByGrace(keeper)
+			replacementHeld := known.heldByGrace(replacements[0])
+			if keeperHeld || replacementHeld {
+				continue
+			}
+			known.markSettled(keeper)
+			known.markSettled(replacements[0])
 			known.join(keeper, replacements[0])
 		}
 	}

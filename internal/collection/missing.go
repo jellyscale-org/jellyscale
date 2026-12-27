@@ -24,7 +24,8 @@ type judgement struct {
 // losses is what a scan decides about the missing files.
 type losses struct {
 	judged     []judgement
-	size       map[string]int // The files the last finished scan left, by location.
+	size       map[string]int // The files the last finished scan left (plus unrequested losses since last request), by location.
+	priorLost  map[string]int // Files already hidden since the last requested scan, by location.
 	hidden     int
 	confirmed  map[string]int // By location the operator confirmed.
 	undeclared map[string]int // By location no longer declared.
@@ -97,7 +98,7 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 	for _, file := range known.found.files {
 		known.listedPaths[place{file.Location, file.Key}] = true
 	}
-	decided := losses{size: map[string]int{}, confirmed: map[string]int{}, undeclared: map[string]int{}}
+	decided := losses{size: map[string]int{}, priorLost: map[string]int{}, confirmed: map[string]int{}, undeclared: map[string]int{}}
 	for _, location := range confirmed {
 		if known.found.answered[location] {
 			decided.confirmed[location] = 0
@@ -109,6 +110,12 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 		set := finishedIn(candidate)
 		if set != "" {
 			decided.size[set]++
+		} else if candidate.file == nil && candidate.lostSinceRequest && candidate.lostLocation != "" && known.found.declared[candidate.lostLocation] {
+			decided.size[candidate.lostLocation]++
+			decided.priorLost[candidate.lostLocation]++
+			if !covered[candidate.Identity] {
+				lost[candidate.lostLocation]++
+			}
 		}
 		switch {
 		case candidate.file != nil:
@@ -193,6 +200,10 @@ func (known *catalogue) decideMissing(decided *losses) []string {
 		}
 		if verdict.state == stateHidden && verdict.gone.State != stateHidden {
 			decided.hidden++
+			if !known.requested && !verdict.covered && known.found.declared[verdict.gone.Location] && !known.listedPaths[place{verdict.gone.Location, verdict.gone.Key}] {
+				verdict.gone.lostSinceRequest = true
+				verdict.gone.lostLocation = judgedBy(verdict.gone)
+			}
 		}
 		verdict.gone.State, verdict.gone.Awaited = verdict.state, verdict.awaited
 	}
@@ -229,8 +240,14 @@ func (decided *losses) summary(known *catalogue) []string {
 			blockers = append(blockers, fmt.Sprintf("Only then, to say they are gone: jellyscale scan request --config <file> --gone %s.", location))
 			ending = strings.Join(blockers, " ")
 		}
-		lines = append(lines, fmt.Sprintf("%d of %d files of location %s are not found in any location. Nothing was hidden for being missing: they stay listed and are refused at Play. %s",
-			len(held[location]), max(decided.size[location], len(held[location])), location, ending))
+		total := max(decided.size[location], len(held[location]))
+		if prior := decided.priorLost[location]; prior > 0 {
+			lines = append(lines, fmt.Sprintf("%d of %d files of location %s are not found in any location (%d more were already hidden since the last requested scan, %d of %d lost in all). Nothing was hidden for being missing: they stay listed and are refused at Play. %s",
+				len(held[location]), total, location, prior, len(held[location])+prior, total, ending))
+		} else {
+			lines = append(lines, fmt.Sprintf("%d of %d files of location %s are not found in any location. Nothing was hidden for being missing: they stay listed and are refused at Play. %s",
+				len(held[location]), total, location, ending))
+		}
 	}
 	for _, location := range slices.Sorted(maps.Keys(decided.confirmed)) {
 		lines = append(lines, fmt.Sprintf("Confirmed gone: %d files of location %s are hidden.", decided.confirmed[location], location))

@@ -39,8 +39,10 @@ func Report(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.Write
 func readReport(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.Writer) error {
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, reportedColumns+`WHERE state IN ('waiting', 'running')
-				OR id = (SELECT max(id) FROM scans WHERE state = 'finished')
-				OR state = 'stopped' AND id > (SELECT COALESCE(max(id), 0) FROM scans WHERE state = 'finished')
+				OR id = (SELECT max(id) FROM scans WHERE state = 'finished' AND changed)
+				OR (NOT EXISTS (SELECT 1 FROM scans WHERE state = 'finished' AND changed)
+					AND id = (SELECT max(id) FROM scans WHERE state = 'finished'))
+				OR (state = 'stopped' AND id > COALESCE((SELECT max(id) FROM scans WHERE state = 'finished' AND changed), 0))
 			ORDER BY CASE WHEN state IN ('running', 'waiting') THEN 0 WHEN state = 'finished' THEN 1 ELSE 2 END, id`)
 		if err != nil {
 			return err
@@ -66,9 +68,38 @@ func readReport(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.W
 				return err
 			}
 		}
+		if err := printQuietScheduled(ctx, tx, out); err != nil {
+			return err
+		}
 		// What was read of the films is as it is now, whichever scan listed them.
 		return printReadings(ctx, tx, out)
 	})
+}
+
+func printQuietScheduled(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	var id int64
+	var ended *time.Time
+	var totals *counts
+	err := tx.QueryRow(ctx, `SELECT id, ended_at, counts FROM scans
+		WHERE state = 'finished' AND NOT changed
+		  AND id > COALESCE((SELECT max(id) FROM scans WHERE state = 'finished' AND changed), 0)
+		ORDER BY id DESC LIMIT 1`).Scan(&id, &ended, &totals)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	when := "unknown time"
+	if ended != nil {
+		when = ended.UTC().Format(time.RFC3339)
+	}
+	if totals != nil && totals.Held > 0 {
+		_, err = fmt.Fprintf(out, "Latest scheduled scan %d finished at %s with no changes (%d held).\n", id, when, totals.Held)
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Latest scheduled scan %d finished at %s with no changes.\n", id, when)
+	return err
 }
 
 func (scan reported) headline(disagree bool) (string, error) {

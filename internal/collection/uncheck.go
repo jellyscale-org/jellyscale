@@ -42,15 +42,15 @@ const seenSetSQL = `UPDATE media_sources m SET checked_token = NULL, changes = m
 
 // uncheckListed unchecks each copy listed at its place with another version.
 // A disc's reading is given with its row.
-func uncheckListed(ctx context.Context, tx pgx.Tx, files []*foundFile) error {
+func uncheckListed(ctx context.Context, tx pgx.Tx, files []*foundFile) (bool, error) {
 	var keys, locations, tokens []string
 	for _, file := range files {
 		if !file.unreadableKind() {
 			keys, locations, tokens = append(keys, file.Key), append(locations, file.Location), append(tokens, file.Token)
 		}
 	}
-	_, err := tx.Exec(ctx, seenSetSQL+"m.store_key = listed.match AND m.location = listed.location", keys, locations, tokens)
-	return err
+	tag, err := tx.Exec(ctx, seenSetSQL+"m.store_key = listed.match AND m.location = listed.location", keys, locations, tokens)
+	return tag.RowsAffected() > 0, err
 }
 
 func uncheckMoved(ctx context.Context, tx pgx.Tx, mediaSourceID, token string) error {
