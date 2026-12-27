@@ -26,7 +26,7 @@ func quickTimeFilm(t *testing.T, args ...string) []byte {
 }
 
 func listing(containers ...string) map[string]any {
-	return with(phone(), "file", map[string]any{"containers": containers, "choosesAudio": true, "subtitles": []string{}})
+	return with(phone(), "file", map[string]any{"containers": containers, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}})
 }
 
 // Criterion 2. A WebM plays as it is on a device that lists webm or mkv, and a

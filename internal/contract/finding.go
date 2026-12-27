@@ -55,7 +55,7 @@ func posterLink(entry finding.Entry) *string {
 	if entry.Poster == "" {
 		return nil
 	}
-	link := picturePath(entry.ID, entry.Poster)
+	link := picturePath(entry.ID, posterKind+"/"+entry.Poster)
 	return &link
 }
 

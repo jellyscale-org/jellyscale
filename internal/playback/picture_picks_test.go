@@ -40,10 +40,11 @@ func pictureFixtureOf(codec string, shown ...string) (Request, collection.Versio
 			},
 		}}
 	device := Device{
-		Delivery: []string{"file"},
-		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, Subtitles: shown},
-		Video:    []VideoCapability{{Codec: "h264", MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
-		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Delivery:  []string{"file"},
+		File:      FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mkv": shown}},
+		Video:     []VideoCapability{{Codec: "h264", MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}},
 	}
 	return Request{TitleID: "title", Versions: []collection.Version{version}, Device: device}, version, copy
 }

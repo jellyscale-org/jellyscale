@@ -151,7 +151,7 @@ func titleMatchOf(match collection.TitleMatch) titleMatchAnswer {
 			current.Director = match.Current.Facts.Director
 		}
 		if match.Current.PosterDigest != "" {
-			link := picturePath(match.TitleID, match.Current.PosterDigest)
+			link := picturePath(match.TitleID, posterKind+"/"+match.Current.PosterDigest)
 			current.Poster = &link
 		}
 		answer.CurrentMatch = current

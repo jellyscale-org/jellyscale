@@ -76,7 +76,7 @@ func separateStreamMoveDevice() map[string]any {
 	}
 	return map[string]any{
 		"delivery": []string{"hls"},
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitles": []string{}},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
 		"video":    video,
 		"audio":    audio,
 		"hls": map[string]any{

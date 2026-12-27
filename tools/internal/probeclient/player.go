@@ -106,7 +106,8 @@ function statement(job) {
     interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] });
   return {
     delivery: (job && job.delivery) || ["file", "hls"],
-    file: { containers, choosesAudio: false, subtitles: [] },
+    file: { containers, choosesAudio: false, subtitlesByContainer: {} },
+    subtitles: { externalText: ["webvtt"] },
     video: [plays("avc1.640028") && picture("h264", ["constrained-baseline", "baseline", "main", "high"], 52)].filter(Boolean),
     audio: [plays("mp4a.40.2") && { codec: "aac", maxChannels: 2 }].filter(Boolean),
   };

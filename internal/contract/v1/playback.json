@@ -409,11 +409,18 @@
                       "mkv"
                     ],
                     "choosesAudio": true,
-                    "subtitles": [
-                      "subrip",
-                      "ass",
-                      "hdmv_pgs_subtitle"
-                    ]
+                    "subtitlesByContainer": {
+                      "mp4": [
+                        "subrip",
+                        "ass",
+                        "hdmv_pgs_subtitle"
+                      ],
+                      "mkv": [
+                        "subrip",
+                        "ass",
+                        "hdmv_pgs_subtitle"
+                      ]
+                    }
                   },
                   "video": [
                     {
@@ -526,9 +533,6 @@
                         "sound": {
                           "sent": "as-it-is"
                         },
-                        "container": {
-                          "sent": "as-it-is"
-                        },
                         "why": []
                       },
                       "audio": [
@@ -591,9 +595,6 @@
                           "rangePreservation": "full-preservation"
                         },
                         "sound": {
-                          "sent": "as-it-is"
-                        },
-                        "container": {
                           "sent": "as-it-is"
                         },
                         "why": []
@@ -659,9 +660,6 @@
                           "channels": 2,
                           "filmCodec": "dts",
                           "filmChannels": 6
-                        },
-                        "container": {
-                          "sent": "converted"
                         },
                         "why": [
                           "container-not-played",
@@ -730,9 +728,6 @@
                           "channels": 2,
                           "filmCodec": "dts",
                           "filmChannels": 8
-                        },
-                        "container": {
-                          "sent": "converted"
                         },
                         "why": [
                           "container-not-played",
@@ -817,9 +812,6 @@
                           "filmCodec": "dts",
                           "filmChannels": 6
                         },
-                        "container": {
-                          "sent": "converted"
-                        },
                         "why": [
                           "picture-not-played",
                           "fewer-lines",
@@ -890,9 +882,6 @@
                           "filmCodec": "dts",
                           "filmChannels": 6
                         },
-                        "container": {
-                          "sent": "converted"
-                        },
                         "why": [
                           "container-not-played",
                           "sound-did-not-start",
@@ -961,9 +950,6 @@
                           "channels": 2,
                           "filmCodec": "dts",
                           "filmChannels": 6
-                        },
-                        "container": {
-                          "sent": "converted"
                         },
                         "why": [
                           "container-not-played",
@@ -1258,22 +1244,7 @@
               }
             }
           }
-        },
-        "x-optional-fields": [
-          "device.hls",
-          "device.hls.separateAudio",
-          "device.hls.streamMove",
-          "device.cannotPlay.picture",
-          "device.cannotPlay.reason",
-          "device.subtitles",
-          "device.file.subtitlesByContainer",
-          "audioTrackId",
-          "subtitleTrackId",
-          "renditionId",
-          "preferredAudioLanguage",
-          "preferredSubtitleLanguage",
-          "maxBitrate"
-        ]
+        }
       }
     },
     "/api/{version}/playbacks/{playbackId}/reports": {
@@ -1489,10 +1460,7 @@
               }
             }
           }
-        },
-        "x-optional-fields": [
-          "hlsRenditionId"
-        ]
+        }
       }
     },
     "/api/{version}/playbacks/{playbackId}/delivery": {
@@ -1573,9 +1541,6 @@
                       "channels": 6,
                       "filmCodec": "eac3",
                       "filmChannels": 6
-                    },
-                    "container": {
-                      "sent": "converted"
                     },
                     "why": [
                       "container-not-played",
@@ -2848,34 +2813,34 @@
           },
           "audioTrackId": {
             "type": "string",
-            "description": "An exact audio track ID from getTitle. Only versions that hold the pick are eligible; an explicit version must hold it. If unavailable, Play refuses rather than picking another track. Omit to keep default behavior. Send only if identity lists audioTrackId under startPlayback.",
+            "description": "An exact audio track ID from getTitle. Only versions that hold the pick are eligible; an explicit version must hold it. If unavailable, Play refuses rather than picking another track. Omit to keep default behavior.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.1"
           },
           "subtitleTrackId": {
             "type": "string",
-            "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. WebVTT delivery is for embedded text, for a text file beside the film (read from that file alone, never from the film), and for a track marked derived in getTitle (text read from a picture subtitle of the same version); a picture track picked as itself is never converted, and a picture or sound file beside the film can't be picked yet. Where identity names device.subtitles, a text file beside the film is delivered as WebVTT and a picture track as bitmap cues, each only in a format the app listed, except that on file delivery an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer (or in device.file.subtitles when subtitlesByContainer is omitted) and not named in cannotPlay stays in-file with its fileOrder; where it does not, device.subtitles is ignored and a text file beside the film is delivered as WebVTT. A derived pick is delivered only as WebVTT, never in-file, under the same version, refusal and retry rules as any WebVTT subtitle, and no other track is ever substituted for it. Omit for no explicit selection. Send only if identity lists subtitleTrackId under startPlayback.",
+            "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. WebVTT delivery is for embedded text, for a text file beside the film (read from that file alone, never from the film), and for a track marked derived in getTitle (text read from a picture subtitle of the same version); a picture track picked as itself is never converted, and a picture or sound file beside the film can't be picked yet. A text file beside the film is delivered as WebVTT and a picture track as bitmap cues, each only in a format the app listed in device.subtitles, except that on file delivery an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder. A derived pick is delivered only as WebVTT, never in-file, under the same version, refusal and retry rules as any WebVTT subtitle, and no other track is ever substituted for it. Omit for no explicit selection.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
           },
           "renditionId": {
             "type": "string",
-            "description": "An exact rendition ID from getTitlePlayability's renditions for this version and device. Play delivers that rendition or refuses rendition-unavailable, never substituting another rendition; with versionId it never substitutes another version. With versionId, only that version is considered: if it does not offer the rendition on this declared device, Play refuses rendition-unavailable. Without versionId, Play considers every version and, among versions that offer the rendition, chooses by the same order as Play without a rendition (among untouched pictures and among re-encodes alike, HDR before SDR, then the larger picture sent, then a version sent as it is before a converted one, then getTitle's order; between untouched and re-encoded, a re-encode wins only for a sustainable, materially higher-fidelity upgrade that does not degrade reproducible audio), weighing the picture each version delivers for that rendition; a version that cannot deliver the rendition is skipped, and if none can, Play refuses without substituting another rendition. Sending the versionId getTitlePlayability answered with pins that version. An explicit rendition must be one the version offers on this declared device, and its delivery must be that rendition's exact picture quality; for an HDR10 or HLG film (including HDR10+ and Dolby Vision with a compatible HDR10 or HLG base layer), a device declaring HEVC Main 10 or AV1 Main showing that range is offered explicit 10-bit HDR re-encode renditions up to 3840x2160 (while H.264 SDR stays up to 1920x1080, and automatic selection without renditionId also chooses 10-bit HDR up to the largest worker-sustainable size when the device declares one). With maxBitrate also sent, the cap must hold the chosen rendition's own ceiling (6 bits per pixel per second for H.264 SDR or 4 bits per pixel per second for a 10-bit HEVC or AV1 HDR re-encode, with its sound and a quarter's headroom) or Play refuses data-cap-not-met. original with maxBitrate delivers the film's own picture, as the file or copied into an HLS stream, where what was measured of it holds the cap (see maxBitrate), and is otherwise refused data-cap-not-met, never re-encoded in its place. Without it Play chooses the best rendition as before. Send only if identity lists renditionId under startPlayback.",
+            "description": "An exact rendition ID from getTitlePlayability's renditions for this version and device. Play delivers that rendition or refuses rendition-unavailable, never substituting another rendition; with versionId it never substitutes another version. With versionId, only that version is considered: if it does not offer the rendition on this declared device, Play refuses rendition-unavailable. Without versionId, Play considers every version and, among versions that offer the rendition, chooses by the same order as Play without a rendition (among untouched pictures and among re-encodes alike, HDR before SDR, then the larger picture sent, then a version sent as it is before a converted one, then getTitle's order; between untouched and re-encoded, a re-encode wins only for a sustainable, materially higher-fidelity upgrade that does not degrade reproducible audio), weighing the picture each version delivers for that rendition; a version that cannot deliver the rendition is skipped, and if none can, Play refuses without substituting another rendition. Sending the versionId getTitlePlayability answered with pins that version. An explicit rendition must be one the version offers on this declared device, and its delivery must be that rendition's exact picture quality; for an HDR10 or HLG film (including HDR10+ and Dolby Vision with a compatible HDR10 or HLG base layer), a device declaring HEVC Main 10 or AV1 Main showing that range is offered explicit 10-bit HDR re-encode renditions up to 3840x2160 (while H.264 SDR stays up to 1920x1080, and automatic selection without renditionId also chooses 10-bit HDR up to the largest worker-sustainable size when the device declares one). With maxBitrate also sent, the cap must hold the chosen rendition's own ceiling (6 bits per pixel per second for H.264 SDR or 4 bits per pixel per second for a 10-bit HEVC or AV1 HDR re-encode, with its sound and a quarter's headroom) or Play refuses data-cap-not-met. original with maxBitrate delivers the film's own picture, as the file or copied into an HLS stream, where what was measured of it holds the cap (see maxBitrate), and is otherwise refused data-cap-not-met, never re-encoded in its place. Without it Play chooses the best rendition as before.",
             "example": "re-encoded-1280x720"
           },
           "preferredAudioLanguage": {
             "type": "string",
-            "description": "A soft audio-language hint for this Play, in getTitle's Track.language form (eng, por-BR, zho-Hant). Not a pick: among a version's declared audio tracks that this device can play, the server prefers one of this language (on Direct Play, converted or re-encoded HLS playbacks, and under maxBitrate — capped Direct Play, capped HLS copy, capped re-encode, and capped explicit or original renditions), and the Play answer names the honored track in selectedAudioTrackId, including when it is the container's default (for both device.file.choosesAudio true and false) and under maxBitrate, so a sent hint with no matching selectedAudioTrackId signals unmet. The answer's selected ids are authoritative: what plays comes from them, never from a hint or a label. An exact track language wins over one that shares only its base language (por before por-BR), commentary and audio description tracks by published flag or title are never hinted, and the first declared track wins a tie. An explicit audioTrackId never gives way to it. It never refuses a Play, never starts a picture conversion, never causes a capacity refusal, and names no undeclared or unplayable track: on automatic selection Play may keep an untouched version rather than taking an optional re-encode upgrade that lacks a matching track, and when no version has such a track Play answers as it does without the hint. It is ignored when audioTrackId is sent, and on a direct file when device.file.choosesAudio is false it is honored only when the container default itself matches (never switching tracks or forcing a conversion). Under maxBitrate, a matching preferredAudioLanguage hint is never replaced with a marked original track (if the hint cannot be honored without extra picture work, the file's default is kept instead). Omit for none. Send only if identity lists preferredAudioLanguage under startPlayback.",
+            "description": "A soft audio-language hint for this Play, in getTitle's Track.language form (eng, por-BR, zho-Hant). Not a pick: among a version's declared audio tracks that this device can play, the server prefers one of this language (on Direct Play, converted or re-encoded HLS playbacks, and under maxBitrate — capped Direct Play, capped HLS copy, capped re-encode, and capped explicit or original renditions), and the Play answer names the honored track in selectedAudioTrackId, including when it is the container's default (for both device.file.choosesAudio true and false) and under maxBitrate, so a sent hint with no matching selectedAudioTrackId signals unmet. The answer's selected ids are authoritative: what plays comes from them, never from a hint or a label. An exact track language wins over one that shares only its base language (por before por-BR), commentary and audio description tracks by published flag or title are never hinted, and the first declared track wins a tie. An explicit audioTrackId never gives way to it. It never refuses a Play, never starts a picture conversion, never causes a capacity refusal, and names no undeclared or unplayable track: on automatic selection Play may keep an untouched version rather than taking an optional re-encode upgrade that lacks a matching track, and when no version has such a track Play answers as it does without the hint. It is ignored when audioTrackId is sent, and on a direct file when device.file.choosesAudio is false it is honored only when the container default itself matches (never switching tracks or forcing a conversion). Under maxBitrate, a matching preferredAudioLanguage hint is never replaced with a marked original track (if the hint cannot be honored without extra picture work, the file's default is kept instead). Omit for none.",
             "example": "eng"
           },
           "preferredSubtitleLanguage": {
             "type": "string",
-            "description": "A soft subtitle-language hint, with the same non-strict rules as preferredAudioLanguage: exact language before a base-language match; within the same language match, plain full dialogue before hearing-impaired (SDH), before title-word forced or signs-and-songs (excluding negated and compound full-dialogue titles), before disposition-flagged forced; within the same language and kind, text subtitles before picture subtitles; and the first declared track on a tie. Exact language outranks kind and format, so an exact forced picture track beats a base-language full text one, and a lower-ranked track is still chosen when nothing ranks higher. All matching deliverable non-commentary subtitles are ranked before delivery is decided, so an exact-language WebVTT or bitmap-cues candidate beats a base-language in-file one, and an unreadable text track needing WebVTT is skipped in favor of the next deliverable matching track (including a drawable picture subtitle). Commentary subtitle tracks (by published flag or title) are never selected by a hint. A track marked derived in getTitle is never among the matching subtitles: no hint selects one. Nor is a text file beside the film: only an explicit subtitleTrackId picks one. The winning declared in-file text subtitle the device can show is sent in-file on a direct file; one the player cannot show (or on a converted, re-encoded, or capped maxBitrate HLS playback) may still be delivered through the answer's external WebVTT link, exactly as an explicit subtitle pick is, WebVTT only while a worker can deliver it: with none, or with its liveness unreadable, Play falls back to the next deliverable matching track that needs no WebVTT worker (in-file or bitmap cues), and the hint is unmet only when no other matching track can be delivered, refusing nothing. For an app declaring bitmap-cue support (device.subtitles.externalBitmap containing bitmap-cues-png), a drawable picture subtitle may be honored as bitmap-cues wherever an explicit pick would work (including Direct Play when its format is not listed for the file's container in device.file.subtitlesByContainer or, when omitted, device.file.subtitles, capped slow-start HLS copies, and converted or re-encoded playback), while on file delivery a picture subtitle whose format is listed for that container (and not named in cannotPlay) stays in-file with its fileOrder; text is still preferred over pictures within the same language and kind. An explicit subtitleTrackId never gives way to it, and the answer's selected ids are authoritative: every honored hint is named in selectedSubtitleTrackId (including under maxBitrate), so a sent hint with no matching selectedSubtitleTrackId signals unmet. Omit for none. Send only if identity lists preferredSubtitleLanguage under startPlayback.",
+            "description": "A soft subtitle-language hint, with the same non-strict rules as preferredAudioLanguage: exact language before a base-language match; within the same language match, plain full dialogue before hearing-impaired (SDH), before title-word forced or signs-and-songs (excluding negated and compound full-dialogue titles), before disposition-flagged forced; within the same language and kind, text subtitles before picture subtitles; and the first declared track on a tie. Exact language outranks kind and format, so an exact forced picture track beats a base-language full text one, and a lower-ranked track is still chosen when nothing ranks higher. All matching deliverable non-commentary subtitles are ranked before delivery is decided, so an exact-language WebVTT or bitmap-cues candidate beats a base-language in-file one, and an unreadable text track needing WebVTT is skipped in favor of the next deliverable matching track (including a drawable picture subtitle). Commentary subtitle tracks (by published flag or title) are never selected by a hint. A track marked derived in getTitle is never among the matching subtitles: no hint selects one. Nor is a text file beside the film: only an explicit subtitleTrackId picks one. The winning declared in-file text subtitle the device can show is sent in-file on a direct file; one the player cannot show (or on a converted, re-encoded, or capped maxBitrate HLS playback) may still be delivered through the answer's external WebVTT link, exactly as an explicit subtitle pick is, WebVTT only while a worker can deliver it: with none, or with its liveness unreadable, Play falls back to the next deliverable matching track that needs no WebVTT worker (in-file or bitmap cues), and the hint is unmet only when no other matching track can be delivered, refusing nothing. For an app declaring bitmap-cue support (device.subtitles.externalBitmap containing bitmap-cues-png), a drawable picture subtitle may be honored as bitmap-cues wherever an explicit pick would work (including Direct Play when its format is not listed for the file's container in device.file.subtitlesByContainer, capped slow-start HLS copies, and converted or re-encoded playback), while on file delivery a picture subtitle whose format is listed for that container (and not named in cannotPlay) stays in-file with its fileOrder; text is still preferred over pictures within the same language and kind. An explicit subtitleTrackId never gives way to it, and the answer's selected ids are authoritative: every honored hint is named in selectedSubtitleTrackId (including under maxBitrate), so a sent hint with no matching selectedSubtitleTrackId signals unmet. Omit for none.",
             "example": "eng"
           },
           "maxBitrate": {
             "type": "integer",
             "format": "int64",
             "minimum": 1,
-            "description": "The viewer's cap on the data this playback delivers, in bits per second. It covers all delivered media: picture, sound and container overhead. The cap holds over every rolling 4 s of the stream and over every segment: its bytes are at most maxBitrate x its length / 8, no segment counting for less than 4 s. It is for this Play only: the server keeps no cap, so every later Play, a change of version or track included, sends it again. A capped playback is not re-encoded where the film's own picture holds the cap, that is where the heaviest 4 s of the film, measured when it was read, with the sound sent and a quarter's headroom, fit under it. The film is then sent as the file (delivery file, nothing in how.why), or, where the device doesn't play the file, or the file's start would take longer than 4 s to arrive at the cap and the copy carries what the viewer picked of the file (a subtitle as WebVTT, a sound the device takes over HLS; else the file is sent), with its picture copied into an HLS stream (delivery hls, how.picture.sent as-it-is) in segments of the film's own, 4 to 12 s long, which that measured peak and its headroom hold under the cap over their length. Its sound is the one it would have without a cap while that holds the cap, and is otherwise converted, only as far as the cap needs, to aac with six channels and then to stereo aac at 192 kbit/s, each where the device takes it over HLS (how.sound says which, how.why data-cap). A film whose peak was not measured or is over the cap, a Matroska film whose Cues bound its peak over the cap (its packets are then counted in the background, for a later Play), and an AV1 picture the device doesn't play as the file are re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), with the sound converted to stereo AAC at 192 kbit/s. A prepared SDR rendition, where one is ready and its own ceiling of 6 bits per pixel per second, with its sound and a quarter's headroom, fits under the cap, is sent in place of an SDR re-encode at its own size (a live 10-bit HDR keep still wins over a prepared SDR rendition when the device declares one and a worker can hold it). Any other re-encoded picture is the largest of the boxes 3840x2160, 2560x1440 (for 10-bit HEVC or AV1 HDR only), 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling (4 bits per pixel per second for a 10-bit HEVC or AV1 HDR re-encode, or 6 bits per pixel per second for H.264 SDR), with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it, and a smaller 10-bit HDR keep that holds the cap outranks a larger SDR re-encode. getTitlePlayability takes no maxBitrate and lists only uncapped renditions, so without renditionId Playback.renditionId may name the capped picture even when it is not in that list. With renditionId, the cap must hold the chosen rendition's own ceiling (6 bits per pixel per second for H.264 SDR or 4 bits per pixel per second for a 10-bit HEVC or AV1 HDR re-encode, with its sound and a quarter's headroom) or Play refuses data-cap-not-met rather than choosing another rendition; original with maxBitrate is delivered as above where the film's own picture holds the cap, and is otherwise refused data-cap-not-met, never re-encoded in its place. The smallest cap held is identity's minimums.startPlayback.maxBitrate. A cap under it, or one that the film's own picture is not measured to hold on a film that can't be re-encoded for this device, is refused data-cap-not-met, and the operator's log says the cause; nothing ever plays over the cap. A film this device can't play even without the cap is refused device-cannot-play. A film with sound whose picture is re-encoded, on a device that doesn't list stereo AAC (over HLS), is refused track-unavailable, since the re-encode converts the sound to it, picked or not. A value under 1 is invalid-request. Omit for no cap. Send only if identity lists maxBitrate under startPlayback.",
+            "description": "The viewer's cap on the data this playback delivers, in bits per second. It covers all delivered media: picture, sound and container overhead. The cap holds over every rolling 4 s of the stream and over every segment: its bytes are at most maxBitrate x its length / 8, no segment counting for less than 4 s. It is for this Play only: the server keeps no cap, so every later Play, a change of version or track included, sends it again. A capped playback is not re-encoded where the film's own picture holds the cap, that is where the heaviest 4 s of the film, measured when it was read, with the sound sent and a quarter's headroom, fit under it. The film is then sent as the file (delivery file, nothing in how.why), or, where the device doesn't play the file, or the file's start would take longer than 4 s to arrive at the cap and the copy carries what the viewer picked of the file (a subtitle as WebVTT, a sound the device takes over HLS; else the file is sent), with its picture copied into an HLS stream (delivery hls, how.picture.sent as-it-is) in segments of the film's own, 4 to 12 s long, which that measured peak and its headroom hold under the cap over their length. Its sound is the one it would have without a cap while that holds the cap, and is otherwise converted, only as far as the cap needs, to aac with six channels and then to stereo aac at 192 kbit/s, each where the device takes it over HLS (how.sound says which, how.why data-cap). A film whose peak was not measured or is over the cap, a Matroska film whose Cues bound its peak over the cap (its packets are then counted in the background, for a later Play), and an AV1 picture the device doesn't play as the file are re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), with the sound converted to stereo AAC at 192 kbit/s. A prepared SDR rendition, where one is ready and its own ceiling of 6 bits per pixel per second, with its sound and a quarter's headroom, fits under the cap, is sent in place of an SDR re-encode at its own size (a live 10-bit HDR keep still wins over a prepared SDR rendition when the device declares one and a worker can hold it). Any other re-encoded picture is the largest of the boxes 3840x2160, 2560x1440 (for 10-bit HEVC or AV1 HDR only), 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling (4 bits per pixel per second for a 10-bit HEVC or AV1 HDR re-encode, or 6 bits per pixel per second for H.264 SDR), with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it, and a smaller 10-bit HDR keep that holds the cap outranks a larger SDR re-encode. getTitlePlayability takes no maxBitrate and lists only uncapped renditions, so without renditionId Playback.renditionId may name the capped picture even when it is not in that list. With renditionId, the cap must hold the chosen rendition's own ceiling (6 bits per pixel per second for H.264 SDR or 4 bits per pixel per second for a 10-bit HEVC or AV1 HDR re-encode, with its sound and a quarter's headroom) or Play refuses data-cap-not-met rather than choosing another rendition; original with maxBitrate is delivered as above where the film's own picture holds the cap, and is otherwise refused data-cap-not-met, never re-encoded in its place. The smallest cap held is identity's minimums.startPlayback.maxBitrate. A cap under it, or one that the film's own picture is not measured to hold on a film that can't be re-encoded for this device, is refused data-cap-not-met, and the operator's log says the cause; nothing ever plays over the cap. A film this device can't play even without the cap is refused device-cannot-play. A film with sound whose picture is re-encoded, on a device that doesn't list stereo AAC (over HLS), is refused track-unavailable, since the re-encode converts the sound to it, picked or not. A value under 1 is invalid-request. Omit for no cap.",
             "example": 4500000
           },
           "device": {
@@ -2885,7 +2850,7 @@
       },
       "DeviceStatement": {
         "type": "object",
-        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none. startPlayback and getTitlePlayability take this one statement: identity's optionalFields.startPlayback is the only list that gates its optional fields, device.hls, device.cannotPlay.picture, device.cannotPlay.reason, device.subtitles and device.file.subtitlesByContainer, for both.",
+        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none. startPlayback and getTitlePlayability take this one statement.",
         "properties": {
           "delivery": {
             "type": "array",
@@ -2908,13 +2873,6 @@
                 "type": "boolean",
                 "description": "false for a player that plays only a file's default audio, such as a browser's video element."
               },
-              "subtitles": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "description": "ffprobe's codec names of the subtitles the player shows from inside a file. Used when subtitlesByContainer is omitted."
-              },
               "subtitlesByContainer": {
                 "type": "object",
                 "additionalProperties": {
@@ -2923,7 +2881,7 @@
                     "type": "string"
                   }
                 },
-                "description": "Optional map from container name (using device.file.containers vocabulary: mkv, webm, mp4, mov, ts, or ffprobe's demuxer name) to ffprobe's codec names of both text and picture subtitles the player shows from inside that container. When present (even empty), only this map is consulted and device.file.subtitles is ignored: an exact container key wins over its wider kind (mkv covers webm, mp4 covers mov). A text track whose format is not listed for the container falls back to WebVTT, and a picture track falls back to bitmap-cues when bitmap-cues-png is declared. When omitted, device.file.subtitles applies. Send only when identity lists device.file.subtitlesByContainer under startPlayback."
+                "description": "Optional map from container name (using device.file.containers vocabulary: mkv, webm, mp4, mov, ts, or ffprobe's demuxer name) to ffprobe's codec names of both text and picture subtitles the player shows from inside that container. An exact container key wins over its wider kind (mkv covers webm, mp4 covers mov). A text track whose format is not listed for the container falls back to WebVTT when webvtt is declared in device.subtitles.externalText, and a picture track falls back to bitmap-cues when bitmap-cues-png is declared in device.subtitles.externalBitmap. When omitted, no embedded file subtitle format is declared."
               }
             },
             "required": [
@@ -2954,7 +2912,7 @@
           },
           "hls": {
             "type": "object",
-            "description": "Optional HLS capabilities and restrictions. video and audio apply only for a player that takes less over HLS than from a file, each list in place of the top-level video or audio above (when omitted, the top-level list applies). separateAudio opts into separate video and audio HLS delivery when the server chooses to offer it. Send device.hls only when identity names device.hls among startPlayback's optional fields, and separateAudio only when identity names device.hls.separateAudio.",
+            "description": "Optional HLS capabilities and restrictions. video and audio apply only for a player that takes less over HLS than from a file, each list in place of the top-level video or audio above (when omitted, the top-level list applies). separateAudio opts into separate video and audio HLS delivery when the server chooses to offer it.",
             "properties": {
               "video": {
                 "type": "array",
@@ -2974,13 +2932,13 @@
               },
               "streamMove": {
                 "type": "boolean",
-                "description": "Optional: true when the player handles in-session HLS stream moves by reloading main.m3u8 and resuming from its current position upon receiving HTTP 409 (stream-moved / reload-playlist) on a retired stream playlist, init segment, or media segment. An app that omits this or sets it false never gets an in-session stream move; its playback keeps the standard ending behavior. Send only when identity names device.hls.streamMove among startPlayback's optional fields."
+                "description": "Optional: true when the player handles in-session HLS stream moves by reloading main.m3u8 and resuming from its current position upon receiving HTTP 409 (stream-moved / reload-playlist) on a retired stream playlist, init segment, or media segment. An app that omits this or sets it false never gets an in-session stream move; its playback keeps the standard ending behavior."
               }
             }
           },
           "subtitles": {
             "type": "object",
-            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that also serves the manifests and window packs of bitmap-cues tracks, and any other server ignores it. Where identity names it, what it lists is what the app is given: a text file beside the film as WebVTT, a picture track as bitmap-cues, picked or offered, and a format it does not list is never delivered. On file delivery, an embedded picture track whose format is also listed for the file's container in device.file.subtitlesByContainer (or in device.file.subtitles when subtitlesByContainer is omitted) and not named in cannotPlay stays in-file with its fileOrder and carries no bitmap-cues link. A track the app has not picked is never WebVTT; if it is a picture track and the app listed bitmap-cues-png (and it is not delivered in-file), it may carry a bitmap-cues link as an offer. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
+            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Omitting device.subtitles means the player draws no external subtitles. What it lists is what the app is given: a text track as WebVTT when webvtt is in externalText, a picture track as bitmap-cues when bitmap-cues-png is in externalBitmap, and a format it does not list is never delivered. On file delivery, an embedded picture track whose format is also listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder and carries no bitmap-cues link. A track the app has not picked is never WebVTT; if it is a picture track and the app listed bitmap-cues-png (and it is not delivered in-file), it may carry a bitmap-cues link as an offer. Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
             "properties": {
               "externalText": {
                 "type": "array",
@@ -2994,7 +2952,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "The picture subtitle formats the player draws from a link: bitmap-cues-png, timed PNG cues the app draws over the picture (TrackDelivery delivery bitmap-cues). On file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer (or in device.file.subtitles when subtitlesByContainer is omitted) and not named in cannotPlay stays in-file with its fileOrder instead. A missing list means none: an app that does not list bitmap-cues-png is never given bitmap-cues. Open: a value the server doesn't know is ignored."
+                "description": "The picture subtitle formats the player draws from a link: bitmap-cues-png, timed PNG cues the app draws over the picture (TrackDelivery delivery bitmap-cues). On file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder instead. A missing list means none: an app that does not list bitmap-cues-png is never given bitmap-cues. Open: a value the server doesn't know is ignored."
               }
             }
           }
@@ -3097,11 +3055,11 @@
           },
           "picture": {
             "type": "string",
-            "description": "Optional: which picture failed it, as-it-is or re-encoded, the how.picture.sent it was given. re-encoded withholds the re-encoded picture kind(s) the server sent this device for this version in the last seven days, so failing on a 10-bit HDR re-encode does not withhold SDR (and vice versa) until every sent kind fails; when no seven-day playback record remains, HDR re-encodes are withheld while permitting one compatible SDR fallback on HDR-capable devices (which, if it fails, withholds both HDR and SDR). Left out, it means the film's own picture, and the server also applies the ten-second progress rule per re-encoded picture kind. Sent only when identity names device.cannotPlay.picture among startPlayback's optional fields."
+            "description": "Optional: which picture failed it, as-it-is or re-encoded, the how.picture.sent it was given. re-encoded withholds the re-encoded picture kind(s) the server sent this device for this version in the last seven days, so failing on a 10-bit HDR re-encode does not withhold SDR (and vice versa) until every sent kind fails; when no seven-day playback record remains, HDR re-encodes are withheld while permitting one compatible SDR fallback on HDR-capable devices (which, if it fails, withholds both HDR and SDR). Left out, it means the film's own picture, and the server also applies the ten-second progress rule per re-encoded picture kind."
           },
           "reason": {
             "type": "string",
-            "description": "Optional: why the app reports a track, left out of an entry that has none and never sent as null or empty. Sent only when identity names device.cannotPlay.reason among startPlayback's optional fields; without it an app may still report the track with a plain {versionId, trackId} entry and the reduced audio list described below, which an older server answers by converting that track, as for any it failed on, without sound-did-not-start in how.why. A missing, null, empty or unknown reason, and any reason with trackId null, makes the entry an ordinary report; one that is not a string is refused invalid-request. sound-did-not-start: the app was sent this audio track, as a file, copied into an HLS stream or converted for one, and no sound began. The server keeps nothing of the report. The app keeps the entry, sends it on every following Play for as long as the format stays dropped, and drops from its statement the format that sound was sent in: for a stream, how.sound's codec and channels, whether the sound was copied or converted; for a file, where how.sound names none, the played track's own codec and channels from getTitle. To drop it the app lowers that codec's maxChannels below the channels that failed (6 to 2), or removes the codec once the player plays none of it with fewer channels, so that no entry of that codec still covers the failed channel count; an app that keeps codec and channel pairs removes the failed pair and sends the largest count left for each codec. It does so in the list the server reads for that delivery: device.hls.audio for a stream when the statement gives one, even as an empty list, and otherwise device.audio, which a file always reads. How long a format stays dropped is the app's to decide, as the server remembers nothing between Plays: for example per audio output route, restored when the route changes. Play then never sends that track as it is or copies it. With no audioTrackId, a default so reported may be replaced by a same-language track the player plays over HLS, as for any default it can't play; otherwise, beside a picture sent as it is, Play converts the track to the first of eac3, ac3 and aac still declared with six channels when the track has six or more, and else to stereo aac; a re-encoded picture has its sound converted to stereo aac instead, whatever else is declared; a picture sent as it is under maxBitrate keeps that same format unless the cap needs less, and is then stepped down to aac with six channels and to stereo aac only as far as the cap needs. A track the viewer picked with audioTrackId stays the track sent, converted. The answer stays truthful when nothing is left to drop: a reduced statement that gets the same delivery, with only stereo aac declared or nothing, gets that stereo aac again, a player of files only is refused device-cannot-play, and a picked track whose converted sound nothing declared takes is refused track-unavailable (choose-another), as is any Play under maxBitrate whose picture is re-encoded once the statement no longer declares stereo aac for HLS. So the app compares each replay's answer with the sound that did not start, and plays it only if its delivery, its sound (the codec and channels in how.sound) or its track differs; it reports a format at most once. When a replay sends the same format again, or is refused device-cannot-play or track-unavailable, the app stops and tells the viewer in plain words that the sound did not start; any other refusal follows its own action."
+            "description": "Optional: why the app reports a track, left out of an entry that has none and never sent as null or empty. A missing, null, empty or unknown reason, and any reason with trackId null, makes the entry an ordinary report; one that is not a string is refused invalid-request. sound-did-not-start: the app was sent this audio track, as a file, copied into an HLS stream or converted for one, and no sound began. The server keeps nothing of the report. The app keeps the entry, sends it on every following Play for as long as the format stays dropped, and drops from its statement the format that sound was sent in: for a stream, how.sound's codec and channels, whether the sound was copied or converted; for a file, where how.sound names none, the played track's own codec and channels from getTitle. To drop it the app lowers that codec's maxChannels below the channels that failed (6 to 2), or removes the codec once the player plays none of it with fewer channels, so that no entry of that codec still covers the failed channel count; an app that keeps codec and channel pairs removes the failed pair and sends the largest count left for each codec. It does so in the list the server reads for that delivery: device.hls.audio for a stream when the statement gives one, even as an empty list, and otherwise device.audio, which a file always reads. How long a format stays dropped is the app's to decide, as the server remembers nothing between Plays: for example per audio output route, restored when the route changes. Play then never sends that track as it is or copies it. With no audioTrackId, a default so reported may be replaced by a same-language track the player plays over HLS, as for any default it can't play; otherwise, beside a picture sent as it is, Play converts the track to the first of eac3, ac3 and aac still declared with six channels when the track has six or more, and else to stereo aac; a re-encoded picture has its sound converted to stereo aac instead, whatever else is declared; a picture sent as it is under maxBitrate keeps that same format unless the cap needs less, and is then stepped down to aac with six channels and to stereo aac only as far as the cap needs. A track the viewer picked with audioTrackId stays the track sent, converted. The answer stays truthful when nothing is left to drop: a reduced statement that gets the same delivery, with only stereo aac declared or nothing, gets that stereo aac again, a player of files only is refused device-cannot-play, and a picked track whose converted sound nothing declared takes is refused track-unavailable (choose-another), as is any Play under maxBitrate whose picture is re-encoded once the statement no longer declares stereo aac for HLS. So the app compares each replay's answer with the sound that did not start, and plays it only if its delivery, its sound (the codec and channels in how.sound) or its track differs; it reports a format at most once. When a replay sends the same format again, or is refused device-cannot-play or track-unavailable, the app stops and tells the viewer in plain words that the sound did not start; any other refusal follows its own action."
           }
         }
       },
@@ -3204,7 +3162,7 @@
           },
           "selectedSubtitleTrackId": {
             "type": "string",
-            "description": "The honored subtitle pick, present only when an explicit subtitleTrackId or an honored preferredSubtitleLanguage (including under maxBitrate) named it. Select its in-file fileOrder or render its external link: WebVTT, or bitmap cues for an app that sent device.subtitles. A track marked derived in getTitle is named only by an explicit subtitleTrackId, and its pick is always at its external WebVTT link. The server never burns the pick into the picture, and this answer's selected ids are authoritative over any hint or label.",
+            "description": "The honored subtitle pick, present only when an explicit subtitleTrackId or an honored preferredSubtitleLanguage (including under maxBitrate) named it. Select its in-file fileOrder or render its external link: WebVTT or bitmap cues as declared in device.subtitles. A track marked derived in getTitle is named only by an explicit subtitleTrackId, and its pick is always at its external WebVTT link. The server never burns the pick into the picture, and this answer's selected ids are authoritative over any hint or label.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
           },
           "renditionId": {
@@ -3241,7 +3199,6 @@
           "as",
           "picture",
           "sound",
-          "container",
           "why"
         ],
         "description": "What the viewer gets, and why.",
@@ -3281,18 +3238,6 @@
               }
             }
           },
-          "container": {
-            "type": "object",
-            "required": [
-              "sent"
-            ],
-            "properties": {
-              "sent": {
-                "type": "string",
-                "description": "as-it-is or converted. Open: an app shows a value it doesn't know as converted, or by its action."
-              }
-            }
-          },
           "why": {
             "type": "array",
             "items": {
@@ -3317,11 +3262,11 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, listed in hlsRenditions; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer, or in device.file.subtitles when omitted, and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, listed in hlsRenditions; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "link": {
             "type": "string",
-            "description": "Only with webvtt or bitmap-cues: the playback-scoped path of the track's subtitle, for bitmap-cues its manifest, whose window packs are beside it under windows/. Without device.subtitles only the selected track has one, and only with webvtt. With it a picture track that is not selected may have one too, with bitmap-cues, as an offer to switch to it without a new Play, and a track that is not selected is never webvtt: an app fetches only the link of the selected track and of the one it switches to, never the others, and never waits for one before it starts playing. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
+            "description": "Only with webvtt or bitmap-cues: the playback-scoped path of the track's subtitle, for bitmap-cues its manifest, whose window packs are beside it under windows/. A picture track that is not selected may have one too, with bitmap-cues when bitmap-cues-png is declared, as an offer to switch to it without a new Play, and a track that is not selected is never webvtt: an app fetches only the link of the selected track and of the one it switches to, never the others, and never waits for one before it starts playing. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
             "example": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"
           },
           "fileOrder": {
@@ -3528,7 +3473,7 @@
           },
           "hlsRenditionId": {
             "type": "string",
-            "description": "Optional. For a playback with separate video and audio (separate-stream), the exact STABLE-RENDITION-ID of the active EXT-X-MEDIA rendition. Send on every report while playing separate-stream (not only once on switch), including after player-initiated codec-group switches; the server treats it as current state and resolves the trackId from the playback plan. When sent for a track present in multiple compatible codec groups (hlsRenditions), getPlaybackDelivery's how.sound reflects that specific entry's codec and channels. An unknown value never ends playback. Send only when identity lists hlsRenditionId under reportPlayback.",
+            "description": "Optional. For a playback with separate video and audio (separate-stream), the exact STABLE-RENDITION-ID of the active EXT-X-MEDIA rendition. Send on every report while playing separate-stream (not only once on switch), including after player-initiated codec-group switches; the server treats it as current state and resolves the trackId from the playback plan. When sent for a track present in multiple compatible codec groups (hlsRenditions), getPlaybackDelivery's how.sound reflects that specific entry's codec and channels. An unknown value never ends playback.",
             "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1.aac"
           }
         }

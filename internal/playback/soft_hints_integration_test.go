@@ -140,7 +140,7 @@ func TestPlayHonorsSoftLanguageHintsWithoutRefusal(t *testing.T) {
 
 	// A browser that chooses only its default audio and shows no in-file
 	// subtitles gets a subtitle hint delivered through WebVTT, as a pick is.
-	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
+	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}})
 	request := map[string]any{"titleId": titleID, "device": browser, "preferredAudioLanguage": "fra", "preferredSubtitleLanguage": "eng"}
 	var got played
 	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
@@ -196,7 +196,7 @@ func hintWithoutAWorker(t *testing.T, alive func(context.Context) (bool, error),
 	titleID := deploy.filmID("Two Languages")
 	englishSubtitle := englishSubtitleID(t, deploy, titleID)
 
-	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
+	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}})
 	var got struct {
 		SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
 		Subtitles               []hintTrackDelivery
@@ -345,7 +345,7 @@ func TestPlayHonorsSoftLanguageHintsUnderDataCap(t *testing.T) {
 			name = "capped direct play default match choosesAudio=false"
 		}
 		t.Run(name, func(t *testing.T) {
-			dev := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": choosesAudio, "subtitles": []string{"subrip"}})
+			dev := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": choosesAudio, "subtitlesByContainer": map[string][]string{"mkv": {"subrip"}, "mp4": {"subrip"}}})
 			got := play(map[string]any{
 				"titleId":                titleID,
 				"device":                 dev,
@@ -632,7 +632,7 @@ func TestCappedWebVTTHintNeverRefusesWithoutAWorker(t *testing.T) {
 		Subtitles               []hintTrackDelivery `json:"subtitles"`
 	}
 	for name, dev := range map[string]map[string]any{
-		"capped direct play": with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}}),
+		"capped direct play": with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}}),
 		"capped HLS copy":    mp4Browser(),
 	} {
 		t.Run(name, func(t *testing.T) {

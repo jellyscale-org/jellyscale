@@ -4,7 +4,6 @@ package people_test
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -75,18 +74,3 @@ func TestANameThatIsNotAStringIsRefusedAndSpendsNoCode(t *testing.T) {
 
 // Identity says which request fields an app may send to this version, so an app
 // sends a name only where the server takes one.
-func TestIdentityTellsAnAppThatTheServerTakesAName(t *testing.T) {
-	deploy := newDeployment(t)
-	base, _ := deploy.serve()
-	identity := send(t, appClient, http.MethodGet, base+"/api", nil, nil).object(t)
-	versions, ok := identity["versions"].([]any)
-	if !ok || len(versions) != 1 {
-		t.Fatalf("identity lists %v, want the one version served", identity["versions"])
-	}
-	version, _ := versions[0].(map[string]any)
-	optional, _ := version["optionalFields"].(map[string]any)
-	fields, _ := optional["createDevice"].([]any)
-	if !slices.Contains(fields, any("name")) {
-		t.Fatalf("identity's optional fields are %v, want createDevice to take name", optional)
-	}
-}

@@ -20,12 +20,8 @@ const testTitleID = "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69"
 // The playability answer is an additive POST operation: getTitle and Version
 // stay unchanged, and no new reason or action is published.
 func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
-	joined, err := join(fragments)
-	if err != nil {
+	if _, err := join(fragments); err != nil {
 		t.Fatalf("the published fragments do not join: %v", err)
-	}
-	if fields := joined.optionalFields["getTitle"]; len(fields) != 0 {
-		t.Fatalf("identity's optional fields for getTitle = %v, want none", fields)
 	}
 
 	data, err := fs.ReadFile(fragments, "v1/finding.json")
@@ -34,10 +30,9 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 	}
 	var document struct {
 		Paths map[string]map[string]struct {
-			OperationID    string   `json:"operationId"`
-			WhoMayCall     string   `json:"x-who-may-call"`
-			OptionalFields []string `json:"x-optional-fields"`
-			Description    string   `json:"description"`
+			OperationID string `json:"operationId"`
+			WhoMayCall  string `json:"x-who-may-call"`
+			Description string `json:"description"`
 			Parameters     []struct {
 				Name     string `json:"name"`
 				In       string `json:"in"`
@@ -89,9 +84,6 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 		if parameter.Name == "device" || parameter.In == "query" {
 			t.Errorf("getTitle publishes parameter %+v; getTitle takes no query", parameter)
 		}
-	}
-	if len(getTitle.OptionalFields) != 0 {
-		t.Errorf("getTitle publishes optional fields %v, want none", getTitle.OptionalFields)
 	}
 
 	version, ok := document.Components.Schemas["Version"]
@@ -196,8 +188,7 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 	}
 	var identity struct {
 		Versions []struct {
-			Operations     []string            `json:"operations"`
-			OptionalFields map[string][]string `json:"optionalFields"`
+			Operations []string `json:"operations"`
 		} `json:"versions"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &identity); err != nil {
@@ -205,9 +196,6 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 	}
 	if !slices.Contains(identity.Versions[0].Operations, "getTitlePlayability") {
 		t.Errorf("identity operations = %v, want getTitlePlayability", identity.Versions[0].Operations)
-	}
-	if fields := identity.Versions[0].OptionalFields["getTitle"]; len(fields) != 0 {
-		t.Errorf("identity optionalFields getTitle = %v, want none", fields)
 	}
 }
 
@@ -230,7 +218,7 @@ func TestPlayabilityBodyAcceptsRealisticStatementsAndRefusesTheRest(t *testing.T
 	realistic := map[string]any{
 		"device": map[string]any{
 			"delivery": []string{"file", "hls"},
-			"file":     map[string]any{"containers": []string{"mp4", "mkv", "mov"}, "choosesAudio": true, "subtitles": []string{"subrip", "ass"}},
+			"file":     map[string]any{"containers": []string{"mp4", "mkv", "mov"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{"mp4": {"subrip", "ass"}, "mkv": {"subrip", "ass"}, "mov": {"subrip", "ass"}}},
 			"video": []map[string]any{
 				{"codec": "h264", "profiles": []string{"high"}, "maxLevel": 52, "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "ranges": []string{"sdr"}},
 				{"codec": "hevc", "profiles": []string{"main-10"}, "maxLevel": 153, "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "ranges": []string{"hdr10"}},

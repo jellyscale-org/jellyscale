@@ -19,7 +19,7 @@ type Device struct {
 	// HLS, when given, is what the player takes over HLS in place of Video and Audio.
 	HLS *HLSCapability `json:"hls"`
 	// Subtitles is what the player draws from links, outside the file and HLS.
-	// An app built before it existed sends none.
+	// Omitting it means the player draws no external subtitles.
 	Subtitles LinkedSubtitles `json:"subtitles"`
 	// MisplacesMP4EmptyEdits is a player that reads an MP4's empty edit wrongly,
 	// so plays a file whose clock starts late, or whose picture starts after its
@@ -62,31 +62,23 @@ func (device Device) drawsBitmapCues() bool {
 	return slices.Contains(device.Subtitles.ExternalBitmap, bitmapCuesPNG)
 }
 
-// refusesWebVTT says the app listed the formats it draws from links and left
-// WebVTT out: a format it does not list is never delivered. An app that listed
-// none is answered as before.
-func (device Device) refusesWebVTT() bool {
-	listed := len(device.Subtitles.ExternalText) + len(device.Subtitles.ExternalBitmap)
-	return listed > 0 && !slices.Contains(device.Subtitles.ExternalText, "webvtt")
+// drawsWebVTT says the player draws text subtitles from WebVTT links.
+func (device Device) drawsWebVTT() bool {
+	return slices.Contains(device.Subtitles.ExternalText, "webvtt")
 }
 
 // FileCapability is how the player takes a whole file.
 type FileCapability struct {
 	Containers           []string            `json:"containers"`
 	ChoosesAudio         bool                `json:"choosesAudio"`
-	Subtitles            []string            `json:"subtitles"`
 	SubtitlesByContainer map[string][]string `json:"subtitlesByContainer,omitempty"`
 }
 
 // showsFileSubtitle says whether the player shows a subtitle track of codec
-// from inside a file of container. When SubtitlesByContainer is provided
-// (non-nil), only that map is consulted: an exact container key wins over the
-// wider kind covering it (mkv covers webm, mp4 covers mov). Otherwise the flat
-// Subtitles list applies.
+// from inside a file of container, consulting SubtitlesByContainer. An exact
+// container key wins over the wider kind covering it (mkv covers webm, mp4
+// covers mov).
 func (device Device) showsFileSubtitle(container, codec string) bool {
-	if device.File.SubtitlesByContainer == nil {
-		return slices.Contains(device.File.Subtitles, codec)
-	}
 	if listed, ok := device.File.SubtitlesByContainer[container]; ok {
 		return slices.Contains(listed, codec)
 	}

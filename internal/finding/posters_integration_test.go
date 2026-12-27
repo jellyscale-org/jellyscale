@@ -72,15 +72,17 @@ func TestAPosterLoadsWithoutASignInAndItsLinkChangesWithThePicture(t *testing.T)
 	misses := map[string]string{
 		"the changed poster's old link":  link,
 		"a hidden title's poster":        lakeLink,
-		"an unknown title":               "/api/stream/v1/pictures/00000000-0000-4000-8000-000000000000/" + pictureVersion,
-		"an id that is no title's":       "/api/stream/v1/pictures/not-an-id/" + pictureVersion,
+		"an unknown title":               "/api/stream/v1/pictures/00000000-0000-4000-8000-000000000000/poster/" + pictureVersion,
+		"an id that is no title's":       "/api/stream/v1/pictures/not-an-id/poster/" + pictureVersion,
 		"a wrong version":                strings.TrimSuffix(newLink, pictureVersion) + strings.Repeat("A", 43),
-		"a title with no picture":        "/api/stream/v1/pictures/" + bareID + "/" + pictureVersion,
-		"another title's picture's link": "/api/stream/v1/pictures/" + harbourID + "/" + pictureVersion,
+		"a title with no picture":        "/api/stream/v1/pictures/" + bareID + "/poster/" + pictureVersion,
+		"another title's picture's link": "/api/stream/v1/pictures/" + harbourID + "/poster/" + pictureVersion,
 	}
 	for what, missed := range misses {
 		wantRefused(t, what, getAt(t, stream, "", missed), http.StatusNotFound, "picture-not-found", "reload")
 	}
+	wantRefused(t, "the old 2-segment poster link", getAt(t, stream, "", "/api/stream/v1/pictures/"+harbourID+"/"+pictureVersion),
+		http.StatusNotFound, "not-offered", "ask-operator")
 }
 
 // Every poster link a list gives is a path, answered at the address the app

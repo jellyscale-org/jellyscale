@@ -418,7 +418,14 @@ func DeviceStatement(delivery []string) map[string]any {
 		"file": map[string]any{
 			"containers":   []string{"mp4", "mkv", "mov"},
 			"choosesAudio": true,
-			"subtitles":    []string{"subrip", "ass", "hdmv_pgs_subtitle"},
+			"subtitlesByContainer": map[string][]string{
+				"mp4": {"subrip", "ass", "hdmv_pgs_subtitle"},
+				"mkv": {"subrip", "ass", "hdmv_pgs_subtitle"},
+				"mov": {"subrip", "ass", "hdmv_pgs_subtitle"},
+			},
+		},
+		"subtitles": map[string]any{
+			"externalText": []string{"webvtt"},
 		},
 		"video": []map[string]any{{
 			"codec": "h264", "profiles": []string{"constrained-baseline", "baseline", "main", "high"}, "maxLevel": 52,

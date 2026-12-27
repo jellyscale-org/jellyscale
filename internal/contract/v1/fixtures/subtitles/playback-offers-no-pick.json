@@ -29,9 +29,6 @@
       "filmCodec": "dts",
       "filmChannels": 6
     },
-    "container": {
-      "sent": "converted"
-    },
     "why": [
       "container-not-played",
       "sound-not-played",

@@ -40,7 +40,7 @@ func cued(text TrackSent) []TrackSent {
 
 // A picture subtitle picked by an app that lists bitmap cues is delivered as
 // cues on file delivery when the player does not list its format in
-// device.file.subtitles, and stays in-file with its file order when it does:
+// device.file.subtitlesByContainer, and stays in-file with its file order when it does:
 // no worker reads anything for the Play either way, and plan.Bitmap lists only
 // tracks actually delivered as cues.
 func TestAPictureSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsCues(t *testing.T) {
@@ -77,11 +77,11 @@ func TestAPictureSubtitlePickedByAnAppThatListedBitmapCuesIsDeliveredAsCues(t *t
 }
 
 // On file delivery, only picture subtitles whose format is not listed in
-// device.file.subtitles are turned into bitmap-cues: a natively drawn format
+// device.file.subtitlesByContainer are turned into bitmap-cues: a natively drawn format
 // stays in-file with its file order and is omitted from plan.Bitmap.
 func TestMixedPictureFormatsOnFileDelivery(t *testing.T) {
 	request, version, copy := drawing(cuesAndText, "list.2", pictures...)
-	version.Tracks[3].Codec = "dvd_subtitle" // list.3 is not in device.file.subtitles.
+	version.Tracks[3].Codec = "dvd_subtitle" // list.3 is not in device.file.subtitlesByContainer.
 	copy.Reading.Tracks[3].Codec = "dvd_subtitle"
 	each := assess(request, version, []collection.Copy{copy})
 	if each.refusal != "" || each.webVTT != nil {
@@ -117,7 +117,7 @@ func TestMixedPictureFormatsOnFileDelivery(t *testing.T) {
 	}
 }
 
-// Over HLS, listing a picture subtitle format in device.file.subtitles does not
+// Over HLS, listing a picture subtitle format in device.file.subtitlesByContainer does not
 // keep it in-file: it is delivered as bitmap-cues as today.
 func TestPictureSubtitleListedInFileSubtitlesStaysBitmapCuesOverHLS(t *testing.T) {
 	request, version, copy := drawing(cuesAndText, "list.3", pictures...)
@@ -139,7 +139,7 @@ func TestPictureSubtitleListedInFileSubtitlesStaysBitmapCuesOverHLS(t *testing.T
 	}
 }
 
-// A picture subtitle whose format is listed in device.file.subtitles but whose
+// A picture subtitle whose format is listed in device.file.subtitlesByContainer but whose
 // track id is named in cannotPlay still falls back to bitmap-cues on file
 // delivery while unaffected tracks stay in-file.
 func TestPictureSubtitleInFileSubtitlesNamedInCannotPlayFallsBackToBitmapCues(t *testing.T) {
@@ -171,8 +171,7 @@ func TestPictureSubtitleInFileSubtitlesNamedInCannotPlayFallsBackToBitmapCues(t 
 
 // device.file.subtitlesByContainer decides in-file support per container using
 // device.file.containers vocabulary (mkv covers webm, mp4 covers mov; an exact
-// key wins when both are present), ignores the flat device.file.subtitles list
-// when non-nil (even empty), and applies to both text (falling back to WebVTT)
+// key wins when both are present) and applies to both text (falling back to WebVTT)
 // and picture (falling back to bitmap-cues) subtitles.
 func TestSubtitlesByContainerOnFileDelivery(t *testing.T) {
 	byContainer := map[string][]string{
@@ -184,7 +183,6 @@ func TestSubtitlesByContainerOnFileDelivery(t *testing.T) {
 		name         string
 		container    string
 		pick         string
-		flat         []string
 		perContainer map[string][]string
 		wantPick     string
 		wantOrder    *int
@@ -192,19 +190,19 @@ func TestSubtitlesByContainerOnFileDelivery(t *testing.T) {
 		wantInPlan   bool
 		wantExplain  string
 	}{
-		{"mkv picture stays in-file", "mkv", "list.3", nil, byContainer, "in-file", media.Ptr(2), false, false, ""},
-		{"ts picture falls back to bitmap-cues ignoring flat list", "ts", "list.3", []string{"hdmv_pgs_subtitle"}, byContainer, "bitmap-cues", nil, false, true, "bitmap-cues"},
-		{"webm inherits mkv picture support", "webm", "list.3", nil, byContainer, "in-file", media.Ptr(2), false, false, ""},
-		{"webm exact empty key overrides mkv", "webm", "list.3", nil, map[string][]string{"mkv": {"hdmv_pgs_subtitle"}, "webm": {}}, "bitmap-cues", nil, false, true, "bitmap-cues"},
-		{"mov inherits mp4 picture support", "mov", "list.3", nil, byContainer, "in-file", media.Ptr(2), false, false, ""},
-		{"mov exact empty key overrides mp4", "mov", "list.3", nil, map[string][]string{"mp4": {"hdmv_pgs_subtitle"}, "mov": {}}, "bitmap-cues", nil, false, true, "bitmap-cues"},
-		{"ts text falls back to webvtt", "ts", "list.1", []string{"subrip"}, byContainer, "webvtt", nil, true, false, "webvtt"},
-		{"mkv text stays in-file", "mkv", "list.1", nil, byContainer, "in-file", media.Ptr(0), false, false, ""},
-		{"empty non-nil map ignores flat list", "mkv", "list.3", []string{"hdmv_pgs_subtitle"}, map[string][]string{}, "bitmap-cues", nil, false, true, "bitmap-cues"},
-		{"nil map falls back to flat list", "ts", "list.3", []string{"hdmv_pgs_subtitle"}, nil, "in-file", media.Ptr(2), false, false, ""},
+		{"mkv picture stays in-file", "mkv", "list.3", byContainer, "in-file", media.Ptr(2), false, false, ""},
+		{"ts picture falls back to bitmap-cues", "ts", "list.3", byContainer, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"webm inherits mkv picture support", "webm", "list.3", byContainer, "in-file", media.Ptr(2), false, false, ""},
+		{"webm exact empty key overrides mkv", "webm", "list.3", map[string][]string{"mkv": {"hdmv_pgs_subtitle"}, "webm": {}}, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"mov inherits mp4 picture support", "mov", "list.3", byContainer, "in-file", media.Ptr(2), false, false, ""},
+		{"mov exact empty key overrides mp4", "mov", "list.3", map[string][]string{"mp4": {"hdmv_pgs_subtitle"}, "mov": {}}, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"ts text falls back to webvtt", "ts", "list.1", byContainer, "webvtt", nil, true, false, "webvtt"},
+		{"mkv text stays in-file", "mkv", "list.1", byContainer, "in-file", media.Ptr(0), false, false, ""},
+		{"empty map declares no embedded subtitles", "mkv", "list.3", map[string][]string{}, "bitmap-cues", nil, false, true, "bitmap-cues"},
+		{"nil map declares no embedded subtitles", "ts", "list.3", nil, "bitmap-cues", nil, false, true, "bitmap-cues"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request, version, copy := drawing(cuesAndText, tc.pick, tc.flat...)
+			request, version, copy := drawing(cuesAndText, tc.pick)
 			copy.Container = tc.container
 			request.Device.File.Containers = []string{"mkv", "webm", "mp4", "mov", "ts"}
 			request.Device.File.SubtitlesByContainer = tc.perContainer

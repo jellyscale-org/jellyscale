@@ -261,7 +261,7 @@ func TestACapThatCannotBeHeldIsRefused(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Static Sea (2004).mp4": detailed(t)})
 	titleID := deploy.filmID("Static Sea")
 	noAAC := with(mp4Browser(), "audio", []map[string]any{{"codec": "opus", "maxChannels": 2}})
-	noMP4 := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": true, "subtitles": []string{}})
+	noMP4 := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}})
 	for _, c := range []struct {
 		name       string
 		device     map[string]any
@@ -290,13 +290,12 @@ func TestACapThatCannotBeHeldIsRefused(t *testing.T) {
 	}
 	var identity struct {
 		Versions []struct {
-			OptionalFields map[string][]string         `json:"optionalFields"`
-			Minimums       map[string]map[string]int64 `json:"minimums"`
+			Minimums map[string]map[string]int64 `json:"minimums"`
 		} `json:"versions"`
 	}
 	deploy.decode(fetch(t, deploy.base, "/api", nil), http.StatusOK, &identity)
-	if len(identity.Versions) != 1 || !slices.Contains(identity.Versions[0].OptionalFields["startPlayback"], "maxBitrate") {
-		t.Fatalf("identity's optional fields are %+v, want startPlayback to take maxBitrate", identity.Versions)
+	if len(identity.Versions) != 1 {
+		t.Fatalf("identity versions = %+v, want 1 version", identity.Versions)
 	}
 	least := identity.Versions[0].Minimums["startPlayback"]["maxBitrate"]
 	wantRefused(t, "one under identity's smallest cap", deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": least - 1}),

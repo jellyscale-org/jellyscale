@@ -305,7 +305,7 @@ func TestTrackRefusalInputsAndCausesAreTraced(t *testing.T) {
 	}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
 
 	// 2. Text subtitle refused when device refuses WebVTT.
-	noWebVTT := with(with(phone(), "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": []string{}}),
+	noWebVTT := with(with(phone(), "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}}),
 		"subtitles", map[string]any{"externalBitmap": []string{"bitmap-cues-png"}})
 	wantRefused(t, "text subtitle when device refuses WebVTT", deploy.play(deploy.credential, map[string]any{
 		"titleId": textTitle, "subtitleTrackId": textSub, "device": noWebVTT,

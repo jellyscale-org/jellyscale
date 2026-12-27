@@ -10,28 +10,9 @@ import (
 	"testing"
 )
 
-// An app reports a track whose sound never started only to a server that takes
-// the reason: identity names it among startPlayback's optional fields, beside
-// the picture, and the contract publishes it as a string the entry may leave out.
-func TestIdentityAdvertisesTheSoundReport(t *testing.T) {
+// The contract publishes CannotPlay.reason as an optional string.
+func TestContractPublishesTheSoundReportReason(t *testing.T) {
 	server := readyServer(t)
-
-	identity := httptest.NewRecorder()
-	server.ServeHTTP(identity, httptest.NewRequest(http.MethodGet, "/api", nil))
-	var published struct {
-		Versions []struct {
-			OptionalFields map[string][]string `json:"optionalFields"`
-		} `json:"versions"`
-	}
-	if err := json.Unmarshal(identity.Body.Bytes(), &published); err != nil || len(published.Versions) != 1 {
-		t.Fatalf("identity is %q: %v", identity.Body.String(), err)
-	}
-	fields := published.Versions[0].OptionalFields["startPlayback"]
-	for _, want := range []string{"device.cannotPlay.picture", "device.cannotPlay.reason"} {
-		if !slices.Contains(fields, want) {
-			t.Errorf("identity startPlayback optionalFields = %v, want %s", fields, want)
-		}
-	}
 
 	document := httptest.NewRecorder()
 	server.ServeHTTP(document, httptest.NewRequest(http.MethodGet, "/api/v1/contract", nil))

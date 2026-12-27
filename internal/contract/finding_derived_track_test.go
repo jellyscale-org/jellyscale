@@ -9,9 +9,8 @@ import (
 	"jellyscale/internal/collection"
 )
 
-// The Track schema publishes derived and derivedFrom without requiring them, and
-// a track the server lists today carries neither, so an answer is unchanged and
-// a client built against the older fragment still accepts it.
+// The Track schema publishes derivedFrom without requiring it (and omits the
+// redundant derived boolean), and a track the server lists today does not carry it.
 func TestDerivedTrackFieldsAreOptionalAndAbsentOnListedTracks(t *testing.T) {
 	data, err := fs.ReadFile(fragments, "v1/finding.json")
 	if err != nil {
@@ -32,7 +31,10 @@ func TestDerivedTrackFieldsAreOptionalAndAbsentOnListedTracks(t *testing.T) {
 	if !found {
 		t.Fatal("the finding fragment has no Track schema")
 	}
-	fields := []string{"derived", "derivedFrom"}
+	if _, found := track.Properties["derived"]; found {
+		t.Errorf("getTitle's Track schema still publishes redundant derived field")
+	}
+	fields := []string{"derivedFrom"}
 	for _, name := range fields {
 		if _, found := track.Properties[name]; !found {
 			t.Errorf("getTitle's Track schema does not publish %s", name)

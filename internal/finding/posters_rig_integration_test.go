@@ -42,7 +42,7 @@ import (
 
 // posterLink is the shape of every poster link: a path on the address the app
 // reached, naming the title and a digest, and nothing else of the collection.
-var posterLink = regexp.MustCompile(`^/api/stream/v1/pictures/[0-9a-f-]{36}/[A-Za-z0-9_-]{43}$`)
+var posterLink = regexp.MustCompile(`^/api/stream/v1/pictures/[0-9a-f-]{36}/poster/[A-Za-z0-9_-]{43}$`)
 
 // streamOptions configures an in-process stream replica when a test needs
 // tighter bounds or a read barrier than production defaults.

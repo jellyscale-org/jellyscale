@@ -50,7 +50,7 @@ func hdr10BitSDR(t *testing.T) []byte {
 func hlsHDRDevice(codecs ...map[string]any) map[string]any {
 	return map[string]any{
 		"delivery":   []string{"hls"},
-		"file":       map[string]any{"containers": []string{}, "choosesAudio": false, "subtitles": []string{}},
+		"file":       map[string]any{"containers": []string{}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
 		"video":      codecs,
 		"audio":      []map[string]any{{"codec": "aac", "maxChannels": 2}},
 		"cannotPlay": []any{},

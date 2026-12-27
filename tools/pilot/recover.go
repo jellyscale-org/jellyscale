@@ -135,7 +135,15 @@ const recoverPageScript = `
 function hlsStatement() {
   return {
     delivery: ["hls"],
-    file: { containers: ["mp4", "mkv"], choosesAudio: true, subtitles: ["subrip", "ass", "hdmv_pgs_subtitle"] },
+    file: {
+      containers: ["mp4", "mkv"],
+      choosesAudio: true,
+      subtitlesByContainer: {
+        mp4: ["subrip", "ass", "hdmv_pgs_subtitle"],
+        mkv: ["subrip", "ass", "hdmv_pgs_subtitle"],
+      },
+    },
+    subtitles: { externalText: ["webvtt"] },
     video: [{ codec: "h264", profiles: ["constrained-baseline", "baseline", "main", "high"], maxLevel: 52,
       maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60, interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] }],
     audio: [{ codec: "aac", maxChannels: 2 }],

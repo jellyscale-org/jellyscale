@@ -178,7 +178,7 @@ func mp4OnlyBrowser() map[string]any {
 	device := phone()
 	return map[string]any{
 		"delivery": []string{"file"},
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitles": []string{}},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}},
 		"video":    device["video"],
 		"audio":    device["audio"],
 	}
@@ -393,7 +393,7 @@ func TestPlayabilityMatchesPlayForFirefoxMisreads(t *testing.T) {
 
 	vp9 := map[string]any{
 		"delivery": []string{"file", "hls"},
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitles": []string{}},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}},
 		"video": []map[string]any{
 			{"codec": "vp9", "profiles": []string{"profile-0"}, "maxLevel": 62,
 				"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false,

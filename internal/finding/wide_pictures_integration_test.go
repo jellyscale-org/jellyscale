@@ -116,11 +116,12 @@ func TestAFilmAndAShowShowTheWidePictureKeptBesideThem(t *testing.T) {
 		"an id that is no title's":     "/api/stream/v1/pictures/not-an-id/wide/" + digest,
 		"a wrong version":              strings.TrimSuffix(link, digest) + strings.Repeat("A", 43),
 		"the poster's version":         strings.TrimSuffix(link, digest) + posterLink[strings.LastIndex(posterLink, "/")+1:],
-		"the poster's link":            "/api/stream/v1/pictures/" + coastID + "/" + digest,
 	}
 	for what, missed := range misses {
 		wantRefused(t, what, getAt(t, stream, "", missed), http.StatusNotFound, "picture-not-found", "reload")
 	}
+	wantRefused(t, "the old 2-segment poster link", getAt(t, stream, "", "/api/stream/v1/pictures/"+coastID+"/"+digest),
+		http.StatusNotFound, "not-offered", "ask-operator")
 
 	deploy.replace("Quiet Coast (1961)/fanart.jpg", newer)
 	wantRefused(t, "a wide picture whose file changed since the scan", getAt(t, stream, "", link), http.StatusNotFound, "picture-not-found", "reload")

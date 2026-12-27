@@ -81,7 +81,7 @@
                         "cast": ["Performer A"],
                         "rating": 7.8,
                         "studio": "Studio One",
-                        "poster": "/api/stream/v1/pictures/5eb97db7-0e14-4f7e-a883-38f7173f875f/q8bVb0d2mJx4Lk1nT7pZcA3sR9yE6uWf0hG2jK5oN1M"
+                        "poster": "/api/stream/v1/pictures/5eb97db7-0e14-4f7e-a883-38f7173f875f/poster/q8bVb0d2mJx4Lk1nT7pZcA3sR9yE6uWf0hG2jK5oN1M"
                       }
                     }
                   },

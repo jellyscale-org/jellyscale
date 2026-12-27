@@ -14,7 +14,7 @@ import (
 func hdr10Only() map[string]any {
 	return map[string]any{
 		"delivery": []string{"file", "hls"},
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitles": []string{}},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
 		"video": []map[string]any{{
 			"codec": "hevc", "profiles": []string{"main-10"}, "maxLevel": 153,
 			"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false,

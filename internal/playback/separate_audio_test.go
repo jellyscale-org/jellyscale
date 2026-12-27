@@ -437,11 +437,10 @@ func TestApplyReportedAudio(t *testing.T) {
 	plan := Plan{
 		SeparateAudio: true,
 		PlannedHow: &How{
-			As:        "converted",
-			Picture:   HowPicture{Sent: "re-encoded", Codec: "h264", Width: 1920, Height: 1080, HDR: "sdr", Shown: "sdr"},
-			Sound:     HowSound{Sent: "as-it-is", Codec: "eac3", Channels: 6, FilmCodec: "eac3", FilmChannels: 6},
-			Container: HowPart{Sent: "converted"},
-			Why:       []string{"picture-not-played"},
+			As:      "converted",
+			Picture: HowPicture{Sent: "re-encoded", Codec: "h264", Width: 1920, Height: 1080, HDR: "sdr", Shown: "sdr"},
+			Sound:   HowSound{Sent: "as-it-is", Codec: "eac3", Channels: 6, FilmCodec: "eac3", FilmChannels: 6},
+			Why:     []string{"picture-not-played"},
 		},
 		AudioGroups: []PlanAudioGroup{
 			{

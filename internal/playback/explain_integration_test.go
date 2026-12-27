@@ -100,6 +100,8 @@ func explainService(pool *pgxpool.Pool) *Service {
 func mp4Browser() Device {
 	device := renditionDevice(renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
 	device.File.Containers = []string{"mp4"}
+	device.File.SubtitlesByContainer = map[string][]string{"mp4": {"subrip"}}
+	device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}}
 	return device
 }
 
@@ -565,11 +567,11 @@ func TestARecordSaysAPictureSubtitleSentAsImages(t *testing.T) {
 }
 
 // On file delivery, a picture subtitle whose format is listed in
-// device.file.subtitles stays in-file with its fileOrder even when the client
+// device.file.subtitlesByContainer stays in-file with its fileOrder even when the client
 // also declares bitmap-cues-png: Play and Simulate agree, the stored plan omits
 // it from bitmap, cue requests answer TrackUnavailable, and no extraction job
 // is queued. On HLS delivery or when the format is omitted from
-// device.file.subtitles, it is delivered as bitmap-cues as before.
+// device.file.subtitlesByContainer, it is delivered as bitmap-cues as before.
 func TestPictureSubtitleInFileSubtitlesMatchesAcrossPlayAndSimulate(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	seedWorker(t, pool)
@@ -582,20 +584,20 @@ func TestPictureSubtitleInFileSubtitlesMatchesAcrossPlayAndSimulate(t *testing.T
 	picked := versions[0].Tracks[1].ID
 
 	nativeFile := mp4Browser()
-	nativeFile.File.Subtitles = []string{"hdmv_pgs_subtitle"}
+	nativeFile.File.SubtitlesByContainer = map[string][]string{"mp4": {"hdmv_pgs_subtitle"}}
 	nativeFile.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
 
 	noNativeFile := mp4Browser()
-	noNativeFile.File.Subtitles = []string{"subrip"}
+	noNativeFile.File.SubtitlesByContainer = map[string][]string{"mp4": {"subrip"}}
 	noNativeFile.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
 
 	hlsWithNative := mp4Browser()
 	hlsWithNative.Delivery = []string{"hls"}
-	hlsWithNative.File.Subtitles = []string{"hdmv_pgs_subtitle"}
+	hlsWithNative.File.SubtitlesByContainer = map[string][]string{"mp4": {"hdmv_pgs_subtitle"}}
 	hlsWithNative.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
 
 	webClient := mp4Browser()
-	webClient.File.Subtitles = nil
+	webClient.File.SubtitlesByContainer = nil
 	webClient.Subtitles.ExternalBitmap = []string{bitmapCuesPNG}
 
 	for _, tc := range []struct {
@@ -669,7 +671,7 @@ func TestPictureSubtitleInFileSubtitlesMatchesAcrossPlayAndSimulate(t *testing.T
 }
 
 // device.file.subtitlesByContainer decides in-file vs bitmap-cues/webvtt per
-// container across both Play and Simulate, ignoring flat device.file.subtitles
+// container across both Play and Simulate.
 // when provided.
 func TestSubtitlesByContainerMatchesAcrossPlayAndSimulate(t *testing.T) {
 	pool := ownPlaybackPool(t)
@@ -695,7 +697,6 @@ func TestSubtitlesByContainerMatchesAcrossPlayAndSimulate(t *testing.T) {
 		File: FileCapability{
 			Containers:   []string{"mkv", "ts"},
 			ChoosesAudio: true,
-			Subtitles:    []string{"subrip", "hdmv_pgs_subtitle"},
 			SubtitlesByContainer: map[string][]string{
 				"mkv": {"subrip", "hdmv_pgs_subtitle"},
 				"ts":  {"dvb_subtitle"},

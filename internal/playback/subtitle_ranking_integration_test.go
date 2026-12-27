@@ -51,7 +51,7 @@ func TestSubtitleRankingAndSignsAndSongsOnPlay(t *testing.T) {
 	engAudio := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
 	device := Device{
 		Delivery:  []string{"file", "hls"},
-		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
+		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mp4": {"subrip"}}},
 		Video:     []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}},
@@ -242,7 +242,7 @@ func TestSubtitleRankingAndSignsAndSongsOnPlay(t *testing.T) {
 			{"direct play", device, "bitmap-cues"},
 			{"direct play supporting both SRT and PGS", Device{
 				Delivery:  []string{"file", "hls"},
-				File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"ass", "hdmv_pgs_subtitle"}},
+				File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mp4": {"ass", "hdmv_pgs_subtitle"}}},
 				Video:     device.Video,
 				Audio:     device.Audio,
 				Subtitles: device.Subtitles,
@@ -291,7 +291,7 @@ func TestWebVTTWorkerDownFallsBackToDrawablePictureSubtitle(t *testing.T) {
 	pgsID := versions[0].Tracks[1].ID
 	device := Device{
 		Delivery:  []string{"file", "hls"},
-		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{}},
+		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{}},
 		Video:     []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}},
@@ -331,7 +331,7 @@ func TestPreferredSubtitleLanguageTurnsOnBitmapCuesOnDirectPlayAndCappedSlowStar
 
 	cuesDevice := Device{
 		Delivery:  []string{"file", "hls"},
-		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
+		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mp4": {"subrip"}}},
 		Video:     []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}},

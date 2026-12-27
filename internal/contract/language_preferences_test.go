@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// identity advertises the two preference operations and Play's soft hints, so an
-// app sends one only to a server that takes it.
-func TestIdentityAdvertisesLanguagePreferencesAndSoftHints(t *testing.T) {
+// identity advertises the two preference operations.
+func TestIdentityAdvertisesLanguagePreferences(t *testing.T) {
 	server, err := New(&Dependencies{})
 	if err != nil {
 		t.Fatal(err)
@@ -24,8 +23,7 @@ func TestIdentityAdvertisesLanguagePreferencesAndSoftHints(t *testing.T) {
 	}
 	var identity struct {
 		Versions []struct {
-			Operations     []string            `json:"operations"`
-			OptionalFields map[string][]string `json:"optionalFields"`
+			Operations []string `json:"operations"`
 		} `json:"versions"`
 	}
 	if err := json.Unmarshal(answer.Body.Bytes(), &identity); err != nil || len(identity.Versions) != 1 {
@@ -34,11 +32,6 @@ func TestIdentityAdvertisesLanguagePreferencesAndSoftHints(t *testing.T) {
 	for _, operation := range []string{"getLanguagePreferences", "setLanguagePreferences"} {
 		if !slices.Contains(identity.Versions[0].Operations, operation) {
 			t.Errorf("identity does not advertise %s: %v", operation, identity.Versions[0].Operations)
-		}
-	}
-	for _, hint := range []string{"preferredAudioLanguage", "preferredSubtitleLanguage"} {
-		if !slices.Contains(identity.Versions[0].OptionalFields["startPlayback"], hint) {
-			t.Errorf("identity does not take startPlayback's %s: %v", hint, identity.Versions[0].OptionalFields["startPlayback"])
 		}
 	}
 }

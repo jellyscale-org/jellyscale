@@ -420,7 +420,7 @@ func preferredConvertedAudio(device Device, version collection.Version, wanted s
 }
 
 func webVTTDeliverable(device Device, copy collection.Copy, track collection.Track) bool {
-	if !track.Text || device.refusesWebVTT() {
+	if !track.Text || !device.drawsWebVTT() {
 		return false
 	}
 	stream, ok := copyTrack(copy, track)
@@ -683,7 +683,7 @@ func (each *candidate) offerWebVTT() {
 			each.cause = subtitleUnreadable
 		case !each.picks.subtitle.Derived && each.picks.subtitle.Image:
 			each.cause = subtitleBitmapUnsupported
-		case each.refusesWebVTT:
+		case !each.drawsWebVTT:
 			each.cause = subtitleWebVTTUnsupported
 		default:
 			each.cause = subtitleNotWebVTT

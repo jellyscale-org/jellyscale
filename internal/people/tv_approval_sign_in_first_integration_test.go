@@ -108,14 +108,6 @@ func (web *webServer) tvsOf(subject string) int {
 // page the server takes it.
 func TestABrowserNotSignedInSignsInAndApprovesATVInOneTrip(t *testing.T) {
 	web := newWebServer(t)
-	identity := webSend(t, appClient, http.MethodGet, web.base+"/api", nil, nil).object(t)
-	versions, _ := identity["versions"].([]any)
-	version, _ := versions[0].(map[string]any)
-	optional, _ := version["optionalFields"].(map[string]any)
-	if fields, _ := optional["webSignIn"].([]any); !slices.Equal(fields, []any{"proveFor"}) {
-		t.Fatalf("identity's optional fields are %v, want webSignIn to take proveFor", optional)
-	}
-
 	const subject = "one-trip-viewer"
 	tv := newTV(t, web.base)
 	tv.start("Living Room TV")

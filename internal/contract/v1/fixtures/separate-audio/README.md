@@ -6,7 +6,7 @@ The schema additions live in `playback.json` (`DeviceStatement.hls.separateAudio
 
 ## Capability gate
 
-- An app opts in by sending `device.hls.separateAudio: true` on `startPlayback` (or `getTitlePlayability`), only when `GET /api` lists `device.hls.separateAudio` under `startPlayback`'s `optionalFields`.
+- An app opts in by sending `device.hls.separateAudio: true` on `startPlayback` (or `getTitlePlayability`).
 - Declaring `separateAudio: true` permits the server to deliver separate streams when beneficial; it never requires it. The server may still answer combined (`in-stream`, `p/index.m3u8`) for any playback (for example single-track remuxes or late- or early-starting copied audio).
 - Apps that do not declare `device.hls.separateAudio` see no change in Play responses, playlists, or playback behavior (`undeclared/`).
 

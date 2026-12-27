@@ -36,7 +36,7 @@ func originalFixture() (Request, collection.Version, collection.Copy) {
 	}
 	device := Device{
 		Delivery: []string{"file", "hls"},
-		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
+		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mkv": {"subrip"}}},
 		Video:    []VideoCapability{{Codec: "h264", MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 	}

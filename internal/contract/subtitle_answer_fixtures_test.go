@@ -243,9 +243,6 @@ func TestBitmapOperationsAnswerTheirPathsAlone(t *testing.T) {
 			t.Errorf("%s reads %v from %s", want.id, params, want.path)
 		}
 	}
-	if !slices.Contains(served.optionalFields["startPlayback"], "device.subtitles") {
-		t.Errorf("startPlayback's optional fields are %v, want device.subtitles among them", served.optionalFields["startPlayback"])
-	}
 }
 
 // The examples in the operations are the fixture files, so an app reading the
@@ -261,48 +258,6 @@ func TestBitmapOperationExamplesAreTheFixtureManifests(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("the %s example is not %s", example, file)
-		}
-	}
-}
-
-// An app decides to send the declaration from the identity answer. The bundle's
-// example of it names only the optional fields and operations the gate concerns,
-// and each is one the joined contract has.
-func TestIdentityExampleIsWhatThisServerPublishes(t *testing.T) {
-	served, _ := publishedContract(t)
-	var identity struct {
-		Service  string `json:"service"`
-		Release  string `json:"release"`
-		Versions []struct {
-			Version        string              `json:"version"`
-			Operations     []string            `json:"operations"`
-			OptionalFields map[string][]string `json:"optionalFields"`
-		} `json:"versions"`
-	}
-	readFixture(t, "identity-gate-open.json", &identity)
-	if identity.Service != "jellyscale" || identity.Release == "" {
-		t.Errorf("identity example is service %q release %q, want jellyscale and a release", identity.Service, identity.Release)
-	}
-	if len(identity.Versions) != 1 || identity.Versions[0].Version != "v1" {
-		t.Fatalf("identity example versions = %+v, want v1 alone", identity.Versions)
-	}
-	version := identity.Versions[0]
-	if !slices.Contains(version.OptionalFields["startPlayback"], "device.subtitles") {
-		t.Errorf("startPlayback's optional fields %v do not list device.subtitles", version.OptionalFields["startPlayback"])
-	}
-	for _, field := range version.OptionalFields["startPlayback"] {
-		if !slices.Contains(served.optionalFields["startPlayback"], field) {
-			t.Errorf("identity example lists %s, which startPlayback does not take", field)
-		}
-	}
-	for _, id := range []string{"getPlaybackBitmapManifest", "getPlaybackBitmapWindow"} {
-		if !slices.Contains(version.Operations, id) {
-			t.Errorf("identity example does not list %s", id)
-		}
-	}
-	for _, id := range version.Operations {
-		if !slices.Contains(served.operations, id) {
-			t.Errorf("identity example lists %s, which the contract does not have", id)
 		}
 	}
 }

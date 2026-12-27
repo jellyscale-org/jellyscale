@@ -29,8 +29,9 @@ func viewerDeployment(t *testing.T) *deployment {
 
 func testPlayer() map[string]any {
 	return map[string]any{
-		"delivery": []string{"file"},
-		"file":     map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": []string{"subrip"}},
+		"delivery":  []string{"file"},
+		"file":      map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{"mkv": {"subrip"}, "mp4": {"subrip"}}},
+		"subtitles": map[string]any{"externalText": []string{"webvtt"}},
 		"video": []map[string]any{
 			{"codec": "h264", "profiles": []string{"constrained-baseline", "baseline", "main", "high", "high-4:4:4-predictive"}, "maxLevel": 52,
 				"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false, "ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{}},
