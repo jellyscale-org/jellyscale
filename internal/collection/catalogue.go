@@ -36,9 +36,14 @@ type titleData struct {
 type title struct {
 	ID string
 	titleData
-	created   int64      // The order titles were made in: the older keeps a join.
-	stored    *titleData // As the database holds it; nil for one not written yet.
-	wasHidden bool       // As the scan found it.
+	created      int64      // The order titles were made in: the older keeps a join.
+	stored       *titleData // As the database holds it; nil for one not written yet.
+	wasHidden    bool       // As the scan found it.
+	hiddenSince  time.Time  // Zero when not hidden.
+	chosenByHand bool       // Manual match overrides displayed name/year on items.
+	manualName   string     // Displayed items.name while chosenByHand is true.
+	manualYear   int        // Displayed items.year while chosenByHand is true (0 for none).
+	displayDirty bool       // items.name/year differs from manualName/manualYear (needs self-heal).
 }
 
 // rowData is a stored file as the database holds it.
@@ -59,6 +64,7 @@ type row struct {
 	addedAt          time.Time
 	finishedState    string
 	finishedLocation string
+	changedScan      int64
 	stored           *rowData // nil for one not written yet.
 
 	file    *foundFile // The listed video this row took in this scan.
@@ -77,24 +83,27 @@ type note struct{ title, line string }
 
 // catalogue is the collection while a scan decides what changed.
 type catalogue struct {
-	found      *listing
-	titles     map[string]*title
-	ordered    []*title // Oldest first.
-	rows       []*row
-	rowsAt     map[place][]*row
-	byIdentity map[string][]*row
-	rowsOf     map[string][]*row // By title.
-	index      titleIndex
-	notes      []note
-	started    time.Time
-	newest     int64
-	unsure     int
+	found       *listing
+	titles      map[string]*title
+	ordered     []*title // Oldest first.
+	rows        []*row
+	rowsAt      map[place][]*row
+	byIdentity  map[string][]*row
+	rowsOf      map[string][]*row // By title.
+	index       titleIndex
+	notes       []note
+	listedPaths map[place]bool
+	scanStarts  map[int64]time.Time
+	started     time.Time
+	newest      int64
+	unsure      int
 }
 
 func newCatalogue(started time.Time) *catalogue {
 	return &catalogue{
 		titles: map[string]*title{}, rowsAt: map[place][]*row{}, byIdentity: map[string][]*row{},
-		rowsOf: map[string][]*row{}, index: titleIndex{}, started: started,
+		rowsOf: map[string][]*row{}, index: titleIndex{}, listedPaths: map[place]bool{},
+		scanStarts: map[int64]time.Time{}, started: started,
 	}
 }
 

@@ -73,8 +73,16 @@ func TestARescanReadsNoFileThatDidNotChange(t *testing.T) {
 			unreadable("films", filmKey("Nr", 1)),
 			scanNow(),
 			// A re-read of the unchanged file would come from the readers, after the scan.
-			func(scene *scenario) { scene.deploy.awaitReadersAtRest() },
-			expectNoLine(regexp.MustCompile(`^Could not read `)),
+			func(scene *scenario) {
+				scene.t.Helper()
+				scene.deploy.awaitReadersAtRest()
+				pattern := regexp.MustCompile(`^Could not read `)
+				for _, line := range scene.deploy.report() {
+					if pattern.MatchString(line) {
+						scene.t.Errorf("the report has the line %q, which must not be there", line)
+					}
+				}
+			},
 			expectTitles(titleSet("Nr", 3)...),
 		)...,
 	)

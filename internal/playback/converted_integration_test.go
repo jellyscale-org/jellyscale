@@ -41,7 +41,7 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 		"how":{"as":"converted","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
 			"sound":{"sent":"converted","codec":"aac","channels":2,"filmCodec":"ac3","filmChannels":6},
 			"container":{"sent":"converted"},"why":["container-not-played","sound-not-played","fewer-channels"]},
-		"rendition":{"id":"original","delivery":"hls","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"}},
+		"renditionId":"original",
 		"audio":[{"trackId":"`+sound+`","delivery":"in-stream","fileOrder":null,"reason":null}],
 		"subtitles":[],"reportEveryMs":10000,"endsAfterSilenceMs":120000}`)
 
@@ -112,8 +112,8 @@ func TestASoundbarDeviceGetsSurroundSoundConverted(t *testing.T) {
 // with its picture copied, and is told the device failed on it.
 func TestTheVersionAskedForPlaysConvertedBesideOneThatPlaysAsItIs(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
-		"Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+		"Twin Tide (2004)/Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
+		"Twin Tide (2004)/Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
 	})
 	titleID := deploy.filmID("Twin Tide")
 	cut := deploy.versionOfHeight(titleID, 180)

@@ -46,7 +46,7 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": version.ID, "renditionId": "re-encoded-640x360", "device": device,
@@ -54,16 +54,14 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 	if chosen.Delivery != "hls" || !hlsLink.MatchString(chosen.Link) {
 		t.Fatalf("chosen rendition played %s %q, want an HLS stream", chosen.Delivery, chosen.Link)
 	}
-	same(t, "chosen rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if chosen.RenditionID != "re-encoded-640x360" {
+		t.Errorf("chosen renditionId = %q, want re-encoded-640x360", chosen.RenditionID)
+	}
 	if !slices.Contains(chosen.How.Why, "rendition-chosen") {
 		t.Errorf("chosen rendition why = %v, want rendition-chosen", chosen.How.Why)
 	}
 	same(t, "chosen picture", chosen.How.Picture,
 		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
-	same(t, "rendition picture matches how.picture", chosen.Rendition["picture"], asJSON(t, chosen.How.Picture))
-	if chosen.Rendition["delivery"] != chosen.Delivery {
-		t.Errorf("rendition delivery %v does not match delivery %s", chosen.Rendition["delivery"], chosen.Delivery)
-	}
 	master := fetch(t, deploy.base, chosen.Link, nil)
 	if master.status != http.StatusOK || !strings.Contains(string(master.body), "RESOLUTION=640x360") {
 		t.Errorf("the master playlist %d %s, want a 640x360 variant", master.status, master.body)
@@ -94,15 +92,17 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 				request["renditionId"] = each.rendition
 			}
 			var got struct {
-				ID        string         `json:"id"`
-				Delivery  string         `json:"delivery"`
-				Rendition map[string]any `json:"rendition"`
+				ID          string `json:"id"`
+				Delivery    string `json:"delivery"`
+				RenditionID string `json:"renditionId"`
 			}
 			deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
 			if got.Delivery != "file" {
 				t.Errorf("delivery = %q, want file", got.Delivery)
 			}
-			same(t, "delivered rendition", got.Rendition, originalRenditionJSON("file", "h264", 1280, 720))
+			if got.RenditionID != "original" || got.Delivery != "file" {
+				t.Errorf("delivered renditionId=%q delivery=%q, want original file", got.RenditionID, got.Delivery)
+			}
 			if ended := deploy.end(deploy.credential, got.ID); ended.status != http.StatusNoContent {
 				t.Fatalf("end playback: %d %s", ended.status, ended.body)
 			}
@@ -116,8 +116,8 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 // choice is refused rather than met by another rendition.
 func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Strict Tide (2004) - 1080p.mp4": hdr1080(t, "navy", 3),
-		"Strict Tide (2004) - 720p.mp4":  clip(t, ".mp4", "green", 720),
+		"Strict Tide (2004)/Strict Tide (2004) - 1080p.mp4": hdr1080(t, "navy", 3),
+		"Strict Tide (2004)/Strict Tide (2004) - 720p.mp4":  clip(t, ".mp4", "green", 720),
 	})
 	titleID := deploy.filmID("Strict Tide")
 	hdrVersion := deploy.versionOfHeight(titleID, 1080)
@@ -214,7 +214,7 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": h264Version, "renditionId": "re-encoded-640x360",
@@ -223,7 +223,9 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	if capped.Delivery != "hls" {
 		t.Errorf("capped chosen rendition delivery = %q, want hls", capped.Delivery)
 	}
-	same(t, "capped chosen rendition", capped.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if capped.RenditionID != "re-encoded-640x360" {
+		t.Errorf("capped chosen renditionId = %q, want re-encoded-640x360", capped.RenditionID)
+	}
 	same(t, "capped chosen picture", capped.How.Picture,
 		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
 	if !slices.Contains(capped.How.Why, "data-cap") {
@@ -264,23 +266,27 @@ func TestUncappedPlayRenditionIsAlwaysOfferedAndAccepted(t *testing.T) {
 				reencodedRenditionJSON(426, 238, 1280, 720)))
 		var automatic struct {
 			converted
-			Rendition map[string]any `json:"rendition"`
+			RenditionID string `json:"renditionId"`
 		}
 		inside.decode(inside.play(inside.credential, map[string]any{
 			"titleId": titleID, "versionId": version.ID, "device": device,
 		}), http.StatusCreated, &automatic)
-		same(t, "automatic fallback rendition", automatic.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if automatic.RenditionID != "re-encoded-1280x720" {
+			t.Errorf("automatic fallback renditionId = %q, want re-encoded-1280x720", automatic.RenditionID)
+		}
 		if ended := inside.end(inside.credential, automatic.ID); ended.status != http.StatusNoContent {
 			t.Fatalf("end automatic playback: %d %s", ended.status, ended.body)
 		}
 		var explicit struct {
 			converted
-			Rendition map[string]any `json:"rendition"`
+			RenditionID string `json:"renditionId"`
 		}
 		inside.decode(inside.play(inside.credential, map[string]any{
 			"titleId": titleID, "versionId": version.ID, "renditionId": "re-encoded-1280x720", "device": device,
 		}), http.StatusCreated, &explicit)
-		same(t, "round-tripped fallback rendition", explicit.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if explicit.RenditionID != "re-encoded-1280x720" {
+			t.Errorf("round-tripped fallback renditionId = %q, want re-encoded-1280x720", explicit.RenditionID)
+		}
 		if ended := inside.end(inside.credential, explicit.ID); ended.status != http.StatusNoContent {
 			t.Fatalf("end explicit playback: %d %s", ended.status, ended.body)
 		}
@@ -308,24 +314,28 @@ func TestUncappedPlayRenditionIsAlwaysOfferedAndAccepted(t *testing.T) {
 		}
 		var automatic struct {
 			converted
-			Rendition map[string]any `json:"rendition"`
+			RenditionID string `json:"renditionId"`
 		}
 		inside.decode(inside.play(inside.credential, map[string]any{
 			"titleId": titleID, "versionId": version.ID, "audioTrackId": alternate, "device": device,
 		}), http.StatusCreated, &automatic)
-		same(t, "automatic audio-pick fallback rendition", automatic.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if automatic.RenditionID != "re-encoded-1280x720" {
+			t.Errorf("automatic audio-pick fallback renditionId = %q, want re-encoded-1280x720", automatic.RenditionID)
+		}
 		if ended := inside.end(inside.credential, automatic.ID); ended.status != http.StatusNoContent {
 			t.Fatalf("end automatic playback: %d %s", ended.status, ended.body)
 		}
 		var explicit struct {
 			converted
-			Rendition map[string]any `json:"rendition"`
+			RenditionID string `json:"renditionId"`
 		}
 		inside.decode(inside.play(inside.credential, map[string]any{
 			"titleId": titleID, "versionId": version.ID, "audioTrackId": alternate,
 			"renditionId": "re-encoded-1280x720", "device": device,
 		}), http.StatusCreated, &explicit)
-		same(t, "round-tripped audio-pick fallback rendition", explicit.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if explicit.RenditionID != "re-encoded-1280x720" {
+			t.Errorf("round-tripped audio-pick fallback renditionId = %q, want re-encoded-1280x720", explicit.RenditionID)
+		}
 		if ended := inside.end(inside.credential, explicit.ID); ended.status != http.StatusNoContent {
 			t.Fatalf("end explicit playback: %d %s", ended.status, ended.body)
 		}
@@ -360,8 +370,8 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 
 	var originalHLS struct {
 		converted
-		SelectedAudioTrackID string         `json:"selectedAudioTrackId"`
-		Rendition            map[string]any `json:"rendition"`
+		SelectedAudioTrackID string `json:"selectedAudioTrackId"`
+		RenditionID          string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": version.ID, "renditionId": "original",
@@ -370,7 +380,9 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 	if originalHLS.Delivery != "hls" || originalHLS.SelectedAudioTrackID != alternate {
 		t.Errorf("original with audio pick = delivery %q selected %q, want hls with %q", originalHLS.Delivery, originalHLS.SelectedAudioTrackID, alternate)
 	}
-	same(t, "original HLS rendition", originalHLS.Rendition, originalRenditionJSON("hls", "h264", 1280, 720))
+	if originalHLS.RenditionID != "original" || originalHLS.Delivery != "hls" {
+		t.Errorf("original HLS renditionId=%q delivery=%q, want original hls", originalHLS.RenditionID, originalHLS.Delivery)
+	}
 	if ended := deploy.end(deploy.credential, originalHLS.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end original playback: %d %s", ended.status, ended.body)
 	}
@@ -384,8 +396,8 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 
 	var chosenWithAudio struct {
 		converted
-		SelectedAudioTrackID string         `json:"selectedAudioTrackId"`
-		Rendition            map[string]any `json:"rendition"`
+		SelectedAudioTrackID string `json:"selectedAudioTrackId"`
+		RenditionID          string `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "renditionId": "re-encoded-640x360", "audioTrackId": alternate, "device": device,
@@ -394,7 +406,9 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 		t.Errorf("chosen rendition without versionId = version %q selected %q, want %q and %q",
 			chosenWithAudio.VersionID, chosenWithAudio.SelectedAudioTrackID, version.ID, alternate)
 	}
-	same(t, "chosen rendition with audio pick", chosenWithAudio.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if chosenWithAudio.RenditionID != "re-encoded-640x360" {
+		t.Errorf("chosen rendition with audio pick renditionId = %q, want re-encoded-640x360", chosenWithAudio.RenditionID)
+	}
 	if ended := deploy.end(deploy.credential, chosenWithAudio.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end chosen playback: %d %s", ended.status, ended.body)
 	}
@@ -415,7 +429,7 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 		converted
 		SelectedSubtitleTrackID string           `json:"selectedSubtitleTrackId"`
 		Subtitles               []map[string]any `json:"subtitles"`
-		Rendition               map[string]any   `json:"rendition"`
+		RenditionID             string           `json:"renditionId"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": subTitle, "versionId": subVersion.ID, "renditionId": "original",
@@ -425,7 +439,9 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 		t.Errorf("original with subtitle pick = delivery %q selected %q, want hls with %q",
 			chosenWithSubtitle.Delivery, chosenWithSubtitle.SelectedSubtitleTrackID, subtitle)
 	}
-	same(t, "original with subtitle rendition", chosenWithSubtitle.Rendition, originalRenditionJSON("hls", "h264", 320, 180))
+	if chosenWithSubtitle.RenditionID != "original" || chosenWithSubtitle.Delivery != "hls" {
+		t.Errorf("original with subtitle renditionId=%q delivery=%q, want original hls", chosenWithSubtitle.RenditionID, chosenWithSubtitle.Delivery)
+	}
 	if ended := deploy.end(deploy.credential, chosenWithSubtitle.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end subtitle playback: %d %s", ended.status, ended.body)
 	}
@@ -445,11 +461,11 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 // deliver, and with versionId that version is pinned. A rendition no version
 // offers is refused, not swapped for another.
 func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Select Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720)})
+	deploy := started(t, map[string][]byte{"Select Tide (2004)/Select Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720)})
 	titleID := deploy.filmID("Select Tide")
 	small := deploy.onlyVersion(titleID).ID
 	// A later scan lists its film later: one scan gives its films no order.
-	deploy.put("Select Tide (2004) - 1080p.mp4", clip(t, ".mp4", "navy", 1080))
+	deploy.put("Select Tide (2004)/Select Tide (2004) - 1080p.mp4", clip(t, ".mp4", "navy", 1080))
 	deploy.rescan()
 	big := deploy.versionOfHeight(titleID, 1080)
 	if listed := versionIDs(deploy.versions(titleID)); !slices.Equal(listed, []string{small, big}) {
@@ -459,7 +475,7 @@ func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
 
 	var chosen struct {
 		converted
-		Rendition map[string]any `json:"rendition"`
+		RenditionID string `json:"renditionId"`
 	}
 	// Both would deliver the same 640x360 picture, whatever size their film is.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
@@ -468,7 +484,9 @@ func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
 	if chosen.VersionID != small {
 		t.Errorf("an equal re-encode without versionId played %s, want the version listed first, %s", chosen.VersionID, small)
 	}
-	same(t, "chosen first listed version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if chosen.RenditionID != "re-encoded-640x360" {
+		t.Errorf("chosen first listed version renditionId = %q, want re-encoded-640x360", chosen.RenditionID)
+	}
 	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end chosen playback: %d %s", ended.status, ended.body)
 	}
@@ -480,7 +498,9 @@ func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
 	if chosen.VersionID != big {
 		t.Errorf("original without versionId played %s, want the larger picture, %s", chosen.VersionID, big)
 	}
-	same(t, "chosen larger original rendition", chosen.Rendition, originalRenditionJSON("file", "h264", 1920, 1080))
+	if chosen.RenditionID != "original" || chosen.Delivery != "file" {
+		t.Errorf("chosen larger original renditionId=%q delivery=%q, want original file", chosen.RenditionID, chosen.Delivery)
+	}
 	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end original playback: %d %s", ended.status, ended.body)
 	}
@@ -491,7 +511,9 @@ func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
 	if chosen.VersionID != big {
 		t.Errorf("rendition with versionId played %s, want %s", chosen.VersionID, big)
 	}
-	same(t, "chosen pinned version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1920, 1080))
+	if chosen.RenditionID != "re-encoded-640x360" {
+		t.Errorf("chosen pinned version renditionId = %q, want re-encoded-640x360", chosen.RenditionID)
+	}
 	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end pinned playback: %d %s", ended.status, ended.body)
 	}
@@ -506,8 +528,8 @@ func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
 // prepared rendition untouched.
 func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
-		"Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
+		"Touch Tide (2004)/Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
+		"Touch Tide (2004)/Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
 	deploy.waitForPrepared(1)
 	deploy.worker.Terminate()

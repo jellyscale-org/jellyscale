@@ -46,9 +46,9 @@ func savedPosition(t *testing.T, database, titleID string) int64 {
 // there is refused with that reason.
 func TestPlayNeverChoosesAVersionWhoseFileIsMissing(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Held Tide (2004) - 720p.mkv": clip(t, ".mkv", "red", 720),
-		"Held Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
-		"Lost Tide (2004).mkv":        clip(t, ".mkv", "green", 180),
+		"Held Tide (2004)/Held Tide (2004) - 720p.mkv": clip(t, ".mkv", "red", 720),
+		"Held Tide (2004)/Held Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+		"Lost Tide (2004).mkv":                         clip(t, ".mkv", "green", 180),
 	})
 	held := deploy.filmID("Held Tide")
 	missing := deploy.versionOfHeight(held, 720)
@@ -61,7 +61,7 @@ func TestPlayNeverChoosesAVersionWhoseFileIsMissing(t *testing.T) {
 	before := savedPosition(t, deploy.db.Name, lost)
 
 	// Two of the three files go, so the scan holds them rather than believe them gone.
-	for _, key := range []string{"Held Tide (2004) - 720p.mkv", "Lost Tide (2004).mkv"} {
+	for _, key := range []string{"Held Tide (2004)/Held Tide (2004) - 720p.mkv", "Lost Tide (2004).mkv"} {
 		if err := os.Remove(filepath.Join(deploy.films, key)); err != nil {
 			t.Fatal(err)
 		}

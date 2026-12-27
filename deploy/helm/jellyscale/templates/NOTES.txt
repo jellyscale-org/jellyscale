@@ -1,0 +1,39 @@
+Jellyscale has been installed into namespace {{ .Release.Namespace }}.
+
+1. Wait for Postgres and the three roles to become ready:
+{{- if .Values.database.cnpg.enabled }}
+   kubectl -n {{ .Release.Namespace }} wait cluster/{{ include "jellyscale.fullname" . }}-db --for=condition=Ready --timeout=10m
+{{- end }}
+   for role in api worker stream; do
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "jellyscale.fullname" . }}-$role --timeout=10m
+   done
+
+2. Check the API endpoint:
+   curl -fsS {{ include "jellyscale.publicAddress" . }}/api
+{{- if .Values.autoscaling.enabled }}
+
+3. KEDA autoscaling is enabled. Make sure the KEDA operator trusts your
+   Postgres CA via PGSSLROOTCERT, then grant the scaler role read-only access
+   to worker_scale_demand (see docs/operating/scaling-and-gpu.md):
+{{- if and .Values.autoscaling.databaseRole.create .Values.database.cnpg.enabled }}
+   kubectl -n {{ .Release.Namespace }} wait databaserole/{{ include "jellyscale.fullname" . }}-scaler --for=jsonpath='{.status.applied}'=true
+   kubectl -n {{ .Release.Namespace }} exec -i -c postgres \
+     "$(kubectl -n {{ .Release.Namespace }} get pod -l cnpg.io/cluster={{ include "jellyscale.fullname" . }}-db,cnpg.io/instanceRole=primary -o name)" \
+     -- psql -v ON_ERROR_STOP=1 -d {{ .Values.database.name }} <<'SQL'
+{{ .Files.Get "files/scaler-grants.sql" }}
+SQL
+{{- end }}
+{{- end }}
+
+Upgrades apply forward-only database migrations. Before upgrading to a new
+image version, scale api, worker, and stream to 0 replicas first (see
+docs/operating/installing.md).
+{{- if .Values.autoscaling.enabled }}
+Because KEDA autoscaling is enabled, pause it before scaling workers to 0 and
+resume it after the upgrade (scaling back up explicitly so a failing scaler
+never leaves workers at 0):
+   kubectl -n {{ .Release.Namespace }} annotate scaledobject {{ include "jellyscale.fullname" . }}-worker autoscaling.keda.sh/paused-replicas=0
+   # scale api, worker, stream to 0; wait for pods to exit; run helm upgrade
+   kubectl -n {{ .Release.Namespace }} annotate scaledobject {{ include "jellyscale.fullname" . }}-worker autoscaling.keda.sh/paused-replicas-
+   kubectl -n {{ .Release.Namespace }} scale deployment/{{ include "jellyscale.fullname" . }}-worker --replicas={{ .Values.autoscaling.minReplicaCount }}
+{{- end }}

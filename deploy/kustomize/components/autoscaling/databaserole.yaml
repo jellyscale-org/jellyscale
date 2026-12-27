@@ -1,5 +1,5 @@
-# The Postgres role KEDA's query logs in as: read-only, and only the columns the
-# query reads once scaler-grants.sql has run. CloudNativePG creates the role,
+# The Postgres role KEDA's query logs in as: read-only, and only the
+# worker_scale_demand view once scaler-grants.sql has run. CloudNativePG creates the role,
 # generates its password and keeps it in the secret jellyscale-scaler-password;
 # no credential is written here. The database owner cannot create roles, so this
 # role is CloudNativePG's to make and the grants are the operator's one step.

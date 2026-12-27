@@ -1,0 +1,79 @@
+{
+  "cases": [
+    {
+      "name": "web",
+      "profile": "web",
+      "request": "web/play-request.json",
+      "response": "web/play-response.json",
+      "masterPlaylist": "web/main.m3u8",
+      "mediaPlaylists": [
+        "web/v/index.m3u8",
+        "web/a0/index.m3u8",
+        "web/a1/index.m3u8",
+        "web/a2/index.m3u8"
+      ],
+      "expectedAudioGroups": ["audio-aac"],
+      "expectedExcludedTrackIds": ["a1b2c3d4-0001-4000-8000-000000000001.3"]
+    },
+    {
+      "name": "android-tv",
+      "profile": "android-tv",
+      "request": "android-tv/play-request.json",
+      "response": "android-tv/play-response.json",
+      "masterPlaylist": "android-tv/main.m3u8",
+      "mediaPlaylists": [
+        "android-tv/v/index.m3u8",
+        "android-tv/a0/index.m3u8",
+        "android-tv/a1/index.m3u8",
+        "android-tv/a2/index.m3u8",
+        "android-tv/a3/index.m3u8"
+      ],
+      "expectedAudioGroups": ["audio-eac3", "audio-aac"],
+      "expectedExcludedTrackIds": ["a1b2c3d4-0002-4000-8000-000000000002.2"]
+    },
+    {
+      "name": "apple",
+      "profile": "apple",
+      "request": "apple/play-request.json",
+      "response": "apple/play-response.json",
+      "masterPlaylist": "apple/main.m3u8",
+      "mediaPlaylists": [
+        "apple/v/index.m3u8",
+        "apple/a0/index.m3u8",
+        "apple/a1/index.m3u8",
+        "apple/a2/index.m3u8",
+        "apple/a3/index.m3u8",
+        "apple/a4/index.m3u8",
+        "apple/a5/index.m3u8"
+      ],
+      "expectedAudioGroups": ["audio-eac3", "audio-aac"],
+      "expectedExcludedTrackIds": ["a1b2c3d4-0003-4000-8000-000000000003.3"]
+    },
+    {
+      "name": "combined-fallback",
+      "profile": "combined-fallback",
+      "request": "combined-fallback/play-request.json",
+      "response": "combined-fallback/play-response.json",
+      "masterPlaylist": "combined-fallback/main.m3u8",
+      "mediaPlaylists": [
+        "combined-fallback/p/index.m3u8"
+      ],
+      "expectedAudioGroups": [],
+      "expectedExcludedTrackIds": [
+        "a1b2c3d4-0004-4000-8000-000000000004.1"
+      ]
+    },
+    {
+      "name": "undeclared",
+      "profile": "undeclared",
+      "request": "undeclared/play-request.json",
+      "response": "undeclared/play-response.json",
+      "masterPlaylist": "undeclared/main.m3u8",
+      "mediaPlaylists": [
+        "undeclared/p/index.m3u8"
+      ],
+      "expectedAudioGroups": [],
+      "expectedExcludedTrackIds": []
+    }
+  ]
+}

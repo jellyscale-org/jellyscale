@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
+	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
 )
 
@@ -82,6 +84,34 @@ func runAPI(args []string) {
 	dependencies.People = signIns
 	playbacks := playService(cfg, pool)
 	dependencies.Playback = playbacks
+	var made store.Store
+	var madeLocation string
+	for _, location := range cfg.Locations {
+		if location.Name != cfg.Made {
+			continue
+		}
+		credentials, problems := config.LocationCredentials([]config.Location{location})
+		if len(problems) > 0 {
+			slog.Warn("made location credentials are not set for api; manual match artwork downloads will be deferred to worker", "location", location.Name)
+			break
+		}
+		opened, err := openLocation(location, cfg.Made, credentials[location.Name])
+		if err != nil {
+			slog.Warn("made location could not be opened by api; manual match artwork downloads will be deferred to worker", "location", location.Name, "reason", config.PlainReason(err))
+			break
+		}
+		made = opened
+		madeLocation = cfg.Made
+		break
+	}
+	dependencies.Match = &collection.MatchService{
+		Pool:         pool,
+		Made:         made,
+		MadeLocation: madeLocation,
+		Key:          config.TMDBKey(),
+		SealKey:      sealKey,
+		Log:          slog.Default(),
+	}
 
 	serveMetrics(context.Background(), cfg, pool, transcode.Collectors()...)
 

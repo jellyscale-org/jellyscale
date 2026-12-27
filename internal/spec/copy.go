@@ -157,6 +157,10 @@ func (s Source) codecs() string {
 	return ""
 }
 
+// AudioCodecString returns the RFC 6381 name of an audio stream's codec in
+// fMP4, or "" when the stream cannot be named for HLS playlists.
+func AudioCodecString(audio Stream) string { return audioCodecString(audio) }
+
 // audioCodecString is the RFC 6381 name of an audio stream's codec in fMP4,
 // which players use to tell whether they can decode it, or "" for a stream that
 // is not copied: a codec we have no name for, or an AAC profile other than LC

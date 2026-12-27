@@ -50,6 +50,7 @@ type learnJob struct {
 	Age      time.Duration // Since the job's first output, at the sample.
 	Paused   bool          // At its lead at any moment of the window.
 	Copy     bool          // A copy: left out of the sum, voids nothing.
+	Audio    bool          // An independent audio-only job: left out of the sum, voids nothing.
 	Fallback bool          // An HEVC or AV1 fallback: its CPU is not what its price says, so its speed is never a sample.
 	// Provisional: the job's price is a guess for a source nobody measured, so its speed would
 	// teach the worker more than it holds. The sample is void.
@@ -267,7 +268,7 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 	}
 	var jobs []learnJob
 	for _, job := range s.Jobs {
-		if !job.Copy {
+		if !job.Copy && !job.Audio {
 			jobs = append(jobs, job)
 		}
 	}

@@ -10,9 +10,8 @@ A self-hosted, horizontally scalable, video-only streaming server for private co
 
 Prerequisites:
 - Kubernetes with a default HTTPS ingress controller and **CloudNativePG `1.31.0`** (`kubectl apply --server-side -f https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml`).
-- **PocketID `2.19.3+`** (v2) with redirect URI `https://<your-host>/api/v1/sign-in/return` ([sign-in setup](docs/operating/sign-in.md)).
-- Read-only `films` storage plus read-write-delete `made` storage (`filesystem` or `s3`), and a release image digest pinned in your copied `deploy/kustomize/` overlay ([installing guide](docs/operating/installing.md)).
-- Placeholders replaced in `deploy/kustomize/base/ingress.yaml`, your overlay's `jellyscale.conf`, and `kustomization.yaml`.
+- **Any standard OIDC identity provider** with redirect URI `https://<your-host>/api/v1/sign-in/return` ([sign-in setup](docs/operating/sign-in.md)).
+- Read-only `films` storage plus read-write-delete `made` storage (`filesystem` or `s3`).
 
 1. Create namespace and secrets:
 
@@ -22,26 +21,39 @@ Prerequisites:
      --from-literal=client-secret=<client-secret> \
      --from-literal=seal-key="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
    kubectl -n jellyscale create secret tls jellyscale-tls --cert=<cert-file> --key=<key-file>
-   # s3 overlay only:
+   # For S3 storage only:
    kubectl -n jellyscale create secret generic jellyscale-films-key \
      --from-literal=access-key-id=<id> --from-literal=secret-access-key=<secret>
    kubectl -n jellyscale create secret generic jellyscale-made-key \
      --from-literal=access-key-id=<id> --from-literal=secret-access-key=<secret>
    ```
 
-2. Apply the storage overlay:
+2. Write a short `values.yaml`:
 
-   ```sh
-   kubectl apply -k deploy/kustomize/overlays/filesystem   # or overlays/s3
+   ```yaml
+   ingress:
+     host: jellyscale.example.org
+   identity:
+     issuer: https://id.example.org
+     clientId: your-client-id
+     operatorGroup: jellyscale-operators
+   storage:
+     mode: filesystem # or s3 (see docs/operating/installing.md)
    ```
 
-3. Wait and verify:
+3. Install the published OCI chart and verify:
 
    ```sh
+   helm install jellyscale oci://ghcr.io/jellyscale-org/charts/jellyscale \
+     --version <version> \
+     --namespace jellyscale \
+     -f values.yaml
    kubectl -n jellyscale wait cluster/jellyscale-db --for=condition=Ready --timeout=10m
    for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
    curl -fsS https://<your-host>/api
    ```
+
+See [installing.md](docs/operating/installing.md) for digest pinning, S3, GPU, autoscaling, upgrades, removal, and the raw-manifest path in `deploy/kustomize/`.
 
 ## Deploy & Operate
 

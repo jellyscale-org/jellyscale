@@ -18,9 +18,15 @@ import (
 // Cues give, which makes the peak exact. It reads the whole film from its store,
 // at the lowest priority, so it is not work for the readers that take checks and
 // first reads: one reader of its own takes the scans, one at a time, and a film
-// that is checked or read never waits behind one. A film is scanned only when a
-// Play has asked (QueueScan), never inside that Play, and once for each reading
-// of it.
+// that is checked or read never waits behind one.
+//
+// Play-asked rows in peak_scans (reason IS NULL) are always claimed first,
+// preferring disk copies over object storage when a reading has both. Only when
+// no Play-asked row is due does the reader eagerly claim a read film with a
+// non-exact bound and a wanted disk copy, scanning only that disk copy and never
+// object storage. This avoids egress on unwatched S3 films, keeps Play-asked
+// counts ahead of eager work, and backfills already-read disk films and
+// S3-to-disk moves without requiring a re-read.
 const (
 	// scanAttempt is as long as one scan may run: a whole film read from a store
 	// that may be slow, in the background.
@@ -28,39 +34,74 @@ const (
 	// scanAttempts is how many times a scan that fails for no reason we know of
 	// is tried before it is concluded. A store's fault is not counted.
 	scanAttempts = 3
+	// eagerScanMarker marks a peak_scans row owned by an unasked eager disk scan
+	// (while leased or backing off after a transient failure). It keeps the row
+	// out of the Play-asked queue so unasked work never falls over to object
+	// storage; QueueScan clears it to promote the row to Play-asked.
+	eagerScanMarker = "eager-retry"
 )
 
 type scanJob struct {
 	readingJob
-	attempts int // The scan's, this one included.
-	picture  int // The index of the film's picture stream, -1 when its reading has none.
+	attempts int  // The scan's, this one included.
+	picture  int  // The index of the film's picture stream, -1 when its reading has none.
+	eager    bool // True when claimed as an unasked eager disk scan.
 }
 
-// scanFromSQL is every scan that may be attempted now, with the copy it is made
-// from: one not concluded or leased, not tried too often or too lately, of a
-// reading that is read, is not being read again, and has a bound for a peak: a
-// Play may ask for a count a moment before another count makes the peak exact.
-// $1 is the locations and $2 the attempts a scan has.
+// scanFromSQL is every Play-asked scan that may be attempted now, with the copy
+// it is made from: one not concluded or leased, not tried too often or too
+// lately, of a reading that is read, is not being read again, and has a bound
+// for a peak. When a reading has both disk and object-storage copies, disk is
+// chosen first.
+// $1 is the locations, $2 the attempts a scan has, and $3 the disk locations.
 const scanFromSQL = ` FROM peak_scans s JOIN readings r ON r.id = s.id CROSS JOIN LATERAL (
 		SELECT m.id, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes
 		FROM media_sources m WHERE m.reading_id = r.id AND ` + copyWantedSQL + `
+		ORDER BY m.location = ANY($3) DESC, m.added_at, m.id
 		LIMIT 1) AS holder
 	WHERE s.reason IS NULL AND s.worker IS NULL AND s.attempts < $2
 		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
 		AND r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false`
 
-// claimedScanSQL picks the next scan: the films waiting for fewest attempts first, the
-// newest of them first, as a first read is.
+// claimedScanSQL picks the next Play-asked scan: the films waiting for fewest
+// attempts first, the newest of them first, as a first read is.
 const claimedScanSQL = `SELECT holder.id::text, r.id::text, holder.location, holder.store_key, holder.object_etag,
 		holder.content_identity, holder.size, holder.changes, s.attempts,
 		COALESCE((r.tracks -> 'picture' ->> 'index')::int, -1)` + scanFromSQL + `
 	ORDER BY s.attempts, r.queued_at DESC, r.id
 	FOR UPDATE OF s SKIP LOCKED LIMIT 1`
 
+// eagerScanFromSQL is every unasked eager disk scan that may be attempted now:
+// a read film with a non-exact bound (peak_bps IS NOT NULL and peak_exact = false),
+// a wanted copy on a disk location ($1), and either no peak_scans row yet or an
+// eager retry row ready for another attempt.
+// $1 is the disk locations, $2 the attempts a scan has, and $3 eagerScanMarker.
+const eagerScanFromSQL = ` FROM readings r LEFT JOIN peak_scans s ON s.id = r.id CROSS JOIN LATERAL (
+		SELECT m.id, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes
+		FROM media_sources m WHERE m.reading_id = r.id AND m.location = ANY($1) AND ` + copyWantedSQL + `
+		ORDER BY m.added_at, m.id
+		LIMIT 1) AS holder
+	WHERE r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false AND r.peak_bps IS NOT NULL
+		AND (s.id IS NULL OR (s.reason = $3 AND s.worker IS NULL AND s.attempts < $2
+			AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())))`
+
+const claimedEagerScanSQL = `SELECT holder.id::text, r.id::text, holder.location, holder.store_key, holder.object_etag,
+		holder.content_identity, holder.size, holder.changes, COALESCE(s.attempts, 0),
+		COALESCE((r.tracks -> 'picture' ->> 'index')::int, -1)` + eagerScanFromSQL + `
+	ORDER BY COALESCE(s.attempts, 0), r.queued_at DESC, r.id
+	FOR UPDATE OF r SKIP LOCKED LIMIT 1`
+
 // anyScanDueSQL says whether there is anything for the scans' reader to do: a
-// lease that lapsed, or a scan that can be claimed. Its parameters are claimedScanSQL's.
+// lease that lapsed, a Play-asked scan that can be claimed, or an eager disk
+// scan that can be claimed.
+// $1 is the locations, $2 scanAttempts, $3 disk locations, $4 eagerScanMarker.
 const anyScanDueSQL = `SELECT EXISTS (SELECT 1 FROM peak_scans WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp())
-	OR EXISTS (SELECT 1` + scanFromSQL + `)`
+	OR EXISTS (SELECT 1` + scanFromSQL + `)
+	OR EXISTS (SELECT 1 FROM readings r LEFT JOIN peak_scans s ON s.id = r.id CROSS JOIN LATERAL (
+		SELECT m.id FROM media_sources m WHERE m.reading_id = r.id AND m.location = ANY($3) AND ` + copyWantedSQL + ` LIMIT 1) AS holder
+		WHERE r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false AND r.peak_bps IS NOT NULL
+			AND (s.id IS NULL OR (s.reason = $4 AND s.worker IS NULL AND s.attempts < $2
+				AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp()))))`
 
 // scans takes the scans one at a time until ctx ends.
 func (reader *Reader) scans(ctx context.Context) {
@@ -85,7 +126,7 @@ func (reader *Reader) scans(ctx context.Context) {
 // asks that one question and no more.
 func (reader *Reader) nextScan(ctx context.Context) (bool, error) {
 	var due bool
-	if err := reader.Pool.QueryRow(ctx, anyScanDueSQL, reader.locationNames(), scanAttempts).Scan(&due); err != nil || !due {
+	if err := reader.Pool.QueryRow(ctx, anyScanDueSQL, reader.locationNames(), scanAttempts, reader.diskLocationNames(), eagerScanMarker).Scan(&due); err != nil || !due {
 		return false, err
 	}
 	if err := reader.endLapsedScans(ctx); err != nil {
@@ -99,17 +140,28 @@ func (reader *Reader) nextScan(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// claimScan takes a scan from the queue, or nil when there is none to take. As
-// a reading's claim does, it counts the attempt and sets the next retry time, so
-// that a file that takes its worker down waits rather than being taken again at once.
+// claimScan takes a Play-asked scan first, preferring disk copies over object
+// storage when both exist. Only when no Play-asked scan is due does it claim an
+// eager disk scan (never object storage). As a reading's claim does, it counts
+// the attempt and sets the next retry time, so that a file that takes its
+// worker down waits rather than being taken again at once.
 func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 	var job *scanJob
+	disk := reader.diskLocationNames()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var next scanJob
-		err := tx.QueryRow(ctx, claimedScanSQL, reader.locationNames(), scanAttempts).Scan(&next.sourceID, &next.readingID,
+		err := tx.QueryRow(ctx, claimedScanSQL, reader.locationNames(), scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
 			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			if len(disk) == 0 {
+				return nil
+			}
+			next.eager = true
+			err = tx.QueryRow(ctx, claimedEagerScanSQL, disk, scanAttempts, eagerScanMarker).Scan(&next.sourceID, &next.readingID,
+				&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
 		}
 		if err != nil {
 			return err
@@ -119,13 +171,27 @@ func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 			return err
 		}
 		next.attempts++
-		_, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = $2, worker = $3,
-			lease_expires_at = clock_timestamp() + make_interval(secs => $4),
-			retry_at = clock_timestamp() + make_interval(secs => $5)
-			WHERE id = $1::uuid`, next.readingID, next.attempts, reader.Worker,
-			readerLease.Seconds(), retryDelay(next.attempts).Seconds())
+		if next.eager {
+			_, err = tx.Exec(ctx, `INSERT INTO peak_scans (id, attempts, worker, lease_expires_at, retry_at, reason)
+				VALUES ($1::uuid, $2, $3, clock_timestamp() + make_interval(secs => $4), clock_timestamp() + make_interval(secs => $5), $6)
+				ON CONFLICT (id) DO UPDATE SET attempts = $2, worker = $3,
+					lease_expires_at = clock_timestamp() + make_interval(secs => $4),
+					retry_at = clock_timestamp() + make_interval(secs => $5),
+					reason = $6
+				WHERE peak_scans.worker IS NULL AND peak_scans.reason = $6`,
+				next.readingID, next.attempts, reader.Worker, readerLease.Seconds(), retryDelay(next.attempts).Seconds(), eagerScanMarker)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = $2, worker = $3,
+				lease_expires_at = clock_timestamp() + make_interval(secs => $4),
+				retry_at = clock_timestamp() + make_interval(secs => $5)
+				WHERE id = $1::uuid`, next.readingID, next.attempts, reader.Worker,
+				readerLease.Seconds(), retryDelay(next.attempts).Seconds())
+		}
+		if err != nil {
+			return err
+		}
 		job = &next
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -135,14 +201,19 @@ func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 
 // endLapsedScans ends each scan whose worker stopped renewing its lease without
 // a result. It is tried again at the retry time its claim set, until it has
-// been tried scanAttempts times.
+// been tried scanAttempts times. An eager scan keeps eagerScanMarker so a
+// crashed unasked scan never promotes itself into the Play-asked queue.
 func (reader *Reader) endLapsedScans(ctx context.Context) error {
 	rows, err := reader.Pool.Query(ctx, `WITH lapsed AS (
 			SELECT id FROM peak_scans WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp()
 			FOR UPDATE SKIP LOCKED)
 		UPDATE peak_scans s SET worker = NULL, lease_expires_at = NULL,
-			reason = CASE WHEN s.attempts >= $1 THEN 'read-failed' END
-		FROM lapsed WHERE s.id = lapsed.id RETURNING s.id::text, s.reason IS NOT NULL`, scanAttempts)
+			reason = CASE
+				WHEN s.attempts >= $1 THEN CASE WHEN s.reason = $2 THEN 'eager:read-failed' ELSE 'read-failed' END
+				WHEN s.reason = $2 THEN $2
+			END
+		FROM lapsed WHERE s.id = lapsed.id RETURNING s.id::text, s.reason IS NOT NULL AND s.reason <> $2`,
+		scanAttempts, eagerScanMarker)
 	if err != nil {
 		return err
 	}
@@ -256,10 +327,15 @@ func (reader *Reader) commitScan(ctx context.Context, job scanJob, record func(c
 }
 
 // dropOvertakenScan gives up the lease of a scan that must not commit, as it
-// read a file that has changed. The scan is not counted, and is due as soon as a
-// copy of the reading can be read.
+// read a file that has changed. An eager scan row that no Play upgraded is
+// deleted so it stays eligible only on disk; a Play-asked row is kept and due
+// as soon as a copy of the reading can be read.
 func dropOvertakenScan(ctx context.Context, tx pgx.Tx, job scanJob) error {
-	_, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1, retry_at = clock_timestamp(),
+	tag, err := tx.Exec(ctx, `DELETE FROM peak_scans WHERE id = $1::uuid AND reason = $2`, job.readingID, eagerScanMarker)
+	if err != nil || tag.RowsAffected() > 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1, retry_at = clock_timestamp(),
 		worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.readingID)
 	return err
 }
@@ -307,11 +383,17 @@ func makeExact(ctx context.Context, tx pgx.Tx, job scanJob, peak media.Peak) err
 
 // endScan ends a scan that counted nothing. With a reason, it is concluded, and
 // is not tried again until the film is read again; without one, it is tried
-// again at the retry time its claim set.
+// again at the retry time its claim set (preserving eagerScanMarker when no Play
+// upgraded it, so retries stay on disk).
 func (reader *Reader) endScan(ctx context.Context, job scanJob, reason string) {
 	reader.commitScan(ctx, job, func(ctx context.Context, tx pgx.Tx, _ heldReading) error {
-		_, err := tx.Exec(ctx, `UPDATE peak_scans SET reason = NULLIF($2, ''), worker = NULL, lease_expires_at = NULL
-			WHERE id = $1::uuid`, job.readingID, reason)
+		_, err := tx.Exec(ctx, `UPDATE peak_scans SET
+				reason = CASE
+					WHEN $2 <> '' THEN CASE WHEN reason = $3 THEN 'eager:' || $2 ELSE $2 END
+					WHEN reason = $3 THEN $3
+				END,
+				worker = NULL, lease_expires_at = NULL
+			WHERE id = $1::uuid`, job.readingID, reason, eagerScanMarker)
 		if err != nil {
 			return err
 		}
@@ -323,25 +405,43 @@ func (reader *Reader) endScan(ctx context.Context, job scanJob, reason string) {
 }
 
 // finishScanStoreFault records a store's fault on the copy it would not give,
-// never on the film or its scan: the scan is due for its other copies at once
-// and is not counted, and this copy waits for its own retry time.
+// never on the film or its scan. An eager row that no Play upgraded is deleted
+// so the next attempt stays strictly on disk (never falling over to object
+// storage); a Play-asked row is due at once for other copies while this copy
+// waits for its own retry time.
 func (reader *Reader) finishScanStoreFault(ctx context.Context, job scanJob, reason string) {
 	reader.commitScan(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
-		_, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1, retry_at = clock_timestamp(),
-			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.readingID)
+		tag, err := tx.Exec(ctx, `DELETE FROM peak_scans WHERE id = $1::uuid AND reason = $2`, job.readingID, eagerScanMarker)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			if _, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1, retry_at = clock_timestamp(),
+				worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.readingID); err != nil {
+				return err
+			}
 		}
 		return faultCopy(ctx, tx, job.readingJob, held, reason)
 	})
 }
 
 // giveBackScan gives up a scan's lease without counting the attempt, for one a
-// stopping worker cut short or a fault of our own ended. The scan is due after wait.
+// stopping worker cut short or a fault of our own ended. An unupgraded eager
+// row is deleted so the next worker retries only on disk; a Play-asked row is
+// due after wait.
 func (reader *Reader) giveBackScan(ctx context.Context, job scanJob, wait time.Duration) {
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
-	_, err := reader.Pool.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1,
+	tag, err := reader.Pool.Exec(ctx, `DELETE FROM peak_scans WHERE id = $1::uuid AND worker = $2 AND reason = $3`,
+		job.readingID, reader.Worker, eagerScanMarker)
+	if err != nil {
+		slog.Warn("giving back a film's scan failed", "location", job.location, "reading", job.readingID, "error", err)
+		return
+	}
+	if tag.RowsAffected() > 0 {
+		return
+	}
+	_, err = reader.Pool.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1,
 		retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL
 		WHERE id = $1::uuid AND worker = $2`, job.readingID, reader.Worker, wait.Seconds())
 	if err != nil {

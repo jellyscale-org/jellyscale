@@ -311,9 +311,9 @@ func TestPlayHonorsSoftLanguageHintsUnderDataCap(t *testing.T) {
 			Picture map[string]any `json:"picture"`
 			Why     []string       `json:"why"`
 		} `json:"how"`
-		Audio     []hintTrackDelivery `json:"audio"`
-		Subtitles []hintTrackDelivery `json:"subtitles"`
-		Rendition map[string]any      `json:"rendition"`
+		Audio       []hintTrackDelivery `json:"audio"`
+		Subtitles   []hintTrackDelivery `json:"subtitles"`
+		RenditionID string              `json:"renditionId"`
 	}
 	play := func(fields map[string]any) played {
 		t.Helper()
@@ -433,7 +433,7 @@ func TestPlayHonorsSoftLanguageHintsUnderDataCap(t *testing.T) {
 			"preferredAudioLanguage":    "fra",
 			"preferredSubtitleLanguage": "eng",
 		})
-		if direct.Delivery != "file" || direct.Rendition["id"] != "original" ||
+		if direct.Delivery != "file" || direct.RenditionID != "original" ||
 			direct.SelectedAudioTrackID != fraAudio || direct.SelectedSubtitleTrackID != engSub {
 			t.Fatalf("capped original direct = %+v, want file original with %q and %q", direct, fraAudio, engSub)
 		}
@@ -445,7 +445,7 @@ func TestPlayHonorsSoftLanguageHintsUnderDataCap(t *testing.T) {
 			"preferredAudioLanguage":    "fra",
 			"preferredSubtitleLanguage": "eng",
 		})
-		if copied.Delivery != "hls" || copied.Rendition["id"] != "original" ||
+		if copied.Delivery != "hls" || copied.RenditionID != "original" ||
 			copied.SelectedAudioTrackID != fraAudio || copied.SelectedSubtitleTrackID != engSub {
 			t.Fatalf("capped original HLS = %+v, want hls original with %q and %q", copied, fraAudio, engSub)
 		}
@@ -543,7 +543,7 @@ func TestPlayHonorsSoftLanguageHintsUnderDataCap(t *testing.T) {
 			"preferredAudioLanguage":    "fra",
 			"preferredSubtitleLanguage": "eng",
 		})
-		if got.Delivery != "hls" || got.Rendition["id"] != reencodeID ||
+		if got.Delivery != "hls" || got.RenditionID != reencodeID ||
 			got.SelectedAudioTrackID != hdFraAudio || got.SelectedSubtitleTrackID != hdEngSub {
 			t.Fatalf("capped explicit rendition = %+v, want %q with %q and %q", got, reencodeID, hdFraAudio, hdEngSub)
 		}

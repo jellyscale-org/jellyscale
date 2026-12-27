@@ -27,13 +27,15 @@ type Explanation struct {
 
 // Delivery is what is sent, and what was done to it.
 type Delivery struct {
-	VersionID string           `json:"versionId"`
-	Way       string           `json:"way"`              // file, remux, audio-conversion, live or prepared.
-	Ranked    string           `json:"ranked,omitempty"` // Why it stands first of the ways the device permits.
-	Why       []string         `json:"why,omitempty"`    // Why the Play converts, as it answers the player.
-	Picture   DeliveredPicture `json:"picture"`
-	Sound     DeliveredSound   `json:"sound"`
-	Subtitle  string           `json:"subtitle,omitempty"` // webvtt, recognised-webvtt or bitmap-cues, when one is sent beside.
+	VersionID      string           `json:"versionId"`
+	Way            string           `json:"way"`              // file, remux, audio-conversion, live or prepared.
+	Ranked         string           `json:"ranked,omitempty"` // Why it stands first of the ways the device permits.
+	Why            []string         `json:"why,omitempty"`    // Why the Play converts, as it answers the player.
+	Picture        DeliveredPicture `json:"picture"`
+	Sound          DeliveredSound   `json:"sound"`
+	Subtitle       string           `json:"subtitle,omitempty"`       // webvtt, recognised-webvtt or bitmap-cues, when one is sent beside.
+	AudioLayout    string           `json:"audioLayout,omitempty"`    // separate or combined for HLS delivery.
+	CombinedReason string           `json:"combinedReason,omitempty"` // Why an HLS delivery stayed combined.
 }
 
 // DeliveredPicture is the picture as sent. From is the film's own, when re-encoded.
@@ -325,11 +327,21 @@ func (seen *notes) delivery(request Request, sent candidate, all []candidate, st
 	case converted.made.StripDolbyVision:
 		delivery.Picture.Sent = "dolby-vision-removed"
 	}
+	if converted := sent.conversion; converted != nil {
+		if converted.separate != nil {
+			delivery.AudioLayout = "separate"
+		} else {
+			delivery.AudioLayout = "combined"
+			delivery.CombinedReason = converted.combinedReason
+		}
+	}
 	if started.Sound.Sent == "converted" {
 		delivery.Sound.From = fmt.Sprintf("%s %dch", started.Sound.FilmCodec, started.Sound.FilmChannels)
 	}
-	switch _, cues := sent.bitmap[sent.picks.subtitle.ID]; {
-	case cues:
+	switch {
+	case started.SelectedSubtitleTrackID != "" && slices.ContainsFunc(started.Subtitles, func(track TrackSent) bool {
+		return track.TrackID == started.SelectedSubtitleTrackID && track.Delivery == "bitmap-cues"
+	}):
 		delivery.Subtitle = "bitmap-cues"
 	case sent.webVTT != nil && sent.picks.subtitle.Derived:
 		delivery.Subtitle = "recognised-webvtt"

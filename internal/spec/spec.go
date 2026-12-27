@@ -147,6 +147,22 @@ type Spec struct {
 	// HDR), encoded with the encoder's prepared preset and CRF in place of a live re-encode's: the bytes differ,
 	// so it is part of the hash.
 	Prepared bool `json:",omitempty"`
+	// AudioOnly marks an independent audio-only rendition produced on its own
+	// timeline-aligned grid. Its hash ignores video and subtitle fields and
+	// uses its own output compatibility version slot (AudioOutputVersion).
+	AudioOnly bool `json:",omitempty"`
+	// AudioLayout is the deterministic fingerprint of the effective segment
+	// boundary layout (relative starts and end) for an AudioOnly rendition.
+	// It prevents incompatible segment grids (such as irregular copied-video
+	// keyframes vs a regular re-encode grid) from colliding in cache or jobs
+	// while keeping compatible layouts identical across video resolutions,
+	// codecs, bitrates, and encoder families.
+	AudioLayout string `json:",omitempty"`
+	// AudioOriginTicks is the explicit timeline origin (in 100 ns ticks from
+	// the source clock) that anchors an AudioOnly rendition when pinned (for
+	// example, keyframes[0] of a copied video, including 0). Nil means the
+	// worker probes the source's first video frame.
+	AudioOriginTicks *int64 `json:",omitempty"`
 }
 
 // Per-encoder preset and CRF values for prepared renditions, which no viewer waits on.
@@ -314,6 +330,9 @@ func (s Spec) Provisional() bool {
 
 // Hash names the spec in the segment store.
 func (s Spec) Hash() string {
+	if s.AudioOnly {
+		return s.audioHash()
+	}
 	text := fmt.Sprintf("v%d|%s|%s|%s|a%d|vb%d|ab%d|%dx%d|seg%d|%s",
 		OutputVersion, s.Item, s.Source, s.ETag, s.AudioIndex, s.VideoBitrate, s.AudioBitrate, s.Width, s.Height, SegmentSeconds, s.encoderFamily())
 	if s.Subtitle != nil {
@@ -388,6 +407,28 @@ func sizeUnder(video Stream, bitrate int64, ceiling int) (int, int) {
 // StreamInf is what a multivariant playlist says of the spec's stream: its
 // bandwidth, range, codecs, size and frame rate.
 func StreamInf(spec Spec, source Source) string {
+	audio := "mp4a.40.2"
+	if spec.AudioCopy != "" {
+		stream, _ := source.audio(spec.AudioIndex)
+		audio = audioCodecString(stream)
+	} else if spec.AudioEncode != "" {
+		audio = audioCodecString(Stream{Codec: spec.AudioEncode, Profile: "LC"})
+	}
+	// A copied track whose file doesn't say its bitrate counts as the copy rule counts it.
+	audioBitrate := spec.AudioBitrate
+	if spec.AudioCopy != "" && audioBitrate <= 0 {
+		audioBitrate = unknownAudioBitrate
+	}
+	return streamInf(spec, source, audio, "", audioBitrate)
+}
+
+// VideoStreamInf returns the #EXT-X-STREAM-INF attribute list for a video-only
+// stream paired with an external EXT-X-MEDIA audio group.
+func VideoStreamInf(spec Spec, source Source, audioCodec, audioGroup string, audioBitrate int64) string {
+	return streamInf(spec, source, audioCodec, audioGroup, audioBitrate)
+}
+
+func streamInf(spec Spec, source Source, audio, audioGroup string, audioBitrate int64) string {
 	rate := ""
 	if video, ok := source.video(); ok {
 		framerate := video.AverageFrameRate
@@ -400,7 +441,7 @@ func StreamInf(spec Spec, source Source) string {
 			rate = ",FRAME-RATE=" + strconv.FormatFloat(framerate, 'f', 3, 64)
 		}
 	}
-	codecs, audio, videoRange, supplemental := "avc1.640033", "mp4a.40.2", "SDR", ""
+	codecs, videoRange, supplemental := "avc1.640033", "SDR", ""
 	switch {
 	case spec.HDRReencode():
 		codecs = HDRLevelCodec(spec.VideoCodec, spec.Level)
@@ -416,20 +457,17 @@ func StreamInf(spec Spec, source Source) string {
 	if supplemental != "" {
 		supplemental = fmt.Sprintf(",SUPPLEMENTAL-CODECS=\"%s\"", supplemental)
 	}
-	if spec.AudioCopy != "" {
-		stream, _ := source.audio(spec.AudioIndex)
-		audio = audioCodecString(stream)
-	} else if spec.AudioEncode != "" {
-		audio = audioCodecString(Stream{Codec: spec.AudioEncode, Profile: "LC"})
+	codecAttr := codecs
+	if audio != "" {
+		codecAttr = codecs + "," + audio
 	}
-	// A copied track whose file doesn't say its bitrate counts as the copy rule counts it.
-	audioBitrate := spec.AudioBitrate
-	if spec.AudioCopy != "" && audioBitrate <= 0 {
-		audioBitrate = unknownAudioBitrate
+	groupAttr := ""
+	if audioGroup != "" {
+		groupAttr = fmt.Sprintf(",AUDIO=\"%s\"", audioGroup)
 	}
 	bandwidth := spec.VideoBitrate + audioBitrate
-	return fmt.Sprintf("BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,VIDEO-RANGE=%s,CODECS=\"%s,%s\"%s,RESOLUTION=%dx%d%s",
-		bandwidth, bandwidth, videoRange, codecs, audio, supplemental, spec.Width, spec.Height, rate)
+	return fmt.Sprintf("BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,VIDEO-RANGE=%s,CODECS=\"%s\"%s,RESOLUTION=%dx%d%s%s",
+		bandwidth, bandwidth, videoRange, codecAttr, supplemental, spec.Width, spec.Height, rate, groupAttr)
 }
 
 // Playlist is a stream's complete VOD playlist, known before any segment

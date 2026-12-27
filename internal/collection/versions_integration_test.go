@@ -11,8 +11,8 @@ func TestSeveralFilesOfOneFilmAreOneTitleWithVersions(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
 	runSteps(t, deploy,
-		put("films", "Vs Film (2001).mkv", content("vs-a", 4096)),
-		put("films", "Vs.Film.2001.720p.mkv", content("vs-b", 4096)),
+		put("films", "Vs Film (2001)/Vs Film (2001).mkv", content("vs-a", 4096)),
+		put("films", "Vs Film (2001)/Vs.Film.2001.720p.mkv", content("vs-b", 4096)),
 		put("films", "Vc Copy (2001).mkv", content("vc", 4096)),
 		put("films", "Vc.Copy.2001.1080p.mkv", content("vc", 4096)),
 		startWorker(),
@@ -20,7 +20,7 @@ func TestSeveralFilesOfOneFilmAreOneTitleWithVersions(t *testing.T) {
 			film("Vs Film", 2001, "", "", ""),
 			film("Vc Copy", 2001, "", "", ""),
 		),
-		remember("versioned", "films", "Vs Film (2001).mkv"),
+		remember("versioned", "films", "Vs Film (2001)/Vs Film (2001).mkv"),
 		remember("copies", "films", "Vc Copy (2001).mkv"),
 		expectVersionsOf("versioned", 2),
 		expectVersionsOf("copies", 1),

@@ -109,7 +109,7 @@ func TestWorkerSkipsUnknownJobKindsAndLeavesThemUntouched(t *testing.T) {
 	}
 	var audioID int64
 	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, kind)
-		VALUES ($1, $2, 'audio-owner', 0, 0, $3, 0.2, 'audio') RETURNING id`,
+		VALUES ($1, $2, 'unknown-owner', 0, 0, $3, 0.2, 'future_kind') RETURNING id`,
 		audioSpec.Hash(), audioRaw, playback.OutputVersion).Scan(&audioID); err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestPrepareClaimIgnoresQueuedUnknownKindHelper(t *testing.T) {
 	}
 	var audioHelperID int64
 	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version, cost, kind)
-		VALUES ($1, $2, 'audio-helper', 0, 0, true, false, $3, 0.2, 'audio') RETURNING id`,
+		VALUES ($1, $2, 'unknown-helper', 0, 0, true, false, $3, 0.2, 'future_kind') RETURNING id`,
 		audioSpec.Hash(), audioRaw, playback.OutputVersion).Scan(&audioHelperID); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestReleaseUnknownReturnsJobToQueueWithoutFailure(t *testing.T) {
 	spec := r.costSpec(t, "sdr1080")
 	id := r.addJob(t, spec, "running", "w", false, 0)
 
-	w.releaseUnknown(ctx, id, "audio", "stored", "computed")
+	w.releaseUnknown(ctx, id, "future_kind", "stored", "computed")
 
 	var state string
 	var worker, errText *string

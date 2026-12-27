@@ -4,8 +4,11 @@ package playback_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -15,6 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library"
+	"jellyscale/internal/spec"
+	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
@@ -33,7 +39,7 @@ type cappedPlay struct {
 		Sound   map[string]any `json:"sound"`
 		Why     []string       `json:"why"`
 	} `json:"how"`
-	Rendition map[string]any `json:"rendition"`
+	RenditionID string `json:"renditionId"`
 }
 
 func (deploy *rig) playCapped(titleID string, device map[string]any, maxBitrate int64) cappedPlay {
@@ -78,8 +84,8 @@ func (deploy *rig) wantOriginalDelivered(titleID string, maxBitrate int64, deliv
 	var got cappedPlay
 	deploy.decode(deploy.playOriginal(titleID, maxBitrate), http.StatusCreated, &got)
 	got.wantDelivered(t, delivery, "as-it-is", dataCap)
-	if got.Rendition["id"] != "original" || got.Rendition["delivery"] != delivery {
-		t.Errorf("rendition %v, want the original over %s", got.Rendition, delivery)
+	if got.RenditionID != "original" || got.Delivery != delivery {
+		t.Errorf("renditionId=%q delivery=%q, want original over %s", got.RenditionID, got.Delivery, delivery)
 	}
 }
 
@@ -224,27 +230,65 @@ func TestAKeptCopysSegmentsHoldTheCapOverTheirOwnLength(t *testing.T) {
 	deploy.wantUnderCap(t, got.converted, maxBitrate)
 }
 
-// A Matroska film's peak is a bound its Cues give until the film's packets are
-// counted. Under the maxBitrate, the bound keeps the film; over it, the film is
-// re-encoded and the packets are counted in the background, after which the
-// film is kept if its own peak holds the cap.
+// boundOverCapMKV is a 12 s H.264/AAC MKV with a 1 MiB attachment ahead of
+// the first Cluster: its Cue bound exceeds 1.5 Mb/s (with 25% headroom) while
+// its exact packet peak fits well under it.
+func boundOverCapMKV(t *testing.T) []byte {
+	t.Helper()
+	attach := filepath.Join(t.TempDir(), "font.bin")
+	if err := os.WriteFile(attach, make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=gray:size=320x180:rate=24:duration=12",
+		"-f", "lavfi", "-i", "sine=duration=12", "-ac", "2", "-c:a", "aac",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+		"-attach", attach, "-metadata:s:t:0", "mimetype=application/octet-stream")
+}
+
+// A disk Matroska film whose Cue bound is over the cap is counted automatically
+// in the background, so its very first capped Play copies the original picture
+// without re-encoding. When a reading still holds a loose Cue bound over the cap
+// (as on object storage before a Play asks), Play re-encodes and queues the
+// count, and the next Play copies once the count finishes.
 func TestACappedPlayOfAMatroskaFilmAsksForItsPacketsToBeCountedOnlyWhenItsCuesAreOverTheCap(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Cued Sea (2004).mkv": stereo(t, ".mkv", "gray", 12)}, withMetrics())
-	titleID := deploy.filmID("Cued Sea")
+	film := boundOverCapMKV(t)
 	const maxBitrate = 1_500_000
-	if bound := deploy.count(`SELECT count(*) FROM readings WHERE NOT peak_exact AND peak_bps > 0 AND peak_bps * 125 <= $1`, maxBitrate*100); bound != 1 {
-		t.Fatalf("the film's Cues bound its peak under a cap of %d with a quarter's headroom in %d readings, want 1", maxBitrate, bound)
+	// Verify before starting the server that the Cue bound alone fails the cap.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bound.mkv"), film, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	films := store.NewPosix(dir)
+	obj, err := films.Stat(context.Background(), "bound.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := library.ReadFilm(context.Background(), films, obj, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Peak.Exact || !probe.Peak.Measured() || spec.CapHolds(maxBitrate, probe.Peak.Bps) {
+		t.Fatalf("fixture Cue bound %+v must be non-exact and OVER the %d cap", probe.Peak, maxBitrate)
 	}
 
+	deploy := started(t, map[string][]byte{"Cued Sea (2004).mkv": film}, withMetrics())
+	titleID := deploy.filmID("Cued Sea")
+
+	// On disk, the eager background peak scan finishes automatically with no
+	// QueueScan call, so the very first capped Play copies the original picture.
+	servertest.WaitUntil(t, "the eager count of the disk film's packets", func() bool {
+		return deploy.count(`SELECT count(*) FROM readings WHERE peak_exact AND peak_bps * 125 <= $1`, maxBitrate*100) == 1
+	})
 	// The device takes an MP4 only, so the film's picture is copied over HLS.
 	got := deploy.playCapped(titleID, mp4Browser(), maxBitrate)
 	got.wantDelivered(t, "hls", "as-it-is", false)
 	if scans := deploy.count(`SELECT count(*) FROM peak_scans`); scans != 0 {
-		t.Errorf("a bound that holds the cap queued %d counts of packets, want none", scans)
+		t.Errorf("an exact peak queued %d counts of packets, want none", scans)
 	}
 
-	// A loose bound is no proof that the film is over the cap.
-	deploy.sql(`UPDATE readings SET peak_bps = 9000000, video_peak_bps = 9000000`)
+	// Simulate an uncounted object-storage Cue bound over the cap.
+	deploy.sql(`UPDATE readings SET peak_bps = 9000000, video_peak_bps = 9000000, peak_exact = false`)
 	got = deploy.playCapped(titleID, mp4Browser(), maxBitrate)
 	got.wantDelivered(t, "hls", "re-encoded", true)
 	deploy.wantNotSentBecause("counting")
@@ -283,7 +327,11 @@ func TestTheOriginalRenditionOfAMatroskaFilmUnderACapIsPlayedOnceItsPacketsAreCo
 	titleID := deploy.filmID("Cued Sea")
 	const maxBitrate = 1_500_000
 
-	deploy.sql(`UPDATE readings SET peak_bps = 9000000, video_peak_bps = 9000000`)
+	// Wait for the eager disk scan so it cannot race the simulated loose bound below.
+	servertest.WaitUntil(t, "the eager count of the disk film's packets", func() bool {
+		return deploy.count(`SELECT count(*) FROM readings WHERE peak_exact`) == 1
+	})
+	deploy.sql(`UPDATE readings SET peak_bps = 9000000, video_peak_bps = 9000000, peak_exact = false`)
 	deploy.wantOriginalRefused(titleID, maxBitrate,
 		"the viewer chose the original under a data cap, and the film's Cues bound its peak over the cap: its packets are being counted in the background")
 	servertest.WaitUntil(t, "the count of the film's packets", func() bool {
@@ -507,8 +555,8 @@ func (got cappedPlay) wantPicture(t *testing.T, id string) {
 	if _, err := fmt.Sscanf(id, "re-encoded-%dx%d", &width, &height); err != nil {
 		t.Fatalf("the rendition id %q is not a re-encoded size: %v", id, err)
 	}
-	if got.Rendition["id"] != id || got.How.Picture["width"] != float64(width) || got.How.Picture["height"] != float64(height) {
-		t.Errorf("the Play confirms %v and sends %vx%v, want %s", got.Rendition["id"], got.How.Picture["width"], got.How.Picture["height"], id)
+	if got.RenditionID != id || got.How.Picture["width"] != float64(width) || got.How.Picture["height"] != float64(height) {
+		t.Errorf("the Play confirms %q and sends %vx%v, want %s", got.RenditionID, got.How.Picture["width"], got.How.Picture["height"], id)
 	}
 }
 

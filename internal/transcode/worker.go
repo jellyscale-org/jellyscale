@@ -409,7 +409,7 @@ func (w *Worker) jobsAtRealTime() bool {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
-		if job.progress == nil || job.copied || job.prepare {
+		if job.progress == nil || job.copied || job.prepare || job.audio {
 			continue
 		}
 		if speed, ok := job.progress.speed(); ok && speed < 1 {
@@ -468,10 +468,11 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, memory, scratch, live := w.holding()
+	local, copies, audio, memory, scratch, live := w.holding()
 	mine.used[w.ID] = max(mine.used[w.ID], local)
 	mine.free[w.ID] = mine.cores[w.ID] - mine.used[w.ID]
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
+	mine.audio[w.ID] = max(mine.audio[w.ID], audio)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	var selfNode capNode
@@ -492,6 +493,15 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// A prepared rendition waits behind the helpers too: no viewer waits on it. Of the helpers, the one whose
 	// viewers have the least film ahead goes first.
 	sort.SliceStable(jobs, func(i, j int) bool { return claimsBefore(jobs[i], jobs[j]) })
+	// Build a waiver-aware ledger for a replacement job that excludes the
+	// asker's own unshared running audio jobs on this worker, matching
+	// admission's viewerJobs filter so a quality or audio switch beside the
+	// viewer's own audio is not admitted and then stranded at claim (including
+	// when the worker is at audioBound).
+	mineFor := func(queued capJob) *ledger {
+		return waiveOwnAudio(mine, w.ID, jobs, queued, false)
+	}
+	canTakeAudio := mine.audio[w.ID] < audioBound
 	// Each queued job's guard threshold is this worker's rating for its own
 	// class, not the claimed job's class; a job inserted after the read falls
 	// back to the overall figure, the highest a classed job can be admitted at.
@@ -501,8 +511,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			continue
 		}
 		threshold := selfNode.admits(queued.Class)
-		if mine.waiverApplies(w.ID, queued) {
-			threshold = mine.emptyLimit(w.ID, queued)
+		m := mineFor(queued)
+		if m.waiverApplies(w.ID, queued) {
+			threshold = m.emptyLimit(w.ID, queued)
 			if cost := queued.admittedCostFor(selfNode); cost > 0 && cost < queued.Cost {
 				threshold = threshold * queued.Cost / cost
 			}
@@ -515,7 +526,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	}
 	fallbackRating := selfNode.admits("")
 	for _, queued := range jobs {
-		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
+		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mineFor(queued), nodes, jobs, queued) {
 			continue
 		}
 		var raw, admittedRaw []byte
@@ -528,8 +539,16 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- A helper waits while a claimable viewer's job is queued that this worker could take: the viewer who has asked goes first,
 				-- whatever this worker read earlier. Reserved rows are already protected on the capacity ledger in mayClaim, so they do not
 				-- delay a live playback's helper on a worker that has room for both.
+				-- Queued audio jobs do not hold back muxed helpers when this worker is already at audioBound.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
-					AND q.kind = ANY($11) AND NOT q.id = ANY($12)
+					AND q.kind = ANY($11) AND (q.kind <> 'audio' OR $13) AND NOT q.id = ANY($12)
+					AND q.created_at > now() - make_interval(secs => $4)
+					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
+						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
+					AND q.memory <= $8 AND q.scratch <= $9))
+				-- An independent audio job waits while a claimable muxed viewer job is queued so audio never delays video startup.
+				AND (kind <> 'audio' OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+					AND q.kind = 'muxed' AND NOT q.id = ANY($12)
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -542,7 +561,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
 			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted, kind`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
-			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, mismatched).
+			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, mismatched, canTakeAudio).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw, &job.Kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
@@ -558,10 +577,25 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			job = claimed{}
 			continue
 		}
-		if !knownJobKind(job.Kind) || job.Spec.Hash() != job.Hash {
+		if !knownJobKind(job.Kind) || job.Kind != jobKindOf(job.Spec) || job.Spec.Hash() != job.Hash {
 			w.releaseUnknown(ctx, job.ID, job.Kind, job.Hash, job.Spec.Hash())
 			job = claimed{}
 			continue
+		}
+		if queued.Audio && queued.Replaces != "" {
+			// Cancel any unshared running audio job owned by the replaced
+			// playback on this worker so claiming its replacement does not
+			// exceed audioBound. Non-replacement in-session audio jobs are
+			// never cancelled so concurrent two-audio overlap works cleanly.
+			if _, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'replaced', ended_at = now()
+				WHERE state = 'running' AND kind = 'audio' AND worker = $1 AND id <> $2 AND owner = $3
+					AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
+						WHERE v.spec_hash = transcode_jobs.spec_hash AND NOT v.stopped
+							AND v.last_seen_at > now() - make_interval(secs => $4)
+							AND v.play_session_id <> $3 AND v.play_session_id <> $5)`,
+				w.ID, job.ID, queued.Replaces, defaultIdle.Seconds(), queued.Owner); err != nil {
+				w.Log.Warn("stopping replaced audio job at claim failed", "job", job.ID, "replaces", queued.Replaces, "error", err)
+			}
 		}
 		return job, true, nil
 	}
@@ -574,6 +608,45 @@ func doubtedOnAny(nodes []capNode, job capJob) bool {
 	return slices.ContainsFunc(nodes, func(n capNode) bool {
 		return n.tooSlow(job) || (!job.Copy && n.Classes[unconfirmedKey] > 0)
 	})
+}
+
+// waiveOwnAudio returns l with running independent audio jobs belonging solely
+// to queued's viewer or replaced playback removed from workerID's usage and
+// audio count, matching admission's viewerJobs filter.
+func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, includeAll bool) *ledger {
+	if l == nil || (!includeAll && !queued.Audio && queued.Admitted == nil) {
+		return l
+	}
+	ownAudioCount := 0
+	var ownAudioCores float64
+	for _, j := range jobs {
+		if j.Worker == workerID && sameViewerAudio(j, queued) {
+			ownAudioCount++
+			ownAudioCores += l.realNeed(workerID, j)
+		}
+	}
+	if ownAudioCount == 0 {
+		return l
+	}
+	adjusted := *l
+	adjusted.used = make(map[string]float64, len(l.used))
+	adjusted.free = make(map[string]float64, len(l.free))
+	for id, v := range l.used {
+		adjusted.used[id] = v
+	}
+	for id, v := range l.free {
+		adjusted.free[id] = v
+	}
+	adjusted.used[workerID] = max(0, adjusted.used[workerID]-ownAudioCores)
+	adjusted.free[workerID] = adjusted.cores[workerID] - adjusted.used[workerID]
+	if queued.Audio {
+		adjusted.audio = make(map[string]int, len(l.audio))
+		for id, v := range l.audio {
+			adjusted.audio[id] = v
+		}
+		adjusted.audio[workerID] = max(0, adjusted.audio[workerID]-ownAudioCount)
+	}
+	return &adjusted
 }
 
 // reservedProtects reports whether queued must respect the queued reservation j.
@@ -629,6 +702,9 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 	}
 	// No worker or pair has room without that doubt: the figures alone say who has, so no admitted job is stranded.
 	reserved := w.reservedLedger(nodes, jobs, queued, false)
+	if reserved != nil {
+		reserved = waiveOwnAudio(reserved, w.ID, jobs, queued, true)
+	}
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
 		return true
 	}
@@ -660,7 +736,7 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 	reserved := w.reservedLedger(nodes, jobs, queued, true)
 	others := w.claimOthers(nodes, jobs, queued, reserved != nil, true)
 	if reserved != nil {
-		reserved = cautious(reserved)
+		reserved = cautious(waiveOwnAudio(reserved, w.ID, jobs, queued, true))
 	}
 	others = cautious(others)
 	room := func(id string, job capJob) bool {
@@ -822,7 +898,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 			// A film's own failure is counted against its revision, for a copy and
 			// a re-encode alike; a helper's stays the spec's, as it is no viewer's
 			// own job.
-			if fault == faultFilm && job.Helper {
+			if fault == faultFilm && (job.Helper || job.Spec.AudioOnly || job.Kind == jobKindAudio) {
 				fault = ""
 			}
 			if fault == faultWorker {
@@ -862,7 +938,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// A copy or re-encode that fails for the film's own reason is counted against
 	// this version of the film, and refused at Play from FilmAttempts. Any other
 	// failure is never the film's.
-	if fault == faultFilm {
+	if fault == faultFilm && !job.Spec.AudioOnly && job.Kind != jobKindAudio {
 		if err := rememberCopyFailure(finish, w.Pool, job, reason); err != nil {
 			log.Error("remembering a film's failure failed", "error", err)
 		}
@@ -967,6 +1043,9 @@ var errWaiting = errors.New("waiting for Postgres")
 // the job is over for a good reason: the file ended, it caught up with stored
 // segments, or it was stopped because nobody needs it. No ffmpeg outlives it.
 func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
+	if job.Kind == jobKindAudio || job.Spec.AudioOnly {
+		return w.encodeAudio(ctx, job, log)
+	}
 	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)

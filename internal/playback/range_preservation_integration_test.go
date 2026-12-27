@@ -101,18 +101,16 @@ func TestADeliveryTellsWhatItKeptOfTheFilmsRange(t *testing.T) {
 					t.Errorf("how.picture.%s is %v, want %q", field, got.How.Picture[field], want)
 				}
 			}
-			rendition, _ := got.Rendition["picture"].(map[string]any)
-			if rendition["rangePreservation"] != test.wanted {
-				t.Errorf("rendition.picture.rangePreservation is %v, want %q", rendition["rangePreservation"], test.wanted)
-			}
-
 			// What the title lists for the device: the rendition Play chose is the first, and
 			// a re-encode's fact holds for each size it lists.
 			offered := playableRenditionMaps(t, deploy.playability(titleID, test.device).entry(t, got.VersionID))
 			if len(offered) == 0 {
 				t.Fatal("the title lists no rendition for the device")
 			}
-			same(t, "the rendition Play confirms", got.Rendition, asJSON(t, offered[0]))
+			if got.RenditionID != offered[0]["id"] {
+				t.Errorf("renditionId = %q, want %v", got.RenditionID, offered[0]["id"])
+			}
+			same(t, "how.picture matches offered rendition picture", got.How.Picture, asJSON(t, offered[0]["picture"]))
 			if test.sent != reEncoded {
 				return
 			}

@@ -3,7 +3,9 @@ package collection
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"image"
 	"image/color"
@@ -212,8 +214,10 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 		case "/3/tv/55":
 			io.WriteString(writer, `{"id":55,"overview":"A harbour town.",
 				"genres":[{"name":"Drama"}],
+				"created_by":[{"name":"Creator A"},{"name":"Creator B"},{"name":"creator a"}],
 				"production_companies":[{"name":"Harbour Works"}],
 				"networks":[{"name":"Network One"}],
+				"vote_average":8.44,
 				"aggregate_credits":{"cast":[{"name":"Performer A"},{"name":"Performer B"}]}}`)
 		case "/3/tv/55/season/2/episode/4":
 			io.WriteString(writer, `{"id":704,"overview":"  A storm.  ",
@@ -230,11 +234,20 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 	if err != nil || show.NoMatch || show.ProviderID == nil || *show.ProviderID != 55 {
 		t.Fatalf("show result = %+v, err %v", show, err)
 	}
+	if show.Facts.Creator == nil || *show.Facts.Creator != "Creator A, Creator B" {
+		t.Errorf("show creator = %v, want Creator A, Creator B", show.Facts.Creator)
+	}
+	if show.Facts.Rating == nil || *show.Facts.Rating != 8.4 {
+		t.Errorf("show rating = %v, want 8.4", show.Facts.Rating)
+	}
 	episode, err := enricher.client.episode(context.Background(), *show.ProviderID, 2, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
 	merged := mergeShowFacts(episode.Facts, show.Facts)
+	if merged.Creator != nil {
+		t.Errorf("episode inherited show creator = %v", merged.Creator)
+	}
 	if merged.Genres == nil || len(merged.Genres) != 1 || merged.Genres[0] != "Drama" {
 		t.Errorf("merged genres = %v", merged.Genres)
 	}
@@ -246,6 +259,15 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 	}
 	if merged.Director == nil || *merged.Director != "Director B" || merged.Rating == nil || *merged.Rating != 8.1 {
 		t.Errorf("episode facts = %+v", merged)
+	}
+	if factsEmpty(Facts{Creator: show.Facts.Creator}) {
+		t.Error("show with only creator was treated as empty facts")
+	}
+	if got := creatorOf(nil); got != nil {
+		t.Errorf("creatorOf(nil) = %v, want nil", *got)
+	}
+	if got := creatorOf([]named{{Name: "  "}, {Name: "Creator X"}, {Name: "creator x"}, {Name: "Creator Y"}}); got == nil || *got != "Creator X, Creator Y" {
+		t.Errorf("creatorOf(dupes) = %v, want Creator X, Creator Y", got)
 	}
 	if episode.StillPath != "/still.png" || episode.ProviderID == nil || *episode.ProviderID != 704 {
 		t.Errorf("episode still/provenance = %+v", episode)
@@ -1215,5 +1237,193 @@ func TestEnrichmentStoresNormalizedOriginalLanguageAndDropsAmbiguousCodes(t *tes
 		if gotMerged != each.want {
 			t.Errorf("merged episode original_language %q = %q, want %q", each.raw, gotMerged, each.want)
 		}
+	}
+}
+
+func TestMovieAndShowLookupByTMDBAndIMDbIDs(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		paths = append(paths, request.URL.Path)
+		switch request.URL.Path {
+		case "/3/movie/11":
+			io.WriteString(writer, `{"id":11,"title":"Film Eleven","release_date":"2001-01-01","overview":"Eleven synopsis."}`)
+		case "/3/movie/22":
+			io.WriteString(writer, `{"id":22,"title":"Film Twenty Two","release_date":"2002-01-01","overview":"Twenty two synopsis."}`)
+		case "/3/tv/101":
+			io.WriteString(writer, `{"id":101,"name":"Show One Oh One","first_air_date":"2010-01-01","overview":"Show synopsis."}`)
+		case "/3/tv/202":
+			io.WriteString(writer, `{"id":202,"name":"Show Two Oh Two","first_air_date":"2011-01-01","overview":"Other show."}`)
+		case "/3/find/tt0000011":
+			io.WriteString(writer, `{"movie_results":[{"id":11,"title":"Film Eleven"}],"tv_results":[]}`)
+		case "/3/find/tt0000022":
+			io.WriteString(writer, `{"movie_results":[{"id":22,"title":"Film Twenty Two"}],"tv_results":[]}`)
+		case "/3/find/tt0000101":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[{"id":101,"name":"Show One Oh One"}]}`)
+		case "/3/find/tt0000202":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[{"id":202,"name":"Show Two Oh Two"}]}`)
+		case "/3/find/tt9999999":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[]}`)
+		case "/3/search/movie":
+			io.WriteString(writer, `{"results":[{"id":11,"title":"Auto Film","release_date":"2001-01-01"}]}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := newEnricherForTest(server, "key").client
+
+	checkNoSearch := func(label string) {
+		t.Helper()
+		for _, p := range paths {
+			if strings.HasPrefix(p, "/3/search/") {
+				t.Errorf("%s called search endpoint %s", label, p)
+			}
+		}
+	}
+
+	paths = nil
+	res, err := client.movieFor(context.Background(), "", 0, "11", "")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 11 {
+		t.Fatalf("movie TMDB lookup = (%+v, %v), want id 11", res, err)
+	}
+	checkNoSearch("movie TMDB")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Wrong Name", 1999, "", "tt0000022")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 22 {
+		t.Fatalf("movie IMDb lookup = (%+v, %v), want id 22", res, err)
+	}
+	checkNoSearch("movie IMDb")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt0000011")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 11 {
+		t.Fatalf("movie agreeing IDs = (%+v, %v), want id 11", res, err)
+	}
+	checkNoSearch("movie agreeing IDs")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt0000022")
+	if err != nil || !res.Conflict || res.Reason != failureConflictingIDs {
+		t.Fatalf("movie conflicting IDs = (%+v, %v), want conflict %s", res, err, failureConflictingIDs)
+	}
+	checkNoSearch("movie conflicting IDs")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "999999", "")
+	if err != nil || !res.NoMatch || res.Conflict || res.Reason != failureUnknownID {
+		t.Fatalf("movie unknown TMDB = (%+v, %v), want no-match %s", res, err, failureUnknownID)
+	}
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "", "tt9999999")
+	if err != nil || !res.NoMatch || res.Conflict || res.Reason != failureUnknownID {
+		t.Fatalf("movie unknown IMDb = (%+v, %v), want no-match %s", res, err, failureUnknownID)
+	}
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt9999999")
+	if err != nil || !res.Conflict || res.Reason != unknownIDReason("imdb-tt9999999") {
+		t.Fatalf("movie valid+unknown IDs = (%+v, %v), want conflict %s", res, err, unknownIDReason("imdb-tt9999999"))
+	}
+	// Name+year search whose details endpoint returns 404 reports no ID reason.
+	serverNoDetail := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/3/search/movie" {
+			io.WriteString(writer, `{"results":[{"id":999,"title":"Ghost Film","release_date":"2001-01-01"}]}`)
+			return
+		}
+		http.NotFound(writer, request)
+	}))
+	defer serverNoDetail.Close()
+	if res, err = newEnricherForTest(serverNoDetail, "key").client.movieFor(context.Background(), "Ghost Film", 2001, "", ""); err != nil || !res.NoMatch || res.Reason != "" {
+		t.Fatalf("auto-search 404 details = (%+v, %v), want no-match with empty reason", res, err)
+	}
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Auto Film", 2001, "", "")
+	if err != nil || res.NoMatch || res.ProviderID == nil || *res.ProviderID != 11 {
+		t.Fatalf("movie no ID = (%+v, %v), want auto-match id 11", res, err)
+	}
+	if len(paths) == 0 || paths[0] != "/3/search/movie" {
+		t.Errorf("movie no ID paths = %v, want search first", paths)
+	}
+
+	paths = nil
+	res, err = client.showFor(context.Background(), "Wrong Show", 2000, "101", "")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 101 {
+		t.Fatalf("show TMDB lookup = (%+v, %v), want id 101", res, err)
+	}
+	checkNoSearch("show TMDB")
+
+	paths = nil
+	res, err = client.showFor(context.Background(), "Wrong Show", 2000, "", "tt0000202")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 202 {
+		t.Fatalf("show IMDb lookup = (%+v, %v), want id 202", res, err)
+	}
+	checkNoSearch("show IMDb")
+
+	paths = nil
+	res, err = client.showFor(context.Background(), "Show One Oh One", 2010, "101", "tt0000202")
+	if err != nil || !res.Conflict || res.Reason != failureConflictingIDs {
+		t.Fatalf("show conflicting IDs = (%+v, %v), want conflict %s", res, err, failureConflictingIDs)
+	}
+	checkNoSearch("show conflicting IDs")
+
+	if got := showOfEpisode("S01E01.mkv", "Show Name (2010) [imdbid-tt0000202]/Season 01", episodeCode{}); got.IMDb != "tt0000202" {
+		t.Errorf("showOfEpisode IMDb = %q, want tt0000202", got.IMDb)
+	}
+
+	// Folder IDs apply across common film and flat show layouts, and a file ID of
+	// one kind does not drop a folder ID of the other.
+	filmLayouts := []struct {
+		key, tmdb, imdb string
+		year            int
+	}{
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001).mkv", "22", "", 2001},
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001) - 1080p.mkv", "22", "", 2001},
+		{"Harbour Lantern {tmdb-22}/Harbour Lantern.mkv", "22", "", 0},
+		{"Harbour Lantern (2001) {tmdb-22}/4K/Harbour Lantern (2001).mkv", "22", "", 2001},
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern {imdb-tt0000033}.mkv", "22", "tt0000033", 2001},
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001) {imdb-tt0000033}.mkv", "22", "tt0000033", 2001},
+	}
+	for _, tc := range filmLayouts {
+		read, reason := readVideo(video{Key: tc.key}, true, nil)
+		if reason != "" || read.TMDB != tc.tmdb || read.IMDb != tc.imdb || read.Year != tc.year {
+			t.Errorf("readVideo(%q) = (tmdb=%q imdb=%q year=%d reason=%q), want (%q %q %d \"\")",
+				tc.key, read.TMDB, read.IMDb, read.Year, reason, tc.tmdb, tc.imdb, tc.year)
+		}
+	}
+	showLayouts := []string{
+		"Beacon Cove (2012) {tmdb-200}/Beacon Cove S01E01.mkv",
+		"Beacon Cove (2012) {tmdb-200}/Beacon Cove - S01E01 - Title.mkv",
+	}
+	for _, key := range showLayouts {
+		read, reason := readVideo(video{Key: key}, true, nil)
+		if reason != "" || read.Show.TMDB != "200" || read.Show.Year != 2012 {
+			t.Errorf("readVideo(%q) show = %+v (reason %q), want year=2012 tmdb=200", key, read.Show, reason)
+		}
+	}
+	conflictRead, reason := readVideo(video{Key: "Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001) {tmdb-33}.mkv"}, true, nil)
+	if reason != "" || conflictRead.TMDB != "" || len(conflictRead.ConflictTMDB) != 2 {
+		t.Errorf("folder/file same-kind conflict read = %+v (reason %q), want empty TMDB and 2 conflict IDs", conflictRead, reason)
+	}
+}
+
+func TestQueryFingerprintTracksIDsAndKeepsEmptyIDHash(t *testing.T) {
+	year := 2001
+	base := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "", "")
+	legacy := sha256.Sum256([]byte("film\x1fExample\x1f2001\x1f\x1f\x1f\x1f"))
+	if base != hex.EncodeToString(legacy[:]) {
+		t.Fatalf("empty-ID fingerprint = %s, want legacy %x", base, legacy)
+	}
+	withTMDB := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "11", "")
+	withOtherTMDB := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "22", "")
+	withIMDb := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "", "tt0000011")
+	withBoth := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "11", "tt0000011")
+	seen := map[string]string{}
+	for name, fp := range map[string]string{
+		"base": base, "tmdb": withTMDB, "otherTMDB": withOtherTMDB, "imdb": withIMDb, "both": withBoth,
+	} {
+		if prev, dup := seen[fp]; dup {
+			t.Errorf("fingerprint collision between %s and %s: %s", prev, name, fp)
+		}
+		seen[fp] = name
 	}
 }

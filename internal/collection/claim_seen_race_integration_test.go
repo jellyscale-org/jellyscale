@@ -9,6 +9,8 @@ package collection_test
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -52,7 +54,17 @@ const readerWaitsForScan = `SELECT count(*) FROM pg_stat_activity waiting
 		JOIN pg_stat_activity scanner ON scanner.pid = holder.pid AND scanner.application_name = 'racing-scanner')`
 
 func TestACopyWrittenWhileItsContentIsFirstReadIsCheckedWithoutAFullRead(t *testing.T) {
-	pathSetting, runs := countingFFprobe(t)
+	// Exclude background packet-count scans (ScanPeak, csv=p=1), which run once
+	// per reading asynchronously on disk and are unrelated to full re-reads of
+	// the second copy.
+	pathSetting, log := ffprobeStandIn(t, `case " $* " in *"csv=p=1"*) ;; *) echo run >>"$log" ;; esac; exec "$real" "$@"`)
+	runs := func() int {
+		body, err := os.ReadFile(log)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(body), "run")
+	}
 	t.Setenv("PATH", strings.TrimPrefix(pathSetting, "PATH="))
 	deploy := newRig(t)
 	deploy.disk("films")

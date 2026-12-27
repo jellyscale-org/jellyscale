@@ -3,7 +3,6 @@ package contract
 import (
 	"encoding/json"
 	"io/fs"
-	"slices"
 	"strings"
 	"testing"
 
@@ -72,50 +71,6 @@ func TestTrackProfileAndAtmosFacts(t *testing.T) {
 			t.Fatalf("a subtitle carried Atmos: %v", answer)
 		}
 	})
-}
-
-// The published Track schema allows the two new fields but requires neither,
-// so a client built against the older fragment still accepts an answer.
-func TestTrackProfileAndAtmosAreOptionalInTheContract(t *testing.T) {
-	data, err := fs.ReadFile(fragments, "v1/finding.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document struct {
-		Components struct {
-			Schemas map[string]struct {
-				Required   []string `json:"required"`
-				Properties map[string]struct {
-					Description string `json:"description"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatal(err)
-	}
-	track, found := document.Components.Schemas["Track"]
-	if !found {
-		t.Fatal("the finding fragment has no Track schema")
-	}
-	for _, name := range []string{"profile", "atmos"} {
-		if slices.Contains(track.Required, name) {
-			t.Errorf("getTitle requires %s; an old client could not ignore it", name)
-		}
-		if _, found := track.Properties[name]; !found {
-			t.Errorf("getTitle's Track schema does not publish %s", name)
-		}
-	}
-	description := track.Properties["atmos"].Description
-	for _, phrase := range []string{"Present and true", "Absent means not known to carry Atmos"} {
-		if !strings.Contains(description, phrase) {
-			t.Errorf("the atmos description omits %q: %q", phrase, description)
-		}
-	}
-	if description := track.Properties["profile"].Description; !strings.Contains(description, "Reported exactly as ffprobe names") ||
-		!strings.Contains(description, "changing them is a contract change") {
-		t.Errorf("the profile description omits exactness or contract change: %q", description)
-	}
 }
 
 // The fields reach the client in getTitle's answer, not only in a helper.

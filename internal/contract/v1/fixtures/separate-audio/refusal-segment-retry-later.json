@@ -1,0 +1,11 @@
+{
+  "status": 503,
+  "headers": {
+    "Retry-After": "1"
+  },
+  "body": {
+    "service": "jellyscale",
+    "reason": "unavailable",
+    "action": "retry"
+  }
+}

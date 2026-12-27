@@ -21,7 +21,7 @@ func (device Device) fileFor(version collection.Version, found collection.Copy, 
 		return shown, why
 	}
 	played, _ := defaultAudio(version)
-	if because := unavailableBecause(device, version.ID, picks.audio, played.ID); because != "" {
+	if because := unavailableBecause(device, version.ID, "", picks.audio, played.ID); because != "" {
 		return "", because
 	}
 	return shown, ""

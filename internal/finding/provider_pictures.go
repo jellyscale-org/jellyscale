@@ -27,15 +27,20 @@ func (set providerSet) fill(poster *collection.PictureFile, wide *collection.Wid
 	}
 }
 
+// rowQuerier is satisfied by both *pgxpool.Pool and pgx.Tx.
+type rowQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // providerPictures reads the cached provider pictures of titles by id. A
 // picture older than the provider's terms allow it to be kept is not given, so
 // a title whose provider cannot be reached still loses it in time.
-func providerPictures(ctx context.Context, pool *pgxpool.Pool, ids []string) (map[string]providerSet, error) {
+func providerPictures(ctx context.Context, db rowQuerier, ids []string) (map[string]providerSet, error) {
 	sets := map[string]providerSet{}
 	if len(ids) == 0 {
 		return sets, nil
 	}
-	rows, err := pool.Query(ctx, `SELECT item_id::text, kind, location, key, sha256, width, height
+	rows, err := db.Query(ctx, `SELECT item_id::text, kind, location, key, sha256, width, height
 		FROM title_provider_pictures
 		WHERE item_id = ANY($1::uuid[]) AND fetched_at > now() - make_interval(days => $2::int)`,
 		ids, collection.ProviderPictureDays)

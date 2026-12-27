@@ -1,0 +1,17 @@
+# The api pod mounts only the made volume (never films) to store chosen match artwork immediately.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyscale-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: jellyscale
+          volumeMounts:
+            - name: made
+              mountPath: /made
+      volumes:
+        - name: made
+          persistentVolumeClaim:
+            claimName: jellyscale-made

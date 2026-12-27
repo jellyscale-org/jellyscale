@@ -236,6 +236,11 @@ type conversion struct {
 	// admitted is the unchanged-worker capacity baseline returned by Making
 	// when this conversion was admitted.
 	admitted *transcode.AdmittedBasis
+	// separate holds the separate video and audio plan when serving separate
+	// streams to a declaring client; combinedReason explains why an HLS
+	// playback stayed combined.
+	separate       *separateAudioPlan
+	combinedReason string
 }
 
 // copySource is what a version's picture is copied over HLS from: the film's
@@ -365,9 +370,9 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // plan and answer describe the spec actually reserved, not the one first offered.
 // A dry one only looks: nothing is locked or reserved, and onAdmit has no
 // transaction.
-func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, error) {
+func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, bool, error) {
 	if converted.prepared && dry {
-		return transcode.DeliveryMade, "", cause{}, nil, onAdmit(nil, converted)
+		return transcode.DeliveryMade, "", cause{}, nil, false, onAdmit(nil, converted)
 	}
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
@@ -383,25 +388,90 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return onAdmit(tx, converted)
 		})
 		if err != nil {
-			return "", "", cause{}, nil, err
+			return "", "", cause{}, nil, false, err
 		}
 		if !kept {
-			return "", WaitAgain, cause{}, nil, WaitAgain
+			return "", WaitAgain, cause{}, nil, false, WaitAgain
 		}
-		return transcode.DeliveryMade, "", cause{}, nil, nil
+		return transcode.DeliveryMade, "", cause{}, nil, false, nil
 	}
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
-		return "", CannotConvertNow, noRoleConverts, nil, nil
+		return "", CannotConvertNow, noRoleConverts, nil, false, nil
 	}
 	live, err := service.liveTitlePlaybacks(ctx, who, titleID)
 	if err != nil {
-		return "", "", cause{}, nil, err
+		return "", "", cause{}, nil, false, err
 	}
 	// Only a live playback of the same title on this device counts as replaced;
 	// jobs of other titles on the device keep their room as playbacks of their own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
 	ask := func(candidate *conversion) (transcode.Admission, error) {
+		viewer := transcode.Viewer{
+			PlaySessionID: playbackID,
+			UserID:        who.ProfileID,
+			DeviceID:      playbackID,
+			Item:          candidate.made.Item,
+		}
+		if candidate.separate != nil {
+			audioStream := candidate.separate.streams[candidate.separate.selectedStream]
+			reqs := []transcode.Reservation{
+				{
+					Spec:        candidate.separate.videoSpec,
+					Start:       start,
+					Segments:    candidate.layout.Count(),
+					Viewer:      viewer,
+					UserID:      who.ProfileID,
+					Replacement: replacementFor(live, candidate.separate.videoSpec),
+					GraceUntil:  join.grace,
+				},
+				{
+					Spec:        audioStream.Spec,
+					Start:       start,
+					Segments:    candidate.layout.Count(),
+					Viewer:      viewer,
+					UserID:      who.ProfileID,
+					Replacement: audioReplacementFor(live),
+					GraceUntil:  join.grace,
+				},
+			}
+			if dry {
+				all, err := service.Making.LookAtBatch(ctx, reqs)
+				if err != nil {
+					return transcode.Admission{}, err
+				}
+				for _, a := range all {
+					if a.Reason != "" {
+						return a, nil
+					}
+				}
+				return all[0], onAdmit(nil, candidate)
+			}
+			all, err := service.Making.ReserveBatch(ctx, reqs, func(tx pgx.Tx, admissions []transcode.Admission) error {
+				admitted := *candidate
+				sep := *candidate.separate
+				sep.videoAdmitted = admissions[0].Admitted
+				sep.audioAdmitted = admissions[1].Admitted
+				admitted.separate = &sep
+				admitted.admitted = admissions[0].Admitted
+				if err := onAdmit(tx, &admitted); err != nil {
+					return err
+				}
+				if candidate.preparedHash != "" {
+					return transcode.DemandPreparedIn(ctx, tx, candidate.preparedHash)
+				}
+				return nil
+			})
+			if err != nil {
+				return transcode.Admission{}, err
+			}
+			for _, a := range all {
+				if a.Reason != "" {
+					return a, nil
+				}
+			}
+			return all[0], nil
+		}
 		if dry {
 			admission, err := service.Making.LookAt(ctx, candidate.made, start, who.ProfileID, playbackID)
 			if err == nil && admission.Reason == "" {
@@ -410,15 +480,10 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return admission, err
 		}
 		return service.Making.Reserve(ctx, transcode.Reservation{
-			Spec:     candidate.made,
-			Start:    start,
-			Segments: candidate.layout.Count(),
-			Viewer: transcode.Viewer{
-				PlaySessionID: playbackID,
-				UserID:        who.ProfileID,
-				DeviceID:      playbackID,
-				Item:          candidate.made.Item,
-			},
+			Spec:        candidate.made,
+			Start:       start,
+			Segments:    candidate.layout.Count(),
+			Viewer:      viewer,
 			UserID:      who.ProfileID,
 			Replacement: replacementFor(live, candidate.made),
 			GraceUntil:  join.grace,
@@ -440,13 +505,32 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return nil
 		})
 	}
+	askWithFallback := func(c *conversion) func() (transcode.Admission, error) {
+		return func() (transcode.Admission, error) {
+			adm, err := ask(c)
+			if err != nil || adm.Reason == "" || c.separate == nil {
+				return adm, err
+			}
+			// Declaring separateAudio permits separate delivery without requiring it:
+			// when only the separate batch is refused (for example at the audio bound
+			// or on a tight worker), serve combined delivery instead.
+			combined := *c
+			combined.separate = nil
+			combined.combinedReason = "separate-admission-refused"
+			combAdm, combErr := ask(&combined)
+			if combErr == nil && combAdm.Reason == "" {
+				return combAdm, nil
+			}
+			return adm, err
+		}
+	}
 	candidate := converted
 	if converted.onDemand != nil {
 		candidate = converted.onDemand
 	}
-	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
+	admission, err := service.admission(ctx, join, askWithFallback(candidate))
 	if err != nil {
-		return "", "", cause{}, nil, err
+		return "", "", cause{}, nil, false, err
 	}
 	if fallsBackToLive(admission, candidate != converted) ||
 		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidate.made, converted.made)) {
@@ -461,16 +545,16 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		}
 		passedOver(ctx, converted.readingID, "prepared", admissionCause(admission.Reason).code)
 		candidate = converted
-		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
+		admission, err = service.admission(ctx, join, askWithFallback(candidate))
 		if err != nil {
-			return "", "", cause{}, nil, err
+			return "", "", cause{}, nil, false, err
 		}
 	}
 	if admission.Reason == "" {
 		if admission.How != "" {
 			slog.Info("a conversion was admitted", "how", admission.How, "cost", admission.Cost, "capacities", admission.Capacities)
 		}
-		return admission.Delivery, "", cause{}, nil, nil
+		return admission.Delivery, "", cause{}, nil, false, nil
 	}
 	if canStepDownAdmission(admission) && hasFallback {
 		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "reason", admission.Reason, "cost", admission.Cost, "memory", admission.Memory, "scratch", admission.Scratch)
@@ -478,7 +562,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		logAdmission(admission, service.Making.SegmentsURI)
 	}
 	refusal := admissionRefusal(admission)
-	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), nil
+	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), admission.Joining, nil
 }
 
 // canStepDownAdmission says whether an admission refusal means no current

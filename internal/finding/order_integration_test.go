@@ -30,7 +30,7 @@ func reversed(dated, undated []string) []string {
 func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	deploy := started(t)
 	// Each step is a scan of its own, so the order titles are added in is fixed.
-	deploy.put("Cedar (2005).mkv")
+	deploy.put("Cedar (2005)/Cedar (2005).mkv")
 	deploy.scan()
 	deploy.put("alder (1999).mkv", episodeKey("Orchard (2010)", "Orchard (2010)", 1))
 	deploy.scan()
@@ -48,11 +48,11 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	deploy.scan()
 	deploy.put("Harbour Song.mkv")
 	deploy.scan()
-	deploy.put("Join Film (2001).mkv")
+	deploy.put("Join Film (2001) {tmdb-55}.mkv")
 	deploy.scan()
-	deploy.put("Joinfilm (2001) {tmdb-55}.mkv")
+	deploy.put("Join.Film.2001.mkv")
 	deploy.scan()
-	deploy.rename("Joinfilm (2001) {tmdb-55}.mkv", "Join Film (2001) {tmdb-55}.mkv")
+	deploy.rename("Join.Film.2001.mkv", "Join.Film.2001 {tmdb-55}.mkv")
 	for number := 2; number <= 6; number++ {
 		deploy.put(episodeKey("meadow (2008)", "meadow (2008)", number))
 	}
@@ -67,7 +67,7 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	deploy.remove("Gone (2001).mkv")
 	deploy.remove(episodeKey("Quarry (2001)", "Quarry (2001)", 1))
 	deploy.rename("alder (1999).mkv", "Yew (1999).mkv")
-	deploy.put("Cedar (2005) - 1080p.mkv")
+	deploy.put("Cedar (2005)/Cedar (2005) - 1080p.mkv")
 	deploy.scan()
 	if films, shows := deploy.listedTitles("film"), deploy.listedTitles("show"); films != 10 || shows != 4 {
 		t.Fatalf("the fixture made %d listed films and %d shows, want 10 and 4", films, shows)

@@ -62,7 +62,7 @@ func TestTheReasonOfAReportIsAStringOrNothing(t *testing.T) {
 	captureLog(t, io.Discard)
 	server := readyServer(t)
 	statement := func(reason string) string {
-		return `{"device":{"delivery":["hls"],"cannotPlay":[{"versionId":"v","trackId":"t"` + reason + `}]}}`
+		return `{"device":{"delivery":["hls"],"video":[],"audio":[],"cannotPlay":[{"versionId":"v","trackId":"t"` + reason + `}]}}`
 	}
 	decode := func(body string) (*httptest.ResponseRecorder, []string, bool) {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/titles/"+testTitleID+"/playability", strings.NewReader(body))
@@ -76,7 +76,7 @@ func TestTheReasonOfAReportIsAStringOrNothing(t *testing.T) {
 		return recorder, reasons, ok
 	}
 
-	recorder, reasons, ok := decode(`{"device":{"delivery":["hls"],"cannotPlay":[` +
+	recorder, reasons, ok := decode(`{"device":{"delivery":["hls"],"video":[],"audio":[],"cannotPlay":[` +
 		`{"versionId":"v","trackId":"t","reason":"sound-did-not-start"},` +
 		`{"versionId":"v","trackId":"u"},` +
 		`{"versionId":"v","trackId":"w","reason":null},` +
@@ -102,7 +102,7 @@ func TestTheReasonOfAReportIsAStringOrNothing(t *testing.T) {
 func TestStartPlaybackRefusesAReasonThatIsNotAString(t *testing.T) {
 	captureLog(t, io.Discard)
 	server := readyServer(t)
-	body := `{"titleId":"` + testTitleID + `","device":{"delivery":["hls"],"cannotPlay":[{"versionId":"v","trackId":"t","reason":5}]}}`
+	body := `{"titleId":"` + testTitleID + `","device":{"delivery":["hls"],"video":[],"audio":[],"cannotPlay":[{"versionId":"v","trackId":"t","reason":5}]}}`
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/playbacks", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
