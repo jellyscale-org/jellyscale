@@ -1072,4 +1072,61 @@ func TestPreUpgradeShowReplacedFilmIDAndFolderFileSameKindConflict(t *testing.T)
 			t.Fatalf("moved episode stayed on show %s, want Beacon Cove %s", movedShowID, showAID)
 		}
 	})
+
+	t.Run("second show added to shared flat folder stays a separate show", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("TV/Beacon Cove S01E01.mkv", syntheticVideo("shared-tv-beacon"))
+		rig.scan()
+		rig.put("TV/La Cala S01E01.mkv", syntheticVideo("shared-tv-cala-1"))
+		rig.put("TV/La Cala S01E02.mkv", syntheticVideo("shared-tv-cala-2"))
+		rig.scan()
+		var liveShows int
+		if err := rig.pool.QueryRow(context.Background(), `SELECT count(*) FROM items WHERE kind = 'show' AND hidden_since IS NULL AND merged_into IS NULL`).Scan(&liveShows); err != nil {
+			t.Fatal(err)
+		}
+		if liveShows != 2 {
+			t.Fatalf("shared TV folder produced %d live shows, want 2", liveShows)
+		}
+		if rig.itemForFile("TV/Beacon Cove S01E01.mkv") == rig.itemForFile("TV/La Cala S01E01.mkv") {
+			t.Fatalf("La Cala S01E01 was filed under Beacon Cove S01E01")
+		}
+	})
+
+	t.Run("id-less and year-fixed replacements beat sorting-earlier mistyped id", func(t *testing.T) {
+		cases := []struct {
+			name, replacement string
+		}{
+			{"id-less exact name and year", "Harbour Lantern (2001).mkv"},
+			{"year-fixed with matching id", "Harbour Lantern (2002) {tmdb-22}.mkv"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newIDRig(t)
+				rig.put("Anchor One (2005).mkv", syntheticVideo("prio-a1"))
+				rig.put("Anchor Two (2006).mkv", syntheticVideo("prio-a2"))
+				rig.put("Anchor Three (2007).mkv", syntheticVideo("prio-a3"))
+				rig.put("Anchor Four (2008).mkv", syntheticVideo("prio-a4"))
+				rig.put("Harbour Lantern (2001) {tmdb-22}.mkv", syntheticVideo("prio-orig"))
+				rig.scan()
+				harbourID := rig.itemForFile("Harbour Lantern (2001) {tmdb-22}.mkv")
+				profileID := rig.seedPlace(harbourID)
+
+				if err := os.Remove(filepath.Join(rig.filmsDir, "Harbour Lantern (2001) {tmdb-22}.mkv")); err != nil {
+					t.Fatal(err)
+				}
+				rig.put("Glass Quay (2004) {tmdb-22}.mkv", syntheticVideo("prio-glass"))
+				rig.put(tc.replacement, syntheticVideo("prio-rep"))
+				rig.scan()
+				if got := rig.itemForFile(tc.replacement); got != harbourID {
+					t.Fatalf("replacement %s got title %s, want original %s", tc.replacement, got, harbourID)
+				}
+				if got := rig.itemForFile("Glass Quay (2004) {tmdb-22}.mkv"); got == harbourID {
+					t.Fatalf("mistyped Glass Quay stole replaced Harbour Lantern title %s", harbourID)
+				}
+				if pos := rig.placePosition(profileID, harbourID); pos != 123456 {
+					t.Fatalf("watch history position = %d, want 123456", pos)
+				}
+			})
+		}
+	})
 }

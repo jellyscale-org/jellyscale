@@ -14,29 +14,58 @@ func noYear(other *title) string {
 }
 
 // assign lists each video that no row stands for: under a title its identifier
-// or its name gives, else under a new one. Exact name-and-year ID matches are
-// assigned before differently named replacements of confirmed-gone titles so
-// file name sort order never lets a mistyped ID take a replaced film.
+// or its name gives, else under a new one. Exact name-and-year ID matches run
+// first, then same-name replacements of confirmed-gone titles (ID-less exact
+// name+year or same-name matching-ID), then everything else, so file name sort
+// order never lets a mistyped ID take a replaced film.
 func (known *catalogue) assign() {
-	unmatched := known.unmatched()
-	exact, rest := make([]*foundFile, 0, len(unmatched)), make([]*foundFile, 0, len(unmatched))
-	for _, file := range unmatched {
-		if file.read.Kind == kindFilm && known.filmTargetByIdentifierMode(file.read, nil, true) != nil {
+	var exact, sameNameGone, rest []*foundFile
+	for _, file := range known.unmatched() {
+		switch {
+		case file.read.Kind == kindFilm && known.filmTargetByIdentifierMode(file.read, nil, true) != nil:
 			exact = append(exact, file)
-			continue
+		case file.read.Kind == kindFilm && known.hasSameNameGoneMatch(file.read):
+			sameNameGone = append(sameNameGone, file)
+		default:
+			rest = append(rest, file)
 		}
-		rest = append(rest, file)
 	}
-	for _, file := range exact {
-		known.newRow(file, known.filmFor(file).ID)
-	}
-	for _, file := range rest {
-		if file.read.Kind == kindFilm {
-			known.newRow(file, known.filmFor(file).ID)
-			continue
+	for _, batch := range [][]*foundFile{exact, sameNameGone, rest} {
+		for _, file := range batch {
+			if file.read.Kind == kindFilm {
+				known.newRow(file, known.filmFor(file).ID)
+				continue
+			}
+			known.newRow(file, known.episodeFor(file).ID)
 		}
-		known.newRow(file, known.episodeFor(file).ID)
 	}
+}
+
+func (known *catalogue) hasSameNameGoneMatch(read reading) bool {
+	if read.Year != 0 {
+		candidates := known.activeNamesakes(known.index.find(read.key()))
+		if len(candidates) == 1 && known.titleIdentifiersAgree(candidates[0], read.TMDB, read.IMDb) && known.isGone(candidates[0]) {
+			return true
+		}
+	}
+	var entries []string
+	if read.TMDB != "" {
+		entries = append(entries, identifierEntry(kindFilm, "tmdb", read.TMDB))
+	}
+	if read.IMDb != "" {
+		entries = append(entries, identifierEntry(kindFilm, "imdb", read.IMDb))
+	}
+	if len(entries) == 0 {
+		return false
+	}
+	folded := fold(read.Name)
+	for _, candidate := range known.index.find(entries...) {
+		if candidate.Label == read.Label && fold(candidate.Name) == folded &&
+			identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb) && known.isGone(candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // filmTargetByIdentifier is the one film other than exclude that the video's
@@ -272,7 +301,7 @@ func (known *catalogue) filmDoubt(file *foundFile, same []*title) string {
 // just one, else the hidden one if there is just one, else a new episode.
 func (known *catalogue) episodeFor(file *foundFile) *title {
 	read := file.read
-	show := known.showForFolder(file.Location, file.Key)
+	show := known.showForFolder(file.Location, file.Key, read.Show)
 	var showDoubt string
 	if show == nil {
 		show, showDoubt = known.showFor(read.Show)

@@ -19,16 +19,22 @@ func showFolderOf(key string) string {
 }
 
 // showForFolder returns the one live show that already holds unchanged present
-// episodes in this folder, so pre-upgrade multi-folder shows keep accepting new
-// episodes in their existing folders.
-func (known *catalogue) showForFolder(location, key string) *title {
+// episodes in this folder that read as the same show as named, so pre-upgrade
+// multi-folder shows keep accepting new episodes without merging another show
+// added to a shared folder.
+func (known *catalogue) showForFolder(location, key string, named showName) *title {
 	want := showFolderOf(key)
 	if want == "" {
 		return nil
 	}
+	wantKey := showKey(named.Name, named.Year)
 	var found *title
 	for _, candidate := range known.rows {
-		if candidate.stored == nil || candidate.Location != location || candidate.foundAt.location != location || candidate.foundAt.key != candidate.Key || showFolderOf(candidate.Key) != want {
+		if candidate.stored == nil || candidate.file == nil || candidate.Location != location || candidate.foundAt.location != location || candidate.foundAt.key != candidate.Key || showFolderOf(candidate.Key) != want {
+			continue
+		}
+		existing := candidate.file.read.Show
+		if showKey(existing.Name, existing.Year) != wantKey || existing.TMDB != named.TMDB || existing.IMDb != named.IMDb {
 			continue
 		}
 		owner := known.titles[candidate.Title]
