@@ -942,8 +942,8 @@ func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing
 	v2Fixture := singleUntaggedHDRFixture(t, 20, 640, 360, "h264")
 	// Add a distinct stream/container detail so the scanner keeps both as separate versions.
 	deploy := started(t, map[string][]byte{
-		"Untagged Cross (2024) - Copy A.mkv": v1Fixture,
-		"Untagged Cross (2024) - Copy B.mkv": v2Fixture,
+		"Untagged Cross (2024)/Untagged Cross (2024) - Copy A.mkv": v1Fixture,
+		"Untagged Cross (2024)/Untagged Cross (2024) - Copy B.mkv": v2Fixture,
 	}, withOptions(rigOptions{
 		workerCores:  16,
 		maxProcs:     16,
@@ -1062,8 +1062,8 @@ func TestSeparateAudioMoveWhenPlayingFileRemovedDoesNotLoop503(t *testing.T) {
 		v1Film := dualAudioHDRFixture(t, 24, true)
 		v2Film := dualAudioHDRFixture(t, 24, true)
 		deploy := started(t, map[string][]byte{
-			"Gone Move (2024) - Copy A.mkv": v1Film,
-			"Gone Move (2024) - Copy B.mkv": v2Film,
+			"Gone Move (2024)/Gone Move (2024) - Copy A.mkv": v1Film,
+			"Gone Move (2024)/Gone Move (2024) - Copy B.mkv": v2Film,
 		}, withOptions(rigOptions{
 			workerCores:  16,
 			maxProcs:     16,

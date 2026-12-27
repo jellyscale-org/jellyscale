@@ -190,8 +190,8 @@ func mp4OnlyBrowser() map[string]any {
 // or only held are omitted, and Play remains the authority for 201 and 422.
 func TestPlayabilityAnswersPerVersionAndCreatesNoWork(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Twin Signal (2004) - 720p.mkv":                              clip(t, ".mkv", "teal", 720),
-		"Twin Signal (2004) - 480p.mp4":                              clip(t, ".mp4", "blue", 480),
+		"Twin Signal (2004)/Twin Signal (2004) - 720p.mkv":           clip(t, ".mkv", "teal", 720),
+		"Twin Signal (2004)/Twin Signal (2004) - 480p.mp4":           clip(t, ".mp4", "blue", 480),
 		"Solo Signal (2004).mkv":                                     clip(t, ".mkv", "green", 360),
 		"Unready Tide (2004).mkv":                                    clip(t, ".mkv", "red", 360),
 		"Checking Tide (2004).mkv":                                   clip(t, ".mkv", "yellow", 360),

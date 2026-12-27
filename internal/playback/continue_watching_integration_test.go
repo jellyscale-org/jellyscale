@@ -291,11 +291,11 @@ func TestAnEntryStartsWhereAndLastsAsLongAsWhatPlayStarts(t *testing.T) {
 	films, _, _ := placedFilms(t)
 	films["Open Tide (2004).mkv"] = pipedFilm(t)
 	// Of these two versions, Play starts the larger picture, which is shorter.
-	films["Cap Tide (2004) - 360p.mkv"] = made(t, ".mkv", "-f", "lavfi", "-i", "color=c=coral:size=640x360:rate=24:duration=4",
+	films["Cap Tide (2004)/Cap Tide (2004) - 360p.mkv"] = made(t, ".mkv", "-f", "lavfi", "-i", "color=c=coral:size=640x360:rate=24:duration=4",
 		"-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
-	films["Cap Tide (2004) - 180p.mkv"] = sixSeconds(t, "Cap Tide (2004) - 180p.mkv")
+	films["Cap Tide (2004)/Cap Tide (2004) - 180p.mkv"] = sixSeconds(t, "Cap Tide (2004) - 180p.mkv")
 	// The version Play chooses is listed after the one watched.
-	const larger = "Held Tide (2004) - 360p.mkv"
+	const larger = "Held Tide (2004)/Held Tide (2004) - 360p.mkv"
 	later := films[larger]
 	delete(films, larger)
 	deploy := started(t, films)
@@ -354,8 +354,8 @@ func TestAnEntryStartsWhereAndLastsAsLongAsWhatPlayStarts(t *testing.T) {
 // length.
 func TestAnEntryLastsAsLongAsTheHDRVersionPlayStartsBeforeALargerPicture(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Glow Tide (2004) - 720p.mp4": sixChannel(t, ".mp4", "gray", 720),
-		"Glow Tide (2004) - 360p.mp4": hdr360(t, "olive", 2),
+		"Glow Tide (2004)/Glow Tide (2004) - 720p.mp4": sixChannel(t, ".mp4", "gray", 720),
+		"Glow Tide (2004)/Glow Tide (2004) - 360p.mp4": hdr360(t, "olive", 2),
 	})
 	mine, glow := deploy.credential, deploy.filmID("Glow Tide")
 	var hdr, larger int64
@@ -492,9 +492,9 @@ func TestACaughtUpShowComesBackWithAnEpisodeAfterTheLastWatched(t *testing.T) {
 // comes back with its place when the file does. Two films that become one are
 // one entry, at the newer of their places.
 func TestAFilmIsListedWhileItIsListedAndTwoJoinedOnce(t *testing.T) {
-	films := filmsNamed(t, "Gull Rock (2008).mkv", "Join Tide (2004).mkv", "Hazel Moor (2009).mkv", "Ivy Gate (2010).mkv")
+	films := filmsNamed(t, "Gull Rock (2008).mkv", "Join Tide (2004) {tmdb-55}.mkv", "Hazel Moor (2009).mkv", "Ivy Gate (2010).mkv")
 	deploy := started(t, films)
-	const newer = "Jointide (2004) {tmdb-55}.mkv"
+	const newer = "Jointide (2004).mkv"
 	deploy.put(newer, sixSeconds(t, newer))
 	deploy.rescan()
 	mine := deploy.credential
@@ -503,7 +503,7 @@ func TestAFilmIsListedWhileItIsListedAndTwoJoinedOnce(t *testing.T) {
 	deploy.stopAt(mine, gull, 3000)
 	deploy.stopAt(mine, older, 2000)
 	deploy.stopAt(mine, newerID, 4000)
-	if err := os.Rename(filepath.Join(deploy.films, newer), filepath.Join(deploy.films, "Join Tide (2004) {tmdb-55}.mkv")); err != nil {
+	if err := os.Rename(filepath.Join(deploy.films, newer), filepath.Join(deploy.films, "Jointide (2004) {tmdb-55}.mkv")); err != nil {
 		t.Fatal(err)
 	}
 	deploy.rescan()

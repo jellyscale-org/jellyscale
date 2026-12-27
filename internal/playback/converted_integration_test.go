@@ -112,8 +112,8 @@ func TestASoundbarDeviceGetsSurroundSoundConverted(t *testing.T) {
 // with its picture copied, and is told the device failed on it.
 func TestTheVersionAskedForPlaysConvertedBesideOneThatPlaysAsItIs(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
-		"Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+		"Twin Tide (2004)/Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
+		"Twin Tide (2004)/Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
 	})
 	titleID := deploy.filmID("Twin Tide")
 	cut := deploy.versionOfHeight(titleID, 180)

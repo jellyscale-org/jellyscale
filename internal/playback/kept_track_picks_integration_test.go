@@ -13,8 +13,8 @@ import (
 // chosen version cannot play is neither substituted nor erased.
 func TestKeptTrackPicksAreNotAppliedAutomaticallyAndExplicitPlayPickWins(t *testing.T) {
 	films := map[string][]byte{
-		"Two Choices (2004) - 360p.mkv": languageTagged(t),
-		"Two Choices (2004) - 180p.mkv": clip(t, ".mkv", "blue", 180),
+		"Two Choices (2004)/Two Choices (2004) - 360p.mkv": languageTagged(t),
+		"Two Choices (2004)/Two Choices (2004) - 180p.mkv": clip(t, ".mkv", "blue", 180),
 	}
 	deploy := started(t, films)
 	titleID := deploy.filmID("Two Choices")

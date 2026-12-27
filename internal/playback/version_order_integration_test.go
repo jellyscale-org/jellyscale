@@ -75,44 +75,44 @@ func TestPlayChoosesTheVersionWithTheBestOriginalPicture(t *testing.T) {
 		{
 			// A smaller version plays as it is; a larger one needs only its container converted.
 			title: "Stored Tide", device: mp4Browser(),
-			first:    film{"Stored Tide (2004) - 480p.mp4", clip(t, ".mp4", "navy", 480)},
-			second:   film{"Stored Tide (2004) - 720p.mkv", clip(t, ".mkv", "green", 720)},
+			first:    film{"Stored Tide (2004)/Stored Tide (2004) - 480p.mp4", clip(t, ".mp4", "navy", 480)},
+			second:   film{"Stored Tide (2004)/Stored Tide (2004) - 720p.mkv", clip(t, ".mkv", "green", 720)},
 			delivery: "hls", picture: fmt.Sprintf(sdr, 1280, 720),
 		},
 		{
 			// The larger one needs only its sound converted.
 			title: "Sound Tide", device: mp4Browser(),
-			first:    film{"Sound Tide (2004) - 480p.mp4", clip(t, ".mp4", "navy", 480)},
-			second:   film{"Sound Tide (2004) - 720p.mp4", sixChannel(t, ".mp4", "green", 720)},
+			first:    film{"Sound Tide (2004)/Sound Tide (2004) - 480p.mp4", clip(t, ".mp4", "navy", 480)},
+			second:   film{"Sound Tide (2004)/Sound Tide (2004) - 720p.mp4", sixChannel(t, ".mp4", "green", 720)},
 			delivery: "hls", picture: fmt.Sprintf(sdr, 1280, 720),
 		},
 		{
 			// The larger one needs its picture re-encoded, the smaller one only its container converted.
 			title: "Encode Tide", device: mp4Browser(),
-			first: film{"Encode Tide (2004) - 720p.mkv", made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=1280x720:rate=24:duration=2",
+			first: film{"Encode Tide (2004)/Encode Tide (2004) - 720p.mkv", made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=1280x720:rate=24:duration=2",
 				"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx265", "-preset", "ultrafast", "-c:a", "aac")},
-			second:   film{"Encode Tide (2004) - 480p.mkv", clip(t, ".mkv", "blue", 480)},
+			second:   film{"Encode Tide (2004)/Encode Tide (2004) - 480p.mkv", clip(t, ".mkv", "blue", 480)},
 			delivery: "hls", picture: fmt.Sprintf(sdr, 852, 480),
 		},
 		{
 			// Both keep their picture, one HDR and one SDR: the HDR one is chosen though it is smaller.
 			title: "Range Tide", device: hdrBrowser(),
-			first:    film{"Range Tide (2004) - 720p.mp4", clip(t, ".mp4", "navy", 720)},
-			second:   film{"Range Tide (2004) - hdr.mp4", hdr360(t, "olive", 2)},
+			first:    film{"Range Tide (2004)/Range Tide (2004) - 720p.mp4", clip(t, ".mp4", "navy", 720)},
+			second:   film{"Range Tide (2004)/Range Tide (2004) - hdr.mp4", hdr360(t, "olive", 2)},
 			delivery: "file", picture: `{"sent":"as-it-is","codec":"hevc","width":640,"height":360,"hdr":"hdr10","shown":"hdr10","rangePreservation":"full-preservation"}`,
 		},
 		{
 			// The same handling and range: the larger picture is chosen.
 			title: "Pair Tide", device: mp4Browser(),
-			first:    film{"Pair Tide (2004) - 360p.mkv", clip(t, ".mkv", "navy", 360)},
-			second:   film{"Pair Tide (2004) - 480p.mkv", clip(t, ".mkv", "green", 480)},
+			first:    film{"Pair Tide (2004)/Pair Tide (2004) - 360p.mkv", clip(t, ".mkv", "navy", 360)},
+			second:   film{"Pair Tide (2004)/Pair Tide (2004) - 480p.mkv", clip(t, ".mkv", "green", 480)},
 			delivery: "hls", picture: fmt.Sprintf(sdr, 852, 480),
 		},
 		{
 			// The same size too: the version that plays as it is is chosen.
 			title: "Equal Tide", device: mp4Browser(),
-			first:    film{"Equal Tide (2004) - converted.mkv", clip(t, ".mkv", "navy", 360)},
-			second:   film{"Equal Tide (2004) - stored.mp4", clip(t, ".mp4", "green", 360)},
+			first:    film{"Equal Tide (2004)/Equal Tide (2004) - converted.mkv", clip(t, ".mkv", "navy", 360)},
+			second:   film{"Equal Tide (2004)/Equal Tide (2004) - stored.mp4", clip(t, ".mp4", "green", 360)},
 			delivery: "file", picture: fmt.Sprintf(sdr, 640, 360),
 		},
 	}
@@ -168,11 +168,11 @@ func TestPlayChoosesTheVersionWithTheBestOriginalPicture(t *testing.T) {
 func TestPlayFallsBackInPictureOrderWhenTheVersionAskedForCannotStart(t *testing.T) {
 	// No machine has room for a conversion, so a version that needs one cannot start.
 	deploy := started(t, map[string][]byte{
-		"Fall Tide (2004) - 480p.mkv": sixChannel(t, ".mkv", "maroon", 480),
-		"Fall Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720),
-		"Fall Tide (2004) - hdr.mp4":  hdr360(t, "navy", 2),
-		"Pass Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
-		"Pass Tide (2004) - 720p.mkv": sixChannel(t, ".mkv", "teal", 720),
+		"Fall Tide (2004)/Fall Tide (2004) - 480p.mkv": sixChannel(t, ".mkv", "maroon", 480),
+		"Fall Tide (2004)/Fall Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720),
+		"Fall Tide (2004)/Fall Tide (2004) - hdr.mp4":  hdr360(t, "navy", 2),
+		"Pass Tide (2004)/Pass Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+		"Pass Tide (2004)/Pass Tide (2004) - 720p.mkv": sixChannel(t, ".mkv", "teal", 720),
 	}, withOptions(rigOptions{workerCores: 0.01}))
 
 	fall := deploy.filmID("Fall Tide")

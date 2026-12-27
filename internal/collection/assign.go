@@ -148,7 +148,7 @@ func (known *catalogue) filmForExcluding(file *foundFile, exclude *title) *title
 	}
 	if file.doubt == "" && file.Identity != "" {
 		holders := slices.DeleteFunc(known.holders(file.Identity, kindFilm), func(candidate *title) bool { return candidate == exclude })
-		if len(holders) == 1 && known.titleIdentifiersAgree(holders[0], read.TMDB, read.IMDb) {
+		if len(holders) == 1 && holders[0].NameKey == read.key() && known.titleIdentifiersAgree(holders[0], read.TMDB, read.IMDb) {
 			return holders[0]
 		}
 	}

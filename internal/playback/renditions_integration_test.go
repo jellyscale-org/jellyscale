@@ -116,8 +116,8 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 // choice is refused rather than met by another rendition.
 func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Strict Tide (2004) - 1080p.mp4": hdr1080(t, "navy", 3),
-		"Strict Tide (2004) - 720p.mp4":  clip(t, ".mp4", "green", 720),
+		"Strict Tide (2004)/Strict Tide (2004) - 1080p.mp4": hdr1080(t, "navy", 3),
+		"Strict Tide (2004)/Strict Tide (2004) - 720p.mp4":  clip(t, ".mp4", "green", 720),
 	})
 	titleID := deploy.filmID("Strict Tide")
 	hdrVersion := deploy.versionOfHeight(titleID, 1080)
@@ -461,11 +461,11 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 // deliver, and with versionId that version is pinned. A rendition no version
 // offers is refused, not swapped for another.
 func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Select Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720)})
+	deploy := started(t, map[string][]byte{"Select Tide (2004)/Select Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720)})
 	titleID := deploy.filmID("Select Tide")
 	small := deploy.onlyVersion(titleID).ID
 	// A later scan lists its film later: one scan gives its films no order.
-	deploy.put("Select Tide (2004) - 1080p.mp4", clip(t, ".mp4", "navy", 1080))
+	deploy.put("Select Tide (2004)/Select Tide (2004) - 1080p.mp4", clip(t, ".mp4", "navy", 1080))
 	deploy.rescan()
 	big := deploy.versionOfHeight(titleID, 1080)
 	if listed := versionIDs(deploy.versions(titleID)); !slices.Equal(listed, []string{small, big}) {
@@ -528,8 +528,8 @@ func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
 // prepared rendition untouched.
 func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
-		"Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
+		"Touch Tide (2004)/Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
+		"Touch Tide (2004)/Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
 	deploy.waitForPrepared(1)
 	deploy.worker.Terminate()

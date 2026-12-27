@@ -77,7 +77,7 @@ func TestABlankOriginalCopiedAndDeletedIsHeldAndNoted(t *testing.T) {
 		scanNow(),
 		expectFiles("held", 1),
 		expectNoLine(regexp.MustCompile(`^Covered Bl A`)),
-		expectTitles(film("Bl A", 2001, "", "", ""), film("Bl B", 2001, "", "", ""), film("Bl C", 2001, "", "", "")),
+		expectTitles(film("Bl A", 2001, "", "", ""), film("Bl A", 2001, "", "", ""), film("Bl B", 2001, "", "", ""), film("Bl C", 2001, "", "", "")),
 	)
 }
 

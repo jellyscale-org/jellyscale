@@ -890,9 +890,9 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 	// HDR, HEVC 4.2 cores) on a 4.3-core worker picks Version 2 in 10-bit HDR
 	// rather than downgrading Version 1 to SDR.
 	multi := started(t, map[string][]byte{
-		"Dual HDR (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+		"Dual HDR (2020)/Dual HDR (2020) - 4k.mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 4.3, maxProcs: 8}))
-	multi.put("Dual HDR (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+	multi.put("Dual HDR (2020)/Dual HDR (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
 	multi.rescan()
 	multi.sql("UPDATE readings SET keyframes = NULL")
 	dualTitle := multi.filmID("Dual HDR")
@@ -1141,9 +1141,9 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
 	multi := started(t, map[string][]byte{
-		"Kept Dual (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+		"Kept Dual (2020)/Kept Dual (2020) - 4k.mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 4.3, maxProcs: 8, sweepEvery: 300 * time.Millisecond}), preparing)
-	multi.put("Kept Dual (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+	multi.put("Kept Dual (2020)/Kept Dual (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
 	multi.rescan()
 	multi.waitForPrepared(2)
 
@@ -1795,10 +1795,10 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 
 	t.Run("multi-version 4K and 1080p HDR on busy 5.0 worker still steps down to SDR", func(t *testing.T) {
 		deploy := started(t, map[string][]byte{
-			"Busy Multi (2020) - 4k.mp4": hdr4k(t, "pq", 2),
-			"Busy Multi Fill (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+			"Busy Multi (2020)/Busy Multi (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+			"Busy Multi Fill (2020).mp4":                   hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 		}, withOptions(rigOptions{workerCores: 5.0, workerMemory: 8 << 30, maxProcs: 8}))
-		deploy.put("Busy Multi (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+		deploy.put("Busy Multi (2020)/Busy Multi (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
 		deploy.rescan()
 		deploy.sql("UPDATE readings SET keyframes = NULL")
 
