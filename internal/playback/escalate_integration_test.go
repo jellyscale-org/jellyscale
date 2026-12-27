@@ -57,6 +57,7 @@ func readStoredPlan(t *testing.T, pool *pgxpool.Pool, playbackID string) playbac
 func hlsStreamMoveDevice(codecs ...map[string]any) map[string]any {
 	d := hlsHDRDevice(codecs...)
 	d["hls"] = map[string]any{"streamMove": true}
+	d["subtitles"] = map[string]any{"externalText": []string{"webvtt"}}
 	return d
 }
 
