@@ -41,7 +41,8 @@ func enqueue(ctx context.Context, pool *pgxpool.Pool, trigger string, gone []str
 	var queued Queued
 	err := pool.QueryRow(ctx, `INSERT INTO scans (trigger, gone) VALUES ($1, COALESCE($2, '{}'::text[]))
 		ON CONFLICT (state) WHERE state = 'waiting'
-		DO UPDATE SET gone = ARRAY(SELECT DISTINCT name FROM unnest(scans.gone || excluded.gone) AS names(name) ORDER BY name)
+		DO UPDATE SET trigger = CASE WHEN excluded.trigger = 'request' THEN 'request' ELSE scans.trigger END,
+			gone = ARRAY(SELECT DISTINCT name FROM unnest(scans.gone || excluded.gone) AS names(name) ORDER BY name)
 		RETURNING id, requested_at`, trigger, gone).Scan(&queued.ID, &queued.Since)
 	return queued, err
 }

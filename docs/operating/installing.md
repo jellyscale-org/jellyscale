@@ -123,7 +123,7 @@ for role in api worker stream; do kubectl -n jellyscale rollout status deploy/je
 
 Active playbacks stop during the upgrade and resume from where the viewer left off. See [alpha-status.md](alpha-status.md#upgrade-expectations) for migration and rollback rules.
 
-**Scheduled scans upgrade note:** Workers now run scheduled scans every `15m` by default (coordinated in Postgres across replicas), covering both disk and S3 locations. To change the interval or turn scheduled scans off, set `scan.interval` (for example `scan.interval = 1h` or `scan.interval = off`) after upgrading all roles; remove `scan.interval` before rolling back to an older release. See [collection.md](collection.md#scanning) for the 60-minute half-done move grace limit and estimated S3 listing costs.
+**Scheduled scans upgrade note:** Workers now run scheduled scans every `15m` by default (coordinated in Postgres across replicas), covering both disk and S3 locations. To change the interval or turn scheduled scans off, set `scan.interval` (for example `scan.interval = 1h` or `scan.interval = off`) after upgrading all roles; remove `scan.interval` and ensure no `scheduled` scan is waiting or running before rolling back to an older release. See [collection.md](collection.md#scanning) for the 60-minute half-done move grace limit and estimated S3 listing costs.
 
 ## Remove
 

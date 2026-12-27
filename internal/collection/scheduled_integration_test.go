@@ -496,3 +496,378 @@ func (unreachableStore) List(context.Context, string) ([]store.Object, []store.S
 }
 
 func (unreachableStore) Check(context.Context) string { return "storage unreachable" }
+
+func runOneWithTrigger(t *testing.T, deploy *rig, scanner *collection.Scanner, trigger string) int64 {
+	t.Helper()
+	conn := deploy.openConn(t)
+	defer conn.Close(context.Background())
+	var id int64
+	if err := conn.QueryRow(context.Background(), "INSERT INTO scans (trigger) VALUES ($1) RETURNING id", trigger).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanner.Run(ctx)
+	}()
+	servertest.WaitUntil(t, fmt.Sprintf("%s scan %d to finish", trigger, id), func() bool {
+		c := deploy.openConn(t)
+		defer c.Close(context.Background())
+		var state string
+		if err := c.QueryRow(context.Background(), "SELECT state FROM scans WHERE id = $1", id).Scan(&state); err != nil {
+			return false
+		}
+		if state == "stopped" {
+			t.Fatalf("%s scan %d stopped unexpectedly", trigger, id)
+		}
+		return state == "finished"
+	})
+	cancel()
+	<-done
+	return id
+}
+
+func TestScheduledScanSkippedConflictingIDFilesStayListedAndSettleAfterGrace(t *testing.T) {
+	t.Run("rename to new name and ID", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.put("films", "Copper Kettle (2001) {tmdb-111}.mkv", content("copper", 2048))
+		deploy.migrate()
+		worker := deploy.worker()
+		deploy.awaitFinished(worker, 1)
+		worker.Kill()
+
+		deploy.rename("films", "Copper Kettle (2001) {tmdb-111}.mkv", "Iron Meadow (2002) {tmdb-222}.mkv")
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		scanner := openTestPool(t, deploy)
+		scanner.Grace = 60 * time.Minute
+		scanner.Now = func() time.Time { return now }
+
+		// Within grace: Copper Kettle stays listed and present (not hidden).
+		runOneScheduled(t, deploy, scanner)
+		if hidden := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'hidden'"); hidden != 0 {
+			t.Fatalf("old film was hidden within grace: hidden=%d", hidden)
+		}
+		if listedCount := len(listed(deploy.titles())); listedCount != 1 {
+			t.Fatalf("expected 1 listed film within grace, got %d (%v)", listedCount, listed(deploy.titles()))
+		}
+
+		// After grace expires: Iron Meadow appears and Copper Kettle is hidden as covered.
+		now = now.Add(61 * time.Minute)
+		runOneScheduled(t, deploy, scanner)
+		foundIron := false
+		for _, item := range listed(deploy.titles()) {
+			if item.Kind == "film" && item.Name == "Iron Meadow" && item.Year == 2002 && item.TMDB == "222" {
+				foundIron = true
+			}
+		}
+		if !foundIron {
+			t.Fatalf("Iron Meadow did not appear after grace expired: %v", listed(deploy.titles()))
+		}
+	})
+
+	t.Run("midway ID-tagged name swap hides neither film", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.put("films", "Alpha Harbor (2001) {tmdb-111}.mkv", content("alpha-swap", 2048))
+		deploy.put("films", "Beta Harbor (2002) {tmdb-222}.mkv", content("beta-swap", 3072))
+		deploy.migrate()
+		worker := deploy.worker()
+		deploy.awaitFinished(worker, 1)
+		worker.Kill()
+
+		deploy.rename("films", "Alpha Harbor (2001) {tmdb-111}.mkv", "swap-tmp.mkv")
+		deploy.rename("films", "Beta Harbor (2002) {tmdb-222}.mkv", "Alpha Harbor (2001) {tmdb-111}.mkv")
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		scanner := openTestPool(t, deploy)
+		scanner.Grace = 60 * time.Minute
+		scanner.Now = func() time.Time { return now }
+
+		runOneScheduled(t, deploy, scanner)
+		if hidden := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'hidden'"); hidden != 0 {
+			t.Fatalf("mid-swap ID-tagged scan hid a film: hidden=%d", hidden)
+		}
+		if listedCount := len(listed(deploy.titles())); listedCount != 2 {
+			t.Fatalf("expected both films still listed mid-swap, got %d (%v)", listedCount, listed(deploy.titles()))
+		}
+	})
+
+	t.Run("bulk rename of all films does not hide them on scan 1", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		for i := 1; i <= 5; i++ {
+			deploy.put("films", fmt.Sprintf("Old Film %d (%d) {tmdb-%d}.mkv", i, 2000+i, 100+i), content(fmt.Sprintf("bulk-%d", i), 2048))
+		}
+		deploy.migrate()
+		worker := deploy.worker()
+		deploy.awaitFinished(worker, 1)
+		worker.Kill()
+
+		for i := 1; i <= 5; i++ {
+			deploy.rename("films", fmt.Sprintf("Old Film %d (%d) {tmdb-%d}.mkv", i, 2000+i, 100+i), fmt.Sprintf("New Film %d (%d) {tmdb-%d}.mkv", i, 2010+i, 200+i))
+		}
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		scanner := openTestPool(t, deploy)
+		scanner.Grace = 60 * time.Minute
+		scanner.Now = func() time.Time { return now }
+
+		runOneScheduled(t, deploy, scanner)
+		if hidden := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'hidden'"); hidden != 0 {
+			t.Fatalf("bulk rename hid %d films on scan 1; want 0", hidden)
+		}
+		if listedCount := len(listed(deploy.titles())); listedCount != 5 {
+			t.Fatalf("expected all 5 films listed on scan 1, got %d", listedCount)
+		}
+	})
+
+	t.Run("new copy under another ID appears after grace window", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.put("films", "Original Copy (2001) {tmdb-111}.mkv", content("dup-copy", 2048))
+		deploy.migrate()
+		worker := deploy.worker()
+		deploy.awaitFinished(worker, 1)
+		worker.Kill()
+
+		deploy.copyKey("films", "Original Copy (2001) {tmdb-111}.mkv", "films", "Other Copy (2002) {tmdb-222}.mkv")
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		scanner := openTestPool(t, deploy)
+		scanner.Grace = 60 * time.Minute
+		scanner.Now = func() time.Time { return now }
+
+		runOneScheduled(t, deploy, scanner)
+		if listedCount := len(listed(deploy.titles())); listedCount != 1 {
+			t.Fatalf("expected copy deferred within grace, got %d listed", listedCount)
+		}
+		now = now.Add(61 * time.Minute)
+		runOneScheduled(t, deploy, scanner)
+		if listedCount := len(listed(deploy.titles())); listedCount != 2 {
+			t.Fatalf("expected new copy listed after grace expired, got %d listed (%v)", listedCount, listed(deploy.titles()))
+		}
+	})
+}
+
+func TestStandingUnansweredLocationDoesNotBuryEarlierReport(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.disk("other")
+	for i := 1; i <= 3; i++ {
+		deploy.put("films", fmt.Sprintf("Keep %02d (2001).mkv", i), content(fmt.Sprintf("keep-st-%d", i), 2048))
+	}
+	deploy.put("other", "Other Film (2001).mkv", content("other-st", 2048))
+	deploy.migrate()
+	scanner := openTestPool(t, deploy)
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	// Make "other" unreachable before hiding one film in "films".
+	scanner.Locations = []collection.Location{
+		{Name: "films", Files: reachableStore{Store: deploy.places["films"].remote}},
+		{Name: "other", Files: unreachableStore{}},
+	}
+	deploy.remove("films", "Keep 01 (2001).mkv")
+	runOneScheduled(t, deploy, scanner)
+
+	// Run 12 more scheduled scans with "other" still unanswered and no new changes.
+	for range 12 {
+		runOneScheduled(t, deploy, scanner)
+	}
+	report := strings.Join(deploy.report(), "\n")
+	if !strings.Contains(report, "Hidden Keep 01 (2001).mkv in location films") {
+		t.Fatalf("standing unanswered location buried earlier Hidden line:\n%s", report)
+	}
+}
+
+func TestScanRequestMergedIntoWaitingScanPromotesTrigger(t *testing.T) {
+	for _, initial := range []string{"check", "scheduled"} {
+		t.Run(initial, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			for i := 1; i <= 10; i++ {
+				key := fmt.Sprintf("Promo %02d (2001).mkv", i)
+				deploy.put("films", key, content(key, 2048))
+			}
+			deploy.migrate()
+			scanner := openTestPool(t, deploy)
+			worker := deploy.worker()
+			deploy.awaitFinished(worker, 1)
+			worker.Kill()
+
+			// Hide 4 films on a scheduled scan, then delete 2 more so they are held (6/10).
+			for i := 1; i <= 4; i++ {
+				deploy.remove("films", fmt.Sprintf("Promo %02d (2001).mkv", i))
+			}
+			runOneScheduled(t, deploy, scanner)
+			for i := 5; i <= 6; i++ {
+				deploy.remove("films", fmt.Sprintf("Promo %02d (2001).mkv", i))
+			}
+			runOneScheduled(t, deploy, scanner)
+
+			// Queue a waiting check/scheduled scan, then merge scan request --gone films into it.
+			servertest.RunSQL(t, deploy.db.Name, "INSERT INTO scans (trigger) VALUES ($1)", initial)
+			if code, out := deploy.request("films"); code != 0 {
+				t.Fatalf("scan request --gone films exited %d:\n%s", code, out)
+			}
+			if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE state = 'waiting' AND trigger = 'request' AND gone = '{films}'"); n != 1 {
+				t.Fatalf("merged waiting scan was not promoted to request (count=%d)", n)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); scanner.Run(ctx) }()
+			servertest.WaitUntil(t, "promoted request scan to finish", func() bool {
+				return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE state IN ('waiting', 'running')") == 0
+			})
+			cancel()
+			<-done
+
+			// Next single loss must be hidden (1 of 4), NOT held (7 of 10).
+			deploy.remove("films", "Promo 07 (2001).mkv")
+			runOneScheduled(t, deploy, scanner)
+			if held := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE state = 'held'"); held != 0 {
+				t.Fatalf("next single loss after promoted request --gone was held (%d); want 0", held)
+			}
+		})
+	}
+}
+
+func TestNonScheduledScanClearsStaleGraceTimers(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", "Timer Base (2001).mkv", content("timer-base", 2048))
+	deploy.migrate()
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	var itemID string
+	for _, r := range deploy.titles() {
+		if r.Kind == "film" && r.Name == "Timer Base" {
+			itemID = r.ID
+		}
+	}
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	scanner := openTestPool(t, deploy)
+	scanner.Grace = 60 * time.Minute
+	scanner.Now = func() time.Time { return now }
+
+	// First rename is held by scheduled scan at t=0.
+	deploy.rename("films", "Timer Base (2001).mkv", "Timer Mid (2001).mkv")
+	runOneScheduled(t, deploy, scanner)
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_pending_changes"); n != 1 {
+		t.Fatalf("expected 1 pending timer, got %d", n)
+	}
+
+	// A check scan at t=46m applies the change and must clear the timer.
+	now = now.Add(46 * time.Minute)
+	runOneWithTrigger(t, deploy, scanner, "check")
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_pending_changes"); n != 0 {
+		t.Fatalf("check scan left %d stale grace timers behind; want 0", n)
+	}
+
+	// A second rename seen at t=61m must wait a full 60m grace window (not settle at once).
+	deploy.rename("films", "Timer Mid (2001).mkv", "Timer Final (2001).mkv")
+	now = now.Add(15 * time.Minute)
+	runOneScheduled(t, deploy, scanner)
+	for _, r := range deploy.titles() {
+		if r.ID == itemID && r.Name != "Timer Mid" {
+			t.Fatalf("second rename did not wait full grace window after check scan: got %q", r.Name)
+		}
+	}
+}
+
+func TestStoppedScanIsRetiredAfterQuietFinishedScanAndNotCountedChanged(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", "Stable (2001).mkv", content("stable-stop", 2048))
+	deploy.migrate()
+	scanner := openTestPool(t, deploy)
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	// Insert a stopped scan row (as scanner.stop does) with changed = false.
+	servertest.RunSQL(t, deploy.db.Name, `INSERT INTO scans (trigger, state, started_at, ended_at, cause, changed)
+		VALUES ('scheduled', 'stopped', now() - interval '2 minutes', now() - interval '1 minute', 'the database refused a statement', false)`)
+	reportBefore := strings.Join(deploy.report(), "\n")
+	if !strings.Contains(reportBefore, "stopped: the database refused a statement") {
+		t.Fatalf("expected stopped scan visible before recovery:\n%s", reportBefore)
+	}
+
+	// One quiet finished scheduled scan retires the stopped scan from the report.
+	runOneScheduled(t, deploy, scanner)
+	reportAfter := strings.Join(deploy.report(), "\n")
+	if strings.Contains(reportAfter, "stopped: the database refused a statement") {
+		t.Fatalf("stopped scan was not retired by subsequent quiet finished scan:\n%s", reportAfter)
+	}
+}
+
+func TestTwoWorkersForcedAtQueueScheduledAdvisoryLock(t *testing.T) {
+	const triggerLock = 730309
+	const scheduledLock = 730301
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.migrate()
+	scanner := openTestPool(t, deploy)
+
+	servertest.RunSQL(t, deploy.db.Name, fmt.Sprintf(`
+CREATE FUNCTION hold_scheduled_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_advisory_lock(%d);
+  PERFORM pg_advisory_unlock(%d);
+  RETURN NEW;
+END $$;
+CREATE TRIGGER hold_scheduled_insert BEFORE INSERT ON scans FOR EACH ROW WHEN (NEW.trigger = 'scheduled') EXECUTE FUNCTION hold_scheduled_insert();`, triggerLock, triggerLock))
+	t.Cleanup(func() {
+		servertest.RunSQL(t, deploy.db.Name, "DROP TRIGGER IF EXISTS hold_scheduled_insert ON scans; DROP FUNCTION IF EXISTS hold_scheduled_insert();")
+	})
+
+	holder := deploy.openConn(t)
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock($1)", triggerLock); err != nil {
+		t.Fatal(err)
+	}
+
+	results := make(chan bool, 2)
+	errs := make(chan error, 2)
+	// Start worker 1 first so it enters the BEFORE INSERT trigger holding scheduledLock.
+	go func() {
+		q, _, err := collection.QueueScheduled(context.Background(), scanner.Pool, time.Second)
+		errs <- err
+		results <- q
+	}()
+	servertest.WaitUntil(t, "first worker paused inside insert trigger", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, fmt.Sprintf("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d AND NOT granted", triggerLock)) == 1
+	})
+
+	// Start worker 2: it must block specifically on scheduledScanLock (730301).
+	go func() {
+		q, _, err := collection.QueueScheduled(context.Background(), scanner.Pool, time.Second)
+		errs <- err
+		results <- q
+	}()
+	servertest.WaitUntil(t, "second worker blocked on queueScheduled advisory lock", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, fmt.Sprintf("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d AND NOT granted", scheduledLock)) == 1
+	})
+
+	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", triggerLock); err != nil {
+		t.Fatal(err)
+	}
+	queued := 0
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+		if <-results {
+			queued++
+		}
+	}
+	if queued != 1 {
+		t.Fatalf("expected exactly 1 scheduled scan queued, got %d", queued)
+	}
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled'"); n != 1 {
+		t.Fatalf("expected 1 scheduled scan row, got %d", n)
+	}
+}

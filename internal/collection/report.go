@@ -42,7 +42,7 @@ func readReport(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.W
 				OR id = (SELECT max(id) FROM scans WHERE state = 'finished' AND changed)
 				OR (NOT EXISTS (SELECT 1 FROM scans WHERE state = 'finished' AND changed)
 					AND id = (SELECT max(id) FROM scans WHERE state = 'finished'))
-				OR (state = 'stopped' AND id > COALESCE((SELECT max(id) FROM scans WHERE state = 'finished' AND changed), 0))
+				OR (state = 'stopped' AND id > COALESCE((SELECT max(id) FROM scans WHERE state = 'finished'), 0))
 			ORDER BY CASE WHEN state IN ('running', 'waiting') THEN 0 WHEN state = 'finished' THEN 1 ELSE 2 END, id`)
 		if err != nil {
 			return err

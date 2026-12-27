@@ -85,12 +85,9 @@ func (known *catalogue) loadPending(ctx context.Context, pool *pgxpool.Pool) err
 }
 
 func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
-	if known.requested {
+	if !known.scheduled {
 		_, err := tx.Exec(ctx, "DELETE FROM scan_pending_changes")
 		return err
-	}
-	if !known.scheduled {
-		return nil
 	}
 	if len(known.pendingKept) == 0 {
 		_, err := tx.Exec(ctx, "DELETE FROM scan_pending_changes")
@@ -121,6 +118,44 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// deferredTitleLabel names a deferred title together with its file path(s),
+// avoiding empty parentheses for episodes and matching the report's per-file
+// wording.
+func (known *catalogue) deferredTitleLabel(owner *title) string {
+	var rows []*row
+	if owner.Kind == kindShow {
+		for _, episode := range known.episodesOf(owner) {
+			rows = append(rows, known.rowsOf[episode.ID]...)
+		}
+	} else {
+		rows = known.rowsOf[owner.ID]
+	}
+	var paths []string
+	for _, r := range rows {
+		if r.Key != "" && r.Location != "" {
+			paths = append(paths, fmt.Sprintf("%s in location %s", r.Key, r.Location))
+		}
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	if len(paths) == 0 {
+		return filmLabel(owner)
+	}
+	const maxListed = 3
+	if len(paths) > maxListed {
+		return fmt.Sprintf("%s, and %d more", joinPaths(paths[:maxListed]), len(paths)-maxListed)
+	}
+	return joinPaths(paths)
+}
+
+func joinPaths(paths []string) string {
+	out := paths[0]
+	for _, p := range paths[1:] {
+		out += ", " + p
+	}
+	return out
+}
+
 // heldByGrace records owner as having a pending structural change (rename,
 // split, join, or identifier adoption) during a scheduled scan, and reports
 // whether it is still within the grace window.
@@ -137,19 +172,58 @@ func (known *catalogue) heldByGrace(owner *title) bool {
 		until := firstSeen.Add(known.grace).UTC().Format(time.RFC3339)
 		if !known.pendingNoted[owner.ID] {
 			known.pendingNoted[owner.ID] = true
-			known.deferred = true
 			known.note(owner.ID, fmt.Sprintf("Deferred rename, split, or join for title %s (%s) until %s: a scheduled scan waits %s in case a move, rename, or swap is still in progress. Finish the change before then, or set scan.interval = off for longer moves.",
-				owner.ID, filmLabel(owner), until, known.grace))
+				owner.ID, known.deferredTitleLabel(owner), until, known.grace))
 		}
 		return true
 	}
 	return false
 }
 
-// hasHolder reports whether file's content identity matches any existing title
-// of its kind.
-func (known *catalogue) hasHolder(file *foundFile) bool {
-	return file.Identity != "" && len(known.holders(file.Identity, file.read.Kind)) > 0
+// deferDoubtful checks unmatched files whose bytes match an existing title under
+// a conflicting identifier (or multiple titles). On a scheduled scan within the
+// grace window, the file is deferred and its identity/path recorded so missing
+// judgement leaves the existing row untouched instead of hiding it as covered.
+func (known *catalogue) deferDoubtful() {
+	if !known.scheduled || known.grace <= 0 {
+		return
+	}
+	for _, file := range known.unmatched() {
+		if file.doubt == "" || file.Identity == "" {
+			continue
+		}
+		holders := known.holders(file.Identity, file.read.Kind)
+		if len(holders) == 0 {
+			continue
+		}
+		anyHeld := false
+		var earliest time.Time
+		for _, holder := range holders {
+			firstSeen, seen := known.pendingFirstSeen[holder.ID]
+			if !seen {
+				firstSeen = known.started
+			}
+			known.pendingKept[holder.ID] = firstSeen
+			if known.started.Sub(firstSeen) < known.grace {
+				anyHeld = true
+				if earliest.IsZero() || firstSeen.Before(earliest) {
+					earliest = firstSeen
+				}
+			}
+		}
+		if !anyHeld {
+			for _, holder := range holders {
+				known.markSettled(holder)
+			}
+			continue
+		}
+		known.deferredFiles[file] = true
+		known.deferredIdentity[file.Identity] = true
+		known.deferredPaths[place{file.Location, file.Key}] = true
+		until := earliest.Add(known.grace).UTC().Format(time.RFC3339)
+		known.note("", fmt.Sprintf("Deferred %s in location %s until %s: %s. A scheduled scan waits %s in case a move, rename, or swap is still in progress.",
+			file.Key, file.Location, until, file.doubt, known.grace))
+	}
 }
 
 // markSettled clears a title's pending grace record once its deferred change runs.
@@ -162,13 +236,14 @@ func (known *catalogue) markSettled(owner *title) {
 // scanChanged reports whether this scan should replace the last meaningful scan
 // shown by `jellyscale scan report`. Non-scheduled scans always count as changed.
 // A scheduled scan is quiet (changed = false) when it changed nothing in the
-// database, reported no new loss/move/doubt/unread/unanswered location, and
-// emitted no note line absent from the previous changed scan.
+// database, hid or moved nothing, and emitted no note line absent from the
+// previous changed scan. Standing faults (unreachable locations, unreadable
+// files, skipped/deferred renames) therefore do not bury earlier reports.
 func scanChanged(ctx context.Context, tx pgx.Tx, known *catalogue, totals counts, allNotes []string, wrote bool) (bool, error) {
 	if !known.scheduled {
 		return true, nil
 	}
-	if wrote || known.deferred || totals.Hidden > 0 || totals.Moved > 0 || totals.Unsure > 0 || totals.Unread > 0 || len(known.found.unanswered) > 0 {
+	if wrote || totals.Hidden > 0 || totals.Moved > 0 {
 		return true, nil
 	}
 	var prevID int64

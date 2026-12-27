@@ -107,7 +107,9 @@ type catalogue struct {
 	pendingKept      map[string]time.Time
 	pendingNoted     map[string]bool
 	pendingSettled   map[string]bool
-	deferred         bool
+	deferredFiles    map[*foundFile]bool
+	deferredIdentity map[string]bool
+	deferredPaths    map[place]bool
 }
 
 func newCatalogue(started time.Time) *catalogue {
@@ -116,6 +118,7 @@ func newCatalogue(started time.Time) *catalogue {
 		rowsOf: map[string][]*row{}, index: titleIndex{}, listedPaths: map[place]bool{},
 		scanStarts: map[int64]time.Time{}, started: started,
 		pendingFirstSeen: map[string]time.Time{}, pendingKept: map[string]time.Time{}, pendingNoted: map[string]bool{}, pendingSettled: map[string]bool{},
+		deferredFiles: map[*foundFile]bool{}, deferredIdentity: map[string]bool{}, deferredPaths: map[place]bool{},
 	}
 }
 

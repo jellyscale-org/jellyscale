@@ -119,7 +119,7 @@ func (scanner *Scanner) run(ctx context.Context, next claimed) {
 func (scanner *Scanner) stop(ctx context.Context, held lease, cause string) error {
 	ctx, cancel := context.WithTimeout(ctx, stopBound)
 	defer cancel()
-	_, err := scanner.Pool.Exec(ctx, `UPDATE scans SET state = 'stopped', ended_at = now(), cause = $3
+	_, err := scanner.Pool.Exec(ctx, `UPDATE scans SET state = 'stopped', ended_at = now(), cause = $3, changed = false
 		WHERE id = $1 AND worker = $2 AND state = 'running'`, held.scan, held.worker, cause)
 	return err
 }

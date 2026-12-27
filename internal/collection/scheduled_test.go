@@ -71,8 +71,10 @@ func TestScheduledGraceDefersTwoVersionHalfRenameAndAllowsNewFilm(t *testing.T) 
 	if row1.Title != filmA.ID || row2.Title != filmA.ID {
 		t.Fatalf("versions split within grace: row1.Title=%s row2.Title=%s want %s", row1.Title, row2.Title, filmA.ID)
 	}
-	if !known.deferred || !strings.Contains(known.notes[0].line, "Deferred rename, split, or join") {
-		t.Fatalf("expected deferred note, got deferred=%v notes=%v", known.deferred, known.notes)
+	if len(known.notes) == 0 || !strings.Contains(known.notes[0].line, "Deferred rename, split, or join") ||
+		!strings.Contains(known.notes[0].line, "Beacon Cove (2004).mkv in location films") ||
+		!strings.Contains(known.notes[0].line, "Lantern Harbor (2004) 4K.mkv in location films") {
+		t.Fatalf("expected deferred note naming file paths, got notes=%v", known.notes)
 	}
 	foundNew := false
 	for _, owner := range known.live(kindFilm) {
@@ -141,6 +143,36 @@ func TestScheduledGracePreventsMidSwapConflictingIDAttachment(t *testing.T) {
 	}
 	if filmA.Name != "Northwind" || filmB.Name != "Southwind" {
 		t.Fatalf("titles renamed during mid-swap: A=%q B=%q", filmA.Name, filmB.Name)
+	}
+	for _, r := range known.rowsOf[filmB.ID] {
+		if r.State != statePresent {
+			t.Fatalf("filmB file state after mid-swap scan = %q, want present", r.State)
+		}
+	}
+}
+
+func TestScheduledGraceDefersEpisodeNoteNamesFilePath(t *testing.T) {
+	t0 := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	known := testFilmCatalogue(t0)
+	known.scheduled = true
+	known.grace = 60 * time.Minute
+
+	show := known.newTitle(titleData{Kind: kindShow, Name: "Harbor Watch", Year: 2010, NameKey: showKey("Harbor Watch", 2010), Season: -1, First: -1, Last: -1})
+	season := known.newTitle(titleData{Kind: kindSeason, Parent: show.ID, Season: 1, First: -1, Last: -1})
+	ep := known.newTitle(titleData{Kind: kindEpisode, Parent: season.ID, Name: "Pilot", Season: 1, First: 1, Last: 1})
+	r := &row{ID: "re1", rowData: rowData{
+		Title: ep.ID, Location: "films", Key: "Harbor Watch (2010)/Season 01/Harbor Watch - S01E01 - Pilot.mkv",
+		Token: "tok", Size: 1000, Identity: "ep-1", ReadKey: episodeKey(show.NameKey, 1, 1, 1), State: statePresent,
+	}, finishedState: statePresent, finishedLocation: "films", addedAt: t0.Add(-time.Hour)}
+	s := r.rowData
+	r.stored = &s
+	known.addRow(r)
+	known.reindex()
+
+	known.heldByGrace(ep)
+	if len(known.notes) == 0 || strings.Contains(known.notes[0].line, "()") ||
+		!strings.Contains(known.notes[0].line, "Harbor Watch - S01E01 - Pilot.mkv in location films") {
+		t.Fatalf("unexpected episode deferral note: %v", known.notes)
 	}
 }
 

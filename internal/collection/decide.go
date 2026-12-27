@@ -8,6 +8,7 @@ import "slices"
 // returns what is to become of the missing files.
 func (known *catalogue) follow(confirmed []string) losses {
 	known.match()
+	known.deferDoubtful()
 	away := known.awayLocations(confirmed)
 	known.keepInPlace(away)
 	// Judged before any title is renamed or joined: a file that may still be

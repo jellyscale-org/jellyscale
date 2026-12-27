@@ -47,11 +47,12 @@ func (known *catalogue) isMissing(candidate *row) bool {
 	return candidate.file == nil && known.inScope(candidate) && (candidate.State != stateHidden || candidate.Awaited)
 }
 
-// listedElsewhere are the identities of the files this scan listed.
+// listedElsewhere are the identities of the files this scan listed, excluding
+// files deferred by the scheduled-scan grace window so they never hide old rows.
 func (known *catalogue) listedElsewhere() map[string]bool {
 	listed := map[string]bool{}
 	for _, file := range known.found.files {
-		if file.Identity != "" {
+		if file.Identity != "" && !known.deferredFiles[file] {
 			listed[file.Identity] = true
 		}
 	}
@@ -96,7 +97,9 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 	covered, unread := known.listedElsewhere(), known.unreadSizes()
 	known.listedPaths = map[place]bool{}
 	for _, file := range known.found.files {
-		known.listedPaths[place{file.Location, file.Key}] = true
+		if !known.deferredFiles[file] {
+			known.listedPaths[place{file.Location, file.Key}] = true
+		}
 	}
 	decided := losses{size: map[string]int{}, priorLost: map[string]int{}, confirmed: map[string]int{}, undeclared: map[string]int{}}
 	for _, location := range confirmed {
@@ -123,7 +126,8 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 			candidate.mayStillBeThere = candidate.State != stateHidden || candidate.Awaited
 		case known.isMissing(candidate):
 			missing = append(missing, candidate)
-			if set != "" && !covered[candidate.Identity] && !known.listedPaths[place{candidate.Location, candidate.Key}] {
+			isDeferred := known.deferredIdentity[candidate.Identity] || known.deferredPaths[place{candidate.Location, candidate.Key}]
+			if set != "" && !isDeferred && !covered[candidate.Identity] && !known.listedPaths[place{candidate.Location, candidate.Key}] {
 				lost[set]++
 			}
 		}
@@ -137,6 +141,14 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 			if !verdict.covered {
 				decided.undeclared[gone.Location]++
 			}
+		case known.deferredIdentity[gone.Identity] || known.deferredPaths[place{gone.Location, gone.Key}]:
+			// A scheduled scan deferred the file that replaces or covers this
+			// row: leave the existing row untouched in its current state until
+			// the grace window expires.
+			verdict.state, verdict.awaited = gone.State, gone.Awaited
+			gone.mayStillBeThere = true
+			decided.judged = append(decided.judged, verdict)
+			continue
 		case isConfirmed:
 			decided.confirmed[at]++
 		case known.listedPaths[place{gone.Location, gone.Key}]:
