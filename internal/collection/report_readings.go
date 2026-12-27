@@ -172,17 +172,21 @@ func printIDNotices(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 		FROM title_enrichment e
 		JOIN items i ON i.id = e.item_id
 		WHERE i.kind IN ('film', 'show') AND i.hidden_since IS NULL AND i.merged_into IS NULL
-			AND e.last_failure IN ($1, $2)
+			AND (i.tmdb_id IS NOT NULL OR i.imdb_id IS NOT NULL)
+			AND (e.last_failure = $1 OR e.last_failure LIKE $1 || ':%' OR e.last_failure = $2)
 		ORDER BY i.kind, i.name, i.id`, failureUnknownID, failureConflictingIDs)
 	if err != nil {
 		return err
 	}
 	var id, name, tmdbID, imdbID, reason string
 	_, err = pgx.ForEachRow(rows, []any{&id, &name, &tmdbID, &imdbID, &reason}, func() error {
-		ids := formatIDs([]string{tmdbID}, []string{imdbID})
-		line := fmt.Sprintf("Title %s (%s): TMDB does not know %s; the title stays playable. Check or remove the identifier in its name.", id, name, ids)
+		var line string
 		if reason == failureConflictingIDs {
+			ids := formatIDs([]string{tmdbID}, []string{imdbID})
 			line = fmt.Sprintf("Title %s (%s): identifiers %s point to different TMDB records; keeping the current match. Fix or remove one identifier in the name.", id, name, ids)
+		} else {
+			ids := unknownIDsFromReason(reason, tmdbID, imdbID)
+			line = fmt.Sprintf("Title %s (%s): TMDB does not know %s; the title stays playable. Check or remove the identifier in its name.", id, name, ids)
 		}
 		_, err := fmt.Fprintln(out, line)
 		return err

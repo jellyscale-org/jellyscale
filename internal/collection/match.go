@@ -97,7 +97,7 @@ func (known *catalogue) matchSameBytes() {
 // renamedIDChange says whether file is the same film renamed in place to
 // change its identifier rather than a copy added beside a file of the old one.
 func (known *catalogue) renamedIDChange(file *foundFile, holder *title) bool {
-	if file.read.Kind != kindFilm || file.read.Year == 0 || holder.NameKey != file.read.key() || known.waits(holder) {
+	if file.read.Kind != kindFilm || holder.NameKey != file.read.key() || known.waits(holder) {
 		return false
 	}
 	for _, candidate := range known.presentRows(known.rowsOf[holder.ID]) {

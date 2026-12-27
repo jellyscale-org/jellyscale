@@ -456,6 +456,7 @@ type providerResult struct {
 	NoMatch      bool
 	Conflict     bool
 	Reason       string
+	Notice       string // Preserved notice when refreshing a conflicted title's current match.
 	StillPath    string
 	PosterPath   string
 	BackdropPath string
@@ -731,6 +732,31 @@ func (client *tmdbClient) findByIMDb(ctx context.Context, imdbID string, isShow 
 	return ids[0], true, nil
 }
 
+func unknownIDReason(ids ...string) string {
+	var clean []string
+	for _, id := range ids {
+		if id != "" {
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return failureUnknownID
+	}
+	slices.Sort(clean)
+	return failureUnknownID + ":" + strings.Join(slices.Compact(clean), ", ")
+}
+
+func isUnknownIDReason(reason string) bool {
+	return reason == failureUnknownID || strings.HasPrefix(reason, failureUnknownID+":")
+}
+
+func unknownIDsFromReason(reason, tmdbID, imdbID string) string {
+	if ids, ok := strings.CutPrefix(reason, failureUnknownID+":"); ok && ids != "" {
+		return ids
+	}
+	return formatIDs([]string{tmdbID}, []string{imdbID})
+}
+
 func (client *tmdbClient) resolveByIDs(ctx context.Context, tmdbRaw, imdbRaw string, byID func(context.Context, int64) (providerResult, error), isShow bool) (providerResult, error) {
 	tmdbRaw = strings.TrimSpace(tmdbRaw)
 	imdbRaw = strings.TrimSpace(imdbRaw)
@@ -787,7 +813,10 @@ func (client *tmdbClient) resolveByIDs(ctx context.Context, tmdbRaw, imdbRaw str
 		if tmdbUnknown && imdbUnknown {
 			return providerResult{NoMatch: true, Reason: failureUnknownID}, nil
 		}
-		return providerResult{Conflict: true, Reason: failureUnknownID}, nil
+		if tmdbUnknown {
+			return providerResult{Conflict: true, Reason: unknownIDReason("tmdb-" + tmdbRaw)}, nil
+		}
+		return providerResult{Conflict: true, Reason: unknownIDReason("imdb-" + strings.ToLower(imdbRaw))}, nil
 	case tmdbRaw != "":
 		if tmdbFound {
 			return tmdbResult, nil
@@ -824,7 +853,12 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	if !matched {
 		return providerResult{NoMatch: true}, nil
 	}
-	return client.movieByID(ctx, id)
+	res, err := client.movieByID(ctx, id)
+	if err == nil && res.NoMatch {
+		// Name+year search had no named ID, so a 404 is just no match.
+		res.Reason = ""
+	}
+	return res, err
 }
 
 func (client *tmdbClient) movieByID(ctx context.Context, id int64) (providerResult, error) {
@@ -885,7 +919,11 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	if !matched {
 		return providerResult{NoMatch: true}, nil
 	}
-	return client.showByID(ctx, id)
+	res, err := client.showByID(ctx, id)
+	if err == nil && res.NoMatch {
+		res.Reason = ""
+	}
+	return res, err
 }
 
 func (client *tmdbClient) showByID(ctx context.Context, id int64) (providerResult, error) {

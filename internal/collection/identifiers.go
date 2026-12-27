@@ -178,6 +178,25 @@ func (known *catalogue) conflictingIdentifiers() []string {
 		lines = append(lines, fmt.Sprintf("Title %s has files naming different identifiers (%s) that were not separated because %s. Give its copies the same identifier, or replace one with a different file so they can be listed separately.",
 			owner.ID, formatIDs(tmdbs, imdbs), reason))
 	}
+	for _, show := range known.live(kindShow) {
+		var tmdbs, imdbs []string
+		for _, episode := range known.episodesOf(show) {
+			for _, candidate := range known.presentRows(known.rowsOf[episode.ID]) {
+				if candidate.file == nil {
+					continue
+				}
+				tmdbs = append(tmdbs, candidate.file.read.Show.TMDB)
+				imdbs = append(imdbs, candidate.file.read.Show.IMDb)
+			}
+		}
+		_, tmdbConflict := agreedValue(tmdbs)
+		_, imdbConflict := agreedValue(imdbs)
+		if !tmdbConflict && !imdbConflict {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("Show %s (%s) has folders naming different identifiers (%s). Keep one identifier across the show's folders.",
+			show.ID, show.Name, formatIDs(tmdbs, imdbs)))
+	}
 	return lines
 }
 

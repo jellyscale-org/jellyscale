@@ -1321,8 +1321,20 @@ func TestMovieAndShowLookupByTMDBAndIMDbIDs(t *testing.T) {
 	}
 	paths = nil
 	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt9999999")
-	if err != nil || !res.Conflict || res.Reason != failureUnknownID {
-		t.Fatalf("movie valid+unknown IDs = (%+v, %v), want conflict %s", res, err, failureUnknownID)
+	if err != nil || !res.Conflict || res.Reason != unknownIDReason("imdb-tt9999999") {
+		t.Fatalf("movie valid+unknown IDs = (%+v, %v), want conflict %s", res, err, unknownIDReason("imdb-tt9999999"))
+	}
+	// Name+year search whose details endpoint returns 404 reports no ID reason.
+	serverNoDetail := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/3/search/movie" {
+			io.WriteString(writer, `{"results":[{"id":999,"title":"Ghost Film","release_date":"2001-01-01"}]}`)
+			return
+		}
+		http.NotFound(writer, request)
+	}))
+	defer serverNoDetail.Close()
+	if res, err = newEnricherForTest(serverNoDetail, "key").client.movieFor(context.Background(), "Ghost Film", 2001, "", ""); err != nil || !res.NoMatch || res.Reason != "" {
+		t.Fatalf("auto-search 404 details = (%+v, %v), want no-match with empty reason", res, err)
 	}
 	paths = nil
 	res, err = client.movieFor(context.Background(), "Auto Film", 2001, "", "")
@@ -1356,6 +1368,37 @@ func TestMovieAndShowLookupByTMDBAndIMDbIDs(t *testing.T) {
 
 	if got := showOfEpisode("S01E01.mkv", "Show Name (2010) [imdbid-tt0000202]/Season 01", episodeCode{}); got.IMDb != "tt0000202" {
 		t.Errorf("showOfEpisode IMDb = %q, want tt0000202", got.IMDb)
+	}
+
+	// Folder IDs apply across common film and flat show layouts, and a file ID of
+	// one kind does not drop a folder ID of the other.
+	filmLayouts := []struct {
+		key, tmdb, imdb string
+		year            int
+	}{
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001).mkv", "22", "", 2001},
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001) - 1080p.mkv", "22", "", 2001},
+		{"Harbour Lantern {tmdb-22}/Harbour Lantern.mkv", "22", "", 0},
+		{"Harbour Lantern (2001) {tmdb-22}/4K/Harbour Lantern (2001).mkv", "22", "", 2001},
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern {imdb-tt0000033}.mkv", "22", "tt0000033", 2001},
+		{"Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001) {imdb-tt0000033}.mkv", "22", "tt0000033", 2001},
+	}
+	for _, tc := range filmLayouts {
+		read, reason := readVideo(video{Key: tc.key}, true, nil)
+		if reason != "" || read.TMDB != tc.tmdb || read.IMDb != tc.imdb || read.Year != tc.year {
+			t.Errorf("readVideo(%q) = (tmdb=%q imdb=%q year=%d reason=%q), want (%q %q %d \"\")",
+				tc.key, read.TMDB, read.IMDb, read.Year, reason, tc.tmdb, tc.imdb, tc.year)
+		}
+	}
+	showLayouts := []string{
+		"Beacon Cove (2012) {tmdb-200}/Beacon Cove S01E01.mkv",
+		"Beacon Cove (2012) {tmdb-200}/Beacon Cove - S01E01 - Title.mkv",
+	}
+	for _, key := range showLayouts {
+		read, reason := readVideo(video{Key: key}, true, nil)
+		if reason != "" || read.Show.TMDB != "200" || read.Show.Year != 2012 {
+			t.Errorf("readVideo(%q) show = %+v (reason %q), want year=2012 tmdb=200", key, read.Show, reason)
+		}
 	}
 }
 

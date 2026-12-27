@@ -2,33 +2,15 @@ package collection
 
 import "slices"
 
-// matchesShow says whether a file's names give this show: by its identifier, or
-// by its name and year.
+// matchesShow says whether a file's names give this show: by its name and year.
+// Identifiers never match shows of different names or years.
 func matchesShow(named showName, show *title) bool {
-	return named.TMDB != "" && named.TMDB == show.TMDB ||
-		named.IMDb != "" && named.IMDb == show.IMDb ||
-		showKey(named.Name, named.Year) == show.NameKey
+	return showKey(named.Name, named.Year) == show.NameKey
 }
 
 // showFor finds the show a file's names give, or makes it. doubt says why a new
 // one may be a show the collection already has.
 func (known *catalogue) showFor(named showName) (show *title, doubt string) {
-	if named.TMDB != "" {
-		byID := slices.DeleteFunc(known.index.find(identifierEntry(kindShow, "tmdb", named.TMDB)), func(candidate *title) bool {
-			return !identifiersAgree(candidate.TMDB, candidate.IMDb, named.TMDB, named.IMDb)
-		})
-		if len(byID) > 0 {
-			return byID[0], ""
-		}
-	}
-	if named.IMDb != "" {
-		byID := slices.DeleteFunc(known.index.find(identifierEntry(kindShow, "imdb", named.IMDb)), func(candidate *title) bool {
-			return !identifiersAgree(candidate.TMDB, candidate.IMDb, named.TMDB, named.IMDb)
-		})
-		if len(byID) > 0 {
-			return byID[0], ""
-		}
-	}
 	// A show with a year and one without never match, and of two without a
 	// year neither is taken for the other: only one may fit.
 	sameName := known.index.find(showNameEntry(named.Name))

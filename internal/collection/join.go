@@ -43,8 +43,9 @@ func (known *catalogue) filmPartners(film *title) []*title {
 	})
 }
 
-// showPartners are the shows one matches: by identifier, or by name when both
-// are of one year, or neither has one and no third show fits.
+// showPartners are the shows one matches: by name and year (or when neither
+// has a year and no third show fits) with agreeing identifiers. An identifier
+// alone never joins shows of different names or years.
 func (known *catalogue) showPartners(show *title) []*title {
 	sameName := known.index.find(showNameEntry(show.Name))
 	undated := 0
@@ -54,18 +55,8 @@ func (known *catalogue) showPartners(show *title) []*title {
 		}
 	}
 	var partners []*title
-	if show.TMDB != "" {
-		partners = known.index.find(identifierEntry(kindShow, "tmdb", show.TMDB))
-	}
-	if show.IMDb != "" {
-		for _, other := range known.index.find(identifierEntry(kindShow, "imdb", show.IMDb)) {
-			if !slices.Contains(partners, other) {
-				partners = append(partners, other)
-			}
-		}
-	}
 	for _, other := range sameName {
-		if other.NameKey == show.NameKey && (show.Year != 0 || undated == 2) && !slices.Contains(partners, other) {
+		if other.NameKey == show.NameKey && (show.Year != 0 || undated == 2) {
 			partners = append(partners, other)
 		}
 	}
@@ -115,25 +106,64 @@ func (known *catalogue) notJoined() []string {
 	}
 	held(kindShow, known.showPartners)
 	held(kindFilm, known.filmPartners)
-	films := known.live(kindFilm)
-	for i, first := range films {
-		if first.Hidden || (first.TMDB == "" && first.IMDb == "") {
+	lines = append(lines, known.sharedIDDifferentNames(kindShow, "folder's")...)
+	lines = append(lines, known.sharedIDDifferentNames(kindFilm, "file's")...)
+	return lines
+}
+
+// sharedIDDifferentNames reports listed films or shows that share an identifier
+// while having different names or years, grouping by identifier so the check
+// stays linear in the number of titles with IDs.
+func (known *catalogue) sharedIDDifferentNames(kind, where string) []string {
+	byID := map[string][]*title{}
+	for _, candidate := range known.live(kind) {
+		if candidate.Hidden {
 			continue
 		}
-		for _, second := range films[i+1:] {
-			if second.Hidden || first.Label != second.Label || first.NameKey == second.NameKey || !sharesIdentifier(first, second) || !titlesAgree(first, second) {
-				continue
-			}
-			var shared []string
-			if first.TMDB != "" && first.TMDB == second.TMDB {
-				shared = append(shared, "tmdb-"+first.TMDB)
-			}
-			if first.IMDb != "" && first.IMDb == second.IMDb {
-				shared = append(shared, "imdb-"+first.IMDb)
-			}
-			lines = append(lines, fmt.Sprintf("Not joined: %s (%s) and %s (%s) share identifier %s, but have different names or years. Both stay listed; check the identifier in each file's name.",
-				first.ID, filmLabel(first), second.ID, filmLabel(second), strings.Join(shared, ", ")))
+		if candidate.TMDB != "" {
+			key := "tmdb-" + candidate.TMDB
+			byID[key] = append(byID[key], candidate)
 		}
+		if candidate.IMDb != "" {
+			key := "imdb-" + candidate.IMDb
+			byID[key] = append(byID[key], candidate)
+		}
+	}
+	type pair struct{ first, second *title }
+	var pairs []pair
+	seen := map[[2]string]bool{}
+	keys := make([]string, 0, len(byID))
+	for key := range byID {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		group := byID[key]
+		for i, first := range group {
+			for _, second := range group[i+1:] {
+				if first.Label != second.Label || first.NameKey == second.NameKey || !titlesAgree(first, second) {
+					continue
+				}
+				idPair := [2]string{first.ID, second.ID}
+				if seen[idPair] {
+					continue
+				}
+				seen[idPair] = true
+				pairs = append(pairs, pair{first, second})
+			}
+		}
+	}
+	var lines []string
+	for _, p := range pairs {
+		var shared []string
+		if p.first.TMDB != "" && p.first.TMDB == p.second.TMDB {
+			shared = append(shared, "tmdb-"+p.first.TMDB)
+		}
+		if p.first.IMDb != "" && p.first.IMDb == p.second.IMDb {
+			shared = append(shared, "imdb-"+p.first.IMDb)
+		}
+		lines = append(lines, fmt.Sprintf("Not joined: %s (%s) and %s (%s) share identifier %s, but have different names or years. Both stay listed; check the identifier in each %s name.",
+			p.first.ID, filmLabel(p.first), p.second.ID, filmLabel(p.second), strings.Join(shared, ", "), where))
 	}
 	return lines
 }

@@ -141,12 +141,20 @@ func newIDRig(t *testing.T) *idRig {
 		case "/image/p11.png":
 			writer.Write(rig.poster11)
 		case "/image/p22.png":
+			if rig.poster22 == nil {
+				http.NotFound(writer, request)
+				return
+			}
 			writer.Write(rig.poster22)
 		case "/image/p33.png":
 			writer.Write(rig.poster33)
 		case "/backdrop/w11.png":
 			writer.Write(rig.wide11)
 		case "/backdrop/w22.png":
+			if rig.wide22 == nil {
+				http.NotFound(writer, request)
+				return
+			}
 			writer.Write(rig.wide22)
 		case "/backdrop/w33.png":
 			writer.Write(rig.wide33)
@@ -591,4 +599,270 @@ func TestConflictingIDsKeepCurrentMatchAndReportNotice(t *testing.T) {
 	if !strings.Contains(rig.report(), "point to different TMDB records") {
 		t.Errorf("scan report missing show conflict notice:\n%s", rig.report())
 	}
+}
+
+func TestSameKindAndYearlessIDChangesKeepTitleAndHistory(t *testing.T) {
+	t.Run("same kind tmdb change", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001) {tmdb-11}.mkv", syntheticVideo("same-kind-tmdb"))
+		rig.scan()
+		filmID := rig.itemForFile("Harbour Lantern (2001) {tmdb-11}.mkv")
+		profileID := rig.seedPlace(filmID)
+		rig.drain()
+
+		rig.rename("Harbour Lantern (2001) {tmdb-11}.mkv", "Harbour Lantern (2001) {tmdb-22}.mkv")
+		rig.scan()
+		if got := rig.itemForFile("Harbour Lantern (2001) {tmdb-22}.mkv"); got != filmID {
+			t.Fatalf("renaming tmdb-11 to tmdb-22 changed title id from %s to %s", filmID, got)
+		}
+		rig.drain()
+		pid, desc, fail, _ := rig.enrichment(filmID)
+		if pid == nil || *pid != 22 || desc != "TMDB 22 facts." || fail != "" {
+			t.Fatalf("after tmdb change = (%v, %q, %q), want (22, TMDB 22 facts., '')", pid, desc, fail)
+		}
+		if pos := rig.placePosition(profileID, filmID); pos != 123456 {
+			t.Fatalf("watch history position = %d, want 123456", pos)
+		}
+	})
+
+	t.Run("yearless film tmdb change", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Lantern {tmdb-11}.mkv", syntheticVideo("yearless-tmdb"))
+		rig.scan()
+		filmID := rig.itemForFile("Lantern {tmdb-11}.mkv")
+		profileID := rig.seedPlace(filmID)
+		rig.drain()
+
+		rig.rename("Lantern {tmdb-11}.mkv", "Lantern {tmdb-22}.mkv")
+		rig.scan()
+		if got := rig.itemForFile("Lantern {tmdb-22}.mkv"); got != filmID {
+			t.Fatalf("renaming yearless film tmdb-11 to tmdb-22 changed title id from %s to %s", filmID, got)
+		}
+		rig.drain()
+		pid, desc, fail, _ := rig.enrichment(filmID)
+		if pid == nil || *pid != 22 || desc != "TMDB 22 facts." || fail != "" {
+			t.Fatalf("after yearless tmdb change = (%v, %q, %q), want (22, TMDB 22 facts., '')", pid, desc, fail)
+		}
+		if pos := rig.placePosition(profileID, filmID); pos != 123456 {
+			t.Fatalf("watch history position = %d, want 123456", pos)
+		}
+	})
+}
+
+func TestMistypedIDsNeverFileOrMergeDifferentFilmsOrShows(t *testing.T) {
+	t.Run("new film with mistyped id stays separate and reports", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001) {tmdb-22}.mkv", syntheticVideo("mistype-new-a"))
+		rig.scan()
+		firstID := rig.itemForFile("Harbour Lantern (2001) {tmdb-22}.mkv")
+
+		rig.put("Glass Quay (2001) {tmdb-22}.mkv", syntheticVideo("mistype-new-b"))
+		rig.scan()
+		secondID := rig.itemForFile("Glass Quay (2001) {tmdb-22}.mkv")
+		if firstID == secondID {
+			t.Fatalf("new file with mistyped ID was filed under existing film %s", firstID)
+		}
+		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-22, but have different names or years") {
+			t.Errorf("scan report missing shared-ID notice:\n%s", report)
+		}
+	})
+
+	t.Run("replacement with mistyped id keeps original title and history", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001) {tmdb-22}.mkv", syntheticVideo("mistype-rep-a"))
+		rig.put("Glass Quay (2001).mkv", syntheticVideo("mistype-rep-b"))
+		rig.scan()
+		harbourID := rig.itemForFile("Harbour Lantern (2001) {tmdb-22}.mkv")
+		glassID := rig.itemForFile("Glass Quay (2001).mkv")
+		profileID := rig.seedPlace(glassID)
+
+		if err := os.Remove(filepath.Join(rig.filmsDir, "Glass Quay (2001).mkv")); err != nil {
+			t.Fatal(err)
+		}
+		rig.put("Glass Quay (2001) {tmdb-22}.mkv", syntheticVideo("mistype-rep-b-new"))
+		rig.scan()
+		if got := rig.itemForFile("Glass Quay (2001) {tmdb-22}.mkv"); got != glassID || got == harbourID {
+			t.Fatalf("replacement got title %s, want Glass Quay %s (not Harbour %s)", got, glassID, harbourID)
+		}
+		if pos := rig.placePosition(profileID, glassID); pos != 123456 {
+			t.Fatalf("watch history position = %d, want 123456", pos)
+		}
+		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-22, but have different names or years") {
+			t.Errorf("scan report missing shared-ID notice:\n%s", report)
+		}
+	})
+
+	t.Run("split version given another films id becomes its own title", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001)/Harbour Lantern (2001).mkv", syntheticVideo("split-a"))
+		rig.put("Harbour Lantern (2001)/Harbour Lantern (2001).720p.mkv", syntheticVideo("split-b"))
+		rig.put("Glass Quay (2001) {tmdb-22}.mkv", syntheticVideo("split-glass"))
+		rig.scan()
+		harbourID := rig.itemForFile("Harbour Lantern (2001)/Harbour Lantern (2001).mkv")
+		glassID := rig.itemForFile("Glass Quay (2001) {tmdb-22}.mkv")
+
+		rig.rename("Harbour Lantern (2001)/Harbour Lantern (2001).mkv", "Harbour Lantern (2001)/Harbour Lantern (2001) {tmdb-11}.mkv")
+		rig.rename("Harbour Lantern (2001)/Harbour Lantern (2001).720p.mkv", "Harbour Lantern (2001)/Harbour Lantern (2001) {tmdb-22}.720p.mkv")
+		rig.scan()
+		splitID := rig.itemForFile("Harbour Lantern (2001)/Harbour Lantern (2001) {tmdb-22}.720p.mkv")
+		if splitID == harbourID || splitID == glassID {
+			t.Fatalf("split version got title %s, want new title separate from Harbour %s and Glass %s", splitID, harbourID, glassID)
+		}
+		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-22, but have different names or years") {
+			t.Errorf("scan report missing shared-ID notice:\n%s", report)
+		}
+	})
+
+	t.Run("shows sharing imdb or tmdb folder id never merge or co-file episodes", func(t *testing.T) {
+		rig := newIDRig(t)
+		epA := "Beacon Cove (2012) [imdbid-tt0000300]/Season 01/Beacon Cove S01E01.mkv"
+		epB := "Other Harbour (2014) [imdbid-tt0000300]/Season 01/Other Harbour S01E01.mkv"
+		rig.put(epA, syntheticVideo("show-imdb-a"))
+		rig.put(epB, syntheticVideo("show-imdb-b"))
+		rig.scan()
+		rig.scan()
+		epAID := rig.itemForFile(epA)
+		epBID := rig.itemForFile(epB)
+		if epAID == epBID {
+			t.Fatalf("episodes from different shows with shared IMDb ID were merged into %s", epAID)
+		}
+		if report := rig.report(); !strings.Contains(report, "share identifier imdb-tt0000300, but have different names or years") {
+			t.Errorf("scan report missing show shared-IMDb notice:\n%s", report)
+		}
+
+		epC := "North Bay (2015) {tmdb-200}/Season 01/North Bay S01E01.mkv"
+		epD := "South Bay (2017) {tmdb-200}/Season 01/South Bay S01E01.mkv"
+		rig.put(epC, syntheticVideo("show-tmdb-c"))
+		rig.scan()
+		rig.put(epD, syntheticVideo("show-tmdb-d"))
+		rig.scan()
+		if rig.itemForFile(epC) == rig.itemForFile(epD) {
+			t.Fatalf("episodes from different shows with shared TMDB ID were merged")
+		}
+		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-200, but have different names or years") {
+			t.Errorf("scan report missing show shared-TMDB notice:\n%s", report)
+		}
+	})
+}
+
+func TestFolderAndFileConflictsAndConflictedRefreshAndNotices(t *testing.T) {
+	t.Run("folder tmdb and file imdb conflict detected and cleared immediately on scan", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("North Pier (2001) {tmdb-22}/North Pier (2001).mkv", syntheticVideo("folder-file-conflict"))
+		rig.scan()
+		filmID := rig.itemForFile("North Pier (2001) {tmdb-22}/North Pier (2001).mkv")
+		rig.drain()
+
+		rig.rename("North Pier (2001) {tmdb-22}/North Pier (2001).mkv", "North Pier (2001) {tmdb-22}/North Pier (2001) {imdb-tt0000033}.mkv")
+		rig.scan()
+		rig.drain()
+		pid, _, fail, _ := rig.enrichment(filmID)
+		if pid == nil || *pid != 22 || fail != failureConflictingIDs {
+			t.Fatalf("folder+file conflict = (%v, %q), want (22, %s)", pid, fail, failureConflictingIDs)
+		}
+		if report := rig.report(); !strings.Contains(report, "point to different TMDB records") {
+			t.Errorf("scan report missing folder+file conflict notice:\n%s", report)
+		}
+
+		// Removing the conflicting ID clears the notice immediately on scan before enrichment runs.
+		rig.rename("North Pier (2001) {tmdb-22}/North Pier (2001) {imdb-tt0000033}.mkv", "North Pier (2001) {tmdb-22}/North Pier (2001).mkv")
+		rig.scan()
+		if report := rig.report(); strings.Contains(report, "point to different TMDB records") {
+			t.Errorf("stale conflict notice persisted after scan before enricher ran:\n%s", report)
+		}
+	})
+
+	t.Run("show with two folders naming different ids is reported", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Beacon Cove (2012)/Season 01/Beacon Cove S01E01.mkv", syntheticVideo("show-two-f1"))
+		rig.put("Beacon Cove (2012)/Season 01/Beacon Cove S01E02.mkv", syntheticVideo("show-two-f2"))
+		rig.scan()
+		rig.rename("Beacon Cove (2012)/Season 01/Beacon Cove S01E01.mkv", "Beacon Cove (2012) {tmdb-100}/Season 01/Beacon Cove S01E01.mkv")
+		rig.rename("Beacon Cove (2012)/Season 01/Beacon Cove S01E02.mkv", "Beacon Cove (2012) {tmdb-200}/Season 01/Beacon Cove S01E02.mkv")
+		rig.scan()
+		if report := rig.report(); !strings.Contains(report, "has folders naming different identifiers (tmdb-100, tmdb-200)") {
+			t.Errorf("scan report missing show folder conflict notice:\n%s", report)
+		}
+	})
+
+	t.Run("conflicted film renews pictures and conflicted show enriches new episodes", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("North Pier (2001) {tmdb-22}.mkv", syntheticVideo("conflicted-refresh"))
+		rig.scan()
+		filmID := rig.itemForFile("North Pier (2001) {tmdb-22}.mkv")
+		rig.drain()
+		firstAt := rig.clock
+
+		rig.rename("North Pier (2001) {tmdb-22}.mkv", "North Pier (2001) {tmdb-22} [imdbid-tt0000033].mkv")
+		rig.scan()
+		rig.drain()
+		rig.clock = rig.clock.Add(35 * 24 * time.Hour)
+		rig.drain()
+
+		var fetchedAt time.Time
+		if err := rig.pool.QueryRow(context.Background(), `SELECT fetched_at FROM title_provider_pictures
+			WHERE item_id = $1::uuid AND kind = 'poster'`, filmID).Scan(&fetchedAt); err != nil {
+			t.Fatal(err)
+		}
+		if !fetchedAt.After(firstAt) {
+			t.Errorf("conflicted film poster was not renewed: fetchedAt=%v firstAt=%v", fetchedAt, firstAt)
+		}
+		if _, _, fail, _ := rig.enrichment(filmID); fail != failureConflictingIDs {
+			t.Errorf("conflicted film lost its conflict notice after renewal: %q", fail)
+		}
+
+		// Conflicted show continues enriching newly added episodes from its kept match.
+		ep1 := "Beacon Cove (2012) {tmdb-200}/Season 01/Beacon Cove S01E01.mkv"
+		rig.put(ep1, syntheticVideo("conflicted-show-ep1"))
+		rig.scan()
+		rig.drain()
+		rig.rename("Beacon Cove (2012) {tmdb-200}", "Beacon Cove (2012) {tmdb-200} [imdbid-tt0000300]")
+		rig.scan()
+		rig.drain()
+		ep2 := "Beacon Cove (2012) {tmdb-200} [imdbid-tt0000300]/Season 01/Beacon Cove S01E02.mkv"
+		rig.put(ep2, syntheticVideo("conflicted-show-ep2"))
+		rig.scan()
+		rig.drain()
+		ep2ID := rig.itemForFile(ep2)
+		ep2PID, ep2Desc, ep2Fail, ep2Still := rig.enrichment(ep2ID)
+		if ep2PID == nil || *ep2PID != 2002 || ep2Desc != "Ep2 200." || ep2Still == "" || ep2Fail != failureConflictingIDs {
+			t.Fatalf("new episode of conflicted show = (%v, %q, %q, %q), want (2002, Ep2 200., %s, non-empty still)",
+				ep2PID, ep2Desc, ep2Fail, ep2Still, failureConflictingIDs)
+		}
+	})
+
+	t.Run("partial unknown id names only the failing id", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Glass Quay (2001) {tmdb-22} [imdbid-tt9999999].mkv", syntheticVideo("partial-unknown"))
+		rig.scan()
+		rig.drain()
+		report := rig.report()
+		if !strings.Contains(report, "TMDB does not know imdb-tt9999999;") {
+			t.Errorf("scan report should name only imdb-tt9999999:\n%s", report)
+		}
+	})
+
+	t.Run("missing picture on new record drops old records picture", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001).mkv", syntheticVideo("drop-old-pic"))
+		rig.scan()
+		filmID := rig.itemForFile("Harbour Lantern (2001).mkv")
+		rig.drain()
+		pics11 := rig.pictureKeys(filmID)
+		if pics11["poster"] == "" || pics11["wide"] == "" {
+			t.Fatalf("expected initial pictures: %v", pics11)
+		}
+
+		// Point the film at record 22 whose images are missing (404).
+		rig.poster22 = nil
+		rig.wide22 = nil
+		rig.rename("Harbour Lantern (2001).mkv", "Harbour Lantern (2001) {tmdb-22}.mkv")
+		rig.scan()
+		rig.drain()
+		if got := rig.pictureKeys(filmID); len(got) != 0 {
+			t.Fatalf("expected old record pictures to be dropped when new record images are unavailable, got %v", got)
+		}
+		rig.wantGone(pics11["poster"])
+		rig.wantGone(pics11["wide"])
+	})
 }

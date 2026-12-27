@@ -36,6 +36,15 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 		changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
 		changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
 		changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering)
+	if err != nil {
+		return err
+	}
+	// Clear stale ID notices immediately when the title's IDs change, even before enrichment runs.
+	if changed.stored != nil && (changed.stored.TMDB != changed.TMDB || changed.stored.IMDb != changed.IMDb) {
+		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET last_failure = NULL
+			WHERE item_id = $1::uuid AND (last_failure = $2 OR last_failure = $3 OR last_failure LIKE $3 || ':%')`,
+			changed.ID, failureConflictingIDs, failureUnknownID)
+	}
 	return err
 }
 

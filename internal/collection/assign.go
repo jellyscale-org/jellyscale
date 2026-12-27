@@ -31,7 +31,7 @@ func (known *catalogue) filmByIdentifier(read reading) *title {
 }
 
 // filmTargetByIdentifier is the one film other than exclude that the video's
-// identifier names, of its label and with agreeing identifiers.
+// identifier names, with the same name, year and label and agreeing identifiers.
 func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *title {
 	var entries []string
 	if read.TMDB != "" {
@@ -40,8 +40,10 @@ func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *ti
 	if read.IMDb != "" {
 		entries = append(entries, identifierEntry(kindFilm, "imdb", read.IMDb))
 	}
+	readKey := read.key()
 	named := slices.DeleteFunc(known.index.find(entries...), func(candidate *title) bool {
-		return candidate == exclude || candidate.Label != read.Label || !identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb)
+		return candidate == exclude || candidate.Label != read.Label || candidate.NameKey != readKey ||
+			!identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb)
 	})
 	if len(named) != 1 {
 		return nil
