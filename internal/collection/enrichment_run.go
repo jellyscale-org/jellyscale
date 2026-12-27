@@ -305,12 +305,16 @@ func (enricher *Enricher) observeSharedState(ctx context.Context) {
 }
 
 func (enricher *Enricher) providerCooldown(ctx context.Context) (time.Time, string, error) {
-	if enricher.Pool == nil {
+	return readProviderCooldown(ctx, enricher.Pool)
+}
+
+func readProviderCooldown(ctx context.Context, pool *pgxpool.Pool) (time.Time, string, error) {
+	if pool == nil {
 		return time.Time{}, "", nil
 	}
 	var until *time.Time
 	var reason *string
-	err := enricher.Pool.QueryRow(ctx, `SELECT cooldown_until, last_failure FROM enrichment_provider
+	err := pool.QueryRow(ctx, `SELECT cooldown_until, last_failure FROM enrichment_provider
 		WHERE provider = 'tmdb'`).Scan(&until, &reason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, "", nil
@@ -371,8 +375,11 @@ func (enricher *Enricher) runOnceLocked(ctx context.Context) (bool, error) {
 }
 
 func (enricher *Enricher) sharedReserve(ctx context.Context) error {
-	now := enricher.now()
-	tx, err := enricher.Pool.Begin(ctx)
+	return reserveProviderSlot(ctx, enricher.Pool, enricher.now(), enricher.MinInterval, 0)
+}
+
+func reserveProviderSlot(ctx context.Context, pool *pgxpool.Pool, now time.Time, minInterval, maxWait time.Duration) error {
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -390,14 +397,17 @@ func (enricher *Enricher) sharedReserve(ctx context.Context) error {
 	if next != nil && next.After(at) {
 		at = *next
 	}
+	delay := at.Sub(now)
+	if maxWait > 0 && delay > maxWait {
+		return &providerError{reason: failureRateLimited, retryAfter: delay}
+	}
 	if _, err := tx.Exec(ctx, `UPDATE enrichment_provider SET next_request_at = $1, updated_at = $2
-		WHERE provider = 'tmdb'`, at.Add(enricher.MinInterval), now); err != nil {
+		WHERE provider = 'tmdb'`, at.Add(minInterval), now); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	delay := at.Sub(now)
 	if delay <= 0 {
 		return nil
 	}
@@ -605,7 +615,11 @@ func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err 
 }
 
 func (enricher *Enricher) setProviderCooldown(ctx context.Context, reason string, until, now time.Time) error {
-	_, err := enricher.Pool.Exec(ctx, `INSERT INTO enrichment_provider
+	return writeProviderCooldown(ctx, enricher.Pool, reason, until, now)
+}
+
+func writeProviderCooldown(ctx context.Context, pool *pgxpool.Pool, reason string, until, now time.Time) error {
+	_, err := pool.Exec(ctx, `INSERT INTO enrichment_provider
 			(provider, cooldown_until, last_failure, updated_at)
 		VALUES ('tmdb', $1, $2, $3)
 		ON CONFLICT (provider) DO UPDATE SET

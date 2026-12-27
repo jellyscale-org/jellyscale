@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
@@ -56,6 +57,9 @@ type Dependencies struct {
 	SendProgress time.Duration
 	// Posters bound the posters stream sends.
 	Posters *PosterLimits
+	// Match reads a title's stored match state, fetches ordered provider
+	// suggestions, and serves signed suggestion posters for api.
+	Match *collection.MatchService
 	// LinkLookupWait is how long a link not yet accepted by this replica waits
 	// for a lookup slot before answering too-busy (default 10s).
 	LinkLookupWait time.Duration
