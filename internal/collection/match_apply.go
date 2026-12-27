@@ -36,14 +36,45 @@ type FileID struct {
 
 // storedFileID caches what a title's file/folder-name IDs resolve to so
 // getTitleMatch never calls TMDB. Failed transient lookups are never cached as
-// resolved (Resolved=false or NULL row), so the worker retries them cleanly.
+// resolved; instead RetryCount and RetryAfter record a backoff window so the
+// worker retries later without blocking episodes or arming a global cooldown.
 type storedFileID struct {
-	ForTMDBID  string `json:"forTmdbId,omitempty"`
-	ForIMDbID  string `json:"forImdbId,omitempty"`
-	Resolved   bool   `json:"resolved"`
-	ProviderID string `json:"providerId,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Year       *int   `json:"year,omitempty"`
+	ForTMDBID  string     `json:"forTmdbId,omitempty"`
+	ForIMDbID  string     `json:"forImdbId,omitempty"`
+	Resolved   bool       `json:"resolved"`
+	Conflict   bool       `json:"conflict,omitempty"`
+	ProviderID string     `json:"providerId,omitempty"`
+	Title      string     `json:"title,omitempty"`
+	Year       *int       `json:"year,omitempty"`
+	RetryCount int        `json:"retryCount,omitempty"`
+	RetryAfter *time.Time `json:"retryAfter,omitempty"`
+}
+
+var fileIDBackoffSteps = []time.Duration{
+	5 * time.Minute,
+	15 * time.Minute,
+	1 * time.Hour,
+	6 * time.Hour,
+	24 * time.Hour,
+}
+
+func fileIDLookupBackoff(prev *storedFileID, fileTMDB, fileIMDb string, now time.Time) *storedFileID {
+	count := 0
+	if prev != nil && !prev.Resolved && prev.ForTMDBID == fileTMDB && prev.ForIMDbID == fileIMDb {
+		count = prev.RetryCount
+	}
+	step := count
+	if step >= len(fileIDBackoffSteps) {
+		step = len(fileIDBackoffSteps) - 1
+	}
+	next := now.Add(fileIDBackoffSteps[step])
+	return &storedFileID{
+		ForTMDBID:  fileTMDB,
+		ForIMDbID:  fileIMDb,
+		Resolved:   false,
+		RetryCount: count + 1,
+		RetryAfter: &next,
+	}
 }
 
 func marshalFileID(info *storedFileID) (*string, error) {
@@ -69,17 +100,20 @@ func unmarshalFileID(raw *string) *storedFileID {
 	return &info
 }
 
-// fileIDNeedsLookup reports whether cached file-ID metadata is missing,
-// unresolved, or belongs to different file/folder IDs than currently stored.
-// This predicate matches the SQL check in Enricher.nextDue.
-func fileIDNeedsLookup(cached *storedFileID, fileTMDB, fileIMDb string) bool {
+// fileIDNeedsLookup reports whether cached file-ID metadata is missing, belongs
+// to different file/folder IDs than currently stored, or is unresolved with its
+// backoff elapsed. This predicate matches the SQL check in Enricher.nextDue.
+func fileIDNeedsLookup(cached *storedFileID, fileTMDB, fileIMDb string, now time.Time) bool {
 	if fileTMDB == "" && fileIMDb == "" {
 		return false
 	}
-	if cached == nil || !cached.Resolved {
+	if cached == nil || cached.ForTMDBID != fileTMDB || cached.ForIMDbID != fileIMDb {
 		return true
 	}
-	return cached.ForTMDBID != fileTMDB || cached.ForIMDbID != fileIMDb
+	if cached.Resolved {
+		return false
+	}
+	return cached.RetryAfter == nil || !cached.RetryAfter.After(now)
 }
 
 func fileIDFromResult(fileTMDB, fileIMDb string, result providerResult) *storedFileID {
@@ -90,6 +124,7 @@ func fileIDFromResult(fileTMDB, fileIMDb string, result providerResult) *storedF
 		ForTMDBID: fileTMDB,
 		ForIMDbID: fileIMDb,
 		Resolved:  true,
+		Conflict:  result.Conflict,
 	}
 	if !result.NoMatch && !result.Conflict {
 		if result.ProviderID != nil && *result.ProviderID > 0 {
@@ -120,7 +155,7 @@ func fileIDForResponse(chosenByHand bool, chosenOrCurrentID *int64, fileTMDB, fi
 		out.Title = cached.Title
 		out.Year = cached.Year
 		if chosenByHand {
-			out.Clashes = out.ProviderID == "" || chosenIDStr == "" || out.ProviderID != chosenIDStr
+			out.Clashes = cached.Conflict || out.ProviderID == "" || chosenIDStr == "" || out.ProviderID != chosenIDStr
 		}
 		return out
 	}
@@ -177,8 +212,9 @@ func resolveFileID(ctx context.Context, client *tmdbClient, isShow bool, fileTMD
 			ForTMDBID: fileTMDB,
 			ForIMDbID: fileIMDb,
 			Resolved:  true,
+			Conflict:  true,
 		}
-		// Best-effort lookup of the TMDB record when both IDs disagree.
+		// Best-effort lookup of whichever identifier resolves when both IDs disagree or one is unknown.
 		if id, ok := parseTMDBID(fileTMDB); ok {
 			if other, otherErr := byID(ctx, id); otherErr == nil && !other.NoMatch {
 				if other.ProviderID != nil {
@@ -188,6 +224,21 @@ func resolveFileID(ctx context.Context, client *tmdbClient, isShow bool, fileTMD
 					info.Title = *other.Facts.Title
 				}
 				info.Year = other.Facts.Year
+			}
+		}
+		if info.ProviderID == "" && fileIMDb != "" {
+			if imdbID, ok := validIMDbID(fileIMDb); ok {
+				if id, found, findErr := client.findByIMDb(ctx, imdbID, isShow); findErr == nil && found {
+					if other, otherErr := byID(ctx, id); otherErr == nil && !other.NoMatch {
+						if other.ProviderID != nil {
+							info.ProviderID = strconv.FormatInt(*other.ProviderID, 10)
+						}
+						if other.Facts.Title != nil {
+							info.Title = *other.Facts.Title
+						}
+						info.Year = other.Facts.Year
+					}
+				}
 			}
 		}
 		return info, nil

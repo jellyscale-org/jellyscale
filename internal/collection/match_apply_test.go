@@ -84,6 +84,12 @@ func TestResolveFileIDAndResponseProjection(t *testing.T) {
 				"title":        "Right Coast",
 				"release_date": "2001-09-12",
 			})
+		case "/3/movie/333":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           333,
+				"title":        "Third Harbour",
+				"release_date": "2005-11-20",
+			})
 		case "/3/movie/111":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":           111,
@@ -98,9 +104,13 @@ func TestResolveFileIDAndResponseProjection(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"movie_results": []map[string]any{{"id": 222}},
 			})
+		case "/3/find/tt0000333":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"movie_results": []map[string]any{{"id": 333}},
+			})
 		case "/3/movie/500":
 			w.WriteHeader(http.StatusInternalServerError)
-		case "/3/movie/404":
+		case "/3/movie/404", "/3/movie/999999":
 			w.WriteHeader(http.StatusNotFound)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -176,17 +186,63 @@ func TestResolveFileIDAndResponseProjection(t *testing.T) {
 		t.Fatalf("unknown ID chosenByHand projection = %+v, want clashes=true", got)
 	}
 
-	// fileIDNeedsLookup checks match unified SQL predicate.
-	if fileIDNeedsLookup(info111, "111", "") {
+	// Disagreeing TMDB + IMDb IDs: picking the TMDB record still reports clashes=true.
+	conflictBoth, err := resolveFileID(context.Background(), client, false, "222", "tt0000333", known222, nil)
+	if err != nil || conflictBoth == nil || !conflictBoth.Resolved || !conflictBoth.Conflict || conflictBoth.ProviderID != "222" || conflictBoth.Title != "Right Coast" {
+		t.Fatalf("conflict {tmdb-222}{imdb-tt0000333} = (%+v, %v)", conflictBoth, err)
+	}
+	if got := fileIDForResponse(false, &id222, "222", "tt0000333", conflictBoth, Facts{}); got == nil || got.Clashes || got.ProviderID != "222" {
+		t.Fatalf("pre-pick conflict both = %+v, want clashes=false with providerId=222", got)
+	}
+	if got := fileIDForResponse(true, &id222, "222", "tt0000333", conflictBoth, Facts{}); got == nil || !got.Clashes || got.ProviderID != "222" {
+		t.Fatalf("post-pick conflict both (picked 222) = %+v, want clashes=true with providerId=222", got)
+	}
+
+	// One unknown ID + one resolving ID: populates resolved target while keeping clashes=true after pick.
+	id333 := int64(333)
+	conflictOneUnknown, err := resolveFileID(context.Background(), client, false, "999999", "tt0000333", nil, nil)
+	if err != nil || conflictOneUnknown == nil || !conflictOneUnknown.Resolved || !conflictOneUnknown.Conflict || conflictOneUnknown.ProviderID != "333" || conflictOneUnknown.Title != "Third Harbour" || conflictOneUnknown.Year == nil || *conflictOneUnknown.Year != 2005 {
+		t.Fatalf("conflict {tmdb-999999}{imdb-tt0000333} = (%+v, %v)", conflictOneUnknown, err)
+	}
+	if got := fileIDForResponse(false, &id333, "999999", "tt0000333", conflictOneUnknown, Facts{}); got == nil || got.Clashes || got.ProviderID != "333" || got.Title != "Third Harbour" {
+		t.Fatalf("pre-pick conflict one unknown = %+v, want clashes=false with Third Harbour", got)
+	}
+	if got := fileIDForResponse(true, &id333, "999999", "tt0000333", conflictOneUnknown, Facts{}); got == nil || !got.Clashes || got.ProviderID != "333" || got.Title != "Third Harbour" {
+		t.Fatalf("post-pick conflict one unknown (picked 333) = %+v, want clashes=true with Third Harbour", got)
+	}
+
+	// fileIDNeedsLookup checks match unified SQL predicate, including backoff windows.
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	if fileIDNeedsLookup(info111, "111", "", now) {
 		t.Errorf("resolved matching cache should not need lookup")
 	}
-	if !fileIDNeedsLookup(info111, "333", "") {
+	if !fileIDNeedsLookup(info111, "333", "", now) {
 		t.Errorf("stale cache should need lookup")
 	}
-	if !fileIDNeedsLookup(&storedFileID{ForTMDBID: "111", Resolved: false}, "111", "") {
-		t.Errorf("unresolved cache should need lookup")
+	if !fileIDNeedsLookup(&storedFileID{ForTMDBID: "111", Resolved: false}, "111", "", now) {
+		t.Errorf("unresolved cache without backoff should need lookup")
 	}
-	if fileIDNeedsLookup(nil, "", "") {
+	if fileIDNeedsLookup(nil, "", "", now) {
 		t.Errorf("empty file IDs should not need lookup")
+	}
+
+	// Backoff progression: 5m -> 15m -> 1h -> 6h -> 24h -> 24h.
+	wantSteps := []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour, 24 * time.Hour}
+	var prev *storedFileID
+	for i, step := range wantSteps {
+		next := fileIDLookupBackoff(prev, "", "tt0000111", now)
+		if next.Resolved || next.RetryCount != i+1 || next.RetryAfter == nil || !next.RetryAfter.Equal(now.Add(step)) {
+			t.Fatalf("step %d backoff = %+v, want count=%d retryAfter=%v", i, next, i+1, now.Add(step))
+		}
+		if fileIDNeedsLookup(next, "", "tt0000111", now.Add(step-time.Second)) {
+			t.Fatalf("step %d should skip during backoff window", i)
+		}
+		if !fileIDNeedsLookup(next, "", "tt0000111", now.Add(step)) {
+			t.Fatalf("step %d should retry once backoff elapses", i)
+		}
+		if !fileIDNeedsLookup(next, "", "tt0000222", now.Add(time.Second)) {
+			t.Fatalf("step %d should retry immediately when file ID changes", i)
+		}
+		prev = next
 	}
 }

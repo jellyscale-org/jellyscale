@@ -410,7 +410,7 @@
         "properties": {
           "tmdbId": {"type": "string", "description": "Explicit TMDB id named in the file or folder, omitted when absent."},
           "imdbId": {"type": "string", "description": "Explicit IMDb id named in the file or folder, omitted when absent."},
-          "providerId": {"type": "string", "description": "TMDB record id that the file or folder id resolves to, omitted when unavailable or unknown."},
+          "providerId": {"type": "string", "description": "TMDB record id that the file or folder id resolves to, omitted when unavailable or unknown. An absent providerId means the target record is not known yet or does not exist, so clients should not treat absence alone as a clash."},
           "title": {"type": "string", "description": "Title of the record the file or folder id points to, omitted when lookup is unavailable or unknown."},
           "year": {"type": "integer", "description": "Release or first-air year of the record the file or folder id points to, omitted when lookup is unavailable or unknown."},
           "clashes": {"type": "boolean", "description": "True when chosenByHand is true and the file or folder id disagrees with the chosen record, conflicts, or could not be resolved."}

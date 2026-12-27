@@ -463,12 +463,15 @@ const localFingerprintSQL = `CASE
 	'UTF8')), 'hex')
 END`
 
-func fileIDStaleSQL(tmdbCol, imdbCol, jsonCol string) string {
+func fileIDStaleSQL(tmdbCol, imdbCol, jsonCol, nowParam string) string {
 	return `( (` + tmdbCol + ` <> '' OR ` + imdbCol + ` <> '') AND (
 		` + jsonCol + ` IS NULL
-		OR COALESCE((` + jsonCol + `->>'resolved')::boolean, false) = false
 		OR COALESCE(` + jsonCol + `->>'forTmdbId', '') IS DISTINCT FROM ` + tmdbCol + `
 		OR COALESCE(` + jsonCol + `->>'forImdbId', '') IS DISTINCT FROM ` + imdbCol + `
+		OR (
+			COALESCE((` + jsonCol + `->>'resolved')::boolean, false) = false
+			AND (` + jsonCol + `->>'retryAfter' IS NULL OR (` + jsonCol + `->>'retryAfter')::timestamptz <= ` + nowParam + `)
+		)
 	) )`
 }
 
@@ -541,13 +544,13 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 						OR facts IS NULL
 						OR (manual_name IS NOT NULL AND name IS DISTINCT FROM manual_name)
 						OR (manual_name IS NOT NULL AND year IS DISTINCT FROM manual_year)))
-				OR (kind = 'film' AND chosen_by_hand AND `+fileIDStaleSQL("tmdb_id", "imdb_id", "clash_info")+`)
+				OR (kind = 'film' AND chosen_by_hand AND `+fileIDStaleSQL("tmdb_id", "imdb_id", "clash_info", "$1")+`)
 				OR (kind = 'episode' AND show_chosen_by_hand AND COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id) > 0
 					AND (show_provider_id IS DISTINCT FROM COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id)
 						OR show_facts IS NULL
 						OR (show_manual_name IS NOT NULL AND show_name IS DISTINCT FROM show_manual_name)
 						OR (show_manual_name IS NOT NULL AND show_year IS DISTINCT FROM show_manual_year)))
-				OR (kind = 'episode' AND show_chosen_by_hand AND `+fileIDStaleSQL("show_tmdb_id", "show_imdb_id", "show_clash_info")+`)
+				OR (kind = 'episode' AND show_chosen_by_hand AND `+fileIDStaleSQL("show_tmdb_id", "show_imdb_id", "show_clash_info", "$1")+`)
 			))
 		ORDER BY
 			CASE WHEN NOT tried OR retry_at IS NULL THEN 0 ELSE 1 END,
@@ -708,6 +711,28 @@ func (row enrichmentRow) effectiveProviderID() int64 {
 	return 0
 }
 
+// refreshFileIDInfo resolves informational file/folder-name IDs for a manually
+// matched title. Transient lookup errors never fail the refresh, never block
+// show episodes, and never arm global provider cooldown; instead they record a
+// per-title backoff inside clash_info.
+func (enricher *Enricher) refreshFileIDInfo(ctx context.Context, itemID string, isShow bool, tmdbID, imdbID string, prev *storedFileID, known *providerResult, now time.Time) (*storedFileID, error) {
+	if tmdbID == "" && imdbID == "" {
+		return nil, nil
+	}
+	if !fileIDNeedsLookup(prev, tmdbID, imdbID, now) {
+		return prev, nil
+	}
+	info, err := resolveFileID(ctx, enricher.client, isShow, tmdbID, imdbID, known, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		enricher.log().Warn("file identifier lookup failed during manual refresh; backing off", "item_id", itemID, "reason", err.Error())
+		return fileIDLookupBackoff(prev, tmdbID, imdbID, now), nil
+	}
+	return info, nil
+}
+
 // refreshManualFilm refreshes a manually matched film strictly by its chosen
 // provider ID, self-healing overwrites from older binaries and keeping fileId
 // resolution current without looping on matching IDs or transient failures.
@@ -721,14 +746,14 @@ func (enricher *Enricher) refreshManualFilm(ctx context.Context, item dueItem, e
 		(existing.RetryAt != nil && !existing.RetryAt.After(now)) ||
 		(existing.RetryAt == nil && (existing.NextRefreshAt == nil || !existing.NextRefreshAt.After(now)))
 	if !needsRefresh {
-		if fileIDNeedsLookup(existing.FileIDInfo, item.tmdbID, item.imdbID) {
+		if fileIDNeedsLookup(existing.FileIDInfo, item.tmdbID, item.imdbID, now) {
 			var known *providerResult
 			if existing.ProviderID != nil && *existing.ProviderID == chosenID {
 				known = &providerResult{ProviderID: &chosenID, Facts: existing.Facts}
 			}
-			info, err := resolveFileID(ctx, enricher.client, false, item.tmdbID, item.imdbID, known, nil)
+			info, err := enricher.refreshFileIDInfo(ctx, item.id, false, item.tmdbID, item.imdbID, existing.FileIDInfo, known, now)
 			if err != nil {
-				return enricher.handleFailure(ctx, item.id, err)
+				return false, err
 			}
 			if err := enricher.updateFileIDInfo(ctx, item.id, existing.MatchRevision, info, now); err != nil {
 				return false, err
@@ -744,15 +769,12 @@ func (enricher *Enricher) refreshManualFilm(ctx context.Context, item dueItem, e
 	if result.NoMatch {
 		// Keep the administrator's chosen match locked even if the provider no longer returns it.
 		enricher.log().Warn("provider did not return the manually chosen film record; keeping the manual match", "item_id", item.id, "provider_id", chosenID)
-		info, infoErr := resolveFileID(ctx, enricher.client, false, item.tmdbID, item.imdbID, nil, nil)
+		info, infoErr := enricher.refreshFileIDInfo(ctx, item.id, false, item.tmdbID, item.imdbID, existing.FileIDInfo, nil, now)
 		if infoErr != nil {
-			info = nil
+			return false, infoErr
 		}
 		if err := enricher.touchManualRefresh(ctx, item.id, chosenID, existing.MatchRevision, existing.ManualName, existing.ManualYear, info, now); err != nil {
 			return false, err
-		}
-		if infoErr != nil {
-			return enricher.handleFailure(ctx, item.id, infoErr)
 		}
 		enricher.setState(stateEnabled, "")
 		return true, nil
@@ -763,15 +785,12 @@ func (enricher *Enricher) refreshManualFilm(ctx context.Context, item dueItem, e
 		}
 		return enricher.handleFailure(ctx, item.id, err)
 	}
-	info, infoErr := resolveFileID(ctx, enricher.client, false, item.tmdbID, item.imdbID, &result, nil)
+	info, infoErr := enricher.refreshFileIDInfo(ctx, item.id, false, item.tmdbID, item.imdbID, existing.FileIDInfo, &result, now)
 	if infoErr != nil {
-		info = nil
+		return false, infoErr
 	}
 	if err := enricher.persistManualRefresh(ctx, item.id, chosenID, existing.MatchRevision, result.Facts, existing.ManualName, existing.ManualYear, info, now); err != nil {
 		return false, err
-	}
-	if infoErr != nil {
-		return enricher.handleFailure(ctx, item.id, infoErr)
 	}
 	enricher.setState(stateEnabled, "")
 	return true, nil
@@ -886,20 +905,13 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			(row.RetryAt != nil && !row.RetryAt.After(now)) ||
 			(row.RetryAt == nil && (row.NextRefreshAt == nil || !row.NextRefreshAt.After(now)))
 		if !needsRefresh {
-			if fileIDNeedsLookup(row.FileIDInfo, tmdbID, imdbID) {
+			if fileIDNeedsLookup(row.FileIDInfo, tmdbID, imdbID, now) {
 				var known *providerResult
 				if row.ProviderID != nil && *row.ProviderID == chosenID {
 					known = &providerResult{ProviderID: &chosenID, Facts: row.Facts}
 				}
-				info, infoErr := resolveFileID(ctx, enricher.client, true, tmdbID, imdbID, known, nil)
+				info, infoErr := enricher.refreshFileIDInfo(ctx, showID, true, tmdbID, imdbID, row.FileIDInfo, known, now)
 				if infoErr != nil {
-					if ctx.Err() != nil {
-						return providerResult{}, guard, ctx.Err()
-					}
-					var failed *providerError
-					if errors.As(infoErr, &failed) && !failed.local {
-						_, _ = enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now())
-					}
 					return providerResult{}, guard, infoErr
 				}
 				if err := enricher.updateFileIDInfo(ctx, showID, row.MatchRevision, info, now); err != nil {
@@ -929,35 +941,23 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		}
 		if result.NoMatch {
 			enricher.log().Warn("provider did not return the manually chosen show record; keeping the manual match", "item_id", showID, "provider_id", chosenID)
-			info, infoErr := resolveFileID(ctx, enricher.client, true, tmdbID, imdbID, nil, nil)
+			refNow := enricher.now()
+			info, infoErr := enricher.refreshFileIDInfo(ctx, showID, true, tmdbID, imdbID, row.FileIDInfo, nil, refNow)
 			if infoErr != nil {
-				info = nil
-			}
-			if err := enricher.touchManualRefresh(ctx, showID, chosenID, row.MatchRevision, row.ManualName, row.ManualYear, info, enricher.now()); err != nil {
-				return providerResult{}, guard, err
-			}
-			if infoErr != nil {
-				var failed *providerError
-				if errors.As(infoErr, &failed) && !failed.local {
-					_, _ = enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now())
-				}
 				return providerResult{}, guard, infoErr
+			}
+			if err := enricher.touchManualRefresh(ctx, showID, chosenID, row.MatchRevision, row.ManualName, row.ManualYear, info, refNow); err != nil {
+				return providerResult{}, guard, err
 			}
 			return providerResult{Facts: row.Facts, ProviderID: &chosenID}, guard, nil
 		}
-		info, infoErr := resolveFileID(ctx, enricher.client, true, tmdbID, imdbID, &result, nil)
+		refNow := enricher.now()
+		info, infoErr := enricher.refreshFileIDInfo(ctx, showID, true, tmdbID, imdbID, row.FileIDInfo, &result, refNow)
 		if infoErr != nil {
-			info = nil
-		}
-		if err := enricher.persistManualRefresh(ctx, showID, chosenID, row.MatchRevision, result.Facts, row.ManualName, row.ManualYear, info, enricher.now()); err != nil {
-			return providerResult{}, guard, err
-		}
-		if infoErr != nil {
-			var failed *providerError
-			if errors.As(infoErr, &failed) && !failed.local {
-				_, _ = enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now())
-			}
 			return providerResult{}, guard, infoErr
+		}
+		if err := enricher.persistManualRefresh(ctx, showID, chosenID, row.MatchRevision, result.Facts, row.ManualName, row.ManualYear, info, refNow); err != nil {
+			return providerResult{}, guard, err
 		}
 		return result, guard, nil
 	}
@@ -1109,10 +1109,6 @@ func (enricher *Enricher) saveIDNotice(ctx context.Context, itemID, fingerprint 
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint string, now time.Time) error {
-	return enricher.saveNoMatchWithReason(ctx, itemID, fingerprint, now, "", nil, matchGuard{lockItemID: itemID})
 }
 
 func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fingerprint string, now time.Time, reason string, fileIDInfo *storedFileID, guard matchGuard) error {
@@ -1275,8 +1271,8 @@ func (enricher *Enricher) persistManualRefresh(ctx context.Context, itemID strin
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	ok, err := checkMatchGuardTx(ctx, tx, matchGuard{lockItemID: itemID, expectedRevision: expectedRevision, expectChosen: true})
-	if err != nil || !ok {
+	// Match ApplyMatch/ResetMatch lock order: enrichment advisory lock, items FOR UPDATE, then title_enrichment FOR UPDATE.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
 		return err
 	}
 	displayName := ""
@@ -1288,10 +1284,15 @@ func (enricher *Enricher) persistManualRefresh(ctx context.Context, itemID strin
 		displayYear = facts.Year
 	}
 	if displayName != "" {
-		// Lock items row before restoring display columns so concurrent scans stay consistent.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, itemID); err != nil {
 			return err
 		}
+	}
+	ok, err := checkMatchGuardTx(ctx, tx, matchGuard{lockItemID: itemID, expectedRevision: expectedRevision, expectChosen: true})
+	if err != nil || !ok {
+		return err
+	}
+	if displayName != "" {
 		if err := applyTitleDisplay(ctx, tx, itemID, displayName, displayYear); err != nil {
 			return err
 		}
@@ -1318,14 +1319,21 @@ func (enricher *Enricher) touchManualRefresh(ctx context.Context, itemID string,
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	// Match ApplyMatch/ResetMatch lock order: enrichment advisory lock, items FOR UPDATE, then title_enrichment FOR UPDATE.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
+		return err
+	}
+	hasManualName := manualName != nil && strings.TrimSpace(*manualName) != ""
+	if hasManualName {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, itemID); err != nil {
+			return err
+		}
+	}
 	ok, err := checkMatchGuardTx(ctx, tx, matchGuard{lockItemID: itemID, expectedRevision: expectedRevision, expectChosen: true})
 	if err != nil || !ok {
 		return err
 	}
-	if manualName != nil && strings.TrimSpace(*manualName) != "" {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, itemID); err != nil {
-			return err
-		}
+	if hasManualName {
 		if err := applyTitleDisplay(ctx, tx, itemID, *manualName, manualYear); err != nil {
 			return err
 		}

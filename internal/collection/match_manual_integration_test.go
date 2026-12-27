@@ -746,3 +746,256 @@ func TestWorkerRaceGuardsAndWriteTitleLocking(t *testing.T) {
 		t.Fatalf("writeTitle overwrote chosen match committed while blocked: name=%q sort=%q group=%q", gotName, gotSort, gotGroup)
 	}
 }
+
+func TestManualMatchFileIDLookupFailureBackoffAndShowEpisodes(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := openEnrichmentPool(t)
+	filmsDir := t.TempDir()
+	madeDir := t.TempDir()
+	made := store.NewPosix(madeDir)
+
+	var findStatus atomic.Int32
+	findStatus.Store(http.StatusInternalServerError)
+	var findCalls atomic.Int32
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/find/tt0000111":
+			findCalls.Add(1)
+			status := int(findStatus.Load())
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"movie_results": []map[string]any{{"id": 111}},
+			})
+		case "/3/movie/111":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           111,
+				"title":        "File ID Movie",
+				"release_date": "1999-01-01",
+			})
+		case "/3/movie/222":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           222,
+				"title":        "Chosen Movie",
+				"release_date": "2010-05-06",
+				"overview":     "Chosen overview.",
+			})
+		case "/3/tv/222":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             222,
+				"name":           "Chosen Series",
+				"first_air_date": "2015-02-03",
+				"overview":       "Series overview.",
+			})
+		case "/3/tv/222/season/1/episode/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":     "Pilot",
+				"overview": "First episode.",
+			})
+		case "/3/tv/222/season/1/episode/2":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":     "Second Tide",
+				"overview": "Second episode overview.",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	// Seed a film and a show both carrying {imdb-tt0000111}.
+	if err := os.WriteFile(filepath.Join(filmsDir, "Backoff Film (2000) {imdb-tt0000111}.mkv"), makeSyntheticContent("backoff-film"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	showDir := filepath.Join(filmsDir, "Backoff Show (2015) {imdb-tt0000111}", "Season 1")
+	if err := os.MkdirAll(showDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(showDir, "Backoff Show S01E01.mkv"), makeSyntheticContent("backoff-ep1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	locations := []Location{{Name: "films", Files: store.NewPosix(filmsDir)}}
+	scanner := &Scanner{Pool: pool, Locations: locations, Worker: "w1", Out: &bytes.Buffer{}, Disagree: func(context.Context, pgx.Tx) (bool, error) { return false, nil }}
+	runScan(t, scanner)
+
+	var filmID, showID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM items WHERE kind = 'film' LIMIT 1`).Scan(&filmID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM items WHERE kind = 'show' LIMIT 1`).Scan(&showID); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	matchSvc := &MatchService{
+		Pool:         pool,
+		Made:         made,
+		MadeLocation: "made",
+		Key:          "test-key",
+		APIBase:      tmdb.URL,
+		ImageBase:    tmdb.URL,
+		BackdropBase: tmdb.URL,
+		Now:          func() time.Time { return now },
+		MinInterval:  time.Millisecond,
+	}
+
+	filmSnap, err := matchSvc.CurrentMatch(ctx, filmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := matchSvc.ApplyMatch(ctx, filmID, "tmdb", "222", filmSnap.MatchVersion); err != nil {
+		t.Fatalf("apply film: %v", err)
+	}
+	showSnap, err := matchSvc.CurrentMatch(ctx, showID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := matchSvc.ApplyMatch(ctx, showID, "tmdb", "222", showSnap.MatchVersion); err != nil {
+		t.Fatalf("apply show: %v", err)
+	}
+
+	// Add a new episode S01E02 after manual pick and scan it.
+	if err := os.WriteFile(filepath.Join(showDir, "Backoff Show S01E02.mkv"), makeSyntheticContent("backoff-ep2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runScan(t, scanner)
+	var ep2ID string
+	if err := pool.QueryRow(ctx, `SELECT i.id::text FROM items i JOIN items s ON s.id = i.parent_id WHERE s.parent_id = $1::uuid AND i.episode = 2`, showID).Scan(&ep2ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure both show and film start with unresolved NULL clash_info while /find returns 500.
+	if _, err := pool.Exec(ctx, `UPDATE title_enrichment SET clash_info = NULL WHERE item_id IN ($1::uuid, $2::uuid)`, filmID, showID); err != nil {
+		t.Fatal(err)
+	}
+
+	currentTime := now
+	enricher := &Enricher{
+		Pool:         pool,
+		Made:         made,
+		MadeLocation: "made",
+		Key:          "test-key",
+		APIBase:      tmdb.URL,
+		ImageBase:    tmdb.URL,
+		BackdropBase: tmdb.URL,
+		Refresh:      7 * 24 * time.Hour,
+		FailureBase:  time.Minute,
+		FailureMax:   24 * time.Hour,
+		MinInterval:  time.Millisecond,
+		Now:          func() time.Time { return currentTime },
+		Log:          slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+		client:       &tmdbClient{key: "test-key", apiBase: tmdb.URL, imageBase: tmdb.URL, backdropBase: tmdb.URL, http: tmdb.Client(), timeout: 2 * time.Second, now: func() time.Time { return currentTime }},
+	}
+
+	// (a) Hand-picked show with failing /find still fetches new episode S01E02 and backs off clash_info without global cooldown.
+	findCalls.Store(0)
+	for range 10 {
+		item, ok, err := enricher.nextDue(ctx, currentTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		worked, err := enricher.enrichItem(ctx, item)
+		if err != nil {
+			t.Fatalf("enrichItem(%s) failed: %v", item.kind, err)
+		}
+		if !worked {
+			t.Fatalf("enrichItem(%s) returned worked=false on informational /find 500", item.kind)
+		}
+	}
+	if got := findCalls.Load(); got != 2 {
+		t.Fatalf("initial /find calls = %d, want 2 (once for film, once for show)", got)
+	}
+
+	var ep2Desc string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(facts->>'description', '') FROM title_enrichment WHERE item_id = $1::uuid`, ep2ID).Scan(&ep2Desc); err != nil {
+		t.Fatal(err)
+	}
+	if ep2Desc != "Second episode overview." {
+		t.Fatalf("new episode S01E02 description = %q, want %q despite /find 500", ep2Desc, "Second episode overview.")
+	}
+
+	var cooldownCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM enrichment_provider WHERE cooldown_until IS NOT NULL AND cooldown_until > $1`, currentTime).Scan(&cooldownCount); err != nil {
+		t.Fatal(err)
+	}
+	if cooldownCount != 0 {
+		t.Fatalf("global provider cooldown was armed (%d rows) on informational /find 500", cooldownCount)
+	}
+
+	// Both film and show should have retryCount=1 and be skipped at now+1m.
+	for _, id := range []string{filmID, showID} {
+		var clashText *string
+		if err := pool.QueryRow(ctx, `SELECT clash_info::text FROM title_enrichment WHERE item_id = $1::uuid`, id).Scan(&clashText); err != nil {
+			t.Fatal(err)
+		}
+		info := unmarshalFileID(clashText)
+		if info == nil || info.Resolved || info.RetryCount != 1 || info.RetryAfter == nil || !info.RetryAfter.Equal(currentTime.Add(5*time.Minute)) {
+			t.Fatalf("item %s clash_info = %+v, want unresolved retryCount=1 retryAfter=+5m", id, info)
+		}
+	}
+	if item, ok, err := enricher.nextDue(ctx, currentTime.Add(time.Minute)); err != nil || ok {
+		t.Fatalf("expected worker idle during 5m backoff, got (%+v, %v, %v)", item, ok, err)
+	}
+
+	// (b) After 5m, film retries /find (still 500) and backs off to +15m without global cooldown.
+	currentTime = now.Add(5 * time.Minute)
+	for range 10 {
+		item, ok, err := enricher.nextDue(ctx, currentTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		if worked, err := enricher.enrichItem(ctx, item); err != nil || !worked {
+			t.Fatalf("retry enrichItem(%s) = (%v, %v), want (true, nil)", item.kind, worked, err)
+		}
+	}
+	var filmClash *string
+	if err := pool.QueryRow(ctx, `SELECT clash_info::text FROM title_enrichment WHERE item_id = $1::uuid`, filmID).Scan(&filmClash); err != nil {
+		t.Fatal(err)
+	}
+	filmInfo := unmarshalFileID(filmClash)
+	if filmInfo == nil || filmInfo.Resolved || filmInfo.RetryCount != 2 || filmInfo.RetryAfter == nil || !filmInfo.RetryAfter.Equal(currentTime.Add(15*time.Minute)) {
+		t.Fatalf("film clash_info after 2nd 500 = %+v, want retryCount=2 retryAfter=+15m", filmInfo)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM enrichment_provider WHERE cooldown_until IS NOT NULL AND cooldown_until > $1`, currentTime).Scan(&cooldownCount); err != nil {
+		t.Fatal(err)
+	}
+	if cooldownCount != 0 {
+		t.Fatalf("global provider cooldown was armed after 2nd /find 500")
+	}
+	if item, ok, err := enricher.nextDue(ctx, currentTime.Add(10*time.Minute)); err != nil || ok {
+		t.Fatalf("expected worker idle during 15m backoff, got (%+v, %v, %v)", item, ok, err)
+	}
+
+	// Once /find recovers and backoff elapses, film resolves cleanly.
+	findStatus.Store(http.StatusOK)
+	currentTime = currentTime.Add(15 * time.Minute)
+	for range 10 {
+		item, ok, err := enricher.nextDue(ctx, currentTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		if worked, err := enricher.enrichItem(ctx, item); err != nil || !worked {
+			t.Fatalf("recovery enrichItem(%s) = (%v, %v), want (true, nil)", item.kind, worked, err)
+		}
+	}
+	filmClash = nil
+	if err := pool.QueryRow(ctx, `SELECT clash_info::text FROM title_enrichment WHERE item_id = $1::uuid`, filmID).Scan(&filmClash); err != nil {
+		t.Fatal(err)
+	}
+	filmInfo = unmarshalFileID(filmClash)
+	if filmInfo == nil || !filmInfo.Resolved || filmInfo.ProviderID != "111" || filmInfo.Title != "File ID Movie" || filmInfo.RetryCount != 0 {
+		t.Fatalf("film clash_info after recovery = %+v, want resolved File ID Movie", filmInfo)
+	}
+}
