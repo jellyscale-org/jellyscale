@@ -8,6 +8,7 @@ import (
 
 func init() {
 	registerIn("finding.json", "listContinueWatching", (*Server).listContinueWatching)
+	registerIn("finding.json", "removeFromContinueWatching", (*Server).removeFromContinueWatching)
 }
 
 // continuingAnswer is an entry of Continue watching: film, or show and episode.
@@ -40,6 +41,18 @@ func (server *Server) listContinueWatching(writer http.ResponseWriter, request *
 		next = &page.Next
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"entries": entries, "next": next})
+}
+
+func (server *Server) removeFromContinueWatching(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if !uuidShape.MatchString(params["titleId"]) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if err := finding.RemoveFromContinueWatching(request.Context(), server.deps.DB, findingViewer(request), params["titleId"]); err != nil {
+		server.refuseFinding(writer, "removeFromContinueWatching", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func continuingOf(entry finding.Continuing) continuingAnswer {

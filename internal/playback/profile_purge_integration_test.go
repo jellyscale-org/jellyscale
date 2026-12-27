@@ -66,6 +66,9 @@ func TestAPurgeWaitsForAReportInFlightAndLeavesNothingOfThePerson(t *testing.T) 
 
 	// The report holds its playback, then reads its device, then writes the
 	// place, as Report does; the purge starts once it holds the playback.
+	if _, err := conn.Exec(ctx, `INSERT INTO continue_watching_hidden (profile_id, title_id, hidden_at) VALUES ($1::uuid, $2::uuid, clock_timestamp())`, second, titleID); err != nil {
+		t.Fatal(err)
+	}
 	report, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -95,9 +98,10 @@ func TestAPurgeWaitsForAReportInFlightAndLeavesNothingOfThePerson(t *testing.T) 
 	}
 
 	for what, query := range map[string]string{
-		"places":    `SELECT count(*) FROM places WHERE profile_id = $1::uuid`,
-		"playbacks": `SELECT count(*) FROM playbacks WHERE profile_id = $1::uuid`,
-		"profiles":  `SELECT count(*) FROM profiles WHERE id = $1::uuid`,
+		"places":                   `SELECT count(*) FROM places WHERE profile_id = $1::uuid`,
+		"continue_watching_hidden": `SELECT count(*) FROM continue_watching_hidden WHERE profile_id = $1::uuid`,
+		"playbacks":                `SELECT count(*) FROM playbacks WHERE profile_id = $1::uuid`,
+		"profiles":                 `SELECT count(*) FROM profiles WHERE id = $1::uuid`,
 	} {
 		if n := deploy.count(query, second); n != 0 {
 			t.Errorf("%d %s of the purged person are left, want none", n, what)

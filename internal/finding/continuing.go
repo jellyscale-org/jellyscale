@@ -70,6 +70,12 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 	return page, nil
 }
 
+// RemoveFromContinueWatching takes a film, show, or special off the viewer's
+// Continue watching without erasing their saved place.
+func RemoveFromContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string) error {
+	return place.Hide(ctx, pool, viewer.ProfileID, titleID)
+}
+
 // continuingTitle is a film, or an episode with its season and show.
 type continuingTitle struct {
 	entry            Entry
