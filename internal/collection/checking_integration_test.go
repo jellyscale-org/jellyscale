@@ -572,10 +572,12 @@ func TestAnUncheckedFileBesideAFilmComesBackWithoutAScan(t *testing.T) {
 	}
 }
 
-// heldProbe is a worker's ffprobe that notes its process and waits to be let go.
+// heldProbe is a worker's ffprobe that notes its process and waits to be let
+// go, excluding background packet-count scans (ScanPeak, csv=p=1) that run
+// asynchronously per Matroska reading on disk.
 func heldProbe(t *testing.T) (setting string, started func() string, letGo func()) {
 	t.Helper()
-	setting, log := ffprobeStandIn(t, `echo $$ >>"$log"; while [ ! -e "$log.go" ]; do sleep 0.05; done; exec "$real" "$@"`)
+	setting, log := ffprobeStandIn(t, `case " $* " in *"csv=p=1"*) exec "$real" "$@" ;; esac; echo $$ >>"$log"; while [ ! -e "$log.go" ]; do sleep 0.05; done; exec "$real" "$@"`)
 	started = func() string {
 		body, _ := os.ReadFile(log)
 		return strings.TrimSpace(string(body))
