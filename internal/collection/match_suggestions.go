@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/store"
 )
 
 const (
@@ -30,6 +32,11 @@ const (
 	defaultMatchMaxResults    = 8
 	defaultMatchConcurrency   = 4
 	defaultMatchPosterConns   = 16
+	defaultMatchApplyConns    = 4
+	defaultMatchApplyTimeout  = 25 * time.Second
+	defaultMatchRefresh       = 7 * 24 * time.Hour
+	defaultMatchSyncEpisodes  = 25
+	defaultMatchEpisodeBudget = 12 * time.Second
 	defaultMatchCooldown      = 30 * time.Second
 	defaultMatchPosterTTL     = 24 * time.Hour
 	maxMatchPosterTTL         = ProviderPictureDays * 24 * time.Hour
@@ -46,13 +53,17 @@ const (
 var (
 	// ErrMatchTitleNotFound is an id that names no listed film or show.
 	ErrMatchTitleNotFound = errors.New("title not found")
-	// ErrInvalidMatchRequest is a malformed suggestion query or year.
+	// ErrInvalidMatchRequest is a malformed suggestion query, year, provider id, or match version.
 	ErrInvalidMatchRequest = errors.New("invalid match request")
+	// ErrMatchChanged means the title's match state or local metadata changed since matchVersion was read.
+	ErrMatchChanged = errors.New("match state changed")
+	// ErrMatchNotFound means the provider does not know the requested record id.
+	ErrMatchNotFound = errors.New("match record not found")
 	// ErrMetadataProviderNotConfigured means no metadata provider credential is configured on the server.
 	ErrMetadataProviderNotConfigured = errors.New("metadata provider not configured")
 	// ErrMetadataProviderUnavailable means the metadata provider could not be reached, refused the request, rate-limited it, or answered badly.
 	ErrMetadataProviderUnavailable = errors.New("metadata provider unavailable")
-	// ErrMatchBusy means too many suggestion or poster requests are already running.
+	// ErrMatchBusy means too many suggestion, apply, or poster requests are already running.
 	ErrMatchBusy = errors.New("match service busy")
 	// ErrNoMatchPoster means a poster token is invalid, expired, or the provider has no poster for it.
 	ErrNoMatchPoster = errors.New("match poster not found")
@@ -64,30 +75,39 @@ var (
 )
 
 // MatchService reads a title's stored match state, requests ordered TMDB
-// alternatives without modifying stored titles, and serves signed suggestion
-// posters. Zero optional fields use production defaults.
+// alternatives, serves signed suggestion posters, and applies or resets an
+// administrator's chosen match. Zero optional fields use production defaults.
 type MatchService struct {
-	Pool           *pgxpool.Pool
-	Key            string
-	SealKey        []byte
-	APIBase        string
-	ImageBase      string
-	HTTPClient     *http.Client
-	Now            func() time.Time
-	MinInterval    time.Duration
-	RequestTimeout time.Duration
-	OverallTimeout time.Duration
-	MaxSuggestions int
-	MaxConcurrent  int
-	MaxPosterConns int
-	PosterTokenTTL time.Duration
-	Log            *slog.Logger
+	Pool            *pgxpool.Pool
+	Made            store.Store
+	MadeLocation    string
+	Key             string
+	SealKey         []byte
+	APIBase         string
+	ImageBase       string
+	BackdropBase    string
+	HTTPClient      *http.Client
+	Now             func() time.Time
+	MinInterval     time.Duration
+	RequestTimeout  time.Duration
+	OverallTimeout  time.Duration
+	ApplyTimeout    time.Duration
+	EpisodeBudget   time.Duration
+	MaxSyncEpisodes int
+	Refresh         time.Duration
+	MaxSuggestions  int
+	MaxConcurrent   int
+	MaxPosterConns  int
+	MaxApplyConns   int
+	PosterTokenTTL  time.Duration
+	Log             *slog.Logger
 
 	prepareOnce    sync.Once
 	client         *tmdbClient
 	posterKey      []byte
 	suggestionGate chan struct{}
 	posterGate     chan struct{}
+	applyGate      chan struct{}
 }
 
 // TitleMatch is the stored match state of a film or show alongside local file
@@ -103,6 +123,8 @@ type TitleMatch struct {
 	RuntimeMs    *int64
 	ProviderName string
 	ChosenByHand bool
+	MatchVersion string
+	FileIDClash  *FileIDClash
 	Current      *CurrentMatch
 }
 
@@ -150,6 +172,9 @@ func (service *MatchService) prepare() {
 		if service.ImageBase == "" {
 			service.ImageBase = defaultImageBase
 		}
+		if service.BackdropBase == "" {
+			service.BackdropBase = defaultBackdropBase
+		}
 		if service.Now == nil {
 			service.Now = time.Now
 		}
@@ -162,6 +187,18 @@ func (service *MatchService) prepare() {
 		if service.OverallTimeout <= 0 {
 			service.OverallTimeout = defaultMatchOverallLimit
 		}
+		if service.ApplyTimeout <= 0 {
+			service.ApplyTimeout = defaultMatchApplyTimeout
+		}
+		if service.EpisodeBudget <= 0 {
+			service.EpisodeBudget = defaultMatchEpisodeBudget
+		}
+		if service.MaxSyncEpisodes <= 0 {
+			service.MaxSyncEpisodes = defaultMatchSyncEpisodes
+		}
+		if service.Refresh <= 0 {
+			service.Refresh = defaultMatchRefresh
+		}
 		if service.MaxSuggestions <= 0 {
 			service.MaxSuggestions = defaultMatchMaxResults
 		}
@@ -170,6 +207,9 @@ func (service *MatchService) prepare() {
 		}
 		if service.MaxPosterConns <= 0 {
 			service.MaxPosterConns = defaultMatchPosterConns
+		}
+		if service.MaxApplyConns <= 0 {
+			service.MaxApplyConns = defaultMatchApplyConns
 		}
 		if service.PosterTokenTTL <= 0 {
 			service.PosterTokenTTL = defaultMatchPosterTTL
@@ -193,7 +233,7 @@ func (service *MatchService) prepare() {
 			key:          strings.TrimSpace(service.Key),
 			apiBase:      service.APIBase,
 			imageBase:    service.ImageBase,
-			backdropBase: defaultBackdropBase,
+			backdropBase: service.BackdropBase,
 			http:         httpClient,
 			minInterval:  service.MinInterval,
 			timeout:      service.RequestTimeout,
@@ -209,6 +249,7 @@ func (service *MatchService) prepare() {
 		}
 		service.suggestionGate = make(chan struct{}, service.MaxConcurrent)
 		service.posterGate = make(chan struct{}, service.MaxPosterConns)
+		service.applyGate = make(chan struct{}, service.MaxApplyConns)
 	})
 }
 
@@ -224,6 +265,7 @@ func providerDisplayName(provider string) string {
 type matchTitleRow struct {
 	id, kind, name string
 	year           *int
+	tmdbID, imdbID string
 	poster         PictureFile
 }
 
@@ -233,6 +275,7 @@ const matchTitleSQL = `WITH RECURSIVE joined AS (
 		SELECT i.id, i.merged_into FROM items i JOIN joined j ON i.id = j.merged_into
 	)
 	SELECT t.id::text, t.kind, t.name, t.year,
+		COALESCE(t.tmdb_id, ''), COALESCE(t.imdb_id, ''),
 		COALESCE(t.picture_location, ''), COALESCE(t.picture_key, ''), COALESCE(t.picture_version, '')
 	FROM joined j JOIN items t ON t.id = j.id
 	WHERE j.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`
@@ -244,6 +287,7 @@ func readMatchTitle(ctx context.Context, pool *pgxpool.Pool, titleID string) (ma
 	var found matchTitleRow
 	err := pool.QueryRow(ctx, matchTitleSQL, titleID).Scan(
 		&found.id, &found.kind, &found.name, &found.year,
+		&found.tmdbID, &found.imdbID,
 		&found.poster.Location, &found.poster.Key, &found.poster.Version,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -317,16 +361,25 @@ func (service *MatchService) CurrentMatch(ctx context.Context, titleID string) (
 
 	var provider string
 	var providerID *int64
-	var factsText *string
-	err = service.Pool.QueryRow(ctx, `SELECT provider, provider_id, facts::text
-		FROM title_enrichment WHERE item_id = $1::uuid`, title.id).Scan(&provider, &providerID, &factsText)
+	var factsText, clashText *string
+	var chosenByHand bool
+	var matchRevision int64
+	err = service.Pool.QueryRow(ctx, `SELECT provider, provider_id, facts::text, chosen_by_hand, match_revision, clash_info::text
+		FROM title_enrichment WHERE item_id = $1::uuid`, title.id).Scan(
+		&provider, &providerID, &factsText, &chosenByHand, &matchRevision, &clashText)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return TitleMatch{}, err
 	}
-	if err == nil && provider != "" {
+	hasRow := err == nil
+	if hasRow && provider != "" {
 		result.ProviderName = providerDisplayName(provider)
 	}
-	if err == nil && providerID != nil && *providerID > 0 {
+	if hasRow {
+		result.ChosenByHand = chosenByHand
+	}
+	result.MatchVersion = computeMatchVersion(title.id, title.kind, title.name, title.year, title.tmdbID, title.imdbID, provider, providerID, chosenByHand, matchRevision)
+	if hasRow && providerID != nil && *providerID > 0 {
+		result.FileIDClash = fileIDClashForResponse(chosenByHand, *providerID, title.tmdbID, title.imdbID, unmarshalClash(clashText))
 		current := &CurrentMatch{ProviderID: strconv.FormatInt(*providerID, 10)}
 		if factsText != nil && *factsText != "null" {
 			if unmarshalErr := json.Unmarshal([]byte(*factsText), &current.Facts); unmarshalErr != nil {

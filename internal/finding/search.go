@@ -72,9 +72,12 @@ func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from strin
 	way := directions["asc"]
 	values := []any{term, query}
 	statement := `WITH wanted AS MATERIALIZED (SELECT NULLIF(btrim(` + foldSQL("$2::text") + `), '') AS person)
-		SELECT ` + columns + `, kind, matched.tier
-		FROM items CROSS JOIN wanted CROSS JOIN LATERAL (SELECT ` + rank + ` AS tier) AS matched
-		WHERE kind IN ('film', 'show') AND hidden_since IS NULL AND merged_into IS NULL AND matched.tier IS NOT NULL`
+		SELECT ` + qualifiedColumns + `, items.kind, matched.tier
+		FROM items
+		LEFT JOIN title_enrichment enrich ON enrich.item_id = items.id
+		CROSS JOIN wanted
+		CROSS JOIN LATERAL (SELECT ` + rank + ` AS tier) AS matched
+		WHERE items.kind IN ('film', 'show') AND items.hidden_since IS NULL AND items.merged_into IS NULL AND matched.tier IS NOT NULL`
 	if from != "" {
 		var names, places []string
 		for _, each := range at.keys(searchSort, way) {
@@ -158,14 +161,22 @@ const names = `SELECT director AS name FROM string_to_table(
 			CASE WHEN jsonb_typeof(facts->'cast') = 'array' THEN facts->'cast' END) AS member
 		WHERE jsonb_typeof(member) = 'string'`
 
-// rank is the tier a title is found at, NULL where it is not found. The name is
-// read as the catalogue stored it, folded; the people are as the provider gave
-// them, a name at a time, and folded as the query is. The query is text and
-// never a pattern.
+// qualifiedColumns mirrors finding.columns with explicit items. qualifiers so
+// queries that join title_enrichment avoid ambiguous column names.
+const qualifiedColumns = `items.id::text AS shown_id, items.name, NULLIF(items.label, '') AS shown_label, items.year,
+	COALESCE(items.sort_name, '') AS read_name, left(items.label, 40) COLLATE "C" AS label_key, items.added_order,
+	COALESCE(items.picture_location, '') AS poster_location, COALESCE(items.picture_key, '') AS poster_key,
+	COALESCE(items.picture_version, '') AS poster_version,
+	COALESCE(items.wide_location, ''), COALESCE(items.wide_key, ''), COALESCE(items.wide_version, ''),
+	COALESCE(items.wide_width, 0), COALESCE(items.wide_height, 0), COALESCE(items.wide_lettering, false)`
+
+// rank is the tier a title is found at, NULL where it is not found. Manual
+// matches store their folded display name in enrich.search_name so search
+// reflects overrides immediately without changing items.name_key.
 var rank = fmt.Sprintf(`CASE
-		WHEN split_part(name_key, '|', 2) = $1 THEN %d
-		WHEN starts_with(split_part(name_key, '|', 2), $1) THEN %d
-		WHEN strpos(' ' || split_part(name_key, '|', 2), ' ' || $1) > 0 THEN %d
+		WHEN COALESCE(enrich.search_name, split_part(items.name_key, '|', 2)) = $1 THEN %d
+		WHEN starts_with(COALESCE(enrich.search_name, split_part(items.name_key, '|', 2)), $1) THEN %d
+		WHEN strpos(' ' || COALESCE(enrich.search_name, split_part(items.name_key, '|', 2)), ' ' || $1) > 0 THEN %d
 		WHEN EXISTS (SELECT 1 FROM title_enrichment CROSS JOIN LATERAL (%s) AS person
 			WHERE item_id = items.id AND strpos(' ' || %s, ' ' || wanted.person) > 0) THEN %d
 	END`, tierName, tierStart, tierWord, names, foldSQL("person.name"), tierPerson)

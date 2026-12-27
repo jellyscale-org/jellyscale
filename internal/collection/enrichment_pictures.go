@@ -3,9 +3,11 @@ package collection
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/store"
 )
@@ -92,26 +94,30 @@ func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder,
 // title's shared asset lock, which the made sweep must win before it deletes
 // anything of the title, so the sweep cannot take an object no row names yet.
 func (enricher *Enricher) savePicture(ctx context.Context, itemID, kind, providerPath string, picture stillBytes, oldKey string) error {
-	conn, err := enricher.lockAssetShared(ctx, itemID)
+	return saveProviderPicture(ctx, enricher.Pool, enricher.Made, enricher.MadeLocation, enricher.now(), enricher.log(), itemID, kind, providerPath, picture, oldKey)
+}
+
+func saveProviderPicture(ctx context.Context, pool *pgxpool.Pool, made store.Store, madeLocation string, now time.Time, log *slog.Logger, itemID, kind, providerPath string, picture stillBytes, oldKey string) error {
+	conn, err := lockAssetShared(ctx, pool, itemID)
 	if err != nil {
 		return err
 	}
 	defer unlockAssetShared(ctx, conn)
-	if err := ensureObject(ctx, enricher.Made, picture.key, picture.bytes); err != nil {
+	if err := ensureObject(ctx, made, picture.key, picture.bytes); err != nil {
 		return &providerError{reason: failureStore}
 	}
-	if _, err := enricher.Pool.Exec(ctx, `INSERT INTO title_provider_pictures
+	if _, err := pool.Exec(ctx, `INSERT INTO title_provider_pictures
 			(item_id, kind, provider_path, location, key, sha256, width, height, fetched_at)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (item_id, kind) DO UPDATE SET
 			provider_path = EXCLUDED.provider_path, location = EXCLUDED.location, key = EXCLUDED.key,
 			sha256 = EXCLUDED.sha256, width = EXCLUDED.width, height = EXCLUDED.height,
 			fetched_at = EXCLUDED.fetched_at`,
-		itemID, kind, providerPath, enricher.MadeLocation, picture.key, picture.sha256, picture.width, picture.height, enricher.now()); err != nil {
+		itemID, kind, providerPath, madeLocation, picture.key, picture.sha256, picture.width, picture.height, now); err != nil {
 		return err
 	}
 	if oldKey != "" && oldKey != picture.key {
-		enricher.deleteRetiredObject(ctx, oldKey)
+		deleteRetiredObject(ctx, made, log, oldKey)
 	}
 	return nil
 }
@@ -123,7 +129,7 @@ func (enricher *Enricher) dropPicture(ctx context.Context, itemID, kind string, 
 	if _, err := enricher.Pool.Exec(ctx, `DELETE FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = $2`, itemID, kind); err != nil {
 		return err
 	}
-	enricher.deleteRetiredObject(ctx, stored.key)
+	deleteRetiredObject(ctx, enricher.Made, enricher.log(), stored.key)
 	return nil
 }
 

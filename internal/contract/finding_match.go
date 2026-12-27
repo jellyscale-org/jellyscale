@@ -10,6 +10,8 @@ import (
 
 func init() {
 	registerIn("match.json", "getTitleMatch", (*Server).getTitleMatch)
+	registerIn("match.json", "applyTitleMatch", (*Server).applyTitleMatch)
+	registerIn("match.json", "resetTitleMatch", (*Server).resetTitleMatch)
 	registerIn("match.json", "getTitleMatchSuggestions", (*Server).getTitleMatchSuggestions)
 	registerIn("match.json", "getTitleMatchSuggestionPoster", (*Server).getTitleMatchSuggestionPoster)
 }
@@ -30,6 +32,14 @@ type currentMatchAnswer struct {
 	Poster        *string  `json:"poster,omitempty"`
 }
 
+type fileIDClashAnswer struct {
+	TMDBID     string `json:"tmdbId,omitempty"`
+	IMDbID     string `json:"imdbId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Year       *int   `json:"year,omitempty"`
+}
+
 type titleMatchAnswer struct {
 	TitleID      string              `json:"titleId"`
 	Kind         string              `json:"kind"`
@@ -41,6 +51,8 @@ type titleMatchAnswer struct {
 	RuntimeMs    *int64              `json:"runtimeMs"`
 	ProviderName string              `json:"providerName"`
 	ChosenByHand bool                `json:"chosenByHand"`
+	MatchVersion string              `json:"matchVersion"`
+	FileIDClash  *fileIDClashAnswer  `json:"fileIdClash"`
 	CurrentMatch *currentMatchAnswer `json:"currentMatch"`
 }
 
@@ -78,6 +90,10 @@ func (server *Server) refuseMatch(writer http.ResponseWriter, operation string, 
 		server.refuse(writer, "invalid-request", "")
 	case errors.Is(err, collection.ErrMatchTitleNotFound):
 		server.refuse(writer, "title-not-found", "")
+	case errors.Is(err, collection.ErrMatchNotFound):
+		server.refuse(writer, "match-not-found", "")
+	case errors.Is(err, collection.ErrMatchChanged):
+		server.refuse(writer, "match-changed", "")
 	case errors.Is(err, collection.ErrNoMatchPoster):
 		server.refuse(writer, "picture-not-found", "")
 	case errors.Is(err, collection.ErrMatchBusy):
@@ -91,16 +107,7 @@ func (server *Server) refuseMatch(writer http.ResponseWriter, operation string, 
 	}
 }
 
-func (server *Server) getTitleMatch(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	if server.deps.Match == nil {
-		server.refuse(writer, "unavailable", "")
-		return
-	}
-	match, err := server.deps.Match.CurrentMatch(request.Context(), params["titleId"])
-	if err != nil {
-		server.refuseMatch(writer, "getTitleMatch", err)
-		return
-	}
+func titleMatchOf(match collection.TitleMatch) titleMatchAnswer {
 	answer := titleMatchAnswer{
 		TitleID:      match.TitleID,
 		Kind:         match.Kind,
@@ -112,6 +119,16 @@ func (server *Server) getTitleMatch(writer http.ResponseWriter, request *http.Re
 		RuntimeMs:    match.RuntimeMs,
 		ProviderName: match.ProviderName,
 		ChosenByHand: match.ChosenByHand,
+		MatchVersion: match.MatchVersion,
+	}
+	if match.FileIDClash != nil {
+		answer.FileIDClash = &fileIDClashAnswer{
+			TMDBID:     match.FileIDClash.TMDBID,
+			IMDbID:     match.FileIDClash.IMDbID,
+			ProviderID: match.FileIDClash.ProviderID,
+			Title:      match.FileIDClash.Title,
+			Year:       match.FileIDClash.Year,
+		}
 	}
 	if match.Current != nil {
 		current := &currentMatchAnswer{
@@ -137,7 +154,79 @@ func (server *Server) getTitleMatch(writer http.ResponseWriter, request *http.Re
 		}
 		answer.CurrentMatch = current
 	}
-	writeJSON(writer, http.StatusOK, answer)
+	return answer
+}
+
+func (server *Server) getTitleMatch(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if server.deps.Match == nil {
+		server.refuse(writer, "unavailable", "")
+		return
+	}
+	match, err := server.deps.Match.CurrentMatch(request.Context(), params["titleId"])
+	if err != nil {
+		server.refuseMatch(writer, "getTitleMatch", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, titleMatchOf(match))
+}
+
+func (server *Server) applyTitleMatch(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	var body *struct {
+		Provider     *string `json:"provider"`
+		ProviderID   *string `json:"providerId"`
+		MatchVersion *string `json:"matchVersion"`
+	}
+	if !server.readBody(writer, request, "applyTitleMatch", bodyLimit, &body) {
+		return
+	}
+	if body == nil || body.ProviderID == nil || body.MatchVersion == nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	provider := ""
+	if body.Provider != nil {
+		provider = *body.Provider
+	}
+	if server.deps.Match == nil {
+		server.refuse(writer, "metadata-provider-not-configured", "")
+		return
+	}
+	updated, err := server.deps.Match.ApplyMatch(request.Context(), params["titleId"], provider, *body.ProviderID, *body.MatchVersion)
+	if err != nil {
+		server.refuseMatch(writer, "applyTitleMatch", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, titleMatchOf(updated))
+}
+
+func matchVersionQuery(rawQuery string) (string, bool) {
+	values, ok := onceEach(rawQuery, "matchVersion")
+	if !ok {
+		return "", false
+	}
+	given, sent := values["matchVersion"]
+	if !sent || len(given) != 1 || !collection.ValidateMatchVersion(given[0]) {
+		return "", false
+	}
+	return given[0], true
+}
+
+func (server *Server) resetTitleMatch(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	matchVersion, ok := matchVersionQuery(request.URL.RawQuery)
+	if !ok {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if server.deps.Match == nil {
+		server.refuse(writer, "unavailable", "")
+		return
+	}
+	updated, err := server.deps.Match.ResetMatch(request.Context(), params["titleId"], matchVersion)
+	if err != nil {
+		server.refuseMatch(writer, "resetTitleMatch", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, titleMatchOf(updated))
 }
 
 func (server *Server) getTitleMatchSuggestions(writer http.ResponseWriter, request *http.Request, params map[string]string) {

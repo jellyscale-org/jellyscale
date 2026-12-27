@@ -166,6 +166,36 @@ prometheus.io/port: {{ .Values.metrics.port | quote }}
 {{- end -}}
 {{- end -}}
 
+{{- define "jellyscale.madeS3Env" -}}
+{{- if eq .Values.storage.mode "s3" -}}
+- name: JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.storage.s3.made.existingSecret | quote }}
+      key: {{ .Values.storage.s3.made.accessKeyIdKey | quote }}
+- name: JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.storage.s3.made.existingSecret | quote }}
+      key: {{ .Values.storage.s3.made.secretAccessKeyKey | quote }}
+{{- end -}}
+{{- end -}}
+
+{{- define "jellyscale.madeVolumeMounts" -}}
+{{- if eq .Values.storage.mode "filesystem" -}}
+- name: made
+  mountPath: {{ .Values.storage.filesystem.made.path }}
+{{- end -}}
+{{- end -}}
+
+{{- define "jellyscale.madeVolumes" -}}
+{{- if eq .Values.storage.mode "filesystem" -}}
+- name: made
+  persistentVolumeClaim:
+    claimName: {{ include "jellyscale.madeClaimName" . | quote }}
+{{- end -}}
+{{- end -}}
+
 {{- define "jellyscale.storageVolumeMounts" -}}
 {{- if eq .Values.storage.mode "filesystem" -}}
 - name: films

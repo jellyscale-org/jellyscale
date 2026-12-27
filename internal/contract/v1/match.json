@@ -20,6 +20,20 @@
       "owner": "Collection",
       "meaning": "The metadata provider did not answer, refused the request, rate-limited it, or returned an invalid response. Existing details and playback are unaffected.",
       "example": { "service": "jellyscale", "reason": "metadata-provider-unavailable", "action": "retry" }
+    },
+    "match-changed": {
+      "status": 409,
+      "action": "reload",
+      "owner": "Collection",
+      "meaning": "The title's match state or local clues changed since the match version was read. Read getTitleMatch again before applying or resetting a match.",
+      "example": { "service": "jellyscale", "reason": "match-changed", "action": "reload" }
+    },
+    "match-not-found": {
+      "status": 404,
+      "action": "reload",
+      "owner": "Collection",
+      "meaning": "The metadata provider does not know the requested record id. Existing details and playback are unaffected.",
+      "example": { "service": "jellyscale", "reason": "match-not-found", "action": "reload" }
     }
   },
   "paths": {
@@ -53,6 +67,8 @@
                       "runtimeMs": 6840000,
                       "providerName": "TMDB",
                       "chosenByHand": false,
+                      "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                      "fileIdClash": null,
                       "currentMatch": {
                         "providerId": "12345",
                         "title": "The Quiet Coast",
@@ -81,6 +97,8 @@
                       "runtimeMs": 6840000,
                       "providerName": "TMDB",
                       "chosenByHand": false,
+                      "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                      "fileIdClash": null,
                       "currentMatch": null
                     }
                   },
@@ -96,6 +114,8 @@
                       "runtimeMs": null,
                       "providerName": "TMDB",
                       "chosenByHand": false,
+                      "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                      "fileIdClash": null,
                       "currentMatch": {
                         "providerId": "67890",
                         "title": "The Harbour",
@@ -119,6 +139,126 @@
           "403": {"description": "operator-required or wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"operator-required": {"value": {"service": "jellyscale", "reason": "operator-required", "action": "ask-operator"}}, "wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}}}},
           "404": {"description": "title-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
           "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      },
+      "put": {
+        "operationId": "applyTitleMatch",
+        "x-who-may-call": "signed-in-operator",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Applies an administrator's chosen metadata record to a listed film or show immediately, updating its displayed name, year, sorting, search, stored details, provider artwork (with new content-digest addresses when bytes change), and for a show its episodes matched by existing season and episode numbers (clearing old show details on episodes the chosen show lacks while keeping them listed and playable). The chosen match survives scans, scheduled refreshes, and restarts, never changes which files make up the title or its title id, and outranks any explicit TMDB or IMDb identifier in a file or folder name (reporting the clash in fileIdClash, including the clashing record's title and year when available). Requires the matchVersion returned by getTitleMatch; a stale version is refused match-changed (409) without modifying anything. Provider failures leave existing details and playback untouched. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case. A merged id resolves to its surviving title; a season, episode, hidden or unknown id answers title-not-found.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ApplyTitleMatchRequest"},
+              "example": {
+                "provider": "tmdb",
+                "providerId": "12345",
+                "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+              }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "title-not-found", "match-not-found", "match-changed", "not-signed-in", "operator-required", "wrong-origin", "request-timed-out", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The updated match state after applying the chosen record.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TitleMatch"},
+                "example": {
+                  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                  "kind": "film",
+                  "name": "The Quiet Coast",
+                  "year": 1961,
+                  "fileName": "The.Quiet.Coast.1962.{tmdb-99999}.mkv",
+                  "folderName": "The Quiet Coast (1962)",
+                  "fileCount": 1,
+                  "runtimeMs": 6840000,
+                  "providerName": "TMDB",
+                  "chosenByHand": true,
+                  "matchVersion": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                  "fileIdClash": {
+                    "tmdbId": "99999",
+                    "providerId": "99999",
+                    "title": "Harbour Mist",
+                    "year": 1962
+                  },
+                  "currentMatch": {
+                    "providerId": "12345",
+                    "title": "The Quiet Coast",
+                    "originalTitle": "The Quiet Coast",
+                    "year": 1961,
+                    "runtimeMs": 6840000,
+                    "description": "A lighthouse keeper tracks a storm along the shore.",
+                    "genres": ["Drama"],
+                    "director": "Director A",
+                    "cast": ["Performer A"],
+                    "rating": 7.8,
+                    "studio": "Studio One"
+                  }
+                }
+              }
+            }
+          },
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "operator-required or wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"operator-required": {"value": {"service": "jellyscale", "reason": "operator-required", "action": "ask-operator"}}, "wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}}}},
+          "404": {"description": "title-not-found, match-not-found, or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "match-not-found": {"value": {"service": "jellyscale", "reason": "match-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "408": {"description": "request-timed-out", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "request-timed-out", "action": "retry"}}}},
+          "409": {"description": "match-changed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "match-changed", "action": "reload"}}}},
+          "429": {"description": "too-busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "too-busy", "action": "retry"}}}},
+          "503": {"description": "metadata-provider-not-configured, metadata-provider-unavailable, or unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"metadata-provider-not-configured": {"value": {"service": "jellyscale", "reason": "metadata-provider-not-configured", "action": "ask-operator"}}, "metadata-provider-unavailable": {"value": {"service": "jellyscale", "reason": "metadata-provider-unavailable", "action": "retry"}}, "unavailable": {"value": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      },
+      "delete": {
+        "operationId": "resetTitleMatch",
+        "x-who-may-call": "signed-in-operator",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Returns a listed film or show to automatic matching immediately, restoring the file-derived listed name and year and re-evaluating matching without waiting for a scan or scheduled refresh (using an explicit TMDB or IMDb identifier in the file or folder name if present, else name-and-year matching). When no provider key is configured, restores the local name and year and clears the manual match so it does not stick. When a provider is configured and fails, existing details and playback remain untouched. Requires matchVersion from getTitleMatch as a query parameter; a stale version is refused match-changed (409) without modifying anything. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"},
+          {"name": "matchVersion", "in": "query", "required": true, "description": "Opaque match state version returned by getTitleMatch. Once only.", "schema": {"type": "string", "minLength": 64, "maxLength": 64}, "example": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}
+        ],
+        "x-refusals": ["invalid-request", "title-not-found", "match-changed", "not-signed-in", "operator-required", "wrong-origin", "too-busy", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The updated match state after returning the title to automatic matching.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TitleMatch"},
+                "example": {
+                  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                  "kind": "film",
+                  "name": "Harbour Mist",
+                  "year": 1962,
+                  "fileName": "Harbour.Mist.1962.mkv",
+                  "folderName": "Harbour Mist (1962)",
+                  "fileCount": 1,
+                  "runtimeMs": 6840000,
+                  "providerName": "TMDB",
+                  "chosenByHand": false,
+                  "matchVersion": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "fileIdClash": null,
+                  "currentMatch": null
+                }
+              }
+            }
+          },
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "operator-required or wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"operator-required": {"value": {"service": "jellyscale", "reason": "operator-required", "action": "ask-operator"}}, "wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}}}},
+          "404": {"description": "title-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "409": {"description": "match-changed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "match-changed", "action": "reload"}}}},
+          "429": {"description": "too-busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "too-busy", "action": "retry"}}}},
+          "503": {"description": "metadata-provider-unavailable or unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"metadata-provider-unavailable": {"value": {"service": "jellyscale", "reason": "metadata-provider-unavailable", "action": "retry"}}, "unavailable": {"value": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}}}},
           "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
         }
       }
@@ -254,20 +394,41 @@
           "poster": {"type": "string", "description": "Jellyscale-served path to the title's current poster when available, omitted when absent."}
         }
       },
+      "ApplyTitleMatchRequest": {
+        "type": "object",
+        "required": ["providerId", "matchVersion"],
+        "properties": {
+          "provider": {"type": "string", "description": "Optional metadata provider name (defaults to tmdb). When sent, must match tmdb ignoring letter case."},
+          "providerId": {"type": "string", "description": "Positive whole-number provider record identifier, matching MatchSuggestion.id."},
+          "matchVersion": {"type": "string", "minLength": 64, "maxLength": 64, "description": "Opaque match state version returned by getTitleMatch, guarding against stale concurrent changes."}
+        }
+      },
+      "FileIdClash": {
+        "type": "object",
+        "properties": {
+          "tmdbId": {"type": "string", "description": "Explicit TMDB id named in the file or folder, omitted when absent."},
+          "imdbId": {"type": "string", "description": "Explicit IMDb id named in the file or folder, omitted when absent."},
+          "providerId": {"type": "string", "description": "TMDB record id that the file or folder id resolves to, omitted when unavailable or unknown."},
+          "title": {"type": "string", "description": "Title of the record the file or folder id points to, omitted when lookup is unavailable or unknown."},
+          "year": {"type": "integer", "description": "Release or first-air year of the record the file or folder id points to, omitted when lookup is unavailable or unknown."}
+        }
+      },
       "TitleMatch": {
         "type": "object",
-        "required": ["titleId", "kind", "name", "year", "fileName", "folderName", "fileCount", "runtimeMs", "providerName", "chosenByHand", "currentMatch"],
+        "required": ["titleId", "kind", "name", "year", "fileName", "folderName", "fileCount", "runtimeMs", "providerName", "chosenByHand", "matchVersion", "fileIdClash", "currentMatch"],
         "properties": {
           "titleId": {"type": "string", "description": "Canonical UUID of the film or show."},
           "kind": {"type": "string", "enum": ["film", "show"]},
-          "name": {"type": "string", "description": "Local catalogue name."},
-          "year": {"type": ["integer", "null"], "description": "Local catalogue year, null when absent."},
+          "name": {"type": "string", "description": "Listed title name."},
+          "year": {"type": ["integer", "null"], "description": "Listed year, null when absent."},
           "fileName": {"type": ["string", "null"], "description": "Base file name of a film's primary copy; null for a disc folder, a show, or when no file is present."},
           "folderName": {"type": ["string", "null"], "description": "Folder name holding the film (or the disc folder itself), or the show's folder with season subfolders stripped; null otherwise."},
           "fileCount": {"type": ["integer", "null"], "minimum": 0, "description": "Number of present or held copies for a film; null for a show."},
           "runtimeMs": {"type": ["integer", "null"], "description": "Running time in milliseconds of the named film file when read; null for a show or when unread."},
           "providerName": {"type": "string", "description": "Metadata provider credit name."},
           "chosenByHand": {"type": "boolean", "description": "Whether the current match was chosen manually by an administrator."},
+          "matchVersion": {"type": "string", "description": "Opaque version of the title's current match state, required when applying or resetting a match."},
+          "fileIdClash": {"oneOf": [{"$ref": "#/components/schemas/FileIdClash"}, {"type": "null"}], "description": "Details of a clash between the administrator's chosen match and an explicit TMDB or IMDb id in the file or folder name, or null when there is no clash."},
           "currentMatch": {"oneOf": [{"$ref": "#/components/schemas/CurrentMatch"}, {"type": "null"}], "description": "The stored metadata match, or null when unmatched."}
         }
       },

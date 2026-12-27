@@ -24,20 +24,58 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 	// Only films and shows are listed, so only they have sort facts.
 	var sortName, sortGroup *string
 	if changed.Kind == kindFilm || changed.Kind == kindShow {
-		read, group := sortFacts(changed.Name)
+		displayName := changed.Name
+		if changed.chosenByHand {
+			displayName = changed.manualName
+		}
+		read, group := sortFacts(displayName)
 		sortName, sortGroup = &read, &group
 	}
 	var lettering *bool
 	if changed.Wide.Key != "" {
 		lettering = &changed.Wide.Lettering
 	}
-	_, err := tx.Exec(ctx, "UPDATE items SET kind = $2, "+titleValues+" WHERE id = $1",
-		changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
-		changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
-		changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
-		changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering)
-	if err != nil {
-		return err
+	var err error
+	if changed.stored != nil && (changed.Kind == kindFilm || changed.Kind == kindShow) {
+		// Guard against a manual match being applied mid-scan: never overwrite
+		// displayed name, year, or sort facts when chosen_by_hand is true.
+		_, err = tx.Exec(ctx, `UPDATE items SET kind = $2,
+				parent_id = NULLIF($3, '')::uuid,
+				name = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.name ELSE $4 END,
+				year = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.year ELSE NULLIF($5, 0) END,
+				name_key = $6, label = $7,
+				tmdb_id = NULLIF($8, ''), imdb_id = NULLIF($9, ''), season = NULLIF($10, -1), episode = NULLIF($11, -1),
+				episode_last = NULLIF($12, -1), linked_to = NULLIF($13, '')::uuid, merged_into = NULLIF($14, '')::uuid,
+				hidden_since = CASE WHEN $15 THEN COALESCE(hidden_since, now()) END,
+				picture_location = NULLIF($16, ''), picture_key = NULLIF($17, ''), picture_version = NULLIF($18, ''),
+				sort_name = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.sort_name ELSE $19 END,
+				sort_group = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.sort_group ELSE $20 END,
+				wide_location = NULLIF($21, ''), wide_key = NULLIF($22, ''), wide_version = NULLIF($23, ''),
+				wide_width = NULLIF($24, 0), wide_height = NULLIF($25, 0), wide_lettering = $26
+			WHERE id = $1`,
+			changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
+			changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
+			changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
+			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering)
+		if err != nil {
+			return err
+		}
+		if changed.stored.Name != changed.Name || changed.stored.Year != changed.Year {
+			if _, err = tx.Exec(ctx, `UPDATE title_enrichment SET local_name = $2, local_year = NULLIF($3, 0)
+				WHERE item_id = $1::uuid AND chosen_by_hand`,
+				changed.ID, changed.Name, changed.Year); err != nil {
+				return err
+			}
+		}
+	} else {
+		_, err = tx.Exec(ctx, "UPDATE items SET kind = $2, "+titleValues+" WHERE id = $1",
+			changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
+			changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
+			changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
+			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering)
+		if err != nil {
+			return err
+		}
 	}
 	// Clear stale ID notices immediately when the title's IDs change, even before enrichment runs.
 	if changed.stored != nil && (changed.stored.TMDB != changed.TMDB || changed.stored.IMDb != changed.IMDb) {

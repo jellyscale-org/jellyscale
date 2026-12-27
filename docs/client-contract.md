@@ -31,6 +31,8 @@ Generated documentation of the published contract: every reason, action and oper
 | list-changed | 400 | reload | The list's order changed since this cursor was given. Read the list again from its start. |
 | machines-busy | 503 | retry | Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting. |
 | machines-too-slow | 422 | choose-another | No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one. |
+| match-changed | 409 | reload | The title's match state or local clues changed since the match version was read. Read getTitleMatch again before applying or resetting a match. |
+| match-not-found | 404 | reload | The metadata provider does not know the requested record id. Existing details and playback are unaffected. |
 | metadata-provider-not-configured | 503 | ask-operator | No metadata provider key is configured on this server. Match suggestions are unavailable until the operator sets one. |
 | metadata-provider-unavailable | 503 | retry | The metadata provider did not answer, refused the request, rate-limited it, or returned an invalid response. Existing details and playback are unaffected. |
 | name-not-valid | 400 | update-app | The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Apps word this refusal by its reason and ask the viewer to enter a name with something in it; they do not show the generic update-app prompt. The action is update-app because v1 has no action for input the viewer can correct. |
@@ -85,6 +87,7 @@ Generated documentation of the published contract: every reason, action and oper
 | Operation | Method | Path | Who may call | Refuses with | Optional fields |
 |---|---|---|---|---|---|
 | addCollectionItem | POST | /api/{version}/collections/{collectionId}/items | signed-in-device | invalid-request, collection-not-found, title-not-found, collection-full, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
+| applyTitleMatch | PUT | /api/{version}/titles/{titleId}/match | signed-in-operator | invalid-request, title-not-found, match-not-found, match-changed, not-signed-in, operator-required, wrong-origin, request-timed-out, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
 | approveTvSignIn | POST | /api/{version}/tv-approvals/{code} | signed-in-device | invalid-request, not-signed-in, wrong-origin, sign-in-ended, proof-other-person, cannot-approve, code-ended, too-many-codes, request-timed-out, version-not-served, unavailable, failed | - |
 | contract | GET | /api/{version}/contract | anyone-with-address | version-not-served, not-offered, unavailable, failed | - |
 | createCollection | POST | /api/{version}/collections | signed-in-device | invalid-request, too-many-collections, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
@@ -130,6 +133,7 @@ Generated documentation of the published contract: every reason, action and oper
 | renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | reorderCollectionItems | PUT | /api/{version}/collections/{collectionId}/items/order | signed-in-device | invalid-request, collection-not-found, collection-changed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | hlsRenditionId |
+| resetTitleMatch | DELETE | /api/{version}/titles/{titleId}/match | signed-in-operator | invalid-request, title-not-found, match-changed, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
 | searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
