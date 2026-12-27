@@ -59,6 +59,7 @@ type row struct {
 	addedAt          time.Time
 	finishedState    string
 	finishedLocation string
+	changedScan      int64
 	stored           *rowData // nil for one not written yet.
 
 	file    *foundFile // The listed video this row took in this scan.
@@ -77,24 +78,27 @@ type note struct{ title, line string }
 
 // catalogue is the collection while a scan decides what changed.
 type catalogue struct {
-	found      *listing
-	titles     map[string]*title
-	ordered    []*title // Oldest first.
-	rows       []*row
-	rowsAt     map[place][]*row
-	byIdentity map[string][]*row
-	rowsOf     map[string][]*row // By title.
-	index      titleIndex
-	notes      []note
-	started    time.Time
-	newest     int64
-	unsure     int
+	found       *listing
+	titles      map[string]*title
+	ordered     []*title // Oldest first.
+	rows        []*row
+	rowsAt      map[place][]*row
+	byIdentity  map[string][]*row
+	rowsOf      map[string][]*row // By title.
+	index       titleIndex
+	notes       []note
+	listedPaths map[place]bool
+	scanStarts  map[int64]time.Time
+	started     time.Time
+	newest      int64
+	unsure      int
 }
 
 func newCatalogue(started time.Time) *catalogue {
 	return &catalogue{
 		titles: map[string]*title{}, rowsAt: map[place][]*row{}, byIdentity: map[string][]*row{},
-		rowsOf: map[string][]*row{}, index: titleIndex{}, started: started,
+		rowsOf: map[string][]*row{}, index: titleIndex{}, listedPaths: map[place]bool{},
+		scanStarts: map[int64]time.Time{}, started: started,
 	}
 }
 

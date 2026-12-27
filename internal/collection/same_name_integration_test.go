@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	lookAlikeLine = regexp.MustCompile(`^Two listed films look alike `)
+	lookAlikeLine = regexp.MustCompile(`^[0-9]+ listed films look alike `)
 	conflictLine  = regexp.MustCompile(`^Title .+ has files naming different identifiers `)
 )
 
@@ -189,10 +189,10 @@ func TestSameNameAndYearFilmsStaySeparateAndReportLookAlikes(t *testing.T) {
 				expectNotSameTitle("a", tc.locB, tc.keyB),
 				expectNoLine(joinLine),
 				expectTitles(film("Twin Film", 2001, "", "", ""), film("Twin Film", 2001, "", "", "")),
-				expectLines("Two listed films look alike (Twin Film, 2001): "+tc.keyA+" in location films and "+tc.keyB+" in location "+tc.locB+". Both are listed. If they are different films, give each an identifier; if they are copies of one film, give them the same identifier or keep them together in the film's own folder."),
+				expectLines("2 listed films look alike (Twin Film, 2001): "+tc.keyA+" in location films, "+tc.keyB+" in location "+tc.locB+". All are listed. If they are different films, give each an identifier; if they are copies of one film, give them the same identifier or keep them together in the film's own folder (named with the film's name and year)."),
 				// The look-alike note repeats on subsequent scans until resolved.
 				scanNow(),
-				expectLineCount("Two listed films look alike (Twin Film, 2001):", 1),
+				expectLineCount("2 listed films look alike (Twin Film, 2001):", 1),
 			)
 			runSteps(t, deploy, steps...)
 		})
@@ -288,11 +288,13 @@ func TestReplacementContinuesHistoryOnlyWhenSoleTitleIsConfirmedGone(t *testing.
 			expectNotSameTitle("old", "films", "Held.Film.2001.1080p.mkv"),
 			expectPlace(profile, "old", 77000),
 			expectLinePattern(lookAlikeLine),
-			// Once the operator confirms the old file gone, no second title steals it.
+			// Once the operator confirms the old file gone, the lone replacement
+			// first listed during the loss continues the original title and history.
 			scanNow("films"),
-			expectNotSameTitle("old", "films", "Held.Film.2001.1080p.mkv"),
-			expectTitleState("old", true),
+			expectSameTitle("old", "films", "Held.Film.2001.1080p.mkv"),
+			expectTitleState("old", false),
 			expectPlace(profile, "old", 77000),
+			expectNoLine(lookAlikeLine),
 		)
 	})
 
@@ -501,5 +503,273 @@ func TestLookAlikeLineClearsWhenResolved(t *testing.T) {
 		rename("films", "Clear.Film.2001.720p.mkv", "Clear Film (2001) {tmdb-502}.mkv"),
 		scanNow(),
 		expectNoLine(lookAlikeLine),
+	)
+}
+
+// TestOwnFilmFolderSubfoldersAndLabelledCopiesStayOneTitle checks that copies
+// inside subfolders of a film's own folder, and labelled copies (cuts, parts,
+// editions) inside the film's own folder, stay one title per cut.
+func TestOwnFilmFolderSubfoldersAndLabelledCopiesStayOneTitle(t *testing.T) {
+	t.Run("subfolders inside film folder", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		runSteps(t, deploy,
+			put("films", "Sub Film (2001)/Sub Film (2001).mkv", content("sub-root", 4096)),
+			put("films", "Sub Film (2001)/4K/Sub Film (2001).mkv", content("sub-4k", 4096)),
+			put("films", "Other Sub (2001)/1080p/Other Sub (2001).mkv", content("other-1080", 4096)),
+			put("films", "Other Sub (2001)/2160p/Other Sub (2001).mkv", content("other-2160", 4096)),
+			startWorker(),
+			remember("sub", "films", "Sub Film (2001)/Sub Film (2001).mkv"),
+			expectSameTitle("sub", "films", "Sub Film (2001)/4K/Sub Film (2001).mkv"),
+			expectVersionsOf("sub", 2),
+			remember("other", "films", "Other Sub (2001)/1080p/Other Sub (2001).mkv"),
+			expectSameTitle("other", "films", "Other Sub (2001)/2160p/Other Sub (2001).mkv"),
+			expectVersionsOf("other", 2),
+			expectTitles(film("Sub Film", 2001, "", "", ""), film("Other Sub", 2001, "", "", "")),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+
+	t.Run("labelled copies inside base film folder stay one title per cut", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		runSteps(t, deploy,
+			put("films", "Cut Film (2001)/Cut Film (2001).mkv", content("cut-base", 4096)),
+			put("films", "Cut Film (2001)/Cut Film (2001) - Extended.mkv", content("cut-ext-a", 4096)),
+			put("films", "Cut Film (2001)/Cut Film (2001) - Extended 720p.mkv", content("cut-ext-b", 4096)),
+			put("films", "Cut Film (2001)/Cut Film (2001) - Part 1.mkv", content("cut-p1-a", 4096)),
+			put("films", "Cut Film (2001)/Cut Film (2001) - Part 1 720p.mkv", content("cut-p1-b", 4096)),
+			put("films", "Cut Film (2001)/Cut Film (2001) {edition-Final} 1080p.mkv", content("cut-fin-a", 4096)),
+			put("films", "Cut Film (2001)/Cut Film (2001) {edition-Final} 720p.mkv", content("cut-fin-b", 4096)),
+			startWorker(),
+			remember("ext", "films", "Cut Film (2001)/Cut Film (2001) - Extended.mkv"),
+			expectSameTitle("ext", "films", "Cut Film (2001)/Cut Film (2001) - Extended 720p.mkv"),
+			expectVersionsOf("ext", 2),
+			remember("part", "films", "Cut Film (2001)/Cut Film (2001) - Part 1.mkv"),
+			expectSameTitle("part", "films", "Cut Film (2001)/Cut Film (2001) - Part 1 720p.mkv"),
+			expectVersionsOf("part", 2),
+			remember("final", "films", "Cut Film (2001)/Cut Film (2001) {edition-Final} 1080p.mkv"),
+			expectSameTitle("final", "films", "Cut Film (2001)/Cut Film (2001) {edition-Final} 720p.mkv"),
+			expectVersionsOf("final", 2),
+			expectTitles(
+				film("Cut Film", 2001, "", "", ""),
+				film("Cut Film", 2001, "Extended", "", ""),
+				film("Cut Film", 2001, "Part 1", "", ""),
+				film("Cut Film", 2001, "Final", "", ""),
+			),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+}
+
+// TestUnfinishedCopyLeavesNoExtraTitleOrLostHistory checks that a scan running
+// mid-copy (both a shorter partial file and a full-size blank pre-allocated
+// file) hides rather than holds the old partial row once the copy finishes, so
+// a later replacement upgrade still continues the original title and history.
+func TestUnfinishedCopyLeavesNoExtraTitleOrLostHistory(t *testing.T) {
+	full := content("copy-full", 200<<10)
+	cases := []struct {
+		name    string
+		partial []byte
+	}{
+		{"shorter partial file", full[:len(full)/2]},
+		{"full-size blank file", blank(len(full))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			deploy.disk("shelf")
+			profile, savePlace := recordPlace("orig", 55000)
+			runSteps(t, deploy,
+				put("films", "Copy Film (2001).mkv", full),
+				startWorker(),
+				remember("orig", "films", "Copy Film (2001).mkv"),
+				savePlace,
+				// Scan runs while the copy to shelf is unfinished.
+				put("shelf", "Copy Film (2001).mkv", tc.partial),
+				scanNow(),
+				// Copy finishes.
+				put("shelf", "Copy Film (2001).mkv", full),
+				scanNow(),
+				expectFiles("held", 0),
+				expectSameTitle("orig", "shelf", "Copy Film (2001).mkv"),
+				expectTitles(film("Copy Film", 2001, "", "", "")),
+				expectNoLine(lookAlikeLine),
+				// Later upgrade removes both copies and adds a new encode.
+				remove("films", "Copy Film (2001).mkv"),
+				remove("shelf", "Copy Film (2001).mkv"),
+				put("films", "Copy Film (2001) 2160p.mkv", content("copy-2160p", 4096)),
+				scanNow("films", "shelf"),
+				expectSameTitle("orig", "films", "Copy Film (2001) 2160p.mkv"),
+				expectPlace(profile, "orig", 55000),
+				expectTitles(film("Copy Film", 2001, "", "", "")),
+			)
+		})
+	}
+}
+
+// TestHiddenNamesakeDoesNotBlockReplacement verifies that a hidden namesake left
+// behind by an earlier deletion does not block a later one-scan upgrade of the
+// current listed film.
+func TestHiddenNamesakeDoesNotBlockReplacement(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	profile, savePlace := recordPlace("current", 64000)
+	runSteps(t, deploy,
+		put("films", "Swap Film (2001).mkv", content("swap-a", 4096)),
+		put("films", "Anchor (2001).mkv", content("swap-anchor", 4096)),
+		startWorker(),
+		put("films", "Swap Film (2001) 1080p.mkv", content("swap-b", 4096)),
+		scanNow(),
+		remember("current", "films", "Swap Film (2001) 1080p.mkv"),
+		savePlace,
+		remove("films", "Swap Film (2001).mkv"),
+		scanNow(),
+		// Replace the sole listed copy in one scan; the hidden namesake is ignored.
+		remove("films", "Swap Film (2001) 1080p.mkv"),
+		put("films", "Swap Film (2001) 2160p.mkv", content("swap-c", 4096)),
+		scanNow(),
+		expectSameTitle("current", "films", "Swap Film (2001) 2160p.mkv"),
+		expectPlace(profile, "current", 64000),
+		expectNoLine(lookAlikeLine),
+	)
+}
+
+// TestHeldReplacementContinuesHistoryAfterConfirmation verifies own-folder held
+// replacement, bulk re-encode continuation after --gone, and that a namesake
+// already present before a loss is never recombined by --gone.
+func TestHeldReplacementContinuesHistoryAfterConfirmation(t *testing.T) {
+	t.Run("own film folder matches held file immediately", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		profile, savePlace := recordPlace("orig", 31000)
+		runSteps(t, deploy,
+			put("films", "Own Held (2001)/Own Held (2001).mkv", content("own-held-a", 4096)),
+			startWorker(),
+			remember("orig", "films", "Own Held (2001)/Own Held (2001).mkv"),
+			savePlace,
+			remove("films", "Own Held (2001)/Own Held (2001).mkv"),
+			put("films", "Own Held (2001)/Own Held (2001) 2160p.mkv", content("own-held-b", 4096)),
+			scanNow(),
+			expectSameTitle("orig", "films", "Own Held (2001)/Own Held (2001) 2160p.mkv"),
+			expectPlace(profile, "orig", 31000),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+
+	t.Run("bulk re-encode continues history after gone confirmation", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		pA, saveA := recordPlace("a", 11000)
+		pB, saveB := recordPlace("b", 22000)
+		pC, saveC := recordPlace("c", 33000)
+		runSteps(t, deploy,
+			put("films", "Bulk A (2001).mkv", content("bulk-a1", 4096)),
+			put("films", "Bulk B (2001).mkv", content("bulk-b1", 4096)),
+			put("films", "Bulk C (2001).mkv", content("bulk-c1", 4096)),
+			put("films", "Bulk Keep (2001).mkv", content("bulk-keep", 4096)),
+			startWorker(),
+			remember("a", "films", "Bulk A (2001).mkv"),
+			remember("b", "films", "Bulk B (2001).mkv"),
+			remember("c", "films", "Bulk C (2001).mkv"),
+			saveA, saveB, saveC,
+			remove("films", "Bulk A (2001).mkv"),
+			remove("films", "Bulk B (2001).mkv"),
+			remove("films", "Bulk C (2001).mkv"),
+			put("films", "Bulk A (2001) 1080p.mkv", content("bulk-a2", 4096)),
+			put("films", "Bulk B (2001) 1080p.mkv", content("bulk-b2", 4096)),
+			put("films", "Bulk C (2001) 1080p.mkv", content("bulk-c2", 4096)),
+			scanNow(),
+			expectFiles("held", 3),
+			scanNow("films"),
+			expectSameTitle("a", "films", "Bulk A (2001) 1080p.mkv"),
+			expectSameTitle("b", "films", "Bulk B (2001) 1080p.mkv"),
+			expectSameTitle("c", "films", "Bulk C (2001) 1080p.mkv"),
+			expectPlace(pA, "a", 11000),
+			expectPlace(pB, "b", 22000),
+			expectPlace(pC, "c", 33000),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+
+	t.Run("namesake present before loss is never recombined by gone", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Old Twin (2001).mkv", content("old-twin-a", 4096)),
+			put("shelf", "Old Twin (2001).mkv", content("old-twin-b", 4096)),
+			startWorker(),
+			remember("a", "films", "Old Twin (2001).mkv"),
+			remember("b", "shelf", "Old Twin (2001).mkv"),
+			expectNotSameTitle("a", "shelf", "Old Twin (2001).mkv"),
+			remove("films", "Old Twin (2001).mkv"),
+			scanNow(),
+			expectFiles("held", 1),
+			scanNow("films"),
+			expectTitleState("a", true),
+			expectSameTitle("b", "shelf", "Old Twin (2001).mkv"),
+			expectNoLine(joinLine),
+		)
+	})
+}
+
+// TestRenamingOneSameIDCopyStaysOnItsTitle checks that renaming one copy whose
+// identifier already matches its current title never creates a second title or
+// emits spurious Split/Join lines, whether other copies are mounted or away.
+func TestRenamingOneSameIDCopyStaysOnItsTitle(t *testing.T) {
+	t.Run("both locations mounted", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Example Film (2001) {tmdb-10}.mkv", content("id-ren-a", 4096)),
+			put("shelf", "Example Film (2001) {tmdb-10}.mkv", content("id-ren-b", 4096)),
+			startWorker(),
+			remember("film", "films", "Example Film (2001) {tmdb-10}.mkv"),
+			expectSameTitle("film", "shelf", "Example Film (2001) {tmdb-10}.mkv"),
+			rename("films", "Example Film (2001) {tmdb-10}.mkv", "Exemple Film (2001) {tmdb-10}.mkv"),
+			scanNow(),
+			expectSameTitle("film", "films", "Exemple Film (2001) {tmdb-10}.mkv"),
+			expectSameTitle("film", "shelf", "Example Film (2001) {tmdb-10}.mkv"),
+			expectNoLine(splitLine),
+			expectNoLine(joinLine),
+		)
+	})
+
+	t.Run("other location unmounted", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Example Film (2001) {tmdb-10}.mkv", content("id-away-a", 4096)),
+			put("shelf", "Example Film (2001) {tmdb-10}.mkv", content("id-away-b", 4096)),
+			startWorker(),
+			remember("film", "films", "Example Film (2001) {tmdb-10}.mkv"),
+			unmount("shelf"),
+			rename("films", "Example Film (2001) {tmdb-10}.mkv", "Exemple Film (2001) {tmdb-10}.mkv"),
+			scanNow(),
+			expectSameTitle("film", "films", "Exemple Film (2001) {tmdb-10}.mkv"),
+			expectListedFilms(1),
+			expectNoLine(splitLine),
+			expectNoLine(joinLine),
+		)
+	})
+}
+
+// TestThreeLookAlikeFilmsEmitOneReportLine verifies that a group of three
+// namesakes emits a single look-alike report line rather than three pairwise ones.
+func TestThreeLookAlikeFilmsEmitOneReportLine(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	runSteps(t, deploy,
+		put("films", "Trio Film (2001) a.mkv", content("trio-a", 4096)),
+		put("films", "Trio Film (2001) b.mkv", content("trio-b", 4096)),
+		put("films", "Trio Film (2001) c.mkv", content("trio-c", 4096)),
+		startWorker(),
+		expectListedFilms(3),
+		expectLineCount("3 listed films look alike (Trio Film, 2001):", 1),
+		expectLines("3 listed films look alike (Trio Film, 2001): Trio Film (2001) a.mkv in location films, Trio Film (2001) b.mkv in location films, Trio Film (2001) c.mkv in location films. All are listed. If they are different films, give each an identifier; if they are copies of one film, give them the same identifier or keep them together in the film's own folder (named with the film's name and year)."),
 	)
 }

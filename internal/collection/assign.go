@@ -1,6 +1,9 @@
 package collection
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 const sameNameOrNumber = "more than one title has its name or episode number"
 
@@ -46,46 +49,61 @@ func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *ti
 	return named[0]
 }
 
-// ownFilmFolder returns a film file's folder when the folder is named as the
-// film itself (same name, year and label). Shared folders such as a location
-// root or a genre folder do not count.
-func ownFilmFolder(location, key string, disc bool, readKey string) (place, bool) {
-	if readKey == "" {
-		return place{}, false
+// baseFilmKey returns the name-and-year prefix of a film key (without its
+// label), and reports whether it carries a non-zero year.
+func baseFilmKey(key string) (string, bool) {
+	if !strings.HasPrefix(key, kindFilm+"|") {
+		return "", false
+	}
+	parts := strings.Split(key, "|")
+	if len(parts) != 4 || parts[2] == "0" {
+		return "", false
+	}
+	return strings.Join(parts[:3], "|") + "|", true
+}
+
+// ownFilmFolders returns every ancestor folder below the location root whose
+// name matches the film's name and year (ignoring any cut or edition label).
+// Shared folders such as a location root or a genre folder do not count.
+func ownFilmFolders(location, key string, disc bool, readKey string) []place {
+	want, ok := baseFilmKey(readKey)
+	if !ok {
+		return nil
 	}
 	folder := folderOf(key)
 	if disc {
 		folder = key
 	}
-	if folder == "" {
-		return place{}, false
+	var folders []place
+	for folder != "" {
+		parsed := parseName(baseOf(folder))
+		if parsed.Year != 0 && nameKey(kindFilm, parsed.Name, parsed.Year, "") == want {
+			folders = append(folders, place{location, folder})
+		}
+		folder = folderOf(folder)
 	}
-	parsed := parseName(baseOf(folder))
-	if parsed.Year == 0 || nameKey(kindFilm, parsed.Name, parsed.Year, parsed.Label) != readKey {
-		return place{}, false
-	}
-	return place{location, folder}, true
+	return folders
 }
 
-func (known *catalogue) ownFilmFolders(owner *title) []place {
+func (known *catalogue) titleOwnFilmFolders(owner *title) []place {
 	var folders []place
-	for _, r := range known.presentRows(known.rowsOf[owner.ID]) {
-		if r.ReadKey != owner.NameKey {
+	for _, r := range known.rowsOf[owner.ID] {
+		// Waiting/held files still count for own-folder matching so a copy or
+		// replacement inside the same film folder stays with the title.
+		if !known.isPresent(r) && !r.mayStillBeThere || r.ReadKey != owner.NameKey {
 			continue
 		}
-		if folder, ok := ownFilmFolder(r.Location, r.Key, !isVideo(r.Key), r.ReadKey); ok {
-			folders = append(folders, folder)
-		}
+		folders = append(folders, ownFilmFolders(r.Location, r.Key, !isVideo(r.Key), r.ReadKey)...)
 	}
 	return folders
 }
 
 func (known *catalogue) shareOwnFilmFolder(first, second *title) bool {
-	folders := known.ownFilmFolders(first)
+	folders := known.titleOwnFilmFolders(first)
 	if len(folders) == 0 {
 		return false
 	}
-	for _, other := range known.ownFilmFolders(second) {
+	for _, other := range known.titleOwnFilmFolders(second) {
 		if slices.Contains(folders, other) {
 			return true
 		}
@@ -107,13 +125,13 @@ func (known *catalogue) titleIdentifiersAgree(candidate *title, tmdb, imdb strin
 	return true
 }
 
-// filmInOwnFolder is the one film other than exclude with a present file in the
-// same own film folder as file, with agreeing identifiers and label.
+// filmInOwnFolder is the one film other than exclude with a present or waiting
+// file in the same own film folder as file, with agreeing identifiers and label.
 func (known *catalogue) filmInOwnFolder(file *foundFile, exclude *title) *title {
 	read := file.read
 	readKey := read.key()
-	folder, ok := ownFilmFolder(file.Location, file.Key, file.Disc, readKey)
-	if !ok {
+	folders := ownFilmFolders(file.Location, file.Key, file.Disc, readKey)
+	if len(folders) == 0 {
 		return nil
 	}
 	var matched []*title
@@ -121,7 +139,7 @@ func (known *catalogue) filmInOwnFolder(file *foundFile, exclude *title) *title 
 		if candidate == exclude || candidate.Label != read.Label || !known.titleIdentifiersAgree(candidate, read.TMDB, read.IMDb) {
 			continue
 		}
-		if slices.Contains(known.ownFilmFolders(candidate), folder) {
+		if slices.ContainsFunc(known.titleOwnFilmFolders(candidate), func(f place) bool { return slices.Contains(folders, f) }) {
 			matched = append(matched, candidate)
 		}
 	}
@@ -135,6 +153,35 @@ func (known *catalogue) filmInOwnFolder(file *foundFile, exclude *title) *title 
 // and none may still be in an unreachable, held or unreadable place.
 func (known *catalogue) isGone(candidate *title) bool {
 	return len(known.presentRows(known.rowsOf[candidate.ID])) == 0 && !known.waits(candidate)
+}
+
+// allRowsSuperseded says whether every row of candidate is gone and at least
+// one of its paths now lists another file in this scan (for example an
+// unfinished copy replaced by the finished file).
+func (known *catalogue) allRowsSuperseded(candidate *title) bool {
+	rows := known.rowsOf[candidate.ID]
+	if len(rows) == 0 || !known.isGone(candidate) {
+		return false
+	}
+	for _, r := range rows {
+		if known.listedPaths[place{r.Location, r.Key}] {
+			return true
+		}
+	}
+	return false
+}
+
+// activeNamesakes filters same to titles that were not already hidden before
+// this scan and were not superseded at their own path. If none remain, it
+// returns same so a lone hidden namesake is still continued.
+func (known *catalogue) activeNamesakes(same []*title) []*title {
+	active := slices.DeleteFunc(slices.Clone(same), func(candidate *title) bool {
+		return candidate.wasHidden || known.allRowsSuperseded(candidate)
+	})
+	if len(active) == 0 {
+		return same
+	}
+	return active
 }
 
 func (known *catalogue) filmFor(file *foundFile) *title {
@@ -158,10 +205,11 @@ func (known *catalogue) filmForExcluding(file *foundFile, exclude *title) *title
 		}
 	}
 	same := slices.DeleteFunc(known.index.find(read.key()), func(candidate *title) bool { return candidate == exclude })
-	if file.doubt == "" && len(same) == 1 && read.Year != 0 && known.titleIdentifiersAgree(same[0], read.TMDB, read.IMDb) && known.isGone(same[0]) {
-		return same[0]
+	candidates := known.activeNamesakes(same)
+	if file.doubt == "" && len(candidates) == 1 && read.Year != 0 && known.titleIdentifiersAgree(candidates[0], read.TMDB, read.IMDb) && known.isGone(candidates[0]) {
+		return candidates[0]
 	}
-	reason := known.filmDoubt(file, same)
+	reason := known.filmDoubt(file, candidates)
 	made := known.newTitle(titleData{
 		Kind: kindFilm, Name: read.Name, Year: read.Year, NameKey: read.key(), Label: read.Label,
 		TMDB: read.TMDB, IMDb: read.IMDb, Season: -1, First: -1, Last: -1,

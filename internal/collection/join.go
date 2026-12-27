@@ -108,6 +108,56 @@ func (known *catalogue) notJoined() []string {
 	return lines
 }
 
+// joinConfirmedReplacements continues a previously held or awaited film title
+// in its lone same-name replacement once the loss is confirmed, provided that
+// replacement was first listed during the loss and no namesake existed before.
+func (known *catalogue) joinConfirmedReplacements() {
+	for _, keeper := range known.live(kindFilm) {
+		if keeper.Year == 0 || !known.isGone(keeper) {
+			continue
+		}
+		var lostAt int64
+		for _, r := range known.rowsOf[keeper.ID] {
+			if r.stored == nil || r.stored.State != stateHeld && !r.stored.Awaited {
+				continue
+			}
+			if r.changedScan > 0 && (lostAt == 0 || r.changedScan < lostAt) {
+				lostAt = r.changedScan
+			}
+		}
+		if lostAt == 0 {
+			continue
+		}
+		lostSince, ok := known.scanStarts[lostAt]
+		if !ok {
+			continue
+		}
+		var replacements []*title
+		blocked := false
+		for _, other := range known.index.find(keeper.NameKey) {
+			if other == keeper || other.wasHidden || known.allRowsSuperseded(other) || known.waits(other) {
+				continue
+			}
+			present := known.presentRows(known.rowsOf[other.ID])
+			if len(present) == 0 {
+				continue
+			}
+			first := slices.MinFunc(present, byAdded)
+			if first.addedAt.Before(lostSince) {
+				// Another namesake already existed before the loss began: never
+				// recombine two different films.
+				blocked = true
+				break
+			}
+			replacements = append(replacements, other)
+		}
+		if blocked || len(replacements) != 1 || !titlesAgree(keeper, replacements[0]) {
+			continue
+		}
+		known.join(keeper, replacements[0])
+	}
+}
+
 // join makes two films, or two shows, one. The older keeps its ID, and the
 // newer's resolves to it.
 func (known *catalogue) join(keeper, joined *title) {

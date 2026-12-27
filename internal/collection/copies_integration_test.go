@@ -72,7 +72,7 @@ func TestABlankOriginalCopiedAndDeletedIsHeldAndNoted(t *testing.T) {
 		put("films", "Bl C (2001).mkv", content("bl-c", 4096)),
 		copyTo("films", "Bl A (2001).mkv", "shelf", "Bl A (2001).mkv"),
 		startWorker(),
-		expectLines("No content identity for Bl A (2001).mkv in location films: it is mostly blank. A move of it is recognised only by its name."),
+		expectLines("No content identity for Bl A (2001).mkv in location films: it is mostly blank. Copies in different places are not matched by content; give them the same identifier or keep them in the film's own folder."),
 		remove("films", "Bl A (2001).mkv"),
 		scanNow(),
 		expectFiles("held", 1),

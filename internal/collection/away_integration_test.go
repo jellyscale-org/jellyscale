@@ -53,7 +53,7 @@ func expectFollowed() []op {
 		expectSameTitle("beta", "shelf", awayBeta),
 		expectTitles(film("Beta", 2001, "", "", ""), film("Beta", 2001, "", "", "")),
 		expectNoLine(joinedOrSplitLine),
-		expectLinePattern(regexp.MustCompile(`^Two listed films look alike \(Beta, 2001\): `)),
+		expectLinePattern(regexp.MustCompile(`^2 listed films look alike \(Beta, 2001\): `)),
 		expectNoLine(waitingForFilms),
 	}
 }

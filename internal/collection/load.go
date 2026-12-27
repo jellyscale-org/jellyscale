@@ -21,8 +21,25 @@ func loadCatalogue(ctx context.Context, pool *pgxpool.Pool) (*catalogue, error) 
 	if err := known.loadRows(ctx, pool); err != nil {
 		return nil, err
 	}
+	if err := known.loadScanStarts(ctx, pool); err != nil {
+		return nil, err
+	}
 	known.reindex()
 	return known, nil
+}
+
+func (known *catalogue) loadScanStarts(ctx context.Context, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, "SELECT id, started_at FROM scans WHERE started_at IS NOT NULL")
+	if err != nil {
+		return err
+	}
+	var id int64
+	var started time.Time
+	_, err = pgx.ForEachRow(rows, []any{&id, &started}, func() error {
+		known.scanStarts[id] = started
+		return nil
+	})
+	return err
 }
 
 func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) error {
@@ -53,14 +70,14 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 
 func (known *catalogue) loadRows(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `SELECT id::text, item_id::text, location, store_key, object_etag, size, content_identity, read_key, state, awaited,
-			added_at, COALESCE(finished_state, ''), COALESCE(finished_location, '')
+			added_at, COALESCE(finished_state, ''), COALESCE(finished_location, ''), changed_scan
 		FROM media_sources ORDER BY added_at, store_key, location, id`)
 	if err != nil {
 		return err
 	}
 	var loaded row
 	_, err = pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.Title, &loaded.Location, &loaded.Key, &loaded.Token, &loaded.Size,
-		&loaded.Identity, &loaded.ReadKey, &loaded.State, &loaded.Awaited, &loaded.addedAt, &loaded.finishedState, &loaded.finishedLocation},
+		&loaded.Identity, &loaded.ReadKey, &loaded.State, &loaded.Awaited, &loaded.addedAt, &loaded.finishedState, &loaded.finishedLocation, &loaded.changedScan},
 		func() error {
 			kept := loaded
 			stored := loaded.rowData

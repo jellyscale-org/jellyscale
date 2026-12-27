@@ -93,6 +93,10 @@ func (known *catalogue) confirmationBlockers(location string, missing ...*row) [
 // operator said are really gone.
 func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) losses {
 	covered, unread := known.listedElsewhere(), known.unreadSizes()
+	known.listedPaths = map[place]bool{}
+	for _, file := range known.found.files {
+		known.listedPaths[place{file.Location, file.Key}] = true
+	}
 	decided := losses{size: map[string]int{}, confirmed: map[string]int{}, undeclared: map[string]int{}}
 	for _, location := range confirmed {
 		if known.found.answered[location] {
@@ -112,7 +116,7 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 			candidate.mayStillBeThere = candidate.State != stateHidden || candidate.Awaited
 		case known.isMissing(candidate):
 			missing = append(missing, candidate)
-			if set != "" && !covered[candidate.Identity] {
+			if set != "" && !covered[candidate.Identity] && !known.listedPaths[place{candidate.Location, candidate.Key}] {
 				lost[set]++
 			}
 		}
@@ -128,6 +132,10 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 			}
 		case isConfirmed:
 			decided.confirmed[at]++
+		case known.listedPaths[place{gone.Location, gone.Key}]:
+			// Another file is now listed at this exact path (such as a copy
+			// that finished after an earlier scan saw it mid-copy): hide the
+			// old row rather than holding it or leaving a listed namesake.
 		case gone.State == stateHidden:
 			verdict.awaited = true
 		case verdict.covered:

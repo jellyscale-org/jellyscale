@@ -20,6 +20,7 @@ func (known *catalogue) follow(confirmed []string) losses {
 	known.assign()
 	known.adoptIdentifiers()
 	known.joinAll(kindFilm, known.filmPartners)
+	known.joinConfirmedReplacements()
 	known.refreshNames()
 	return decided
 }
