@@ -909,6 +909,17 @@ func TestPreUpgradeShowReplacedFilmIDAndFolderFileSameKindConflict(t *testing.T)
 		if liveShows != 1 {
 			t.Fatalf("pre-upgrade show split into %d live shows, want 1", liveShows)
 		}
+		// A new episode added to the second folder also lands in the same show.
+		ep3New := "La Cala (2012) {tmdb-100}/Season 03/La Cala S03E02.mkv"
+		rig.put(ep3New, syntheticVideo("preup-ep3-new"))
+		rig.scan()
+		var newEpShowID string
+		if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, rig.itemForFile(ep3New)).Scan(&newEpShowID); err != nil {
+			t.Fatal(err)
+		}
+		if newEpShowID != showID {
+			t.Fatalf("new episode in pre-upgrade second folder got show %s, want %s", newEpShowID, showID)
+		}
 	})
 
 	t.Run("replaced film with same id and changed year or name keeps title and history", func(t *testing.T) {
@@ -970,6 +981,95 @@ func TestPreUpgradeShowReplacedFilmIDAndFolderFileSameKindConflict(t *testing.T)
 		rig.scan()
 		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-22, but have different names or years") {
 			t.Errorf("scan report missing cross-label shared-ID notice:\n%s", report)
+		}
+	})
+
+	t.Run("same name and year cuts or editions sharing id emit no false warning", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001) {tmdb-22}.mkv", syntheticVideo("cut-main"))
+		rig.put("Harbour Lantern (2001) - Director's Cut {tmdb-22}.mkv", syntheticVideo("cut-dir"))
+		rig.put("Harbour Lantern (2001) - Part 2 {tmdb-22}.mkv", syntheticVideo("cut-part2"))
+		rig.scan()
+		if report := rig.report(); strings.Contains(report, "have different names or years") {
+			t.Errorf("scan report emitted false different-name warning for same-name cuts:\n%s", report)
+		}
+	})
+
+	t.Run("exact replacement beats differently named mistyped id regardless of sort order", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Anchor One (2005).mkv", syntheticVideo("sort-a1"))
+		rig.put("Anchor Two (2006).mkv", syntheticVideo("sort-a2"))
+		rig.put("Anchor Three (2007).mkv", syntheticVideo("sort-a3"))
+		rig.put("Anchor Four (2008).mkv", syntheticVideo("sort-a4"))
+		rig.put("Harbour Lantern (2001) {tmdb-22}.mkv", syntheticVideo("sort-orig"))
+		rig.scan()
+		harbourID := rig.itemForFile("Harbour Lantern (2001) {tmdb-22}.mkv")
+		profileID := rig.seedPlace(harbourID)
+
+		if err := os.Remove(filepath.Join(rig.filmsDir, "Harbour Lantern (2001) {tmdb-22}.mkv")); err != nil {
+			t.Fatal(err)
+		}
+		rig.put("Glass Quay (2004) {tmdb-22}.mkv", syntheticVideo("sort-glass"))
+		rig.put("Harbour Lantern (2001) {tmdb-22} 1080p.mkv", syntheticVideo("sort-rep"))
+		rig.scan()
+		if got := rig.itemForFile("Harbour Lantern (2001) {tmdb-22} 1080p.mkv"); got != harbourID {
+			t.Fatalf("real replacement got title %s, want %s", got, harbourID)
+		}
+		if got := rig.itemForFile("Glass Quay (2004) {tmdb-22}.mkv"); got == harbourID {
+			t.Fatalf("mistyped Glass Quay stole replaced Harbour Lantern title %s", harbourID)
+		}
+		if pos := rig.placePosition(profileID, harbourID); pos != 123456 {
+			t.Fatalf("watch history position = %d, want 123456", pos)
+		}
+		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-22, but have different names or years") {
+			t.Errorf("scan report missing shared-ID notice:\n%s", report)
+		}
+	})
+
+	t.Run("renaming or adding year to id-tagged show keeps one show and new episode stays in pre-upgrade folder", func(t *testing.T) {
+		rig := newIDRig(t)
+		oldEp := "Bacon Cove (2012) {tmdb-200}/Season 01/Bacon Cove S01E01.mkv"
+		rig.put(oldEp, syntheticVideo("ren-show-1"))
+		rig.scan()
+		epID := rig.itemForFile(oldEp)
+		var showID string
+		if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, epID).Scan(&showID); err != nil {
+			t.Fatal(err)
+		}
+		rig.rename("Bacon Cove (2012) {tmdb-200}", "Beacon Cove (2012) {tmdb-200}")
+		rig.scan()
+		newEp := "Beacon Cove (2012) {tmdb-200}/Season 01/Beacon Cove S01E02.mkv"
+		rig.put(newEp, syntheticVideo("ren-show-2"))
+		rig.scan()
+		var showID2, showName string
+		if err := rig.pool.QueryRow(context.Background(), `SELECT s.id::text, s.name FROM items e JOIN items p ON p.id = e.parent_id JOIN items s ON s.id = p.parent_id WHERE e.id = $1::uuid`, rig.itemForFile(newEp)).Scan(&showID2, &showName); err != nil {
+			t.Fatal(err)
+		}
+		if showID2 != showID || showName != "Beacon Cove" {
+			t.Fatalf("after show rename, new episode got show (%s, %q), want (%s, Beacon Cove)", showID2, showName, showID)
+		}
+	})
+
+	t.Run("moving episode into another show folder sharing id moves it to that show", func(t *testing.T) {
+		rig := newIDRig(t)
+		epA := "Beacon Cove (2012) {tmdb-100}/Season 01/Beacon Cove S01E01.mkv"
+		epB := "La Cala (2012) {tmdb-100}/Season 01/La Cala S01E01.mkv"
+		rig.put(epA, syntheticVideo("move-show-a"))
+		rig.put(epB, syntheticVideo("move-show-b"))
+		rig.scan()
+		var showAID string
+		if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, rig.itemForFile(epA)).Scan(&showAID); err != nil {
+			t.Fatal(err)
+		}
+		moved := "Beacon Cove (2012) {tmdb-100}/Season 01/Beacon Cove S01E02.mkv"
+		rig.rename(epB, moved)
+		rig.scan()
+		var movedShowID string
+		if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, rig.itemForFile(moved)).Scan(&movedShowID); err != nil {
+			t.Fatal(err)
+		}
+		if movedShowID != showAID {
+			t.Fatalf("moved episode stayed on show %s, want Beacon Cove %s", movedShowID, showAID)
 		}
 	})
 }

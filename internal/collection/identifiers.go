@@ -117,7 +117,7 @@ func (known *catalogue) splitConflictingFilms() {
 				continue
 			}
 			from := firstListed(v.present)
-			target := known.filmTargetByIdentifier(from.file.read, owner)
+			target := known.filmTargetByIdentifierMode(from.file.read, owner, true)
 			if target == nil {
 				read := from.file.read
 				target = known.newTitle(titleData{

@@ -94,6 +94,11 @@ func (known *catalogue) readsTitle(candidate *row, owner *title) bool {
 	if owner.Kind == kindFilm {
 		return candidate.ReadKey == owner.NameKey
 	}
+	if owner.Kind == kindEpisode && candidate.stored != nil && candidate.foundAt.location == candidate.Location && candidate.foundAt.key == candidate.Key && !candidate.renamed {
+		// Leave an unchanged episode path on its existing show so pre-upgrade
+		// multi-folder shows are not split on scan.
+		return candidate.file == nil || (candidate.file.read.Season == owner.Season && candidate.file.read.First == owner.First && candidate.file.read.Last == owner.Last)
+	}
 	show := known.showOf(owner)
 	if candidate.file == nil {
 		return candidate.ReadKey == episodeKey(show.NameKey, owner.Season, owner.First, owner.Last)

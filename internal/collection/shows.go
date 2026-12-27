@@ -2,13 +2,49 @@ package collection
 
 import "slices"
 
-// matchesShow says whether a file's names give this show: by an identifier it
-// already holds (preserving pre-upgrade shows across differently named folders)
-// or by its name and year.
+// matchesShow says whether a file's names give this show: by its name and year.
+// Identifiers never match shows of different names or years.
 func matchesShow(named showName, show *title) bool {
-	return named.TMDB != "" && named.TMDB == show.TMDB ||
-		named.IMDb != "" && named.IMDb == show.IMDb ||
-		showKey(named.Name, named.Year) == show.NameKey
+	return showKey(named.Name, named.Year) == show.NameKey
+}
+
+// showFolderOf returns the show folder that holds an episode file: the folder
+// above its season folder, or the file's own folder in a flat layout.
+func showFolderOf(key string) string {
+	folder := folderOf(key)
+	if _, inSeason := seasonOfFolder(baseOf(folder)); inSeason {
+		return folderOf(folder)
+	}
+	return folder
+}
+
+// showForFolder returns the one live show that already holds unchanged present
+// episodes in this folder, so pre-upgrade multi-folder shows keep accepting new
+// episodes in their existing folders.
+func (known *catalogue) showForFolder(location, key string) *title {
+	want := showFolderOf(key)
+	if want == "" {
+		return nil
+	}
+	var found *title
+	for _, candidate := range known.rows {
+		if candidate.stored == nil || candidate.Location != location || candidate.foundAt.location != location || candidate.foundAt.key != candidate.Key || showFolderOf(candidate.Key) != want {
+			continue
+		}
+		owner := known.titles[candidate.Title]
+		if owner.Kind != kindEpisode || owner.MergedInto != "" || !known.isPresent(candidate) {
+			continue
+		}
+		show := known.showOf(owner)
+		if show == nil || show.MergedInto != "" {
+			continue
+		}
+		if found != nil && found != show {
+			return nil
+		}
+		found = show
+	}
+	return found
 }
 
 // showFor finds the show a file's names give, or makes it. doubt says why a new
