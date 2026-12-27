@@ -19,7 +19,7 @@ import (
 // countListing gives a listing to a counter as ffprobe would write it, in the
 // pieces given, and says what it measures. The picture is stream 0.
 func countListing(text string, size int64, pieces func(string) []string) (media.Peak, error) {
-	listing := &packetListing{picture: 0, size: size, streams: map[int]*listedStream{}}
+	listing := newPacketListing(0, size)
 	for _, piece := range pieces(text) {
 		if _, err := io.WriteString(listing, piece); err != nil {
 			return media.Peak{}, err
@@ -182,32 +182,233 @@ func TestAListingIsNotMeasuredWhenWhatItLeavesOutWouldMatter(t *testing.T) {
 	}
 }
 
-// What it counts is bounded as what an index is: a film with more packets than
-// are counted ends the listing, and is not measured over some of them.
-func TestAListingWithMorePacketsThanAreCountedIsNotMeasured(t *testing.T) {
-	listing := &packetListing{picture: 0, size: 1 << 40, streams: map[int]*listedStream{}}
-	const lines = 1 << 16
-	var chunk strings.Builder
-	for at := range lines {
-		chunk.WriteString("packet,0," + strconv.Itoa(at) + ",1\n")
+// A long film with more than maxPeakSamples advancing packets (such as a long
+// TrueHD remux) is counted exactly with bounded memory rather than failing as
+// no-peak.
+func TestAListingStreamsMoreThanMaxPeakSamplesWithBoundedMemory(t *testing.T) {
+	listing := newPacketListing(0, 1<<40)
+	const (
+		totalTicks = 3600 * 1000 // 1 hour at 1 ms ticks.
+		burstStart = 1_800_000   // Mid-film burst far behind the end.
+		stepMs     = 40          // 25 fps video.
+	)
+	// Emit 1 video packet every 40 ms and 48 audio packets per video step (~1,225 pkt/s, >4.4M packets total).
+	var buf strings.Builder
+	buf.Grow(1 << 20)
+	packets := 0
+	for tick := 0; tick < totalTicks; tick += stepMs {
+		vsize := 10
+		if tick >= burstStart && tick < burstStart+4000 {
+			vsize = 500
+		}
+		buf.WriteString("packet,0,")
+		buf.WriteString(strconv.Itoa(tick))
+		buf.WriteByte(',')
+		buf.WriteString(strconv.Itoa(vsize))
+		buf.WriteByte('\n')
+		packets++
+		for a := range 48 {
+			at := tick + (a*stepMs)/48
+			asize := 2
+			if at >= burstStart && at < burstStart+4000 {
+				asize = 20
+			}
+			buf.WriteString("packet,1,")
+			buf.WriteString(strconv.Itoa(at))
+			buf.WriteByte(',')
+			buf.WriteString(strconv.Itoa(asize))
+			buf.WriteByte('\n')
+			packets++
+		}
+		if buf.Len() >= 512<<10 {
+			if _, err := io.WriteString(listing, buf.String()); err != nil {
+				t.Fatalf("after %d packets: %v", packets, err)
+			}
+			buf.Reset()
+		}
 	}
+	if buf.Len() > 0 {
+		if _, err := io.WriteString(listing, buf.String()); err != nil {
+			t.Fatalf("writing tail: %v", err)
+		}
+	}
+	if packets <= maxPeakSamples {
+		t.Fatalf("generated %d packets; want more than maxPeakSamples (%d)", packets, maxPeakSamples)
+	}
+	if got := len(listing.all.pending); got >= maxPeakSamples/16 {
+		t.Fatalf("pending buffer grew to %d packets; want bounded streaming window", got)
+	}
+	if _, err := io.WriteString(listing, "stream,0,1/1000,0\nstream,1,1/1000,0\n"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := listing.peak()
+	if err != nil {
+		t.Fatalf("peak: %v", err)
+	}
+	// Burst window [burstStart, burstStart+4000): 100 video packets * 500 + 4800 audio packets * 20.
+	want := media.Peak{Bps: (100*500 + 4800*20) * 2, VideoBps: (100 * 500) * 2, Exact: true}
+	if got != want {
+		t.Errorf("peak = %+v, want %+v", got, want)
+	}
+}
+
+// A hostile listing whose packets never advance past the streaming horizon
+// still stops at maxPeakSamples instead of exhausting memory.
+func TestAListingRefusesMoreThanMaxPeakSamplesInOneWindow(t *testing.T) {
+	listing := newPacketListing(0, 1<<40)
+	const lines = 1 << 16
+	chunk := strings.Repeat("packet,0,0,1\n", lines)
 	var err error
 	written := 0
 	for ; err == nil && written <= maxPeakSamples/lines; written++ {
-		_, err = io.WriteString(listing, chunk.String())
+		_, err = io.WriteString(listing, chunk)
 	}
 	if !errors.Is(err, ErrNoPeak) {
-		t.Fatalf("%d packets given: %v; want no peak", written*lines, err)
+		t.Fatalf("%d packets at one timestamp: %v; want no peak", written*lines, err)
 	}
-	if counted := len(listing.video); counted != maxPeakSamples {
-		t.Errorf("%d packets counted; want %d, the most", counted, maxPeakSamples)
+	if counted := len(listing.all.pending); counted != maxPeakSamples {
+		t.Errorf("%d packets buffered; want %d, the most", counted, maxPeakSamples)
+	}
+}
+
+// A packet arriving out of order behind the already-evicted streaming horizon
+// cannot be scored accurately, so the listing fails cleanly as ErrNoPeak.
+func TestAListingRefusesOutOfOrderPacketPastStreamingWindow(t *testing.T) {
+	listing := newPacketListing(0, 1<<40)
+	var buf strings.Builder
+	for i := range streamFlushPackets + 20_000 {
+		buf.WriteString("packet,0,")
+		buf.WriteString(strconv.Itoa(i * 2))
+		buf.WriteString(",1\n")
+	}
+	if _, err := io.WriteString(listing, buf.String()); err != nil {
+		t.Fatalf("priming stream: %v", err)
+	}
+	if !listing.video.evicted {
+		t.Fatal("streaming window did not evict; test proves nothing")
+	}
+	if _, err := io.WriteString(listing, "packet,0,0,5000\n"); !errors.Is(err, ErrNoPeak) {
+		t.Errorf("late packet gave %v; want ErrNoPeak", err)
+	}
+}
+
+// Streaming compaction matches offline peakOf exactly across negative starting
+// audio times, duplicate timestamps, and reorder jitter within the horizon.
+func TestAListingStreamingMatchesOfflinePeakBitrate(t *testing.T) {
+	listing := newPacketListing(0, 1<<40)
+	var video, others []peakSample
+	var buf strings.Builder
+	// Start audio at -5 ms like AC-3 priming, run 100 s with slight reorder jitter.
+	add := func(stream int, at, sz int64) {
+		buf.WriteString("packet,")
+		buf.WriteString(strconv.Itoa(stream))
+		buf.WriteByte(',')
+		buf.WriteString(strconv.FormatInt(at, 10))
+		buf.WriteByte(',')
+		buf.WriteString(strconv.FormatInt(sz, 10))
+		buf.WriteByte('\n')
+		if stream == 0 {
+			video = append(video, peakSample{at: at, size: sz})
+		} else {
+			others = append(others, peakSample{at: at, size: sz})
+		}
+	}
+	add(1, -5, 1792)
+	for i := int64(0); i < streamFlushPackets+15_000; i++ {
+		at := i * 2
+		// Inject a deterministic jitter within ±50 ms and a peak burst at 30 s.
+		jitter := (i%7 - 3) * 15
+		vsize := int64(100 + i%50)
+		if at >= 30_000 && at < 34_000 {
+			vsize += 900
+		}
+		if at+jitter >= 0 {
+			add(0, at+jitter, vsize)
+		} else {
+			add(0, at, vsize)
+		}
+		if i%10 == 0 {
+			add(1, at, 300)
+		}
+		if buf.Len() >= 256<<10 {
+			if _, err := io.WriteString(listing, buf.String()); err != nil {
+				t.Fatal(err)
+			}
+			buf.Reset()
+		}
+	}
+	buf.WriteString("stream,0,1/1000,0\nstream,1,1/1000,0\n")
+	if _, err := io.WriteString(listing, buf.String()); err != nil {
+		t.Fatal(err)
+	}
+	if !listing.all.evicted {
+		t.Fatal("streaming window did not evict; test proves nothing")
+	}
+	got, err := listing.peak()
+	if err != nil {
+		t.Fatalf("streaming peak: %v", err)
+	}
+	want, err := peakOf(video, others, 1000)
+	if err != nil {
+		t.Fatalf("offline peakOf: %v", err)
+	}
+	if got != want {
+		t.Errorf("streaming %+v != offline %+v", got, want)
+	}
+}
+
+// Non-1 ms clocks (e.g. Matroska TimestampScale = 100 us, 1/10000 ticks/s)
+// stream and evict accurately when initialized with their real clock.
+func TestAListingStreamsNonMillisecondClockWithBoundedMemory(t *testing.T) {
+	const perSecond = 10_000
+	listing := newPacketListingPerSecond(0, 1<<40, perSecond)
+	var video, others []peakSample
+	var buf strings.Builder
+	// Emit > streamFlushPackets packets spanning ~140 s at 1/10000 ticks/s.
+	const totalSteps = streamFlushPackets + 10_000
+	for i := int64(0); i < totalSteps; i++ {
+		at := i * 20 // 2 ms per packet -> ~151 s total (> 64 s horizon).
+		vsize := int64(50)
+		if at >= 40*perSecond && at < 44*perSecond {
+			vsize = 500
+		}
+		buf.WriteString("packet,0,")
+		buf.WriteString(strconv.FormatInt(at, 10))
+		buf.WriteByte(',')
+		buf.WriteString(strconv.FormatInt(vsize, 10))
+		buf.WriteByte('\n')
+		video = append(video, peakSample{at: at, size: vsize})
+		if buf.Len() >= 256<<10 {
+			if _, err := io.WriteString(listing, buf.String()); err != nil {
+				t.Fatal(err)
+			}
+			buf.Reset()
+		}
+	}
+	buf.WriteString("stream,0,1/10000,0\n")
+	if _, err := io.WriteString(listing, buf.String()); err != nil {
+		t.Fatal(err)
+	}
+	if !listing.video.evicted {
+		t.Fatal("non-1ms streaming window did not evict; test proves nothing")
+	}
+	got, err := listing.peak()
+	if err != nil {
+		t.Fatalf("non-1ms streaming peak: %v", err)
+	}
+	want, err := peakOf(video, others, perSecond)
+	if err != nil {
+		t.Fatalf("offline peakOf: %v", err)
+	}
+	if got != want {
+		t.Errorf("non-1ms streaming %+v != offline %+v", got, want)
 	}
 }
 
 // A line that does not end is not held for ever: the listing is refused as it is
 // written, and not when it is found to have no end.
 func TestAListingWithALineThatNeverEndsIsRefusedAsItIsWritten(t *testing.T) {
-	listing := &packetListing{picture: 0, size: 1 << 20, streams: map[int]*listedStream{}}
+	listing := newPacketListing(0, 1<<20)
 	if _, err := io.WriteString(listing, strings.Repeat("p", maxListedLine+1)); !errors.Is(err, ErrNoPeak) {
 		t.Errorf("%v; want no peak", err)
 	}
