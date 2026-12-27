@@ -135,7 +135,7 @@ func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPl
 	// Dual-frontier check for separate video and audio: judge against the
 	// trailing unfinished rendition so a stalled audio job is detected too.
 	audioDone := true
-	if plan.SeparateAudio {
+	if plan.isSeparateAudio() {
 		member, found := findPlanAudioMember(plan, activeTrackID, activeRendID)
 		if !found {
 			member, found = defaultPlanAudioMember(plan)

@@ -218,6 +218,13 @@ func (plan Plan) activeStream() string {
 	return pictureStream
 }
 
+// isSeparateAudio reports whether the plan is currently delivering separate
+// video (v) and audio (a<n>) streams. A row moved to a combined stream (p1, ...)
+// is never treated as separate even if an older replica left SeparateAudio set.
+func (plan Plan) isSeparateAudio() bool {
+	return plan.SeparateAudio && plan.activeStream() == videoStream
+}
+
 func (plan Plan) activePlanStream() (PlanStream, bool) {
 	stream, ok := plan.Streams[plan.activeStream()]
 	return stream, ok
