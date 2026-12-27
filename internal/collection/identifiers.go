@@ -32,15 +32,6 @@ func agreedValue(values []string) (value string, conflict bool) {
 	return value, false
 }
 
-// only is the one value every file that names one names, else "".
-func only(values []string) string {
-	value, conflict := agreedValue(values)
-	if conflict {
-		return ""
-	}
-	return value
-}
-
 // versionIDs summarizes the identifiers named by a version's present files.
 type versionIDs struct {
 	rows     []*row
@@ -126,7 +117,7 @@ func (known *catalogue) splitConflictingFilms() {
 				continue
 			}
 			from := firstListed(v.present)
-			target := known.filmTargetByIdentifier(from.file.read, owner)
+			target := known.filmTargetByIdentifierMode(from.file.read, owner, true)
 			if target == nil {
 				read := from.file.read
 				target = known.newTitle(titleData{
@@ -168,9 +159,15 @@ func (known *catalogue) conflictingIdentifiers() []string {
 	var lines []string
 	for _, owner := range known.live(kindFilm) {
 		var tmdbs, imdbs []string
+		folderConflict := false
 		for _, candidate := range known.presentRows(known.rowsOf[owner.ID]) {
 			if candidate.file == nil {
 				continue
+			}
+			if len(candidate.file.read.ConflictTMDB) > 0 || len(candidate.file.read.ConflictIMDb) > 0 {
+				folderConflict = true
+				tmdbs = append(tmdbs, candidate.file.read.ConflictTMDB...)
+				imdbs = append(imdbs, candidate.file.read.ConflictIMDb...)
 			}
 			tmdbs = append(tmdbs, candidate.file.read.TMDB)
 			imdbs = append(imdbs, candidate.file.read.IMDb)
@@ -180,6 +177,11 @@ func (known *catalogue) conflictingIdentifiers() []string {
 		if !tmdbConflict && !imdbConflict {
 			continue
 		}
+		if folderConflict {
+			lines = append(lines, fmt.Sprintf("Title %s (%s) has a folder and file naming different identifiers (%s); keeping the current match. Keep one identifier.",
+				owner.ID, owner.Name, formatIDs(tmdbs, imdbs)))
+			continue
+		}
 		reason := "its files have the same bytes"
 		if known.waits(owner) {
 			reason = "a file of it may still be there"
@@ -187,31 +189,83 @@ func (known *catalogue) conflictingIdentifiers() []string {
 		lines = append(lines, fmt.Sprintf("Title %s has files naming different identifiers (%s) that were not separated because %s. Give its copies the same identifier, or replace one with a different file so they can be listed separately.",
 			owner.ID, formatIDs(tmdbs, imdbs), reason))
 	}
+	for _, show := range known.live(kindShow) {
+		var tmdbs, imdbs []string
+		for _, episode := range known.episodesOf(show) {
+			for _, candidate := range known.presentRows(known.rowsOf[episode.ID]) {
+				if candidate.file == nil {
+					continue
+				}
+				tmdbs = append(tmdbs, candidate.file.read.Show.TMDB)
+				imdbs = append(imdbs, candidate.file.read.Show.IMDb)
+			}
+		}
+		_, tmdbConflict := agreedValue(tmdbs)
+		_, imdbConflict := agreedValue(imdbs)
+		if !tmdbConflict && !imdbConflict {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("Show %s (%s) has folders naming different identifiers (%s). Keep one identifier across the show's folders.",
+			show.ID, show.Name, formatIDs(tmdbs, imdbs)))
+	}
 	return lines
 }
 
-// adoptIdentifiers gives each film and show the identifier its files that are
-// there name, when they name one between them.
+// adoptIdentifiers updates each film's and show's identifiers from its present
+// files. Removed identifiers are cleared only once every present file of the
+// title was read this scan without conflict.
 func (known *catalogue) adoptIdentifiers() {
 	tmdb, imdb := map[string][]string{}, map[string][]string{}
+	hasPresent, allRead := map[string]bool{}, map[string]bool{}
 	for _, candidate := range known.rows {
-		if candidate.file == nil {
+		owner := known.titles[candidate.Title]
+		isFilm := owner.Kind == kindFilm
+		if owner.Kind == kindEpisode {
+			owner = known.showOf(owner)
+		} else if !isFilm {
 			continue
 		}
-		owner := known.titles[candidate.Title]
-		switch owner.Kind {
-		case kindFilm:
-			tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.TMDB)
-			imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.IMDb)
-		case kindEpisode:
-			show := known.showOf(owner)
-			tmdb[show.ID] = append(tmdb[show.ID], candidate.file.read.Show.TMDB)
+		if !known.isPresent(candidate) {
+			continue
+		}
+		if !hasPresent[owner.ID] {
+			hasPresent[owner.ID] = true
+			allRead[owner.ID] = true
+		}
+		if candidate.file == nil {
+			allRead[owner.ID] = false
+			continue
+		}
+		if isFilm {
+			if len(candidate.file.read.ConflictTMDB) > 0 {
+				tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.ConflictTMDB...)
+			} else {
+				tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.TMDB)
+			}
+			if len(candidate.file.read.ConflictIMDb) > 0 {
+				imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.ConflictIMDb...)
+			} else {
+				imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.IMDb)
+			}
+		} else {
+			tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.Show.TMDB)
+			imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.Show.IMDb)
 		}
 	}
 	for _, owner := range known.live(kindFilm, kindShow) {
-		adoptedTMDB := cmp.Or(only(tmdb[owner.ID]), owner.TMDB)
-		adoptedIMDb := cmp.Or(only(imdb[owner.ID]), owner.IMDb)
-		if adoptedTMDB == owner.TMDB && adoptedIMDb == owner.IMDb || known.waits(owner) {
+		if !hasPresent[owner.ID] || known.waits(owner) {
+			continue
+		}
+		tmdbVal, tmdbConflict := agreedValue(tmdb[owner.ID])
+		imdbVal, imdbConflict := agreedValue(imdb[owner.ID])
+		adoptedTMDB, adoptedIMDb := owner.TMDB, owner.IMDb
+		if !tmdbConflict && (tmdbVal != "" || allRead[owner.ID]) {
+			adoptedTMDB = tmdbVal
+		}
+		if !imdbConflict && (imdbVal != "" || allRead[owner.ID]) {
+			adoptedIMDb = imdbVal
+		}
+		if adoptedTMDB == owner.TMDB && adoptedIMDb == owner.IMDb {
 			continue
 		}
 		owner.TMDB, owner.IMDb = adoptedTMDB, adoptedIMDb

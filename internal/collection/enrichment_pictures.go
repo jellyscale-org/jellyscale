@@ -33,8 +33,9 @@ type storedPicture struct {
 // syncPictures makes a film's or show's cached provider poster and wide
 // picture follow what the provider names now. It runs before the title's facts
 // are stored, so a made location that cannot hold a picture backs the title off
-// like any other failure.
-func (enricher *Enricher) syncPictures(ctx context.Context, itemID string, result providerResult) error {
+// like any other failure. When recordChanged is true, an unavailable new image
+// drops the previous record's picture instead of keeping it.
+func (enricher *Enricher) syncPictures(ctx context.Context, itemID string, result providerResult, recordChanged bool) error {
 	rows, err := enricher.Pool.Query(ctx, `SELECT kind, provider_path, key, fetched_at
 		FROM title_provider_pictures WHERE item_id = $1::uuid`, itemID)
 	if err != nil {
@@ -53,13 +54,13 @@ func (enricher *Enricher) syncPictures(ctx context.Context, itemID string, resul
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := enricher.syncPicture(ctx, itemID, "poster", "posters", result.PosterPath, stored["poster"], enricher.client.image); err != nil {
+	if err := enricher.syncPicture(ctx, itemID, "poster", "posters", result.PosterPath, stored["poster"], enricher.client.image, recordChanged); err != nil {
 		return err
 	}
-	return enricher.syncPicture(ctx, itemID, "wide", "backdrops", result.BackdropPath, stored["wide"], enricher.client.backdrop)
+	return enricher.syncPicture(ctx, itemID, "wide", "backdrops", result.BackdropPath, stored["wide"], enricher.client.backdrop, recordChanged)
 }
 
-func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder, wanted string, stored storedPicture, download func(context.Context, string) (stillBytes, error)) error {
+func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder, wanted string, stored storedPicture, download func(context.Context, string) (stillBytes, error), recordChanged bool) error {
 	if wanted == "" {
 		return enricher.dropPicture(ctx, itemID, kind, stored)
 	}
@@ -73,6 +74,10 @@ func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder,
 	}
 	picture, err := download(ctx, wanted)
 	if imageUnavailable(err) {
+		if recordChanged {
+			enricher.log().Warn("a provider picture for the new record is unavailable; dropping the previous record's picture", "item_id", itemID, "kind", kind, "reason", err.Error())
+			return enricher.dropPicture(ctx, itemID, kind, stored)
+		}
 		// What is kept stays as dated, so a picture the provider no longer gives ages out.
 		enricher.log().Warn("a provider picture is unavailable; the one kept is left as it is", "item_id", itemID, "kind", kind, "reason", err.Error())
 		return nil

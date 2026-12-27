@@ -494,16 +494,33 @@ func TestACaughtUpShowComesBackWithAnEpisodeAfterTheLastWatched(t *testing.T) {
 func TestAFilmIsListedWhileItIsListedAndTwoJoinedOnce(t *testing.T) {
 	films := filmsNamed(t, "Gull Rock (2008).mkv", "Join Tide (2004) {tmdb-55}.mkv", "Hazel Moor (2009).mkv", "Ivy Gate (2010).mkv")
 	deploy := started(t, films)
-	const newer = "Jointide (2004).mkv"
+	mine := deploy.credential
+	gull, older := deploy.filmID("Gull Rock"), deploy.filmID("Join Tide")
+	const newer = "Join.Tide.2004.mkv"
 	deploy.put(newer, sixSeconds(t, newer))
 	deploy.rescan()
-	mine := deploy.credential
-	gull, older, newerID := deploy.filmID("Gull Rock"), deploy.filmID("Join Tide"), deploy.filmID("Jointide")
+	var newerID string
+	var list struct {
+		Films []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"films"`
+	}
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/films?sort=name&limit=200", mine, nil), http.StatusOK, &list)
+	for _, film := range list.Films {
+		if film.Name == "Join Tide" && film.ID != older {
+			newerID = film.ID
+			break
+		}
+	}
+	if newerID == "" {
+		t.Fatal("the second Join Tide was not listed")
+	}
 
 	deploy.stopAt(mine, gull, 3000)
 	deploy.stopAt(mine, older, 2000)
 	deploy.stopAt(mine, newerID, 4000)
-	if err := os.Rename(filepath.Join(deploy.films, newer), filepath.Join(deploy.films, "Jointide (2004) {tmdb-55}.mkv")); err != nil {
+	if err := os.Rename(filepath.Join(deploy.films, newer), filepath.Join(deploy.films, "Join.Tide.2004 {tmdb-55}.mkv")); err != nil {
 		t.Fatal(err)
 	}
 	deploy.rescan()

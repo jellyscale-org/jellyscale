@@ -344,14 +344,23 @@ func TestOnlyAListedTitleHasDetailsAndOnlyForASignedInDevice(t *testing.T) {
 	deploy.put("Kept Film.mkv", "Gone Film (2001).mkv", "Spare Film (2001).mkv",
 		episodeKey("Gone Show (2001)", "Gone Show (2001)", 1), "Join Film (2001) {tmdb-55}.mkv")
 	deploy.scan()
-	deploy.put("Joinfilm (2001).mkv")
+	older := deploy.titleID("films", "Join Film", "")
+	deploy.put("Join.Film.2001.mkv")
 	deploy.scan()
 	kept := deploy.titleID("films", "Kept Film", "")
 	goneFilm := deploy.titleID("films", "Gone Film", "")
 	goneShow := deploy.titleID("shows", "Gone Show", "")
-	older := deploy.titleID("films", "Join Film", "")
-	newer := deploy.titleID("films", "Joinfilm", "")
-	deploy.rename("Joinfilm (2001).mkv", "Joinfilm (2001) {tmdb-55}.mkv")
+	var newer string
+	for _, entry := range deploy.all("films", "name", "asc", 0) {
+		if id, _ := entry["id"].(string); entry["name"] == "Join Film" && id != older {
+			newer = id
+			break
+		}
+	}
+	if newer == "" {
+		t.Fatal("the second Join Film was not listed")
+	}
+	deploy.rename("Join.Film.2001.mkv", "Join.Film.2001 {tmdb-55}.mkv")
 	deploy.remove("Gone Film (2001).mkv")
 	deploy.remove(episodeKey("Gone Show (2001)", "Gone Show (2001)", 1))
 	deploy.scan()

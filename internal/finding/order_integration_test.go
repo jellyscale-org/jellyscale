@@ -50,9 +50,9 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	deploy.scan()
 	deploy.put("Join Film (2001) {tmdb-55}.mkv")
 	deploy.scan()
-	deploy.put("Joinfilm (2001).mkv")
+	deploy.put("Join.Film.2001.mkv")
 	deploy.scan()
-	deploy.rename("Joinfilm (2001).mkv", "Joinfilm (2001) {tmdb-55}.mkv")
+	deploy.rename("Join.Film.2001.mkv", "Join.Film.2001 {tmdb-55}.mkv")
 	for number := 2; number <= 6; number++ {
 		deploy.put(episodeKey("meadow (2008)", "meadow (2008)", number))
 	}

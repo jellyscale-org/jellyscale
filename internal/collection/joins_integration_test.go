@@ -11,8 +11,8 @@ import (
 var joinLine = regexp.MustCompile(`^Titles .+ are one (film|show): .+ is joined into .+\.$`)
 
 // TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder checks that two titles of one
-// film join under the older, the one a scan created first, and that a rename back
-// does not undo the join.
+// film (same name and year, given the same identifier) join under the older,
+// the one a scan created first, and that a rename back does not undo the join.
 func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
@@ -20,21 +20,63 @@ func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
 		put("films", "Join Film (2001) {tmdb-55}.mkv", content("join-old", 4096)),
 		startWorker(),
 		remember("old", "films", "Join Film (2001) {tmdb-55}.mkv"),
-		put("films", "Joinfilm (2001).mkv", content("join-new", 4096)),
+		put("films", "Join.Film.2001.mkv", content("join-new", 4096)),
 		scanNow(),
-		remember("new", "films", "Joinfilm (2001).mkv"),
-		rename("films", "Joinfilm (2001).mkv", "Joinfilm (2001) {tmdb-55}.mkv"),
+		remember("new", "films", "Join.Film.2001.mkv"),
+		rename("films", "Join.Film.2001.mkv", "Join.Film.2001 {tmdb-55}.mkv"),
 		scanNow(),
 		expectLines("Titles {old} and {new} are one film: {new} is joined into {old}."),
 		expectMerged("new", "old"),
 		expectFilmNames("Join Film|2001|"),
-		expectSameTitle("old", "films", "Joinfilm (2001) {tmdb-55}.mkv"),
-		rename("films", "Joinfilm (2001) {tmdb-55}.mkv", "Joinfilm (2001).mkv"),
+		expectSameTitle("old", "films", "Join.Film.2001 {tmdb-55}.mkv"),
+		rename("films", "Join.Film.2001 {tmdb-55}.mkv", "Join.Film.2001.mkv"),
 		scanNow(),
 		expectMerged("new", "old"),
 		expectFilmNames("Join Film|2001|"),
-		expectSameTitle("old", "films", "Joinfilm (2001).mkv"),
+		expectSameTitle("old", "films", "Join.Film.2001.mkv"),
 	)
+}
+
+// TestMistypedIDMatchingDifferentFilmNeverMerges checks that adding an ID to a
+// listed film that matches a listed film of a different name or year leaves two
+// separate titles and reports why.
+func TestMistypedIDMatchingDifferentFilmNeverMerges(t *testing.T) {
+	t.Run("different name", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		runSteps(t, deploy,
+			put("films", "Harbour Film (2001) {tmdb-55}.mkv", content("mistype-a", 4096)),
+			startWorker(),
+			remember("first", "films", "Harbour Film (2001) {tmdb-55}.mkv"),
+			put("films", "Lantern Film (2004).mkv", content("mistype-b", 4096)),
+			scanNow(),
+			remember("second", "films", "Lantern Film (2004).mkv"),
+			rename("films", "Lantern Film (2004).mkv", "Lantern Film (2004) {tmdb-55}.mkv"),
+			scanNow(),
+			expectNoLine(joinLine),
+			expectNotSameTitle("first", "films", "Lantern Film (2004) {tmdb-55}.mkv"),
+			expectTitles(film("Harbour Film", 2001, "", "55", ""), film("Lantern Film", 2004, "", "55", "")),
+			expectLines("Not joined: {first} (Harbour Film, 2001) and {second} (Lantern Film, 2004) share identifier tmdb-55, but have different names or years. Both stay listed; check the identifier in each file's name."),
+		)
+	})
+	t.Run("different year", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		runSteps(t, deploy,
+			put("films", "Harbour Film (2001) {tmdb-55}.mkv", content("mistype-year-a", 4096)),
+			startWorker(),
+			remember("first", "films", "Harbour Film (2001) {tmdb-55}.mkv"),
+			put("films", "Harbour Film (2008).mkv", content("mistype-year-b", 4096)),
+			scanNow(),
+			remember("second", "films", "Harbour Film (2008).mkv"),
+			rename("films", "Harbour Film (2008).mkv", "Harbour Film (2008) {tmdb-55}.mkv"),
+			scanNow(),
+			expectNoLine(joinLine),
+			expectNotSameTitle("first", "films", "Harbour Film (2008) {tmdb-55}.mkv"),
+			expectTitles(film("Harbour Film", 2001, "", "55", ""), film("Harbour Film", 2008, "", "55", "")),
+			expectLines("Not joined: {first} (Harbour Film, 2001) and {second} (Harbour Film, 2008) share identifier tmdb-55, but have different names or years. Both stay listed; check the identifier in each file's name."),
+		)
+	})
 }
 
 // TestFilmsWithDifferentIdentifiersAreNeverJoined checks that two files of one

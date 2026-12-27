@@ -258,10 +258,12 @@ func ffprobeStandIn(t *testing.T, script string) (pathSetting, log string) {
 	return "PATH=" + folder + string(os.PathListSeparator) + os.Getenv("PATH"), log
 }
 
-// countingFFprobe is a worker's ffprobe that notes each run.
+// countingFFprobe is a worker's ffprobe that notes each read/check run,
+// excluding background packet-count scans (ScanPeak, csv=p=1) that run once
+// asynchronously per Matroska reading on disk.
 func countingFFprobe(t *testing.T) (pathSetting string, runs func() int) {
 	t.Helper()
-	setting, log := ffprobeStandIn(t, `echo run >>"$log"; exec "$real" "$@"`)
+	setting, log := ffprobeStandIn(t, `case " $* " in *"csv=p=1"*) ;; *) echo run >>"$log" ;; esac; exec "$real" "$@"`)
 	return setting, func() int {
 		body, err := os.ReadFile(log)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

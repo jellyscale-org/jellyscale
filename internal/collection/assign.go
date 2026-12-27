@@ -14,25 +14,40 @@ func noYear(other *title) string {
 }
 
 // assign lists each video that no row stands for: under a title its identifier
-// or its name gives, else under a new one.
+// or its name gives, else under a new one. Exact name-and-year ID matches run
+// first, then same-name replacements of confirmed-gone titles (ID-less exact
+// name+year or same-name matching-ID), then everything else, so file name sort
+// order never lets a mistyped ID take a replaced film.
 func (known *catalogue) assign() {
+	var exact, sameNameGone, rest []*foundFile
 	for _, file := range known.unmatched() {
-		if file.read.Kind == kindFilm {
-			known.newRow(file, known.filmFor(file).ID)
-			continue
+		switch {
+		case file.read.Kind == kindFilm && known.filmTargetByIdentifierMode(file.read, nil, true) != nil:
+			exact = append(exact, file)
+		case file.read.Kind == kindFilm && known.hasSameNameGoneMatch(file.read):
+			sameNameGone = append(sameNameGone, file)
+		default:
+			rest = append(rest, file)
 		}
-		known.newRow(file, known.episodeFor(file).ID)
+	}
+	for _, batch := range [][]*foundFile{exact, sameNameGone, rest} {
+		for _, file := range batch {
+			if file.read.Kind == kindFilm {
+				known.newRow(file, known.filmFor(file).ID)
+				continue
+			}
+			known.newRow(file, known.episodeFor(file).ID)
+		}
 	}
 }
 
-// filmByIdentifier is the one film the video's identifier names, of its label.
-func (known *catalogue) filmByIdentifier(read reading) *title {
-	return known.filmTargetByIdentifier(read, nil)
-}
-
-// filmTargetByIdentifier is the one film other than exclude that the video's
-// identifier names, of its label and with agreeing identifiers.
-func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *title {
+func (known *catalogue) hasSameNameGoneMatch(read reading) bool {
+	if read.Year != 0 {
+		candidates := known.activeNamesakes(known.index.find(read.key()))
+		if len(candidates) == 1 && known.titleIdentifiersAgree(candidates[0], read.TMDB, read.IMDb) && known.isGone(candidates[0]) {
+			return true
+		}
+	}
 	var entries []string
 	if read.TMDB != "" {
 		entries = append(entries, identifierEntry(kindFilm, "tmdb", read.TMDB))
@@ -40,8 +55,48 @@ func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *ti
 	if read.IMDb != "" {
 		entries = append(entries, identifierEntry(kindFilm, "imdb", read.IMDb))
 	}
+	if len(entries) == 0 {
+		return false
+	}
+	folded := fold(read.Name)
+	for _, candidate := range known.index.find(entries...) {
+		if candidate.Label == read.Label && fold(candidate.Name) == folded &&
+			identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb) && known.isGone(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+// filmTargetByIdentifier is the one film other than exclude that the video's
+// identifier names: preferring an exact name, year and label match, else a
+// confirmed-gone title of the same label with agreeing identifiers.
+func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *title {
+	if exact := known.filmTargetByIdentifierMode(read, exclude, true); exact != nil {
+		return exact
+	}
+	return known.filmTargetByIdentifierMode(read, exclude, false)
+}
+
+func (known *catalogue) filmTargetByIdentifierMode(read reading, exclude *title, exactOnly bool) *title {
+	var entries []string
+	if read.TMDB != "" {
+		entries = append(entries, identifierEntry(kindFilm, "tmdb", read.TMDB))
+	}
+	if read.IMDb != "" {
+		entries = append(entries, identifierEntry(kindFilm, "imdb", read.IMDb))
+	}
+	readKey := read.key()
 	named := slices.DeleteFunc(known.index.find(entries...), func(candidate *title) bool {
-		return candidate == exclude || candidate.Label != read.Label || !identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb)
+		if candidate == exclude || candidate.Label != read.Label || !identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb) {
+			return true
+		}
+		if exactOnly {
+			return candidate.NameKey != readKey
+		}
+		// Reject cross-name/year filing while the existing title still has a
+		// present file; allow replacing a confirmed-gone title by its ID.
+		return candidate.NameKey != readKey && !known.isGone(candidate)
 	})
 	if len(named) != 1 {
 		return nil
@@ -246,7 +301,11 @@ func (known *catalogue) filmDoubt(file *foundFile, same []*title) string {
 // just one, else the hidden one if there is just one, else a new episode.
 func (known *catalogue) episodeFor(file *foundFile) *title {
 	read := file.read
-	show, showDoubt := known.showFor(read.Show)
+	show := known.showForFolder(file.Location, file.Key, read.Show)
+	var showDoubt string
+	if show == nil {
+		show, showDoubt = known.showFor(read.Show)
+	}
 	season := known.seasonOf(show, read.Season)
 	same := known.index.find(numberEntry(season.ID, read.First, read.Last))
 	listed := slices.DeleteFunc(slices.Clone(same), func(candidate *title) bool { return candidate.Hidden })
