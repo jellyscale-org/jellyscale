@@ -447,6 +447,73 @@ func TestEagerDiskScanNeverReadsObjectStorage(t *testing.T) {
 			t.Errorf("after eager retry succeeded, reading holds %+v; want exact peak and no scan row", got)
 		}
 	})
+
+	t.Run("concluded or backing-off eager row stays off s3 after re-read", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			finish func(*Reader, string, *pgxpool.Pool)
+			want   string
+		}{
+			{
+				name: "concluded no-peak",
+				finish: func(reader *Reader, reading string, _ *pgxpool.Pool) {
+					job, err := reader.claimScan(ctx)
+					if err != nil || job == nil || !job.eager {
+						t.Fatalf("claiming eager scan: %+v, %v", job, err)
+					}
+					reader.endScan(ctx, *job, "no-peak")
+				},
+				want: "eager:no-peak",
+			},
+			{
+				name: "backing off eager-retry",
+				finish: func(reader *Reader, reading string, _ *pgxpool.Pool) {
+					job, err := reader.claimScan(ctx)
+					if err != nil || job == nil || !job.eager {
+						t.Fatalf("claiming eager scan: %+v, %v", job, err)
+					}
+					reader.endScan(ctx, *job, "")
+				},
+				want: eagerScanMarker,
+			},
+			{
+				name: "lapsed past scanAttempts",
+				finish: func(reader *Reader, reading string, pool *pgxpool.Pool) {
+					job, err := reader.claimScan(ctx)
+					if err != nil || job == nil || !job.eager {
+						t.Fatalf("claiming eager scan: %+v, %v", job, err)
+					}
+					run(t, pool, `UPDATE peak_scans SET attempts = $2, lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1::uuid`, reading, scanAttempts)
+					if err := reader.endLapsedScans(ctx); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "eager:read-failed",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool, reader, _, gets, reading, diskCopy, _ := setup(t)
+				tc.finish(reader, reading, pool)
+				if got := storedPeakOf(t, pool, reading); got.Reason == nil || *got.Reason != tc.want {
+					t.Fatalf("after %s, reason=%v; want %q", tc.name, got.Reason, tc.want)
+				}
+				// Hide the disk copy so only S3 remains, then force a re-read.
+				run(t, pool, "UPDATE media_sources SET state = 'hidden' WHERE id = $1::uuid", diskCopy)
+				run(t, pool, "UPDATE readings SET reader = 5 WHERE id = $1::uuid", reading)
+				takeEverythingDue(t, reader)
+				gets.Store(0) // Ignore S3 reads from the forced re-read itself.
+				if got := storedPeakOf(t, pool, reading); got.Scan {
+					t.Fatalf("re-read left peak_scans row %+v behind; want eager row deleted", got)
+				}
+				if scanCounts(t, reader) {
+					t.Error("re-read turned eager row into Play-asked S3 scan")
+				}
+				if gets.Load() != 0 {
+					t.Errorf("S3 received %d GETs from peak scan after re-read; want 0", gets.Load())
+				}
+			})
+		}
+	})
 }
 
 // Play-asked scans are always claimed ahead of unasked eager disk scans, even

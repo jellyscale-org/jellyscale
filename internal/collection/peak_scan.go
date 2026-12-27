@@ -209,7 +209,7 @@ func (reader *Reader) endLapsedScans(ctx context.Context) error {
 			FOR UPDATE SKIP LOCKED)
 		UPDATE peak_scans s SET worker = NULL, lease_expires_at = NULL,
 			reason = CASE
-				WHEN s.attempts >= $1 THEN 'read-failed'
+				WHEN s.attempts >= $1 THEN CASE WHEN s.reason = $2 THEN 'eager:read-failed' ELSE 'read-failed' END
 				WHEN s.reason = $2 THEN $2
 			END
 		FROM lapsed WHERE s.id = lapsed.id RETURNING s.id::text, s.reason IS NOT NULL AND s.reason <> $2`,
@@ -388,7 +388,10 @@ func makeExact(ctx context.Context, tx pgx.Tx, job scanJob, peak media.Peak) err
 func (reader *Reader) endScan(ctx context.Context, job scanJob, reason string) {
 	reader.commitScan(ctx, job, func(ctx context.Context, tx pgx.Tx, _ heldReading) error {
 		_, err := tx.Exec(ctx, `UPDATE peak_scans SET
-				reason = CASE WHEN $2 <> '' THEN $2 WHEN reason = $3 THEN $3 END,
+				reason = CASE
+					WHEN $2 <> '' THEN CASE WHEN reason = $3 THEN 'eager:' || $2 ELSE $2 END
+					WHEN reason = $3 THEN $3
+				END,
 				worker = NULL, lease_expires_at = NULL
 			WHERE id = $1::uuid`, job.readingID, reason, eagerScanMarker)
 		if err != nil {

@@ -204,6 +204,7 @@ func TestAReaderResumedAfterAnotherTookItsFilmWritesNothing(t *testing.T) {
 			State string `db:"state"`
 		}](t, deploy.db.Name, written)[0].State
 	}
+	deploy.awaitNumber("the film counted", 1, "SELECT count(*) FROM readings WHERE peak_exact")
 	before := state()
 	letGo()
 	if err := stalled.Signal(syscall.SIGCONT); err != nil {

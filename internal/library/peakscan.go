@@ -118,7 +118,7 @@ const (
 	// streamHorizonSeconds is how far behind the furthest seen picture decode
 	// time a packet may still arrive out of order while streaming. A 60 s margin
 	// covers B-frame reordering and muxer interleaving across tracks in bounded
-	// memory (about 1.3 MiB for a 1,300 pkt/s TrueHD remux).
+	// memory (about 3 MiB of slice capacity in a 2 h synthetic 1,300 pkt/s TrueHD listing).
 	streamHorizonSeconds = 60
 	// streamFlushStep bounds how often compactions run once the buffer is full.
 	streamFlushStep = 10

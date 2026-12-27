@@ -78,9 +78,15 @@ func QueueScan(ctx context.Context, pool *pgxpool.Pool, versionID string) error 
 }
 
 // reopenScan opens again a count that concluded without a result, as the film is
-// read again: a later release may count what an earlier could not. A count under
-// way is left to end, and a film nobody asked a count of is not queued.
+// read again: a later release may count what an earlier could not. Unleased
+// eager rows are deleted rather than cleared to NULL so they never turn into
+// Play-asked S3 reads; disk bounds are claimed eagerly again automatically.
+// A count under way is left to end, and a film nobody asked a count of is not
+// queued.
 func reopenScan(ctx context.Context, tx pgx.Tx, readingID string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM peak_scans WHERE id = $1::uuid AND worker IS NULL AND reason LIKE 'eager%'`, readingID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = 0, retry_at = NULL, reason = NULL
 		WHERE id = $1::uuid AND worker IS NULL`, readingID)
 	return err
