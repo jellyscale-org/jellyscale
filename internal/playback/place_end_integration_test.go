@@ -60,10 +60,27 @@ func TestATitleWatchedToItsEndStartsFromTheBeginningAndStaysPlayed(t *testing.T)
 func TestJoinedTitlesKeepEachPersonsNewerPlaceAndThePlayedMark(t *testing.T) {
 	older, newer := longFilm(t, "olive"), longFilm(t, "navy")
 	deploy := started(t, map[string][]byte{"Join Tide (2004) {tmdb-55}.mkv": older})
-	deploy.put("Jointide (2004).mkv", newer)
+	olderID := deploy.filmID("Join Tide")
+	deploy.put("Join.Tide.2004.mkv", newer)
 	deploy.scan()
 	deploy.awaitReading()
-	olderID, newerID := deploy.filmID("Join Tide"), deploy.filmID("Jointide")
+	var newerID string
+	var list struct {
+		Films []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"films"`
+	}
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/films?sort=name&limit=200", deploy.credential, nil), http.StatusOK, &list)
+	for _, film := range list.Films {
+		if film.Name == "Join Tide" && film.ID != olderID {
+			newerID = film.ID
+			break
+		}
+	}
+	if newerID == "" {
+		t.Fatal("the second Join Tide was not listed")
+	}
 	start := startOf(t, older)
 	length := deploy.onlyVersion(olderID).LengthMs
 	mine, theirs := deploy.credential, deploy.signInSecondPerson()
@@ -79,8 +96,8 @@ func TestJoinedTitlesKeepEachPersonsNewerPlaceAndThePlayedMark(t *testing.T) {
 	place(theirs, newerID, start+4000)
 	place(theirs, olderID, start+9000)
 
-	if err := os.Rename(filepath.Join(deploy.films, "Jointide (2004).mkv"),
-		filepath.Join(deploy.films, "Jointide (2004) {tmdb-55}.mkv")); err != nil {
+	if err := os.Rename(filepath.Join(deploy.films, "Join.Tide.2004.mkv"),
+		filepath.Join(deploy.films, "Join.Tide.2004 {tmdb-55}.mkv")); err != nil {
 		t.Fatal(err)
 	}
 	deploy.scan()
