@@ -22,6 +22,7 @@ func TestHideTarget(t *testing.T) {
 		{"film-alias", "film-kept"},
 		{"show-alias", "show-kept"},
 		{"regular-ep", "show-kept"},
+		{"REGULAR-EP", "show-kept"},
 		{"special-ep", "special-ep"},
 		{"season-row", ""},
 		{"unknown-id", ""},

@@ -79,8 +79,15 @@ func TestContinueWatchingHiddenMigrationIsAdditive(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT minimum_revision FROM public.jellyscale_schema`).Scan(&minBefore); err != nil {
 		t.Fatal(err)
 	}
+	const accountID = "00000000-0000-4000-8000-000000000001"
 	const profileID = "11111111-1111-4111-8111-111111111111"
 	const titleID = "22222222-2222-4222-8222-222222222222"
+	if _, err := pool.Exec(ctx, `INSERT INTO accounts (id, issuer, subject) VALUES ($1::uuid, 'https://issuer.example.test', 'subj-1')`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profiles (id, account_id) VALUES ($1::uuid, $2::uuid)`, profileID, accountID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO places (profile_id, title_id, position_ms) VALUES ($1::uuid, $2::uuid, 4500)`, profileID, titleID); err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +116,15 @@ func TestContinueWatchingHiddenMigrationIsAdditive(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO continue_watching_hidden (profile_id, title_id, hidden_at) VALUES ($1::uuid, $2::uuid, clock_timestamp())`, profileID, titleID); err != nil {
 		t.Fatalf("insert into continue_watching_hidden: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM profiles WHERE id = $1::uuid`, profileID); err != nil {
+		t.Fatalf("delete profile: %v", err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM continue_watching_hidden WHERE profile_id = $1::uuid`, profileID).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Errorf("continue_watching_hidden has %d rows after deleting profile, want 0 (cascade)", left)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -68,6 +69,7 @@ func (place held) finish() bool {
 // the whole show; a special stays separate. Unknown ids and seasons change
 // nothing.
 func Hide(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string) error {
+	titleID = strings.ToLower(titleID)
 	titles, err := collection.PlacedTitles(ctx, pool, []string{titleID})
 	if err != nil {
 		return err
@@ -85,7 +87,7 @@ func Hide(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string) er
 }
 
 func hideTarget(titles map[string]collection.Placed, titleID string) string {
-	placed, known := titles[titleID]
+	placed, known := titles[strings.ToLower(titleID)]
 	if !known {
 		return ""
 	}

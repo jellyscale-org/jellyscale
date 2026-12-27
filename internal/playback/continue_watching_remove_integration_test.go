@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"jellyscale/internal/testenv/servertest"
@@ -103,32 +104,32 @@ func TestRemoveFromContinueWatchingFilmAcrossDevicesAndProfiles(t *testing.T) {
 }
 
 func TestRemoveFromContinueWatchingShowsSpecialsAndNewEpisodes(t *testing.T) {
-	const show = "Beacon Point (2016)/"
+	const show = "Tallow Reach (2016)/"
 	deploy := started(t, filmsNamed(t,
-		show+"Season 01/Beacon Point S01E01 - One.mkv",
-		show+"Season 01/Beacon Point S01E02 - Two.mkv",
-		show+"Specials/Beacon Point S00E01 - Special.mkv",
+		show+"Season 01/Tallow Reach S01E01 - One.mkv",
+		show+"Season 01/Tallow Reach S01E02 - Two.mkv",
+		show+"Specials/Tallow Reach S00E01 - Special.mkv",
 	))
 	mine := deploy.credential
-	showID := deploy.showIDOf("Beacon Point")
-	episodes := deploy.episodeIDs("Beacon Point")
+	showID := deploy.showIDOf("Tallow Reach")
+	episodes := deploy.episodeIDs("Tallow Reach")
 
 	// Part-way regular episode and part-way special.
 	deploy.stopAt(mine, episodes["One"], 2000)
 	deploy.stopAt(mine, episodes["Special"], 2500)
-	deploy.wantContinuing("show and special before removal", mine, "Beacon Point: Special@2500", "Beacon Point: One@2000")
+	deploy.wantContinuing("show and special before removal", mine, "Tallow Reach: Special@2500", "Tallow Reach: One@2000")
 
 	// Removing by a regular episode's id hides the whole show, leaving the special.
 	if got := deploy.removeContinuing(mine, episodes["One"]); got.status != http.StatusNoContent {
 		t.Fatalf("remove regular episode: status %d, want 204: %s", got.status, got.body)
 	}
-	deploy.wantContinuing("after removing regular episode", mine, "Beacon Point: Special@2500")
+	deploy.wantContinuing("after removing regular episode", mine, "Tallow Reach: Special@2500")
 
 	// A newly added episode must not bring a removed show back.
-	const three = show + "Season 01/Beacon Point S01E03 - Three.mkv"
+	const three = show + "Season 01/Tallow Reach S01E03 - Three.mkv"
 	deploy.put(three, sixSeconds(t, three))
 	deploy.rescan()
-	deploy.wantContinuing("after adding new episode to removed show", mine, "Beacon Point: Special@2500")
+	deploy.wantContinuing("after adding new episode to removed show", mine, "Tallow Reach: Special@2500")
 
 	// Playing a regular episode again resumes from the kept place and returns the show.
 	var resumed startedAt
@@ -138,22 +139,22 @@ func TestRemoveFromContinueWatchingShowsSpecialsAndNewEpisodes(t *testing.T) {
 	}
 	deploy.reached(mine, resumed.ID, resumed.FileStartMs+4000)
 	deploy.end(mine, resumed.ID)
-	deploy.wantContinuing("after playing removed show's episode", mine, "Beacon Point: One@4000", "Beacon Point: Special@2500")
+	deploy.wantContinuing("after playing removed show's episode", mine, "Tallow Reach: One@4000", "Tallow Reach: Special@2500")
 
 	// Finishing episode 1 puts episode 2 as next-episode. Removing by show id hides
 	// the whole show while leaving the part-way special visible.
 	deploy.stopAt(mine, episodes["One"], -1)
-	deploy.wantContinuing("next episode before show removal", mine, "Beacon Point: Two@0", "Beacon Point: Special@2500")
+	deploy.wantContinuing("next episode before show removal", mine, "Tallow Reach: Two@0", "Tallow Reach: Special@2500")
 	if got := deploy.removeContinuing(mine, showID); got.status != http.StatusNoContent {
 		t.Fatalf("remove show: status %d, want 204: %s", got.status, got.body)
 	}
-	deploy.wantContinuing("after removing show with next episode", mine, "Beacon Point: Special@2500")
+	deploy.wantContinuing("after removing show with next episode", mine, "Tallow Reach: Special@2500")
 
 	// Another newly added episode still must not revive the removed show.
-	const four = show + "Season 01/Beacon Point S01E04 - Four.mkv"
+	const four = show + "Season 01/Tallow Reach S01E04 - Four.mkv"
 	deploy.put(four, sixSeconds(t, four))
 	deploy.rescan()
-	deploy.wantContinuing("after adding episode four to removed show", mine, "Beacon Point: Special@2500")
+	deploy.wantContinuing("after adding episode four to removed show", mine, "Tallow Reach: Special@2500")
 
 	// Removing the part-way special hides only that special.
 	if got := deploy.removeContinuing(mine, episodes["Special"]); got.status != http.StatusNoContent {
@@ -163,20 +164,53 @@ func TestRemoveFromContinueWatchingShowsSpecialsAndNewEpisodes(t *testing.T) {
 }
 
 func TestRemoveFromContinueWatchingSpecialDoesNotHideShow(t *testing.T) {
-	const show = "Cedar Cove (2017)/"
+	const show = "Bramwell Moor (2017)/"
 	deploy := started(t, filmsNamed(t,
-		show+"Season 01/Cedar Cove S01E01 - Pilot.mkv",
-		show+"Specials/Cedar Cove S00E01 - Bonus.mkv",
+		show+"Season 01/Bramwell Moor S01E01 - Pilot.mkv",
+		show+"Specials/Bramwell Moor S00E01 - Bonus.mkv",
 	))
 	mine := deploy.credential
-	episodes := deploy.episodeIDs("Cedar Cove")
+	episodes := deploy.episodeIDs("Bramwell Moor")
 
 	deploy.stopAt(mine, episodes["Pilot"], 2000)
 	deploy.stopAt(mine, episodes["Bonus"], 3000)
 	if got := deploy.removeContinuing(mine, episodes["Bonus"]); got.status != http.StatusNoContent {
 		t.Fatalf("remove special: status %d, want 204: %s", got.status, got.body)
 	}
-	deploy.wantContinuing("after removing only special", mine, "Cedar Cove: Pilot@2000")
+	deploy.wantContinuing("after removing only special", mine, "Bramwell Moor: Pilot@2000")
+}
+
+func TestRemoveFromContinueWatchingUpperCaseIDs(t *testing.T) {
+	const showA = "Kestrel Wharf (2018)/"
+	const showB = "Larkspur Lane (2019)/"
+	deploy := started(t, filmsNamed(t,
+		"Mallow Pond (2005).mkv",
+		showA+"Season 01/Kestrel Wharf S01E01 - First.mkv",
+		showA+"Specials/Kestrel Wharf S00E01 - Extra.mkv",
+		showB+"Season 01/Larkspur Lane S01E01 - Open.mkv",
+	))
+	mine := deploy.credential
+	filmID := deploy.filmID("Mallow Pond")
+	epA := deploy.episodeIDs("Kestrel Wharf")
+	showBID := deploy.showIDOf("Larkspur Lane")
+	epB := deploy.episodeIDs("Larkspur Lane")
+
+	deploy.stopAt(mine, filmID, 2000)
+	deploy.stopAt(mine, epA["First"], 2200)
+	deploy.stopAt(mine, epA["Extra"], 2400)
+	deploy.stopAt(mine, epB["Open"], 2600)
+
+	for name, id := range map[string]string{
+		"upper-case film":            strings.ToUpper(filmID),
+		"upper-case regular episode": strings.ToUpper(epA["First"]),
+		"upper-case special":         strings.ToUpper(epA["Extra"]),
+		"upper-case show":            strings.ToUpper(showBID),
+	} {
+		if got := deploy.removeContinuing(mine, id); got.status != http.StatusNoContent {
+			t.Fatalf("%s: status %d, want 204: %s", name, got.status, got.body)
+		}
+	}
+	deploy.wantContinuing("after removing all entries by upper-case ids", mine)
 }
 
 func TestRemoveFromContinueWatchingLateReportVsOpenPlayback(t *testing.T) {
