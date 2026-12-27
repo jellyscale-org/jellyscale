@@ -51,10 +51,11 @@ const (
 )
 
 type providerError struct {
-	reason     string
-	retryAfter time.Duration
-	notFound   bool
-	local      bool // Local queue backlog, never reported by the provider itself.
+	reason        string
+	retryAfter    time.Duration
+	hasRetryAfter bool
+	notFound      bool
+	local         bool // Local queue backlog, never reported by the provider itself.
 }
 
 func (failed *providerError) Error() string { return failed.reason }
@@ -183,9 +184,10 @@ func (client *tmdbClient) statusError(response *http.Response) error {
 	case response.StatusCode == http.StatusOK:
 		return nil
 	case response.StatusCode == http.StatusTooManyRequests:
-		delay := parseRetryAfter(response.Header.Get("Retry-After"), client.now())
+		rawRetry := strings.TrimSpace(response.Header.Get("Retry-After"))
+		delay := parseRetryAfter(rawRetry, client.now())
 		client.deferFor(delay)
-		return &providerError{reason: failureRateLimited, retryAfter: delay}
+		return &providerError{reason: failureRateLimited, retryAfter: delay, hasRetryAfter: rawRetry != ""}
 	case response.StatusCode == http.StatusUnauthorized, response.StatusCode == http.StatusForbidden:
 		return &providerError{reason: failureRejected}
 	case response.StatusCode == http.StatusNotFound:

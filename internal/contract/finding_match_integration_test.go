@@ -672,7 +672,6 @@ func TestMatchDegradationAndRateLimitIsolation(t *testing.T) {
 		switch r.URL.Path {
 		case "/3/search/movie":
 			if yearSearch429.Load() && r.URL.Query().Get("primary_release_year") != "" {
-				w.Header().Set("Retry-After", "60")
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
@@ -734,18 +733,35 @@ func TestMatchDegradationAndRateLimitIsolation(t *testing.T) {
 		t.Errorf("detail calls = %d, want 2 (stopped after error)", detailCalls.Load())
 	}
 
-	// Year-scoped search returning 429 stops immediately with zero detail calls and writes cooldown.
+	// Year-scoped search returning 429 without Retry-After keeps the rows already
+	// in hand, makes zero detail calls, and applies defaultMatchCooldown (30s).
 	detailCalls.Store(0)
 	yearSearch429.Store(true)
-	if status, reason, _ := readRefusal(t, env.get("/api/v1/titles/"+filmID+"/match/suggestions", &op, "")); status != 503 || reason != "metadata-provider-unavailable" {
-		t.Fatalf("429 on year search = %d %s, want 503 metadata-provider-unavailable", status, reason)
+	before429 := time.Now()
+	resp429 := env.get("/api/v1/titles/"+filmID+"/match/suggestions", &op, "")
+	defer resp429.Body.Close()
+	if resp429.StatusCode != 200 {
+		body, _ := io.ReadAll(resp429.Body)
+		t.Fatalf("429 on year search = %d: %s, want 200 with search rows", resp429.StatusCode, body)
+	}
+	var got429 struct {
+		Suggestions []struct {
+			ID          string `json:"id"`
+			Description string `json:"description"`
+		} `json:"suggestions"`
+	}
+	if err := json.NewDecoder(resp429.Body).Decode(&got429); err != nil {
+		t.Fatal(err)
+	}
+	if len(got429.Suggestions) != 3 || got429.Suggestions[0].Description != "First film." {
+		t.Fatalf("suggestions on follow-up 429 = %+v, want 3 search rows", got429.Suggestions)
 	}
 	if detailCalls.Load() != 0 {
 		t.Errorf("detail calls after 429 on year search = %d, want 0", detailCalls.Load())
 	}
 	var cooldown *time.Time
-	if err := env.pool.QueryRow(context.Background(), `SELECT cooldown_until FROM enrichment_provider WHERE provider = 'tmdb'`).Scan(&cooldown); err != nil || cooldown == nil || !cooldown.After(time.Now()) {
-		t.Errorf("expected real 429 to set cooldown, got %v (err=%v)", cooldown, err)
+	if err := env.pool.QueryRow(context.Background(), `SELECT cooldown_until FROM enrichment_provider WHERE provider = 'tmdb'`).Scan(&cooldown); err != nil || cooldown == nil || cooldown.Before(before429.Add(25*time.Second)) {
+		t.Errorf("expected header-less 429 to set ~30s cooldown, got %v (before=%v, err=%v)", cooldown, before429, err)
 	}
 }
 

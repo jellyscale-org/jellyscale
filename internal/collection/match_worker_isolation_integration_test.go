@@ -123,3 +123,92 @@ func TestAPIFaultTimeoutAndBacklogDoNotStopWorker(t *testing.T) {
 		t.Fatalf("unexpected worker stored facts: %+v", enrichment.Facts)
 	}
 }
+
+func TestWorkerMidItemLocalCooldownLeavesTitleDue(t *testing.T) {
+	db := servertest.NewDatabase(t)
+	host, port := servertest.PostgresAddress(t)
+	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable", db.User, db.Password, host, port, db.Name)
+	ctx := context.Background()
+	pool, err := dbtest.OpenDSN(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open migrated pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	var filmID string
+	if err := pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, sort_name, sort_group, name_key)
+		VALUES (gen_random_uuid(), 'film', 'Mid Cooldown Film', 2004, 'mid cooldown film', 'M', 'mid cooldown film') RETURNING id::text`).Scan(&filmID); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	shortCooldown := now.Add(2 * time.Second)
+	injectCooldown := true
+	detailCalls := 0
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/search/movie":
+			if injectCooldown {
+				injectCooldown = false
+				if _, err := pool.Exec(ctx, `INSERT INTO enrichment_provider (provider, cooldown_until, last_failure, updated_at)
+					VALUES ('tmdb', $1, 'rate-limited', $2)
+					ON CONFLICT (provider) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until, last_failure = EXCLUDED.last_failure, updated_at = EXCLUDED.updated_at`,
+					shortCooldown, now); err != nil {
+					t.Errorf("inject cooldown: %v", err)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{{"id": 88, "title": "Mid Cooldown Film", "release_date": "2004-06-01"}},
+			})
+		case "/3/movie/88":
+			detailCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 88, "title": "Mid Cooldown Film", "release_date": "2004-06-01", "runtime": 100,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	enricher := &Enricher{
+		Pool:           pool,
+		Made:           store.NewPosix(t.TempDir()),
+		MadeLocation:   "made",
+		Key:            "worker-key",
+		APIBase:        tmdb.URL,
+		ImageBase:      tmdb.URL,
+		BackdropBase:   tmdb.URL,
+		Now:            func() time.Time { return now },
+		MinInterval:    time.Millisecond,
+		RequestTimeout: 2 * time.Second,
+	}
+
+	worked, err := enricher.runOnce(ctx)
+	if err != nil || worked {
+		t.Fatalf("first runOnce = (worked=%v, err=%v), want (false, nil)", worked, err)
+	}
+	if detailCalls != 0 {
+		t.Errorf("detail calls during cooldown = %d, want 0", detailCalls)
+	}
+	var failureCount int
+	err = pool.QueryRow(ctx, `SELECT failure_count FROM title_enrichment WHERE item_id = $1::uuid`, filmID).Scan(&failureCount)
+	if err == nil && failureCount > 0 {
+		t.Errorf("local cooldown recorded failure_count=%d against title", failureCount)
+	}
+	var storedCooldown time.Time
+	if err := pool.QueryRow(ctx, `SELECT cooldown_until FROM enrichment_provider WHERE provider = 'tmdb'`).Scan(&storedCooldown); err != nil {
+		t.Fatal(err)
+	}
+	if !storedCooldown.Equal(shortCooldown) {
+		t.Errorf("shared cooldown escalated to %v, want unchanged %v", storedCooldown, shortCooldown)
+	}
+
+	// Once the short cooldown passes, the title is still due and enriches cleanly.
+	now = shortCooldown.Add(time.Second)
+	worked, err = enricher.runOnce(ctx)
+	if err != nil || !worked || detailCalls != 1 {
+		t.Fatalf("second runOnce = (worked=%v, err=%v, detailCalls=%d), want (true, nil, 1)", worked, err, detailCalls)
+	}
+}

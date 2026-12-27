@@ -108,7 +108,7 @@ func TestSplitTrailingYear(t *testing.T) {
 	}{
 		{"Harbour Film 1984", "Harbour Film", 1984, true},
 		{"Harbour Film (1984)", "Harbour Film", 1984, true},
-		{"Runner 2049", "Runner", 2049, true},
+		{"Station 2049", "Station", 2049, true},
 		{"1984", "", 0, false},
 		{"Film 1800", "", 0, false},
 		{"Film 2101", "", 0, false},
@@ -195,9 +195,9 @@ func TestRankMatchCandidatesPrefersBestAndKeepsWrongYear(t *testing.T) {
 		{ID: 12, Title: "Station 2049", ReleaseDate: "2017-01-01", Popularity: 20},
 		{ID: 13, Title: "Station", ReleaseDate: "1982-01-01", Popularity: 80},
 	}
-	dune := rankMatchCandidates(yearResults[:2], "Harbour Mist 1984", "Harbour Mist", 1984, true, 1984, false)
-	if dune[0].ID != 11 {
-		t.Errorf("trailing year order = %d first, want 11 (1984)", dune[0].ID)
+	mist := rankMatchCandidates(yearResults[:2], "Harbour Mist 1984", "Harbour Mist", 1984, true, 1984, false)
+	if mist[0].ID != 11 {
+		t.Errorf("trailing year order = %d first, want 11 (1984)", mist[0].ID)
 	}
 	sequel := rankMatchCandidates(yearResults[2:], "Station 2049", "Station", 2049, true, 2049, false)
 	if sequel[0].ID != 12 {

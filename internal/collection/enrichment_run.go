@@ -600,6 +600,10 @@ func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err 
 	if !errors.As(err, &failed) {
 		return false, err
 	}
+	if failed.local {
+		enricher.setState(stateUnavailable, failed.reason)
+		return false, nil
+	}
 	now := enricher.now()
 	delay, recordErr := enricher.recordFailure(ctx, itemID, failed.reason, failed.retryAfter, now)
 	if recordErr != nil {
@@ -682,7 +686,7 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			return providerResult{}, ctx.Err()
 		}
 		var failed *providerError
-		if errors.As(err, &failed) {
+		if errors.As(err, &failed) && !failed.local {
 			if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now()); recordErr != nil {
 				return providerResult{}, recordErr
 			}

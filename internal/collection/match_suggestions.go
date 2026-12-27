@@ -392,9 +392,9 @@ func showFolderFromKey(storeKey string) *string {
 	return &name
 }
 
-// splitTrailingYear detects a trailing 4-digit year (e.g. "Dune 1984" or
-// "Dune (1984)") in a user-supplied query without dropping queries that are
-// themselves only a year or whose title legitimately ends with a number.
+// splitTrailingYear detects a trailing 4-digit year (e.g. "Harbour Mist 1984" or
+// "Harbour Mist (1984)") in a user-supplied query without dropping queries that
+// are themselves only a year or whose title legitimately ends with a number.
 func splitTrailingYear(query string) (stripped string, year int, ok bool) {
 	matches := trailingYearRe.FindStringSubmatch(strings.TrimSpace(query))
 	if matches == nil {
@@ -508,13 +508,19 @@ func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery 
 	}
 
 	isShow := title.kind == kindShow
-	candidates, err := service.searchCandidates(workCtx, searchQuery, strippedQuery, trailingYear, hasTrailing, hintYear, isShow)
+	candidates, stopped, err := service.searchCandidates(ctx, workCtx, searchQuery, strippedQuery, trailingYear, hasTrailing, hintYear, isShow)
 	if err != nil {
 		return MatchSuggestions{}, service.handleProviderError(ctx, workCtx, err)
 	}
 	ranked := rankMatchCandidates(candidates, searchQuery, strippedQuery, trailingYear, hasTrailing, hintYear, isShow)
 	if len(ranked) > service.MaxSuggestions {
 		ranked = ranked[:service.MaxSuggestions]
+	}
+	if stopped {
+		for _, candidate := range ranked {
+			answer.Suggestions = append(answer.Suggestions, service.suggestionFromSearch(candidate, isShow))
+		}
+		return answer, nil
 	}
 
 	// Upgrade each ranked candidate with detail fields best-effort so slow or
@@ -558,7 +564,7 @@ func isRealRateLimit(err error) bool {
 	return errors.As(err, &failed) && failed.reason == failureRateLimited && !failed.local
 }
 
-func (service *MatchService) searchCandidates(ctx context.Context, query, strippedQuery string, trailingYear int, hasTrailing bool, hintYear int, isShow bool) ([]searchResult, error) {
+func (service *MatchService) searchCandidates(callerCtx, ctx context.Context, query, strippedQuery string, trailingYear int, hasTrailing bool, hintYear int, isShow bool) ([]searchResult, bool, error) {
 	endpoint := "/3/search/movie"
 	yearParam := "primary_release_year"
 	if isShow {
@@ -570,17 +576,28 @@ func (service *MatchService) searchCandidates(ctx context.Context, query, stripp
 	// in numbers (like a sequel year) and wrongly named files both match.
 	var first searchAnswer
 	if err := service.client.getJSON(ctx, endpoint, url.Values{"query": {query}}, &first); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	results := mergeSearchResults(nil, first.Results)
 
-	// If q carried a trailing year (e.g. "Dune 1984"), also search the stripped
-	// title so films whose title does not contain the year are found too.
+	// If q carried a trailing year (e.g. "Harbour Mist 1984"), also search the
+	// stripped title so films whose title does not contain the year are found too.
 	if hasTrailing {
 		var strippedAnswer searchAnswer
 		if err := service.client.getJSON(ctx, endpoint, url.Values{"query": {strippedQuery}}, &strippedAnswer); err != nil {
-			if ctx.Err() != nil || isRealRateLimit(err) {
-				return nil, err
+			if callerCtx.Err() != nil {
+				return nil, false, callerCtx.Err()
+			}
+			if isRealRateLimit(err) {
+				service.recordRateLimit(callerCtx, err)
+				if len(results) > 0 {
+					return results, true, nil
+				}
+				return nil, false, err
+			}
+			if len(results) > 0 {
+				service.Log.Warn("stripped-year match search failed; using full-query results", "reason", err.Error())
+				return results, true, nil
 			}
 			service.Log.Warn("stripped-year match search failed; using full-query results", "reason", err.Error())
 		} else {
@@ -595,7 +612,7 @@ func (service *MatchService) searchCandidates(ctx context.Context, query, stripp
 		matchYear = trailingYear
 	}
 	if matchYear == 0 || hasExactTitleAndYear(results, matchQuery, matchYear, isShow) {
-		return results, nil
+		return results, false, nil
 	}
 
 	// Supplement with a year-scoped search when the title-only page did not already contain an exact hit.
@@ -603,13 +620,20 @@ func (service *MatchService) searchCandidates(ctx context.Context, query, stripp
 	withYear.Set(yearParam, strconv.Itoa(matchYear))
 	var yearAnswer searchAnswer
 	if err := service.client.getJSON(ctx, endpoint, withYear, &yearAnswer); err != nil {
-		if ctx.Err() != nil || isRealRateLimit(err) {
-			return nil, err
+		if callerCtx.Err() != nil {
+			return nil, false, callerCtx.Err()
+		}
+		if isRealRateLimit(err) {
+			service.recordRateLimit(callerCtx, err)
+			if len(results) > 0 {
+				return results, true, nil
+			}
+			return nil, false, err
 		}
 		service.Log.Warn("year-scoped match search failed; using title-only results", "reason", err.Error())
-		return results, nil
+		return results, len(results) > 0, nil
 	}
-	return mergeSearchResults(results, yearAnswer.Results), nil
+	return mergeSearchResults(results, yearAnswer.Results), false, nil
 }
 
 func mergeSearchResults(existing, additions []searchResult) []searchResult {
@@ -900,7 +924,7 @@ func (service *MatchService) recordRateLimit(ctx context.Context, err error) {
 		return
 	}
 	delay := defaultMatchCooldown
-	if failed.retryAfter > 0 {
+	if failed.hasRetryAfter && failed.retryAfter > 0 {
 		delay = failed.retryAfter
 	}
 	now := service.Now()
