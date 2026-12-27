@@ -33,7 +33,7 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 			OperationID string `json:"operationId"`
 			WhoMayCall  string `json:"x-who-may-call"`
 			Description string `json:"description"`
-			Parameters     []struct {
+			Parameters  []struct {
 				Name     string `json:"name"`
 				In       string `json:"in"`
 				Required bool   `json:"required"`
