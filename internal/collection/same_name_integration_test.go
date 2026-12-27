@@ -849,6 +849,61 @@ func TestHeldReplacementContinuesHistoryAfterConfirmation(t *testing.T) {
 		runSteps(t, deploy, steps...)
 	})
 
+	t.Run("pre-loss namesake overwritten by staged file never joins", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Staged Twin (2001).mkv", content("st-a", 4096)),
+			put("shelf", "Staged Twin (2001).mkv", content("st-b", 4096)),
+			startWorker(),
+			remember("a", "films", "Staged Twin (2001).mkv"),
+			remember("b", "shelf", "Staged Twin (2001).mkv"),
+			expectNotSameTitle("a", "shelf", "Staged Twin (2001).mkv"),
+			remove("films", "Staged Twin (2001).mkv"),
+			scanNow(),
+			expectFiles("held", 1),
+			// Film B's upgrade arrives in incoming, then moves over B's path.
+			put("shelf", "incoming/Staged Twin (2001).mkv", content("st-c", 4096)),
+			scanNow(),
+			rename("shelf", "incoming/Staged Twin (2001).mkv", "Staged Twin (2001).mkv"),
+			scanNow(),
+			expectTitleState("b", true),
+			scanNow("films"),
+			expectTitleState("a", true),
+			expectNotSameTitle("a", "shelf", "Staged Twin (2001).mkv"),
+			expectNoLine(joinLine),
+			expectLines("Confirmed gone title {a} was not joined with its new namesake: another title with the same name and year existed before the loss began. Give them the same identifier if they are one film."),
+		)
+	})
+
+	t.Run("post-loss waiting namesake blocks gone join", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Post Wait (2001).mkv", content("pw-a", 4096)),
+			startWorker(),
+			remember("a", "films", "Post Wait (2001).mkv"),
+			remove("films", "Post Wait (2001).mkv"),
+			scanNow(),
+			expectFiles("held", 1),
+			// A namesake arrives after A's loss began, then is replaced so it is held too.
+			put("shelf", "Post Wait (2001).mkv", content("pw-b", 4096)),
+			scanNow(),
+			remember("b", "shelf", "Post Wait (2001).mkv"),
+			remove("shelf", "Post Wait (2001).mkv"),
+			put("shelf", "Post Wait (2001) 2160p.mkv", content("pw-c", 4096)),
+			scanNow(),
+			expectFiles("held", 2),
+			scanNow("films"),
+			expectTitleState("a", true),
+			expectNotSameTitle("a", "shelf", "Post Wait (2001) 2160p.mkv"),
+			expectNoLine(joinLine),
+			expectLines("Confirmed gone title {a} was not joined with its new namesake: another title with the same name and year is waiting on a missing file. Give them the same identifier if they are one film."),
+		)
+	})
+
 	t.Run("namesake listed beside second copy before that copy is removed never joins", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string

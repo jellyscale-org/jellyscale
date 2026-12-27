@@ -150,9 +150,9 @@ func (known *catalogue) joinConfirmedReplacements() {
 		}
 		var replacements []*title
 		var candidates []*title
-		blocked := false
+		blocked, waiting := false, false
 		for _, other := range known.index.find(keeper.NameKey) {
-			if other == keeper || known.allRowsSuperseded(other) {
+			if other == keeper {
 				continue
 			}
 			// Ignore only namesakes that were already hidden before the loss began;
@@ -169,7 +169,11 @@ func (known *catalogue) joinConfirmedReplacements() {
 				blocked = true
 				continue
 			}
-			if other.wasHidden || known.waits(other) || len(known.presentRows(rows)) == 0 {
+			if known.waits(other) {
+				waiting = true
+				continue
+			}
+			if other.wasHidden || len(known.presentRows(rows)) == 0 {
 				continue
 			}
 			if !lostKnown {
@@ -190,6 +194,8 @@ func (known *catalogue) joinConfirmedReplacements() {
 		switch {
 		case blocked:
 			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with its new namesake: another title with the same name and year existed before the loss began. Give them the same identifier if they are one film.")
+		case waiting:
+			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with its new namesake: another title with the same name and year is waiting on a missing file. Give them the same identifier if they are one film.")
 		case len(replacements) > 1:
 			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with its new namesakes: more than one replacement has the same name and year. Give them the same identifier if they are one film.")
 		case !titlesAgree(keeper, replacements[0]):
