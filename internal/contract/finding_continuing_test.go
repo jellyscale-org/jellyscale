@@ -103,7 +103,7 @@ func TestRemoveFromContinueWatchingAuthOriginAndValidation(t *testing.T) {
 		req := httptest.NewRequest(http.MethodDelete, "/api/v1/continue-watching/"+titleID, nil)
 		req.AddCookie(&http.Cookie{Name: server.webSessionCookieName(), Value: "session-token"})
 		req.Header.Set(pageKeyHeader, "page-key")
-		req.Header.Set("Origin", "https://other.example")
+		req.Header.Set("Origin", "https://other.example.test")
 		server.ServeHTTP(rec, req)
 		assertHeaders(t, rec)
 		assertRefusal(t, rec, http.StatusForbidden, "wrong-origin")
