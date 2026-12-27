@@ -7,7 +7,7 @@
     "file": {
       "containers": ["mp4", "webm"],
       "choosesAudio": false,
-      "subtitles": []
+      "subtitlesByContainer": {}
     },
     "hls": {
       "separateAudio": true,

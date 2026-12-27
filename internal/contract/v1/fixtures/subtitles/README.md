@@ -32,7 +32,7 @@ Reading a manifest or a pack never holds up the start of playback or a seek: sta
 
 An offer is a link on a track the viewer has not picked, to switch to it without a new Play. It changes only which subtitle the app draws, over an unchanged stream; an app fetches only the links of the track it shows and of the one it switches to. Without offers only the picked track has a link (`picture-pick`), so an app handles both. Switching audio is not covered: it changes what the stream carries, and an offer never does.
 
-An app built before this never sends `device.subtitles`, so a server never answers it with `bitmap-cues` or an offer. `shippedFetch` in `cases.json` is what an app that fetches every `webvtt` link it is given would fetch if such an answer, or an identity with the new entries, reached it anyway: nothing from `picture-pick`, whose pick is a picture, and nothing from `undeclared-none` or `offers-no-pick`, where nothing is picked and so no text track has a link. It ignores what it does not know.
+`shippedFetch` in `cases.json` is what an app that fetches every `webvtt` link it is given would fetch: nothing from `picture-pick`, whose pick is a picture, and nothing from `offers-no-pick`, where nothing is picked and so no text track has a link. It ignores what it does not know.
 
 To serve a case: answer Play with its answer file, then serve its `bitmap` set's `manifest.json` at the manifest link and `windows/N.pack` at `bitmap/windows/N.pack` as `application/octet-stream`.
 

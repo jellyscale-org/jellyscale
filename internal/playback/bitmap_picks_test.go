@@ -548,3 +548,34 @@ func TestBitmapCueHintPrefersTextOverPictureInBothOrders(t *testing.T) {
 		}
 	}
 }
+
+// Omitting device.subtitles means the player draws no external subtitles: an
+// explicit text subtitle pick needing WebVTT is refused TrackUnavailable, and a
+// language hint delivers no WebVTT link.
+func TestOmittedDeviceSubtitlesDrawsNoWebVTT(t *testing.T) {
+	t.Run("explicit text pick needing WebVTT is refused", func(t *testing.T) {
+		request, version, copy := drawing(LinkedSubtitles{}, "list.1")
+		request.Device.File.SubtitlesByContainer = nil
+		each := assess(request, version, []collection.Copy{copy})
+		if each.refusal != TrackUnavailable || each.webVTT != nil {
+			t.Fatalf("refusal=%q webVTT=%v, want %q and nil webVTT when device.subtitles is omitted", each.refusal, each.webVTT, TrackUnavailable)
+		}
+	})
+	t.Run("preferred subtitle hint delivers no WebVTT link", func(t *testing.T) {
+		request, version, copy := drawing(LinkedSubtitles{}, "")
+		request.Device.File.SubtitlesByContainer = nil
+		request.PreferredSubtitleLanguage = "eng"
+		version.Tracks[1].Language = "eng"
+		each := assess(request, version, []collection.Copy{copy})
+		softPicks(request, &each)
+		if each.webVTT != nil || each.picks.subtitle.ID != "" {
+			t.Fatalf("hint selected subtitle %q with webVTT %v when device.subtitles is omitted, want none", each.picks.subtitle.ID, each.webVTT)
+		}
+		started := answer(request, each, nil, 0)
+		for _, sub := range started.Subtitles {
+			if sub.Delivery == "webvtt" {
+				t.Errorf("unexpected external subtitle delivery %+v when device.subtitles is omitted", sub)
+			}
+		}
+	})
+}

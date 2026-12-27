@@ -549,6 +549,11 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		return false, false, false, nil
 	}
 	esc := *link.Plan.Escalation
+	if link.Plan.WebVTT != nil && !esc.Device.drawsWebVTT() {
+		// Pre-upgrade playbacks could omit device.subtitles and still receive
+		// WebVTT; honor the plan's active WebVTT delivery across a stream move.
+		esc.Device.Subtitles.ExternalText = []string{"webvtt"}
+	}
 	if !esc.Device.supportsStreamMove() {
 		return false, false, false, nil
 	}

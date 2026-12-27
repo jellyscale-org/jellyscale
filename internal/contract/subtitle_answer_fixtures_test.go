@@ -79,13 +79,9 @@ func TestSubtitleAnswersAreWhatTheServerWrites(t *testing.T) {
 	}
 }
 
-// The gate: an app that sent no device.subtitles is answered as it always was, a
-// link only on the track it picked and only as WebVTT, and one that listed
-// bitmap-cues-png gets a picture track as bitmap cues at its own manifest. Only
-// the picked track is ever WebVTT, so an app built before bitmap cues, which
-// fetches every WebVTT link it is given, fetches the picked track's and nothing
-// else. The offers (undeclared-none and offers-no-pick) are that rule with
-// nothing picked.
+// Every fixture answer follows the explicit device.subtitles declaration:
+// bitmap-cues is given only when bitmap-cues-png is declared, and only the
+// picked track is ever WebVTT.
 func TestSubtitleAnswersFollowTheGate(t *testing.T) {
 	for _, c := range subtitleCases(t) {
 		t.Run(c.Name, func(t *testing.T) {

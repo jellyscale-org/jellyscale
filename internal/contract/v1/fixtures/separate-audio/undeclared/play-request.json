@@ -7,7 +7,7 @@
     "file": {
       "containers": ["mp4"],
       "choosesAudio": false,
-      "subtitles": []
+      "subtitlesByContainer": {}
     },
     "video": [
       {

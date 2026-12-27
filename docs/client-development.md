@@ -117,7 +117,8 @@ video.controls = true;
 document.body.replaceChildren(video);
 const device = {
   delivery: ["file"],
-  file: { containers: ["mp4"], choosesAudio: false, subtitles: [] },
+  file: { containers: ["mp4"], choosesAudio: false, subtitlesByContainer: {} },
+  subtitles: { externalText: ["webvtt"] },
   video: [{ codec: "h264", profiles: ["constrained-baseline", "main", "high"], maxLevel: 52, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60, interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] }],
   audio: [{ codec: "aac", maxChannels: 2 }],
 };
