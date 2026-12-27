@@ -71,8 +71,8 @@ func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.
 	const polls = 8 // 2 s at 250 ms a poll
 	clock := joinClock(2 * polls)
 	deploy := started(t, map[string][]byte{
-		"Bound Tide (2004) - 360p.mkv": clip(t, ".mkv", "maroon", 360),
-		"Bound Tide (2004) - 180p.mkv": clip(t, ".mkv", "teal", 180),
+		"Bound Tide (2004)/Bound Tide (2004) - 360p.mkv": clip(t, ".mkv", "maroon", 360),
+		"Bound Tide (2004)/Bound Tide (2004) - 180p.mkv": clip(t, ".mkv", "teal", 180),
 	}, withOptions(rigOptions{joinWait: 2 * time.Second, joinTicks: clock}))
 	request := map[string]any{"titleId": deploy.filmID("Bound Tide"), "device": mp4Browser()}
 	deploy.worker.Terminate()
@@ -236,8 +236,8 @@ func TestAFallingBehindJoiningWaitEndsOnAnExpiredContext(t *testing.T) {
 func TestMultiVersionPlayKeepsMachinesBusyWhenItsContextExpiresDuringTheWait(t *testing.T) {
 	clock := make(chan time.Time)
 	deploy := started(t, map[string][]byte{
-		"Bound Tide (2004) - 360p.mkv": clip(t, ".mkv", "maroon", 360),
-		"Bound Tide (2004) - 180p.mkv": clip(t, ".mkv", "teal", 180),
+		"Bound Tide (2004)/Bound Tide (2004) - 360p.mkv": clip(t, ".mkv", "maroon", 360),
+		"Bound Tide (2004)/Bound Tide (2004) - 180p.mkv": clip(t, ".mkv", "teal", 180),
 	}, withOptions(rigOptions{joinWait: 2 * time.Second, joinTicks: clock}))
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()

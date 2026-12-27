@@ -207,7 +207,16 @@ func (known *catalogue) splitVersions(owner *title) {
 		var target *title
 		switch {
 		case owner.Kind == kindFilm:
-			target = known.filmFor(from.file)
+			// A renamed version whose identifier still matches its own title
+			// stays on it rather than splitting into a second title with the
+			// same identifier.
+			read := from.file.read
+			if (read.TMDB != "" && read.TMDB == owner.TMDB || read.IMDb != "" && read.IMDb == owner.IMDb) &&
+				read.Label == owner.Label && identifiersAgree(owner.TMDB, owner.IMDb, read.TMDB, read.IMDb) {
+				target = owner
+			} else {
+				target = known.filmForExcluding(from.file, owner)
+			}
 		case episodes[from.ReadKey] != nil:
 			target = episodes[from.ReadKey]
 		default:

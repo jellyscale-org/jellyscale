@@ -216,11 +216,11 @@ func TestPlayChoosesTheLargerPictureAmongVersionsThatPlayAsTheyAre(t *testing.T)
 		t.Fatal(err)
 	}
 	deploy := started(t, map[string][]byte{
-		"Wide Tide (2004) - 1080p.mkv": made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=1920x1080:rate=24:duration=2",
+		"Wide Tide (2004)/Wide Tide (2004) - 1080p.mkv": made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=1920x1080:rate=24:duration=2",
 			"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx265", "-preset", "ultrafast", "-c:a", "aac"),
-		"Wide Tide (2004) - 720p.mkv": clip(t, ".mkv", "green", 720),
-		"Wide Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
-		"Bright Tide (2004).mp4":      hdrContent,
+		"Wide Tide (2004)/Wide Tide (2004) - 720p.mkv": clip(t, ".mkv", "green", 720),
+		"Wide Tide (2004)/Wide Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+		"Bright Tide (2004).mp4":                       hdrContent,
 	})
 	titleID := deploy.filmID("Wide Tide")
 	hevc1080 := deploy.versionOfHeight(titleID, 1080)
@@ -314,8 +314,8 @@ func TestPlayOnADiscIsRefusedAndAnotherVersionPlays(t *testing.T) {
 	m2ts := made(t, ".m2ts", "-f", "lavfi", "-i", "color=c=maroon:size=320x180:rate=24:duration=2",
 		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
 	deploy := started(t, map[string][]byte{
-		"Disc Tide (2004).iso":                      clip(t, ".mkv", "purple", 180),
-		"Disc Tide (2004).mkv":                      clip(t, ".mkv", "orange", 180),
+		"Disc Tide (2004)/Disc Tide (2004).iso":     clip(t, ".mkv", "purple", 180),
+		"Disc Tide (2004)/Disc Tide (2004).mkv":     clip(t, ".mkv", "orange", 180),
 		"Image Tide (2004).iso":                     clip(t, ".mkv", "silver", 180),
 		"Folder Tide (2004)/BDMV/STREAM/00000.m2ts": m2ts,
 	})
@@ -356,12 +356,12 @@ func TestPlayOnADiscIsRefusedAndAnotherVersionPlays(t *testing.T) {
 // and the answer says which was asked and why.
 func TestPlayOnAVersionBeingGotReadyIsRefusedAndAReadyOnePlays(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Wait Tide (2004).mkv":          clip(t, ".mkv", "red", 720),
-		"Wait Tide (2004) - 480p.mkv":   clip(t, ".mkv", "green", 480),
-		"Check Tide (2004).mkv":         clip(t, ".mkv", "blue", 720),
-		"Check Tide (2004) - 480p.mkv":  clip(t, ".mkv", "yellow", 480),
-		"Alone Tide (2004).mkv":         clip(t, ".mkv", "white", 720),
-		"Checked Alone Tide (2004).mkv": clip(t, ".mkv", "black", 720),
+		"Wait Tide (2004)/Wait Tide (2004).mkv":          clip(t, ".mkv", "red", 720),
+		"Wait Tide (2004)/Wait Tide (2004) - 480p.mkv":   clip(t, ".mkv", "green", 480),
+		"Check Tide (2004)/Check Tide (2004).mkv":        clip(t, ".mkv", "blue", 720),
+		"Check Tide (2004)/Check Tide (2004) - 480p.mkv": clip(t, ".mkv", "yellow", 480),
+		"Alone Tide (2004).mkv":                          clip(t, ".mkv", "white", 720),
+		"Checked Alone Tide (2004).mkv":                  clip(t, ".mkv", "black", 720),
 	})
 	ids := map[string]string{}
 	for _, name := range []string{"Wait Tide", "Check Tide", "Alone Tide", "Checked Alone Tide"} {
@@ -372,9 +372,9 @@ func TestPlayOnAVersionBeingGotReadyIsRefusedAndAReadyOnePlays(t *testing.T) {
 	ids["Check Tide 480"] = deploy.versionOfHeight(ids["Check Tide"], 480)
 	// No worker runs from here, so the states set below stay as set.
 	deploy.worker.Kill()
-	collectiontest.Unread(t, deploy.db.Name, "Wait Tide (2004).mkv")
+	collectiontest.Unread(t, deploy.db.Name, "Wait Tide (2004)/Wait Tide (2004).mkv")
 	collectiontest.Unread(t, deploy.db.Name, "Alone Tide (2004).mkv")
-	collectiontest.BeingChecked(t, deploy.db.Name, "Check Tide (2004).mkv")
+	collectiontest.BeingChecked(t, deploy.db.Name, "Check Tide (2004)/Check Tide (2004).mkv")
 	collectiontest.BeingChecked(t, deploy.db.Name, "Checked Alone Tide (2004).mkv")
 
 	for _, name := range []string{"Alone Tide", "Checked Alone Tide"} {

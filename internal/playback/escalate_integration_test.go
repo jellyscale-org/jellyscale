@@ -518,8 +518,8 @@ func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 // version has a ready prepared rendition and the client declares streamMove.
 func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Versioned Tide (2020) - 1080p.mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
-		"Versioned Tide (2020) - 720p.mp4":  hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
+		"Versioned Tide (2020)/Versioned Tide (2020) - 1080p.mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+		"Versioned Tide (2020)/Versioned Tide (2020) - 720p.mp4":  hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
 	}, withOptions(rigOptions{
 		workerCores:  16,
 		maxProcs:     16,

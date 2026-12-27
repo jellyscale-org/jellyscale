@@ -16,10 +16,9 @@ import (
 var waitingForFilms = regexp.MustCompile(`^Waiting for location films: .+ --gone films\.$`)
 
 const (
-	awayAlpha     = "Alpha (2001).mkv"
-	awayBeta      = "Beta (2001).mkv"
-	copiedAsBeta  = "Beta (2001).720p.mkv"
-	alphaAndBetas = "Titles {alpha} and {beta} are one film: {beta} is joined into {alpha}."
+	awayAlpha    = "Alpha (2001).mkv"
+	awayBeta     = "Beta (2001).mkv"
+	copiedAsBeta = "Beta (2001).720p.mkv"
 )
 
 // alphaAndTheRealBeta lists one film in films and another on the shelf.
@@ -45,14 +44,16 @@ func expectWaiting() []op {
 	}
 }
 
-// expectFollowed checks that the first film took its copy's name and the two
-// became one.
+// expectFollowed checks that the first film took its copy's name, stayed
+// separate from the existing film of the same name and year (name and year
+// alone never join two present films), and reported that they look alike.
 func expectFollowed() []op {
 	return []op{
 		expectSameTitle("alpha", "shelf", copiedAsBeta),
-		expectSameTitle("alpha", "shelf", awayBeta),
-		expectTitles(film("Beta", 2001, "", "", "")),
-		expectLines(alphaAndBetas),
+		expectSameTitle("beta", "shelf", awayBeta),
+		expectTitles(film("Beta", 2001, "", "", ""), film("Beta", 2001, "", "", "")),
+		expectNoLine(joinedOrSplitLine),
+		expectLinePattern(regexp.MustCompile(`^2 listed films look alike \(Beta, 2001\): `)),
 		expectNoLine(waitingForFilms),
 	}
 }
@@ -126,9 +127,9 @@ func TestALocationThatLostMostOfItsFilmsRenamesNoneUntilItIsBelieved(t *testing.
 // a film's two versions out of its location under a cut's name.
 func TestAVersionThatLeftAnAwayLocationSplitsOffOnlyOnceItIsBelieved(t *testing.T) {
 	const (
-		original = "Vl Film (2001).mkv"
-		stays    = "Vl.Film.2001.720p.mkv"
-		cut      = "Vl Film (2001) - Extended.mkv"
+		original = "Vl Film (2001) {tmdb-2}.mkv"
+		stays    = "Vl.Film.2001.720p {tmdb-2}.mkv"
+		cut      = "Vl Film (2001) - Extended {tmdb-2}.mkv"
 	)
 	runSteps(t, newFilmsAndShelfOn(t, "disk"),
 		put("films", original, content("vl-a", 4096)),
@@ -140,11 +141,11 @@ func TestAVersionThatLeftAnAwayLocationSplitsOffOnlyOnceItIsBelieved(t *testing.
 		scanNow(),
 		expectSameTitle("film", "shelf", cut),
 		expectNoLine(joinedOrSplitLine),
-		expectTitles(film("Vl Film", 2001, "", "", "")),
+		expectTitles(film("Vl Film", 2001, "", "2", "")),
 		scanNow("films"),
 		expectSameTitle("film", "shelf", stays),
 		expectNotSameTitle("film", "shelf", cut),
-		expectTitles(film("Vl Film", 2001, "", "", ""), film("Vl Film", 2001, "Extended", "", "")),
+		expectTitles(film("Vl Film", 2001, "", "2", ""), film("Vl Film", 2001, "Extended", "2", "")),
 	)
 }
 

@@ -12,10 +12,10 @@ import (
 // joins neither, and every report says so until its file names one of them.
 func TestAJoinLeftUndoneForDifferingIdentifiersIsReportedUntilItIsPutRight(t *testing.T) {
 	const (
-		first   = "Nj Film (2001) {tmdb-1}.mkv"
-		second  = "Nj Film (2001) {tmdb-2}.mkv"
-		third   = "Nj.Film.2001.mkv"
-		righted = "Nj Film (2001) {tmdb-1}.720p.mkv"
+		first   = "Nj Film (2001)/Nj Film (2001) {tmdb-1}.mkv"
+		second  = "Nj Film (2001)/Nj Film (2001) {tmdb-2}.mkv"
+		third   = "Nj Film (2001)/Nj.Film.2001.mkv"
+		righted = "Nj Film (2001)/Nj Film (2001) {tmdb-1}.720p.mkv"
 	)
 	const line = "Not joined: title {third} could be one with titles that name different identifiers. Give its files the right identifier."
 	notJoined := regexp.MustCompile(`^Not joined: `)

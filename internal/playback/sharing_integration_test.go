@@ -288,7 +288,7 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnotherWorkerJoins(t *testing.T) {
 	sdClip := clip(t, ".mp4", "blue", 480)
 	deploy := started(t, map[string][]byte{
-		"Slow Pair (2004) - 360p.mp4": hdr360(t, "navy", 80),
+		"Slow Pair (2004)/Slow Pair (2004) - 360p.mp4": hdr360(t, "navy", 80),
 	}, withOptions(rigOptions{workerCores: 1.65, ffmpegRate: "0.25"}))
 	deploy.anotherWorker(workerOptions{cores: 1.65, ffmpegRate: "0.25"})
 
@@ -367,7 +367,7 @@ func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnothe
 	})
 
 	// Adding a playable 480p sibling falls back to it with chosen.because = machines-too-slow.
-	deploy.put("Slow Pair (2004) - 480p.mp4", sdClip)
+	deploy.put("Slow Pair (2004)/Slow Pair (2004) - 480p.mp4", sdClip)
 	deploy.rescan()
 	sd := deploy.versionOfHeight(titleID, 480)
 	var fellBack struct {

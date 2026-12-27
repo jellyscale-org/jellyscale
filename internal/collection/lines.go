@@ -42,5 +42,5 @@ func splitLine(moved *row, from, to string) string {
 }
 
 func (known *catalogue) noteBlank(blank *row) {
-	known.note(blank.Title, fmt.Sprintf("No content identity for %s in location %s: it is mostly blank. A move of it is recognised only by its name.", blank.Key, blank.Location))
+	known.note(blank.Title, fmt.Sprintf("No content identity for %s in location %s: it is mostly blank. Copies of it in different places are not matched by content; give them the same identifier, or keep copies in the same location in the film's own folder (named with the film's name and year).", blank.Key, blank.Location))
 }

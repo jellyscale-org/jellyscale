@@ -59,8 +59,8 @@ func TestATitleWatchedToItsEndStartsFromTheBeginningAndStaysPlayed(t *testing.T)
 // of their two places, on either id, and a title marked played stays played.
 func TestJoinedTitlesKeepEachPersonsNewerPlaceAndThePlayedMark(t *testing.T) {
 	older, newer := longFilm(t, "olive"), longFilm(t, "navy")
-	deploy := started(t, map[string][]byte{"Join Tide (2004).mkv": older})
-	deploy.put("Jointide (2004) {tmdb-55}.mkv", newer)
+	deploy := started(t, map[string][]byte{"Join Tide (2004) {tmdb-55}.mkv": older})
+	deploy.put("Jointide (2004).mkv", newer)
 	deploy.scan()
 	deploy.awaitReading()
 	olderID, newerID := deploy.filmID("Join Tide"), deploy.filmID("Jointide")
@@ -79,8 +79,8 @@ func TestJoinedTitlesKeepEachPersonsNewerPlaceAndThePlayedMark(t *testing.T) {
 	place(theirs, newerID, start+4000)
 	place(theirs, olderID, start+9000)
 
-	if err := os.Rename(filepath.Join(deploy.films, "Jointide (2004) {tmdb-55}.mkv"),
-		filepath.Join(deploy.films, "Join Tide (2004) {tmdb-55}.mkv")); err != nil {
+	if err := os.Rename(filepath.Join(deploy.films, "Jointide (2004).mkv"),
+		filepath.Join(deploy.films, "Jointide (2004) {tmdb-55}.mkv")); err != nil {
 		t.Fatal(err)
 	}
 	deploy.scan()

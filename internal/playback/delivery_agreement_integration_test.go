@@ -375,10 +375,10 @@ func TestPreviewAndPlayAgreeUntilACapAndAnUnmeasuredPeakMovePlay(t *testing.T) {
 // and a version asked for is delivered as its own preview says.
 func TestPreviewAndPlayAgreeOnTheVersionsOfOneTitle(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Twin Tide (2004) - 720p.mkv": clip(t, ".mkv", "teal", 720),
-		"Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
-		"Tie Tide (2004) - a.mp4":     clip(t, ".mp4", "red", 360),
-		"Tie Tide (2004) - b.mp4":     clip(t, ".mp4", "green", 360),
+		"Twin Tide (2004)/Twin Tide (2004) - 720p.mkv": clip(t, ".mkv", "teal", 720),
+		"Twin Tide (2004)/Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+		"Tie Tide (2004)/Tie Tide (2004) - a.mp4":      clip(t, ".mp4", "red", 360),
+		"Tie Tide (2004)/Tie Tide (2004) - b.mp4":      clip(t, ".mp4", "green", 360),
 	})
 	for _, c := range []struct {
 		name, title string
