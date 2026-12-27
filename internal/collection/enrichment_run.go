@@ -388,10 +388,13 @@ func reserveProviderSlot(ctx context.Context, pool *pgxpool.Pool, now time.Time,
 		VALUES ('tmdb', $1) ON CONFLICT (provider) DO NOTHING`, now); err != nil {
 		return err
 	}
-	var next *time.Time
-	if err := tx.QueryRow(ctx, `SELECT next_request_at FROM enrichment_provider
-		WHERE provider = 'tmdb' FOR UPDATE`).Scan(&next); err != nil {
+	var next, cooldown *time.Time
+	if err := tx.QueryRow(ctx, `SELECT next_request_at, cooldown_until FROM enrichment_provider
+		WHERE provider = 'tmdb' FOR UPDATE`).Scan(&next, &cooldown); err != nil {
 		return err
+	}
+	if cooldown != nil && cooldown.After(now) {
+		return &providerError{reason: failureRateLimited, retryAfter: cooldown.Sub(now), local: true}
 	}
 	at := now
 	if next != nil && next.After(at) {
@@ -399,7 +402,7 @@ func reserveProviderSlot(ctx context.Context, pool *pgxpool.Pool, now time.Time,
 	}
 	delay := at.Sub(now)
 	if maxWait > 0 && delay > maxWait {
-		return &providerError{reason: failureRateLimited, retryAfter: delay}
+		return &providerError{reason: failureRateLimited, retryAfter: delay, local: true}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE enrichment_provider SET next_request_at = $1, updated_at = $2
 		WHERE provider = 'tmdb'`, at.Add(minInterval), now); err != nil {
@@ -711,7 +714,8 @@ func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result 
 }
 
 func factsEmpty(facts Facts) bool {
-	return facts.Description == nil && len(facts.Genres) == 0 && facts.Director == nil &&
+	return facts.Title == nil && facts.OriginalTitle == nil && facts.Year == nil && facts.RuntimeMs == nil &&
+		facts.Description == nil && len(facts.Genres) == 0 && facts.Director == nil &&
 		facts.Creator == nil && len(facts.Cast) == 0 && facts.Rating == nil && facts.Studio == nil &&
 		facts.OriginalLanguage == nil
 }

@@ -15,15 +15,19 @@ func init() {
 }
 
 type currentMatchAnswer struct {
-	ProviderID  string   `json:"providerId"`
-	Description *string  `json:"description,omitempty"`
-	Genres      []string `json:"genres,omitempty"`
-	Director    *string  `json:"director,omitempty"`
-	Creator     *string  `json:"creator,omitempty"`
-	Cast        []string `json:"cast,omitempty"`
-	Rating      *float64 `json:"rating,omitempty"`
-	Studio      *string  `json:"studio,omitempty"`
-	Poster      *string  `json:"poster,omitempty"`
+	ProviderID    string   `json:"providerId"`
+	Title         *string  `json:"title,omitempty"`
+	OriginalTitle *string  `json:"originalTitle,omitempty"`
+	Year          *int     `json:"year,omitempty"`
+	RuntimeMs     *int64   `json:"runtimeMs,omitempty"`
+	Description   *string  `json:"description,omitempty"`
+	Genres        []string `json:"genres,omitempty"`
+	Director      *string  `json:"director,omitempty"`
+	Creator       *string  `json:"creator,omitempty"`
+	Cast          []string `json:"cast,omitempty"`
+	Rating        *float64 `json:"rating,omitempty"`
+	Studio        *string  `json:"studio,omitempty"`
+	Poster        *string  `json:"poster,omitempty"`
 }
 
 type titleMatchAnswer struct {
@@ -33,6 +37,7 @@ type titleMatchAnswer struct {
 	Year         *int                `json:"year"`
 	FileName     *string             `json:"fileName"`
 	FolderName   *string             `json:"folderName"`
+	FileCount    *int                `json:"fileCount"`
 	RuntimeMs    *int64              `json:"runtimeMs"`
 	ProviderName string              `json:"providerName"`
 	ChosenByHand bool                `json:"chosenByHand"`
@@ -103,18 +108,23 @@ func (server *Server) getTitleMatch(writer http.ResponseWriter, request *http.Re
 		Year:         match.Year,
 		FileName:     match.FileName,
 		FolderName:   match.FolderName,
+		FileCount:    match.FileCount,
 		RuntimeMs:    match.RuntimeMs,
 		ProviderName: match.ProviderName,
 		ChosenByHand: match.ChosenByHand,
 	}
 	if match.Current != nil {
 		current := &currentMatchAnswer{
-			ProviderID:  match.Current.ProviderID,
-			Description: match.Current.Facts.Description,
-			Genres:      match.Current.Facts.Genres,
-			Cast:        match.Current.Facts.Cast,
-			Rating:      match.Current.Facts.Rating,
-			Studio:      match.Current.Facts.Studio,
+			ProviderID:    match.Current.ProviderID,
+			Title:         match.Current.Facts.Title,
+			OriginalTitle: match.Current.Facts.OriginalTitle,
+			Year:          match.Current.Facts.Year,
+			RuntimeMs:     match.Current.Facts.RuntimeMs,
+			Description:   match.Current.Facts.Description,
+			Genres:        match.Current.Facts.Genres,
+			Cast:          match.Current.Facts.Cast,
+			Rating:        match.Current.Facts.Rating,
+			Studio:        match.Current.Facts.Studio,
 		}
 		if match.Kind == "show" {
 			current.Creator = match.Current.Facts.Creator
@@ -209,7 +219,8 @@ func (server *Server) getTitleMatchSuggestionPoster(writer http.ResponseWriter, 
 	header := writer.Header()
 	header.Set("Content-Type", picture.ContentType)
 	header.Set("Content-Length", strconv.Itoa(len(picture.Data)))
-	// Short private cache keeps suggestion images well below provider retention limits.
+	// Safe only because the poster is a public provider image behind an operator
+	// check; the short private cache stays well below provider retention limits.
 	header.Set("Cache-Control", "private, max-age=3600")
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Security-Policy", "default-src 'none'")

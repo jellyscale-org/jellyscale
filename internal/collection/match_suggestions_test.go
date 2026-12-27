@@ -43,19 +43,26 @@ func testPNGBytes(t *testing.T) []byte {
 func TestSplitFilmFileAndFolder(t *testing.T) {
 	tests := []struct {
 		key        string
+		discFolder bool
 		wantFile   string
+		nilFile    bool
 		wantFolder string
 		nilFolder  bool
 	}{
-		{"Quiet Coast (1961)/The.Quiet.Coast.1961.mkv", "The.Quiet.Coast.1961.mkv", "Quiet Coast (1961)", false},
-		{"Archive/Quiet Coast (1961)/movie.mkv", "movie.mkv", "Quiet Coast (1961)", false},
-		{"movie.mkv", "movie.mkv", "", true},
-		{"/Leading/movie.mp4", "movie.mp4", "Leading", false},
-		{`Folder\Sub\movie.mkv`, "movie.mkv", "Sub", false},
+		{"Quiet Coast (1961)/The.Quiet.Coast.1961.mkv", false, "The.Quiet.Coast.1961.mkv", false, "Quiet Coast (1961)", false},
+		{"Archive/Quiet Coast (1961)/movie.mkv", false, "movie.mkv", false, "Quiet Coast (1961)", false},
+		{"movie.mkv", false, "movie.mkv", false, "", true},
+		{"/Leading/movie.mp4", false, "movie.mp4", false, "Leading", false},
+		{`Folder\Sub\movie.mkv`, false, "movie.mkv", false, "Sub", false},
+		{"Folder (2001)", true, "", true, "Folder (2001)", false},
+		{"Library/Mr. Sample (2009)", false, "", true, "Mr. Sample (2009)", false},
 	}
 	for _, tc := range tests {
-		file, folder := splitFilmFileAndFolder(tc.key)
-		if file == nil || *file != tc.wantFile {
+		file, folder := splitFilmFileAndFolder(tc.key, tc.discFolder)
+		if tc.nilFile && file != nil {
+			t.Errorf("key %q: file = %q, want nil", tc.key, *file)
+		}
+		if !tc.nilFile && (file == nil || *file != tc.wantFile) {
 			t.Errorf("key %q: file = %v, want %q", tc.key, file, tc.wantFile)
 		}
 		if tc.nilFolder && folder != nil {
@@ -74,6 +81,8 @@ func TestShowFolderFromKey(t *testing.T) {
 		nil  bool
 	}{
 		{"The Harbour (2012)/Season 01/S01E01.mkv", "The Harbour (2012)", false},
+		{"The Harbour (2012)/S01/S01E01.mkv", "The Harbour (2012)", false},
+		{"The Harbour (2012)/s1/ep.mkv", "The Harbour (2012)", false},
 		{"The Harbour (2012)/Specials/S00E01.mkv", "The Harbour (2012)", false},
 		{"The Harbour (2012)/Extras/feature.mkv", "The Harbour (2012)", false},
 		{"The Harbour (2012)/S01E01.mkv", "The Harbour (2012)", false},
@@ -86,6 +95,29 @@ func TestShowFolderFromKey(t *testing.T) {
 		}
 		if !tc.nil && (folder == nil || *folder != tc.want) {
 			t.Errorf("key %q: folder = %v, want %q", tc.key, folder, tc.want)
+		}
+	}
+}
+
+func TestSplitTrailingYear(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+		year  int
+		ok    bool
+	}{
+		{"Harbour Film 1984", "Harbour Film", 1984, true},
+		{"Harbour Film (1984)", "Harbour Film", 1984, true},
+		{"Runner 2049", "Runner", 2049, true},
+		{"1984", "", 0, false},
+		{"Film 1800", "", 0, false},
+		{"Film 2101", "", 0, false},
+		{"Quiet Coast", "", 0, false},
+	}
+	for _, tc := range cases {
+		got, year, ok := splitTrailingYear(tc.input)
+		if ok != tc.ok || got != tc.want || year != tc.year {
+			t.Errorf("splitTrailingYear(%q) = (%q, %d, %v), want (%q, %d, %v)", tc.input, got, year, ok, tc.want, tc.year, tc.ok)
 		}
 	}
 }
@@ -134,7 +166,7 @@ func TestRankMatchCandidatesPrefersBestAndKeepsWrongYear(t *testing.T) {
 	}
 	// File named with wrong year 1962 still offers the exact 1961 title near the top,
 	// right behind an exact original-title match of the exact requested year.
-	ranked := rankMatchCandidates(results, "The Quiet Coast", 1962, false)
+	ranked := rankMatchCandidates(results, "The Quiet Coast", "", 0, false, 1962, false)
 	if len(ranked) != 4 {
 		t.Fatalf("ranked len = %d, want 4", len(ranked))
 	}
@@ -151,9 +183,25 @@ func TestRankMatchCandidatesPrefersBestAndKeepsWrongYear(t *testing.T) {
 		t.Errorf("fourth candidate = %d, want 1 (partial title 1962)", ranked[3].ID)
 	}
 	// Exact year 2019 flips 2019 ahead of 1961 while keeping both.
-	ranked2019 := rankMatchCandidates(results, "The Quiet Coast", 2019, false)
+	ranked2019 := rankMatchCandidates(results, "The Quiet Coast", "", 0, false, 2019, false)
 	if ranked2019[0].ID != 3 || ranked2019[1].ID != 2 {
 		t.Errorf("year 2019 order = [%d, %d], want [3, 2]", ranked2019[0].ID, ranked2019[1].ID)
+	}
+
+	// Trailing year in q handles both "Title Year" and a title that literally ends with a year.
+	yearResults := []searchResult{
+		{ID: 10, Title: "Harbour Mist", ReleaseDate: "2021-01-01", Popularity: 90},
+		{ID: 11, Title: "Harbour Mist", ReleaseDate: "1984-01-01", Popularity: 10},
+		{ID: 12, Title: "Station 2049", ReleaseDate: "2017-01-01", Popularity: 20},
+		{ID: 13, Title: "Station", ReleaseDate: "1982-01-01", Popularity: 80},
+	}
+	dune := rankMatchCandidates(yearResults[:2], "Harbour Mist 1984", "Harbour Mist", 1984, true, 1984, false)
+	if dune[0].ID != 11 {
+		t.Errorf("trailing year order = %d first, want 11 (1984)", dune[0].ID)
+	}
+	sequel := rankMatchCandidates(yearResults[2:], "Station 2049", "Station", 2049, true, 2049, false)
+	if sequel[0].ID != 12 {
+		t.Errorf("numeric title order = %d first, want 12 (Station 2049)", sequel[0].ID)
 	}
 }
 

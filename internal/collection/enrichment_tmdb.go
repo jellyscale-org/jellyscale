@@ -54,6 +54,7 @@ type providerError struct {
 	reason     string
 	retryAfter time.Duration
 	notFound   bool
+	local      bool // Local queue backlog, never reported by the provider itself.
 }
 
 func (failed *providerError) Error() string { return failed.reason }
@@ -375,6 +376,7 @@ type searchResult struct {
 	OriginalTitle string  `json:"original_title"`
 	Name          string  `json:"name"`
 	OriginalName  string  `json:"original_name"`
+	Overview      string  `json:"overview"`
 	ReleaseDate   string  `json:"release_date"`
 	FirstAirDate  string  `json:"first_air_date"`
 	PosterPath    string  `json:"poster_path"`
@@ -703,8 +705,17 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	if details.ID > 0 {
 		providerID = details.ID
 	}
+	var runtimeMs *int64
+	if details.Runtime > 0 {
+		ms := int64(details.Runtime) * 60 * 1000
+		runtimeMs = &ms
+	}
 	return providerResult{
 		Facts: Facts{
+			Title:            boundedText(details.Title, maxNameBytes),
+			OriginalTitle:    boundedText(details.OriginalTitle, maxNameBytes),
+			Year:             yearPtr(releaseYear(details.ReleaseDate)),
+			RuntimeMs:        runtimeMs,
 			Description:      textPointer(details.Overview),
 			Genres:           namesOf(details.Genres, maxGenreCount),
 			Director:         directorOf(details.Credits.Crew),
@@ -744,8 +755,20 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	if details.ID > 0 {
 		providerID = details.ID
 	}
+	var runtimeMs *int64
+	for _, minutes := range details.EpisodeRunTime {
+		if minutes > 0 {
+			ms := int64(minutes) * 60 * 1000
+			runtimeMs = &ms
+			break
+		}
+	}
 	return providerResult{
 		Facts: Facts{
+			Title:            boundedText(details.Name, maxNameBytes),
+			OriginalTitle:    boundedText(details.OriginalName, maxNameBytes),
+			Year:             yearPtr(releaseYear(details.FirstAirDate)),
+			RuntimeMs:        runtimeMs,
 			Description:      textPointer(details.Overview),
 			Genres:           namesOf(details.Genres, maxGenreCount),
 			Creator:          creatorOf(details.CreatedBy),

@@ -36,6 +36,7 @@ const (
 	matchPosterKeyPurpose     = "jellyscale:match-suggestion-poster:v1"
 	maxMatchQueryRunes        = 100
 	minMatchYear              = 1870
+	minTrailingYear           = 1888
 	maxMatchYear              = 2100
 	tmdbProviderName          = "tmdb"
 	tmdbCreditName            = "TMDB"
@@ -58,8 +59,8 @@ var (
 )
 
 var (
-	matchUUIDRe     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	showSubfolderRe = regexp.MustCompile(`(?i)^(season|series|specials|extras)(\s*[-_.]?\s*\d+)?$`)
+	matchUUIDRe    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	trailingYearRe = regexp.MustCompile(`^(.*?)\s+(?:\((\d{4})\)|(\d{4}))$`)
 )
 
 // MatchService reads a title's stored match state, requests ordered TMDB
@@ -98,6 +99,7 @@ type TitleMatch struct {
 	Year         *int
 	FileName     *string
 	FolderName   *string
+	FileCount    *int
 	RuntimeMs    *int64
 	ProviderName string
 	ChosenByHand bool
@@ -199,6 +201,9 @@ func (service *MatchService) prepare() {
 		}
 		if service.Pool != nil {
 			service.client.sharedReserve = func(ctx context.Context) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return reserveProviderSlot(ctx, service.Pool, service.Now(), service.MinInterval, service.RequestTimeout)
 			}
 		}
@@ -266,23 +271,34 @@ func (service *MatchService) CurrentMatch(ctx context.Context, titleID string) (
 
 	if title.kind == kindFilm {
 		var storeKey string
-		err := service.Pool.QueryRow(ctx, `SELECT store_key FROM media_sources
-			WHERE item_id = $1::uuid AND state IN ('present', 'held')
-			ORDER BY (state = 'present') DESC, added_at, id LIMIT 1`, title.id).Scan(&storeKey)
+		var lengthMs *int64
+		var discFolder bool
+		var fileCount int
+		// Read file name, folder name, running time, and copy count from one
+		// coherent selection so runtimeMs always describes the named file.
+		err := service.Pool.QueryRow(ctx, `SELECT m.store_key,
+				CASE WHEN r.state = 'read' THEN r.length_ms ELSE NULL END,
+				COALESCE(r.state = 'unsupported' AND lower(m.store_key) NOT LIKE '%.iso', false),
+				count(*) OVER ()
+			FROM media_sources m
+			LEFT JOIN readings r ON r.id = m.reading_id
+				AND m.checked_token = m.object_etag
+				AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
+					ELSE r.media_source_id = m.id AND r.token = m.object_etag END
+			WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held')
+			ORDER BY (m.state = 'present') DESC, m.added_at, m.id
+			LIMIT 1`, title.id).Scan(&storeKey, &lengthMs, &discFolder, &fileCount)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return TitleMatch{}, err
 		}
 		if err == nil {
-			result.FileName, result.FolderName = splitFilmFileAndFolder(storeKey)
+			result.FileName, result.FolderName = splitFilmFileAndFolder(storeKey, discFolder)
+			result.RuntimeMs = lengthMs
+			result.FileCount = &fileCount
+		} else {
+			zero := 0
+			result.FileCount = &zero
 		}
-		var lengthMs *int64
-		err = service.Pool.QueryRow(ctx, `SELECT length_ms FROM checked_sources
-			WHERE item_id = $1::uuid AND state IN ('present', 'held') AND reading_state = 'read'
-			ORDER BY added_at, id LIMIT 1`, title.id).Scan(&lengthMs)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return TitleMatch{}, err
-		}
-		result.RuntimeMs = lengthMs
 	} else {
 		var storeKey string
 		err := service.Pool.QueryRow(ctx, `SELECT m.store_key
@@ -337,10 +353,14 @@ func (service *MatchService) CurrentMatch(ctx context.Context, titleID string) (
 	return result, nil
 }
 
-func splitFilmFileAndFolder(storeKey string) (*string, *string) {
+func splitFilmFileAndFolder(storeKey string, discFolder bool) (*string, *string) {
 	cleaned := path.Clean(strings.TrimPrefix(strings.ReplaceAll(storeKey, "\\", "/"), "/"))
 	if cleaned == "" || cleaned == "." || cleaned == "/" {
 		return nil, nil
+	}
+	if discFolder || !isVideo(cleaned) {
+		folder := path.Base(cleaned)
+		return nil, &folder
 	}
 	file := path.Base(cleaned)
 	dir := path.Dir(cleaned)
@@ -362,13 +382,37 @@ func showFolderFromKey(storeKey string) *string {
 		return nil
 	}
 	name := path.Base(dir)
-	if showSubfolderRe.MatchString(strings.TrimSpace(name)) {
+	_, inSeason := seasonOfFolder(strings.TrimSpace(name))
+	if inSeason || strings.EqualFold(strings.TrimSpace(name), "extras") {
 		parent := path.Dir(dir)
 		if parent != "." && parent != "/" && parent != "" {
 			name = path.Base(parent)
 		}
 	}
 	return &name
+}
+
+// splitTrailingYear detects a trailing 4-digit year (e.g. "Dune 1984" or
+// "Dune (1984)") in a user-supplied query without dropping queries that are
+// themselves only a year or whose title legitimately ends with a number.
+func splitTrailingYear(query string) (stripped string, year int, ok bool) {
+	matches := trailingYearRe.FindStringSubmatch(strings.TrimSpace(query))
+	if matches == nil {
+		return "", 0, false
+	}
+	stripped = strings.TrimSpace(matches[1])
+	if stripped == "" {
+		return "", 0, false
+	}
+	digits := matches[2]
+	if digits == "" {
+		digits = matches[3]
+	}
+	parsed, err := strconv.Atoi(digits)
+	if err != nil || parsed < minTrailingYear || parsed > maxMatchYear {
+		return "", 0, false
+	}
+	return stripped, parsed, true
 }
 
 // ValidateMatchQuery checks an optional user-supplied search query and year.
@@ -395,7 +439,8 @@ func ValidateMatchQuery(query string, queryProvided bool, year int, yearProvided
 
 // Suggestions fetches ordered candidate matches from TMDB without writing to
 // the database. A year is treated as a ranking hint rather than a hard filter
-// so a wrongly named year still finds the right film or show.
+// so a wrongly named year still finds the right film or show. Once search
+// succeeds, detail failures degrade gracefully rather than discarding results.
 func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery string, queryProvided bool, year int, yearProvided bool) (MatchSuggestions, error) {
 	service.prepare()
 	trimmedQuery, err := ValidateMatchQuery(rawQuery, queryProvided, year, yearProvided)
@@ -426,11 +471,18 @@ func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery 
 	}
 
 	searchQuery := title.name
+	strippedQuery := ""
+	trailingYear := 0
+	hasTrailing := false
 	hintYear := 0
+
 	if queryProvided {
 		searchQuery = trimmedQuery
 		if yearProvided {
 			hintYear = year
+		} else if stripped, ty, ok := splitTrailingYear(trimmedQuery); ok {
+			strippedQuery, trailingYear, hasTrailing = stripped, ty, true
+			hintYear = ty
 		}
 	} else if yearProvided {
 		hintYear = year
@@ -456,19 +508,31 @@ func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery 
 	}
 
 	isShow := title.kind == kindShow
-	candidates, err := service.searchCandidates(workCtx, searchQuery, hintYear, isShow)
+	candidates, err := service.searchCandidates(workCtx, searchQuery, strippedQuery, trailingYear, hasTrailing, hintYear, isShow)
 	if err != nil {
 		return MatchSuggestions{}, service.handleProviderError(ctx, workCtx, err)
 	}
-	ranked := rankMatchCandidates(candidates, searchQuery, hintYear, isShow)
+	ranked := rankMatchCandidates(candidates, searchQuery, strippedQuery, trailingYear, hasTrailing, hintYear, isShow)
 	if len(ranked) > service.MaxSuggestions {
 		ranked = ranked[:service.MaxSuggestions]
 	}
 
-	for _, candidate := range ranked {
+	// Upgrade each ranked candidate with detail fields best-effort so slow or
+	// failing detail requests degrade gracefully instead of discarding results.
+	for i, candidate := range ranked {
 		suggestion, found, err := service.fetchSuggestionDetails(workCtx, candidate, isShow)
 		if err != nil {
-			return MatchSuggestions{}, service.handleProviderError(ctx, workCtx, err)
+			if ctx.Err() != nil {
+				return MatchSuggestions{}, ctx.Err()
+			}
+			if isRealRateLimit(err) {
+				service.recordRateLimit(ctx, err)
+			}
+			service.Log.Warn("match suggestion detail fetch stopped; returning remaining search results", "reason", err.Error())
+			for _, rest := range ranked[i:] {
+				answer.Suggestions = append(answer.Suggestions, service.suggestionFromSearch(rest, isShow))
+			}
+			return answer, nil
 		}
 		if found {
 			answer.Suggestions = append(answer.Suggestions, suggestion)
@@ -477,7 +541,24 @@ func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery 
 	return answer, nil
 }
 
-func (service *MatchService) searchCandidates(ctx context.Context, query string, hintYear int, isShow bool) ([]searchResult, error) {
+func (service *MatchService) suggestionFromSearch(candidate searchResult, isShow bool) MatchSuggestion {
+	title, original, date := resultFields(candidate, isShow)
+	return MatchSuggestion{
+		ID:            strconv.FormatInt(candidate.ID, 10),
+		PosterToken:   service.signPosterToken(candidate.PosterPath),
+		Title:         title,
+		OriginalTitle: boundedText(original, maxNameBytes),
+		Year:          yearPtr(releaseYear(date)),
+		Description:   textPointer(candidate.Overview),
+	}
+}
+
+func isRealRateLimit(err error) bool {
+	var failed *providerError
+	return errors.As(err, &failed) && failed.reason == failureRateLimited && !failed.local
+}
+
+func (service *MatchService) searchCandidates(ctx context.Context, query, strippedQuery string, trailingYear int, hasTrailing bool, hintYear int, isShow bool) ([]searchResult, error) {
 	endpoint := "/3/search/movie"
 	yearParam := "primary_release_year"
 	if isShow {
@@ -485,27 +566,45 @@ func (service *MatchService) searchCandidates(ctx context.Context, query string,
 		yearParam = "first_air_date_year"
 	}
 
-	// Always search without the year first so a wrong year on the file never hides the right title.
-	var unyear searchAnswer
-	if err := service.client.getJSON(ctx, endpoint, url.Values{"query": {query}}, &unyear); err != nil {
+	// Always search the full query without a year filter first so titles ending
+	// in numbers (like a sequel year) and wrongly named files both match.
+	var first searchAnswer
+	if err := service.client.getJSON(ctx, endpoint, url.Values{"query": {query}}, &first); err != nil {
 		return nil, err
 	}
-	results := mergeSearchResults(nil, unyear.Results)
-	if hintYear == 0 || hasExactTitleAndYear(results, query, hintYear, isShow) {
+	results := mergeSearchResults(nil, first.Results)
+
+	// If q carried a trailing year (e.g. "Dune 1984"), also search the stripped
+	// title so films whose title does not contain the year are found too.
+	if hasTrailing {
+		var strippedAnswer searchAnswer
+		if err := service.client.getJSON(ctx, endpoint, url.Values{"query": {strippedQuery}}, &strippedAnswer); err != nil {
+			if ctx.Err() != nil || isRealRateLimit(err) {
+				return nil, err
+			}
+			service.Log.Warn("stripped-year match search failed; using full-query results", "reason", err.Error())
+		} else {
+			results = mergeSearchResults(results, strippedAnswer.Results)
+		}
+	}
+
+	matchQuery := query
+	matchYear := hintYear
+	if hasTrailing {
+		matchQuery = strippedQuery
+		matchYear = trailingYear
+	}
+	if matchYear == 0 || hasExactTitleAndYear(results, matchQuery, matchYear, isShow) {
 		return results, nil
 	}
 
 	// Supplement with a year-scoped search when the title-only page did not already contain an exact hit.
-	withYear := url.Values{"query": {query}}
-	withYear.Set(yearParam, strconv.Itoa(hintYear))
+	withYear := url.Values{"query": {matchQuery}}
+	withYear.Set(yearParam, strconv.Itoa(matchYear))
 	var yearAnswer searchAnswer
 	if err := service.client.getJSON(ctx, endpoint, withYear, &yearAnswer); err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || isRealRateLimit(err) {
 			return nil, err
-		}
-		var failed *providerError
-		if errors.As(err, &failed) && providerWideFailure(failed.reason) {
-			service.recordCooldown(ctx, failed)
 		}
 		service.Log.Warn("year-scoped match search failed; using title-only results", "reason", err.Error())
 		return results, nil
@@ -621,7 +720,7 @@ func scoreMatchCandidate(item searchResult, query string, hintYear int, isShow b
 	return score
 }
 
-func rankMatchCandidates(results []searchResult, query string, hintYear int, isShow bool) []searchResult {
+func rankMatchCandidates(results []searchResult, query, strippedQuery string, trailingYear int, hasTrailing bool, hintYear int, isShow bool) []searchResult {
 	type scored struct {
 		item  searchResult
 		score int
@@ -629,7 +728,21 @@ func rankMatchCandidates(results []searchResult, query string, hintYear int, isS
 	}
 	items := make([]scored, len(results))
 	for i, item := range results {
-		items[i] = scored{item: item, score: scoreMatchCandidate(item, query, hintYear, isShow), index: i}
+		score := scoreMatchCandidate(item, query, hintYear, isShow)
+		if hasTrailing {
+			alt := scoreMatchCandidate(item, strippedQuery, trailingYear, isShow)
+			// When a query literally matches a title ending in a year, keep an
+			// unrelated stripped-title match without a nearby year below it.
+			_, _, date := resultFields(item, isShow)
+			y := releaseYear(date)
+			if alt > 0 && (y == 0 || absInt(y-trailingYear) > 2) {
+				alt -= 50
+			}
+			if alt > score {
+				score = alt
+			}
+		}
+		items[i] = scored{item: item, score: score, index: i}
 	}
 	slices.SortStableFunc(items, func(a, b scored) int {
 		if a.score != b.score {
@@ -689,6 +802,10 @@ func (service *MatchService) fetchSuggestionDetails(ctx context.Context, candida
 		if posterPath == "" {
 			posterPath = candidate.PosterPath
 		}
+		overview := details.Overview
+		if overview == "" {
+			overview = candidate.Overview
+		}
 		var runtimeMs *int64
 		for _, minutes := range details.EpisodeRunTime {
 			if minutes > 0 {
@@ -708,7 +825,7 @@ func (service *MatchService) fetchSuggestionDetails(ctx context.Context, candida
 			Creator:       creatorOf(details.CreatedBy),
 			Cast:          namesOfCast(details.AggregateCredits.Cast, maxCastCount),
 			RuntimeMs:     runtimeMs,
-			Description:   textPointer(details.Overview),
+			Description:   textPointer(overview),
 			SeasonCount:   &seasons,
 			EpisodeCount:  &episodes,
 		}, true, nil
@@ -742,6 +859,10 @@ func (service *MatchService) fetchSuggestionDetails(ctx context.Context, candida
 	if posterPath == "" {
 		posterPath = candidate.PosterPath
 	}
+	overview := details.Overview
+	if overview == "" {
+		overview = candidate.Overview
+	}
 	var runtimeMs *int64
 	if details.Runtime > 0 {
 		ms := int64(details.Runtime) * maxMatchCandidateDuration
@@ -756,7 +877,7 @@ func (service *MatchService) fetchSuggestionDetails(ctx context.Context, candida
 		Director:      directorOf(details.Credits.Crew),
 		Cast:          namesOfCast(details.Credits.Cast, maxCastCount),
 		RuntimeMs:     runtimeMs,
-		Description:   textPointer(details.Overview),
+		Description:   textPointer(overview),
 	}, true, nil
 }
 
@@ -767,19 +888,26 @@ func yearPtr(year int) *int {
 	return &year
 }
 
-func (service *MatchService) recordCooldown(ctx context.Context, failed *providerError) {
+// recordRateLimit writes the shared provider cooldown only when the provider
+// itself returned HTTP 429; API-side faults, key rejections, cancellations, and
+// local queue backlogs never pause the worker or other replicas.
+func (service *MatchService) recordRateLimit(ctx context.Context, err error) {
 	if service.Pool == nil {
 		return
 	}
+	var failed *providerError
+	if !errors.As(err, &failed) || failed.reason != failureRateLimited || failed.local {
+		return
+	}
 	delay := defaultMatchCooldown
-	if failed.retryAfter > delay {
+	if failed.retryAfter > 0 {
 		delay = failed.retryAfter
 	}
 	now := service.Now()
 	saveCtx := context.WithoutCancel(ctx)
 	saveCtx, cancel := context.WithTimeout(saveCtx, 2*time.Second)
 	defer cancel()
-	if err := writeProviderCooldown(saveCtx, service.Pool, failed.reason, now.Add(delay), now); err != nil {
+	if saveErr := writeProviderCooldown(saveCtx, service.Pool, failed.reason, now.Add(delay), now); saveErr != nil {
 		service.Log.Warn("metadata provider cooldown could not be saved", "reason", "database-unavailable")
 	}
 }
@@ -788,20 +916,26 @@ func (service *MatchService) handleProviderError(callerCtx, workCtx context.Cont
 	if callerCtx.Err() != nil {
 		return callerCtx.Err()
 	}
+	if isRealRateLimit(err) {
+		service.recordRateLimit(callerCtx, err)
+	}
 	var failed *providerError
 	if errors.As(err, &failed) {
-		if providerWideFailure(failed.reason) {
-			service.recordCooldown(callerCtx, failed)
-		}
 		service.Log.Warn("metadata match suggestions unavailable", "reason", failed.reason)
 		return ErrMetadataProviderUnavailable
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(workCtx.Err(), context.DeadlineExceeded) {
-		service.recordCooldown(callerCtx, &providerError{reason: failureTimeout})
 		service.Log.Warn("metadata match suggestions unavailable", "reason", failureTimeout)
 		return ErrMetadataProviderUnavailable
 	}
 	return err
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func tryTake(gate chan struct{}) (func(), bool) {

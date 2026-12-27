@@ -375,8 +375,12 @@ func TestMatchAuthorizationAndEndToEnd(t *testing.T) {
 	wrongMatchID := int64(202)
 	// File is named with wrong year 1962 while real film is 1961.
 	filmID := seedFilm(t, env.pool, "The Quiet Coast", 1962, "The Quiet Coast (1962)/The.Quiet.Coast.1962.mkv", 6_840_000, &wrongMatchID, map[string]any{
-		"description": "Wrong synopsis.",
-		"director":    "Director B",
+		"title":         "The Quiet Coast",
+		"originalTitle": "The Quiet Coast",
+		"year":          2019,
+		"runtimeMs":     5_880_000,
+		"description":   "Wrong synopsis.",
+		"director":      "Director B",
 	})
 	unmatchedID := seedFilm(t, env.pool, "The Quiet Coast", 1962, "Unmatched.1962.mkv", 5_400_000, nil, nil)
 	showMatchID := int64(501)
@@ -421,12 +425,17 @@ func TestMatchAuthorizationAndEndToEnd(t *testing.T) {
 		Kind         string  `json:"kind"`
 		FileName     *string `json:"fileName"`
 		FolderName   *string `json:"folderName"`
+		FileCount    *int    `json:"fileCount"`
 		RuntimeMs    *int64  `json:"runtimeMs"`
 		ProviderName string  `json:"providerName"`
 		ChosenByHand bool    `json:"chosenByHand"`
 		CurrentMatch *struct {
-			ProviderID string  `json:"providerId"`
-			Director   *string `json:"director"`
+			ProviderID    string  `json:"providerId"`
+			Title         *string `json:"title"`
+			OriginalTitle *string `json:"originalTitle"`
+			Year          *int    `json:"year"`
+			RuntimeMs     *int64  `json:"runtimeMs"`
+			Director      *string `json:"director"`
 		} `json:"currentMatch"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&match); err != nil {
@@ -434,9 +443,13 @@ func TestMatchAuthorizationAndEndToEnd(t *testing.T) {
 	}
 	if match.FileName == nil || *match.FileName != "The.Quiet.Coast.1962.mkv" ||
 		match.FolderName == nil || *match.FolderName != "The Quiet Coast (1962)" ||
+		match.FileCount == nil || *match.FileCount != 1 ||
 		match.RuntimeMs == nil || *match.RuntimeMs != 6_840_000 ||
 		match.ProviderName != "TMDB" || match.ChosenByHand ||
-		match.CurrentMatch == nil || match.CurrentMatch.ProviderID != "202" {
+		match.CurrentMatch == nil || match.CurrentMatch.ProviderID != "202" ||
+		match.CurrentMatch.Title == nil || *match.CurrentMatch.Title != "The Quiet Coast" ||
+		match.CurrentMatch.Year == nil || *match.CurrentMatch.Year != 2019 ||
+		match.CurrentMatch.RuntimeMs == nil || *match.CurrentMatch.RuntimeMs != 5_880_000 {
 		t.Fatalf("unexpected film currentMatch: %+v", match)
 	}
 
@@ -563,17 +576,16 @@ func TestMatchAuthorizationAndEndToEnd(t *testing.T) {
 		t.Errorf("stored provider_id changed to %d, want 202", storedProviderID)
 	}
 
-	// 11. Provider outage returns 503 metadata-provider-unavailable, sets shared cooldown, and leaves getTitle & getTitleMatch healthy.
+	// 11. Provider 500 returns 503 metadata-provider-unavailable WITHOUT writing
+	// the cluster-wide cooldown, leaving getTitle, getTitleMatch, and worker healthy.
 	providerDown.Store(true)
 	if status, reason, action := readRefusal(t, env.get("/api/v1/titles/"+filmID+"/match/suggestions", &opNative, "")); status != 503 || reason != "metadata-provider-unavailable" || action != "retry" {
 		t.Errorf("outage suggestions = %d %s/%s, want 503 metadata-provider-unavailable/retry", status, reason, action)
 	}
-	callsAfterOutage := apiCalls.Load()
-	if status, reason, _ := readRefusal(t, env.get("/api/v1/titles/"+filmID+"/match/suggestions", &opNative, "")); status != 503 || reason != "metadata-provider-unavailable" {
-		t.Errorf("cooldown suggestions = %d %s, want 503 metadata-provider-unavailable", status, reason)
-	}
-	if apiCalls.Load() != callsAfterOutage {
-		t.Error("cooldown did not prevent outbound provider call")
+	var cooldownAfter500 *time.Time
+	_ = env.pool.QueryRow(context.Background(), `SELECT cooldown_until FROM enrichment_provider WHERE provider = 'tmdb'`).Scan(&cooldownAfter500)
+	if cooldownAfter500 != nil && cooldownAfter500.After(time.Now()) {
+		t.Errorf("API 500 wrote cluster-wide cooldown %v", *cooldownAfter500)
 	}
 	// Existing details and current match stay healthy.
 	matchDuringOutage := env.get("/api/v1/titles/"+filmID+"/match", &opNative, "")
@@ -585,6 +597,155 @@ func TestMatchAuthorizationAndEndToEnd(t *testing.T) {
 	titleDuringOutage.Body.Close()
 	if titleDuringOutage.StatusCode != 200 {
 		t.Errorf("getTitle during outage = %d, want 200", titleDuringOutage.StatusCode)
+	}
+
+	// 12. Shared cooldown already set in enrichment_provider is still respected by API without calling TMDB.
+	providerDown.Store(false)
+	if _, err := env.pool.Exec(context.Background(), `INSERT INTO enrichment_provider (provider, cooldown_until, last_failure, updated_at)
+		VALUES ('tmdb', now() + interval '5 minutes', 'rate-limited', now())
+		ON CONFLICT (provider) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until, last_failure = EXCLUDED.last_failure`); err != nil {
+		t.Fatal(err)
+	}
+	callsBeforeCooldown := apiCalls.Load()
+	if status, reason, _ := readRefusal(t, env.get("/api/v1/titles/"+filmID+"/match/suggestions", &opNative, "")); status != 503 || reason != "metadata-provider-unavailable" {
+		t.Errorf("cooldown suggestions = %d %s, want 503 metadata-provider-unavailable", status, reason)
+	}
+	if apiCalls.Load() != callsBeforeCooldown {
+		t.Error("cooldown did not prevent outbound provider call")
+	}
+}
+
+func TestMatchMultiCopyRuntimeAndShowSeasonFolder(t *testing.T) {
+	env := newMatchTestEnv(t, func(s *collection.MatchService) {
+		s.Key = "test-key"
+	})
+	ctx := context.Background()
+	filmID := seedFilm(t, env.pool, "Two Copies", 2005, "Two Copies (2005)/present-short.mkv", 5_000_000, nil, nil)
+	var heldReadingID, heldSourceID string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO readings (id, kind, state, token, length_ms, tracks, chapters)
+		VALUES (gen_random_uuid(), 'video', 'read', 'held-tok-' || gen_random_uuid()::text, 9000000, '{"video":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[]}'::jsonb, '[]'::jsonb) RETURNING id::text`).Scan(&heldReadingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(ctx, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, checked_token, seen_token, size, content_identity, read_key, state, reading_id, added_at)
+		VALUES (gen_random_uuid(), $1::uuid, 'films', 'Two Copies (2005)/held-long.mkv', 'etag-h', 'etag-h', 'etag-h', 1000, '', 'rk', 'held', $2::uuid, now() - interval '1 day') RETURNING id::text`,
+		filmID, heldReadingID).Scan(&heldSourceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE readings SET media_source_id = $1::uuid, token = 'etag-h' WHERE id = $2::uuid`, heldSourceID, heldReadingID); err != nil {
+		t.Fatal(err)
+	}
+	showID := seedShow(t, env.pool, "Short Layout", 2018, "Short Layout/S01/ep1.mkv", nil, nil)
+	op := env.newDevice("operator-clues", true, false)
+
+	resp := env.get("/api/v1/titles/"+filmID+"/match", &op, "")
+	defer resp.Body.Close()
+	var filmMatch struct {
+		FileName  *string `json:"fileName"`
+		FileCount *int    `json:"fileCount"`
+		RuntimeMs *int64  `json:"runtimeMs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&filmMatch); err != nil {
+		t.Fatal(err)
+	}
+	if filmMatch.FileName == nil || *filmMatch.FileName != "present-short.mkv" ||
+		filmMatch.RuntimeMs == nil || *filmMatch.RuntimeMs != 5_000_000 ||
+		filmMatch.FileCount == nil || *filmMatch.FileCount != 2 {
+		t.Fatalf("multi-copy match = %+v, want present-short.mkv / 5000000ms / fileCount=2", filmMatch)
+	}
+
+	sResp := env.get("/api/v1/titles/"+showID+"/match", &op, "")
+	defer sResp.Body.Close()
+	var showMatch map[string]any
+	if err := json.NewDecoder(sResp.Body).Decode(&showMatch); err != nil {
+		t.Fatal(err)
+	}
+	if showMatch["folderName"] != "Short Layout" || showMatch["fileCount"] != nil {
+		t.Fatalf("show match = %v, want folderName=Short Layout and fileCount=null", showMatch)
+	}
+}
+
+func TestMatchDegradationAndRateLimitIsolation(t *testing.T) {
+	var detailCalls atomic.Int32
+	var yearSearch429 atomic.Bool
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/search/movie":
+			if yearSearch429.Load() && r.URL.Query().Get("primary_release_year") != "" {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"id": 1, "title": "Alpha", "original_title": "Alpha", "release_date": "1990-01-01", "overview": "First film.", "popularity": 30},
+					{"id": 2, "title": "Beta", "original_title": "Beta", "release_date": "1991-01-01", "overview": "Second film.", "popularity": 20},
+					{"id": 3, "title": "Gamma", "original_title": "Gamma", "release_date": "1992-01-01", "overview": "Third film.", "popularity": 10},
+				},
+			})
+		case "/3/movie/1":
+			detailCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 1, "title": "Alpha", "release_date": "1990-01-01", "runtime": 100, "overview": "First film.",
+				"credits": map[string]any{"crew": []map[string]any{{"job": "Director", "name": "Dir One"}}},
+			})
+		case "/3/movie/2":
+			detailCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/3/movie/3":
+			detailCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 3, "title": "Gamma"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	env := newMatchTestEnv(t, func(s *collection.MatchService) {
+		s.Key = "test-key"
+		s.APIBase = tmdb.URL
+		s.ImageBase = tmdb.URL + "/t/p/w500"
+	})
+	filmID := seedFilm(t, env.pool, "Alpha", 1995, "Alpha.1995.mkv", 6_000_000, nil, nil)
+	op := env.newDevice("operator-degrade", true, false)
+
+	// Detail #2 returning 500 degrades gracefully: returns all 3 suggestions (with Dir One on #1, search fields on #2 and #3).
+	resp := env.get("/api/v1/titles/"+filmID+"/match/suggestions", &op, "")
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("degraded suggestions = %d: %s", resp.StatusCode, body)
+	}
+	var got struct {
+		Suggestions []struct {
+			ID          string  `json:"id"`
+			Director    *string `json:"director"`
+			Description string  `json:"description"`
+		} `json:"suggestions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Suggestions) != 3 || got.Suggestions[0].Director == nil || *got.Suggestions[0].Director != "Dir One" ||
+		got.Suggestions[1].Description != "Second film." || got.Suggestions[2].Description != "Third film." {
+		t.Fatalf("unexpected degraded suggestions: %+v", got.Suggestions)
+	}
+	if detailCalls.Load() != 2 {
+		t.Errorf("detail calls = %d, want 2 (stopped after error)", detailCalls.Load())
+	}
+
+	// Year-scoped search returning 429 stops immediately with zero detail calls and writes cooldown.
+	detailCalls.Store(0)
+	yearSearch429.Store(true)
+	if status, reason, _ := readRefusal(t, env.get("/api/v1/titles/"+filmID+"/match/suggestions", &op, "")); status != 503 || reason != "metadata-provider-unavailable" {
+		t.Fatalf("429 on year search = %d %s, want 503 metadata-provider-unavailable", status, reason)
+	}
+	if detailCalls.Load() != 0 {
+		t.Errorf("detail calls after 429 on year search = %d, want 0", detailCalls.Load())
+	}
+	var cooldown *time.Time
+	if err := env.pool.QueryRow(context.Background(), `SELECT cooldown_until FROM enrichment_provider WHERE provider = 'tmdb'`).Scan(&cooldown); err != nil || cooldown == nil || !cooldown.After(time.Now()) {
+		t.Errorf("expected real 429 to set cooldown, got %v (err=%v)", cooldown, err)
 	}
 }
 

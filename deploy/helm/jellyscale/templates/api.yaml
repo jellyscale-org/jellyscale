@@ -69,6 +69,13 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.identity.existingSecret | quote }}
                   key: {{ .Values.identity.sealKeyKey | quote }}
+            {{- if .Values.tmdb.existingSecret }}
+            - name: JELLYSCALE_TMDB_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tmdb.existingSecret | quote }}
+                  key: {{ .Values.tmdb.apiKeyKey | quote }}
+            {{- end }}
           # GET /api answers 503 until the role is ready; liveness stays off the database.
           readinessProbe:
             httpGet:

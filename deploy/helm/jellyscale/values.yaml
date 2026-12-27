@@ -144,7 +144,7 @@ metrics:
     enabled: false
     monitoringNamespace: monitoring
 
-# Optional TMDB enrichment key (Secret mounted into worker only).
+# Optional TMDB metadata key (Secret mounted into api and worker).
 tmdb:
   existingSecret: ""
   apiKeyKey: api-key

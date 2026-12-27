@@ -176,11 +176,3 @@ func (service *MatchService) Poster(ctx context.Context, token string) (MatchPos
 	}
 	return MatchPoster{Data: data, ContentType: contentType}, nil
 }
-
-// ValidatePosterToken exposes token verification for callers that only need to
-// check whether an opaque token is authentic without making a network request.
-func (service *MatchService) ValidatePosterToken(token string) bool {
-	service.prepare()
-	_, ok := service.verifyPosterToken(token, service.Now())
-	return ok
-}
