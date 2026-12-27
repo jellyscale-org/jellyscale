@@ -39,6 +39,8 @@ func TestMatchContractDeclaresOperatorOnlyOperationsAndReasons(t *testing.T) {
 		"operator-required":                {403, "ask-operator", "People"},
 		"metadata-provider-not-configured": {503, "ask-operator", "Collection"},
 		"metadata-provider-unavailable":    {503, "retry", "Collection"},
+		"match-changed":                    {409, "reload", "Collection"},
+		"match-not-found":                  {404, "reload", "Collection"},
 	} {
 		got, ok := doc.Reasons[name]
 		if !ok {
@@ -61,6 +63,43 @@ func TestMatchContractDeclaresOperatorOnlyOperationsAndReasons(t *testing.T) {
 			t.Errorf("GET %s = %+v, want operationId=%s x-who-may-call=signed-in-operator", path, op, wantID)
 		}
 	}
+	for method, wantID := range map[string]string{
+		"put":    "applyTitleMatch",
+		"delete": "resetTitleMatch",
+	} {
+		op, ok := doc.Paths["/api/{version}/titles/{titleId}/match"][method]
+		if !ok {
+			t.Fatalf("missing %s /api/{version}/titles/{titleId}/match", strings.ToUpper(method))
+		}
+		if op.OperationID != wantID || op.WhoMayCall != "signed-in-operator" {
+			t.Errorf("%s match = %+v, want operationId=%s x-who-may-call=signed-in-operator", strings.ToUpper(method), op, wantID)
+		}
+	}
+}
+
+func TestMatchVersionQueryValidation(t *testing.T) {
+	valid := strings.Repeat("ab", 32)
+	got, ok := matchVersionQuery("matchVersion=" + valid)
+	if !ok || got != valid {
+		t.Fatalf("valid matchVersionQuery = (%q, %v)", got, ok)
+	}
+	// Per v1/contract.json, unknown query parameters are ignored.
+	got, ok = matchVersionQuery("matchVersion=" + valid + "&extra=1")
+	if !ok || got != valid {
+		t.Fatalf("matchVersionQuery with extra param = (%q, %v), want (%q, true)", got, ok, valid)
+	}
+	for _, raw := range []string{
+		"",
+		"matchVersion=",
+		"matchVersion=" + valid + "&matchVersion=" + valid,
+		"matchVersion=" + strings.Repeat("AB", 32),
+		"matchVersion=short",
+		"matchVersion=" + strings.Repeat("zz", 32),
+	} {
+		if _, ok := matchVersionQuery(raw); ok {
+			t.Errorf("matchVersionQuery(%q) accepted invalid input", raw)
+		}
+	}
 }
 
 func TestStartupRefusalCarriesNoStoreAndVaryOnOperatorOperations(t *testing.T) {
@@ -68,23 +107,28 @@ func TestStartupRefusalCarriesNoStoreAndVaryOnOperatorOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{
-		"/api/v1/titles/5eb97db7-0e14-4f7e-a883-38f7173f875f/match",
-		"/api/v1/titles/5eb97db7-0e14-4f7e-a883-38f7173f875f/match/suggestions",
-		"/api/v1/titles/match/posters/exampleToken",
+	for _, target := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/titles/5eb97db7-0e14-4f7e-a883-38f7173f875f/match"},
+		{http.MethodPut, "/api/v1/titles/5eb97db7-0e14-4f7e-a883-38f7173f875f/match"},
+		{http.MethodDelete, "/api/v1/titles/5eb97db7-0e14-4f7e-a883-38f7173f875f/match?matchVersion=" + strings.Repeat("0", 64)},
+		{http.MethodGet, "/api/v1/titles/5eb97db7-0e14-4f7e-a883-38f7173f875f/match/suggestions"},
+		{http.MethodGet, "/api/v1/titles/match/posters/exampleToken"},
 	} {
 		result := httptest.NewRecorder()
-		server.ServeHTTP(result, httptest.NewRequest(http.MethodGet, target, nil))
+		server.ServeHTTP(result, httptest.NewRequest(target.method, target.path, nil))
 		if result.Code != http.StatusServiceUnavailable || !strings.Contains(result.Body.String(), `"reason":"unavailable"`) {
-			t.Errorf("GET %s before ready: status %d, body %q; want 503 unavailable", target, result.Code, result.Body.String())
+			t.Errorf("%s %s before ready: status %d, body %q; want 503 unavailable", target.method, target.path, result.Code, result.Body.String())
 		}
 		if got := result.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
-			t.Errorf("GET %s before ready: Cache-Control %q, want no-store", target, got)
+			t.Errorf("%s %s before ready: Cache-Control %q, want no-store", target.method, target.path, got)
 		}
 		vary := strings.ToLower(strings.Join(result.Header().Values("Vary"), ", "))
 		for _, want := range []string{"authorization", "cookie", "jellyscale-page-key"} {
 			if !strings.Contains(vary, want) {
-				t.Errorf("GET %s before ready: Vary %q lacks %q", target, result.Header().Values("Vary"), want)
+				t.Errorf("%s %s before ready: Vary %q lacks %q", target.method, target.path, result.Header().Values("Vary"), want)
 			}
 		}
 	}

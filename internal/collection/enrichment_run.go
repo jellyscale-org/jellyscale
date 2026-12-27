@@ -432,25 +432,54 @@ type dueItem struct {
 	showYear         *int
 	showTMDB         string
 	showIMDb         string
+	showChosenByHand bool
+	showProviderID   *int64
 	season, episode  *int
 	queryFingerprint string
 }
 
-const localFingerprintSQL = `encode(sha256(convert_to(
-	concat_ws(chr(31),
-		i.kind, i.name, COALESCE(i.year::text, ''),
-		CASE WHEN i.kind = 'episode' THEN COALESCE(g.name, '') ELSE '' END,
-		CASE WHEN i.kind = 'episode' THEN COALESCE(g.year::text, '') ELSE '' END,
-		CASE WHEN i.kind = 'episode' THEN COALESCE(i.season::text, '') ELSE '' END,
-		CASE WHEN i.kind = 'episode' THEN COALESCE(i.episode::text, '') ELSE '' END
-	) || CASE
-		WHEN i.kind = 'episode' AND (COALESCE(g.tmdb_id, '') <> '' OR COALESCE(g.imdb_id, '') <> '')
-			THEN chr(31) || COALESCE(g.tmdb_id, '') || chr(31) || COALESCE(g.imdb_id, '')
-		WHEN i.kind <> 'episode' AND (COALESCE(i.tmdb_id, '') <> '' OR COALESCE(i.imdb_id, '') <> '')
-			THEN chr(31) || COALESCE(i.tmdb_id, '') || chr(31) || COALESCE(i.imdb_id, '')
-		ELSE ''
-	END,
+const manualEpisodeFingerprintSQL = `encode(sha256(convert_to(
+	concat_ws(chr(31), 'manual-ep', g.id::text, COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id)::text,
+		COALESCE(i.season::text, ''), COALESCE(i.episode::text, '')),
 'UTF8')), 'hex')`
+
+const localFingerprintSQL = `CASE
+	WHEN i.kind = 'episode' AND COALESCE(ge.chosen_by_hand, false) AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) IS NOT NULL AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) > 0
+		THEN ` + manualEpisodeFingerprintSQL + `
+	ELSE encode(sha256(convert_to(
+		concat_ws(chr(31),
+			i.kind, i.name, COALESCE(i.year::text, ''),
+			CASE WHEN i.kind = 'episode' THEN COALESCE(g.name, '') ELSE '' END,
+			CASE WHEN i.kind = 'episode' THEN COALESCE(g.year::text, '') ELSE '' END,
+			CASE WHEN i.kind = 'episode' THEN COALESCE(i.season::text, '') ELSE '' END,
+			CASE WHEN i.kind = 'episode' THEN COALESCE(i.episode::text, '') ELSE '' END
+		) || CASE
+			WHEN i.kind = 'episode' AND (COALESCE(g.tmdb_id, '') <> '' OR COALESCE(g.imdb_id, '') <> '')
+				THEN chr(31) || COALESCE(g.tmdb_id, '') || chr(31) || COALESCE(g.imdb_id, '')
+			WHEN i.kind <> 'episode' AND (COALESCE(i.tmdb_id, '') <> '' OR COALESCE(i.imdb_id, '') <> '')
+				THEN chr(31) || COALESCE(i.tmdb_id, '') || chr(31) || COALESCE(i.imdb_id, '')
+			ELSE ''
+		END,
+	'UTF8')), 'hex')
+END`
+
+func fileIDStaleSQL(tmdbCol, imdbCol, jsonCol, nowParam string) string {
+	return `( (` + tmdbCol + ` <> '' OR ` + imdbCol + ` <> '') AND (
+		` + jsonCol + ` IS NULL
+		OR COALESCE(` + jsonCol + `->>'forTmdbId', '') IS DISTINCT FROM ` + tmdbCol + `
+		OR COALESCE(` + jsonCol + `->>'forImdbId', '') IS DISTINCT FROM ` + imdbCol + `
+		OR (
+			COALESCE((` + jsonCol + `->>'resolved')::boolean, false) = false
+			AND (` + jsonCol + `->>'retryAfter' IS NULL OR (` + jsonCol + `->>'retryAfter')::timestamptz <= ` + nowParam + `)
+		)
+	) )`
+}
+
+func manualEpisodeFingerprint(showID string, showProviderID int64, season, episode *int) string {
+	parts := []string{"manual-ep", showID, strconv.FormatInt(showProviderID, 10), intText(season), intText(episode)}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
+	return hex.EncodeToString(sum[:])
+}
 
 func intText(value *int) string {
 	if value == nil {
@@ -478,13 +507,21 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 				COALESCE(i.tmdb_id, '') AS tmdb_id, COALESCE(i.imdb_id, '') AS imdb_id,
 				COALESCE(g.id::text, '') AS show_id, COALESCE(g.name, '') AS show_name, g.year AS show_year,
 				COALESCE(g.tmdb_id, '') AS show_tmdb_id, COALESCE(g.imdb_id, '') AS show_imdb_id,
+				COALESCE(ge.chosen_by_hand, false) AS show_chosen_by_hand,
+				ge.provider_id AS show_provider_id, ge.chosen_provider_id AS show_chosen_provider_id,
+				ge.manual_name AS show_manual_name, ge.manual_year AS show_manual_year,
+				ge.facts AS show_facts, ge.clash_info AS show_clash_info,
 				i.season, i.episode,
 				`+localFingerprintSQL+` AS fingerprint,
 				e.item_id IS NOT NULL AS tried,
+				COALESCE(e.chosen_by_hand, false) AS chosen_by_hand,
+				e.provider_id, e.chosen_provider_id, e.manual_name, e.manual_year,
+				e.facts, e.clash_info,
 				e.retry_at, e.next_refresh_at, e.failure_count, e.query_fingerprint
 			FROM items i
 			LEFT JOIN items p ON i.kind = 'episode' AND p.id = i.parent_id
 			LEFT JOIN items g ON g.id = p.parent_id
+			LEFT JOIN title_enrichment ge ON ge.item_id = g.id
 			LEFT JOIN title_enrichment e ON e.item_id = i.id
 			WHERE i.hidden_since IS NULL AND i.merged_into IS NULL
 				AND (
@@ -494,13 +531,26 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 						AND g.id IS NOT NULL AND g.kind = 'show' AND g.hidden_since IS NULL AND g.merged_into IS NULL)
 				)
 		)
-		SELECT id::text, kind, name, year, tmdb_id, imdb_id, show_id, show_name, show_year, show_tmdb_id, show_imdb_id, season, episode, fingerprint
+		SELECT id::text, kind, name, year, tmdb_id, imdb_id, show_id, show_name, show_year, show_tmdb_id, show_imdb_id,
+			show_chosen_by_hand, COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id), season, episode, fingerprint
 		FROM candidates
 		WHERE NOT tried
 			OR (retry_at IS NOT NULL AND retry_at <= $1)
 			OR (retry_at IS NULL AND (
 				next_refresh_at IS NULL OR next_refresh_at <= $1
-				OR query_fingerprint IS DISTINCT FROM fingerprint
+				OR (NOT chosen_by_hand AND query_fingerprint IS DISTINCT FROM fingerprint)
+				OR (kind = 'film' AND chosen_by_hand AND COALESCE(NULLIF(chosen_provider_id, 0), provider_id) > 0
+					AND (provider_id IS DISTINCT FROM COALESCE(NULLIF(chosen_provider_id, 0), provider_id)
+						OR facts IS NULL
+						OR (manual_name IS NOT NULL AND name IS DISTINCT FROM manual_name)
+						OR (manual_name IS NOT NULL AND year IS DISTINCT FROM manual_year)))
+				OR (kind = 'film' AND chosen_by_hand AND `+fileIDStaleSQL("tmdb_id", "imdb_id", "clash_info", "$1")+`)
+				OR (kind = 'episode' AND show_chosen_by_hand AND COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id) > 0
+					AND (show_provider_id IS DISTINCT FROM COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id)
+						OR show_facts IS NULL
+						OR (show_manual_name IS NOT NULL AND show_name IS DISTINCT FROM show_manual_name)
+						OR (show_manual_name IS NOT NULL AND show_year IS DISTINCT FROM show_manual_year)))
+				OR (kind = 'episode' AND show_chosen_by_hand AND `+fileIDStaleSQL("show_tmdb_id", "show_imdb_id", "show_clash_info", "$1")+`)
 			))
 		ORDER BY
 			CASE WHEN NOT tried OR retry_at IS NULL THEN 0 ELSE 1 END,
@@ -508,7 +558,8 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 			CASE WHEN tried AND retry_at IS NOT NULL THEN failure_count END ASC NULLS LAST,
 			created, id
 		LIMIT 1`, now).Scan(&item.id, &item.kind, &item.name, &item.year, &item.tmdbID, &item.imdbID,
-		&item.showID, &item.showName, &item.showYear, &item.showTMDB, &item.showIMDb, &item.season, &item.episode, &item.queryFingerprint)
+		&item.showID, &item.showName, &item.showYear, &item.showTMDB, &item.showIMDb,
+		&item.showChosenByHand, &item.showProviderID, &item.season, &item.episode, &item.queryFingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dueItem{}, false, nil
 	}
@@ -525,10 +576,15 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 		if err != nil {
 			return false, err
 		}
+		if exists && existing.ChosenByHand && existing.effectiveProviderID() > 0 {
+			return enricher.refreshManualFilm(ctx, item, existing)
+		}
+		guard := matchGuard{lockItemID: item.id, expectedRevision: existing.MatchRevision, expectChosen: false}
 		result, err := enricher.client.movieFor(ctx, item.name, intValue(item.year), item.tmdbID, item.imdbID)
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
+		fileIDInfo := fileIDFromResult(item.tmdbID, item.imdbID, result)
 		if result.Conflict {
 			enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, true)
 			if exists && existing.ProviderID != nil && *existing.ProviderID > 0 {
@@ -537,14 +593,17 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 					return enricher.handleFailure(ctx, item.id, refreshErr)
 				}
 				if !refreshed.NoMatch {
-					if picErr := enricher.syncPictures(ctx, item.id, refreshed, false); picErr != nil {
+					if picErr := enricher.syncPictures(ctx, item.id, refreshed, false, guard); picErr != nil {
+						if errors.Is(picErr, errMatchRevisionChanged) {
+							return true, nil
+						}
 						return enricher.handleFailure(ctx, item.id, picErr)
 					}
 					refreshed.Notice = result.Reason
-					return enricher.saveResult(ctx, item.id, refreshed, nil, item.queryFingerprint)
+					return enricher.saveResult(ctx, item.id, refreshed, nil, item.queryFingerprint, fileIDInfo, guard)
 				}
 			}
-			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason); err != nil {
+			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason, guard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -554,49 +613,59 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			if result.Reason != "" {
 				enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, false)
 			}
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason, fileIDInfo, guard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
 		recordChanged := exists && existing.ProviderID != nil && result.ProviderID != nil && *existing.ProviderID != *result.ProviderID
-		if err := enricher.syncPictures(ctx, item.id, result, recordChanged); err != nil {
+		if err := enricher.syncPictures(ctx, item.id, result, recordChanged, guard); err != nil {
+			if errors.Is(err, errMatchRevisionChanged) {
+				return true, nil
+			}
 			return enricher.handleFailure(ctx, item.id, err)
 		}
-		return enricher.saveResult(ctx, item.id, result, nil, item.queryFingerprint)
+		return enricher.saveResult(ctx, item.id, result, nil, item.queryFingerprint, fileIDInfo, guard)
 	case kindEpisode:
+		show, showGuard, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear), item.showTMDB, item.showIMDb)
+		if errors.Is(err, errMatchRevisionChanged) {
+			return true, nil
+		}
+		if err != nil {
+			return enricher.handleFailure(ctx, item.id, err)
+		}
 		if item.season == nil || item.episode == nil {
-			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), "", nil, showGuard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
-		show, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear), item.showTMDB, item.showIMDb)
-		if err != nil {
-			return enricher.handleFailure(ctx, item.id, err)
-		}
 		if show.Conflict {
-			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason); err != nil {
+			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason, showGuard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
 		if show.ProviderID == nil {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason, nil, showGuard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
+		}
+		fingerprint := item.queryFingerprint
+		if showGuard.expectChosen && *show.ProviderID > 0 {
+			fingerprint = manualEpisodeFingerprint(item.showID, *show.ProviderID, item.season, item.episode)
 		}
 		result, err := enricher.client.episode(ctx, *show.ProviderID, *item.season, *item.episode)
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if result.NoMatch {
-			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, fingerprint, enricher.now(), "", nil, showGuard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -617,9 +686,114 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 				return enricher.handleFailure(ctx, item.id, imageErr)
 			}
 		}
-		return enricher.saveResult(ctx, item.id, result, still, item.queryFingerprint)
+		return enricher.saveResult(ctx, item.id, result, still, fingerprint, nil, showGuard)
 	}
 	return false, nil
+}
+
+func intPtrEqual(a, b *int) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func (row enrichmentRow) effectiveProviderID() int64 {
+	if row.ChosenProviderID != nil && *row.ChosenProviderID > 0 {
+		return *row.ChosenProviderID
+	}
+	if row.ProviderID != nil && *row.ProviderID > 0 {
+		return *row.ProviderID
+	}
+	return 0
+}
+
+// refreshFileIDInfo resolves informational file/folder-name IDs for a manually
+// matched title. Transient lookup errors never fail the refresh, never block
+// show episodes, and never arm global provider cooldown; instead they record a
+// per-title backoff inside clash_info.
+func (enricher *Enricher) refreshFileIDInfo(ctx context.Context, itemID string, isShow bool, tmdbID, imdbID string, prev *storedFileID, known *providerResult, now time.Time) (*storedFileID, error) {
+	if tmdbID == "" && imdbID == "" {
+		return nil, nil
+	}
+	if !fileIDNeedsLookup(prev, tmdbID, imdbID, now) {
+		return prev, nil
+	}
+	info, err := resolveFileID(ctx, enricher.client, isShow, tmdbID, imdbID, known, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		enricher.log().Warn("file identifier lookup failed during manual refresh; backing off", "item_id", itemID, "reason", err.Error())
+		return fileIDLookupBackoff(prev, tmdbID, imdbID, now), nil
+	}
+	return info, nil
+}
+
+// refreshManualFilm refreshes a manually matched film strictly by its chosen
+// provider ID, self-healing overwrites from older binaries and keeping fileId
+// resolution current without looping on matching IDs or transient failures.
+func (enricher *Enricher) refreshManualFilm(ctx context.Context, item dueItem, existing enrichmentRow) (bool, error) {
+	chosenID := existing.effectiveProviderID()
+	guard := matchGuard{lockItemID: item.id, expectedRevision: existing.MatchRevision, expectChosen: true}
+	now := enricher.now()
+	healsRow := existing.ProviderID == nil || *existing.ProviderID != chosenID || !existing.HasFacts ||
+		(existing.ManualName != nil && (item.name != *existing.ManualName || !intPtrEqual(item.year, existing.ManualYear)))
+	needsRefresh := healsRow ||
+		(existing.RetryAt != nil && !existing.RetryAt.After(now)) ||
+		(existing.RetryAt == nil && (existing.NextRefreshAt == nil || !existing.NextRefreshAt.After(now)))
+	if !needsRefresh {
+		if fileIDNeedsLookup(existing.FileIDInfo, item.tmdbID, item.imdbID, now) {
+			var known *providerResult
+			if existing.ProviderID != nil && *existing.ProviderID == chosenID {
+				known = &providerResult{ProviderID: &chosenID, Facts: existing.Facts}
+			}
+			info, err := enricher.refreshFileIDInfo(ctx, item.id, false, item.tmdbID, item.imdbID, existing.FileIDInfo, known, now)
+			if err != nil {
+				return false, err
+			}
+			if err := enricher.updateFileIDInfo(ctx, item.id, existing.MatchRevision, info, now); err != nil {
+				return false, err
+			}
+		}
+		enricher.setState(stateEnabled, "")
+		return true, nil
+	}
+	result, err := enricher.client.movieByID(ctx, chosenID)
+	if err != nil {
+		return enricher.handleFailure(ctx, item.id, err)
+	}
+	if result.NoMatch {
+		// Keep the administrator's chosen match locked even if the provider no longer returns it.
+		enricher.log().Warn("provider did not return the manually chosen film record; keeping the manual match", "item_id", item.id, "provider_id", chosenID)
+		info, infoErr := enricher.refreshFileIDInfo(ctx, item.id, false, item.tmdbID, item.imdbID, existing.FileIDInfo, nil, now)
+		if infoErr != nil {
+			return false, infoErr
+		}
+		if err := enricher.touchManualRefresh(ctx, item.id, chosenID, existing.MatchRevision, existing.ManualName, existing.ManualYear, info, now); err != nil {
+			return false, err
+		}
+		enricher.setState(stateEnabled, "")
+		return true, nil
+	}
+	if err := enricher.syncPictures(ctx, item.id, result, false, guard); err != nil {
+		if errors.Is(err, errMatchRevisionChanged) {
+			return true, nil
+		}
+		return enricher.handleFailure(ctx, item.id, err)
+	}
+	info, infoErr := enricher.refreshFileIDInfo(ctx, item.id, false, item.tmdbID, item.imdbID, existing.FileIDInfo, &result, now)
+	if infoErr != nil {
+		return false, infoErr
+	}
+	if err := enricher.persistManualRefresh(ctx, item.id, chosenID, existing.MatchRevision, result.Facts, existing.ManualName, existing.ManualYear, info, now); err != nil {
+		return false, err
+	}
+	enricher.setState(stateEnabled, "")
+	return true, nil
 }
 
 func imageUnavailable(err error) bool {
@@ -708,9 +882,9 @@ func (enricher *Enricher) logIDNotice(itemID, tmdbID, imdbID, reason string, kep
 	enricher.log().Warn(msg, "item_id", itemID, "tmdb_id", tmdbID, "imdb_id", imdbID, "reason", reason)
 }
 
-func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, year int, tmdbID, imdbID string) (providerResult, error) {
+func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, year int, tmdbID, imdbID string) (providerResult, matchGuard, error) {
 	if showID == "" || (name == "" && tmdbID == "" && imdbID == "") {
-		return providerResult{NoMatch: true}, nil
+		return providerResult{NoMatch: true}, matchGuard{}, nil
 	}
 	var yearValue *int
 	if year != 0 {
@@ -720,103 +894,176 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 	now := enricher.now()
 	row, exists, err := enricher.readRow(ctx, showID)
 	if err != nil {
-		return providerResult{}, err
+		return providerResult{}, matchGuard{}, err
 	}
+	if exists && row.ChosenByHand && row.effectiveProviderID() > 0 {
+		chosenID := row.effectiveProviderID()
+		guard := matchGuard{lockItemID: showID, expectedRevision: row.MatchRevision, expectChosen: true}
+		healsRow := row.ProviderID == nil || *row.ProviderID != chosenID || !row.HasFacts ||
+			(row.ManualName != nil && (name != *row.ManualName || !intPtrEqual(yearValue, row.ManualYear)))
+		needsRefresh := healsRow ||
+			(row.RetryAt != nil && !row.RetryAt.After(now)) ||
+			(row.RetryAt == nil && (row.NextRefreshAt == nil || !row.NextRefreshAt.After(now)))
+		if !needsRefresh {
+			if fileIDNeedsLookup(row.FileIDInfo, tmdbID, imdbID, now) {
+				var known *providerResult
+				if row.ProviderID != nil && *row.ProviderID == chosenID {
+					known = &providerResult{ProviderID: &chosenID, Facts: row.Facts}
+				}
+				info, infoErr := enricher.refreshFileIDInfo(ctx, showID, true, tmdbID, imdbID, row.FileIDInfo, known, now)
+				if infoErr != nil {
+					return providerResult{}, guard, infoErr
+				}
+				if err := enricher.updateFileIDInfo(ctx, showID, row.MatchRevision, info, now); err != nil {
+					return providerResult{}, guard, err
+				}
+			}
+			return providerResult{Facts: row.Facts, ProviderID: &chosenID}, guard, nil
+		}
+		result, err := enricher.client.showByID(ctx, chosenID)
+		if err == nil && !result.NoMatch {
+			err = enricher.syncPictures(ctx, showID, result, false, guard)
+		}
+		if err != nil {
+			if errors.Is(err, errMatchRevisionChanged) {
+				return providerResult{}, guard, err
+			}
+			if ctx.Err() != nil {
+				return providerResult{}, guard, ctx.Err()
+			}
+			var failed *providerError
+			if errors.As(err, &failed) && !failed.local {
+				if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now()); recordErr != nil {
+					return providerResult{}, guard, recordErr
+				}
+			}
+			return providerResult{}, guard, err
+		}
+		if result.NoMatch {
+			enricher.log().Warn("provider did not return the manually chosen show record; keeping the manual match", "item_id", showID, "provider_id", chosenID)
+			refNow := enricher.now()
+			info, infoErr := enricher.refreshFileIDInfo(ctx, showID, true, tmdbID, imdbID, row.FileIDInfo, nil, refNow)
+			if infoErr != nil {
+				return providerResult{}, guard, infoErr
+			}
+			if err := enricher.touchManualRefresh(ctx, showID, chosenID, row.MatchRevision, row.ManualName, row.ManualYear, info, refNow); err != nil {
+				return providerResult{}, guard, err
+			}
+			return providerResult{Facts: row.Facts, ProviderID: &chosenID}, guard, nil
+		}
+		refNow := enricher.now()
+		info, infoErr := enricher.refreshFileIDInfo(ctx, showID, true, tmdbID, imdbID, row.FileIDInfo, &result, refNow)
+		if infoErr != nil {
+			return providerResult{}, guard, infoErr
+		}
+		if err := enricher.persistManualRefresh(ctx, showID, chosenID, row.MatchRevision, result.Facts, row.ManualName, row.ManualYear, info, refNow); err != nil {
+			return providerResult{}, guard, err
+		}
+		return result, guard, nil
+	}
+	guard := matchGuard{lockItemID: showID, expectedRevision: row.MatchRevision, expectChosen: false}
 	if exists {
 		changed := row.QueryFingerprint != fingerprint
 		if !changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			if row.FetchedAt != nil {
 				return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
-					NoMatch: row.ProviderID == nil && factsEmpty(row.Facts), Reason: idReason(row.LastFailure), Notice: idReason(row.LastFailure)}, nil
+					NoMatch: row.ProviderID == nil && factsEmpty(row.Facts), Reason: idReason(row.LastFailure), Notice: idReason(row.LastFailure)}, guard, nil
 			}
 			reason := row.LastFailure
 			if reason == "" {
 				reason = failureUnreachable
 			}
-			return providerResult{}, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
+			return providerResult{}, guard, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
 		if !changed && row.RetryAt == nil && row.NextRefreshAt != nil && row.NextRefreshAt.After(now) {
 			notice := idReason(row.LastFailure)
 			if notice != "" && row.ProviderID == nil {
-				return providerResult{Conflict: notice == failureConflictingIDs, NoMatch: notice != failureConflictingIDs, Reason: notice}, nil
+				return providerResult{Conflict: notice == failureConflictingIDs, NoMatch: notice != failureConflictingIDs, Reason: notice}, guard, nil
 			}
 			return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
-				NoMatch: row.ProviderID == nil && factsEmpty(row.Facts), Reason: notice, Notice: notice}, nil
+				NoMatch: row.ProviderID == nil && factsEmpty(row.Facts), Reason: notice, Notice: notice}, guard, nil
 		}
 		if changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			reason := row.LastFailure
 			if reason == "" {
 				reason = failureUnreachable
 			}
-			return providerResult{}, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
+			return providerResult{}, guard, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
 	}
 	result, err := enricher.client.showFor(ctx, name, year, tmdbID, imdbID)
 	if err == nil && !result.NoMatch && !result.Conflict {
 		recordChanged := exists && row.ProviderID != nil && result.ProviderID != nil && *row.ProviderID != *result.ProviderID
-		err = enricher.syncPictures(ctx, showID, result, recordChanged)
+		err = enricher.syncPictures(ctx, showID, result, recordChanged, guard)
 	}
 	if err != nil {
+		if errors.Is(err, errMatchRevisionChanged) {
+			return providerResult{}, guard, err
+		}
 		if ctx.Err() != nil {
-			return providerResult{}, ctx.Err()
+			return providerResult{}, guard, ctx.Err()
 		}
 		var failed *providerError
 		if errors.As(err, &failed) && !failed.local {
 			if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now()); recordErr != nil {
-				return providerResult{}, recordErr
+				return providerResult{}, guard, recordErr
 			}
 		}
-		return providerResult{}, err
+		return providerResult{}, guard, err
 	}
+	fileIDInfo := fileIDFromResult(tmdbID, imdbID, result)
 	if result.Conflict {
 		enricher.logIDNotice(showID, tmdbID, imdbID, result.Reason, true)
 		if exists && row.ProviderID != nil && *row.ProviderID > 0 {
 			refreshed, refreshErr := enricher.client.showByID(ctx, *row.ProviderID)
 			if refreshErr == nil && !refreshed.NoMatch {
-				if picErr := enricher.syncPictures(ctx, showID, refreshed, false); picErr != nil {
-					return providerResult{}, picErr
+				if picErr := enricher.syncPictures(ctx, showID, refreshed, false, guard); picErr != nil {
+					if errors.Is(picErr, errMatchRevisionChanged) {
+						return providerResult{}, guard, picErr
+					}
+					return providerResult{}, guard, picErr
 				}
-				if err := enricher.persistResultWithNotice(ctx, showID, refreshed.ProviderID, refreshed.Facts, nil, fingerprint, result.Reason); err != nil {
-					return providerResult{}, err
+				if err := enricher.persistResultWithNotice(ctx, showID, refreshed.ProviderID, refreshed.Facts, nil, fingerprint, result.Reason, fileIDInfo, guard); err != nil {
+					return providerResult{}, guard, err
 				}
 				refreshed.Notice = result.Reason
-				return refreshed, nil
+				return refreshed, guard, nil
 			}
 			if refreshErr != nil {
 				if ctx.Err() != nil {
-					return providerResult{}, ctx.Err()
+					return providerResult{}, guard, ctx.Err()
 				}
 				var failed *providerError
 				if errors.As(refreshErr, &failed) && !failed.local {
 					if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now()); recordErr != nil {
-						return providerResult{}, recordErr
+						return providerResult{}, guard, recordErr
 					}
 				}
-				return providerResult{}, refreshErr
+				return providerResult{}, guard, refreshErr
 			}
 		}
-		if err := enricher.saveIDNotice(ctx, showID, fingerprint, enricher.now(), result.Reason); err != nil {
-			return providerResult{}, err
+		if err := enricher.saveIDNotice(ctx, showID, fingerprint, enricher.now(), result.Reason, guard); err != nil {
+			return providerResult{}, guard, err
 		}
-		return result, nil
+		return result, guard, nil
 	}
 	if result.NoMatch {
 		if result.Reason != "" {
 			enricher.logIDNotice(showID, tmdbID, imdbID, result.Reason, false)
 		}
-		if err := enricher.saveNoMatchWithReason(ctx, showID, fingerprint, enricher.now(), result.Reason); err != nil {
-			return providerResult{}, err
+		if err := enricher.saveNoMatchWithReason(ctx, showID, fingerprint, enricher.now(), result.Reason, fileIDInfo, guard); err != nil {
+			return providerResult{}, guard, err
 		}
-		return result, nil
+		return result, guard, nil
 	}
-	if err := enricher.persistResultWithNotice(ctx, showID, result.ProviderID, result.Facts, nil, fingerprint, ""); err != nil {
-		return providerResult{}, err
+	if err := enricher.persistResultWithNotice(ctx, showID, result.ProviderID, result.Facts, nil, fingerprint, "", fileIDInfo, guard); err != nil {
+		return providerResult{}, guard, err
 	}
-	return result, nil
+	return result, guard, nil
 }
 
-func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, fingerprint string) (bool, error) {
-	if err := enricher.persistResultWithNotice(ctx, itemID, result.ProviderID, result.Facts, still, fingerprint, result.Notice); err != nil {
+func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, fingerprint string, fileIDInfo *storedFileID, guard matchGuard) (bool, error) {
+	if err := enricher.persistResultWithNotice(ctx, itemID, result.ProviderID, result.Facts, still, fingerprint, result.Notice, fileIDInfo, guard); err != nil {
 		var failed *providerError
 		if errors.As(err, &failed) {
 			return enricher.handleFailure(ctx, itemID, err)
@@ -834,30 +1081,7 @@ func factsEmpty(facts Facts) bool {
 		facts.OriginalLanguage == nil
 }
 
-func (enricher *Enricher) saveIDNotice(ctx context.Context, itemID, fingerprint string, now time.Time, reason string) error {
-	var reasonValue *string
-	if reason != "" {
-		reasonValue = &reason
-	}
-	_, err := enricher.Pool.Exec(ctx, `INSERT INTO title_enrichment
-			(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, failure_count, retry_at, last_failure, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3, $4, 0, NULL, $5, $3)
-		ON CONFLICT (item_id) DO UPDATE SET
-			query_fingerprint = EXCLUDED.query_fingerprint,
-			next_refresh_at = EXCLUDED.next_refresh_at,
-			failure_count = 0,
-			retry_at = NULL,
-			last_failure = EXCLUDED.last_failure,
-			updated_at = EXCLUDED.updated_at`,
-		itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue)
-	return err
-}
-
-func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint string, now time.Time) error {
-	return enricher.saveNoMatchWithReason(ctx, itemID, fingerprint, now, "")
-}
-
-func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fingerprint string, now time.Time, reason string) error {
+func (enricher *Enricher) saveIDNotice(ctx context.Context, itemID, fingerprint string, now time.Time, reason string, guard matchGuard) error {
 	var reasonValue *string
 	if reason != "" {
 		reasonValue = &reason
@@ -867,17 +1091,57 @@ func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fin
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))`, itemID); err != nil {
+	ok, err := checkMatchGuardTx(ctx, tx, guard)
+	if err != nil || !ok {
 		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
+			(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, failure_count, retry_at, last_failure, updated_at)
+		VALUES ($1::uuid, 'tmdb', $2, $3, $4, 0, NULL, $5, $3)
+		ON CONFLICT (item_id) DO UPDATE SET
+			query_fingerprint = EXCLUDED.query_fingerprint,
+			next_refresh_at = EXCLUDED.next_refresh_at,
+			failure_count = 0,
+			retry_at = NULL,
+			last_failure = EXCLUDED.last_failure,
+			updated_at = EXCLUDED.updated_at`,
+		itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fingerprint string, now time.Time, reason string, fileIDInfo *storedFileID, guard matchGuard) error {
+	var reasonValue *string
+	if reason != "" {
+		reasonValue = &reason
+	}
+	fileIDJSON, err := marshalFileID(fileIDInfo)
+	if err != nil {
+		return err
+	}
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	ok, err := checkMatchGuardTx(ctx, tx, guard)
+	if err != nil || !ok {
+		return err
+	}
+	if guard.lockItemID != itemID {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))`, itemID); err != nil {
+			return err
+		}
 	}
 	var oldFingerprint, oldLocation, oldKey *string
 	err = tx.QueryRow(ctx, `SELECT query_fingerprint, still_location, still_key
 		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(&oldFingerprint, &oldLocation, &oldKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
-				(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, last_failure, updated_at)
-			VALUES ($1::uuid, 'tmdb', $2, $3, $4, $5, $3)`,
-			itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue); err != nil {
+				(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, last_failure, clash_info, updated_at)
+			VALUES ($1::uuid, 'tmdb', $2, $3, $4, $5, $6::jsonb, $3)`,
+			itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON); err != nil {
 			return err
 		}
 		// A title with no row can still have pictures: a worker stopped after saving them and before recording the title.
@@ -901,14 +1165,14 @@ func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fin
 		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
 				query_fingerprint = $2, provider_id = NULL, facts = NULL,
 				fetched_at = $3, next_refresh_at = $4, failure_count = 0, retry_at = NULL,
-				last_failure = $5, still_location = NULL, still_key = NULL, still_version = NULL,
+				last_failure = $5, clash_info = $6::jsonb, still_location = NULL, still_key = NULL, still_version = NULL,
 				still_sha256 = NULL, still_at = NULL, updated_at = $3
-			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue)
+			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON)
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
 				query_fingerprint = $2, fetched_at = $3, next_refresh_at = $4,
-				failure_count = 0, retry_at = NULL, last_failure = $5, updated_at = $3
-			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue)
+				failure_count = 0, retry_at = NULL, last_failure = $5, clash_info = $6::jsonb, updated_at = $3
+			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON)
 	}
 	if err != nil {
 		return err
@@ -933,8 +1197,12 @@ func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fin
 
 type enrichmentRow struct {
 	ProviderID       *int64
+	ChosenProviderID *int64
+	ManualName       *string
+	ManualYear       *int
 	QueryFingerprint string
 	Facts            Facts
+	HasFacts         bool
 	FetchedAt        *time.Time
 	NextRefreshAt    *time.Time
 	FailureCount     int
@@ -943,17 +1211,24 @@ type enrichmentRow struct {
 	Still            PictureFile
 	StillSHA         string
 	StillAt          *time.Time
+	ChosenByHand     bool
+	MatchRevision    int64
+	FileIDInfo       *storedFileID
 }
 
 func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmentRow, bool, error) {
 	var row enrichmentRow
-	var factsText, lastFailure, fingerprint *string
+	var factsText, lastFailure, fingerprint, clashText *string
 	var location, key, version, sha *string
-	err := enricher.Pool.QueryRow(ctx, `SELECT provider_id, query_fingerprint, facts::text, fetched_at, next_refresh_at,
-			failure_count, retry_at, last_failure, still_location, still_key, still_version, still_sha256, still_at
+	err := enricher.Pool.QueryRow(ctx, `SELECT provider_id, chosen_provider_id, manual_name, manual_year,
+			query_fingerprint, facts::text, fetched_at, next_refresh_at,
+			failure_count, retry_at, last_failure, still_location, still_key, still_version, still_sha256, still_at,
+			chosen_by_hand, match_revision, clash_info::text
 		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(
-		&row.ProviderID, &fingerprint, &factsText, &row.FetchedAt, &row.NextRefreshAt,
-		&row.FailureCount, &row.RetryAt, &lastFailure, &location, &key, &version, &sha, &row.StillAt)
+		&row.ProviderID, &row.ChosenProviderID, &row.ManualName, &row.ManualYear,
+		&fingerprint, &factsText, &row.FetchedAt, &row.NextRefreshAt,
+		&row.FailureCount, &row.RetryAt, &lastFailure, &location, &key, &version, &sha, &row.StillAt,
+		&row.ChosenByHand, &row.MatchRevision, &clashText)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return enrichmentRow{}, false, nil
 	}
@@ -967,10 +1242,12 @@ func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmen
 		row.LastFailure = *lastFailure
 	}
 	if factsText != nil && *factsText != "null" {
+		row.HasFacts = true
 		if err := json.Unmarshal([]byte(*factsText), &row.Facts); err != nil {
 			return enrichmentRow{}, true, errors.New("stored enrichment facts do not decode")
 		}
 	}
+	row.FileIDInfo = unmarshalFileID(clashText)
 	if location != nil && key != nil && version != nil {
 		row.Still = PictureFile{Location: *location, Key: *key, Version: *version}
 	}
@@ -980,9 +1257,136 @@ func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmen
 	return row, true, nil
 }
 
+func (enricher *Enricher) persistManualRefresh(ctx context.Context, itemID string, chosenID, expectedRevision int64, facts Facts, manualName *string, manualYear *int, info *storedFileID, now time.Time) error {
+	encoded, err := json.Marshal(facts)
+	if err != nil {
+		return err
+	}
+	infoJSON, err := marshalFileID(info)
+	if err != nil {
+		return err
+	}
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	// Match ApplyMatch/ResetMatch lock order: enrichment advisory lock, items FOR UPDATE, then title_enrichment FOR UPDATE.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
+		return err
+	}
+	displayName := ""
+	displayYear := manualYear
+	if manualName != nil && strings.TrimSpace(*manualName) != "" {
+		displayName = *manualName
+	} else if facts.Title != nil && strings.TrimSpace(*facts.Title) != "" {
+		displayName = strings.TrimSpace(*facts.Title)
+		displayYear = facts.Year
+	}
+	if displayName != "" {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, itemID); err != nil {
+			return err
+		}
+	}
+	ok, err := checkMatchGuardTx(ctx, tx, matchGuard{lockItemID: itemID, expectedRevision: expectedRevision, expectChosen: true})
+	if err != nil || !ok {
+		return err
+	}
+	if displayName != "" {
+		if err := applyTitleDisplay(ctx, tx, itemID, displayName, displayYear); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET
+			provider_id = $3, chosen_provider_id = $3,
+			facts = $4::jsonb, clash_info = $5::jsonb,
+			fetched_at = $6, next_refresh_at = $7,
+			failure_count = 0, retry_at = NULL, last_failure = NULL, updated_at = $6
+		WHERE item_id = $1::uuid AND chosen_by_hand AND match_revision = $2`,
+		itemID, expectedRevision, chosenID, string(encoded), infoJSON, now, now.Add(enricher.Refresh)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (enricher *Enricher) touchManualRefresh(ctx context.Context, itemID string, chosenID, expectedRevision int64, manualName *string, manualYear *int, info *storedFileID, now time.Time) error {
+	infoJSON, err := marshalFileID(info)
+	if err != nil {
+		return err
+	}
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	// Match ApplyMatch/ResetMatch lock order: enrichment advisory lock, items FOR UPDATE, then title_enrichment FOR UPDATE.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
+		return err
+	}
+	hasManualName := manualName != nil && strings.TrimSpace(*manualName) != ""
+	if hasManualName {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, itemID); err != nil {
+			return err
+		}
+	}
+	ok, err := checkMatchGuardTx(ctx, tx, matchGuard{lockItemID: itemID, expectedRevision: expectedRevision, expectChosen: true})
+	if err != nil || !ok {
+		return err
+	}
+	if hasManualName {
+		if err := applyTitleDisplay(ctx, tx, itemID, *manualName, manualYear); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET
+			provider_id = $3, chosen_provider_id = $3,
+			facts = COALESCE(facts, '{}'::jsonb),
+			clash_info = $4::jsonb,
+			fetched_at = $5, next_refresh_at = $6,
+			failure_count = 0, retry_at = NULL, last_failure = NULL, updated_at = $5
+		WHERE item_id = $1::uuid AND chosen_by_hand AND match_revision = $2`,
+		itemID, expectedRevision, chosenID, infoJSON, now, now.Add(enricher.Refresh)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (enricher *Enricher) updateFileIDInfo(ctx context.Context, itemID string, expectedRevision int64, info *storedFileID, now time.Time) error {
+	infoJSON, err := marshalFileID(info)
+	if err != nil {
+		return err
+	}
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	ok, err := checkMatchGuardTx(ctx, tx, matchGuard{lockItemID: itemID, expectedRevision: expectedRevision, expectChosen: true})
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET
+			clash_info = $3::jsonb, updated_at = $4
+		WHERE item_id = $1::uuid AND chosen_by_hand AND match_revision = $2`,
+		itemID, expectedRevision, infoJSON, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (enricher *Enricher) deleteRetiredObject(ctx context.Context, key string) {
-	if err := enricher.Made.Delete(ctx, key); err != nil && !errors.Is(err, store.ErrNotFound) {
-		enricher.log().Warn("a retired made object could not be deleted", "key", key, "error", err)
+	deleteRetiredObject(ctx, enricher.Made, enricher.log(), key)
+}
+
+func deleteRetiredObject(ctx context.Context, made store.Store, log *slog.Logger, key string) {
+	if made == nil || key == "" {
+		return
+	}
+	if err := made.Delete(ctx, key); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("a retired made object could not be deleted", "key", key, "error", err)
 	}
 }
 
@@ -990,7 +1394,11 @@ func (enricher *Enricher) deleteRetiredObject(ctx context.Context, key string) {
 // connection, outside any transaction, so the sweep cannot delete a still
 // between its Put and the commit that names it.
 func (enricher *Enricher) lockAssetShared(ctx context.Context, itemID string) (*pgxpool.Conn, error) {
-	conn, err := enricher.Pool.Acquire(ctx)
+	return lockAssetShared(ctx, enricher.Pool, itemID)
+}
+
+func lockAssetShared(ctx context.Context, pool *pgxpool.Pool, itemID string) (*pgxpool.Conn, error) {
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1012,10 +1420,10 @@ func unlockAssetShared(ctx context.Context, conn *pgxpool.Conn) {
 }
 
 func (enricher *Enricher) persistResult(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint string) error {
-	return enricher.persistResultWithNotice(ctx, itemID, providerID, facts, still, fingerprint, "")
+	return enricher.persistResultWithNotice(ctx, itemID, providerID, facts, still, fingerprint, "", nil, matchGuard{lockItemID: itemID})
 }
 
-func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint, notice string) error {
+func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint, notice string, fileIDInfo *storedFileID, guard matchGuard) error {
 	var noticeValue *string
 	if notice != "" {
 		noticeValue = &notice
@@ -1028,6 +1436,10 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 		}
 		value := string(encoded)
 		factsValue = &value
+	}
+	fileIDJSON, err := marshalFileID(fileIDInfo)
+	if err != nil {
+		return err
 	}
 	var lockConn *pgxpool.Conn
 	if still != nil {
@@ -1051,8 +1463,14 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
+	ok, err := checkMatchGuardTx(ctx, tx, guard)
+	if err != nil || !ok {
 		return err
+	}
+	if guard.lockItemID != itemID {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
+			return err
+		}
 	}
 	var oldFingerprint, oldLocation, oldKey, oldVersion, oldSHA *string
 	var oldAt *time.Time
@@ -1080,9 +1498,9 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO title_enrichment
 			(item_id, provider, query_fingerprint, provider_id, facts, fetched_at, next_refresh_at,
-			 failure_count, retry_at, last_failure,
+			 failure_count, retry_at, last_failure, clash_info,
 			 still_location, still_key, still_version, still_sha256, still_at, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, $12, $7, $8, $9, $10, $11, $5)
+		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, $12, $13::jsonb, $7, $8, $9, $10, $11, $5)
 		ON CONFLICT (item_id) DO UPDATE SET
 			provider = EXCLUDED.provider,
 			query_fingerprint = EXCLUDED.query_fingerprint,
@@ -1093,6 +1511,7 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 			failure_count = 0,
 			retry_at = NULL,
 			last_failure = EXCLUDED.last_failure,
+			clash_info = EXCLUDED.clash_info,
 			still_location = EXCLUDED.still_location,
 			still_key = EXCLUDED.still_key,
 			still_version = EXCLUDED.still_version,
@@ -1100,7 +1519,7 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 			still_at = EXCLUDED.still_at,
 			updated_at = EXCLUDED.updated_at`,
 		itemID, fingerprint, providerID, factsValue, now, now.Add(enricher.Refresh),
-		newLocation, newKey, newVersion, newSHA, newAt, noticeValue)
+		newLocation, newKey, newVersion, newSHA, newAt, noticeValue, fileIDJSON)
 	if err != nil {
 		return err
 	}

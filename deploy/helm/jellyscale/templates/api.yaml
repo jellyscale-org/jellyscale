@@ -69,6 +69,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.identity.existingSecret | quote }}
                   key: {{ .Values.identity.sealKeyKey | quote }}
+            {{- include "jellyscale.madeS3Env" . | nindent 12 }}
             {{- if .Values.tmdb.existingSecret }}
             - name: JELLYSCALE_TMDB_API_KEY
               valueFrom:
@@ -102,6 +103,7 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
+            {{- include "jellyscale.madeVolumeMounts" . | nindent 12 }}
       volumes:
         - name: config
           configMap:
@@ -117,6 +119,7 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.tmpSizeLimit }}
+        {{- include "jellyscale.madeVolumes" . | nindent 8 }}
       {{- with .Values.api.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

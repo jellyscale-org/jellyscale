@@ -1,0 +1,21 @@
+# The api pod receives only the made bucket key (never films) to store chosen match artwork immediately.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyscale-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: jellyscale
+          env:
+            - name: JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-made-key
+                  key: access-key-id
+            - name: JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-made-key
+                  key: secret-access-key

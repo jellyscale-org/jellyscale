@@ -36,10 +36,14 @@ type titleData struct {
 type title struct {
 	ID string
 	titleData
-	created     int64      // The order titles were made in: the older keeps a join.
-	stored      *titleData // As the database holds it; nil for one not written yet.
-	wasHidden   bool       // As the scan found it.
-	hiddenSince time.Time  // Zero when not hidden.
+	created      int64      // The order titles were made in: the older keeps a join.
+	stored       *titleData // As the database holds it; nil for one not written yet.
+	wasHidden    bool       // As the scan found it.
+	hiddenSince  time.Time  // Zero when not hidden.
+	chosenByHand bool       // Manual match overrides displayed name/year on items.
+	manualName   string     // Displayed items.name while chosenByHand is true.
+	manualYear   int        // Displayed items.year while chosenByHand is true (0 for none).
+	displayDirty bool       // items.name/year differs from manualName/manualYear (needs self-heal).
 }
 
 // rowData is a stored file as the database holds it.
