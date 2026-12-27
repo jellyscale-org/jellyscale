@@ -159,9 +159,15 @@ func (known *catalogue) conflictingIdentifiers() []string {
 	var lines []string
 	for _, owner := range known.live(kindFilm) {
 		var tmdbs, imdbs []string
+		folderConflict := false
 		for _, candidate := range known.presentRows(known.rowsOf[owner.ID]) {
 			if candidate.file == nil {
 				continue
+			}
+			if len(candidate.file.read.ConflictTMDB) > 0 || len(candidate.file.read.ConflictIMDb) > 0 {
+				folderConflict = true
+				tmdbs = append(tmdbs, candidate.file.read.ConflictTMDB...)
+				imdbs = append(imdbs, candidate.file.read.ConflictIMDb...)
 			}
 			tmdbs = append(tmdbs, candidate.file.read.TMDB)
 			imdbs = append(imdbs, candidate.file.read.IMDb)
@@ -169,6 +175,11 @@ func (known *catalogue) conflictingIdentifiers() []string {
 		_, tmdbConflict := agreedValue(tmdbs)
 		_, imdbConflict := agreedValue(imdbs)
 		if !tmdbConflict && !imdbConflict {
+			continue
+		}
+		if folderConflict {
+			lines = append(lines, fmt.Sprintf("Title %s (%s) has a folder and file naming different identifiers (%s); keeping the current match. Keep one identifier.",
+				owner.ID, owner.Name, formatIDs(tmdbs, imdbs)))
 			continue
 		}
 		reason := "its files have the same bytes"
@@ -226,8 +237,16 @@ func (known *catalogue) adoptIdentifiers() {
 			continue
 		}
 		if isFilm {
-			tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.TMDB)
-			imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.IMDb)
+			if len(candidate.file.read.ConflictTMDB) > 0 {
+				tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.ConflictTMDB...)
+			} else {
+				tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.TMDB)
+			}
+			if len(candidate.file.read.ConflictIMDb) > 0 {
+				imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.ConflictIMDb...)
+			} else {
+				imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.IMDb)
+			}
 		} else {
 			tmdb[owner.ID] = append(tmdb[owner.ID], candidate.file.read.Show.TMDB)
 			imdb[owner.ID] = append(imdb[owner.ID], candidate.file.read.Show.IMDb)

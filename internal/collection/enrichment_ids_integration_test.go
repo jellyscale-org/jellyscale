@@ -866,3 +866,110 @@ func TestFolderAndFileConflictsAndConflictedRefreshAndNotices(t *testing.T) {
 		rig.wantGone(pics11["wide"])
 	})
 }
+
+func TestPreUpgradeShowReplacedFilmIDAndFolderFileSameKindConflict(t *testing.T) {
+	t.Run("pre-upgrade show with yearless and renamed folders sharing tmdb id stays one show", func(t *testing.T) {
+		rig := newIDRig(t)
+		ep1 := "Beacon Cove (2012) {tmdb-100}/Season 01/Beacon Cove S01E01.mkv"
+		ep2 := "Beacon Cove {tmdb-100}/Season 02/Beacon Cove S02E01.mkv"
+		ep3 := "La Cala (2012) {tmdb-100}/Season 03/La Cala S03E01.mkv"
+		rig.put(ep1, syntheticVideo("preup-ep1"))
+		rig.put(ep2, syntheticVideo("preup-ep2"))
+		rig.put(ep3, syntheticVideo("preup-ep3"))
+		rig.scan()
+
+		// Simulate a pre-upgrade catalogue where all three episodes were already filed
+		// under the single show row carrying tmdb-100.
+		ep1ID := rig.itemForFile(ep1)
+		var showID, s1ID string
+		if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text, p.id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, ep1ID).Scan(&showID, &s1ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, ep := range []string{ep2, ep3} {
+			epID := rig.itemForFile(ep)
+			var seasonID, oldShowID string
+			if err := rig.pool.QueryRow(context.Background(), `SELECT p.id::text, p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, epID).Scan(&seasonID, &oldShowID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.pool.Exec(context.Background(), `UPDATE items SET parent_id = $1::uuid WHERE id = $2::uuid`, showID, seasonID); err != nil {
+				t.Fatal(err)
+			}
+			if oldShowID != showID {
+				if _, err := rig.pool.Exec(context.Background(), `DELETE FROM items WHERE id = $1::uuid`, oldShowID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		rig.scan()
+		var liveShows int
+		if err := rig.pool.QueryRow(context.Background(), `SELECT count(*) FROM items WHERE kind = 'show' AND hidden_since IS NULL AND merged_into IS NULL`).Scan(&liveShows); err != nil {
+			t.Fatal(err)
+		}
+		if liveShows != 1 {
+			t.Fatalf("pre-upgrade show split into %d live shows, want 1", liveShows)
+		}
+	})
+
+	t.Run("replaced film with same id and changed year or name keeps title and history", func(t *testing.T) {
+		cases := []struct {
+			name, before, after string
+		}{
+			{"year changed", "Harbour Lantern (2001) {tmdb-22}.mkv", "Harbour Lantern (2002) {tmdb-22}.mkv"},
+			{"name changed", "Harbour Lantern (2001) {tmdb-22}.mkv", "The Harbour Lantern (2001) {tmdb-22}.mkv"},
+			{"year added", "Harbour Lantern {tmdb-22}.mkv", "Harbour Lantern (2002) {tmdb-22}.mkv"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newIDRig(t)
+				rig.put("Anchor One (2005).mkv", syntheticVideo("rep-anchor-1"))
+				rig.put("Anchor Two (2006).mkv", syntheticVideo("rep-anchor-2"))
+				rig.put(tc.before, syntheticVideo("rep-"+tc.name+"-old"))
+				rig.scan()
+				filmID := rig.itemForFile(tc.before)
+				profileID := rig.seedPlace(filmID)
+
+				if err := os.Remove(filepath.Join(rig.filmsDir, tc.before)); err != nil {
+					t.Fatal(err)
+				}
+				rig.put(tc.after, syntheticVideo("rep-"+tc.name+"-new"))
+				rig.scan()
+				if got := rig.itemForFile(tc.after); got != filmID {
+					t.Fatalf("replacement got title %s, want original %s", got, filmID)
+				}
+				if pos := rig.placePosition(profileID, filmID); pos != 123456 {
+					t.Fatalf("watch history position = %d, want 123456", pos)
+				}
+			})
+		}
+	})
+
+	t.Run("folder tmdb and file tmdb conflict keeps current match and reports both", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("North Pier (2001) {tmdb-22}/North Pier (2001).mkv", syntheticVideo("folder-file-same-kind"))
+		rig.scan()
+		filmID := rig.itemForFile("North Pier (2001) {tmdb-22}/North Pier (2001).mkv")
+		rig.drain()
+
+		rig.rename("North Pier (2001) {tmdb-22}/North Pier (2001).mkv", "North Pier (2001) {tmdb-22}/North Pier (2001) {tmdb-33}.mkv")
+		rig.scan()
+		rig.drain()
+		pid, desc, _, _ := rig.enrichment(filmID)
+		if pid == nil || *pid != 22 || desc != "TMDB 22 facts." {
+			t.Fatalf("folder/file same-kind conflict switched match to (%v, %q), want (22, TMDB 22 facts.)", pid, desc)
+		}
+		if report := rig.report(); !strings.Contains(report, "folder and file naming different identifiers (tmdb-22, tmdb-33)") {
+			t.Errorf("scan report missing folder-vs-file conflict notice:\n%s", report)
+		}
+	})
+
+	t.Run("mistyped id across differing labels still reports not joined", func(t *testing.T) {
+		rig := newIDRig(t)
+		rig.put("Harbour Lantern (2001) {tmdb-22}.mkv", syntheticVideo("label-a"))
+		rig.put("Glass Quay (2004) - Director's Cut {tmdb-22}.mkv", syntheticVideo("label-b"))
+		rig.scan()
+		if report := rig.report(); !strings.Contains(report, "share identifier tmdb-22, but have different names or years") {
+			t.Errorf("scan report missing cross-label shared-ID notice:\n%s", report)
+		}
+	})
+}

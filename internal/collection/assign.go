@@ -42,8 +42,12 @@ func (known *catalogue) filmTargetByIdentifier(read reading, exclude *title) *ti
 	}
 	readKey := read.key()
 	named := slices.DeleteFunc(known.index.find(entries...), func(candidate *title) bool {
-		return candidate == exclude || candidate.Label != read.Label || candidate.NameKey != readKey ||
-			!identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb)
+		if candidate == exclude || candidate.Label != read.Label || !identifiersAgree(candidate.TMDB, candidate.IMDb, read.TMDB, read.IMDb) {
+			return true
+		}
+		// Reject cross-name/year filing while the existing title still has a
+		// present file; allow replacing a confirmed-gone title by its ID.
+		return candidate.NameKey != readKey && !known.isGone(candidate)
 	})
 	if len(named) != 1 {
 		return nil

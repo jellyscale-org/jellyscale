@@ -141,7 +141,7 @@ func (known *catalogue) sharedIDDifferentNames(kind, where string) []string {
 		group := byID[key]
 		for i, first := range group {
 			for _, second := range group[i+1:] {
-				if first.Label != second.Label || first.NameKey == second.NameKey || !titlesAgree(first, second) {
+				if first.NameKey == second.NameKey || !titlesAgree(first, second) {
 					continue
 				}
 				idPair := [2]string{first.ID, second.ID}

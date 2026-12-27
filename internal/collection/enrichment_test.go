@@ -1400,6 +1400,10 @@ func TestMovieAndShowLookupByTMDBAndIMDbIDs(t *testing.T) {
 			t.Errorf("readVideo(%q) show = %+v (reason %q), want year=2012 tmdb=200", key, read.Show, reason)
 		}
 	}
+	conflictRead, reason := readVideo(video{Key: "Harbour Lantern (2001) {tmdb-22}/Harbour Lantern (2001) {tmdb-33}.mkv"}, true, nil)
+	if reason != "" || conflictRead.TMDB != "" || len(conflictRead.ConflictTMDB) != 2 {
+		t.Errorf("folder/file same-kind conflict read = %+v (reason %q), want empty TMDB and 2 conflict IDs", conflictRead, reason)
+	}
 }
 
 func TestQueryFingerprintTracksIDsAndKeepsEmptyIDHash(t *testing.T) {

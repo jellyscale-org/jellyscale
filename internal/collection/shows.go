@@ -2,10 +2,13 @@ package collection
 
 import "slices"
 
-// matchesShow says whether a file's names give this show: by its name and year.
-// Identifiers never match shows of different names or years.
+// matchesShow says whether a file's names give this show: by an identifier it
+// already holds (preserving pre-upgrade shows across differently named folders)
+// or by its name and year.
 func matchesShow(named showName, show *title) bool {
-	return showKey(named.Name, named.Year) == show.NameKey
+	return named.TMDB != "" && named.TMDB == show.TMDB ||
+		named.IMDb != "" && named.IMDb == show.IMDb ||
+		showKey(named.Name, named.Year) == show.NameKey
 }
 
 // showFor finds the show a file's names give, or makes it. doubt says why a new

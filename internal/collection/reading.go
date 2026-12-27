@@ -24,12 +24,14 @@ type showName struct {
 
 // reading is what a video's names say it is.
 type reading struct {
-	Kind  string // film or episode
-	Name  string // The film's name, or the episode's title.
-	Year  int
-	Label string
-	TMDB  string // A film's.
-	IMDb  string // A film's.
+	Kind         string // film or episode
+	Name         string // The film's name, or the episode's title.
+	Year         int
+	Label        string
+	TMDB         string   // A film's.
+	IMDb         string   // A film's.
+	ConflictTMDB []string // Conflicting TMDB IDs between a film's folder and file.
+	ConflictIMDb []string // Conflicting IMDb IDs between a film's folder and file.
 
 	Show                showName // An episode's, as are the rest.
 	Season, First, Last int
@@ -93,8 +95,8 @@ func readFilm(parsed titleName) reading {
 }
 
 // mergeFolderIDs inherits TMDB and IMDb identifiers separately from ancestor
-// folders that name this film (skipping generic subfolders like "4K"), without
-// letting a file's ID of one kind drop the folder's ID of the other.
+// folders that name this film (skipping generic subfolders like "4K"). When a
+// folder and file disagree on the same kind of ID, neither is picked silently.
 func mergeFolderIDs(read reading, folder string) reading {
 	for dir := folder; dir != ""; dir = folderOf(dir) {
 		parsed := parseName(baseOf(dir))
@@ -104,11 +106,27 @@ func mergeFolderIDs(read reading, folder string) reading {
 		if parsed.Name != "" && fold(parsed.Name) != fold(read.Name) {
 			continue
 		}
-		if read.TMDB == "" {
-			read.TMDB = parsed.TMDB
+		if parsed.TMDB != "" {
+			switch {
+			case len(read.ConflictTMDB) > 0:
+				read.ConflictTMDB = append(read.ConflictTMDB, parsed.TMDB)
+			case read.TMDB == "":
+				read.TMDB = parsed.TMDB
+			case read.TMDB != parsed.TMDB:
+				read.ConflictTMDB = []string{read.TMDB, parsed.TMDB}
+				read.TMDB = ""
+			}
 		}
-		if read.IMDb == "" {
-			read.IMDb = parsed.IMDb
+		if parsed.IMDb != "" {
+			switch {
+			case len(read.ConflictIMDb) > 0:
+				read.ConflictIMDb = append(read.ConflictIMDb, parsed.IMDb)
+			case read.IMDb == "":
+				read.IMDb = parsed.IMDb
+			case read.IMDb != parsed.IMDb:
+				read.ConflictIMDb = []string{read.IMDb, parsed.IMDb}
+				read.IMDb = ""
+			}
 		}
 	}
 	return read
@@ -134,13 +152,22 @@ func readVideo(found video, alone bool, readBefore []string) (read reading, reas
 	}
 	// A film alone in its own folder may be named by the folder.
 	named := parseName(baseOf(folder))
-	if own.TMDB != "" {
+	var conflictTMDB, conflictIMDb []string
+	if own.TMDB != "" && named.TMDB != "" && own.TMDB != named.TMDB {
+		conflictTMDB = []string{own.TMDB, named.TMDB}
+		named.TMDB = ""
+	} else if own.TMDB != "" {
 		named.TMDB = own.TMDB
 	}
-	if own.IMDb != "" {
+	if own.IMDb != "" && named.IMDb != "" && own.IMDb != named.IMDb {
+		conflictIMDb = []string{own.IMDb, named.IMDb}
+		named.IMDb = ""
+	} else if own.IMDb != "" {
 		named.IMDb = own.IMDb
 	}
 	byFolder := readFilm(named)
+	byFolder.ConflictTMDB = conflictTMDB
+	byFolder.ConflictIMDb = conflictIMDb
 	// Once the folder has named a file it goes on naming it, whatever is added
 	// beside it: what a file reads must not turn on its neighbours.
 	if named.Year == 0 || !alone && !slices.Contains(readBefore, byFolder.key()) {
