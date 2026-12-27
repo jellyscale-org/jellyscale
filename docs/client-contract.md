@@ -31,6 +31,8 @@ Generated documentation of the published contract: every reason, action and oper
 | list-changed | 400 | reload | The list's order changed since this cursor was given. Read the list again from its start. |
 | machines-busy | 503 | retry | Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting. |
 | machines-too-slow | 422 | choose-another | No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one. |
+| metadata-provider-not-configured | 503 | ask-operator | No metadata provider key is configured on this server. Match suggestions are unavailable until the operator sets one. |
+| metadata-provider-unavailable | 503 | retry | The metadata provider did not answer, refused the request, rate-limited it, or returned an invalid response. Existing details and playback are unaffected. |
 | name-not-valid | 400 | update-app | The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Apps word this refusal by its reason and ask the viewer to enter a name with something in it; they do not show the generic update-app prompt. The action is update-app because v1 has no action for input the viewer can correct. |
 | name-taken | 409 | reload | Another person on this account already has that name, ignoring letter case, or a person removed from the account still does: a removed person keeps their name until the operator purges them. Nothing is added or renamed. Here reload means reading listProfiles again before picking another name. |
 | no-access | 302 | ask-operator | This person may not use jellyscale. The person who runs it can let them in. |
@@ -38,6 +40,7 @@ Generated documentation of the published contract: every reason, action and oper
 | not-offered | 404 | ask-operator | Under /api, this release doesn't offer that operation or method, or this part of the server doesn't serve it: an address that sends /api/stream/ and the rest of /api to the same part is set up wrong. |
 | not-ready | 409 | retry | This film is still being got ready. Try again in a few minutes. |
 | not-signed-in | 401 | sign-in | No credential, or it has ended: signed out, shut out at the provider, or for a browser missing or mismatched cookie or page key or ended by time. |
+| operator-required | 403 | ask-operator | This operation is only for an operator account. |
 | permission-left-out | 302 | sign-in | A permission jellyscale needs was unticked. Sign in again and leave Groups ticked. |
 | picture-not-found | 404 | reload | This title has no picture with that version. Read the title again for its pictures. |
 | playback-ended | 410 | play-again | This playback has ended: it was stopped, its app stopped reporting, its device was signed out, or a ninth Play on its device replaced it. Playing again starts where the app asks. Every refused media link answers this, so a link reveals nothing; the app learns why from its report. |
@@ -105,6 +108,9 @@ Generated documentation of the published contract: every reason, action and oper
 | getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable | - |
 | getPoster | GET | /api/stream/{version}/pictures/{titleId}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
 | getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| getTitleMatch | GET | /api/{version}/titles/{titleId}/match | signed-in-operator | title-not-found, not-signed-in, operator-required, wrong-origin, version-not-served, unavailable, failed | - |
+| getTitleMatchSuggestionPoster | GET | /api/{version}/titles/match/posters/{posterToken} | signed-in-operator | picture-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
+| getTitleMatchSuggestions | GET | /api/{version}/titles/{titleId}/match/suggestions | signed-in-operator | invalid-request, title-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
 | getTitlePlayability | POST | /api/{version}/titles/{titleId}/playability | signed-in-device | invalid-request, title-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | getTrackPicks | GET | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |

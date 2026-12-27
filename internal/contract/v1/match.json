@@ -1,0 +1,306 @@
+{
+  "x-reasons": {
+    "operator-required": {
+      "status": 403,
+      "action": "ask-operator",
+      "owner": "People",
+      "meaning": "This operation is only for an operator account.",
+      "example": { "service": "jellyscale", "reason": "operator-required", "action": "ask-operator" }
+    },
+    "metadata-provider-not-configured": {
+      "status": 503,
+      "action": "ask-operator",
+      "owner": "Collection",
+      "meaning": "No metadata provider key is configured on this server. Match suggestions are unavailable until the operator sets one.",
+      "example": { "service": "jellyscale", "reason": "metadata-provider-not-configured", "action": "ask-operator" }
+    },
+    "metadata-provider-unavailable": {
+      "status": 503,
+      "action": "retry",
+      "owner": "Collection",
+      "meaning": "The metadata provider did not answer, refused the request, rate-limited it, or returned an invalid response. Existing details and playback are unaffected.",
+      "example": { "service": "jellyscale", "reason": "metadata-provider-unavailable", "action": "retry" }
+    }
+  },
+  "paths": {
+    "/api/{version}/titles/{titleId}/match": {
+      "get": {
+        "operationId": "getTitleMatch",
+        "x-who-may-call": "signed-in-operator",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Reads a listed film's or show's current stored metadata match alongside local file clues (file name for films, folder name, running time for films), whether the match was chosen by hand, and the provider name for credit. Never contacts the metadata provider, so a provider outage or missing key leaves this operation usable. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case. A merged id resolves to its surviving title; a season, episode, hidden or unknown id answers title-not-found.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
+        ],
+        "x-refusals": ["title-not-found", "not-signed-in", "operator-required", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The title's stored match state and local file clues.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TitleMatch"},
+                "examples": {
+                  "matchedFilm": {
+                    "value": {
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "kind": "film",
+                      "name": "The Quiet Coast",
+                      "year": 1961,
+                      "fileName": "The.Quiet.Coast.1961.mkv",
+                      "folderName": "The Quiet Coast (1961)",
+                      "fileCount": 1,
+                      "runtimeMs": 6840000,
+                      "providerName": "TMDB",
+                      "chosenByHand": false,
+                      "currentMatch": {
+                        "providerId": "12345",
+                        "title": "The Quiet Coast",
+                        "originalTitle": "The Quiet Coast",
+                        "year": 1961,
+                        "runtimeMs": 6840000,
+                        "description": "A lighthouse keeper tracks a storm along the shore.",
+                        "genres": ["Drama"],
+                        "director": "Director A",
+                        "cast": ["Performer A"],
+                        "rating": 7.8,
+                        "studio": "Studio One",
+                        "poster": "/api/stream/v1/pictures/5eb97db7-0e14-4f7e-a883-38f7173f875f/q8bVb0d2mJx4Lk1nT7pZcA3sR9yE6uWf0hG2jK5oN1M"
+                      }
+                    }
+                  },
+                  "unmatchedFilm": {
+                    "value": {
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "kind": "film",
+                      "name": "The Quiet Coast",
+                      "year": 1962,
+                      "fileName": "The.Quiet.Coast.1962.mkv",
+                      "folderName": "The Quiet Coast (1962)",
+                      "fileCount": 1,
+                      "runtimeMs": 6840000,
+                      "providerName": "TMDB",
+                      "chosenByHand": false,
+                      "currentMatch": null
+                    }
+                  },
+                  "matchedShow": {
+                    "value": {
+                      "titleId": "0d8c3a52-7b1e-4a4c-9c2f-6f1b2a9d4e11",
+                      "kind": "show",
+                      "name": "The Harbour",
+                      "year": 2012,
+                      "fileName": null,
+                      "folderName": "The Harbour (2012)",
+                      "fileCount": null,
+                      "runtimeMs": null,
+                      "providerName": "TMDB",
+                      "chosenByHand": false,
+                      "currentMatch": {
+                        "providerId": "67890",
+                        "title": "The Harbour",
+                        "originalTitle": "The Harbour",
+                        "year": 2012,
+                        "runtimeMs": 2700000,
+                        "description": "Life along a working northern port.",
+                        "genres": ["Drama"],
+                        "creator": "Creator A",
+                        "cast": ["Performer B"],
+                        "rating": 8.1,
+                        "studio": "Harbour Films"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "operator-required or wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"operator-required": {"value": {"service": "jellyscale", "reason": "operator-required", "action": "ask-operator"}}, "wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}}}},
+          "404": {"description": "title-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
+    "/api/{version}/titles/{titleId}/match/suggestions": {
+      "get": {
+        "operationId": "getTitleMatchSuggestions",
+        "x-who-may-call": "signed-in-operator",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Returns at most 8 ordered alternative metadata matches for a listed film or show without modifying stored titles or enrichment. A suggestion's id equals currentMatch.providerId when they refer to the same film or show. Without q or year, searches using the title's local name and treats its local year as a ranking hint rather than a hard filter so a wrongly named year still surfaces the right film or show. With q, searches by those words; if q ends with a 4-digit year (1888 to 2100) and no explicit year parameter is supplied, the server searches both the full string and the stripped title with that year hint, merging results. With year, ranks that year first while still returning other close title matches. Once search succeeds, slow or failing detail requests degrade gracefully by returning search-level fields rather than discarding the list. Provider credentials stay on the server, suggestion posters are served exclusively through Jellyscale, and no suggestion data is stored past six months. A provider failure never harms existing details or playback. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"},
+          {"name": "q", "in": "query", "required": false, "description": "Optional search words, 1 to 100 Unicode code points after trimming. When omitted, the title's local name is used. Empty or whitespace-only when supplied, control characters, invalid UTF-8, or repetition is invalid-request. Once only.", "schema": {"type": "string", "minLength": 1, "maxLength": 100}, "example": "Quiet Coast"},
+          {"name": "year", "in": "query", "required": false, "description": "Optional release or first-air year hint (1870 to 2100), written as a whole number without signs or leading zeros. Used to rank candidates rather than filter out close matches of other years. Once only.", "schema": {"type": "integer", "minimum": 1870, "maximum": 2100}, "example": 1961}
+        ],
+        "x-refusals": ["invalid-request", "title-not-found", "not-signed-in", "operator-required", "wrong-origin", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "Ordered candidate matches from the metadata provider.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TitleMatchSuggestions"},
+                "examples": {
+                  "film": {
+                    "value": {
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "kind": "film",
+                      "providerName": "TMDB",
+                      "query": "The Quiet Coast",
+                      "year": 1962,
+                      "suggestions": [
+                        {
+                          "id": "12345",
+                          "poster": "/api/v1/titles/match/posters/AQAAAGf1234exampleToken",
+                          "title": "The Quiet Coast",
+                          "originalTitle": "The Quiet Coast",
+                          "year": 1961,
+                          "director": "Director A",
+                          "cast": ["Performer A", "Performer B"],
+                          "runtimeMs": 6840000,
+                          "description": "A lighthouse keeper tracks a storm along the shore."
+                        }
+                      ]
+                    }
+                  },
+                  "show": {
+                    "value": {
+                      "titleId": "0d8c3a52-7b1e-4a4c-9c2f-6f1b2a9d4e11",
+                      "kind": "show",
+                      "providerName": "TMDB",
+                      "query": "The Harbour",
+                      "year": 2012,
+                      "suggestions": [
+                        {
+                          "id": "67890",
+                          "poster": "/api/v1/titles/match/posters/AQAAAGf5678exampleToken",
+                          "title": "The Harbour",
+                          "originalTitle": "The Harbour",
+                          "year": 2012,
+                          "creator": "Creator A",
+                          "cast": ["Performer B"],
+                          "runtimeMs": 2700000,
+                          "description": "Life along a working northern port.",
+                          "seasonCount": 3,
+                          "episodeCount": 24
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "operator-required or wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"operator-required": {"value": {"service": "jellyscale", "reason": "operator-required", "action": "ask-operator"}}, "wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}}}},
+          "404": {"description": "title-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "429": {"description": "too-busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "too-busy", "action": "retry"}}}},
+          "503": {"description": "metadata-provider-not-configured, metadata-provider-unavailable, or unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"metadata-provider-not-configured": {"value": {"service": "jellyscale", "reason": "metadata-provider-not-configured", "action": "ask-operator"}}, "metadata-provider-unavailable": {"value": {"service": "jellyscale", "reason": "metadata-provider-unavailable", "action": "retry"}}, "unavailable": {"value": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
+    "/api/{version}/titles/match/posters/{posterToken}": {
+      "get": {
+        "operationId": "getTitleMatchSuggestionPoster",
+        "x-who-may-call": "signed-in-operator",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Serves a suggestion poster image strictly through Jellyscale so clients never contact the metadata provider directly. posterToken is an opaque, server-signed, expiring token issued by getTitleMatchSuggestions; any malformed, tampered, expired, or unknown token answers picture-not-found (404) without making an outbound request. Upstream requests never carry credentials and never follow redirects, responses are verified as JPEG, PNG, or WebP within a bounded size, and served with X-Content-Type-Options: nosniff, Content-Security-Policy: default-src 'none', Cache-Control: private, max-age=3600 (well under six months), and Vary: Authorization, Cookie, Jellyscale-Page-Key. Refusals carry Cache-Control: no-store. Requires a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin; non-operator accounts are refused operator-required (403).",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "posterToken", "in": "path", "required": true, "description": "Opaque expiring poster token issued by getTitleMatchSuggestions.", "schema": {"type": "string", "maxLength": 256}}
+        ],
+        "x-refusals": ["picture-not-found", "not-signed-in", "operator-required", "wrong-origin", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The validated suggestion poster image.",
+            "content": {
+              "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+              "image/png": {"schema": {"type": "string", "format": "binary"}},
+              "image/webp": {"schema": {"type": "string", "format": "binary"}}
+            }
+          },
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "operator-required or wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"operator-required": {"value": {"service": "jellyscale", "reason": "operator-required", "action": "ask-operator"}}, "wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}}}},
+          "404": {"description": "picture-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"picture-not-found": {"value": {"service": "jellyscale", "reason": "picture-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "429": {"description": "too-busy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "too-busy", "action": "retry"}}}},
+          "503": {"description": "metadata-provider-not-configured, metadata-provider-unavailable, or unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"metadata-provider-not-configured": {"value": {"service": "jellyscale", "reason": "metadata-provider-not-configured", "action": "ask-operator"}}, "metadata-provider-unavailable": {"value": {"service": "jellyscale", "reason": "metadata-provider-unavailable", "action": "retry"}}, "unavailable": {"value": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CurrentMatch": {
+        "type": "object",
+        "required": ["providerId"],
+        "properties": {
+          "providerId": {"type": "string", "description": "Opaque candidate identifier from the metadata provider. Equals MatchSuggestion.id when referring to the same film or show."},
+          "title": {"type": "string", "description": "Matched title from the metadata provider, omitted on older cached rows until refreshed."},
+          "originalTitle": {"type": "string", "description": "Matched original title from the metadata provider, omitted when absent or on older cached rows until refreshed."},
+          "year": {"type": "integer", "description": "Matched release or first-air year from the metadata provider, omitted when absent or on older cached rows until refreshed."},
+          "runtimeMs": {"type": "integer", "description": "Matched running time in milliseconds (episode running time for a show) from the metadata provider, omitted when absent or on older cached rows until refreshed."},
+          "description": {"type": "string", "description": "Stored synopsis, omitted when absent."},
+          "genres": {"type": "array", "items": {"type": "string"}, "description": "Stored genre names, omitted when absent."},
+          "director": {"type": "string", "description": "Stored director name(s) for a film, omitted when absent."},
+          "creator": {"type": "string", "description": "Stored creator name(s) for a show, omitted when absent."},
+          "cast": {"type": "array", "items": {"type": "string"}, "description": "Stored cast names, omitted when absent."},
+          "rating": {"type": "number", "minimum": 0, "maximum": 10, "description": "Stored rating from 0 to 10, omitted when absent."},
+          "studio": {"type": "string", "description": "Stored studio or network name, omitted when absent."},
+          "poster": {"type": "string", "description": "Jellyscale-served path to the title's current poster when available, omitted when absent."}
+        }
+      },
+      "TitleMatch": {
+        "type": "object",
+        "required": ["titleId", "kind", "name", "year", "fileName", "folderName", "fileCount", "runtimeMs", "providerName", "chosenByHand", "currentMatch"],
+        "properties": {
+          "titleId": {"type": "string", "description": "Canonical UUID of the film or show."},
+          "kind": {"type": "string", "enum": ["film", "show"]},
+          "name": {"type": "string", "description": "Local catalogue name."},
+          "year": {"type": ["integer", "null"], "description": "Local catalogue year, null when absent."},
+          "fileName": {"type": ["string", "null"], "description": "Base file name of a film's primary copy; null for a disc folder, a show, or when no file is present."},
+          "folderName": {"type": ["string", "null"], "description": "Folder name holding the film (or the disc folder itself), or the show's folder with season subfolders stripped; null otherwise."},
+          "fileCount": {"type": ["integer", "null"], "minimum": 0, "description": "Number of present or held copies for a film; null for a show."},
+          "runtimeMs": {"type": ["integer", "null"], "description": "Running time in milliseconds of the named film file when read; null for a show or when unread."},
+          "providerName": {"type": "string", "description": "Metadata provider credit name."},
+          "chosenByHand": {"type": "boolean", "description": "Whether the current match was chosen manually by an administrator."},
+          "currentMatch": {"oneOf": [{"$ref": "#/components/schemas/CurrentMatch"}, {"type": "null"}], "description": "The stored metadata match, or null when unmatched."}
+        }
+      },
+      "MatchSuggestion": {
+        "type": "object",
+        "required": ["id", "title", "year", "runtimeMs"],
+        "properties": {
+          "id": {"type": "string", "description": "Opaque candidate identifier from the metadata provider. Equals currentMatch.providerId when referring to the same film or show."},
+          "poster": {"type": "string", "description": "Jellyscale-served path to the candidate's poster, requiring operator authorization; omitted when unavailable."},
+          "title": {"type": "string", "description": "Candidate title from the metadata provider."},
+          "originalTitle": {"type": "string", "description": "Candidate original title, omitted when absent."},
+          "year": {"type": ["integer", "null"], "description": "Release or first-air year, null when unknown."},
+          "director": {"type": "string", "description": "Director name(s) for a film candidate, omitted when absent."},
+          "creator": {"type": "string", "description": "Creator name(s) for a show candidate, omitted when absent."},
+          "cast": {"type": "array", "items": {"type": "string"}, "description": "Up to ten cast names, omitted when absent."},
+          "runtimeMs": {"type": ["integer", "null"], "description": "Running time in milliseconds (episode running time for a show), null when unknown."},
+          "description": {"type": "string", "description": "Synopsis from the metadata provider, omitted when absent."},
+          "seasonCount": {"type": "integer", "minimum": 0, "description": "Total number of seasons for a show candidate; omitted for films."},
+          "episodeCount": {"type": "integer", "minimum": 0, "description": "Total number of episodes for a show candidate; omitted for films."}
+        }
+      },
+      "TitleMatchSuggestions": {
+        "type": "object",
+        "required": ["titleId", "kind", "providerName", "query", "year", "suggestions"],
+        "properties": {
+          "titleId": {"type": "string", "description": "Canonical UUID of the film or show."},
+          "kind": {"type": "string", "enum": ["film", "show"]},
+          "providerName": {"type": "string", "description": "Metadata provider credit name."},
+          "query": {"type": "string", "description": "Search words used with the metadata provider."},
+          "year": {"type": ["integer", "null"], "description": "Year hint used to rank candidates, null when none."},
+          "suggestions": {"type": "array", "items": {"$ref": "#/components/schemas/MatchSuggestion"}, "description": "Ordered candidate matches, best first."}
+        }
+      }
+    }
+  }
+}

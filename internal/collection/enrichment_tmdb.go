@@ -51,9 +51,11 @@ const (
 )
 
 type providerError struct {
-	reason     string
-	retryAfter time.Duration
-	notFound   bool
+	reason        string
+	retryAfter    time.Duration
+	hasRetryAfter bool
+	notFound      bool
+	local         bool // Local queue backlog, never reported by the provider itself.
 }
 
 func (failed *providerError) Error() string { return failed.reason }
@@ -182,9 +184,10 @@ func (client *tmdbClient) statusError(response *http.Response) error {
 	case response.StatusCode == http.StatusOK:
 		return nil
 	case response.StatusCode == http.StatusTooManyRequests:
-		delay := parseRetryAfter(response.Header.Get("Retry-After"), client.now())
+		rawRetry := strings.TrimSpace(response.Header.Get("Retry-After"))
+		delay := parseRetryAfter(rawRetry, client.now())
 		client.deferFor(delay)
-		return &providerError{reason: failureRateLimited, retryAfter: delay}
+		return &providerError{reason: failureRateLimited, retryAfter: delay, hasRetryAfter: rawRetry != ""}
 	case response.StatusCode == http.StatusUnauthorized, response.StatusCode == http.StatusForbidden:
 		return &providerError{reason: failureRejected}
 	case response.StatusCode == http.StatusNotFound:
@@ -370,11 +373,16 @@ type crewMember struct {
 }
 
 type searchResult struct {
-	ID           int64  `json:"id"`
-	Title        string `json:"title"`
-	Name         string `json:"name"`
-	ReleaseDate  string `json:"release_date"`
-	FirstAirDate string `json:"first_air_date"`
+	ID            int64   `json:"id"`
+	Title         string  `json:"title"`
+	OriginalTitle string  `json:"original_title"`
+	Name          string  `json:"name"`
+	OriginalName  string  `json:"original_name"`
+	Overview      string  `json:"overview"`
+	ReleaseDate   string  `json:"release_date"`
+	FirstAirDate  string  `json:"first_air_date"`
+	PosterPath    string  `json:"poster_path"`
+	Popularity    float64 `json:"popularity"`
 }
 
 type searchAnswer struct {
@@ -383,6 +391,10 @@ type searchAnswer struct {
 
 type movieDetails struct {
 	ID                  int64        `json:"id"`
+	Title               string       `json:"title"`
+	OriginalTitle       string       `json:"original_title"`
+	ReleaseDate         string       `json:"release_date"`
+	Runtime             int          `json:"runtime"`
 	Overview            string       `json:"overview"`
 	OriginalLanguage    string       `json:"original_language"`
 	PosterPath          string       `json:"poster_path"`
@@ -400,6 +412,12 @@ type movieCredits struct {
 
 type showDetails struct {
 	ID                  int64       `json:"id"`
+	Name                string      `json:"name"`
+	OriginalName        string      `json:"original_name"`
+	FirstAirDate        string      `json:"first_air_date"`
+	EpisodeRunTime      []int       `json:"episode_run_time"`
+	NumberOfSeasons     int         `json:"number_of_seasons"`
+	NumberOfEpisodes    int         `json:"number_of_episodes"`
 	Overview            string      `json:"overview"`
 	OriginalLanguage    string      `json:"original_language"`
 	PosterPath          string      `json:"poster_path"`
@@ -689,8 +707,17 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	if details.ID > 0 {
 		providerID = details.ID
 	}
+	var runtimeMs *int64
+	if details.Runtime > 0 {
+		ms := int64(details.Runtime) * 60 * 1000
+		runtimeMs = &ms
+	}
 	return providerResult{
 		Facts: Facts{
+			Title:            boundedText(details.Title, maxNameBytes),
+			OriginalTitle:    boundedText(details.OriginalTitle, maxNameBytes),
+			Year:             yearPtr(releaseYear(details.ReleaseDate)),
+			RuntimeMs:        runtimeMs,
 			Description:      textPointer(details.Overview),
 			Genres:           namesOf(details.Genres, maxGenreCount),
 			Director:         directorOf(details.Credits.Crew),
@@ -730,8 +757,20 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	if details.ID > 0 {
 		providerID = details.ID
 	}
+	var runtimeMs *int64
+	for _, minutes := range details.EpisodeRunTime {
+		if minutes > 0 {
+			ms := int64(minutes) * 60 * 1000
+			runtimeMs = &ms
+			break
+		}
+	}
 	return providerResult{
 		Facts: Facts{
+			Title:            boundedText(details.Name, maxNameBytes),
+			OriginalTitle:    boundedText(details.OriginalName, maxNameBytes),
+			Year:             yearPtr(releaseYear(details.FirstAirDate)),
+			RuntimeMs:        runtimeMs,
 			Description:      textPointer(details.Overview),
 			Genres:           namesOf(details.Genres, maxGenreCount),
 			Creator:          creatorOf(details.CreatedBy),

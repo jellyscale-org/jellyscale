@@ -305,12 +305,16 @@ func (enricher *Enricher) observeSharedState(ctx context.Context) {
 }
 
 func (enricher *Enricher) providerCooldown(ctx context.Context) (time.Time, string, error) {
-	if enricher.Pool == nil {
+	return readProviderCooldown(ctx, enricher.Pool)
+}
+
+func readProviderCooldown(ctx context.Context, pool *pgxpool.Pool) (time.Time, string, error) {
+	if pool == nil {
 		return time.Time{}, "", nil
 	}
 	var until *time.Time
 	var reason *string
-	err := enricher.Pool.QueryRow(ctx, `SELECT cooldown_until, last_failure FROM enrichment_provider
+	err := pool.QueryRow(ctx, `SELECT cooldown_until, last_failure FROM enrichment_provider
 		WHERE provider = 'tmdb'`).Scan(&until, &reason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, "", nil
@@ -371,8 +375,11 @@ func (enricher *Enricher) runOnceLocked(ctx context.Context) (bool, error) {
 }
 
 func (enricher *Enricher) sharedReserve(ctx context.Context) error {
-	now := enricher.now()
-	tx, err := enricher.Pool.Begin(ctx)
+	return reserveProviderSlot(ctx, enricher.Pool, enricher.now(), enricher.MinInterval, 0)
+}
+
+func reserveProviderSlot(ctx context.Context, pool *pgxpool.Pool, now time.Time, minInterval, maxWait time.Duration) error {
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -381,23 +388,29 @@ func (enricher *Enricher) sharedReserve(ctx context.Context) error {
 		VALUES ('tmdb', $1) ON CONFLICT (provider) DO NOTHING`, now); err != nil {
 		return err
 	}
-	var next *time.Time
-	if err := tx.QueryRow(ctx, `SELECT next_request_at FROM enrichment_provider
-		WHERE provider = 'tmdb' FOR UPDATE`).Scan(&next); err != nil {
+	var next, cooldown *time.Time
+	if err := tx.QueryRow(ctx, `SELECT next_request_at, cooldown_until FROM enrichment_provider
+		WHERE provider = 'tmdb' FOR UPDATE`).Scan(&next, &cooldown); err != nil {
 		return err
+	}
+	if cooldown != nil && cooldown.After(now) {
+		return &providerError{reason: failureRateLimited, retryAfter: cooldown.Sub(now), local: true}
 	}
 	at := now
 	if next != nil && next.After(at) {
 		at = *next
 	}
+	delay := at.Sub(now)
+	if maxWait > 0 && delay > maxWait {
+		return &providerError{reason: failureRateLimited, retryAfter: delay, local: true}
+	}
 	if _, err := tx.Exec(ctx, `UPDATE enrichment_provider SET next_request_at = $1, updated_at = $2
-		WHERE provider = 'tmdb'`, at.Add(enricher.MinInterval), now); err != nil {
+		WHERE provider = 'tmdb'`, at.Add(minInterval), now); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	delay := at.Sub(now)
 	if delay <= 0 {
 		return nil
 	}
@@ -587,6 +600,10 @@ func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err 
 	if !errors.As(err, &failed) {
 		return false, err
 	}
+	if failed.local {
+		enricher.setState(stateUnavailable, failed.reason)
+		return false, nil
+	}
 	now := enricher.now()
 	delay, recordErr := enricher.recordFailure(ctx, itemID, failed.reason, failed.retryAfter, now)
 	if recordErr != nil {
@@ -605,7 +622,11 @@ func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err 
 }
 
 func (enricher *Enricher) setProviderCooldown(ctx context.Context, reason string, until, now time.Time) error {
-	_, err := enricher.Pool.Exec(ctx, `INSERT INTO enrichment_provider
+	return writeProviderCooldown(ctx, enricher.Pool, reason, until, now)
+}
+
+func writeProviderCooldown(ctx context.Context, pool *pgxpool.Pool, reason string, until, now time.Time) error {
+	_, err := pool.Exec(ctx, `INSERT INTO enrichment_provider
 			(provider, cooldown_until, last_failure, updated_at)
 		VALUES ('tmdb', $1, $2, $3)
 		ON CONFLICT (provider) DO UPDATE SET
@@ -665,7 +686,7 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			return providerResult{}, ctx.Err()
 		}
 		var failed *providerError
-		if errors.As(err, &failed) {
+		if errors.As(err, &failed) && !failed.local {
 			if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now()); recordErr != nil {
 				return providerResult{}, recordErr
 			}
@@ -697,7 +718,8 @@ func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result 
 }
 
 func factsEmpty(facts Facts) bool {
-	return facts.Description == nil && len(facts.Genres) == 0 && facts.Director == nil &&
+	return facts.Title == nil && facts.OriginalTitle == nil && facts.Year == nil && facts.RuntimeMs == nil &&
+		facts.Description == nil && len(facts.Genres) == 0 && facts.Director == nil &&
 		facts.Creator == nil && len(facts.Cast) == 0 && facts.Rating == nil && facts.Studio == nil &&
 		facts.OriginalLanguage == nil
 }
