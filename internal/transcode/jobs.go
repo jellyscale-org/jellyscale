@@ -960,6 +960,34 @@ func (j *Jobs) StopSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, specHas
 	return err
 }
 
+// RetireSpecTx marks playSessionID's viewing of specHash stopped inside tx—
+// inserting a stopped row if it was never watched so an in-flight request
+// cannot start work for a retired stream—and cancels queued or running
+// non-prepare jobs for that spec if no other viewer watches them.
+func (j *Jobs) RetireSpecTx(ctx context.Context, tx pgx.Tx, playSessionID, userID, itemID, specHash string) error {
+	if playSessionID == "" || specHash == "" {
+		return nil
+	}
+	if userID == "" {
+		return j.StopSpecTx(ctx, tx, playSessionID, specHash)
+	}
+	playSessionID = strings.ToLower(playSessionID)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", specHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, item_id, stopped)
+		VALUES ($1, $2, $3::uuid, $1, $4, true)
+		ON CONFLICT (play_session_id, spec_hash) DO UPDATE SET stopped = true
+		WHERE NOT transcode_viewers.stopped`, playSessionID, specHash, userID, itemID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now()
+		WHERE state IN ('queued', 'running') AND NOT j.prepare AND j.spec_hash = $1
+			AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
+				AND (j.helper OR v.job_id IN (j.id, 0)))`, specHash)
+	return err
+}
+
 // AudioBoundFull reports whether live workers of outputVersion are saturated at
 // audioBound by running audio jobs and unreserved queued audio jobs within the
 // queue timeout (excluding specHash), and specHash has no live running job of
