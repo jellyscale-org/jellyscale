@@ -144,9 +144,9 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 		case known.deferredIdentity[gone.Identity] || known.deferredPaths[place{gone.Location, gone.Key}]:
 			// A scheduled scan deferred the file that replaces or covers this
 			// row: leave the existing row untouched in its current state until
-			// the grace window expires.
+			// the grace window expires, without emitting a --gone prompt.
 			verdict.state, verdict.awaited = gone.State, gone.Awaited
-			gone.mayStillBeThere = true
+			gone.deferredByGrace = true
 			decided.judged = append(decided.judged, verdict)
 			continue
 		case isConfirmed:

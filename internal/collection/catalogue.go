@@ -74,6 +74,10 @@ type row struct {
 	renamed bool       // It took a file of the same bytes that reads otherwise.
 	// mayStillBeThere marks a file not listed that can't be believed gone.
 	mayStillBeThere bool
+	// deferredByGrace marks a missing row whose replacing/covering file was
+	// deferred by a scheduled scan's grace window. It blocks renames and joins
+	// like mayStillBeThere without printing a --gone prompt in waitingLines.
+	deferredByGrace bool
 	// foundAt is where the row was when the scan started.
 	foundAt struct{ location, key string }
 }

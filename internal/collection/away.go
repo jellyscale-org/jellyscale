@@ -77,7 +77,7 @@ func (known *catalogue) waits(owner *title) bool {
 			rows = append(rows, known.rowsOf[episode.ID]...)
 		}
 	}
-	return slices.ContainsFunc(rows, func(candidate *row) bool { return candidate.mayStillBeThere })
+	return slices.ContainsFunc(rows, func(candidate *row) bool { return candidate.mayStillBeThere || candidate.deferredByGrace })
 }
 
 // waitingLines tell the operator what is waited for, location by location.

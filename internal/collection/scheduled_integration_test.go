@@ -592,6 +592,9 @@ func TestScheduledScanSkippedConflictingIDFilesStayListedAndSettleAfterGrace(t *
 		if listedCount := len(listed(deploy.titles())); listedCount != 2 {
 			t.Fatalf("expected both films still listed mid-swap, got %d (%v)", listedCount, listed(deploy.titles()))
 		}
+		if report := strings.Join(deploy.report(), "\n"); strings.Contains(report, "--gone") {
+			t.Fatalf("mid-swap scan report suggested --gone for deferred row:\n%s", report)
+		}
 	})
 
 	t.Run("bulk rename of all films does not hide them on scan 1", func(t *testing.T) {

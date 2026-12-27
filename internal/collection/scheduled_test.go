@@ -133,7 +133,8 @@ func TestScheduledGracePreventsMidSwapConflictingIDAttachment(t *testing.T) {
 		},
 	}
 
-	known.follow(nil)
+	decided := known.follow(nil)
+	known.decideMissing(&decided)
 
 	if filmA.MergedInto != "" || filmB.MergedInto != "" {
 		t.Fatalf("titles merged during mid-swap: A=%q B=%q", filmA.MergedInto, filmB.MergedInto)
@@ -148,6 +149,9 @@ func TestScheduledGracePreventsMidSwapConflictingIDAttachment(t *testing.T) {
 		if r.State != statePresent {
 			t.Fatalf("filmB file state after mid-swap scan = %q, want present", r.State)
 		}
+	}
+	if lines := strings.Join(known.waitingLines(), "\n"); strings.Contains(lines, "--gone") {
+		t.Fatalf("deferred row emitted --gone prompt:\n%s", lines)
 	}
 }
 
