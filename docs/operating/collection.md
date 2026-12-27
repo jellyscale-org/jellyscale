@@ -84,7 +84,7 @@ MP4 chapter names are read by jellyscale rather than by the media tool. They hav
 | `Example Film (2001) {tmdb-1234}.mkv`, `[imdbid-tt0000001]` | the identifier picks the exact provider record and groups copies |
 | `Example Film (2001) - Director's Cut.mkv` | a cut of its own, linked to the film. Also Extended, Unrated, Uncut, Theatrical, Final Cut, Special Edition, Redux, `{edition-Name}` |
 | `Example Film (2001) - Part 2.mkv`, `CD1` | one title for each part |
-| `Example Film (2001).iso`, or a `BDMV` or `VIDEO_TS` folder | a film. It can't be played yet |
+| `Example Film (2001).iso`, or a `BDMV` or `VIDEO_TS` folder | a film. It can't be played yet. Convert it to an MKV file without re-encoding; jellyscale does not decrypt protected discs |
 
 **Give every film a year.** Without one a film is listed by its name alone, and is never matched or joined by name.
 

@@ -409,16 +409,17 @@ func TestADiscImageOrFolderIsSaidToBeAKindThatCannotBeReadYet(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
 	deploy.put("films", "Folder (2001)/BDMV/STREAM/00000.m2ts", content("disc-folder", 4096))
+	deploy.put("films", "DVD Folder (2001)/VIDEO_TS/VTS_01_1.VOB", content("dvd-folder", 4096))
 	deploy.put("films", "Image (2001).iso", content("disc-image", 4096))
 	deploy.startOn(setting)
-	for _, key := range []string{"Folder (2001)", "Image (2001).iso"} {
+	for _, key := range []string{"DVD Folder (2001)", "Folder (2001)", "Image (2001).iso"} {
 		found := deploy.awaitReading("films", key)
 		if found.State != "unsupported" || found.TracksJSON != "" && len(found.tracks(t).Tracks) > 0 || found.ChaptersJSON != "" {
 			t.Errorf("%s: state %q, tracks %q, chapters %q; want unsupported and no facts", key, found.State, found.TracksJSON, found.ChaptersJSON)
 		}
-		deploy.reportSays(`(?m)^` + strings.NewReplacer("(", `\(`, ")", `\)`, ".", `\.`).Replace(key) + ` in location films is a disc: this kind can't be read yet\.$`)
+		deploy.reportSays(`(?m)^` + strings.NewReplacer("(", `\(`, ")", `\)`, ".", `\.`).Replace(key) + ` in location films is a disc: this kind can't be read yet\. Convert it to an MKV file without re-encoding; jellyscale does not decrypt protected discs\.$`)
 	}
-	deploy.reportSays(`(?m)^Reading: 0 files read, 0 could not be read, 2 of a kind that can't be read yet\.$`)
+	deploy.reportSays(`(?m)^Reading: 0 files read, 0 could not be read, 3 of a kind that can't be read yet\.$`)
 	if runs() != 0 {
 		t.Errorf("ffprobe ran %d times for discs; want none", runs())
 	}

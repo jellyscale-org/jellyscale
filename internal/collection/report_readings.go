@@ -141,7 +141,7 @@ func printDiscs(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	}
 	var key, location string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location}, func() error {
-		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet.\n", key, location)
+		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet. Convert it to an MKV file without re-encoding; jellyscale does not decrypt protected discs.\n", key, location)
 		return err
 	})
 	return err
