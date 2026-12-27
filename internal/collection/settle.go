@@ -3,6 +3,7 @@ package collection
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -88,6 +89,49 @@ func (known *catalogue) duplicates() []string {
 			}
 			lines = append(lines, fmt.Sprintf("%s has two listed episodes numbered season %d, episode %d: %s in location %s and %s in location %s. Both are listed. If they are different episodes, give one its own number.",
 				show.Name, episode.Season, episode.First, one.Key, one.Location, other.Key, other.Location))
+		}
+	}
+	return lines
+}
+
+// lookAlikeFilms are the lines about listed films that share a name and year
+// (and label) without disagreeing identifiers. They stay separate, and the
+// operator is told at every scan.
+func (known *catalogue) lookAlikeFilms() []string {
+	groups := map[string][]*title{}
+	for _, film := range known.live(kindFilm) {
+		if film.Hidden || film.Year == 0 {
+			continue
+		}
+		groups[film.NameKey] = append(groups[film.NameKey], film)
+	}
+	var lines []string
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		films := groups[key]
+		if len(films) < 2 {
+			continue
+		}
+		slices.SortFunc(films, func(one, other *title) int { return cmp.Compare(one.created, other.created) })
+		for index, first := range films {
+			one := known.listedFile(first)
+			if one == nil {
+				continue
+			}
+			for _, second := range films[index+1:] {
+				if !titlesAgree(first, second) {
+					continue
+				}
+				other := known.listedFile(second)
+				if other == nil {
+					continue
+				}
+				label := ""
+				if second.Label != "" {
+					label = " - " + second.Label
+				}
+				lines = append(lines, fmt.Sprintf("Two listed films look alike (%s, %d%s): %s in location %s and %s in location %s. Both are listed. If they are different films, give each an identifier; if they are copies of one film, give them the same identifier or keep them together in the film's own folder.",
+					second.Name, second.Year, label, one.Key, one.Location, other.Key, other.Location))
+			}
 		}
 	}
 	return lines

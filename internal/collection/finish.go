@@ -56,6 +56,8 @@ func (known *catalogue) settle(decided losses) (counts, []string) {
 	lines = append(lines, missing...)
 	lines = append(lines, known.waitingLines()...)
 	lines = append(lines, known.duplicates()...)
+	lines = append(lines, known.lookAlikeFilms()...)
+	lines = append(lines, known.conflictingIdentifiers()...)
 	lines = append(lines, known.notJoined()...)
 	lines = append(lines, known.choosePictures()...)
 	if again := known.listedAgain(); again > 0 {

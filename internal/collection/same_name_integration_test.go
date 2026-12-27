@@ -1,0 +1,505 @@
+//go:build integration
+
+package collection_test
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/testenv/servertest"
+)
+
+var (
+	lookAlikeLine = regexp.MustCompile(`^Two listed films look alike `)
+	conflictLine  = regexp.MustCompile(`^Title .+ has files naming different identifiers `)
+)
+
+// recordPlace writes a viewer watch-history row for the title remembered as label.
+func recordPlace(label string, positionMS int64) (profileID string, step op) {
+	profileID = uuid.NewString()
+	return profileID, func(scene *scenario) {
+		servertest.RunSQL(scene.t, scene.deploy.db.Name,
+			"INSERT INTO places (profile_id, title_id, position_ms) VALUES ($1::uuid, $2::uuid, $3)",
+			profileID, scene.ids[label], positionMS)
+	}
+}
+
+// expectPlace checks that profileID still has positionMS recorded on the title remembered as label.
+func expectPlace(profileID, label string, positionMS int64) op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		type placeRow struct {
+			Position int64 `db:"position_ms"`
+		}
+		rows := rowsOf[placeRow](scene.t, scene.deploy.db.Name,
+			fmt.Sprintf("SELECT position_ms FROM places WHERE profile_id = '%s'::uuid AND title_id = '%s'::uuid", profileID, scene.ids[label]))
+		if len(rows) != 1 || rows[0].Position != positionMS {
+			scene.t.Errorf("places(%s, %s) = %v; want %d", profileID, label, rows, positionMS)
+		}
+	}
+}
+
+// seedCombinedFilm inserts a pre-upgrade film that has two present files with
+// different bytes combined under one title ID, along with a watch-history row.
+func seedCombinedFilm(t *testing.T, deploy *rig, name string, year int, keyA string, bodyA []byte, keyB string, bodyB []byte) (itemID, profileID string) {
+	t.Helper()
+	deploy.migrate()
+	films := deploy.places["films"]
+	deploy.put("films", keyA, bodyA)
+	deploy.put("films", keyB, bodyB)
+	itemID = uuid.NewString()
+	profileID = uuid.NewString()
+	nameKey := fmt.Sprintf("film|%s|%d|", collection.Fold(name), year)
+	servertest.RunSQL(t, deploy.db.Name,
+		`INSERT INTO items (id, kind, created, added_order, name, year, name_key, label)
+		 VALUES ($1::uuid, 'film', 1, 1, $2, $3, $4, '')`,
+		itemID, name, year, nameKey)
+	for _, entry := range []struct {
+		key    string
+		body   []byte
+		offset string
+	}{
+		{keyA, bodyA, "2 days"},
+		{keyB, bodyB, "1 day"},
+	} {
+		stat, err := films.remote.Stat(context.Background(), entry.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		servertest.RunSQL(t, deploy.db.Name,
+			`INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity, read_key, state, awaited, added_at, finished_state, finished_location)
+			 VALUES ($1::uuid, $2::uuid, 'films', $3, $4, $4, $5, $6, $7, 'present', false, now() - $8::interval, 'present', 'films')`,
+			uuid.NewString(), itemID, entry.key, stat.ETag, stat.Size, sampled(fmt.Sprint(stat.Size), entry.body), nameKey, entry.offset)
+	}
+	servertest.RunSQL(t, deploy.db.Name,
+		"INSERT INTO places (profile_id, title_id, position_ms) VALUES ($1::uuid, $2::uuid, 42000)",
+		profileID, itemID)
+	return itemID, profileID
+}
+
+// TestSameNameAndYearFilmsStaySeparateAndReportLookAlikes verifies that two
+// different untagged films sharing a name and year remain two listed titles
+// across separate folders, shared folders, renames, year corrections, and
+// different locations, and that every scan reports them as look-alikes.
+func TestSameNameAndYearFilmsStaySeparateAndReportLookAlikes(t *testing.T) {
+	cases := []struct {
+		name  string
+		steps []op
+		keyA  string
+		keyB  string
+		locB  string
+	}{
+		{
+			name: "separate folders",
+			keyA: "Dir A/Twin Film (2001).mkv",
+			keyB: "Dir B/Twin Film (2001).mkv",
+			locB: "films",
+			steps: []op{
+				put("films", "Dir A/Twin Film (2001).mkv", content("twin-sep-a", 4096)),
+				put("films", "Dir B/Twin Film (2001).mkv", content("twin-sep-b", 4096)),
+				startWorker(),
+			},
+		},
+		{
+			name: "shared non-film folder",
+			keyA: "Shared/Twin Film (2001).mkv",
+			keyB: "Shared/Twin.Film.2001.720p.mkv",
+			locB: "films",
+			steps: []op{
+				put("films", "Shared/Twin Film (2001).mkv", content("twin-shared-a", 4096)),
+				put("films", "Shared/Twin.Film.2001.720p.mkv", content("twin-shared-b", 4096)),
+				startWorker(),
+			},
+		},
+		{
+			name: "location root",
+			keyA: "Twin Film (2001).mkv",
+			keyB: "Twin.Film.2001.720p.mkv",
+			locB: "films",
+			steps: []op{
+				put("films", "Twin Film (2001).mkv", content("twin-root-a", 4096)),
+				put("films", "Twin.Film.2001.720p.mkv", content("twin-root-b", 4096)),
+				startWorker(),
+			},
+		},
+		{
+			name: "after later rename",
+			keyA: "Dir A/Twin Film (2001).mkv",
+			keyB: "Dir B/Twin Film (2001).mkv",
+			locB: "films",
+			steps: []op{
+				put("films", "Dir A/Twin Film (2001).mkv", content("twin-ren-a", 4096)),
+				put("films", "Dir B/Other Name (2001).mkv", content("twin-ren-b", 4096)),
+				startWorker(),
+				rename("films", "Dir B/Other Name (2001).mkv", "Dir B/Twin Film (2001).mkv"),
+				scanNow(),
+			},
+		},
+		{
+			name: "after year correction",
+			keyA: "Twin Film (2001).mkv",
+			keyB: "Twin.Film.2001.720p.mkv",
+			locB: "films",
+			steps: []op{
+				put("films", "Twin Film (2001).mkv", content("twin-yr-a", 4096)),
+				put("films", "Twin.Film.2002.720p.mkv", content("twin-yr-b", 4096)),
+				startWorker(),
+				rename("films", "Twin.Film.2002.720p.mkv", "Twin.Film.2001.720p.mkv"),
+				scanNow(),
+			},
+		},
+		{
+			name: "same folder name on separate locations",
+			keyA: "Twin Film (2001)/Twin Film (2001).mkv",
+			keyB: "Twin Film (2001)/Twin Film (2001).mkv",
+			locB: "shelf",
+			steps: []op{
+				declareDisk("shelf"),
+				put("films", "Twin Film (2001)/Twin Film (2001).mkv", content("twin-loc-a", 4096)),
+				put("shelf", "Twin Film (2001)/Twin Film (2001).mkv", content("twin-loc-b", 4096)),
+				startWorker(),
+			},
+		},
+		{
+			name: "cut losing its label in a shared folder",
+			keyA: "Twin Film (2001).720p.mkv",
+			keyB: "Twin Film (2001).mkv",
+			locB: "films",
+			steps: []op{
+				put("films", "Twin Film (2001).mkv", content("twin-cut-a", 4096)),
+				put("films", "Twin Film (2001) - Director's Cut.mkv", content("twin-cut-b", 4096)),
+				startWorker(),
+				rename("films", "Twin Film (2001) - Director's Cut.mkv", "Twin Film (2001).720p.mkv"),
+				scanNow(),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			steps := append(tc.steps,
+				remember("a", "films", tc.keyA),
+				expectNotSameTitle("a", tc.locB, tc.keyB),
+				expectNoLine(joinLine),
+				expectTitles(film("Twin Film", 2001, "", "", ""), film("Twin Film", 2001, "", "", "")),
+				expectLines("Two listed films look alike (Twin Film, 2001): "+tc.keyA+" in location films and "+tc.keyB+" in location "+tc.locB+". Both are listed. If they are different films, give each an identifier; if they are copies of one film, give them the same identifier or keep them together in the film's own folder."),
+				// The look-alike note repeats on subsequent scans until resolved.
+				scanNow(),
+				expectLineCount("Two listed films look alike (Twin Film, 2001):", 1),
+			)
+			runSteps(t, deploy, steps...)
+		})
+	}
+}
+
+// TestCopiesWithSameIdentifierOrOwnFolderStayOneTitle verifies that copies
+// sharing a TMDB or IMDb identifier, or kept together in the film's own folder,
+// remain a single title with no look-alike report line.
+func TestCopiesWithSameIdentifierOrOwnFolderStayOneTitle(t *testing.T) {
+	cases := []struct {
+		name string
+		keyA string
+		keyB string
+		want string
+	}{
+		{"same tmdb id", "Dir A/One Film (2001) {tmdb-42}.mkv", "Dir B/One Film (2001) {tmdb-42}.mkv", film("One Film", 2001, "", "42", "")},
+		{"same imdb id", "Dir A/One Film (2001) [imdbid-tt0000042].mkv", "Dir B/One Film (2001) [imdbid-tt0000042].mkv", film("One Film", 2001, "", "", "tt0000042")},
+		{"same own film folder", "One Film (2001)/One Film (2001).mkv", "One Film (2001)/One.Film.2001.720p.mkv", film("One Film", 2001, "", "", "")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			runSteps(t, deploy,
+				put("films", tc.keyA, content(tc.name+"-a", 4096)),
+				put("films", tc.keyB, content(tc.name+"-b", 4096)),
+				startWorker(),
+				remember("film", "films", tc.keyA),
+				expectSameTitle("film", "films", tc.keyB),
+				expectVersionsOf("film", 2),
+				expectTitles(tc.want),
+				expectNoLine(lookAlikeLine),
+			)
+		})
+	}
+}
+
+// TestReplacementContinuesHistoryOnlyWhenSoleTitleIsConfirmedGone verifies the
+// replacement rule against confirmed removal, unreachable locations, held
+// locations, and ambiguous pairs.
+func TestReplacementContinuesHistoryOnlyWhenSoleTitleIsConfirmedGone(t *testing.T) {
+	t.Run("confirmed gone continues title and watch history", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		profile, savePlace := recordPlace("old", 123000)
+		runSteps(t, deploy,
+			put("films", "Solo Film (2001).mkv", content("solo-old", 4096)),
+			put("films", "Anchor (2001).mkv", content("solo-anchor", 4096)),
+			startWorker(),
+			remember("old", "films", "Solo Film (2001).mkv"),
+			savePlace,
+			remove("films", "Solo Film (2001).mkv"),
+			put("films", "Solo.Film.2001.1080p.mkv", content("solo-new", 4096)),
+			scanNow(),
+			expectSameTitle("old", "films", "Solo.Film.2001.1080p.mkv"),
+			expectPlace(profile, "old", 123000),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+
+	t.Run("unreachable location is not treated as removal", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		profile, savePlace := recordPlace("old", 99000)
+		runSteps(t, deploy,
+			put("films", "Away Film (2001).mkv", content("away-old", 4096)),
+			startWorker(),
+			remember("old", "films", "Away Film (2001).mkv"),
+			savePlace,
+			unmount("films"),
+			put("shelf", "Away.Film.2001.1080p.mkv", content("away-new", 4096)),
+			scanNow(),
+			expectNotSameTitle("old", "shelf", "Away.Film.2001.1080p.mkv"),
+			expectPlace(profile, "old", 99000),
+			expectLinePattern(lookAlikeLine),
+		)
+	})
+
+	t.Run("held location is not treated as removal", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		profile, savePlace := recordPlace("old", 77000)
+		runSteps(t, deploy,
+			put("films", "Held Film (2001).mkv", content("held-old", 4096)),
+			startWorker(),
+			remember("old", "films", "Held Film (2001).mkv"),
+			savePlace,
+			remove("films", "Held Film (2001).mkv"),
+			put("films", "Held.Film.2001.1080p.mkv", content("held-new", 4096)),
+			scanNow(),
+			expectNotSameTitle("old", "films", "Held.Film.2001.1080p.mkv"),
+			expectPlace(profile, "old", 77000),
+			expectLinePattern(lookAlikeLine),
+			// Once the operator confirms the old file gone, no second title steals it.
+			scanNow("films"),
+			expectNotSameTitle("old", "films", "Held.Film.2001.1080p.mkv"),
+			expectTitleState("old", true),
+			expectPlace(profile, "old", 77000),
+		)
+	})
+
+	t.Run("two titles with same name and year never absorb a replacement", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		runSteps(t, deploy,
+			put("films", "Dir A/Pair Film (2001).mkv", content("pair-a", 4096)),
+			put("films", "Dir B/Pair Film (2001).mkv", content("pair-b", 4096)),
+			put("films", "Anchor (2001).mkv", content("pair-anchor", 4096)),
+			startWorker(),
+			remember("a", "films", "Dir A/Pair Film (2001).mkv"),
+			remember("b", "films", "Dir B/Pair Film (2001).mkv"),
+			remove("films", "Dir A/Pair Film (2001).mkv"),
+			put("films", "Dir C/Pair Film (2001).mkv", content("pair-c", 4096)),
+			scanNow(),
+			expectNotSameTitle("a", "films", "Dir C/Pair Film (2001).mkv"),
+			expectNotSameTitle("b", "films", "Dir C/Pair Film (2001).mkv"),
+			expectTitleState("a", true),
+		)
+	})
+}
+
+// TestPreUpgradeCombinedFilmKeepsIdentityAndSeparatesWhenGivenDifferentIDs
+// verifies that titles combined before upgrading keep their identity and watch
+// history across scans, and that adding different identifiers to their distinct
+// versions in one scan separates them cleanly under the older version's ID.
+func TestPreUpgradeCombinedFilmKeepsIdentityAndSeparatesWhenGivenDifferentIDs(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	const (
+		keyA    = "Legacy Film (2001).mkv"
+		keyB    = "Legacy.Film.2001.720p.mkv"
+		taggedA = "Legacy Film (2001) {tmdb-101}.mkv"
+		taggedB = "Legacy Film (2001) {tmdb-202}.mkv"
+	)
+	itemID, profileID := seedCombinedFilm(t, deploy, "Legacy Film", 2001,
+		keyA, content("legacy-a", 4096),
+		keyB, content("legacy-b", 4096))
+
+	runSteps(t, deploy,
+		startWorker(),
+		remember("legacy", "films", keyA),
+		func(scene *scenario) {
+			if scene.ids["legacy"] != itemID {
+				scene.t.Errorf("pre-upgrade title ID changed to %s; want %s", scene.ids["legacy"], itemID)
+			}
+		},
+		expectSameTitle("legacy", "films", keyB),
+		expectVersionsOf("legacy", 2),
+		expectPlace(profileID, "legacy", 42000),
+		expectNoLine(conflictLine),
+
+		// Adding different IDs in one scan separates distinct versions cleanly.
+		rename("films", keyA, taggedA),
+		rename("films", keyB, taggedB),
+		scanNow(),
+		remember("second", "films", taggedB),
+		expectSameTitle("legacy", "films", taggedA),
+		expectNotSameTitle("legacy", "films", taggedB),
+		expectPlace(profileID, "legacy", 42000),
+		expectTitles(
+			film("Legacy Film", 2001, "", "101", ""),
+			film("Legacy Film", 2001, "", "202", ""),
+		),
+		expectLines("Split "+taggedB+" in location films from title {legacy}: it now reads as title {second}."),
+		expectNoLine(conflictLine),
+		expectNoLine(lookAlikeLine),
+
+		// Subsequent scan stays stable with two separate titles and no conflict.
+		scanNow(),
+		expectSameTitle("legacy", "films", taggedA),
+		expectSameTitle("second", "films", taggedB),
+		expectNoLine(conflictLine),
+		expectNoLine(lookAlikeLine),
+	)
+}
+
+// TestConflictingIDsInsideOwnFolderAndUnseparableCases covers splitting two
+// files combined via their own film folder, splitting three versions with one
+// untagged, and reporting unseparable conflicts (identical bytes or held file).
+func TestConflictingIDsInsideOwnFolderAndUnseparableCases(t *testing.T) {
+	t.Run("own film folder separates cleanly on different imdb IDs", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		const (
+			keyA    = "Folder Split (2001)/Folder Split (2001).mkv"
+			keyB    = "Folder Split (2001)/Folder.Split.2001.720p.mkv"
+			taggedA = "Folder Split (2001)/Folder Split (2001) [imdbid-tt0000111].mkv"
+			taggedB = "Folder Split (2001)/Folder Split (2001) [imdbid-tt0000222].mkv"
+		)
+		runSteps(t, deploy,
+			put("films", keyA, content("fsplit-a", 4096)),
+			put("films", keyB, content("fsplit-b", 4096)),
+			startWorker(),
+			remember("first", "films", keyA),
+			expectSameTitle("first", "films", keyB),
+			rename("films", keyA, taggedA),
+			rename("films", keyB, taggedB),
+			scanNow(),
+			remember("second", "films", taggedB),
+			expectSameTitle("first", "films", taggedA),
+			expectNotSameTitle("first", "films", taggedB),
+			expectTitles(
+				film("Folder Split", 2001, "", "", "tt0000111"),
+				film("Folder Split", 2001, "", "", "tt0000222"),
+			),
+			expectNoLine(conflictLine),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+
+	t.Run("three versions with first untagged separates the two tagged versions", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		const (
+			keyU = "Three (2001)/Three (2001) a.mkv"
+			keyA = "Three (2001)/Three (2001) b.mkv"
+			keyB = "Three (2001)/Three (2001) c.mkv"
+			tagA = "Three (2001)/Three (2001) b {tmdb-11}.mkv"
+			tagB = "Three (2001)/Three (2001) c {tmdb-22}.mkv"
+		)
+		runSteps(t, deploy,
+			put("films", keyU, content("three-u", 4096)),
+			put("films", keyA, content("three-a", 4096)),
+			put("films", keyB, content("three-b", 4096)),
+			startWorker(),
+			remember("first", "films", keyU),
+			rename("films", keyA, tagA),
+			rename("films", keyB, tagB),
+			scanNow(),
+			expectSameTitle("first", "films", tagA),
+			expectNotSameTitle("first", "films", tagB),
+			expectTitles(
+				film("Three", 2001, "", "11", ""),
+				film("Three", 2001, "", "22", ""),
+			),
+		)
+	})
+
+	t.Run("identical copies given different IDs stay together and report why", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		same := content("same-conflict", 4096)
+		const (
+			keyA = "Same Bytes (2001).mkv"
+			keyB = "Same.Bytes.2001.720p.mkv"
+			tagA = "Same Bytes (2001) {tmdb-301}.mkv"
+			tagB = "Same Bytes (2001) {tmdb-302}.mkv"
+		)
+		runSteps(t, deploy,
+			put("films", keyA, same),
+			put("films", keyB, same),
+			startWorker(),
+			remember("film", "films", keyA),
+			rename("films", keyA, tagA),
+			rename("films", keyB, tagB),
+			scanNow(),
+			expectSameTitle("film", "films", tagA),
+			expectSameTitle("film", "films", tagB),
+			expectLines("Title {film} has files naming different identifiers (tmdb-301, tmdb-302) that were not separated because its files have the same bytes. Give its copies the same identifier, or replace one with a different file so they can be listed separately."),
+		)
+	})
+
+	t.Run("waiting title given different IDs stays together and reports why", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		const (
+			keyA = "Wait Film (2001)/Wait Film (2001).mkv"
+			keyB = "Wait Film (2001)/Wait.Film.2001.720p.mkv"
+			keyC = "Wait Film (2001)/Wait.Film.2001.4K.mkv"
+			tagA = "Wait Film (2001)/Wait Film (2001) {tmdb-401}.mkv"
+			tagB = "Wait Film (2001)/Wait.Film.2001.720p {tmdb-402}.mkv"
+		)
+		runSteps(t, deploy,
+			put("films", keyA, content("wait-a", 4096)),
+			put("films", keyB, content("wait-b", 4096)),
+			put("shelf", keyC, content("wait-a", 4096)),
+			startWorker(),
+			remember("film", "films", keyA),
+			expectSameTitle("film", "films", keyB),
+			// Remove keyC so shelf loses 1 of 1 files; it is awaited while keyA and keyB stay present.
+			remove("shelf", keyC),
+			rename("films", keyA, tagA),
+			rename("films", keyB, tagB),
+			scanNow(),
+			expectSameTitle("film", "films", tagA),
+			expectSameTitle("film", "films", tagB),
+			expectLines("Title {film} has files naming different identifiers (tmdb-401, tmdb-402) that were not separated because a file of it may still be there. Give its copies the same identifier, or replace one with a different file so they can be listed separately."),
+		)
+	})
+}
+
+// TestLookAlikeLineClearsWhenResolved verifies that giving one of two
+// look-alike films a different identifier stops the look-alike report line.
+func TestLookAlikeLineClearsWhenResolved(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	runSteps(t, deploy,
+		put("films", "Clear Film (2001).mkv", content("clear-a", 4096)),
+		put("films", "Clear.Film.2001.720p.mkv", content("clear-b", 4096)),
+		startWorker(),
+		expectLinePattern(lookAlikeLine),
+		rename("films", "Clear Film (2001).mkv", "Clear Film (2001) {tmdb-501}.mkv"),
+		rename("films", "Clear.Film.2001.720p.mkv", "Clear Film (2001) {tmdb-502}.mkv"),
+		scanNow(),
+		expectNoLine(lookAlikeLine),
+	)
+}

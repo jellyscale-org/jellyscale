@@ -9,11 +9,20 @@ import (
 // never join: a scan partway through a renumbering would join two different
 // ones for good.
 
-// filmPartners are the films one may be joined with: of its label, both with a
-// year, naming no different identifier, and of its name or one of its
-// identifiers.
+// sharesIdentifier says that two titles share at least one non-empty identifier.
+func sharesIdentifier(first, second *title) bool {
+	return first.TMDB != "" && first.TMDB == second.TMDB || first.IMDb != "" && first.IMDb == second.IMDb
+}
+
+// filmPartners are the films one may be joined with: of its label, naming no
+// different identifier, and either sharing an identifier or sharing a present
+// file in the film's own folder (both with a year). Name and year alone never
+// join two present films.
 func (known *catalogue) filmPartners(film *title) []*title {
-	entries := []string{film.NameKey}
+	var entries []string
+	if film.Year != 0 {
+		entries = append(entries, film.NameKey)
+	}
 	if film.TMDB != "" {
 		entries = append(entries, identifierEntry(kindFilm, "tmdb", film.TMDB))
 	}
@@ -21,7 +30,13 @@ func (known *catalogue) filmPartners(film *title) []*title {
 		entries = append(entries, identifierEntry(kindFilm, "imdb", film.IMDb))
 	}
 	return slices.DeleteFunc(known.index.find(entries...), func(other *title) bool {
-		return other == film || other.Label != film.Label || film.Year == 0 || other.Year == 0 || !titlesAgree(film, other)
+		if other == film || other.Label != film.Label || !titlesAgree(film, other) {
+			return true
+		}
+		if sharesIdentifier(film, other) {
+			return false
+		}
+		return film.Year == 0 || other.Year == 0 || other.NameKey != film.NameKey || !known.shareOwnFilmFolder(film, other)
 	})
 }
 

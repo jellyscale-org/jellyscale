@@ -88,7 +88,7 @@ MP4 chapter names are read by jellyscale rather than by the media tool. They hav
 
 **Give every film a year.** Without one a film is listed by its name alone, and is never matched or joined by name.
 
-Several files with the same name and year, or the same identifier, are one film with several versions. Files that name different identifiers are never one film. Two different films with the same name and year, neither naming an identifier, are taken for one: give each an identifier.
+Several files with the same identifier, or kept together in the film's own folder (named after the film with its year, such as `Example Film (2001)/`), are one film with several versions. Name and year alone never combine two files that are both present, whether they are in separate folders or in one shared folder (such as the location's root or a genre folder), including after a rename or year correction. Files that name different identifiers are never one film. Two listed films that share a name and year without disagreeing identifiers both stay listed and playable, and every scan report notes that they look alike; give each an identifier if they are different films, or give them the same identifier or keep them in the film's own folder if they are copies of one film.
 
 A folder that has named a film, such as `movie.mkv` alone in it, goes on naming that file whatever you add beside it. Two cases read `movie` instead: a first scan that finds another video beside it, and renaming the folder while it holds a second video. A film renamed that way keeps its history. Name the file after the film to give it its name for good.
 
@@ -161,11 +161,13 @@ The 150 days bind what the made location keeps and what the server answers, not 
 
 A file moved or renamed, between disk and object storage too, keeps its history when its content is unchanged. So does one copied first and removed later. A new location must be declared before the scan.
 
-A re-encoded or replaced file is recognised only by its identifier, or its name **with a year**. Two nearly identical copies of one film may be taken for one file. When the server isn't sure, it lists the file as a new title and says so in the report.
+A re-encoded or replaced file is recognised only by its identifier, or its name **with a year** when it replaces the file at the same path or when only one title has that name and year and every file of it is confirmed gone (not in an unreachable, unreadable or held location). Two nearly identical copies of one film may be taken for one file. When the server isn't sure, it lists the file as a new title and says so in the report.
 
 ## What you can't undo
 
-**Joins are for good.** Two films, or two shows, that come to have the same name and year, or one identifier, become one. Renaming back does not separate them. Check the report: it names each join. Removing the cut or part word from a name joins that file into the film. When swapping or chaining the names of two films, finish before you ask for a scan, and don't start a worker meanwhile.
+**Joins are for good.** Two films that come to have the same identifier, or are kept together in the film's own folder, become one. Two shows that come to have the same name and year, or one identifier, become one. Renaming back does not separate them. Check the report: it names each join. Removing the cut or part word from a name joins that file into the film only when they share an identifier or are kept together in the film's own folder. When swapping or chaining the names of two films, finish before you ask for a scan, and don't start a worker meanwhile.
+
+If two versions already combined under one film (different files, such as from before an upgrade) are given different identifiers in one scan, the scan separates them: the older version keeps the film's identity and history, the other becomes its own title, and the report names the split. If they have identical bytes or a file of the film may still be there, they are not separated and every report says why: give the copies the same identifier, or replace one with a different file so they can be listed separately.
 
 A film or show that could be joined with two that name different identifiers is joined with neither, and every report says so until you give its files the right identifier.
 

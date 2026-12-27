@@ -207,7 +207,7 @@ func (known *catalogue) splitVersions(owner *title) {
 		var target *title
 		switch {
 		case owner.Kind == kindFilm:
-			target = known.filmFor(from.file)
+			target = known.filmForExcluding(from.file, owner)
 		case episodes[from.ReadKey] != nil:
 			target = episodes[from.ReadKey]
 		default:

@@ -16,6 +16,7 @@ func (known *catalogue) follow(confirmed []string) losses {
 	known.followShows()
 	known.joinAll(kindShow, known.showPartners)
 	known.followTitles()
+	known.splitConflictingFilms()
 	known.assign()
 	known.adoptIdentifiers()
 	known.joinAll(kindFilm, known.filmPartners)

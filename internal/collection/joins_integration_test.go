@@ -17,23 +17,23 @@ func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
 	runSteps(t, deploy,
-		put("films", "Join Film (2001).mkv", content("join-old", 4096)),
+		put("films", "Join Film (2001) {tmdb-55}.mkv", content("join-old", 4096)),
 		startWorker(),
-		remember("old", "films", "Join Film (2001).mkv"),
-		put("films", "Joinfilm (2001) {tmdb-55}.mkv", content("join-new", 4096)),
+		remember("old", "films", "Join Film (2001) {tmdb-55}.mkv"),
+		put("films", "Joinfilm (2001).mkv", content("join-new", 4096)),
 		scanNow(),
-		remember("new", "films", "Joinfilm (2001) {tmdb-55}.mkv"),
-		rename("films", "Joinfilm (2001) {tmdb-55}.mkv", "Join Film (2001) {tmdb-55}.mkv"),
+		remember("new", "films", "Joinfilm (2001).mkv"),
+		rename("films", "Joinfilm (2001).mkv", "Joinfilm (2001) {tmdb-55}.mkv"),
 		scanNow(),
 		expectLines("Titles {old} and {new} are one film: {new} is joined into {old}."),
 		expectMerged("new", "old"),
 		expectFilmNames("Join Film|2001|"),
-		expectSameTitle("old", "films", "Join Film (2001) {tmdb-55}.mkv"),
-		rename("films", "Join Film (2001) {tmdb-55}.mkv", "Joinfilm (2001) {tmdb-55}.mkv"),
+		expectSameTitle("old", "films", "Joinfilm (2001) {tmdb-55}.mkv"),
+		rename("films", "Joinfilm (2001) {tmdb-55}.mkv", "Joinfilm (2001).mkv"),
 		scanNow(),
 		expectMerged("new", "old"),
 		expectFilmNames("Join Film|2001|"),
-		expectSameTitle("old", "films", "Joinfilm (2001) {tmdb-55}.mkv"),
+		expectSameTitle("old", "films", "Joinfilm (2001).mkv"),
 	)
 }
 
@@ -85,17 +85,17 @@ func TestARenamedCutOrPartThatLosesItsLabelJoinsItsFilm(t *testing.T) {
 	rows := []struct {
 		name, label, unlabelled string
 	}{
-		{"cut", "M6 Film (2001) - Director's Cut.mkv", "M6 Film (2001).720p.mkv"},
-		{"part", "M6 Film (2001) - Part 2.mkv", "M6 Film (2001).1080p.mkv"},
+		{"cut", "M6 Film (2001)/M6 Film (2001) - Director's Cut.mkv", "M6 Film (2001)/M6 Film (2001).720p.mkv"},
+		{"part", "M6 Film (2001)/M6 Film (2001) - Part 2.mkv", "M6 Film (2001)/M6 Film (2001).1080p.mkv"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			deploy := newRig(t)
 			deploy.disk("films")
 			runSteps(t, deploy,
-				put("films", "M6 Film (2001).mkv", content("m6-film", 4096)),
+				put("films", "M6 Film (2001)/M6 Film (2001).mkv", content("m6-film", 4096)),
 				startWorker(),
-				remember("film", "films", "M6 Film (2001).mkv"),
+				remember("film", "films", "M6 Film (2001)/M6 Film (2001).mkv"),
 				put("films", row.label, content("m6-label", 4096)),
 				scanNow(),
 				remember("label", "films", row.label),
