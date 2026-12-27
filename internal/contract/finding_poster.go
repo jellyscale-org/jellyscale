@@ -19,14 +19,14 @@ import (
 )
 
 func init() {
-	registerIn("finding.json", "getPoster", (*Server).getPoster)
 	registerIn("finding.json", "getPicture", (*Server).getPicture)
 }
 
-// wideKind and stillKind are the kinds of picture getPicture sends.
+// posterKind, wideKind and stillKind are the kinds of picture getPicture sends.
 const (
-	wideKind  = "wide"
-	stillKind = "still"
+	posterKind = "poster"
+	wideKind   = "wide"
+	stillKind  = "still"
 )
 
 // The bounds on the posters and wide pictures one stream replica sends, counted
@@ -74,16 +74,13 @@ func NewPosterLimits(sends int, wait time.Duration) *PosterLimits {
 	}
 }
 
-// getPoster sends a title's poster as stored. It reads no sign-in.
-func (server *Server) getPoster(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	server.sendPicture(writer, request, "getPoster", params, finding.Poster)
-}
-
-// getPicture sends a title's picture of the kind named, as getPoster sends its
-// poster.
+// getPicture sends a title's picture of the kind named (poster, wide or still).
+// It reads no sign-in.
 func (server *Server) getPicture(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var lookup pictureLookup
 	switch params["kind"] {
+	case posterKind:
+		lookup = finding.Poster
 	case wideKind:
 		lookup = finding.Wide
 	case stillKind:

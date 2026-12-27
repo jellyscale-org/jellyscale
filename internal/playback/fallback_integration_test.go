@@ -67,7 +67,7 @@ func TestAStreamWhoseIndexProvesWrongGoesOnInTheSameCodec(t *testing.T) {
 		}
 		device := with(mp4Browser(), "video", video)
 		if strings.HasSuffix(file, ".mp4") {
-			device = with(device, "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
+			device = with(device, "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}})
 		}
 		return device
 	}

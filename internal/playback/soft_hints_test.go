@@ -43,10 +43,11 @@ func softFixture() (Request, candidate) {
 			},
 		}}
 	device := Device{
-		Delivery: []string{"file"},
-		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
-		Video:    []VideoCapability{{Codec: "h264", MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
-		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Delivery:  []string{"file"},
+		File:      FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mkv": {"subrip"}}},
+		Video:     []VideoCapability{{Codec: "h264", MaxLevel: 52, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}},
 	}
 	request := Request{TitleID: "title", Versions: []collection.Version{version}, Device: device}
 	each := assess(request, version, []collection.Copy{copy})
@@ -277,7 +278,7 @@ func TestASoftHintNeverStartsAConversion(t *testing.T) {
 // subtitle it cannot show can still be offered through WebVTT as a pick is.
 func TestHintsOnADefaultAudioOnlyPlayer(t *testing.T) {
 	request, each := softFixture()
-	request.Device.File.ChoosesAudio, request.Device.File.Subtitles = false, nil
+	request.Device.File.ChoosesAudio, request.Device.File.SubtitlesByContainer = false, nil
 	request.PreferredAudioLanguage = "fra"
 	applyHints(t, request, &each)
 	if each.picks.audio.ID != "" {
@@ -307,7 +308,7 @@ func TestHintSubtitleSkipsUnplayableTextWhenAppRefusesWebVTT(t *testing.T) {
 	copy.Reading.Tracks[1] = media.Track{Index: 2, Kind: "subtitle", Codec: "ass", Text: true}
 	version.Tracks = append(version.Tracks, collection.Track{ID: "list.5", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"})
 	copy.Reading.Tracks = append(copy.Reading.Tracks, media.Track{Index: 6, Kind: "subtitle", Codec: "subrip", Text: true})
-	request.Device.File.Subtitles = []string{"subrip"}
+	request.Device.File.SubtitlesByContainer = map[string][]string{"mkv": {"subrip"}}
 	request.Device.Subtitles = LinkedSubtitles{ExternalBitmap: []string{bitmapCuesPNG}}
 	request.PreferredSubtitleLanguage = "eng"
 	each := assess(request, version, []collection.Copy{copy})
@@ -531,7 +532,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 		each.copy.Reading.Tracks[2].Codec = "hdmv_pgs_subtitle"
 		each.copy.Reading.Tracks[2].Text = false
 		each.copy.Reading.Tracks[2].Image = true
-		request.Device.File.Subtitles = append(request.Device.File.Subtitles, "hdmv_pgs_subtitle")
+		request.Device.File.SubtitlesByContainer["mkv"] = append(request.Device.File.SubtitlesByContainer["mkv"], "hdmv_pgs_subtitle")
 		request.PreferredSubtitleLanguage = "eng-US"
 		softPicks(request, &each)
 		if each.picks.subtitle.ID != "list.2" {
@@ -558,7 +559,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 					each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawText, rawPic}
 					each.bitmap = map[string]int{"list.2": 2}
 				}
-				request.Device.File.Subtitles = []string{"subrip", "hdmv_pgs_subtitle"}
+				request.Device.File.SubtitlesByContainer = map[string][]string{"mkv": {"subrip", "hdmv_pgs_subtitle"}}
 				request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
 				request.PreferredSubtitleLanguage = "eng"
 				if converted {
@@ -614,7 +615,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 			each.version.Tracks = []collection.Track{each.version.Tracks[0], sdhText, fullPic}
 			each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawSDH, rawPic}
 			each.bitmap = map[string]int{"list.2": 2}
-			request.Device.File.Subtitles = []string{"subrip", "hdmv_pgs_subtitle"}
+			request.Device.File.SubtitlesByContainer = map[string][]string{"mkv": {"subrip", "hdmv_pgs_subtitle"}}
 			request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
 			request.PreferredSubtitleLanguage = "eng"
 			if converted {
@@ -637,7 +638,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 			each.version.Tracks = []collection.Track{each.version.Tracks[0], pic, unreadableText}
 			each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawPic, rawText}
 			each.bitmap = map[string]int{"list.1": 1}
-			request.Device.File.Subtitles = []string{}
+			request.Device.File.SubtitlesByContainer = map[string][]string{}
 			request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
 			request.PreferredSubtitleLanguage = "eng"
 			if converted {
@@ -660,7 +661,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 			each.version.Tracks = []collection.Track{each.version.Tracks[0], pic, text}
 			each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawPic, rawText}
 			each.bitmap = map[string]int{"list.1": 1}
-			request.Device.File.Subtitles = []string{}
+			request.Device.File.SubtitlesByContainer = map[string][]string{}
 			request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}, ExternalBitmap: []string{bitmapCuesPNG}}
 			request.PreferredSubtitleLanguage = "eng"
 			if converted {
@@ -687,7 +688,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 		}
 		each.version.Tracks = []collection.Track{each.version.Tracks[0], derivedTrack}
 		each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], {Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}}
-		request.Device.File.Subtitles = []string{"subrip"}
+		request.Device.File.SubtitlesByContainer = map[string][]string{"mkv": {"subrip"}}
 		request.Device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}}
 		played, _ := defaultAudio(each.version)
 		if track, webVTT, found := preferredSubtitle(request.Device, each.version, each.copy, nil, played.ID, "deu", true); found {
@@ -703,7 +704,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 		rawPGS := media.Track{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}
 		each.version.Tracks = []collection.Track{each.version.Tracks[0], unreadableSRT, pgs}
 		each.copy.Reading.Tracks = []media.Track{each.copy.Reading.Tracks[0], rawSRT, rawPGS}
-		request.Device.File.Subtitles = []string{"subrip", "hdmv_pgs_subtitle"}
+		request.Device.File.SubtitlesByContainer = map[string][]string{"mkv": {"subrip", "hdmv_pgs_subtitle"}}
 		request.PreferredSubtitleLanguage = "eng"
 		softPicks(request, &each)
 		if each.picks.subtitle.ID != "list.2" {
@@ -774,7 +775,7 @@ func TestHintSubtitleRanking(t *testing.T) {
 				each.copy.Reading.Tracks[1].Codec = tc.sub.Codec
 				each.copy.Reading.Tracks[1].Text = false
 				each.copy.Reading.Tracks[1].Image = true
-				request.Device.File.Subtitles = append(request.Device.File.Subtitles, tc.sub.Codec)
+				request.Device.File.SubtitlesByContainer["mkv"] = append(request.Device.File.SubtitlesByContainer["mkv"], tc.sub.Codec)
 			}
 			pick := "list.1"
 			request.SubtitleTrackID = &pick

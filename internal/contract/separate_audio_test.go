@@ -17,34 +17,10 @@ import (
 )
 
 // The separate video and audio surface is additive in v1: every new request
-// and response field is optional, identity advertises device.hls.separateAudio
-// and reportPlayback's audioTrackId, and TrackDelivery keeps existing entries
+// and response field is optional, and TrackDelivery keeps existing entries
 // valid for apps that do not opt in.
 func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	server := readyServer(t)
-
-	idRec := httptest.NewRecorder()
-	server.ServeHTTP(idRec, httptest.NewRequest(http.MethodGet, "/api", nil))
-	if idRec.Code != http.StatusOK {
-		t.Fatalf("identity: status %d, body %q", idRec.Code, idRec.Body.String())
-	}
-	var identity struct {
-		Versions []struct {
-			OptionalFields map[string][]string `json:"optionalFields"`
-		} `json:"versions"`
-	}
-	if err := json.Unmarshal(idRec.Body.Bytes(), &identity); err != nil {
-		t.Fatal(err)
-	}
-	if len(identity.Versions) != 1 {
-		t.Fatalf("identity lists %d versions, want 1", len(identity.Versions))
-	}
-	if fields := identity.Versions[0].OptionalFields["startPlayback"]; !slices.Contains(fields, "device.hls.separateAudio") {
-		t.Errorf("startPlayback optionalFields = %v, want device.hls.separateAudio", fields)
-	}
-	if fields := identity.Versions[0].OptionalFields["reportPlayback"]; !slices.Contains(fields, "hlsRenditionId") || slices.Contains(fields, "audioTrackId") {
-		t.Errorf("reportPlayback optionalFields = %v, want [hlsRenditionId]", fields)
-	}
 
 	docRec := httptest.NewRecorder()
 	server.ServeHTTP(docRec, httptest.NewRequest(http.MethodGet, "/api/v1/contract", nil))

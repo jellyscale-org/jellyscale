@@ -44,7 +44,7 @@ func formats(each ...string) []map[string]any {
 // silentBrowser plays H.264 in MKV and MP4. It plays as a file the sounds in
 // file, and over HLS those in hls, or those in file when hls is nil.
 func silentBrowser(file, hls []map[string]any) map[string]any {
-	device := with(mp4Browser(), "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": false, "subtitles": []string{}})
+	device := with(mp4Browser(), "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}})
 	device = with(device, "audio", file)
 	if hls != nil {
 		device = with(device, "hls", map[string]any{"audio": hls})
@@ -152,27 +152,6 @@ func (deploy *rig) wantReplay(what string, got replay, want expected) {
 	}
 }
 
-// wantIdentityOffers fails unless identity names each field among the optional
-// fields of startPlayback, as an app checks before it sends one.
-func (deploy *rig) wantIdentityOffers(fields ...string) {
-	deploy.t.Helper()
-	var identity struct {
-		Versions []struct {
-			OptionalFields map[string][]string `json:"optionalFields"`
-		} `json:"versions"`
-	}
-	deploy.decode(deploy.send(http.MethodGet, "/api", "", nil), http.StatusOK, &identity)
-	if len(identity.Versions) == 0 {
-		deploy.t.Fatal("identity names no version")
-	}
-	offered := identity.Versions[0].OptionalFields["startPlayback"]
-	for _, field := range fields {
-		if !slices.Contains(offered, field) {
-			deploy.t.Errorf("identity offers %v for startPlayback, want %s", offered, field)
-		}
-	}
-}
-
 // An app that reports a track whose sound never started, and drops the format
 // from what it declares, is sent the next declared format on each replay: the
 // file's own sound as a file, copied over HLS, then converted to E-AC-3, AC-3,
@@ -185,7 +164,6 @@ func TestReplayAfterSilentSoundMovesDownTheDeclaredFormats(t *testing.T) {
 	film := deploy.onlyVersion(titleID)
 	track := soundTracks(t, film)[0]
 	silent := []map[string]any{soundReport(film.ID, track)}
-	deploy.wantIdentityOffers("device.cannotPlay.picture", "device.cannotPlay.reason")
 
 	type step struct {
 		name     string

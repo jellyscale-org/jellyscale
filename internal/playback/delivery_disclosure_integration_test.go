@@ -469,9 +469,8 @@ func TestDeliveryRevisionIncrementsAndEnforcesOwnershipAndEnd(t *testing.T) {
 			HDR: "hdr10-plus", Shown: "sdr", RangePreservation: "range-conversion",
 			FilmCodec: "hevc", FilmWidth: 3840, FilmHeight: 2160,
 		},
-		Sound:     playbacks.HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2},
-		Container: playbacks.HowPart{Sent: "converted"},
-		Why:       []string{"container-not-played", "fallback-re-encoded", "fewer-lines", "standard-range"},
+		Sound: playbacks.HowSound{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "aac", FilmChannels: 2},
+		Why:   []string{"container-not-played", "fallback-re-encoded", "fewer-lines", "standard-range"},
 	}
 	secondRaw, err := json.Marshal(secondHow)
 	if err != nil {

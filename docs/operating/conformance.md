@@ -1,6 +1,6 @@
 # Conformance suite
 
-One command a client developer points at a jellyscale server. It reads the server's live contract at the version the target's identity publishes (`GET /api/{version}/contract`) at run time — reasons, actions, per-operation refusals, optional fields and operation shapes all come from that document, never from a copied list — then exercises six flows and writes a report.
+One command a client developer points at a jellyscale server. It reads the server's live contract at the version the target's identity publishes (`GET /api/{version}/contract`) at run time — reasons, actions, per-operation refusals and operation shapes all come from that document, never from a copied list — then exercises six flows and writes a report.
 
 **This suite is an oracle for comparing a client by hand, not a certificate.** It says what a server did when the suite's own client walked the flows; it certifies no client, and it runs no client driver. Point your client at the same server, walk the same steps, and compare.
 
@@ -52,7 +52,7 @@ A server whose contract drifted from what the suite calls — a renamed operatio
 go run ./tools/conformance docs --target http://localhost:8420 --out docs/client-contract.md
 ```
 
-regenerates [../client-contract.md](../client-contract.md) — every reason, action and operation with its refusals and optional fields — from a server's live contract. Never edit that page by hand; a test regenerates it from the joined contract and fails when the committed page differs.
+regenerates [../client-contract.md](../client-contract.md) — every reason, action and operation with its refusals — from a server's live contract. Never edit that page by hand; a test regenerates it from the joined contract and fails when the committed page differs.
 
 ## Sign-in approval, unattended
 

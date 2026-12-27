@@ -213,7 +213,7 @@ func TestPreviewAndPlayAgreeWhateverSubtitleIsPickedAndForcedTracksAreNotBurned(
 	}
 
 	showsText := phone()
-	showsNoText := with(showsText, "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": []string{}})
+	showsNoText := with(showsText, "file", map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}})
 	for _, c := range []struct {
 		name         string
 		device       map[string]any

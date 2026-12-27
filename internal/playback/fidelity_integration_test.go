@@ -68,6 +68,8 @@ func hdr4KClient() Device {
 		renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 	)
 	device.File.Containers = []string{"mp4"}
+	device.File.SubtitlesByContainer = map[string][]string{"mp4": {"subrip"}}
+	device.Subtitles = LinkedSubtitles{ExternalText: []string{"webvtt"}}
 	return device
 }
 
@@ -492,7 +494,7 @@ func TestAutomaticUpgradePreservesPreferredLanguage(t *testing.T) {
 	service.WorkerAlive = func(context.Context) (bool, error) { return true, nil }
 	who := seedViewer(t, pool)
 	device := hdr4KClient()
-	device.File.Subtitles = []string{"subrip"}
+	device.File.SubtitlesByContainer = map[string][]string{"mp4": {"subrip"}}
 
 	t.Run("audio hint kept on untouched copy", func(t *testing.T) {
 		started, err := service.Start(ctx, who, Request{
@@ -765,7 +767,7 @@ func TestWebVTTHintedSubtitleWithoutWorkerStartsWithoutRefusing(t *testing.T) {
 	jpnSub := media.Track{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "jpn"}
 	title, versions := seedFilm(t, pool, seededPicture, stereo, jpnSub)
 	device := mp4Browser()
-	device.File.Subtitles = []string{} // force WebVTT for subtitle
+	device.File.SubtitlesByContainer = map[string][]string{} // force WebVTT for subtitle
 	service := explainService(pool)
 	service.WorkerAlive = func(context.Context) (bool, error) { return false, nil }
 	who := seedViewer(t, pool)

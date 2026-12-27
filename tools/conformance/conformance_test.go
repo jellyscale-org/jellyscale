@@ -67,7 +67,7 @@ func fakeContract(t *testing.T) map[string]any {
 				"properties": map[string]any{"titleId": map[string]any{"type": "string"}, "device": map[string]any{"$ref": "#/components/schemas/DeviceStatement"}, "startMs": map[string]any{"type": "integer"}},
 			},
 			"DeviceStatement": map[string]any{
-				"properties": map[string]any{"delivery": map[string]any{}, "file": map[string]any{}, "video": map[string]any{}, "audio": map[string]any{}},
+				"properties": map[string]any{"delivery": map[string]any{}, "file": map[string]any{}, "video": map[string]any{}, "audio": map[string]any{}, "subtitles": map[string]any{}},
 			},
 		}},
 	}

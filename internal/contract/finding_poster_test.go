@@ -34,8 +34,8 @@ func servePicture(t *testing.T, files store.Store, picture collection.PictureFil
 	}
 	lookup := func(context.Context, *pgxpool.Pool, string) (collection.PictureFile, error) { return picture, nil }
 	answer := httptest.NewRecorder()
-	server.sendPicture(answer, httptest.NewRequest(http.MethodGet, "/", nil), "getPoster",
-		map[string]string{"titleId": "title", "pictureVersion": picture.Digest()}, lookup)
+	server.sendPicture(answer, httptest.NewRequest(http.MethodGet, "/", nil), "getPicture",
+		map[string]string{"titleId": "title", "kind": "poster", "pictureVersion": picture.Digest()}, lookup)
 	return answer
 }
 

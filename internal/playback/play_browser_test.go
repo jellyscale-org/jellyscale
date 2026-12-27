@@ -209,7 +209,7 @@ function statement() {
     interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] });
   return {
     delivery: ["file"],
-    file: { containers, choosesAudio: false, subtitles: [] },
+    file: { containers, choosesAudio: false, subtitlesByContainer: {} },
     video: [plays("av01.0.05M.08") && picture("av1", ["main"], 31), plays("avc1.640028") && picture("h264", ["constrained-baseline", "baseline", "main", "high"], 52)].filter(Boolean),
     audio: [plays("opus") && { codec: "opus", maxChannels: 2 }, plays("mp4a.40.2") && { codec: "aac", maxChannels: 2 }].filter(Boolean),
   };

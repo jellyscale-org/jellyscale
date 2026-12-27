@@ -29,10 +29,11 @@ var (
 // MP4 file or over HLS, and only a file's default sound.
 func mp4Browser() map[string]any {
 	return map[string]any{
-		"delivery": []string{"file", "hls"},
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitles": []string{}},
-		"video":    phone()["video"],
-		"audio":    []map[string]any{{"codec": "aac", "maxChannels": 2}},
+		"delivery":  []string{"file", "hls"},
+		"file":      map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
+		"subtitles": map[string]any{"externalText": []string{"webvtt"}},
+		"video":     phone()["video"],
+		"audio":     []map[string]any{{"codec": "aac", "maxChannels": 2}},
 	}
 }
 

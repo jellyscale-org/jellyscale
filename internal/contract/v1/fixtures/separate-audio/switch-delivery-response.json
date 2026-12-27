@@ -23,9 +23,6 @@
       "filmCodec": "ac3",
       "filmChannels": 6
     },
-    "container": {
-      "sent": "converted"
-    },
     "why": [
       "picture-not-played",
       "fewer-lines",

@@ -1167,10 +1167,11 @@ func TestExplicitInFileSubtitleWithAudioHintWithoutWorkerDirectPlays(t *testing.
 		}
 	}
 	device := Device{
-		Delivery: []string{"file", "hls"},
-		File:     FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
-		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
-		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Delivery:  []string{"file", "hls"},
+		File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mp4": {"subrip"}}},
+		Video:     []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:     []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		Subtitles: LinkedSubtitles{ExternalText: []string{"webvtt"}},
 	}
 	service := explainService(pool)
 	service.WorkerAlive = func(context.Context) (bool, error) { return false, nil }

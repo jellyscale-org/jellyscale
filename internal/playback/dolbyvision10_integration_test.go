@@ -46,7 +46,7 @@ func av1Player(delivery, ranges []string, profiles []int, reencode bool) map[str
 	}
 	return map[string]any{
 		"delivery": delivery,
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitles": []string{}},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
 		"video":    video,
 		"audio":    []map[string]any{{"codec": "aac", "maxChannels": 2}},
 	}

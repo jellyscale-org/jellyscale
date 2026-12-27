@@ -87,21 +87,10 @@ async function startTrip(kind, pageKey, extra) {
 // proof is the proof a sign-in from the TV's code carried, kept in page memory only.
 let proof = "";
 
-async function serverProvesOnSignIn() {
-  const response = await fetch("/api");
-  const identity = await response.json().catch(() => ({}));
-  const version = (identity.versions || []).find((entry) => entry.version === "v1") || {};
-  return ((version.optionalFields || {}).webSignIn || []).includes("proveFor");
-}
-
 async function startSignIn() {
   const pageKey = randomBase64url(32);
   sessionStorage.setItem("pendingPageKey", pageKey);
-  if (await serverProvesOnSignIn()) {
-    await startTrip("proving", pageKey, { proveFor: code });
-    return;
-  }
-  await startTrip("sign-in", pageKey, {});
+  await startTrip("proving", pageKey, { proveFor: code });
 }
 
 async function startProof() {

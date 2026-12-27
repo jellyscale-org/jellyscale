@@ -40,7 +40,7 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 		"delivery":"hls","mimeType":"application/vnd.apple.mpegurl",
 		"how":{"as":"converted","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
 			"sound":{"sent":"converted","codec":"aac","channels":2,"filmCodec":"ac3","filmChannels":6},
-			"container":{"sent":"converted"},"why":["container-not-played","sound-not-played","fewer-channels"]},
+			"why":["container-not-played","sound-not-played","fewer-channels"]},
 		"renditionId":"original",
 		"audio":[{"trackId":"`+sound+`","delivery":"in-stream","fileOrder":null,"reason":null}],
 		"subtitles":[],"reportEveryMs":10000,"endsAfterSilenceMs":120000}`)
@@ -60,7 +60,7 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 	same(t, "a film whose sound the device plays", soft.How, `{"as":"converted",
 		"picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
 		"sound":{"sent":"as-it-is","codec":"aac","channels":2,"filmCodec":"aac","filmChannels":2},
-		"container":{"sent":"converted"},"why":["container-not-played"]}`)
+		"why":["container-not-played"]}`)
 
 	plain := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Plain Tide"), "device": mp4Browser()})
 	if !mp4Link.MatchString(plain.Link) {
@@ -170,12 +170,12 @@ func TestFirefoxGetsTheMP4sItMisreadsAsAStreamOfTheirOwnPicture(t *testing.T) {
 		var got struct {
 			Delivery string `json:"delivery"`
 			How      struct {
-				Container map[string]any `json:"container"`
-				Why       []string       `json:"why"`
+				As  string   `json:"as"`
+				Why []string `json:"why"`
 			} `json:"how"`
 		}
 		deploy.decode(deploy.playAs(firefox, map[string]any{"titleId": titleID, "device": mp4Browser()}), http.StatusCreated, &got)
-		if got.Delivery != "hls" || asJSON(t, got.How.Why) != `["player-misreads-file"]` || got.How.Container["sent"] != "converted" {
+		if got.Delivery != "hls" || asJSON(t, got.How.Why) != `["player-misreads-file"]` || got.How.As != "converted" {
 			t.Errorf("%s in Firefox: %+v, want a stream, its file repackaged because the player misreads it", name, got)
 		}
 		noHLS := with(mp4Browser(), "delivery", []string{"file"})

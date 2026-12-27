@@ -57,6 +57,7 @@ func readStoredPlan(t *testing.T, pool *pgxpool.Pool, playbackID string) playbac
 func hlsStreamMoveDevice(codecs ...map[string]any) map[string]any {
 	d := hlsHDRDevice(codecs...)
 	d["hls"] = map[string]any{"streamMove": true}
+	d["subtitles"] = map[string]any{"externalText": []string{"webvtt"}}
 	return d
 }
 
@@ -799,11 +800,13 @@ func TestInFlightSegmentRequestOnRetiredStreamReturns409(t *testing.T) {
 func TestCachedSubtitlesSurviveStreamMoveOnWorkerLoss(t *testing.T) {
 	film := hdrWithEnglishSRT(t)
 	cases := []struct {
-		name     string
-		explicit bool
+		name               string
+		explicit           bool
+		stripStoredSubCaps bool
 	}{
 		{name: "preferred language subtitle", explicit: false},
 		{name: "explicit subtitle track pick", explicit: true},
+		{name: "pre-upgrade stored plan without device.subtitles keeps WebVTT on move", explicit: true, stripStoredSubCaps: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -870,6 +873,10 @@ func TestCachedSubtitlesSurviveStreamMoveOnWorkerLoss(t *testing.T) {
 			plan := readStoredPlan(t, pool, playing.ID)
 			if plan.WebVTT == nil {
 				t.Fatal("expected plan.WebVTT to be set before move")
+			}
+			if tc.stripStoredSubCaps {
+				// Simulate a playback started before device.subtitles became explicit.
+				deploy.sql(`UPDATE playbacks SET plan = plan #- '{escalation,device,subtitles}' WHERE id = $1::uuid`, playing.ID)
 			}
 			initialHash := plan.Streams["p"].Hash
 			seedReadySDRPreparedForVersion(t, pool, deploy, titleID, version.ID, plan)

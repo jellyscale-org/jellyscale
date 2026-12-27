@@ -24,10 +24,10 @@ import (
 )
 
 const (
-	browserStatement = `{"delivery":["file","hls"],"file":{"containers":["mp4"],"choosesAudio":true,"subtitles":[]},
+	browserStatement = `{"delivery":["file","hls"],"file":{"containers":["mp4"],"choosesAudio":true,"subtitlesByContainer":{}},
 		"video":[{"codec":"h264","profiles":["high"],"maxLevel":52,"maxWidth":1920,"maxHeight":1080,"maxFrameRate":60,"ranges":["sdr"]}],
 		"audio":[{"codec":"aac","maxChannels":2}]}`
-	tvStatement = `{"delivery":["file","hls"],"file":{"containers":["mp4"],"choosesAudio":true,"subtitles":[]},
+	tvStatement = `{"delivery":["file","hls"],"file":{"containers":["mp4"],"choosesAudio":true,"subtitlesByContainer":{}},
 		"video":[{"codec":"h264","profiles":["high"],"maxLevel":52,"maxWidth":1920,"maxHeight":1080,"maxFrameRate":60,"ranges":["sdr"]}],
 		"audio":[{"codec":"dts","maxChannels":8}]}`
 )

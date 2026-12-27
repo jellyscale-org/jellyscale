@@ -328,8 +328,8 @@ type candidate struct {
 	unhintedAudio *audioQuality
 	// bitmap is the picture subtitles the app is given as cues, by id to their stream in the copy.
 	bitmap map[string]int
-	// refusesWebVTT says the app listed what it draws from links and left WebVTT out.
-	refusesWebVTT bool
+	// drawsWebVTT says the app explicitly declared WebVTT support in device.subtitles.externalText.
+	drawsWebVTT bool
 	// capReason is why the film's own picture was not sent under the viewer's cap, when it was not.
 	capReason string
 	// inputs is what Making counted when it refused as machines-too-slow, for the failure record.
@@ -756,7 +756,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		}
 		return each
 	}
-	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()
+	each.bitmap, each.drawsWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.drawsWebVTT()
 	if request.RenditionID != nil {
 		return each
 	}

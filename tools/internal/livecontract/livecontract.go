@@ -2,7 +2,7 @@
 // tools can work from what the deployment serves rather than a copied list.
 // One Read makes one request and returns every part a tool needs: reasons with
 // their status, actions and meanings, the actions themselves, and each
-// operation's path, refusals, optional fields and request schema. More
+// operation's path, refusals and request schema. More
 // operation fields can be added to Operation as tools need them.
 package livecontract
 
@@ -41,15 +41,14 @@ type Reason struct {
 }
 
 // Operation is one published operation and what it names: the refusals it
-// can refuse with, who may call it, its optional request fields, and its
-// request schema (kept for RequestFields and FieldSchema).
+// can refuse with, who may call it, and its request schema (kept for
+// RequestFields and FieldSchema).
 type Operation struct {
-	ID             string   `json:"operationId"`
-	Path           string   `json:"-"`
-	Method         string   `json:"-"`
-	Refusals       []string `json:"x-refusals"`
-	WhoMayCall     string   `json:"x-who-may-call"`
-	OptionalFields []string `json:"x-optional-fields"`
+	ID         string   `json:"operationId"`
+	Path       string   `json:"-"`
+	Method     string   `json:"-"`
+	Refusals   []string `json:"x-refusals"`
+	WhoMayCall string   `json:"x-who-may-call"`
 
 	requestSchema any
 }

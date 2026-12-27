@@ -19,9 +19,9 @@ export default async function postersLoad({ config, page, passkeys, control, pre
   assertEqual(seen.shows, 200, "the shows list");
   assertEqual(seen.details, 200, "the film's details");
   assertEqual(seen.withoutKey, 401, "the films list without the page key");
-  const link = /^\/api\/stream\/v1\/pictures\/[0-9a-f-]{36}\/[A-Za-z0-9_-]{43}$/;
-  assert(link.test(seen.filmPoster), `the film's poster link ${seen.filmPoster} is not a path naming the title and a digest`);
-  assert(link.test(seen.showPoster), `the show's poster link ${seen.showPoster} is not a path naming the title and a digest`);
+  const link = /^\/api\/stream\/v1\/pictures\/[0-9a-f-]{36}\/poster\/[A-Za-z0-9_-]{43}$/;
+  assert(link.test(seen.filmPoster), `the film's poster link ${seen.filmPoster} is not a path naming the title, poster kind, and a digest`);
+  assert(link.test(seen.showPoster), `the show's poster link ${seen.showPoster} is not a path naming the title, poster kind, and a digest`);
   assertEqual(seen.detailsPoster, seen.filmPoster, "the poster the film's details give");
   const failed = seen.widths.filter((width) => width !== 20).length;
   assertEqual(failed, 0, `posters of ${seen.widths.length} that did not load whole`);

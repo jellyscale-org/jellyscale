@@ -24,15 +24,15 @@ func TestStreamMoveContractAnd409Answer(t *testing.T) {
 	}
 	var idBody struct {
 		Versions []struct {
-			Version        string              `json:"version"`
-			OptionalFields map[string][]string `json:"optionalFields"`
+			Version    string   `json:"version"`
+			Operations []string `json:"operations"`
 		} `json:"versions"`
 	}
 	if err := json.Unmarshal(identity.Body.Bytes(), &idBody); err != nil {
 		t.Fatal(err)
 	}
-	if len(idBody.Versions) == 0 || !slices.Contains(idBody.Versions[0].OptionalFields["startPlayback"], "device.hls.streamMove") {
-		t.Fatalf("identity startPlayback optionalFields = %+v, want device.hls.streamMove", idBody.Versions)
+	if len(idBody.Versions) == 0 || idBody.Versions[0].Version != "v1" {
+		t.Fatalf("identity versions = %+v, want v1", idBody.Versions)
 	}
 
 	rawContract := httptest.NewRecorder()

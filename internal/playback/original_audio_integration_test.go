@@ -381,7 +381,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 	// Default-only player with matching audio and subtitle hints keeps both
 	// Direct Play on the default audio and the honored subtitle track.
 	t.Run("default-only player keeps subtitle hint with matching audio hint", func(t *testing.T) {
-		noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{"subrip"}})
+		noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{"mkv": {"subrip"}, "mp4": {"subrip"}}})
 		noChooser = with(noChooser, "delivery", []string{"file", "hls"})
 		var got origPlayResp
 		deploy.decode(deploy.play(deploy.credential, map[string]any{

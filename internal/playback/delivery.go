@@ -23,11 +23,10 @@ const (
 // How is Play's exact delivered-state schema, shared by Play answers, stored
 // playback delivery state, getPlaybackDelivery, and operator explain output.
 type How struct {
-	As        string     `json:"as"`
-	Picture   HowPicture `json:"picture"`
-	Sound     HowSound   `json:"sound"`
-	Container HowPart    `json:"container"`
-	Why       []string   `json:"why"`
+	As      string     `json:"as"`
+	Picture HowPicture `json:"picture"`
+	Sound   HowSound   `json:"sound"`
+	Why     []string   `json:"why"`
 }
 
 // HowPicture describes the delivered picture in Play's how.picture schema.
@@ -53,11 +52,6 @@ type HowSound struct {
 	FilmChannels int    `json:"filmChannels,omitempty"`
 }
 
-// HowPart describes the delivered container in Play's how.container schema.
-type HowPart struct {
-	Sent string `json:"sent"`
-}
-
 // PlaybackDelivery is the playback's current delivered state and its monotonic
 // delivery revision (0 while delivery still matches Play's original plan).
 type PlaybackDelivery struct {
@@ -76,9 +70,9 @@ type ReportNotice struct {
 
 // HowOf converts a Started Play result into Play's exact How schema.
 func HowOf(started Started) How {
-	as, container := "as-it-is", "as-it-is"
+	as := "as-it-is"
 	if started.Delivery == "hls" {
-		as, container = "converted", "converted"
+		as = "converted"
 	}
 	pictureSent := "as-it-is"
 	if started.Picture.FilmCodec != "" {
@@ -108,8 +102,7 @@ func HowOf(started Started) How {
 			FilmCodec:    sound.FilmCodec,
 			FilmChannels: sound.FilmChannels,
 		},
-		Container: HowPart{Sent: container},
-		Why:       why,
+		Why: why,
 	}
 }
 
@@ -200,11 +193,10 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 
 	return fallbackInfo{
 		how: How{
-			As:        "converted",
-			Picture:   picture,
-			Sound:     sound,
-			Container: HowPart{Sent: "converted"},
-			Why:       why,
+			As:      "converted",
+			Picture: picture,
+			Sound:   sound,
+			Why:     why,
 		},
 		lost: lost,
 	}
@@ -598,9 +590,9 @@ func plannedHowFromRecorded(planRaw []byte) (How, bool) {
 		return How{}, false
 	}
 	d := rec.Explain.Delivery
-	as, container := "as-it-is", "as-it-is"
+	as := "as-it-is"
 	if rec.Delivery == "hls" {
-		as, container = "converted", "converted"
+		as = "converted"
 	}
 	why := slices.Clone(d.Why)
 	if why == nil {
@@ -626,7 +618,6 @@ func plannedHowFromRecorded(planRaw []byte) (How, bool) {
 			Codec:    d.Sound.Codec,
 			Channels: d.Sound.Channels,
 		},
-		Container: HowPart{Sent: container},
-		Why:       why,
+		Why: why,
 	}, true
 }

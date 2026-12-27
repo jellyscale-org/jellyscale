@@ -7,7 +7,7 @@
     "file": {
       "containers": ["mp4"],
       "choosesAudio": true,
-      "subtitles": []
+      "subtitlesByContainer": {}
     },
     "hls": {
       "separateAudio": true

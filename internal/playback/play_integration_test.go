@@ -99,7 +99,7 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 		t.Fatalf("the fixture's film has %d audio and %d subtitle tracks, want 2 and 3", len(audio), len(subtitles))
 	}
 
-	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{"subrip"}})
+	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{"mkv": {"subrip"}}})
 	var got map[string]any
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": browser}), http.StatusCreated, &got)
 	id, _ := got["id"].(string)
@@ -112,7 +112,7 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 	same(t, "the answer", got, `{"titleId":"`+titleID+`","versionId":"`+film.ID+`","chosen":null,
 		"delivery":"file","mimeType":"video/x-matroska","lengthMs":`+asJSON(t, film.LengthMs)+`,"fileStartMs":`+start+`,"startMs":`+start+`,
 		"how":{"as":"as-it-is","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
-			"sound":{"sent":"as-it-is"},"container":{"sent":"as-it-is"},"why":[]},
+			"sound":{"sent":"as-it-is"},"why":[]},
 		"renditionId":"original",
 		"audio":[{"trackId":"`+audio[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
 			{"trackId":"`+audio[1]+`","delivery":"unavailable","fileOrder":1,"reason":"player-plays-default-audio-only"}],
@@ -153,7 +153,7 @@ func TestPlayNeverSendsAsItIsWhatTheDeviceCannotPlay(t *testing.T) {
 		"its default sound failed":   with(phone(), "cannotPlay", []map[string]any{{"versionId": film.ID, "trackId": defaultAudio}}),
 		"it plays no AAC":            with(phone(), "audio", []map[string]any{{"codec": "opus", "maxChannels": 2}}),
 		"it plays no H.264":          with(phone(), "video", phone()["video"].([]map[string]any)[1:]),
-		"it plays no MKV":            with(phone(), "file", map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitles": []string{}}),
+		"it plays no MKV":            with(phone(), "file", map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}}),
 		"it takes no file or stream": with(phone(), "delivery", []string{}),
 	}
 	for name, statement := range cases {

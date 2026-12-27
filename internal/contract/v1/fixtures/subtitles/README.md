@@ -2,16 +2,16 @@
 
 Plain files for building and testing image-subtitle (bitmap cue) delivery in an app before a server serves it. Nothing here needs a running server: serve the files, or read them in tests.
 
-The schema is in `playback.json` (`DeviceStatement.subtitles`, `TrackDelivery`) and the two live operations, `getPlaybackBitmapManifest` and `getPlaybackBitmapWindow`, are in `bitmap.json`. A serving server lists `device.subtitles` among `startPlayback`'s optional fields and serves both operations; an older server lists neither, so no app sends the declaration and every answer is as it was.
+The schema is in `playback.json` (`DeviceStatement.subtitles`, `TrackDelivery`) and the two live operations, `getPlaybackBitmapManifest` and `getPlaybackBitmapWindow`, are in `bitmap.json`.
 
-## The gate
+## Declaration
 
-An app sends `device.subtitles` only when identity lists it, and identity lists it only on a server that also serves the two bitmap operations. `identity-gate-open.json` is what a serving server adds to `GET /api`; a real answer lists every operation and optional field.
+An app declares the external subtitle formats it draws in `device.subtitles`. Omitting `device.subtitles` means the player draws no external subtitles.
 
 What an app that sends it is given:
 
 - `externalText: ["webvtt"]`: a text file beside the film is delivered as WebVTT, at `selected.vtt`.
-- `externalBitmap: ["bitmap-cues-png"]`: a picture subtitle is delivered as `bitmap-cues`, picked or offered, except that on `file` delivery an embedded picture subtitle whose format is listed for the file's container in `device.file.subtitlesByContainer` (or in `device.file.subtitles` when omitted) and not named in `cannotPlay` stays `in-file` with its `fileOrder`. Its `link` is the manifest, `/subtitles/{trackId}/bitmap/manifest.json`; its window packs are at `/subtitles/{trackId}/bitmap/windows/{window}.pack`, beside it under `bitmap/`.
+- `externalBitmap: ["bitmap-cues-png"]`: a picture subtitle is delivered as `bitmap-cues`, picked or offered, except that on `file` delivery an embedded picture subtitle whose format is listed for the file's container in `device.file.subtitlesByContainer` and not named in `cannotPlay` stays `in-file` with its `fileOrder`. Its `link` is the manifest, `/subtitles/{trackId}/bitmap/manifest.json`; its window packs are at `/subtitles/{trackId}/bitmap/windows/{window}.pack`, beside it under `bitmap/`.
 - A format the app does not list is never delivered to it.
 - A track the app has not picked is never `webvtt`: it has no link or, if it is a picture track and the app listed `bitmap-cues-png`, a `bitmap-cues` link as an offer.
 - Nothing here asks the server to burn a subtitle into the picture.
@@ -24,8 +24,6 @@ Reading a manifest or a pack never holds up the start of playback or a seek: sta
 
 | case | the app sends | the answer | the app fetches |
 | --- | --- | --- | --- |
-| `undeclared-text` | no `device.subtitles`; picks a text track | WebVTT at `selected.vtt`; other tracks `unavailable` | `selected.vtt` |
-| `undeclared-none` | no `device.subtitles`; picks nothing | no link at all | nothing |
 | `text-beside-film` | `externalText`; picks the text file beside the film | WebVTT at `selected.vtt` | `selected.vtt` |
 | `picture-pick` | both lists; picks a picture track | `bitmap-cues` with its manifest link, and no link on any other track; `fileStartMs` is 7500 | the manifest, then each cue's window pack (`bitmap/hd`) |
 | `picture-pick-small-tv` | the same | the same, resuming at the start of the third window | the same (`bitmap/tv-small-memory`) |
@@ -34,7 +32,7 @@ Reading a manifest or a pack never holds up the start of playback or a seek: sta
 
 An offer is a link on a track the viewer has not picked, to switch to it without a new Play. It changes only which subtitle the app draws, over an unchanged stream; an app fetches only the links of the track it shows and of the one it switches to. Without offers only the picked track has a link (`picture-pick`), so an app handles both. Switching audio is not covered: it changes what the stream carries, and an offer never does.
 
-An app built before this never sends `device.subtitles`, so a server never answers it with `bitmap-cues` or an offer. `shippedFetch` in `cases.json` is what an app that fetches every `webvtt` link it is given would fetch if such an answer, or an identity with the new entries, reached it anyway: nothing from `picture-pick`, whose pick is a picture, and nothing from `undeclared-none` or `offers-no-pick`, where nothing is picked and so no text track has a link. It ignores what it does not know.
+`shippedFetch` in `cases.json` is what an app that fetches every `webvtt` link it is given would fetch: nothing from `picture-pick`, whose pick is a picture, and nothing from `offers-no-pick`, where nothing is picked and so no text track has a link. It ignores what it does not know.
 
 To serve a case: answer Play with its answer file, then serve its `bitmap` set's `manifest.json` at the manifest link and `windows/N.pack` at `bitmap/windows/N.pack` as `application/octet-stream`.
 

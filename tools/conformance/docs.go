@@ -1,5 +1,5 @@
-// The generated client contract reference: reasons, actions, operations
-// with their refusals and optional fields, written from the live
+// The generated client contract reference: reasons, actions and operations
+// with their refusals, written from the live
 // contract a server publishes — never by hand. Regenerate with
 // `go run ./tools/conformance docs -target URL`; a test regenerates it
 // from the joined contract and fails when the committed file differs.
@@ -38,7 +38,7 @@ func generateDocs(doc *livecontract.Document) string {
 		fmt.Fprintf(&out, "| %s | %s |\n", name, cell(doc.Actions[name]))
 	}
 	out.WriteString("\n## Operations\n\n")
-	out.WriteString("| Operation | Method | Path | Who may call | Refuses with | Optional fields |\n|---|---|---|---|---|---|\n")
+	out.WriteString("| Operation | Method | Path | Who may call | Refuses with |\n|---|---|---|---|---|\n")
 	operations := append([]livecontract.Operation{}, doc.Operations...)
 	sort.Slice(operations, func(first, second int) bool { return operations[first].ID < operations[second].ID })
 	for index := range operations {
@@ -47,12 +47,8 @@ func generateDocs(doc *livecontract.Document) string {
 		if len(op.Refusals) > 0 {
 			refusals = strings.Join(op.Refusals, ", ")
 		}
-		optional := "-"
-		if len(op.OptionalFields) > 0 {
-			optional = strings.Join(op.OptionalFields, ", ")
-		}
-		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s |\n",
-			op.ID, strings.ToUpper(op.Method), op.Path, op.WhoMayCall, refusals, optional)
+		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
+			op.ID, strings.ToUpper(op.Method), op.Path, op.WhoMayCall, refusals)
 	}
 	out.WriteString("\nThe full document, schemas included, is the server's contract at `GET /api/{version}/contract` (at the version its identity publishes); this page is its reasons, actions and operations, generated so the two cannot drift apart unnoticed.\n")
 	return out.String()

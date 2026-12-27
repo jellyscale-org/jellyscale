@@ -238,7 +238,7 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 	})
 
 	t.Run("offerWebVTT refuses unreadable derived subtitle", func(t *testing.T) {
-		each := candidate{version: collection.Version{ID: versionID}, picks: trackPicks{subtitle: collection.Track{ID: derivedSub, Kind: "subtitle", Derived: true}}}
+		each := candidate{version: collection.Version{ID: versionID}, drawsWebVTT: true, picks: trackPicks{subtitle: collection.Track{ID: derivedSub, Kind: "subtitle", Derived: true}}}
 		each.offerWebVTT()
 		if each.cause != subtitleNotWebVTT {
 			t.Errorf("cause = %+v, want %+v", each.cause, subtitleNotWebVTT)
@@ -274,9 +274,8 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 			{
 				name: "text subtitle when device refuses WebVTT",
 				each: candidate{
-					version:       collection.Version{ID: versionID},
-					refusesWebVTT: true,
-					picks:         trackPicks{subtitle: collection.Track{ID: subtitleID, Kind: "subtitle", Text: true}, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Text: true}},
+					version: collection.Version{ID: versionID},
+					picks:   trackPicks{subtitle: collection.Track{ID: subtitleID, Kind: "subtitle", Text: true}, subtitleStream: media.Track{Index: 2, Kind: "subtitle", Text: true}},
 				},
 				want: subtitleWebVTTUnsupported,
 			},

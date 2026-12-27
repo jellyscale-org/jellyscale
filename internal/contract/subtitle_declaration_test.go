@@ -56,15 +56,13 @@ func TestDeviceStatementDescribesSubtitleSourcesWithoutRequiringThem(t *testing.
 	}
 }
 
-// An app sends the declaration only when identity lists it, so identity lists it with the two
-// operations that serve what it declares for: the manifest and the packs of a picture subtitle.
-func TestIdentityListsTheSubtitleDeclarationWithTheOperationsThatServeIt(t *testing.T) {
+// Identity lists the two bitmap operations that serve picture subtitles.
+func TestIdentityListsTheBitmapOperations(t *testing.T) {
 	identity := httptest.NewRecorder()
 	readyServer(t).ServeHTTP(identity, httptest.NewRequest(http.MethodGet, "/api", nil))
 	var published struct {
 		Versions []struct {
-			Operations     []string            `json:"operations"`
-			OptionalFields map[string][]string `json:"optionalFields"`
+			Operations []string `json:"operations"`
 		} `json:"versions"`
 	}
 	if err := json.Unmarshal(identity.Body.Bytes(), &published); err != nil {
@@ -74,16 +72,10 @@ func TestIdentityListsTheSubtitleDeclarationWithTheOperationsThatServeIt(t *test
 		t.Fatalf("identity lists %d versions, want 1", len(published.Versions))
 	}
 	version := published.Versions[0]
-	if fields := version.OptionalFields["startPlayback"]; !slices.Contains(fields, "device.subtitles") {
-		t.Errorf("identity lists %v for startPlayback, want device.subtitles among them", fields)
-	}
 	for _, id := range []string{"getPlaybackBitmapManifest", "getPlaybackBitmapWindow"} {
 		if !slices.Contains(version.Operations, id) {
 			t.Errorf("identity does not list %s", id)
 		}
-	}
-	if fields := version.OptionalFields["startPlayback"]; !slices.Contains(fields, "device.file.subtitlesByContainer") {
-		t.Errorf("identity lists %v for startPlayback, want device.file.subtitlesByContainer among them", fields)
 	}
 }
 

@@ -84,66 +84,65 @@ Generated documentation of the published contract: every reason, action and oper
 
 ## Operations
 
-| Operation | Method | Path | Who may call | Refuses with | Optional fields |
-|---|---|---|---|---|---|
-| addCollectionItem | POST | /api/{version}/collections/{collectionId}/items | signed-in-device | invalid-request, collection-not-found, title-not-found, collection-full, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| applyTitleMatch | PUT | /api/{version}/titles/{titleId}/match | signed-in-operator | invalid-request, title-not-found, match-not-found, match-changed, not-signed-in, operator-required, wrong-origin, request-timed-out, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
-| approveTvSignIn | POST | /api/{version}/tv-approvals/{code} | signed-in-device | invalid-request, not-signed-in, wrong-origin, sign-in-ended, proof-other-person, cannot-approve, code-ended, too-many-codes, request-timed-out, version-not-served, unavailable, failed | - |
-| contract | GET | /api/{version}/contract | anyone-with-address | version-not-served, not-offered, unavailable, failed | - |
-| createCollection | POST | /api/{version}/collections | signed-in-device | invalid-request, too-many-collections, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| createDevice | POST | /api/{version}/devices | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | name |
-| createProfile | POST | /api/{version}/profiles | signed-in-device | invalid-request, name-not-valid, name-taken, too-many-people, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| deleteCollection | DELETE | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| endPlayback | DELETE | /api/{version}/playbacks/{playbackId} | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| findTvApproval | GET | /api/{version}/tv-approvals/{code} | signed-in-device | not-signed-in, wrong-origin, cannot-approve, code-ended, too-many-codes, version-not-served, unavailable, failed | - |
-| finishTvSignIn | POST | /api/{version}/tv-sign-ins/finish | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
-| finishWebSignIn | POST | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
-| getCollection | GET | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| getLanguagePreferences | GET | /api/{version}/preferences/languages | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| getPicture | GET | /api/stream/{version}/pictures/{titleId}/{kind}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
-| getPlaybackBitmapManifest | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found | - |
-| getPlaybackBitmapWindow | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/windows/{window}.pack | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found, invalid-request | - |
-| getPlaybackDelivery | GET | /api/{version}/playbacks/{playbackId}/delivery | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| getPlaybackFile | GET | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| getPlaybackPlaylist | GET | /api/stream/{version}/playbacks/{link}/main.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| getPlaybackSegment | GET | /api/stream/{version}/playbacks/{link}/{stream}/{segment}.mp4 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| getPlaybackStreamPlaylist | GET | /api/stream/{version}/playbacks/{link}/{stream}/index.m3u8 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable | - |
-| getPoster | GET | /api/stream/{version}/pictures/{titleId}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
-| getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| getTitleMatch | GET | /api/{version}/titles/{titleId}/match | signed-in-operator | title-not-found, not-signed-in, operator-required, wrong-origin, version-not-served, unavailable, failed | - |
-| getTitleMatchSuggestionPoster | GET | /api/{version}/titles/match/posters/{posterToken} | signed-in-operator | picture-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
-| getTitleMatchSuggestions | GET | /api/{version}/titles/{titleId}/match/suggestions | signed-in-operator | invalid-request, title-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
-| getTitlePlayability | POST | /api/{version}/titles/{titleId}/playability | signed-in-device | invalid-request, title-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| getTrackPicks | GET | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
-| identity | GET | /api | anyone-with-address | unavailable, failed | - |
-| listCollections | GET | /api/{version}/collections | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listDevices | GET | /api/{version}/devices | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listFilmLetters | GET | /api/{version}/films/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listFilms | GET | /api/{version}/films | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listProfiles | GET | /api/{version}/profiles | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listShowLetters | GET | /api/{version}/shows/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| removeCollectionItem | DELETE | /api/{version}/collections/{collectionId}/items/{titleId} | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| removeProfile | DELETE | /api/{version}/profiles/{profileId} | signed-in-device | not-allowed, last-person, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| renameCollection | PUT | /api/{version}/collections/{collectionId}/name | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| reorderCollectionItems | PUT | /api/{version}/collections/{collectionId}/items/order | signed-in-device | invalid-request, collection-not-found, collection-changed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | hlsRenditionId |
-| resetTitleMatch | DELETE | /api/{version}/titles/{titleId}/match | signed-in-operator | invalid-request, title-not-found, match-changed, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-unavailable, version-not-served, unavailable, failed | - |
-| searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
-| signIn | GET | /api/{version}/sign-in | anyone-with-address | invalid-request, provider-unavailable, version-not-served, unavailable, failed | - |
-| signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed | - |
-| signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| signOutDevice | DELETE | /api/{version}/devices/{id} | signed-in-device | not-signed-in, wrong-origin, device-not-found, version-not-served, unavailable, failed | - |
-| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, account-stream-limit, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, rendition-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.hls.separateAudio, device.hls.streamMove, device.cannotPlay.picture, device.cannotPlay.reason, device.subtitles, device.file.subtitlesByContainer, audioTrackId, subtitleTrackId, renditionId, preferredAudioLanguage, preferredSubtitleLanguage, maxBitrate |
-| startTvSignIn | POST | /api/{version}/tv-sign-ins | anyone-with-address | invalid-request, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
-| webSignIn | GET | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, provider-unavailable, version-not-served, unavailable, failed | proveFor |
+| Operation | Method | Path | Who may call | Refuses with |
+|---|---|---|---|---|
+| addCollectionItem | POST | /api/{version}/collections/{collectionId}/items | signed-in-device | invalid-request, collection-not-found, title-not-found, collection-full, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| applyTitleMatch | PUT | /api/{version}/titles/{titleId}/match | signed-in-operator | invalid-request, title-not-found, match-not-found, match-changed, not-signed-in, operator-required, wrong-origin, request-timed-out, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed |
+| approveTvSignIn | POST | /api/{version}/tv-approvals/{code} | signed-in-device | invalid-request, not-signed-in, wrong-origin, sign-in-ended, proof-other-person, cannot-approve, code-ended, too-many-codes, request-timed-out, version-not-served, unavailable, failed |
+| contract | GET | /api/{version}/contract | anyone-with-address | version-not-served, not-offered, unavailable, failed |
+| createCollection | POST | /api/{version}/collections | signed-in-device | invalid-request, too-many-collections, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| createDevice | POST | /api/{version}/devices | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed |
+| createProfile | POST | /api/{version}/profiles | signed-in-device | invalid-request, name-not-valid, name-taken, too-many-people, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| deleteCollection | DELETE | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| endPlayback | DELETE | /api/{version}/playbacks/{playbackId} | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| findTvApproval | GET | /api/{version}/tv-approvals/{code} | signed-in-device | not-signed-in, wrong-origin, cannot-approve, code-ended, too-many-codes, version-not-served, unavailable, failed |
+| finishTvSignIn | POST | /api/{version}/tv-sign-ins/finish | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed |
+| finishWebSignIn | POST | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed |
+| getCollection | GET | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| getLanguagePreferences | GET | /api/{version}/preferences/languages | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| getPicture | GET | /api/stream/{version}/pictures/{titleId}/{kind}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed |
+| getPlaybackBitmapManifest | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found |
+| getPlaybackBitmapWindow | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/windows/{window}.pack | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found, invalid-request |
+| getPlaybackDelivery | GET | /api/{version}/playbacks/{playbackId}/delivery | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| getPlaybackFile | GET | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed |
+| getPlaybackPlaylist | GET | /api/stream/{version}/playbacks/{link}/main.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed |
+| getPlaybackSegment | GET | /api/stream/{version}/playbacks/{link}/{stream}/{segment}.mp4 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed |
+| getPlaybackStreamPlaylist | GET | /api/stream/{version}/playbacks/{link}/{stream}/index.m3u8 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed |
+| getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable |
+| getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| getTitleMatch | GET | /api/{version}/titles/{titleId}/match | signed-in-operator | title-not-found, not-signed-in, operator-required, wrong-origin, version-not-served, unavailable, failed |
+| getTitleMatchSuggestionPoster | GET | /api/{version}/titles/match/posters/{posterToken} | signed-in-operator | picture-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed |
+| getTitleMatchSuggestions | GET | /api/{version}/titles/{titleId}/match/suggestions | signed-in-operator | invalid-request, title-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed |
+| getTitlePlayability | POST | /api/{version}/titles/{titleId}/playability | signed-in-device | invalid-request, title-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| getTrackPicks | GET | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed |
+| identity | GET | /api | anyone-with-address | unavailable, failed |
+| listCollections | GET | /api/{version}/collections | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listDevices | GET | /api/{version}/devices | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listFilmLetters | GET | /api/{version}/films/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listFilms | GET | /api/{version}/films | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listProfiles | GET | /api/{version}/profiles | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listShowLetters | GET | /api/{version}/shows/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| removeCollectionItem | DELETE | /api/{version}/collections/{collectionId}/items/{titleId} | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| removeProfile | DELETE | /api/{version}/profiles/{profileId} | signed-in-device | not-allowed, last-person, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| renameCollection | PUT | /api/{version}/collections/{collectionId}/name | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| reorderCollectionItems | PUT | /api/{version}/collections/{collectionId}/items/order | signed-in-device | invalid-request, collection-not-found, collection-changed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| resetTitleMatch | DELETE | /api/{version}/titles/{titleId}/match | signed-in-operator | invalid-request, title-not-found, match-changed, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-unavailable, version-not-served, unavailable, failed |
+| searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| signIn | GET | /api/{version}/sign-in | anyone-with-address | invalid-request, provider-unavailable, version-not-served, unavailable, failed |
+| signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed |
+| signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| signOutDevice | DELETE | /api/{version}/devices/{id} | signed-in-device | not-signed-in, wrong-origin, device-not-found, version-not-served, unavailable, failed |
+| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, account-stream-limit, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, rendition-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| startTvSignIn | POST | /api/{version}/tv-sign-ins | anyone-with-address | invalid-request, request-timed-out, too-busy, version-not-served, unavailable, failed |
+| webSignIn | GET | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, provider-unavailable, version-not-served, unavailable, failed |
 
 The full document, schemas included, is the server's contract at `GET /api/{version}/contract` (at the version its identity publishes); this page is its reasons, actions and operations, generated so the two cannot drift apart unnoticed.

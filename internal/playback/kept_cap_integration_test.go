@@ -413,8 +413,10 @@ func TestAHeavyStartIsCopiedOnlyWhereTheCopyCarriesWhatTheFileDoes(t *testing.T)
 	}
 	// A player that plays AAC stereo from an MKV, chooses its sound, and shows the subtitles as they are in a file.
 	player := func(hls []map[string]any, subtitles ...string) map[string]any {
+		subs := append([]string{}, subtitles...)
 		return with(silentBrowser(formats("aac:2"), hls), "file",
-			map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": append([]string{}, subtitles...)})
+			map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true,
+				"subtitlesByContainer": map[string][]string{"mkv": subs, "mp4": subs}})
 	}
 
 	for _, c := range []struct {

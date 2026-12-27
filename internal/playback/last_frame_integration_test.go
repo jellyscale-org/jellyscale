@@ -36,7 +36,7 @@ func TestAFilmWhoseLastFrameStandsAloneIsSentWithItsPictureAsItIs(t *testing.T) 
 		// Firefox misreads no Matroska file, so an MP4 is sent converted to a device that plays only Matroska.
 		device := mp4Browser()
 		if name[len(name)-4:] == ".mp4" {
-			device = with(device, "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
+			device = with(device, "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}})
 		}
 		playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID(title), "device": device})
 		// The last segment first, as a seek to the end asks for it: its run starts there.

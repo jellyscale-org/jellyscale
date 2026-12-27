@@ -1,24 +1,6 @@
 {
   "cases": [
     {
-      "name": "undeclared-text",
-      "answer": "playback-undeclared-text.json",
-      "sends": { "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" },
-      "fetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
-      "shippedFetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
-      "unselectedLinks": false,
-      "note": "An app that sent no device.subtitles is answered as it always was: the picked text track at selected.vtt, and every other track plain unavailable."
-    },
-    {
-      "name": "undeclared-none",
-      "answer": "playback-undeclared-none.json",
-      "sends": {},
-      "fetch": [],
-      "shippedFetch": [],
-      "unselectedLinks": false,
-      "note": "No declaration and no pick: no subtitle link at all, so nothing to fetch."
-    },
-    {
       "name": "text-beside-film",
       "answer": "playback-text-beside-film.json",
       "sends": {

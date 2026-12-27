@@ -32,9 +32,6 @@
       "filmCodec": "truehd",
       "filmChannels": 8
     },
-    "container": {
-      "sent": "converted"
-    },
     "why": [
       "picture-not-played",
       "fewer-lines",

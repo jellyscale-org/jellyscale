@@ -586,7 +586,13 @@ func TestOnlyDeclaredAppsAreOfferedBitmapCuesAndNothingIsSelectedSilently(t *tes
 		}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
 		deploy.end(deploy.credential, playing.ID)
 
-		noFileSubtitles := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": true, "subtitles": []string{}})
+		noExternal := with(with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}}),
+			"subtitles", map[string]any{})
+		wantRefused(t, "a text pick without external webvtt", deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "subtitleTrackId": subrip, "device": noExternal,
+		}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+
+		noFileSubtitles := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": true, "subtitlesByContainer": map[string][]string{}})
 		textPick := deploy.bitmapPlayed(map[string]any{"titleId": titleID, "subtitleTrackId": subrip, "device": noFileSubtitles})
 		if textPick.Delivery != "file" || textPick.SelectedSubtitleTrackID != subrip || textPick.How.Picture.Sent != "as-it-is" {
 			t.Fatalf("a legacy text pick delivered %q selecting %q with picture %q, want the file, %q and as-it-is",

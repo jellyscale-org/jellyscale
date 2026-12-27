@@ -497,7 +497,7 @@ func TestDeviceEvictionCancelsEvictedPlaybacksReservedJob(t *testing.T) {
 	// evicting the oldest (converted) playback via makeRoom.
 	directDevice := map[string]any{
 		"delivery": []string{"file"},
-		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitles": []string{}},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
 		"video": []map[string]any{{
 			"codec": "hevc", "profiles": []string{"main", "main-10"}, "maxLevel": 153,
 			"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false,

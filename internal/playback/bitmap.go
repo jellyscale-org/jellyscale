@@ -33,7 +33,7 @@ func (each *candidate) carriesSubtitle() bool {
 	if _, cues := each.bitmap[each.picks.subtitle.ID]; cues {
 		return true
 	}
-	return !each.refusesWebVTT && each.picks.webVTTCarries()
+	return each.drawsWebVTT && each.picks.webVTTCarries()
 }
 
 // markCues lists the picture subtitles the app is given as cues: none is in the

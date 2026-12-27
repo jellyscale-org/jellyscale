@@ -38,7 +38,7 @@ func renditionFilm(width, height int, codec, profile string, level int, transfer
 func renditionDevice(video ...VideoCapability) Device {
 	return Device{
 		Delivery: []string{"file", "hls"},
-		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, Subtitles: []string{"subrip"}},
+		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true, SubtitlesByContainer: map[string][]string{"mkv": {"subrip"}}},
 		Video:    video,
 		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 	}

@@ -1395,7 +1395,7 @@ function capsDevice(profile) {
 
   return {
     delivery: ["file", "hls"],
-    file: { containers, choosesAudio: true, subtitles: [] },
+    file: { containers, choosesAudio: true, subtitlesByContainer: {} },
     video,
     audio,
   };

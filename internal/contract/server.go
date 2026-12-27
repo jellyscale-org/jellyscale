@@ -105,10 +105,9 @@ func New(deps *Dependencies) (*Server, error) {
 		"service": "jellyscale",
 		"release": release,
 		"versions": []map[string]any{{
-			"version":        version,
-			"operations":     joined.operations,
-			"optionalFields": joined.optionalFields,
-			"minimums":       map[string]map[string]int64{"startPlayback": {"maxBitrate": playback.MaxBitrateFloor}},
+			"version":    version,
+			"operations": joined.operations,
+			"minimums":   map[string]map[string]int64{"startPlayback": {"maxBitrate": playback.MaxBitrateFloor}},
 		}},
 	})
 	if err != nil {

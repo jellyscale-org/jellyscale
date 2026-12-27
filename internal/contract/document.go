@@ -43,12 +43,11 @@ type reason struct {
 }
 
 type operation struct {
-	OperationID    string            `json:"operationId"`
-	WhoMayCall     string            `json:"x-who-may-call"`
-	WhyOpen        string            `json:"x-why-open"`
-	ServedBy       string            `json:"x-served-by"`     // The role that serves it: "stream", or "" for api.
-	ReturnAddress  map[string]string `json:"x-returnAddress"` // signIn's, by app value.
-	OptionalFields []string          `json:"x-optional-fields"`
+	OperationID   string            `json:"operationId"`
+	WhoMayCall    string            `json:"x-who-may-call"`
+	WhyOpen       string            `json:"x-why-open"`
+	ServedBy      string            `json:"x-served-by"`     // The role that serves it: "stream", or "" for api.
+	ReturnAddress map[string]string `json:"x-returnAddress"` // signIn's, by app value.
 }
 
 type fragment struct {
@@ -65,11 +64,10 @@ type route struct {
 }
 
 type joined struct {
-	document       []byte
-	routes         []route
-	reasons        map[string]reason
-	operations     []string
-	optionalFields map[string][]string
+	document   []byte
+	routes     []route
+	reasons    map[string]reason
+	operations []string
 }
 
 // knownWhoMayCall is the set the contract can name. A fragment naming anything
@@ -193,10 +191,6 @@ func join(source fs.FS) (*joined, error) {
 		result.operations = append(result.operations, item.operation.OperationID)
 	}
 	if err := mergeDocument(document, source, names); err != nil {
-		return nil, err
-	}
-	result.optionalFields, err = joinOptionalFields(document, result.routes)
-	if err != nil {
 		return nil, err
 	}
 	if err := checkPickExamples(document, result.routes); err != nil {

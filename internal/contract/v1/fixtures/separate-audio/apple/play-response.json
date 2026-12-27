@@ -30,9 +30,6 @@
       "filmCodec": "eac3",
       "filmChannels": 6
     },
-    "container": {
-      "sent": "converted"
-    },
     "why": [
       "container-not-played"
     ]
