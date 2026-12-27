@@ -44,12 +44,12 @@ func TestABitmapCueLinkAnswersWhatThePlanOffers(t *testing.T) {
 		want     error
 		stream   int
 	}{
-		{"a malformed id", "not-a-track-id", planRevision, listed, cues, &transcode.Jobs{}, TrackNotFound, 0},
-		{"a plan from before bitmap cues", "list.2", planRevision - 1, listed, cues, &transcode.Jobs{}, NotOffered, 0},
-		{"a track the playback does not list", "list.3", planRevision, listed, cues, &transcode.Jobs{}, TrackNotFound, 0},
-		{"a listed track the plan does not give as cues", "list.1", planRevision, listed, cues, &transcode.Jobs{}, TrackUnavailable, 0},
-		{"a listed cue track with no Making", "list.2", planRevision, listed, cues, nil, NotOffered, 0},
-		{"a listed cue track", "list.2", planRevision, listed, cues, &transcode.Jobs{}, nil, 3},
+		{"a malformed id", "not-a-track-id", bitmapPlanRevision, listed, cues, &transcode.Jobs{}, TrackNotFound, 0},
+		{"a plan from before bitmap cues", "list.2", bitmapPlanRevision - 1, listed, cues, &transcode.Jobs{}, NotOffered, 0},
+		{"a track the playback does not list", "list.3", bitmapPlanRevision, listed, cues, &transcode.Jobs{}, TrackNotFound, 0},
+		{"a listed track the plan does not give as cues", "list.1", bitmapPlanRevision, listed, cues, &transcode.Jobs{}, TrackUnavailable, 0},
+		{"a listed cue track with no Making", "list.2", bitmapPlanRevision, listed, cues, nil, NotOffered, 0},
+		{"a listed cue track", "list.2", bitmapPlanRevision, listed, cues, &transcode.Jobs{}, nil, 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, link := bitmapLink(test.revision, test.listed, test.cues, test.making)
@@ -99,9 +99,9 @@ func TestAPlanOfBitmapCuesRecordsTheSubtitleTracksListed(t *testing.T) {
 	if !reflect.DeepEqual(wantTracks, []string{"list.1", "list.2", "list.3", "list.4"}) {
 		t.Fatalf("the answer lists subtitle tracks %v, want every subtitle", wantTracks)
 	}
-	if plan.Revision != planRevision || !reflect.DeepEqual(plan.SubtitleTracks, wantTracks) || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
+	if plan.Revision != bitmapPlanRevision || !reflect.DeepEqual(plan.SubtitleTracks, wantTracks) || !reflect.DeepEqual(plan.Bitmap, cueStreams) {
 		t.Errorf("the plan is revision %d with bitmap %v and subtitle tracks %v, want revision %d, %v and %v",
-			plan.Revision, plan.Bitmap, plan.SubtitleTracks, planRevision, cueStreams, wantTracks)
+			plan.Revision, plan.Bitmap, plan.SubtitleTracks, bitmapPlanRevision, cueStreams, wantTracks)
 	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
@@ -126,8 +126,23 @@ func TestAPlanOfBitmapCuesRecordsTheSubtitleTracksListed(t *testing.T) {
 	}
 	started = answer(textRequest, each, nil, 0)
 	plan = planOf(each, started)
-	if plan.Revision != planRevision || plan.Bitmap == nil || len(plan.Bitmap) != 0 || !reflect.DeepEqual(plan.SubtitleTracks, []string{"list.1"}) {
+	if plan.Revision != bitmapPlanRevision || plan.Bitmap == nil || len(plan.Bitmap) != 0 || !reflect.DeepEqual(plan.SubtitleTracks, []string{"list.1"}) {
 		t.Errorf("the plan is revision %d with bitmap %v and subtitle tracks %v, want revision %d, empty cues and [list.1]",
-			plan.Revision, plan.Bitmap, plan.SubtitleTracks, planRevision)
+			plan.Revision, plan.Bitmap, plan.SubtitleTracks, bitmapPlanRevision)
+	}
+
+	// Picture subtitles kept in-file on direct play are listed in SubtitleTracks
+	// but absent from plan.Bitmap, so cue requests are refused TrackUnavailable.
+	nativeReq, nativeVer, nativeCopy := drawing(cuesAndText, "list.2", pictures...)
+	each = assess(nativeReq, nativeVer, []collection.Copy{nativeCopy})
+	started = answer(nativeReq, each, nil, 0)
+	plan = planOf(each, started)
+	if plan.Revision != bitmapPlanRevision || plan.Bitmap == nil || len(plan.Bitmap) != 0 {
+		t.Fatalf("native direct play plan = revision %d bitmap %v, want revision %d and empty bitmap map",
+			plan.Revision, plan.Bitmap, bitmapPlanRevision)
+	}
+	service := &Service{Making: &transcode.Jobs{}}
+	if _, err := service.bitmapStream(Link{TitleID: "title", Plan: plan}, "list.2"); !errors.Is(err, TrackUnavailable) {
+		t.Errorf("bitmapStream(in-file list.2) err = %v, want TrackUnavailable", err)
 	}
 }

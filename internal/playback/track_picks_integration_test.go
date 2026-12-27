@@ -41,7 +41,7 @@ func TestPlayHonorsTrackPicksInFileAndConvertedPlayback(t *testing.T) {
 	request := map[string]any{"titleId": titleID, "audioTrackId": alternate, "subtitleTrackId": subtitle, "device": phone(), "startMs": 500}
 	wrongKind := with(request, "audioTrackId", subtitle)
 	wantRefused(t, "a subtitle ID in the audio pick", deploy.play(deploy.credential, wrongKind), 404, "track-not-found", "reload")
-	noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}})
+	noChooser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false})
 	wantRefused(t, "an alternate track on a default-only player", deploy.play(deploy.credential, with(request, "device", noChooser)), 422, "device-cannot-play", "choose-another")
 	if got := deploy.count("SELECT count(*) FROM playbacks"); got != 0 {
 		t.Fatalf("refused picks left %d playbacks", got)

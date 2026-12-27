@@ -89,6 +89,8 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 		admissionCause(spec.TranscodeStoreMismatch), admissionCause(spec.NoTranscodeStore),
 		admissionCause("SomethingNew"), causeOf(FilmUnreadable), causeOf(FilmGone), causeOf(FilmChanged),
 		causeOf(AccountStreamLimit),
+		subtitleBitmapUnsupported, subtitleWebVTTUnsupported,
+		subtitleUnreadable, subtitleNotWebVTT, audioNotPlayedOverHLS, audioNotConverted, besideTrackNotDelivered, trackMissingOnCopy,
 	}
 	codeShape := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	for _, why := range causes {

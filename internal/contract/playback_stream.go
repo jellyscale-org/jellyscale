@@ -113,6 +113,8 @@ func (server *Server) refuseStream(writer http.ResponseWriter, operation string,
 	switch {
 	case errors.Is(err, playback.WaitAgain):
 		server.askAgain(writer)
+	case errors.Is(err, playback.StreamMoved):
+		server.refuse(writer, string(playback.StreamMoved), "")
 	case errors.Is(err, playback.NotOffered):
 		server.refuse(writer, "not-offered", "")
 	case errors.Is(err, playback.Ended):

@@ -13,9 +13,14 @@ import (
 // Facts are what TMDB adds to a locally found title. They never replace a fact
 // read from the file or its name; an absent fact is omitted.
 type Facts struct {
+	Title            *string  `json:"title,omitempty"`
+	OriginalTitle    *string  `json:"originalTitle,omitempty"`
+	Year             *int     `json:"year,omitempty"`
+	RuntimeMs        *int64   `json:"runtimeMs,omitempty"`
 	Description      *string  `json:"description,omitempty"`
 	Genres           []string `json:"genres,omitempty"`
 	Director         *string  `json:"director,omitempty"`
+	Creator          *string  `json:"creator,omitempty"`
 	Cast             []string `json:"cast,omitempty"`
 	Rating           *float64 `json:"rating,omitempty"`
 	Studio           *string  `json:"studio,omitempty"`

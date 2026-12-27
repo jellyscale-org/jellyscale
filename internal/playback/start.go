@@ -116,23 +116,27 @@ type PictureSent struct {
 
 // TrackSent is how one track of the version reaches the player.
 type TrackSent struct {
-	TrackID   string
-	Delivery  string // in-file, in-stream, webvtt or unavailable.
-	FileOrder *int   // Its place among the file's tracks of its kind; nil for one beside the film.
-	Reason    string // Why it is unavailable.
+	TrackID       string              // Public track identity.
+	Delivery      string              // in-file, in-stream, separate-stream, webvtt, bitmap-cues or unavailable.
+	FileOrder     *int                // Its place among the file's tracks of its kind; nil for one beside the film.
+	Reason        string              // Why it is unavailable.
+	HLSRenditions []AudioHLSRendition // All playable EXT-X-MEDIA entries across codec groups, primary first.
 }
 
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
 const (
-	avPlanRevision         = 2
-	webVTTPlanRevision     = 3 // Adds a separately served WebVTT track.
-	hdrPlanRevision        = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
-	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
-	preparedPlanRevision   = 6 // Adds prepared 10-bit HDR re-encode specs.
-	besidePlanRevision     = 7 // Adds a WebVTT track read from a subtitle file beside the film.
-	derivedPlanRevision    = 8 // Adds a WebVTT track recognised from an image subtitle of the film.
-	planRevision           = 9 // Adds image subtitles of the film served as bitmap cues.
+	avPlanRevision            = 2
+	webVTTPlanRevision        = 3  // Adds a separately served WebVTT track.
+	hdrPlanRevision           = 4  // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
+	hdrAboveHDPlanRevision    = 5  // Adds above-1080p 10-bit HDR live-grid re-encode specs.
+	preparedPlanRevision      = 6  // Adds prepared 10-bit HDR re-encode specs.
+	besidePlanRevision        = 7  // Adds a WebVTT track read from a subtitle file beside the film.
+	derivedPlanRevision       = 8  // Adds a WebVTT track recognised from an image subtitle of the film.
+	bitmapPlanRevision        = 9  // Adds image subtitles of the film served as bitmap cues.
+	escalationPlanRevision    = 10 // Adds mid-playback escalation stream switching via activeStream.
+	separateAudioPlanRevision = 11 // Adds separate video and audio HLS streams and codec groups.
+	planRevision              = separateAudioPlanRevision
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -169,6 +173,84 @@ type Plan struct {
 	// disclosure and getPlaybackDelivery report Play's exact schema without
 	// reconstructing it from other fields.
 	PlannedHow *How `json:"how,omitempty"`
+	// ActiveStream names the current rendition stream in Streams (default "p",
+	// or "v" for separate video and audio). Escalation appends a new stream
+	// name (for example "p1") rather than overwriting "p", so different
+	// encoders are never spliced inside one rendition.
+	ActiveStream string `json:"activeStream,omitempty"`
+	// Escalation captures the initial Play request's device statement and
+	// explicit locks so any api or stream replica can evaluate sustainable
+	// alternatives mid-playback using Play's own candidate ranking logic.
+	Escalation *EscalationContext `json:"escalation,omitempty"`
+	// SeparateAudio is true when Streams holds separate video (v) and audio
+	// (a<n>) streams described by AudioGroups.
+	SeparateAudio bool `json:"separateAudio,omitempty"`
+	// AudioGroups describes the EXT-X-MEDIA groups and #EXT-X-STREAM-INF lines
+	// of a separate-audio multivariant playlist.
+	AudioGroups []PlanAudioGroup `json:"audioGroups,omitempty"`
+	// CombinedReason explains why an HLS playback stayed combined (muxed).
+	CombinedReason string `json:"combinedReason,omitempty"`
+	// SelectedAudioTrackID records the initial active or default audio track so
+	// getPlaybackDelivery reports it consistently across all deliveries.
+	SelectedAudioTrackID string `json:"selectedAudioTrackId,omitempty"`
+}
+
+// EscalationContext stores the device statement and explicit viewer locks from
+// initial Play so mid-playback recovery respects every lock across replicas.
+type EscalationContext struct {
+	Device                    Device  `json:"device"`
+	VersionID                 string  `json:"versionId,omitempty"`
+	RenditionID               *string `json:"renditionId,omitempty"`
+	AudioTrackID              *string `json:"audioTrackId,omitempty"`
+	SubtitleTrackID           *string `json:"subtitleTrackId,omitempty"`
+	PreferredAudioLanguage    string  `json:"preferredAudioLanguage,omitempty"`
+	PreferredSubtitleLanguage string  `json:"preferredSubtitleLanguage,omitempty"`
+	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
+}
+
+func (plan Plan) activeStream() string {
+	if plan.ActiveStream != "" {
+		return plan.ActiveStream
+	}
+	if plan.SeparateAudio {
+		return videoStream
+	}
+	return pictureStream
+}
+
+// isSeparateAudio reports whether the plan is currently delivering separate
+// video (v) and audio (a<n>) streams. A row moved to a combined stream (p1, ...)
+// is never treated as separate even if an older replica left SeparateAudio set.
+func (plan Plan) isSeparateAudio() bool {
+	return plan.SeparateAudio && plan.activeStream() == videoStream
+}
+
+func (plan Plan) activePlanStream() (PlanStream, bool) {
+	stream, ok := plan.Streams[plan.activeStream()]
+	return stream, ok
+}
+
+func escalationContextOf(request Request) *EscalationContext {
+	esc := &EscalationContext{
+		Device:                    request.Device,
+		VersionID:                 request.VersionID,
+		PreferredAudioLanguage:    request.PreferredAudioLanguage,
+		PreferredSubtitleLanguage: request.PreferredSubtitleLanguage,
+		MaxBitrate:                request.MaxBitrate,
+	}
+	if request.RenditionID != nil {
+		v := *request.RenditionID
+		esc.RenditionID = &v
+	}
+	if request.AudioTrackID != nil {
+		v := *request.AudioTrackID
+		esc.AudioTrackID = &v
+	}
+	if request.SubtitleTrackID != nil {
+		v := *request.SubtitleTrackID
+		esc.SubtitleTrackID = &v
+	}
+	return esc
 }
 
 // PlanStream is one stream of a converted playback, as decided at Play and
@@ -217,24 +299,29 @@ const pictureStream = "p"
 // candidate is one version and whether it plays now on this device: as it is,
 // or, with a conversion, its picture as it is and the rest converted.
 type candidate struct {
-	version    collection.Version
-	copy       collection.Copy
-	refusal    Refusal // "" when it plays.
-	cause      cause   // Why it is refused, for the operator, when its reason alone doesn't say.
-	shown      string
-	conversion *conversion
-	fallbacks  []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow.
-	hdrTooSlow bool             // An automatic HDR keep for this candidate got MachinesTooSlow.
-	picks      trackPicks
+	version     collection.Version
+	copy        collection.Copy
+	refusal     Refusal // "" when it plays.
+	cause       cause   // Why it is refused, for the operator, when its reason alone doesn't say.
+	shown       string
+	conversion  *conversion
+	fallbacks   []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow or MachinesBusy.
+	hdrFallback Refusal          // Refusal that stepped an automatic HDR keep down (MachinesTooSlow or MachinesBusy).
+	joining     bool             // Admission reported capacity joining on the last refusal.
+	picks       trackPicks
 	// unavailableAudio and unavailableSubtitle name the server-resolved picked
-	// track(s) refused with TrackUnavailable, for the operator's log.
+	// track(s) refused with TrackUnavailable, for the operator's log and trace.
 	unavailableAudio    string
 	unavailableSubtitle string
-	rendition           *Rendition // The explicit rendition asked for, when one was.
-	webVTT              *int
-	hintWebVTT          bool // the WebVTT link came from a soft hint, not an explicit pick
-	hintAudio           bool // the audio track was chosen by preferredAudioLanguage
-	hintSubtitle        bool // the subtitle track was chosen by preferredSubtitleLanguage
+	// audioMissing and subtitleMissing record which track kind(s) failed to
+	// match for TrackNotFound without storing raw client-supplied track IDs.
+	audioMissing    bool
+	subtitleMissing bool
+	rendition       *Rendition // The explicit rendition asked for, when one was.
+	webVTT          *int
+	hintWebVTT      bool // the WebVTT link came from a soft hint, not an explicit pick
+	hintAudio       bool // the audio track was chosen by preferredAudioLanguage
+	hintSubtitle    bool // the subtitle track was chosen by preferredSubtitleLanguage
 	// unhintedAudio is the audio quality the unhinted plan would deliver,
 	// captured before a soft audio hint mutates the candidate so degradesAudio
 	// never changes because of a hint.
@@ -387,7 +474,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if fallback, shown, ok := directPlayWithoutCopy(request, version, each.copy, each.picks); ok {
 					each.refusal, each.cause, each.shown, each.picks = "", cause{}, shown, fallback
 					played, _ := defaultAudio(version)
-					if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.picks.subtitle, played.ID) != "" {
+					if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 						each.offerWebVTT()
 					}
 					if each.refusal == "" {
@@ -426,7 +513,8 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				applyReencodeAudio(request, &each)
 				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
 					// A soft audio hint must never refuse Play: retry with the default track.
-					each.refusal, each.cause, each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = "", cause{}, collection.Track{}, 0, false, nil
+					each.refusal, each.cause, each.unavailableAudio = "", cause{}, ""
+					each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = collection.Track{}, 0, false, nil
 					each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
 					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
 						each.clearHintSubtitle()
@@ -470,7 +558,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				if each.webVTT == nil {
 					each.offerWebVTT()
 					if each.refusal == TrackUnavailable && hinted.hintWebVTT {
-						each.refusal = ""
+						each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
 						each.clearHintSubtitle()
 					}
 				}
@@ -530,7 +618,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 			each.copy.Peak.Measured() && spec.CapHolds(request.MaxBitrate, each.copy.Peak.Bps) {
 			each.refusal, each.cause, each.shown, each.picks = "", cause{}, shown, fallback
 			played, _ := defaultAudio(each.version)
-			if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+			if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 				each.offerWebVTT()
 			}
 			return nil
@@ -615,14 +703,17 @@ func applyReencodeAudio(request Request, each *candidate) {
 	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
 		!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
 		each.refuseTrack("audio", each.picks.audio.ID)
+		each.cause = audioNotPlayedOverHLS
 	}
 }
 
 func assess(request Request, version collection.Version, copies []collection.Copy) candidate {
-	picks, matches := picksFor(request, version)
+	picks, audioFound, subtitleFound := picksFor(request, version)
 	each := candidate{version: version, picks: picks}
-	if !matches {
+	if !audioFound || !subtitleFound {
 		each.refusal = TrackNotFound
+		each.audioMissing = !audioFound
+		each.subtitleMissing = !subtitleFound
 		return each
 	}
 	switch version.State {
@@ -658,6 +749,11 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		if !subtitleOK {
 			each.refuseTrack("subtitle", each.picks.subtitle.ID)
 		}
+		if (!audioOK && each.picks.audio.Beside) || (!subtitleOK && each.picks.subtitle.Beside && !each.picks.subtitle.Text) {
+			each.cause = besideTrackNotDelivered
+		} else {
+			each.cause = trackMissingOnCopy
+		}
 		return each
 	}
 	each.bitmap, each.refusesWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.refusesWebVTT()
@@ -677,7 +773,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	played, _ := defaultAudio(version)
-	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, picks.subtitle, played.ID) != "" {
+	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, each.copy.Container, picks.subtitle, played.ID) != "" {
 		each.offerWebVTT()
 	}
 	each.shown = shown
@@ -859,7 +955,7 @@ func fallbackToUnhintedDirectPlay(request Request, each *candidate) bool {
 	direct.shown, direct.picks = shown, fallback
 	direct.hintAudio, direct.webVTT, direct.hintWebVTT, direct.hintSubtitle = false, nil, false, false
 	played, _ := defaultAudio(direct.version)
-	if direct.picks.subtitle.ID != "" && unavailableBecause(request.Device, direct.version.ID, direct.picks.subtitle, played.ID) != "" {
+	if direct.picks.subtitle.ID != "" && unavailableBecause(request.Device, direct.version.ID, direct.copy.Container, direct.picks.subtitle, played.ID) != "" {
 		direct.offerWebVTT()
 	}
 	if direct.refusal != "" {
@@ -885,10 +981,10 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		}
 	}
 	plays := fileWhy == ""
-	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.picks.audio, played.ID) == ""
+	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.audio, played.ID) == ""
 	if plays && audioPlayable {
 		each.shown = shown
-		if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+		if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 			each.offerWebVTT()
 		}
 		if request.MaxBitrate == 0 {
@@ -908,7 +1004,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 	if converted == nil {
 		if fallback, s, ok := directPlayWithoutCopy(request, each.version, each.copy, each.picks); ok {
 			each.picks, each.shown = fallback, s
-			if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+			if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 				each.offerWebVTT()
 			}
 			if request.MaxBitrate == 0 {
@@ -919,6 +1015,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		}
 		if plays {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotConverted
 			return nil
 		}
 		each.refusal = RenditionUnavailable
@@ -949,12 +1046,13 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 			each.conversion = fallbackConv
 		} else {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotPlayedOverHLS
 		}
 	}
 	if each.webVTT == nil {
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
-			each.refusal = ""
+			each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
 			each.clearHintSubtitle()
 		}
 	}
@@ -1023,12 +1121,13 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 			each.conversion = fallbackConv
 		} else {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotPlayedOverHLS
 		}
 	}
 	if each.webVTT == nil {
 		each.offerWebVTT()
 		if each.refusal == TrackUnavailable && each.hintWebVTT {
-			each.refusal = ""
+			each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
 			each.clearHintSubtitle()
 		}
 	}
@@ -1168,6 +1267,19 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			if _, err := service.advanceFallback(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
+		} else if each.canStepDownBusy() && len(each.fallbacks) > 0 {
+			prev := *each
+			if advanced, err := service.advanceBusySDR(ctx, who, request, each); err != nil {
+				return candidate{}, Started{}, "", err
+			} else if advanced && each.conversion != nil && !each.conversion.prepared {
+				// If a direct file (such as an untouched 1080p SDR copy)
+				// already outranks the live SDR fallback, keep this candidate's
+				// original MachinesBusy refusal and cause for the explanation.
+				if next := bestPictureFirst(request.Device, candidates); len(next) > 0 && next[0] != order[0] && candidates[next[0]].conversion == nil {
+					prev.fallbacks = nil
+					*each = prev
+				}
+			}
 		} else if each.refusal != "" && len(each.fallbacks) > 0 {
 			if _, err := service.advancePreparedReady(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
@@ -1210,6 +1322,8 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 		var advanced bool
 		if asked.canStepDown() {
 			advanced, err = service.advanceFallback(ctx, *who, request, asked)
+		} else if asked.canStepDownBusy() {
+			advanced, err = service.advanceBusySDR(ctx, *who, request, asked)
 		} else {
 			advanced, err = service.advancePreparedReady(ctx, *who, request, asked)
 		}
@@ -1241,7 +1355,7 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 	}
 	for _, opt := range fallbacks {
 		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
-			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, false)
+			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, "")
 		if err != nil {
 			return false, err
 		}
@@ -1250,7 +1364,7 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 			fb, plain, _, ok, err := readyPreparedFallback(request, *each,
 				func(p trackPicks) (*conversion, []reencodeOption, error) {
 					c, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, p,
-						opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, false)
+						opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, "")
 					return c, nil, err
 				},
 				func(*conversion) bool { return true })
@@ -1285,12 +1399,64 @@ func (each candidate) canStepDown() bool {
 		(each.refusal == CannotConvertNow && (each.cause.code == "no_worker_has_memory" || each.cause.code == "no_worker_has_scratch"))
 }
 
+// canStepDownBusy reports whether an automatic HDR keep refused purely for
+// busy room (not joining capacity or an unconfirmed start-up rehearsal) should
+// check ready prepared renditions and otherwise step down to the SDR tone-map.
+func (each candidate) canStepDownBusy() bool {
+	return each.refusal == MachinesBusy &&
+		!each.joining &&
+		each.conversion != nil && each.conversion.made.HDRReencode() &&
+		each.cause.code != capacityJoining.code &&
+		each.cause.code != rehearsalUnconfirmed.code
+}
+
+// advanceBusySDR serves a ready prepared rendition if one exists, else tries
+// the SDR tone-map option (recording MachinesBusy in how.why) and clears
+// remaining fallbacks so Play never cascades to a lower resolution on overload.
+// When neither applies it leaves each's MachinesBusy refusal untouched.
+func (service *Service) advanceBusySDR(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
+	fallbacks := each.fallbacks
+	if ok, err := service.advancePreparedReady(ctx, who, request, each); err != nil || ok {
+		return ok, err
+	}
+	for _, opt := range fallbacks {
+		if opt.target != sdrTarget {
+			continue
+		}
+		failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, request.Device, each.version.ID)
+		if err != nil {
+			return false, err
+		}
+		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
+			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, MachinesBusy)
+		if err != nil {
+			return false, err
+		}
+		if converted == nil {
+			return false, nil
+		}
+		probe := *each
+		probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
+		probe.fallbacks, probe.hdrFallback = nil, MachinesBusy
+		applyReencodeAudio(request, &probe)
+		if probe.refusal != "" {
+			noteRefused(ctx, probe)
+			return false, nil
+		}
+		noteRefused(ctx, *each)
+		noteCapacityRefused(ctx, request.Device, *each)
+		*each = probe
+		return true, nil
+	}
+	return false, nil
+}
+
 // advanceFallback builds the next automatic re-encode option for each after
 // admission refused because no current worker (or pair) can hold it even empty
 // with no capacity joining, clearing each.refusal so ranking can re-weigh it.
 func (service *Service) advanceFallback(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
 	if each.refusal == MachinesTooSlow && each.conversion != nil && each.conversion.made.HDRReencode() {
-		each.hdrTooSlow = true
+		each.hdrFallback = MachinesTooSlow
 	}
 	noteRefused(ctx, *each)
 	noteCapacityRefused(ctx, request.Device, *each)
@@ -1302,7 +1468,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 			return false, err
 		}
 		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
-			next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrTooSlow)
+			next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrFallback)
 		if err != nil {
 			return false, err
 		}
@@ -1314,7 +1480,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 			fb, plain, _, ok, err := readyPreparedFallback(request, *each,
 				func(p trackPicks) (*conversion, []reencodeOption, error) {
 					c, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, p,
-						next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrTooSlow)
+						next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrFallback)
 					return c, nil, err
 				},
 				func(*conversion) bool { return true })
@@ -1409,6 +1575,30 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			return Started{}, "", false, CannotConvertNow
 		}
 	}
+	if each.conversion != nil {
+		target := each.conversion
+		if target.onDemand != nil {
+			target = target.onDemand
+		}
+		if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, target, request.MaxBitrate); sep != nil {
+			target.separate = sep
+			target.combinedReason = ""
+		} else {
+			target.separate = nil
+			target.combinedReason = reason
+		}
+		if target != each.conversion && each.conversion.separate == nil {
+			// Also populate the live fallback's separate plan in case on-demand
+			// prepared cannot be held and falls back to live.
+			if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, each.conversion, request.MaxBitrate); sep != nil {
+				each.conversion.separate = sep
+				each.conversion.combinedReason = ""
+			} else {
+				each.conversion.separate = nil
+				each.conversion.combinedReason = reason
+			}
+		}
+	}
 	playbackID := uuid.NewString()
 	secret, hash, err := newSecret()
 	if err != nil {
@@ -1427,7 +1617,11 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			return nil
 		}
 		started.Secret = secret
-		plan, err := json.Marshal(recordedPlan{planOf(chosen, started), explanationOf(ctx, request, *all, &chosen, started, "")})
+		planned := planOf(chosen, started)
+		if started.Delivery == "hls" {
+			planned.Escalation = escalationContextOf(request)
+		}
+		plan, err := json.Marshal(recordedPlan{planned, explanationOf(ctx, request, *all, &chosen, started, "")})
 		if err != nil {
 			return err
 		}
@@ -1475,7 +1669,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, inputs, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
+	delivery, refusal, why, inputs, joining, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
 	if err != nil {
 		return Started{}, "", false, err
 	}
@@ -1483,9 +1677,13 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		if fallbackToUnhintedDirectPlay(request, each) {
 			return service.commitFor(ctx, who, request, each, asked, all, join)
 		}
-		each.refusal, each.cause, each.inputs = refusal, why, inputs
+		if each.hdrFallback == MachinesBusy {
+			refusal, why, inputs = MachinesBusy, workersBusy, nil
+		}
+		each.refusal, each.cause, each.inputs, each.joining = refusal, why, inputs, joining
 		return Started{}, "", false, nil
 	}
+	each.joining = false
 	for _, old := range evicted {
 		service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
 	}
@@ -1527,7 +1725,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
-		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks, chosen.webVTT != nil)
+		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.copy.Container, chosen.picks, chosen.webVTT != nil)
 		markCues(started.Subtitles, chosen.bitmap)
 		started.Rendition = renditionOfStarted(started)
 		return started
@@ -1536,10 +1734,39 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	started.Delivery, started.MimeType = "hls", "application/vnd.apple.mpegurl"
 	started.StreamStartMs = &converted.streamStartMs
 	started.Sound, started.Why = converted.sound, converted.why
-	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+	if converted.separate != nil {
+		started.SelectedAudioTrackID = converted.soundID
+		started.Audio, started.Subtitles = tracksSeparate(chosen.version, chosen.picks, converted.separate.trackEntries)
+	} else {
+		started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+	}
 	markCues(started.Subtitles, chosen.bitmap)
 	started.Rendition = renditionOfStarted(started)
 	return started
+}
+
+// tracksSeparate lists every track of a separate-AV converted playback.
+func tracksSeparate(version collection.Version, picks trackPicks, entries map[string]TrackSent) (audio, subtitles []TrackSent) {
+	audio, subtitles = []TrackSent{}, []TrackSent{}
+	for _, track := range version.Tracks {
+		if track.Kind == "audio" {
+			if sent, ok := entries[track.ID]; ok {
+				audio = append(audio, sent)
+			} else {
+				audio = append(audio, TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"})
+			}
+			continue
+		}
+		sent := TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
+		if track.ID == picks.subtitle.ID {
+			sent.Delivery, sent.Reason = "webvtt", ""
+		}
+		subtitles = append(subtitles, sent)
+	}
+	if picks.subtitle.Derived {
+		subtitles = append(subtitles, derivedSent(picks.subtitle))
+	}
+	return audio, subtitles
 }
 
 // pictureSent is the picture the player receives from the chosen version: the
@@ -1616,6 +1843,16 @@ type recordedPlan struct {
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
+	switch {
+	case started.SelectedAudioTrackID != "":
+		plan.SelectedAudioTrackID = started.SelectedAudioTrackID
+	case chosen.conversion != nil && chosen.conversion.soundID != "":
+		plan.SelectedAudioTrackID = chosen.conversion.soundID
+	default:
+		if def, ok := defaultAudio(chosen.version); ok {
+			plan.SelectedAudioTrackID = def.ID
+		}
+	}
 	if chosen.webVTT != nil {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
 		switch {
@@ -1629,7 +1866,7 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	if chosen.bitmap != nil {
-		plan.Revision, plan.CopyID, plan.Bitmap = planRevision, chosen.copy.ID, chosen.bitmap
+		plan.Revision, plan.CopyID, plan.Bitmap = bitmapPlanRevision, chosen.copy.ID, cueTracks(started.Subtitles, chosen.bitmap)
 		plan.SubtitleTracks = make([]string, len(started.Subtitles))
 		for at, sent := range started.Subtitles {
 			plan.SubtitleTracks[at] = sent.TrackID
@@ -1652,13 +1889,29 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
-	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
-		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
-		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
 	planned := HowOf(started)
 	plan.PlannedHow = &planned
 	plan.Reencoded = converted.reencoded
 	plan.BoundedFallback = converted.boundedFallback
+	if converted.separate != nil {
+		plan.Revision = max(plan.Revision, separateAudioPlanRevision)
+		plan.SeparateAudio = true
+		plan.AudioGroups = converted.separate.groups
+		plan.Streams = make(map[string]PlanStream, len(converted.separate.streams))
+		for name, ps := range converted.separate.streams {
+			if name == videoStream {
+				ps.Admitted = converted.separate.videoAdmitted
+			} else if name == converted.separate.selectedStream {
+				ps.Admitted = converted.separate.audioAdmitted
+			}
+			plan.Streams[name] = ps
+		}
+		return plan
+	}
+	plan.CombinedReason = converted.combinedReason
+	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
+		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
+		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated, Admitted: converted.admitted}
 	if converted.fallback != nil {
 		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash(), Source: chosen.copy.Reading.Picture}
 	}
@@ -1668,7 +1921,7 @@ func planOf(chosen candidate, started Started) Plan {
 
 // tracksSent lists every track of the version, each as itself: in the file for
 // the player to pick, or unavailable and why. A derived pick follows them.
-func tracksSent(device Device, version collection.Version, picks trackPicks, webVTT bool) (audio, subtitles []TrackSent) {
+func tracksSent(device Device, version collection.Version, container string, picks trackPicks, webVTT bool) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
 	played, _ := defaultAudio(version)
 	order := map[string]int{}
@@ -1679,7 +1932,7 @@ func tracksSent(device Device, version collection.Version, picks trackPicks, web
 			order[track.Kind]++
 			sent.FileOrder = &position
 		}
-		sent.Reason = unavailableBecause(device, version.ID, track, played.ID)
+		sent.Reason = unavailableBecause(device, version.ID, container, track, played.ID)
 		if sent.Reason != "" {
 			sent.Delivery = "unavailable"
 		}
@@ -1706,7 +1959,7 @@ func derivedSent(derived collection.Track) TrackSent {
 }
 
 // unavailableBecause is why the player can't have the track, "" when it can.
-func unavailableBecause(device Device, versionID string, track collection.Track, defaultAudioID string) string {
+func unavailableBecause(device Device, versionID, container string, track collection.Track, defaultAudioID string) string {
 	switch {
 	case track.Derived:
 		// It is read from a picture subtitle, so no file holds it: it is always sent as WebVTT.
@@ -1715,7 +1968,7 @@ func unavailableBecause(device Device, versionID string, track collection.Track,
 		return "not-yet"
 	case device.cannot(versionID, track.ID):
 		return "cannot-play"
-	case track.Kind == "subtitle" && !slices.Contains(device.File.Subtitles, track.Codec):
+	case track.Kind == "subtitle" && !device.showsFileSubtitle(container, track.Codec):
 		return "player-cannot-show"
 	case track.Kind != "audio":
 		return ""

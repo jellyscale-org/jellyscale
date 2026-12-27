@@ -3,12 +3,18 @@
 package playback_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"jellyscale/internal/db"
+	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/testenv"
+	"jellyscale/internal/testenv/servertest"
 )
 
 // vobSubPair is a VobSub index and its pictures that name languages, the first
@@ -92,6 +98,38 @@ func TestEveryLanguageOfAVobSubPairBesideAFilmIsListedAndAnswered(t *testing.T) 
 			for at, id := range ids {
 				wantRefused(t, fmt.Sprintf("picking language %d of the pair", at), deploy.play(deploy.credential,
 					map[string]any{"titleId": titleID, "subtitleTrackId": id, "device": phone()}), http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+			}
+			if len(ids) > 0 {
+				servertest.WaitUntil(t, "beside VobSub refusal trace records", func() bool {
+					return deploy.count("SELECT count(*) FROM playback_failures WHERE title_id = $1::uuid AND reason = 'track-unavailable'", titleID) == len(ids)
+				})
+				host, port := servertest.PostgresAddress(t)
+				ctx := context.Background()
+				pool, err := db.Open(ctx, db.Settings{
+					Host: host, Port: port, Name: deploy.db.Name, User: deploy.db.User, Password: deploy.db.Password, TLS: "disable",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close()
+				found, _, err := playbacks.Trace(ctx, pool, test.film, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(found) != 1 {
+					t.Fatalf("trace found %d failures, want 1 grouped beside refusal: %+v", len(found), found)
+				}
+				if found[0].Cause != "a sound or picture subtitle file beside the film cannot be delivered yet" || found[0].Fix != "" {
+					t.Errorf("got cause=%q fix=%q, want beside non-text cause with empty fix", found[0].Cause, found[0].Fix)
+				}
+				var inputs map[string]any
+				if err := json.Unmarshal([]byte(found[0].Inputs), &inputs); err != nil {
+					t.Fatalf("inputs %q not JSON: %v", found[0].Inputs, err)
+				}
+				subID, _ := inputs["subtitleTrackId"].(string)
+				if !slices.Contains(ids, subID) {
+					t.Errorf("inputs = %v, want subtitleTrackId in %v", inputs, ids)
+				}
 			}
 		})
 	}

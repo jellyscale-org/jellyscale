@@ -81,15 +81,15 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	if err := testenv.MakeHDRFilm(hdr, testenv.HDRFilm{Base: "pq"}); err != nil {
 		t.Fatal(err)
 	}
-	deploy.putContent("Twin Tides (2004).mkv", markedClip(t))
+	deploy.putContent("Twin Tides (2004)/Twin Tides (2004).mkv", markedClip(t))
 	// A picture the scan keeps as the film's: its details give the same poster link as its list.
-	deploy.put("Twin Tides (2004).jpg")
-	deploy.putContent("Twin Tides (2004).fr.forced.srt", []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"))
-	deploy.putContent("Twin Tides (2004) - 2160p.mp4", readFile(t, hdr))
-	deploy.putContent("Twin Tides (2004) - 720p.mkv", clip(t, "green"))
-	deploy.putContent("Twin Tides (2004) {edition-Director's Cut}.mkv", clip(t, "blue"))
+	deploy.put("Twin Tides (2004)/Twin Tides (2004).jpg")
+	deploy.putContent("Twin Tides (2004)/Twin Tides (2004).fr.forced.srt", []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"))
+	deploy.putContent("Twin Tides (2004)/Twin Tides (2004) - 2160p.mp4", readFile(t, hdr))
+	deploy.putContent("Twin Tides (2004)/Twin Tides (2004) - 720p.mkv", clip(t, "green"))
+	deploy.putContent("Twin Tides (2004)/Twin Tides (2004) {edition-Director's Cut}.mkv", clip(t, "blue"))
 	deploy.scan()
-	deploy.remove("Twin Tides (2004) - 720p.mkv")
+	deploy.remove("Twin Tides (2004)/Twin Tides (2004) - 720p.mkv")
 	deploy.scan()
 	deploy.awaitReading()
 
@@ -222,9 +222,9 @@ func TestAFilmsDetailsGiveEachVersionsChaptersInStartOrder(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(start)) != "2.000000" {
 		t.Fatalf("the fixture's clock starts at %q (%v), want 2 s", start, err)
 	}
-	deploy.putContent("Long Tide (2006).mp4", chaptered)
-	deploy.putContent("Long Tide (2006) - 720p.mkv", clip(t, "yellow"))
-	deploy.put("Long Tide (2006).iso")
+	deploy.putContent("Long Tide (2006)/Long Tide (2006).mp4", chaptered)
+	deploy.putContent("Long Tide (2006)/Long Tide (2006) - 720p.mkv", clip(t, "yellow"))
+	deploy.put("Long Tide (2006)/Long Tide (2006).iso")
 	deploy.scan()
 	deploy.awaitReading()
 
@@ -278,15 +278,16 @@ func versionStates(t *testing.T, title map[string]any) []string {
 // are not hidden by it. A title with nothing ready says it isn't ready.
 func TestAVersionThatCannotBeReadNeverHidesTheOthers(t *testing.T) {
 	deploy := started(t)
-	deploy.putContent("Mixed Tide (2007).mkv", clip(t, "red"))
-	deploy.put("Mixed Tide (2007) - 480p.mkv", "Mixed Tide (2007).iso")
-	deploy.putContent("Mixed Tide (2007) - 576p.mkv", made(t, ".mkv", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "aac"))
+	deploy.putContent("Mixed Tide (2007)/Mixed Tide (2007).mkv", clip(t, "red"))
+	deploy.putContent("Mixed Tide (2007)/Mixed Tide (2007) - 480p.mkv", bytes.Repeat([]byte("not a video\n"), 200))
+	deploy.put("Mixed Tide (2007)/Mixed Tide (2007).iso")
+	deploy.putContent("Mixed Tide (2007)/Mixed Tide (2007) - 576p.mkv", made(t, ".mkv", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "aac"))
 	set := map[string]string{
-		"Mixed Tide (2007) - 720p.mkv":  `state = 'failed', reason = 'over-limit', failed_limit = 'tracks'`,
-		"Mixed Tide (2007) - 1080p.mkv": `state = 'failed', reason = 'read-failed'`,
-		"Mixed Tide (2007) - 2160p.mkv": `chapters = '{}'`,
-		"Mixed Tide (2007) - 4k.mkv":    `state = 'waiting'`,
-		"Waiting Tide (2007).mkv":       `state = 'waiting'`,
+		"Mixed Tide (2007)/Mixed Tide (2007) - 720p.mkv":  `state = 'failed', reason = 'over-limit', failed_limit = 'tracks'`,
+		"Mixed Tide (2007)/Mixed Tide (2007) - 1080p.mkv": `state = 'failed', reason = 'read-failed'`,
+		"Mixed Tide (2007)/Mixed Tide (2007) - 2160p.mkv": `chapters = '{}'`,
+		"Mixed Tide (2007)/Mixed Tide (2007) - 4k.mkv":    `state = 'waiting'`,
+		"Waiting Tide (2007).mkv":                         `state = 'waiting'`,
 	}
 	colors := []string{"green", "blue", "yellow", "white", "black"}
 	for key := range set {
@@ -341,16 +342,25 @@ func TestOnlyAListedTitleHasDetailsAndOnlyForASignedInDevice(t *testing.T) {
 		t.Errorf("identity does not say the server offers getTitle: %v", identity)
 	}
 	deploy.put("Kept Film.mkv", "Gone Film (2001).mkv", "Spare Film (2001).mkv",
-		episodeKey("Gone Show (2001)", "Gone Show (2001)", 1), "Join Film (2001).mkv")
+		episodeKey("Gone Show (2001)", "Gone Show (2001)", 1), "Join Film (2001) {tmdb-55}.mkv")
 	deploy.scan()
-	deploy.put("Joinfilm (2001) {tmdb-55}.mkv")
+	older := deploy.titleID("films", "Join Film", "")
+	deploy.put("Join.Film.2001.mkv")
 	deploy.scan()
 	kept := deploy.titleID("films", "Kept Film", "")
 	goneFilm := deploy.titleID("films", "Gone Film", "")
 	goneShow := deploy.titleID("shows", "Gone Show", "")
-	older := deploy.titleID("films", "Join Film", "")
-	newer := deploy.titleID("films", "Joinfilm", "")
-	deploy.rename("Joinfilm (2001) {tmdb-55}.mkv", "Join Film (2001) {tmdb-55}.mkv")
+	var newer string
+	for _, entry := range deploy.all("films", "name", "asc", 0) {
+		if id, _ := entry["id"].(string); entry["name"] == "Join Film" && id != older {
+			newer = id
+			break
+		}
+	}
+	if newer == "" {
+		t.Fatal("the second Join Film was not listed")
+	}
+	deploy.rename("Join.Film.2001.mkv", "Join.Film.2001 {tmdb-55}.mkv")
 	deploy.remove("Gone Film (2001).mkv")
 	deploy.remove(episodeKey("Gone Show (2001)", "Gone Show (2001)", 1))
 	deploy.scan()

@@ -12,6 +12,9 @@ import (
 func checkPickExamples(document map[string]any, routes []route) error {
 	paths, _ := document["paths"].(map[string]any)
 	for _, item := range routes {
+		if item.operation.OperationID == "getPlaybackDelivery" {
+			continue
+		}
 		methods, _ := paths[item.path].(map[string]any)
 		published, _ := methods[item.method].(map[string]any)
 		responses, _ := published["responses"].(map[string]any)
@@ -52,8 +55,8 @@ func checkPicks(value any) error {
 	if err := json.Unmarshal(data, &answer); err != nil {
 		return err
 	}
-	if answer.SelectedAudio != "" && !slices.ContainsFunc(answer.Audio, playable(answer.SelectedAudio, "in-stream")) {
-		return fmt.Errorf("selectedAudioTrackId %s has no in-file entry with its fileOrder, nor an in-stream one", answer.SelectedAudio)
+	if answer.SelectedAudio != "" && !slices.ContainsFunc(answer.Audio, playable(answer.SelectedAudio, "in-stream", "separate-stream")) {
+		return fmt.Errorf("selectedAudioTrackId %s has no in-file entry with its fileOrder, nor an in-stream or separate-stream one", answer.SelectedAudio)
 	}
 	if answer.SelectedSubtitle != "" && !slices.ContainsFunc(answer.Subtitles, playable(answer.SelectedSubtitle, "webvtt", "bitmap-cues")) {
 		return fmt.Errorf("selectedSubtitleTrackId %s has no in-file entry with its fileOrder, nor a webvtt or bitmap-cues one with its link", answer.SelectedSubtitle)
@@ -71,6 +74,6 @@ func playable(id string, other ...string) func(trackAsked) bool {
 		if track.Delivery == "in-file" {
 			return track.FileOrder != nil
 		}
-		return slices.Contains(other, track.Delivery) && (track.Delivery == "in-stream" || track.Link != "")
+		return slices.Contains(other, track.Delivery) && (track.Delivery == "in-stream" || track.Delivery == "separate-stream" || track.Link != "")
 	}
 }

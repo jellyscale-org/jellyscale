@@ -19,6 +19,16 @@ Any standard provider that has all of these will do. jellyscale makes no call th
 | Never give one person's `sub` to another | An account is the issuer and `sub`. |
 | Release a groups claim under a scope | Only if you choose operators by group. |
 
+## Tested identity providers
+
+Any standard OIDC provider meeting the requirements above works with jellyscale. The providers below have been verified:
+
+| Provider | Version | Verification | Covered | Not covered or limitations |
+|---|---|---|---|---|
+| PocketID | `2.19.3+` (v2) | CI | Discovery, authorization code + PKCE (S256), refresh-token renewal, `prompt=login`/`max_age=0`/`auth_time`, passkeys, group restriction, TV-code approval | See [PocketID](#pocketid) below |
+| Keycloak | `26.8.2` | Playwright | Web sign-in, discovery, authorization code + PKCE (S256), client restriction, fresh login proof with `auth_time`, group claims, TV-code approval | Refresh-token renewal not separately run |
+| Zitadel | `v4.22.0` | Playwright | Web sign-in, discovery, authorization code + PKCE (S256), fresh login proof with `auth_time`, TV-code approval | Refresh-token renewal not separately run; embedded Login V1 lacks native consent and group claims |
+
 ## Set up the provider first
 
 Do this before anyone signs in.

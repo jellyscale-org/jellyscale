@@ -3,7 +3,9 @@ package collection
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 )
 
 func (known *catalogue) isListed(candidate *row) bool {
@@ -89,6 +91,55 @@ func (known *catalogue) duplicates() []string {
 			lines = append(lines, fmt.Sprintf("%s has two listed episodes numbered season %d, episode %d: %s in location %s and %s in location %s. Both are listed. If they are different episodes, give one its own number.",
 				show.Name, episode.Season, episode.First, one.Key, one.Location, other.Key, other.Location))
 		}
+	}
+	return lines
+}
+
+// lookAlikeFilms are the lines about listed films that share a name and year
+// (and label) without disagreeing identifiers. One line is emitted per group
+// at every scan while at least two look-alike films remain listed.
+func (known *catalogue) lookAlikeFilms() []string {
+	groups := map[string][]*title{}
+	for _, film := range known.live(kindFilm) {
+		if film.Hidden || film.Year == 0 {
+			continue
+		}
+		groups[film.NameKey] = append(groups[film.NameKey], film)
+	}
+	var lines []string
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		films := groups[key]
+		if len(films) < 2 {
+			continue
+		}
+		slices.SortFunc(films, func(one, other *title) int { return cmp.Compare(one.created, other.created) })
+		var listed []*row
+		var matched []*title
+		for _, film := range films {
+			agrees := slices.ContainsFunc(films, func(other *title) bool {
+				return other != film && titlesAgree(film, other)
+			})
+			if !agrees {
+				continue
+			}
+			if file := known.listedFile(film); file != nil {
+				listed = append(listed, file)
+				matched = append(matched, film)
+			}
+		}
+		if len(listed) < 2 {
+			continue
+		}
+		var files []string
+		for _, file := range listed {
+			files = append(files, file.Key+" in location "+file.Location)
+		}
+		label := ""
+		if matched[0].Label != "" {
+			label = " - " + matched[0].Label
+		}
+		lines = append(lines, fmt.Sprintf("%d listed films look alike (%s, %d%s): %s. All are listed. If they are different films, give each an identifier; if they are copies of one film, give them the same identifier or keep them together in the film's own folder (named with the film's name and year).",
+			len(listed), matched[0].Name, matched[0].Year, label, strings.Join(files, ", ")))
 	}
 	return lines
 }

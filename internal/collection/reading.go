@@ -19,16 +19,19 @@ type showName struct {
 	Name string
 	Year int
 	TMDB string // Only a show folder's: an episode file's identifier is not used.
+	IMDb string // Only a show folder's: an episode file's identifier is not used.
 }
 
 // reading is what a video's names say it is.
 type reading struct {
-	Kind  string // film or episode
-	Name  string // The film's name, or the episode's title.
-	Year  int
-	Label string
-	TMDB  string // A film's.
-	IMDb  string // A film's.
+	Kind         string // film or episode
+	Name         string // The film's name, or the episode's title.
+	Year         int
+	Label        string
+	TMDB         string   // A film's.
+	IMDb         string   // A film's.
+	ConflictTMDB []string // Conflicting TMDB IDs between a film's folder and file.
+	ConflictIMDb []string // Conflicting IMDb IDs between a film's folder and file.
 
 	Show                showName // An episode's, as are the rest.
 	Season, First, Last int
@@ -91,6 +94,44 @@ func readFilm(parsed titleName) reading {
 	return reading{Kind: kindFilm, Name: parsed.Name, Year: parsed.Year, Label: parsed.Label, TMDB: parsed.TMDB, IMDb: parsed.IMDb}
 }
 
+// mergeFolderIDs inherits TMDB and IMDb identifiers separately from ancestor
+// folders that name this film (skipping generic subfolders like "4K"). When a
+// folder and file disagree on the same kind of ID, neither is picked silently.
+func mergeFolderIDs(read reading, folder string) reading {
+	for dir := folder; dir != ""; dir = folderOf(dir) {
+		parsed := parseName(baseOf(dir))
+		if parsed.TMDB == "" && parsed.IMDb == "" {
+			continue
+		}
+		if parsed.Name != "" && fold(parsed.Name) != fold(read.Name) {
+			continue
+		}
+		if parsed.TMDB != "" {
+			switch {
+			case len(read.ConflictTMDB) > 0:
+				read.ConflictTMDB = append(read.ConflictTMDB, parsed.TMDB)
+			case read.TMDB == "":
+				read.TMDB = parsed.TMDB
+			case read.TMDB != parsed.TMDB:
+				read.ConflictTMDB = []string{read.TMDB, parsed.TMDB}
+				read.TMDB = ""
+			}
+		}
+		if parsed.IMDb != "" {
+			switch {
+			case len(read.ConflictIMDb) > 0:
+				read.ConflictIMDb = append(read.ConflictIMDb, parsed.IMDb)
+			case read.IMDb == "":
+				read.IMDb = parsed.IMDb
+			case read.IMDb != parsed.IMDb:
+				read.ConflictIMDb = []string{read.IMDb, parsed.IMDb}
+				read.IMDb = ""
+			}
+		}
+	}
+	return read
+}
+
 // readVideo reads a video by its names. alone says that it is its folder's only
 // video, and readBefore what the rows at its place read. reason says why one that
 // is neither a film nor an episode is not listed.
@@ -107,20 +148,32 @@ func readVideo(found video, alone bool, readBefore []string) (read reading, reas
 	}
 	own := parseName(stem)
 	if own.Year != 0 || folder == "" {
-		return readFilm(own), ""
+		return mergeFolderIDs(readFilm(own), folder), ""
 	}
 	// A film alone in its own folder may be named by the folder.
 	named := parseName(baseOf(folder))
-	if own.TMDB != "" || own.IMDb != "" {
-		named.TMDB, named.IMDb = own.TMDB, own.IMDb
+	var conflictTMDB, conflictIMDb []string
+	if own.TMDB != "" && named.TMDB != "" && own.TMDB != named.TMDB {
+		conflictTMDB = []string{own.TMDB, named.TMDB}
+		named.TMDB = ""
+	} else if own.TMDB != "" {
+		named.TMDB = own.TMDB
+	}
+	if own.IMDb != "" && named.IMDb != "" && own.IMDb != named.IMDb {
+		conflictIMDb = []string{own.IMDb, named.IMDb}
+		named.IMDb = ""
+	} else if own.IMDb != "" {
+		named.IMDb = own.IMDb
 	}
 	byFolder := readFilm(named)
+	byFolder.ConflictTMDB = conflictTMDB
+	byFolder.ConflictIMDb = conflictIMDb
 	// Once the folder has named a file it goes on naming it, whatever is added
 	// beside it: what a file reads must not turn on its neighbours.
 	if named.Year == 0 || !alone && !slices.Contains(readBefore, byFolder.key()) {
-		return readFilm(own), ""
+		return mergeFolderIDs(readFilm(own), folder), ""
 	}
-	return byFolder, ""
+	return mergeFolderIDs(byFolder, folderOf(folder)), ""
 }
 
 func readEpisode(stem, folder string, code episodeCode) (reading, string) {
@@ -137,11 +190,12 @@ func readEpisode(stem, folder string, code episodeCode) (reading, string) {
 }
 
 // showOfEpisode names the show from the folder above the season folder, else
-// from the name before the code, else from the file's folder.
+// from the name before the code (inheriting year and IDs from a flat show
+// folder of the same name), else from the file's folder.
 func showOfEpisode(stem, folder string, code episodeCode) showName {
 	fromFolder := func(name string) showName {
 		parsed := parseName(name)
-		return showName{Name: parsed.Name, Year: parsed.Year, TMDB: parsed.TMDB}
+		return showName{Name: parsed.Name, Year: parsed.Year, TMDB: parsed.TMDB, IMDb: parsed.IMDb}
 	}
 	_, inSeason := seasonOfFolder(baseOf(folder))
 	if above := folderOf(folder); inSeason && above != "" {
@@ -149,7 +203,17 @@ func showOfEpisode(stem, folder string, code episodeCode) showName {
 	}
 	before := parseName(stem[:code.Start])
 	if before.Name != "" {
-		return showName{Name: before.Name, Year: before.Year}
+		var tmdb, imdb string
+		if !inSeason && folder != "" {
+			parent := parseName(baseOf(folder))
+			if parent.Name != "" && fold(parent.Name) == fold(before.Name) {
+				if before.Year == 0 {
+					before.Year = parent.Year
+				}
+				tmdb, imdb = parent.TMDB, parent.IMDb
+			}
+		}
+		return showName{Name: before.Name, Year: before.Year, TMDB: tmdb, IMDb: imdb}
 	}
 	if inSeason {
 		return showName{}

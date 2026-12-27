@@ -450,3 +450,45 @@ func TestJudgeQueuedSharedJobReservesOnlyWhenClaimable(t *testing.T) {
 		}
 	})
 }
+
+func TestHDRHEVC4KAdmissionByWorkerPairCapacity(t *testing.T) {
+	spec := playback.Spec{
+		SourceCodec:  "hevc",
+		SourceHeight: 2160,
+		AudioBitrate: 192_000,
+	}.FramedHDR(1920, 1080, 120, "hevc", "hevc", playback.PQ)
+	job, err := capOf(spec)
+	if err != nil {
+		t.Fatalf("capOf: %v", err)
+	}
+	if job.Cost != 7.2 {
+		t.Fatalf("4K HDR->1080p HDR10 HEVC cost = %g, want 7.2", job.Cost)
+	}
+	node := func(id string, cores float64) capNode {
+		return capNode{ID: id, Cores: cores, Start: cores, Memory: 8 * playback.GiB, Scratch: 8 * playback.GiB}
+	}
+
+	t.Run("3.0 and 3.5 core pair refuses up front", func(t *testing.T) {
+		nodes := []capNode{node("a", 3.0), node("b", 3.5)}
+		got := judge(nodes, nil, job)
+		if got.Reason != playback.NoWorkerHoldsIt {
+			t.Fatalf("judge(3.0+3.5) = %+v, want %s", got, playback.NoWorkerHoldsIt)
+		}
+	})
+
+	t.Run("5.0 and 5.0 core pair admits shared", func(t *testing.T) {
+		nodes := []capNode{node("a", 5.0), node("b", 5.0)}
+		got := judge(nodes, nil, job)
+		if got.Reason != "" || got.How != AdmittedShared {
+			t.Fatalf("judge(5.0+5.0) = %+v, want shared admission", got)
+		}
+	})
+
+	t.Run("single 8.0 core worker admits alone", func(t *testing.T) {
+		nodes := []capNode{node("a", 8.0)}
+		got := judge(nodes, nil, job)
+		if got.Reason != "" || got.How != AdmittedOnOneWorker {
+			t.Fatalf("judge(8.0) = %+v, want one_worker admission", got)
+		}
+	})
+}

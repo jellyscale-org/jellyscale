@@ -3,6 +3,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -419,6 +420,38 @@ func TestMatroskaScanIsThePeakOfThePackets(t *testing.T) {
 			}
 			t.Logf("bound %d, scan %d bit/s; picture %d, scan %d", probe.Peak.Bps, scanned.Bps, probe.Peak.VideoBps, scanned.VideoBps)
 		})
+	}
+}
+
+// A Matroska film with a non-1 ms TimestampScale (here 100 us = 1/10000 ticks/s)
+// has its clock parsed before streaming and matches ffprobe's exact packets.
+func TestMatroskaScanCountsNonMillisecondTimestampScale(t *testing.T) {
+	body := slices.Clone(matroskaPeakFilm(t, matroskaPeakCases[0]))
+	// Patch the EBML TimestampScale element (2A D7 B1, size 83, value 0F 42 40 = 1,000,000 ns)
+	// to 01 86 A0 = 100,000 ns (10,000 ticks/s).
+	needle := []byte{0x2A, 0xD7, 0xB1, 0x83, 0x0F, 0x42, 0x40}
+	pos := bytes.Index(body, needle)
+	if pos < 0 {
+		t.Fatal("TimestampScale element (1,000,000 ns) not found in synthetic MKV")
+	}
+	copy(body[pos+4:pos+7], []byte{0x01, 0x86, 0xA0})
+	packets, picture := listPackets(t, writtenFile(t, "fast.mkv", body))
+	films, object := onDiskFilm(t, ".mkv", body)
+	perSecond, err := matroskaPerSecond(context.Background(), Open(films, object))
+	if err != nil || perSecond != 10_000 {
+		t.Fatalf("matroskaPerSecond = %d, %v; want 10000", perSecond, err)
+	}
+	scanned, err := ScanPeak(context.Background(), films, object, picture)
+	if err != nil {
+		t.Fatalf("ScanPeak on 100us TimestampScale MKV: %v", err)
+	}
+	want := media.Peak{
+		Bps:      heaviestFourSeconds(packets, func(listedPacket) bool { return true }),
+		VideoBps: heaviestFourSeconds(packets, func(p listedPacket) bool { return p.stream == picture }),
+		Exact:    true,
+	}
+	if scanned != want {
+		t.Errorf("scan %+v != packets %+v", scanned, want)
 	}
 }
 

@@ -60,7 +60,7 @@ func (server *Server) matchRoute(method, cleanedPath string) (route, map[string]
 // uncachedOperation names operations whose answers and refusals must never be
 // stored by any cache or shared across credentials.
 func uncachedOperation(op operation) bool {
-	if op.WhoMayCall == "signed-in-device" {
+	if op.WhoMayCall == "signed-in-device" || op.WhoMayCall == "signed-in-operator" {
 		return true
 	}
 	switch op.OperationID {
@@ -85,6 +85,16 @@ func (server *Server) serve(operation operation, writer http.ResponseWriter, req
 	case "signed-in-device":
 		signed, ok := server.signedIn(writer, request, operation.OperationID)
 		if !ok {
+			return
+		}
+		request = signed
+	case "signed-in-operator":
+		signed, ok := server.signedIn(writer, request, operation.OperationID)
+		if !ok {
+			return
+		}
+		if !viewerOf(signed).IsOperator {
+			server.refuse(writer, "operator-required", "")
 			return
 		}
 		request = signed

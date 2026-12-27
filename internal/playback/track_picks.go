@@ -29,14 +29,14 @@ type trackPicks struct {
 	skipOriginal bool
 }
 
-func picksFor(request Request, version collection.Version) (trackPicks, bool) {
+func picksFor(request Request, version collection.Version) (picks trackPicks, audioFound, subtitleFound bool) {
 	audio, audioFound := findPick(version, request.AudioTrackID, "audio")
 	subtitle, subtitleFound := findPick(version, request.SubtitleTrackID, "subtitle")
 	return trackPicks{
 		audio:        audio,
 		subtitle:     subtitle,
 		skipOriginal: !shouldUseOriginal(request, version),
-	}, audioFound && subtitleFound
+	}, audioFound, subtitleFound
 }
 
 // preferredAudioSkipsOriginal reports whether a matching
@@ -223,7 +223,7 @@ func fileOriginalAudio(device Device, version collection.Version, defaultAudioID
 	if device.silent(version.ID, orig.ID) {
 		return collection.Track{}, false
 	}
-	if unavailableBecause(device, version.ID, orig, defaultAudioID) == "" {
+	if unavailableBecause(device, version.ID, "", orig, defaultAudioID) == "" {
 		return orig, true
 	}
 	best := -1
@@ -236,7 +236,7 @@ func fileOriginalAudio(device Device, version collection.Version, defaultAudioID
 		if !sameLang && !isOrig {
 			continue
 		}
-		if unavailableBecause(device, version.ID, track, defaultAudioID) != "" {
+		if unavailableBecause(device, version.ID, "", track, defaultAudioID) != "" {
 			continue
 		}
 		if best < 0 || (track.Default && !version.Tracks[best].Default) ||
@@ -475,7 +475,7 @@ func preferredAudio(device Device, version collection.Version, defaultAudioID, w
 		if !matches {
 			continue
 		}
-		if unavailableBecause(device, version.ID, track, defaultAudioID) != "" {
+		if unavailableBecause(device, version.ID, "", track, defaultAudioID) != "" {
 			continue
 		}
 		if best < 0 || priority < bestPriority {
@@ -526,7 +526,7 @@ func preferredSubtitle(device Device, version collection.Version, copy collectio
 		}
 		_, cues := bitmap[track.ID]
 		if !cues {
-			reason := unavailableBecause(device, version.ID, track, defaultAudioID)
+			reason := unavailableBecause(device, version.ID, copy.Container, track, defaultAudioID)
 			if reason != "" && (reason != "player-cannot-show" || !allowWebVTT || !webVTTDeliverable(device, copy, track)) {
 				continue
 			}
@@ -540,7 +540,7 @@ func preferredSubtitle(device Device, version collection.Version, copy collectio
 	}
 	track := version.Tracks[best]
 	_, cues := bitmap[track.ID]
-	webVTT := !cues && unavailableBecause(device, version.ID, track, defaultAudioID) == "player-cannot-show"
+	webVTT := !cues && unavailableBecause(device, version.ID, copy.Container, track, defaultAudioID) == "player-cannot-show"
 	return track, webVTT, true
 }
 
@@ -678,6 +678,16 @@ func (each *candidate) offerWebVTT() {
 	}
 	if !each.carriesSubtitle() {
 		each.refuseTrack("subtitle", each.picks.subtitle.ID)
+		switch {
+		case each.picks.subtitleStream.Unreadable:
+			each.cause = subtitleUnreadable
+		case !each.picks.subtitle.Derived && each.picks.subtitle.Image:
+			each.cause = subtitleBitmapUnsupported
+		case each.refusesWebVTT:
+			each.cause = subtitleWebVTTUnsupported
+		default:
+			each.cause = subtitleNotWebVTT
+		}
 		return
 	}
 	track := each.picks.subtitleStream

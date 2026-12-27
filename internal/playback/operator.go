@@ -24,32 +24,41 @@ type cause struct{ code, why, fix string }
 
 // The causes Making's refusals and a playback's ends are told by.
 var (
-	noRoleConverts        = cause{"role_cannot_convert", "this role was asked for a conversion it can't start", "run a worker beside the api role"}
-	workersBusy           = cause{"workers_busy", "every worker is busy", "add conversion capacity: another worker, or more cores for one"}
-	capacityJoining       = cause{"capacity_joining", "the conversion's capacity is still joining", "wait for the worker, or add another"}
-	rehearsalUnconfirmed  = cause{"rehearsal_unconfirmed", "a worker's slow start-up rehearsal has not been confirmed yet", "wait for the idle confirmation rehearsal, or add capacity"}
-	tooSlow               = cause{"machines_too_slow", "no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
-	storeSlow             = cause{"store_slow", "the made location could not keep up", "restore the made location, or give it more throughput"}
-	lastFailed            = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
-	noWorker              = cause{"no_worker", "no worker is running", "start a worker"}
-	noWorkerTook          = cause{"no_worker_took", "no worker took its job", "start a worker, or add capacity"}
-	jobFailed             = cause{"job_failed", "its job failed", "read the worker's log for the failed job"}
-	storeKeptFailing      = cause{"store_failing", "the made location kept failing", "restore the made location"}
-	indexChanged          = cause{"index_changed", "its film's keyframe index changed", ""}
-	fellBehindMachines    = cause{"fell_behind_machine", "the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
-	fellBehindStore       = cause{"fell_behind_store", "the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
-	databaseAway          = cause{"database_away", "the database did not answer within the wait", "restore the database"}
-	capTooLow             = cause{"cap_too_low", "the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
-	capSoundNotPlayed     = cause{"cap_sound_not_played", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
-	capNotReencoded       = cause{"cap_not_reencoded", "the viewer asked for a data cap, which the film's own picture was not shown to hold, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed or why its own picture was not sent"}
-	capRenditionNotMet    = cause{"cap_rendition_not_met", "the viewer chose a rendition that can't be held under their data cap", "none on the server: the viewer plays without a cap, or chooses a rendition the cap holds"}
-	capOriginalUnmeasured = cause{"cap_original_unmeasured", "the viewer chose the original under a data cap, and the film's peak bitrate was never measured", "none on the server until the film is read again, which measures it: the viewer plays without a cap, or chooses a rendition the cap holds"}
-	capOriginalCounting   = cause{"cap_original_counting", "the viewer chose the original under a data cap, and the film's Cues bound its peak over the cap: its packets are being counted in the background", "none on the server: once the count is done a later Play sends the original if its peak holds the cap; meanwhile the viewer plays without a cap, or chooses a rendition the cap holds"}
-	renditionUnavailable  = cause{"rendition_unavailable", "the chosen rendition is not available for this film on this device", "none on the server: the viewer chooses a rendition the version offers on this device"}
-	accountStreamLimit    = cause{"account_stream_limit", "the viewer's account already holds as many live playbacks as playback.accountLimit allows", "raise playback.accountLimit to allow more at once; otherwise the viewer stops a playback of the account or waits for one to end"}
-	lockWaitExpired       = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
-	requestWaitRanOut     = cause{"request_wait_ran_out", "the request's wait ran out", ""}
-	timedOutStarting      = cause{"timed_out_starting", "timed out while starting the playback", ""}
+	noRoleConverts               = cause{"role_cannot_convert", "this role was asked for a conversion it can't start", "run a worker beside the api role"}
+	workersBusy                  = cause{"workers_busy", "every worker is busy", "add conversion capacity: another worker, or more cores for one"}
+	capacityJoining              = cause{"capacity_joining", "the conversion's capacity is still joining", "wait for the worker, or add another"}
+	rehearsalUnconfirmed         = cause{"rehearsal_unconfirmed", "a worker's slow start-up rehearsal has not been confirmed yet", "wait for the idle confirmation rehearsal, or add capacity"}
+	tooSlow                      = cause{"machines_too_slow", "no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
+	storeSlow                    = cause{"store_slow", "the made location could not keep up", "restore the made location, or give it more throughput"}
+	lastFailed                   = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
+	noWorker                     = cause{"no_worker", "no worker is running", "start a worker"}
+	noWorkerTook                 = cause{"no_worker_took", "no worker took its job", "start a worker, or add capacity"}
+	jobFailed                    = cause{"job_failed", "its job failed", "read the worker's log for the failed job"}
+	storeKeptFailing             = cause{"store_failing", "the made location kept failing", "restore the made location"}
+	indexChanged                 = cause{"index_changed", "its film's keyframe index changed", ""}
+	fellBehindMachines           = cause{"fell_behind_machine", "the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
+	fellBehindStore              = cause{"fell_behind_store", "the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
+	databaseAway                 = cause{"database_away", "the database did not answer within the wait", "restore the database"}
+	capTooLow                    = cause{"cap_too_low", "the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
+	capSoundNotPlayed            = cause{"cap_sound_not_played", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
+	capNotReencoded              = cause{"cap_not_reencoded", "the viewer asked for a data cap, which the film's own picture was not shown to hold, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed or why its own picture was not sent"}
+	capRenditionNotMet           = cause{"cap_rendition_not_met", "the viewer chose a rendition that can't be held under their data cap", "none on the server: the viewer plays without a cap, or chooses a rendition the cap holds"}
+	capOriginalUnmeasured        = cause{"cap_original_unmeasured", "the viewer chose the original under a data cap, and the film's peak bitrate was never measured", "none on the server until the film is read again, which measures it: the viewer plays without a cap, or chooses a rendition the cap holds"}
+	capOriginalCounting          = cause{"cap_original_counting", "the viewer chose the original under a data cap, and the film's Cues bound its peak over the cap: its packets are being counted in the background", "none on the server: once the count is done a later Play sends the original if its peak holds the cap; meanwhile the viewer plays without a cap, or chooses a rendition the cap holds"}
+	renditionUnavailable         = cause{"rendition_unavailable", "the chosen rendition is not available for this film on this device", "none on the server: the viewer chooses a rendition the version offers on this device"}
+	renditionLockedUnsustainable = cause{"rendition_locked_unsustainable", "the explicitly chosen rendition could not be sustained and automatic downgrades are locked", "none on the server: the viewer can switch to automatic quality, or choose another rendition"}
+	accountStreamLimit           = cause{"account_stream_limit", "the viewer's account already holds as many live playbacks as playback.accountLimit allows", "raise playback.accountLimit to allow more at once; otherwise the viewer stops a playback of the account or waits for one to end"}
+	subtitleBitmapUnsupported    = cause{"subtitle_bitmap_unsupported", "the device does not declare bitmap-cues-png support, and a picture subtitle cannot be sent as WebVTT", "none on the server: the device must declare bitmap-cues-png support, or the viewer plays without this subtitle"}
+	subtitleWebVTTUnsupported    = cause{"subtitle_webvtt_unsupported", "the device does not accept WebVTT subtitles over this delivery", "none on the server: the device must accept WebVTT, or the viewer plays without this subtitle"}
+	subtitleUnreadable           = cause{"subtitle_unreadable", "the picked subtitle track could not be read from the film", "read the scan report, then replace or repair the file"}
+	subtitleNotWebVTT            = cause{"subtitle_not_webvtt", "the picked subtitle cannot be delivered as WebVTT", ""}
+	audioNotPlayedOverHLS        = cause{"audio_not_played_over_hls", "the picked audio track cannot be delivered in a format this device plays over HLS", ""}
+	audioNotConverted            = cause{"audio_not_converted", "no conversion is available to deliver the picked audio track over HLS", ""}
+	besideTrackNotDelivered      = cause{"beside_track_not_delivered", "a sound or picture subtitle file beside the film cannot be delivered yet", ""}
+	trackMissingOnCopy           = cause{"track_missing_on_copy", "the picked track is not present on the checked copy of the film", "rescan the film"}
+	lockWaitExpired              = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
+	requestWaitRanOut            = cause{"request_wait_ran_out", "the request's wait ran out", ""}
+	timedOutStarting             = cause{"timed_out_starting", "timed out while starting the playback", ""}
 )
 
 // admissionCause is why Making refused a conversion, by its reason. A reason
@@ -131,20 +140,38 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	// Only a version the server resolved is ever named: the asked-for id is
 	// the device's own words, and a Play refused before any candidate was
 	// resolved names none.
-	version, why, inputs := "", causeOf(refusal), (*admissionInputs)(nil)
+	version, why := "", causeOf(refusal)
+	var inputs any
 	var attrs []any
 	if at >= 0 {
-		version, inputs = all[at].version.ID, all[at].inputs
+		version = all[at].version.ID
+		if all[at].inputs != nil {
+			inputs = all[at].inputs
+		}
 		if all[at].cause.why != "" {
 			why = all[at].cause
 		}
-		if refusal == TrackUnavailable {
-			if all[at].unavailableAudio != "" {
-				attrs = append(attrs, "audio_track", all[at].unavailableAudio)
+		switch refusal {
+		case TrackUnavailable:
+			audio, sub := all[at].unavailableAudio, all[at].unavailableSubtitle
+			if audio != "" {
+				attrs = append(attrs, "audio_track", audio)
 			}
-			if all[at].unavailableSubtitle != "" {
-				attrs = append(attrs, "subtitle_track", all[at].unavailableSubtitle)
+			if sub != "" {
+				attrs = append(attrs, "subtitle_track", sub)
 			}
+			if audio != "" || sub != "" {
+				inputs = &trackInputs{AudioTrackID: audio, SubtitleTrackID: sub}
+			}
+		case TrackNotFound:
+			if all[at].audioMissing || all[at].subtitleMissing {
+				inputs = &trackInputs{AudioMissing: all[at].audioMissing, SubtitleMissing: all[at].subtitleMissing}
+			}
+		}
+	} else if refusal == TrackNotFound && request.hasTrackPicks() {
+		inputs = &trackInputs{
+			AudioMissing:    request.AudioTrackID != nil,
+			SubtitleMissing: request.SubtitleTrackID != nil,
 		}
 	}
 	service.logPlayRefused(request.TitleID, version, refusal, why, inputs, attrs...)
@@ -186,7 +213,7 @@ func connectionTimedOut(err error) bool {
 		strings.Contains(err.Error(), "conn closed")
 }
 
-func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, inputs *admissionInputs, attrs ...any) {
+func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, inputs any, attrs ...any) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
 	line := append([]any{"title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix}, attrs...)
 	slog.Info("a Play was refused", line...)

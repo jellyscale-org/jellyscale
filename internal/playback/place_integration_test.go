@@ -21,9 +21,9 @@ func placedFilms(t *testing.T) (films map[string][]byte, lateStart, earlyStart i
 	early := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=navy:size=320x180:rate=24:duration=4",
 		"-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
 	films = map[string][]byte{
-		"Held Tide (2004) - 360p.mkv": late,
-		"Held Tide (2004) - 180p.mkv": early,
-		"Other Tide (2004).mkv":       clip(t, ".mkv", "red", 180),
+		"Held Tide (2004)/Held Tide (2004) - 360p.mkv": late,
+		"Held Tide (2004)/Held Tide (2004) - 180p.mkv": early,
+		"Other Tide (2004).mkv":                        clip(t, ".mkv", "red", 180),
 	}
 	return films, startOf(t, late), startOf(t, early)
 }

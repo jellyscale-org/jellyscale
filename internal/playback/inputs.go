@@ -49,6 +49,16 @@ type specSummary struct {
 	GPUDecode           string `json:"gpuDecode,omitempty"`
 }
 
+// trackInputs records the resolved track(s) refused with track-unavailable, or
+// which track kind(s) failed to match for track-not-found. Raw client-supplied
+// track IDs are never stored here.
+type trackInputs struct {
+	AudioTrackID    string `json:"audioTrackId,omitempty"`
+	SubtitleTrackID string `json:"subtitleTrackId,omitempty"`
+	AudioMissing    bool   `json:"audioMissing,omitempty"`
+	SubtitleMissing bool   `json:"subtitleMissing,omitempty"`
+}
+
 // inputsOf is what a refusal keeps of the admission that made it: the counted
 // workers, cost and spec of a machines-too-slow refusal, whose words alone do not
 // tell a real limit from a fault in the counting, and nothing of any other.

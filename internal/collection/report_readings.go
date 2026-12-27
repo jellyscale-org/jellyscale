@@ -13,7 +13,7 @@ import (
 func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	for _, section := range []func(context.Context, pgx.Tx, io.Writer) error{
 		printReadingTotals, printUnchecked, printReplaced, printReadingLimits, printBesideLimits, printDiscs,
-		printReadingFailures, printBesideFailures, printVersionsApart, printUnfingerprinted,
+		printReadingFailures, printBesideFailures, printVersionsApart, printUnfingerprinted, printIDNotices,
 	} {
 		if err := section(ctx, tx, out); err != nil {
 			return err
@@ -141,7 +141,7 @@ func printDiscs(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	}
 	var key, location string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location}, func() error {
-		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet.\n", key, location)
+		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet. Convert it to an MKV file without re-encoding; jellyscale does not decrypt protected discs.\n", key, location)
 		return err
 	})
 	return err
@@ -162,6 +162,33 @@ func printReadingFailures(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 		limit = cmp.Or(faultLimit(storeFault), limit)
 		words, next := failureWords(cmp.Or(storeFault, reason), limit)
 		_, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n%s\n", key, location, words, next)
+		return err
+	})
+	return err
+}
+
+func printIDNotices(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	rows, err := tx.Query(ctx, `SELECT i.id::text, i.name, COALESCE(i.tmdb_id, ''), COALESCE(i.imdb_id, ''), e.last_failure
+		FROM title_enrichment e
+		JOIN items i ON i.id = e.item_id
+		WHERE i.kind IN ('film', 'show') AND i.hidden_since IS NULL AND i.merged_into IS NULL
+			AND (i.tmdb_id IS NOT NULL OR i.imdb_id IS NOT NULL)
+			AND (e.last_failure = $1 OR e.last_failure LIKE $1 || ':%' OR e.last_failure = $2)
+		ORDER BY i.kind, i.name, i.id`, failureUnknownID, failureConflictingIDs)
+	if err != nil {
+		return err
+	}
+	var id, name, tmdbID, imdbID, reason string
+	_, err = pgx.ForEachRow(rows, []any{&id, &name, &tmdbID, &imdbID, &reason}, func() error {
+		var line string
+		if reason == failureConflictingIDs {
+			ids := formatIDs([]string{tmdbID}, []string{imdbID})
+			line = fmt.Sprintf("Title %s (%s): identifiers %s point to different TMDB records; keeping the current match. Fix or remove one identifier in the name.", id, name, ids)
+		} else {
+			ids := unknownIDsFromReason(reason, tmdbID, imdbID)
+			line = fmt.Sprintf("Title %s (%s): TMDB does not know %s; the title stays playable. Check or remove the identifier in its name.", id, name, ids)
+		}
+		_, err := fmt.Fprintln(out, line)
 		return err
 	})
 	return err

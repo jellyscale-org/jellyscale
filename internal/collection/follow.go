@@ -94,6 +94,11 @@ func (known *catalogue) readsTitle(candidate *row, owner *title) bool {
 	if owner.Kind == kindFilm {
 		return candidate.ReadKey == owner.NameKey
 	}
+	if owner.Kind == kindEpisode && candidate.stored != nil && candidate.foundAt.location == candidate.Location && candidate.foundAt.key == candidate.Key && !candidate.renamed {
+		// Leave an unchanged episode path on its existing show so pre-upgrade
+		// multi-folder shows are not split on scan.
+		return candidate.file == nil || (candidate.file.read.Season == owner.Season && candidate.file.read.First == owner.First && candidate.file.read.Last == owner.Last)
+	}
 	show := known.showOf(owner)
 	if candidate.file == nil {
 		return candidate.ReadKey == episodeKey(show.NameKey, owner.Season, owner.First, owner.Last)
@@ -137,6 +142,9 @@ func (known *catalogue) followShows() {
 		show.Name, show.Year, show.NameKey = named.Name, named.Year, showKey(named.Name, named.Year)
 		if named.TMDB != "" {
 			show.TMDB = named.TMDB
+		}
+		if named.IMDb != "" {
+			show.IMDb = named.IMDb
 		}
 		known.index.add(show)
 	}
@@ -207,7 +215,16 @@ func (known *catalogue) splitVersions(owner *title) {
 		var target *title
 		switch {
 		case owner.Kind == kindFilm:
-			target = known.filmFor(from.file)
+			// A renamed version whose identifier still matches its own title
+			// stays on it rather than splitting into a second title with the
+			// same identifier.
+			read := from.file.read
+			if (read.TMDB != "" && read.TMDB == owner.TMDB || read.IMDb != "" && read.IMDb == owner.IMDb) &&
+				read.Label == owner.Label && identifiersAgree(owner.TMDB, owner.IMDb, read.TMDB, read.IMDb) {
+				target = owner
+			} else {
+				target = known.filmForExcluding(from.file, owner)
+			}
 		case episodes[from.ReadKey] != nil:
 			target = episodes[from.ReadKey]
 		default:

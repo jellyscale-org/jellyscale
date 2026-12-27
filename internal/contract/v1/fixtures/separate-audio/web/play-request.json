@@ -1,0 +1,52 @@
+{
+  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+  "startMs": 12000,
+  "device": {
+    "delivery": ["file", "hls"],
+    "file": {
+      "containers": ["mp4", "webm"],
+      "choosesAudio": false,
+      "subtitles": []
+    },
+    "hls": {
+      "separateAudio": true,
+      "video": [
+        {
+          "codec": "h264",
+          "profiles": ["high", "main"],
+          "maxLevel": 42,
+          "maxWidth": 1920,
+          "maxHeight": 1080,
+          "maxFrameRate": 60,
+          "interlaced": false,
+          "ranges": ["sdr"]
+        }
+      ],
+      "audio": [
+        {
+          "codec": "aac",
+          "maxChannels": 2
+        }
+      ]
+    },
+    "video": [
+      {
+        "codec": "h264",
+        "profiles": ["high", "main"],
+        "maxLevel": 42,
+        "maxWidth": 1920,
+        "maxHeight": 1080,
+        "maxFrameRate": 60,
+        "interlaced": false,
+        "ranges": ["sdr"]
+      }
+    ],
+    "audio": [
+      {
+        "codec": "aac",
+        "maxChannels": 2
+      }
+    ]
+  }
+}

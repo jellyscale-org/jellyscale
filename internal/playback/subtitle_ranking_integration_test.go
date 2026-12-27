@@ -235,23 +235,24 @@ func TestSubtitleRankingAndSignsAndSongsOnPlay(t *testing.T) {
 		)
 		pgsID := versions[0].Tracks[1].ID
 		for _, tc := range []struct {
-			name   string
-			device Device
+			name         string
+			device       Device
+			wantDelivery string
 		}{
-			{"direct play", device},
+			{"direct play", device, "bitmap-cues"},
 			{"direct play supporting both SRT and PGS", Device{
 				Delivery:  []string{"file", "hls"},
 				File:      FileCapability{Containers: []string{"mp4"}, ChoosesAudio: true, Subtitles: []string{"ass", "hdmv_pgs_subtitle"}},
 				Video:     device.Video,
 				Audio:     device.Audio,
 				Subtitles: device.Subtitles,
-			}},
+			}, "in-file"},
 			{"converted hls", Device{
 				Delivery:  []string{"hls"},
 				Video:     device.Video,
 				Audio:     device.Audio,
 				Subtitles: device.Subtitles,
-			}},
+			}, "bitmap-cues"},
 		} {
 			started, err := service.Start(ctx, who, Request{
 				TitleID:                   title,
@@ -262,9 +263,9 @@ func TestSubtitleRankingAndSignsAndSongsOnPlay(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: Start failed: %v", tc.name, err)
 			}
-			if started.SelectedSubtitleTrackID != pgsID || subtitleDelivery(started, pgsID) != "bitmap-cues" {
-				t.Errorf("%s: selected %q (%s), want fallback picture %q (bitmap-cues)",
-					tc.name, started.SelectedSubtitleTrackID, subtitleDelivery(started, pgsID), pgsID)
+			if started.SelectedSubtitleTrackID != pgsID || subtitleDelivery(started, pgsID) != tc.wantDelivery {
+				t.Errorf("%s: selected %q (%s), want fallback picture %q (%s)",
+					tc.name, started.SelectedSubtitleTrackID, subtitleDelivery(started, pgsID), pgsID, tc.wantDelivery)
 			}
 		}
 	})

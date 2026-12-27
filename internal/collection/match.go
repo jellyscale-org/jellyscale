@@ -86,12 +86,28 @@ func (known *catalogue) matchSameBytes() {
 		case len(holders) == 0:
 		case len(holders) > 1:
 			file.doubt = "its bytes match files of more than one title"
-		case file.read.Kind == kindFilm && !identifiersAgree(holders[0].TMDB, holders[0].IMDb, file.read.TMDB, file.read.IMDb):
+		case file.read.Kind == kindFilm && !identifiersAgree(holders[0].TMDB, holders[0].IMDb, file.read.TMDB, file.read.IMDb) && !known.renamedIDChange(file, holders[0]):
 			file.doubt = otherFilm(holders[0])
 		default:
 			known.followBytes(file, holders[0])
 		}
 	}
+}
+
+// renamedIDChange says whether file is the same film renamed in place to
+// change its identifier rather than a copy added beside a file of the old one.
+func (known *catalogue) renamedIDChange(file *foundFile, holder *title) bool {
+	if file.read.Kind != kindFilm || holder.NameKey != file.read.key() || known.waits(holder) {
+		return false
+	}
+	for _, candidate := range known.presentRows(known.rowsOf[holder.ID]) {
+		if candidate.file == nil || !identifiersAgree(candidate.file.read.TMDB, candidate.file.read.IMDb, file.read.TMDB, file.read.IMDb) {
+			return false
+		}
+	}
+	return slices.ContainsFunc(known.byIdentity[file.Identity], func(candidate *row) bool {
+		return candidate.Title == holder.ID && known.free(candidate) && candidate.ReadKey == file.read.key()
+	})
 }
 
 // followBytes takes a free row with the video's bytes, one that read the same

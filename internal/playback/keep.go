@@ -228,6 +228,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		}
 		if each.picks.audio.ID != "" && request.AudioTrackID != nil && !copied.soundPlays(request.Device) {
 			each.refuseTrack("audio", each.picks.audio.ID)
+			each.cause = audioNotPlayedOverHLS
 		}
 		if each.webVTT == nil {
 			each.offerWebVTT()

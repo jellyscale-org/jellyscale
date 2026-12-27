@@ -14,6 +14,9 @@ var IndexDigest = indexDigest
 // revision than this build reads.
 const PlanRevision = planRevision
 
+// BitmapPlanRevision is bitmapPlanRevision, for checks verifying bitmap cue plan gating.
+const BitmapPlanRevision = bitmapPlanRevision
+
 // DerivedPlanRevision is derivedPlanRevision, for the checks that read the plan
 // a derived text track is stored in.
 const DerivedPlanRevision = derivedPlanRevision
