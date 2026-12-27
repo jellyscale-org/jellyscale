@@ -41,13 +41,15 @@ const (
 // Fixed failure reasons, safe to store or log: never provider text, a URL or a
 // key.
 const (
-	failureUnreachable = "provider-unreachable"
-	failureTimeout     = "timeout"
-	failureRateLimited = "rate-limited"
-	failureRejected    = "provider-rejected"
-	failureProvider    = "provider-failed"
-	failureBadResponse = "bad-response"
-	failureStore       = "made-store-failed"
+	failureUnreachable    = "provider-unreachable"
+	failureTimeout        = "timeout"
+	failureRateLimited    = "rate-limited"
+	failureRejected       = "provider-rejected"
+	failureProvider       = "provider-failed"
+	failureBadResponse    = "bad-response"
+	failureStore          = "made-store-failed"
+	failureUnknownID      = "unknown-provider-id"
+	failureConflictingIDs = "conflicting-ids"
 )
 
 type providerError struct {
@@ -389,6 +391,11 @@ type searchAnswer struct {
 	Results []searchResult `json:"results"`
 }
 
+type findAnswer struct {
+	MovieResults []searchResult `json:"movie_results"`
+	TVResults    []searchResult `json:"tv_results"`
+}
+
 type movieDetails struct {
 	ID                  int64        `json:"id"`
 	Title               string       `json:"title"`
@@ -447,6 +454,8 @@ type providerResult struct {
 	Facts        Facts
 	ProviderID   *int64
 	NoMatch      bool
+	Conflict     bool
+	Reason       string
 	StillPath    string
 	PosterPath   string
 	BackdropPath string
@@ -679,6 +688,126 @@ func originalLanguagePointer(raw string) *string {
 	return &code
 }
 
+func parseTMDBID(raw string) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return id, err == nil && id > 0
+}
+
+func validIMDbID(raw string) (string, bool) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if len(id) < 3 || !strings.HasPrefix(id, "tt") {
+		return "", false
+	}
+	for _, char := range id[2:] {
+		if char < '0' || char > '9' {
+			return "", false
+		}
+	}
+	return id, true
+}
+
+func (client *tmdbClient) findByIMDb(ctx context.Context, imdbID string, isShow bool) (int64, bool, error) {
+	var answer findAnswer
+	err := client.getJSON(ctx, "/3/find/"+url.PathEscape(imdbID), url.Values{"external_source": {"imdb_id"}}, &answer)
+	if isNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	results := answer.MovieResults
+	if isShow {
+		results = answer.TVResults
+	}
+	var ids []int64
+	for _, result := range results {
+		if result.ID > 0 && !slices.Contains(ids, result.ID) {
+			ids = append(ids, result.ID)
+		}
+	}
+	if len(ids) != 1 {
+		return 0, false, nil
+	}
+	return ids[0], true, nil
+}
+
+func (client *tmdbClient) resolveByIDs(ctx context.Context, tmdbRaw, imdbRaw string, byID func(context.Context, int64) (providerResult, error), isShow bool) (providerResult, error) {
+	tmdbRaw = strings.TrimSpace(tmdbRaw)
+	imdbRaw = strings.TrimSpace(imdbRaw)
+	var tmdbResult providerResult
+	var tmdbFound, tmdbUnknown bool
+	var tmdbResolvedID int64
+	if tmdbRaw != "" {
+		if id, ok := parseTMDBID(tmdbRaw); ok {
+			result, err := byID(ctx, id)
+			if err != nil {
+				return providerResult{}, err
+			}
+			if result.NoMatch {
+				tmdbUnknown = true
+			} else {
+				tmdbFound = true
+				tmdbResult = result
+				if result.ProviderID != nil {
+					tmdbResolvedID = *result.ProviderID
+				} else {
+					tmdbResolvedID = id
+				}
+			}
+		} else {
+			tmdbUnknown = true
+		}
+	}
+	var imdbFound, imdbUnknown bool
+	var imdbResolvedID int64
+	if imdbRaw != "" {
+		if imdbID, ok := validIMDbID(imdbRaw); ok {
+			id, found, err := client.findByIMDb(ctx, imdbID, isShow)
+			if err != nil {
+				return providerResult{}, err
+			}
+			if found {
+				imdbFound = true
+				imdbResolvedID = id
+			} else {
+				imdbUnknown = true
+			}
+		} else {
+			imdbUnknown = true
+		}
+	}
+	switch {
+	case tmdbRaw != "" && imdbRaw != "":
+		if tmdbFound && imdbFound && tmdbResolvedID == imdbResolvedID {
+			return tmdbResult, nil
+		}
+		if tmdbFound && imdbFound {
+			return providerResult{Conflict: true, Reason: failureConflictingIDs}, nil
+		}
+		if tmdbUnknown && imdbUnknown {
+			return providerResult{NoMatch: true, Reason: failureUnknownID}, nil
+		}
+		return providerResult{Conflict: true, Reason: failureUnknownID}, nil
+	case tmdbRaw != "":
+		if tmdbFound {
+			return tmdbResult, nil
+		}
+		return providerResult{NoMatch: true, Reason: failureUnknownID}, nil
+	default:
+		if !imdbFound {
+			return providerResult{NoMatch: true, Reason: failureUnknownID}, nil
+		}
+		return byID(ctx, imdbResolvedID)
+	}
+}
+
+func (client *tmdbClient) movieFor(ctx context.Context, name string, year int, tmdbID, imdbID string) (providerResult, error) {
+	if strings.TrimSpace(tmdbID) != "" || strings.TrimSpace(imdbID) != "" {
+		return client.resolveByIDs(ctx, tmdbID, imdbID, client.movieByID, false)
+	}
+	return client.movie(ctx, name, year)
+}
+
 func (client *tmdbClient) movie(ctx context.Context, name string, year int) (providerResult, error) {
 	if strings.TrimSpace(name) == "" {
 		return providerResult{NoMatch: true}, nil
@@ -695,10 +824,14 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	if !matched {
 		return providerResult{NoMatch: true}, nil
 	}
+	return client.movieByID(ctx, id)
+}
+
+func (client *tmdbClient) movieByID(ctx context.Context, id int64) (providerResult, error) {
 	var details movieDetails
 	err := client.getJSON(ctx, "/3/movie/"+strconv.FormatInt(id, 10), url.Values{"append_to_response": {"credits"}}, &details)
 	if isNotFound(err) {
-		return providerResult{NoMatch: true}, nil
+		return providerResult{NoMatch: true, Reason: failureUnknownID}, nil
 	}
 	if err != nil {
 		return providerResult{}, err
@@ -732,6 +865,13 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	}, nil
 }
 
+func (client *tmdbClient) showFor(ctx context.Context, name string, year int, tmdbID, imdbID string) (providerResult, error) {
+	if strings.TrimSpace(tmdbID) != "" || strings.TrimSpace(imdbID) != "" {
+		return client.resolveByIDs(ctx, tmdbID, imdbID, client.showByID, true)
+	}
+	return client.show(ctx, name, year)
+}
+
 func (client *tmdbClient) show(ctx context.Context, name string, year int) (providerResult, error) {
 	query := url.Values{"query": {name}}
 	if year != 0 {
@@ -745,10 +885,14 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	if !matched {
 		return providerResult{NoMatch: true}, nil
 	}
+	return client.showByID(ctx, id)
+}
+
+func (client *tmdbClient) showByID(ctx context.Context, id int64) (providerResult, error) {
 	var details showDetails
 	err := client.getJSON(ctx, "/3/tv/"+strconv.FormatInt(id, 10), url.Values{"append_to_response": {"aggregate_credits"}}, &details)
 	if isNotFound(err) {
-		return providerResult{NoMatch: true}, nil
+		return providerResult{NoMatch: true, Reason: failureUnknownID}, nil
 	}
 	if err != nil {
 		return providerResult{}, err

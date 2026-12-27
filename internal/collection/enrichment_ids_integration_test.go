@@ -1,0 +1,594 @@
+//go:build integration
+
+package collection
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/store"
+)
+
+type idRig struct {
+	t        *testing.T
+	pool     *pgxpool.Pool
+	filmsDir string
+	madeDir  string
+	made     store.Store
+	scanner  *Scanner
+	enricher *Enricher
+	logs     *bytes.Buffer
+	clock    time.Time
+	mu       sync.Mutex
+	paths    []string
+	poster11 []byte
+	poster22 []byte
+	poster33 []byte
+	wide11   []byte
+	wide22   []byte
+	wide33   []byte
+	still100 []byte
+	still200 []byte
+	still300 []byte
+}
+
+func solidPNG(t *testing.T, width, height int, c color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		for x := range width {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func newIDRig(t *testing.T) *idRig {
+	t.Helper()
+	pool, _ := openEnrichmentPool(t)
+	filmsDir := t.TempDir()
+	madeDir := t.TempDir()
+	made := store.NewPosix(madeDir)
+	rig := &idRig{
+		t:        t,
+		pool:     pool,
+		filmsDir: filmsDir,
+		madeDir:  madeDir,
+		made:     made,
+		logs:     &bytes.Buffer{},
+		clock:    time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+		poster11: solidPNG(t, 20, 30, color.RGBA{R: 10, G: 20, B: 30, A: 255}),
+		poster22: solidPNG(t, 20, 30, color.RGBA{R: 40, G: 50, B: 60, A: 255}),
+		poster33: solidPNG(t, 20, 30, color.RGBA{R: 70, G: 80, B: 90, A: 255}),
+		wide11:   solidPNG(t, 32, 18, color.RGBA{R: 11, G: 21, B: 31, A: 255}),
+		wide22:   solidPNG(t, 32, 18, color.RGBA{R: 41, G: 51, B: 61, A: 255}),
+		wide33:   solidPNG(t, 32, 18, color.RGBA{R: 71, G: 81, B: 91, A: 255}),
+		still100: solidPNG(t, 32, 18, color.RGBA{R: 100, G: 10, B: 10, A: 255}),
+		still200: solidPNG(t, 32, 18, color.RGBA{R: 10, G: 200, B: 10, A: 255}),
+		still300: solidPNG(t, 32, 18, color.RGBA{R: 10, G: 10, B: 200, A: 255}),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		rig.mu.Lock()
+		rig.paths = append(rig.paths, request.URL.Path)
+		rig.mu.Unlock()
+		switch request.URL.Path {
+		case "/3/search/movie":
+			switch request.URL.Query().Get("query") {
+			case "Harbour Lantern", "Glass Quay", "North Pier":
+				io.WriteString(writer, `{"results":[{"id":11,"title":"`+request.URL.Query().Get("query")+`","release_date":"2001-01-01"}]}`)
+			default:
+				io.WriteString(writer, `{"results":[]}`)
+			}
+		case "/3/movie/11":
+			io.WriteString(writer, `{"id":11,"title":"Auto Record","release_date":"2001-01-01","overview":"Auto facts.","poster_path":"/p11.png","backdrop_path":"/w11.png"}`)
+		case "/3/movie/22":
+			io.WriteString(writer, `{"id":22,"title":"Record Twenty Two","release_date":"2002-01-01","overview":"TMDB 22 facts.","poster_path":"/p22.png","backdrop_path":"/w22.png"}`)
+		case "/3/movie/33":
+			io.WriteString(writer, `{"id":33,"title":"Record Thirty Three","release_date":"2003-01-01","overview":"IMDb 33 facts.","poster_path":"/p33.png","backdrop_path":"/w33.png"}`)
+		case "/3/search/tv":
+			if request.URL.Query().Get("query") == "Beacon Cove" {
+				io.WriteString(writer, `{"results":[{"id":100,"name":"Beacon Cove","first_air_date":"2012-01-01"}]}`)
+			} else {
+				io.WriteString(writer, `{"results":[]}`)
+			}
+		case "/3/tv/100":
+			io.WriteString(writer, `{"id":100,"name":"Auto Show","first_air_date":"2012-01-01","overview":"Show 100.","poster_path":"/p11.png","backdrop_path":"/w11.png","production_companies":[{"name":"Studio 100"}]}`)
+		case "/3/tv/200":
+			io.WriteString(writer, `{"id":200,"name":"Show Two Hundred","first_air_date":"2014-01-01","overview":"Show 200.","poster_path":"/p22.png","backdrop_path":"/w22.png","production_companies":[{"name":"Studio 200"}]}`)
+		case "/3/tv/300":
+			io.WriteString(writer, `{"id":300,"name":"Show Three Hundred","first_air_date":"2016-01-01","overview":"Show 300.","poster_path":"/p33.png","backdrop_path":"/w33.png","production_companies":[{"name":"Studio 300"}]}`)
+		case "/3/tv/100/season/1/episode/1":
+			io.WriteString(writer, `{"id":1001,"overview":"Ep1 100.","still_path":"/s100.png"}`)
+		case "/3/tv/100/season/1/episode/2":
+			io.WriteString(writer, `{"id":1002,"overview":"Ep2 100.","still_path":"/s100.png"}`)
+		case "/3/tv/200/season/1/episode/1":
+			io.WriteString(writer, `{"id":2001,"overview":"Ep1 200.","still_path":"/s200.png"}`)
+		case "/3/tv/200/season/1/episode/2":
+			io.WriteString(writer, `{"id":2002,"overview":"Ep2 200.","still_path":"/s200.png"}`)
+		case "/3/tv/300/season/1/episode/1":
+			io.WriteString(writer, `{"id":3001,"overview":"Ep1 300.","still_path":"/s300.png"}`)
+		case "/3/tv/300/season/1/episode/2":
+			io.WriteString(writer, `{"id":3002,"overview":"Ep2 300.","still_path":"/s300.png"}`)
+		case "/3/find/tt0000033":
+			io.WriteString(writer, `{"movie_results":[{"id":33}],"tv_results":[]}`)
+		case "/3/find/tt0000300":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[{"id":300}]}`)
+		case "/3/find/tt9999999":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[]}`)
+		case "/image/p11.png":
+			writer.Write(rig.poster11)
+		case "/image/p22.png":
+			writer.Write(rig.poster22)
+		case "/image/p33.png":
+			writer.Write(rig.poster33)
+		case "/backdrop/w11.png":
+			writer.Write(rig.wide11)
+		case "/backdrop/w22.png":
+			writer.Write(rig.wide22)
+		case "/backdrop/w33.png":
+			writer.Write(rig.wide33)
+		case "/image/s100.png":
+			writer.Write(rig.still100)
+		case "/image/s200.png":
+			writer.Write(rig.still200)
+		case "/image/s300.png":
+			writer.Write(rig.still300)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	rig.scanner = &Scanner{
+		Pool:      pool,
+		Worker:    "worker-test",
+		Locations: []Location{{Name: "films", Files: store.NewPosix(filmsDir)}},
+		Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+		Out:       io.Discard,
+	}
+	rig.enricher = &Enricher{
+		Pool: pool, Made: made, MadeLocation: "made", Key: "id-test-key",
+		APIBase: server.URL, ImageBase: server.URL + "/image", BackdropBase: server.URL + "/backdrop",
+		HTTPClient: server.Client(), Now: func() time.Time { return rig.clock },
+		Refresh: 7 * 24 * time.Hour, FailureBase: time.Minute, FailureMax: 24 * time.Hour,
+		MinInterval: time.Nanosecond, RequestTimeout: 5 * time.Second,
+		Log: slog.New(slog.NewJSONHandler(rig.logs, nil)),
+	}
+	return rig
+}
+
+func (rig *idRig) put(rel string, body []byte) {
+	rig.t.Helper()
+	full := filepath.Join(rig.filmsDir, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		rig.t.Fatal(err)
+	}
+	if err := os.WriteFile(full, body, 0o644); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+func (rig *idRig) rename(from, to string) {
+	rig.t.Helper()
+	dst := filepath.Join(rig.filmsDir, to)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		rig.t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(rig.filmsDir, from), dst); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+func (rig *idRig) scan() {
+	rig.t.Helper()
+	ctx := context.Background()
+	if _, err := Request(ctx, rig.pool, nil); err != nil {
+		rig.t.Fatal(err)
+	}
+	next, err := rig.scanner.claim(ctx)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	if next == nil {
+		rig.t.Fatal("scan was not claimed")
+	}
+	rig.scanner.run(ctx, *next)
+}
+
+func (rig *idRig) drain() {
+	rig.t.Helper()
+	for range 20 {
+		worked, err := rig.enricher.runOnce(context.Background())
+		if err != nil {
+			rig.t.Fatalf("runOnce: %v", err)
+		}
+		if !worked {
+			return
+		}
+	}
+	rig.t.Fatal("enricher did not become idle")
+}
+
+func (rig *idRig) resetPaths() []string {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	out := append([]string(nil), rig.paths...)
+	rig.paths = nil
+	return out
+}
+
+func (rig *idRig) report() string {
+	rig.t.Helper()
+	var buf bytes.Buffer
+	if err := Report(context.Background(), rig.pool, false, &buf); err != nil {
+		rig.t.Fatal(err)
+	}
+	return buf.String()
+}
+
+func (rig *idRig) seedPlace(itemID string) string {
+	rig.t.Helper()
+	profileID := uuid.NewString()
+	if _, err := rig.pool.Exec(context.Background(), `INSERT INTO places (profile_id, title_id, position_ms)
+		VALUES ($1::uuid, $2::uuid, 123456)`, profileID, itemID); err != nil {
+		rig.t.Fatal(err)
+	}
+	return profileID
+}
+
+func (rig *idRig) placePosition(profileID, itemID string) int64 {
+	rig.t.Helper()
+	var pos int64
+	if err := rig.pool.QueryRow(context.Background(), `SELECT position_ms FROM places
+		WHERE profile_id = $1::uuid AND title_id = $2::uuid`, profileID, itemID).Scan(&pos); err != nil {
+		rig.t.Fatalf("watch history missing for profile %s item %s: %v", profileID, itemID, err)
+	}
+	return pos
+}
+
+func (rig *idRig) itemForFile(rel string) string {
+	rig.t.Helper()
+	var id string
+	if err := rig.pool.QueryRow(context.Background(), `SELECT item_id::text FROM media_sources
+		WHERE location = 'films' AND store_key = $1 AND state = 'present'`, rel).Scan(&id); err != nil {
+		rig.t.Fatalf("no present item for %s: %v", rel, err)
+	}
+	return id
+}
+
+func (rig *idRig) enrichment(itemID string) (providerID *int64, desc, lastFailure, stillKey string) {
+	rig.t.Helper()
+	var d, f, s *string
+	if err := rig.pool.QueryRow(context.Background(), `SELECT provider_id, facts->>'description', last_failure, still_key
+		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(&providerID, &d, &f, &s); err != nil {
+		rig.t.Fatalf("enrichment for %s: %v", itemID, err)
+	}
+	if d != nil {
+		desc = *d
+	}
+	if f != nil {
+		lastFailure = *f
+	}
+	if s != nil {
+		stillKey = *s
+	}
+	return providerID, desc, lastFailure, stillKey
+}
+
+func (rig *idRig) pictureKeys(itemID string) map[string]string {
+	rig.t.Helper()
+	rows, err := rig.pool.Query(context.Background(), `SELECT kind, key FROM title_provider_pictures WHERE item_id = $1::uuid`, itemID)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var kind, key string
+		if err := rows.Scan(&kind, &key); err != nil {
+			rig.t.Fatal(err)
+		}
+		out[kind] = key
+	}
+	return out
+}
+
+func (rig *idRig) wantGone(key string) {
+	rig.t.Helper()
+	if _, err := rig.made.Stat(context.Background(), key); !errors.Is(err, store.ErrNotFound) {
+		rig.t.Errorf("retired object %q still exists: %v", key, err)
+	}
+}
+
+func syntheticVideo(seed string) []byte {
+	var buf bytes.Buffer
+	for len(buf.Bytes()) < 4096 {
+		fmt.Fprintf(&buf, "%s-%06d-", seed, len(buf.Bytes()))
+	}
+	return buf.Bytes()[:4096]
+}
+
+func TestNamedIDAddChangeRemovePreservesTitleAndHistory(t *testing.T) {
+	rig := newIDRig(t)
+	rig.put("Harbour Lantern (2001).mkv", syntheticVideo("harbour-lantern"))
+	rig.scan()
+	filmID := rig.itemForFile("Harbour Lantern (2001).mkv")
+	profileID := rig.seedPlace(filmID)
+	rig.drain()
+
+	pid, desc, fail, _ := rig.enrichment(filmID)
+	if pid == nil || *pid != 11 || desc != "Auto facts." || fail != "" {
+		t.Fatalf("initial enrichment = (%v, %q, %q), want (11, Auto facts., '')", pid, desc, fail)
+	}
+	pics11 := rig.pictureKeys(filmID)
+	if pics11["poster"] == "" || pics11["wide"] == "" {
+		t.Fatalf("initial pictures = %v, want poster and wide", pics11)
+	}
+
+	// Add TMDB ID: same title and history, immediate direct lookup, old pictures retired.
+	rig.resetPaths()
+	rig.rename("Harbour Lantern (2001).mkv", "Harbour Lantern (2001) {tmdb-22}.mkv")
+	rig.scan()
+	if got := rig.itemForFile("Harbour Lantern (2001) {tmdb-22}.mkv"); got != filmID {
+		t.Fatalf("adding TMDB ID changed title id from %s to %s", filmID, got)
+	}
+	rig.drain()
+	for _, p := range rig.resetPaths() {
+		if strings.HasPrefix(p, "/3/search/") {
+			t.Errorf("adding TMDB ID called search endpoint %s", p)
+		}
+	}
+	pid, desc, fail, _ = rig.enrichment(filmID)
+	if pid == nil || *pid != 22 || desc != "TMDB 22 facts." || fail != "" {
+		t.Fatalf("after adding TMDB ID = (%v, %q, %q), want (22, TMDB 22 facts., '')", pid, desc, fail)
+	}
+	if pos := rig.placePosition(profileID, filmID); pos != 123456 {
+		t.Fatalf("watch history position = %d, want 123456", pos)
+	}
+	pics22 := rig.pictureKeys(filmID)
+	if pics22["poster"] == pics11["poster"] || pics22["wide"] == pics11["wide"] {
+		t.Fatalf("pictures did not update: %v -> %v", pics11, pics22)
+	}
+	rig.wantGone(pics11["poster"])
+	rig.wantGone(pics11["wide"])
+
+	// Change to IMDb ID: same title and history, clears tmdb_id, resolves via /find.
+	rig.resetPaths()
+	rig.rename("Harbour Lantern (2001) {tmdb-22}.mkv", "Harbour Lantern (2001) [imdbid-tt0000033].mkv")
+	rig.scan()
+	if got := rig.itemForFile("Harbour Lantern (2001) [imdbid-tt0000033].mkv"); got != filmID {
+		t.Fatalf("changing to IMDb ID changed title id from %s to %s", filmID, got)
+	}
+	rig.drain()
+	var sawFind bool
+	for _, p := range rig.resetPaths() {
+		if p == "/3/find/tt0000033" {
+			sawFind = true
+		}
+		if strings.HasPrefix(p, "/3/search/") {
+			t.Errorf("IMDb lookup called search endpoint %s", p)
+		}
+	}
+	if !sawFind {
+		t.Errorf("changing to IMDb ID did not call /3/find/tt0000033")
+	}
+	pid, desc, fail, _ = rig.enrichment(filmID)
+	if pid == nil || *pid != 33 || desc != "IMDb 33 facts." || fail != "" {
+		t.Fatalf("after IMDb ID = (%v, %q, %q), want (33, IMDb 33 facts., '')", pid, desc, fail)
+	}
+	if pos := rig.placePosition(profileID, filmID); pos != 123456 {
+		t.Fatalf("watch history position = %d, want 123456", pos)
+	}
+	pics33 := rig.pictureKeys(filmID)
+	rig.wantGone(pics22["poster"])
+	rig.wantGone(pics22["wide"])
+
+	// Remove ID: same title and history, returns to automatic matching.
+	rig.rename("Harbour Lantern (2001) [imdbid-tt0000033].mkv", "Harbour Lantern (2001).mkv")
+	rig.scan()
+	if got := rig.itemForFile("Harbour Lantern (2001).mkv"); got != filmID {
+		t.Fatalf("removing ID changed title id from %s to %s", filmID, got)
+	}
+	rig.drain()
+	pid, desc, fail, _ = rig.enrichment(filmID)
+	if pid == nil || *pid != 11 || desc != "Auto facts." || fail != "" {
+		t.Fatalf("after removing ID = (%v, %q, %q), want (11, Auto facts., '')", pid, desc, fail)
+	}
+	if pos := rig.placePosition(profileID, filmID); pos != 123456 {
+		t.Fatalf("watch history position = %d, want 123456", pos)
+	}
+	rig.wantGone(pics33["poster"])
+	rig.wantGone(pics33["wide"])
+}
+
+func TestShowFolderTMDBAndIMDbIDsCorrectShowAndEpisodes(t *testing.T) {
+	rig := newIDRig(t)
+	ep1 := "Beacon Cove (2012)/Season 01/Beacon Cove (2012) - S01E01 - One.mkv"
+	ep2 := "Beacon Cove (2012)/Season 01/Beacon Cove (2012) - S01E02 - Two.mkv"
+	rig.put(ep1, syntheticVideo("beacon-ep1"))
+	rig.put(ep2, syntheticVideo("beacon-ep2"))
+	rig.scan()
+	ep1ID := rig.itemForFile(ep1)
+	ep2ID := rig.itemForFile(ep2)
+	var showID string
+	if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, ep1ID).Scan(&showID); err != nil {
+		t.Fatal(err)
+	}
+	profileID := rig.seedPlace(ep1ID)
+	rig.drain()
+
+	_, showDesc, _, _ := rig.enrichment(showID)
+	_, ep1Desc, _, ep1Still100 := rig.enrichment(ep1ID)
+	if showDesc != "Show 100." || ep1Desc != "Ep1 100." || ep1Still100 == "" {
+		t.Fatalf("initial show/ep = (%q, %q, %q)", showDesc, ep1Desc, ep1Still100)
+	}
+	showPics100 := rig.pictureKeys(showID)
+
+	// Add TMDB ID on show folder.
+	rig.rename("Beacon Cove (2012)", "Beacon Cove (2012) {tmdb-200}")
+	rig.scan()
+	rig.drain()
+	_, showDesc, _, _ = rig.enrichment(showID)
+	_, ep1Desc, _, ep1Still200 := rig.enrichment(ep1ID)
+	_, ep2Desc, _, ep2Still200 := rig.enrichment(ep2ID)
+	if showDesc != "Show 200." || ep1Desc != "Ep1 200." || ep2Desc != "Ep2 200." {
+		t.Fatalf("after show TMDB ID = (%q, %q, %q)", showDesc, ep1Desc, ep2Desc)
+	}
+	if ep1Still200 == ep1Still100 || ep2Still200 == "" {
+		t.Fatalf("episode stills did not refresh: %q %q", ep1Still200, ep2Still200)
+	}
+	rig.wantGone(ep1Still100)
+	rig.wantGone(showPics100["poster"])
+	if pos := rig.placePosition(profileID, ep1ID); pos != 123456 {
+		t.Fatalf("episode watch history = %d, want 123456", pos)
+	}
+
+	// Switch show folder to IMDb ID.
+	rig.rename("Beacon Cove (2012) {tmdb-200}", "Beacon Cove (2012) [imdbid-tt0000300]")
+	rig.scan()
+	rig.drain()
+	_, showDesc, _, _ = rig.enrichment(showID)
+	_, ep1Desc, _, ep1Still300 := rig.enrichment(ep1ID)
+	_, ep2Desc, _, _ = rig.enrichment(ep2ID)
+	if showDesc != "Show 300." || ep1Desc != "Ep1 300." || ep2Desc != "Ep2 300." {
+		t.Fatalf("after show IMDb ID = (%q, %q, %q)", showDesc, ep1Desc, ep2Desc)
+	}
+	rig.wantGone(ep1Still200)
+	if pos := rig.placePosition(profileID, ep1ID); pos != 123456 {
+		t.Fatalf("episode watch history = %d, want 123456", pos)
+	}
+
+	// Remove show folder ID: returns to automatic match 100.
+	rig.rename("Beacon Cove (2012) [imdbid-tt0000300]", "Beacon Cove (2012)")
+	rig.scan()
+	rig.drain()
+	_, showDesc, _, _ = rig.enrichment(showID)
+	_, ep1Desc, _, _ = rig.enrichment(ep1ID)
+	if showDesc != "Show 100." || ep1Desc != "Ep1 100." {
+		t.Fatalf("after removing show ID = (%q, %q), want Show 100. / Ep1 100.", showDesc, ep1Desc)
+	}
+	rig.wantGone(ep1Still300)
+}
+
+func TestUnknownProviderIDLeavesTitlePlayableAndReportsReason(t *testing.T) {
+	rig := newIDRig(t)
+	rig.put("Glass Quay (2001).mkv", syntheticVideo("glass-quay"))
+	rig.scan()
+	filmID := rig.itemForFile("Glass Quay (2001).mkv")
+	rig.drain()
+	pics11 := rig.pictureKeys(filmID)
+
+	rig.rename("Glass Quay (2001).mkv", "Glass Quay (2001) {tmdb-999999}.mkv")
+	rig.scan()
+	rig.drain()
+
+	pid, desc, fail, _ := rig.enrichment(filmID)
+	if pid != nil || desc != "" || fail != failureUnknownID {
+		t.Fatalf("unknown TMDB ID enrichment = (%v, %q, %q), want (nil, '', %s)", pid, desc, fail, failureUnknownID)
+	}
+	rig.wantGone(pics11["poster"])
+	rig.wantGone(pics11["wide"])
+	if got := rig.itemForFile("Glass Quay (2001) {tmdb-999999}.mkv"); got != filmID {
+		t.Fatalf("unknown ID title not playable/present: got %s want %s", got, filmID)
+	}
+	report := rig.report()
+	if !strings.Contains(report, "TMDB does not know tmdb-999999") {
+		t.Errorf("scan report missing unknown ID notice:\n%s", report)
+	}
+
+	// Unknown IMDb ID also leaves the title playable and reports the reason.
+	rig.rename("Glass Quay (2001) {tmdb-999999}.mkv", "Glass Quay (2001) [imdbid-tt9999999].mkv")
+	rig.scan()
+	rig.drain()
+	pid, desc, fail, _ = rig.enrichment(filmID)
+	if pid != nil || desc != "" || fail != failureUnknownID {
+		t.Fatalf("unknown IMDb ID enrichment = (%v, %q, %q), want (nil, '', %s)", pid, desc, fail, failureUnknownID)
+	}
+	if !strings.Contains(rig.report(), "TMDB does not know imdb-tt9999999") {
+		t.Errorf("scan report missing unknown IMDb notice:\n%s", rig.report())
+	}
+}
+
+func TestConflictingIDsKeepCurrentMatchAndReportNotice(t *testing.T) {
+	rig := newIDRig(t)
+	rig.put("North Pier (2001).mkv", syntheticVideo("north-pier"))
+	rig.scan()
+	filmID := rig.itemForFile("North Pier (2001).mkv")
+	rig.drain()
+	pics11 := rig.pictureKeys(filmID)
+
+	rig.rename("North Pier (2001).mkv", "North Pier (2001) {tmdb-22} [imdbid-tt0000033].mkv")
+	rig.scan()
+	rig.drain()
+
+	pid, desc, fail, _ := rig.enrichment(filmID)
+	if pid == nil || *pid != 11 || desc != "Auto facts." || fail != failureConflictingIDs {
+		t.Fatalf("conflicting IDs enrichment = (%v, %q, %q), want (11, Auto facts., %s)", pid, desc, fail, failureConflictingIDs)
+	}
+	if got := rig.pictureKeys(filmID); got["poster"] != pics11["poster"] || got["wide"] != pics11["wide"] {
+		t.Fatalf("conflicting IDs changed pictures: %v -> %v", pics11, got)
+	}
+	report := rig.report()
+	if !strings.Contains(report, "point to different TMDB records") {
+		t.Errorf("scan report missing conflict notice:\n%s", report)
+	}
+
+	// Resolving the conflict picks the remaining ID immediately and clears the notice.
+	rig.rename("North Pier (2001) {tmdb-22} [imdbid-tt0000033].mkv", "North Pier (2001) {tmdb-22}.mkv")
+	rig.scan()
+	rig.drain()
+	pid, desc, fail, _ = rig.enrichment(filmID)
+	if pid == nil || *pid != 22 || desc != "TMDB 22 facts." || fail != "" {
+		t.Fatalf("resolved ID enrichment = (%v, %q, %q), want (22, TMDB 22 facts., '')", pid, desc, fail)
+	}
+	if strings.Contains(rig.report(), "point to different TMDB records") {
+		t.Errorf("scan report kept conflict notice after resolution:\n%s", rig.report())
+	}
+
+	// Conflicting IDs on a show folder keep the show's and episodes' current matches.
+	ep := "Beacon Cove (2012)/Season 01/Beacon Cove (2012) - S01E01 - One.mkv"
+	rig.put(ep, syntheticVideo("beacon-conflict-ep1"))
+	rig.scan()
+	epID := rig.itemForFile(ep)
+	var showID string
+	if err := rig.pool.QueryRow(context.Background(), `SELECT p.parent_id::text FROM items e JOIN items p ON p.id = e.parent_id WHERE e.id = $1::uuid`, epID).Scan(&showID); err != nil {
+		t.Fatal(err)
+	}
+	rig.drain()
+	rig.rename("Beacon Cove (2012)", "Beacon Cove (2012) {tmdb-200} [imdbid-tt0000300]")
+	rig.scan()
+	rig.drain()
+	sPID, sDesc, sFail, _ := rig.enrichment(showID)
+	_, eDesc, eFail, eStill := rig.enrichment(epID)
+	if sPID == nil || *sPID != 100 || sDesc != "Show 100." || sFail != failureConflictingIDs {
+		t.Fatalf("conflicting show IDs = (%v, %q, %q), want (100, Show 100., %s)", sPID, sDesc, sFail, failureConflictingIDs)
+	}
+	if eDesc != "Ep1 100." || eFail != failureConflictingIDs || eStill == "" {
+		t.Fatalf("conflicting show episode = (%q, %q, %q), want Ep1 100. / %s / non-empty still", eDesc, eFail, eStill, failureConflictingIDs)
+	}
+	if !strings.Contains(rig.report(), "point to different TMDB records") {
+		t.Errorf("scan report missing show conflict notice:\n%s", rig.report())
+	}
+}

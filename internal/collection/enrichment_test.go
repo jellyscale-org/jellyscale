@@ -3,7 +3,9 @@ package collection
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"image"
 	"image/color"
@@ -1235,5 +1237,146 @@ func TestEnrichmentStoresNormalizedOriginalLanguageAndDropsAmbiguousCodes(t *tes
 		if gotMerged != each.want {
 			t.Errorf("merged episode original_language %q = %q, want %q", each.raw, gotMerged, each.want)
 		}
+	}
+}
+
+func TestMovieAndShowLookupByTMDBAndIMDbIDs(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		paths = append(paths, request.URL.Path)
+		switch request.URL.Path {
+		case "/3/movie/11":
+			io.WriteString(writer, `{"id":11,"title":"Film Eleven","release_date":"2001-01-01","overview":"Eleven synopsis."}`)
+		case "/3/movie/22":
+			io.WriteString(writer, `{"id":22,"title":"Film Twenty Two","release_date":"2002-01-01","overview":"Twenty two synopsis."}`)
+		case "/3/tv/101":
+			io.WriteString(writer, `{"id":101,"name":"Show One Oh One","first_air_date":"2010-01-01","overview":"Show synopsis."}`)
+		case "/3/tv/202":
+			io.WriteString(writer, `{"id":202,"name":"Show Two Oh Two","first_air_date":"2011-01-01","overview":"Other show."}`)
+		case "/3/find/tt0000011":
+			io.WriteString(writer, `{"movie_results":[{"id":11,"title":"Film Eleven"}],"tv_results":[]}`)
+		case "/3/find/tt0000022":
+			io.WriteString(writer, `{"movie_results":[{"id":22,"title":"Film Twenty Two"}],"tv_results":[]}`)
+		case "/3/find/tt0000101":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[{"id":101,"name":"Show One Oh One"}]}`)
+		case "/3/find/tt0000202":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[{"id":202,"name":"Show Two Oh Two"}]}`)
+		case "/3/find/tt9999999":
+			io.WriteString(writer, `{"movie_results":[],"tv_results":[]}`)
+		case "/3/search/movie":
+			io.WriteString(writer, `{"results":[{"id":11,"title":"Auto Film","release_date":"2001-01-01"}]}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := newEnricherForTest(server, "key").client
+
+	checkNoSearch := func(label string) {
+		t.Helper()
+		for _, p := range paths {
+			if strings.HasPrefix(p, "/3/search/") {
+				t.Errorf("%s called search endpoint %s", label, p)
+			}
+		}
+	}
+
+	paths = nil
+	res, err := client.movieFor(context.Background(), "", 0, "11", "")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 11 {
+		t.Fatalf("movie TMDB lookup = (%+v, %v), want id 11", res, err)
+	}
+	checkNoSearch("movie TMDB")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Wrong Name", 1999, "", "tt0000022")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 22 {
+		t.Fatalf("movie IMDb lookup = (%+v, %v), want id 22", res, err)
+	}
+	checkNoSearch("movie IMDb")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt0000011")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 11 {
+		t.Fatalf("movie agreeing IDs = (%+v, %v), want id 11", res, err)
+	}
+	checkNoSearch("movie agreeing IDs")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt0000022")
+	if err != nil || !res.Conflict || res.Reason != failureConflictingIDs {
+		t.Fatalf("movie conflicting IDs = (%+v, %v), want conflict %s", res, err, failureConflictingIDs)
+	}
+	checkNoSearch("movie conflicting IDs")
+
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "999999", "")
+	if err != nil || !res.NoMatch || res.Conflict || res.Reason != failureUnknownID {
+		t.Fatalf("movie unknown TMDB = (%+v, %v), want no-match %s", res, err, failureUnknownID)
+	}
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "", "tt9999999")
+	if err != nil || !res.NoMatch || res.Conflict || res.Reason != failureUnknownID {
+		t.Fatalf("movie unknown IMDb = (%+v, %v), want no-match %s", res, err, failureUnknownID)
+	}
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Film Eleven", 2001, "11", "tt9999999")
+	if err != nil || !res.Conflict || res.Reason != failureUnknownID {
+		t.Fatalf("movie valid+unknown IDs = (%+v, %v), want conflict %s", res, err, failureUnknownID)
+	}
+	paths = nil
+	res, err = client.movieFor(context.Background(), "Auto Film", 2001, "", "")
+	if err != nil || res.NoMatch || res.ProviderID == nil || *res.ProviderID != 11 {
+		t.Fatalf("movie no ID = (%+v, %v), want auto-match id 11", res, err)
+	}
+	if len(paths) == 0 || paths[0] != "/3/search/movie" {
+		t.Errorf("movie no ID paths = %v, want search first", paths)
+	}
+
+	paths = nil
+	res, err = client.showFor(context.Background(), "Wrong Show", 2000, "101", "")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 101 {
+		t.Fatalf("show TMDB lookup = (%+v, %v), want id 101", res, err)
+	}
+	checkNoSearch("show TMDB")
+
+	paths = nil
+	res, err = client.showFor(context.Background(), "Wrong Show", 2000, "", "tt0000202")
+	if err != nil || res.NoMatch || res.Conflict || res.ProviderID == nil || *res.ProviderID != 202 {
+		t.Fatalf("show IMDb lookup = (%+v, %v), want id 202", res, err)
+	}
+	checkNoSearch("show IMDb")
+
+	paths = nil
+	res, err = client.showFor(context.Background(), "Show One Oh One", 2010, "101", "tt0000202")
+	if err != nil || !res.Conflict || res.Reason != failureConflictingIDs {
+		t.Fatalf("show conflicting IDs = (%+v, %v), want conflict %s", res, err, failureConflictingIDs)
+	}
+	checkNoSearch("show conflicting IDs")
+
+	if got := showOfEpisode("S01E01.mkv", "Show Name (2010) [imdbid-tt0000202]/Season 01", episodeCode{}); got.IMDb != "tt0000202" {
+		t.Errorf("showOfEpisode IMDb = %q, want tt0000202", got.IMDb)
+	}
+}
+
+func TestQueryFingerprintTracksIDsAndKeepsEmptyIDHash(t *testing.T) {
+	year := 2001
+	base := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "", "")
+	legacy := sha256.Sum256([]byte("film\x1fExample\x1f2001\x1f\x1f\x1f\x1f"))
+	if base != hex.EncodeToString(legacy[:]) {
+		t.Fatalf("empty-ID fingerprint = %s, want legacy %x", base, legacy)
+	}
+	withTMDB := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "11", "")
+	withOtherTMDB := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "22", "")
+	withIMDb := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "", "tt0000011")
+	withBoth := queryFingerprint(kindFilm, "Example", &year, "", nil, nil, nil, "11", "tt0000011")
+	seen := map[string]string{}
+	for name, fp := range map[string]string{
+		"base": base, "tmdb": withTMDB, "otherTMDB": withOtherTMDB, "imdb": withIMDb, "both": withBoth,
+	} {
+		if prev, dup := seen[fp]; dup {
+			t.Errorf("fingerprint collision between %s and %s: %s", prev, name, fp)
+		}
+		seen[fp] = name
 	}
 }

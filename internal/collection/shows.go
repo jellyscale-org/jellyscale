@@ -5,14 +5,27 @@ import "slices"
 // matchesShow says whether a file's names give this show: by its identifier, or
 // by its name and year.
 func matchesShow(named showName, show *title) bool {
-	return named.TMDB != "" && named.TMDB == show.TMDB || showKey(named.Name, named.Year) == show.NameKey
+	return named.TMDB != "" && named.TMDB == show.TMDB ||
+		named.IMDb != "" && named.IMDb == show.IMDb ||
+		showKey(named.Name, named.Year) == show.NameKey
 }
 
 // showFor finds the show a file's names give, or makes it. doubt says why a new
 // one may be a show the collection already has.
 func (known *catalogue) showFor(named showName) (show *title, doubt string) {
 	if named.TMDB != "" {
-		if byID := known.index.find(identifierEntry(kindShow, "tmdb", named.TMDB)); len(byID) > 0 {
+		byID := slices.DeleteFunc(known.index.find(identifierEntry(kindShow, "tmdb", named.TMDB)), func(candidate *title) bool {
+			return !identifiersAgree(candidate.TMDB, candidate.IMDb, named.TMDB, named.IMDb)
+		})
+		if len(byID) > 0 {
+			return byID[0], ""
+		}
+	}
+	if named.IMDb != "" {
+		byID := slices.DeleteFunc(known.index.find(identifierEntry(kindShow, "imdb", named.IMDb)), func(candidate *title) bool {
+			return !identifiersAgree(candidate.TMDB, candidate.IMDb, named.TMDB, named.IMDb)
+		})
+		if len(byID) > 0 {
 			return byID[0], ""
 		}
 	}
@@ -20,12 +33,12 @@ func (known *catalogue) showFor(named showName) (show *title, doubt string) {
 	// year neither is taken for the other: only one may fit.
 	sameName := known.index.find(showNameEntry(named.Name))
 	fitting := slices.DeleteFunc(slices.Clone(sameName), func(candidate *title) bool {
-		return candidate.Year != named.Year || !identifiersAgree(candidate.TMDB, "", named.TMDB, "")
+		return candidate.Year != named.Year || !identifiersAgree(candidate.TMDB, candidate.IMDb, named.TMDB, named.IMDb)
 	})
 	if len(fitting) > 1 {
 		// Of several, the one without an identifier, so that each further episode
 		// doesn't make one more show.
-		bare := slices.DeleteFunc(slices.Clone(fitting), func(candidate *title) bool { return candidate.TMDB != "" })
+		bare := slices.DeleteFunc(slices.Clone(fitting), func(candidate *title) bool { return candidate.TMDB != "" || candidate.IMDb != "" })
 		if len(bare) == 1 {
 			return bare[0], ""
 		}
@@ -40,7 +53,8 @@ func (known *catalogue) showFor(named showName) (show *title, doubt string) {
 		}
 	}
 	made := known.newTitle(titleData{
-		Kind: kindShow, Name: named.Name, Year: named.Year, NameKey: showKey(named.Name, named.Year), TMDB: named.TMDB,
+		Kind: kindShow, Name: named.Name, Year: named.Year, NameKey: showKey(named.Name, named.Year),
+		TMDB: named.TMDB, IMDb: named.IMDb,
 		Season: -1, First: -1, Last: -1,
 	})
 	return made, doubt

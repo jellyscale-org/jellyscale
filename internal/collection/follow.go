@@ -138,6 +138,9 @@ func (known *catalogue) followShows() {
 		if named.TMDB != "" {
 			show.TMDB = named.TMDB
 		}
+		if named.IMDb != "" {
+			show.IMDb = named.IMDb
+		}
 		known.index.add(show)
 	}
 }

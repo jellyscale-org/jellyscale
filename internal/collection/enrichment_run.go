@@ -427,19 +427,30 @@ func reserveProviderSlot(ctx context.Context, pool *pgxpool.Pool, now time.Time,
 type dueItem struct {
 	id, kind, name   string
 	year             *int
+	tmdbID, imdbID   string
 	showID, showName string
 	showYear         *int
+	showTMDB         string
+	showIMDb         string
 	season, episode  *int
 	queryFingerprint string
 }
 
-const localFingerprintSQL = `encode(sha256(convert_to(concat_ws(chr(31),
-	i.kind, i.name, COALESCE(i.year::text, ''),
-	CASE WHEN i.kind = 'episode' THEN COALESCE(g.name, '') ELSE '' END,
-	CASE WHEN i.kind = 'episode' THEN COALESCE(g.year::text, '') ELSE '' END,
-	CASE WHEN i.kind = 'episode' THEN COALESCE(i.season::text, '') ELSE '' END,
-	CASE WHEN i.kind = 'episode' THEN COALESCE(i.episode::text, '') ELSE '' END
-), 'UTF8')), 'hex')`
+const localFingerprintSQL = `encode(sha256(convert_to(
+	concat_ws(chr(31),
+		i.kind, i.name, COALESCE(i.year::text, ''),
+		CASE WHEN i.kind = 'episode' THEN COALESCE(g.name, '') ELSE '' END,
+		CASE WHEN i.kind = 'episode' THEN COALESCE(g.year::text, '') ELSE '' END,
+		CASE WHEN i.kind = 'episode' THEN COALESCE(i.season::text, '') ELSE '' END,
+		CASE WHEN i.kind = 'episode' THEN COALESCE(i.episode::text, '') ELSE '' END
+	) || CASE
+		WHEN i.kind = 'episode' AND (COALESCE(g.tmdb_id, '') <> '' OR COALESCE(g.imdb_id, '') <> '')
+			THEN chr(31) || COALESCE(g.tmdb_id, '') || chr(31) || COALESCE(g.imdb_id, '')
+		WHEN i.kind <> 'episode' AND (COALESCE(i.tmdb_id, '') <> '' OR COALESCE(i.imdb_id, '') <> '')
+			THEN chr(31) || COALESCE(i.tmdb_id, '') || chr(31) || COALESCE(i.imdb_id, '')
+		ELSE ''
+	END,
+'UTF8')), 'hex')`
 
 func intText(value *int) string {
 	if value == nil {
@@ -448,11 +459,14 @@ func intText(value *int) string {
 	return strconv.Itoa(*value)
 }
 
-func queryFingerprint(kind, name string, year *int, showName string, showYear *int, season, episode *int) string {
+func queryFingerprint(kind, name string, year *int, showName string, showYear *int, season, episode *int, tmdbID, imdbID string) string {
 	if kind != kindEpisode {
 		showName, showYear, season, episode = "", nil, nil, nil
 	}
 	parts := []string{kind, name, intText(year), showName, intText(showYear), intText(season), intText(episode)}
+	if tmdbID != "" || imdbID != "" {
+		parts = append(parts, tmdbID, imdbID)
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
 	return hex.EncodeToString(sum[:])
 }
@@ -461,7 +475,9 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 	var item dueItem
 	err := enricher.Pool.QueryRow(ctx, `WITH candidates AS (
 			SELECT i.id, i.kind, i.name, i.year, i.created,
+				COALESCE(i.tmdb_id, '') AS tmdb_id, COALESCE(i.imdb_id, '') AS imdb_id,
 				COALESCE(g.id::text, '') AS show_id, COALESCE(g.name, '') AS show_name, g.year AS show_year,
+				COALESCE(g.tmdb_id, '') AS show_tmdb_id, COALESCE(g.imdb_id, '') AS show_imdb_id,
 				i.season, i.episode,
 				`+localFingerprintSQL+` AS fingerprint,
 				e.item_id IS NOT NULL AS tried,
@@ -478,7 +494,7 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 						AND g.id IS NOT NULL AND g.kind = 'show' AND g.hidden_since IS NULL AND g.merged_into IS NULL)
 				)
 		)
-		SELECT id::text, kind, name, year, show_id, show_name, show_year, season, episode, fingerprint
+		SELECT id::text, kind, name, year, tmdb_id, imdb_id, show_id, show_name, show_year, show_tmdb_id, show_imdb_id, season, episode, fingerprint
 		FROM candidates
 		WHERE NOT tried
 			OR (retry_at IS NOT NULL AND retry_at <= $1)
@@ -491,8 +507,8 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 			CASE WHEN tried AND retry_at IS NOT NULL THEN retry_at END ASC NULLS LAST,
 			CASE WHEN tried AND retry_at IS NOT NULL THEN failure_count END ASC NULLS LAST,
 			created, id
-		LIMIT 1`, now).Scan(&item.id, &item.kind, &item.name, &item.year,
-		&item.showID, &item.showName, &item.showYear, &item.season, &item.episode, &item.queryFingerprint)
+		LIMIT 1`, now).Scan(&item.id, &item.kind, &item.name, &item.year, &item.tmdbID, &item.imdbID,
+		&item.showID, &item.showName, &item.showYear, &item.showTMDB, &item.showIMDb, &item.season, &item.episode, &item.queryFingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dueItem{}, false, nil
 	}
@@ -505,15 +521,26 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, error) {
 	switch item.kind {
 	case kindFilm:
-		result, err := enricher.client.movie(ctx, item.name, intValue(item.year))
-		if err == nil && !result.NoMatch {
+		result, err := enricher.client.movieFor(ctx, item.name, intValue(item.year), item.tmdbID, item.imdbID)
+		if err == nil && !result.NoMatch && !result.Conflict {
 			err = enricher.syncPictures(ctx, item.id, result)
 		}
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
+		if result.Conflict {
+			enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, true)
+			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason); err != nil {
+				return false, err
+			}
+			enricher.setState(stateEnabled, "")
+			return true, nil
+		}
 		if result.NoMatch {
-			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
+			if result.Reason != "" {
+				enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, false)
+			}
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -528,12 +555,19 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
-		show, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear))
+		show, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear), item.showTMDB, item.showIMDb)
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
+		if show.Conflict {
+			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason); err != nil {
+				return false, err
+			}
+			enricher.setState(stateEnabled, "")
+			return true, nil
+		}
 		if show.ProviderID == nil {
-			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -638,15 +672,32 @@ func writeProviderCooldown(ctx context.Context, pool *pgxpool.Pool, reason strin
 	return err
 }
 
-func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, year int) (providerResult, error) {
-	if showID == "" || name == "" {
+func idReason(lastFailure string) string {
+	if lastFailure == failureUnknownID || lastFailure == failureConflictingIDs {
+		return lastFailure
+	}
+	return ""
+}
+
+func (enricher *Enricher) logIDNotice(itemID, tmdbID, imdbID, reason string, kept bool) {
+	msg := "provider does not know the named identifier; the title stays playable"
+	if reason == failureConflictingIDs {
+		msg = "named identifiers point to different provider records; keeping the current match"
+	} else if kept {
+		msg = "a named identifier is unknown to the provider; keeping the current match"
+	}
+	enricher.log().Warn(msg, "item_id", itemID, "tmdb_id", tmdbID, "imdb_id", imdbID, "reason", reason)
+}
+
+func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, year int, tmdbID, imdbID string) (providerResult, error) {
+	if showID == "" || (name == "" && tmdbID == "" && imdbID == "") {
 		return providerResult{NoMatch: true}, nil
 	}
 	var yearValue *int
 	if year != 0 {
 		yearValue = &year
 	}
-	fingerprint := queryFingerprint(kindShow, name, yearValue, "", nil, nil, nil)
+	fingerprint := queryFingerprint(kindShow, name, yearValue, "", nil, nil, nil, tmdbID, imdbID)
 	now := enricher.now()
 	row, exists, err := enricher.readRow(ctx, showID)
 	if err != nil {
@@ -657,7 +708,7 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		if !changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			if row.FetchedAt != nil {
 				return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
-					NoMatch: row.ProviderID == nil && factsEmpty(row.Facts)}, nil
+					NoMatch: row.ProviderID == nil && factsEmpty(row.Facts), Reason: idReason(row.LastFailure)}, nil
 			}
 			reason := row.LastFailure
 			if reason == "" {
@@ -666,8 +717,11 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			return providerResult{}, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
 		if !changed && row.RetryAt == nil && row.NextRefreshAt != nil && row.NextRefreshAt.After(now) {
+			if row.LastFailure == failureConflictingIDs || (row.LastFailure == failureUnknownID && row.ProviderID != nil) {
+				return providerResult{Conflict: true, Reason: row.LastFailure}, nil
+			}
 			return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
-				NoMatch: row.ProviderID == nil && factsEmpty(row.Facts)}, nil
+				NoMatch: row.ProviderID == nil && factsEmpty(row.Facts), Reason: idReason(row.LastFailure)}, nil
 		}
 		if changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			reason := row.LastFailure
@@ -677,8 +731,8 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			return providerResult{}, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
 	}
-	result, err := enricher.client.show(ctx, name, year)
-	if err == nil && !result.NoMatch {
+	result, err := enricher.client.showFor(ctx, name, year, tmdbID, imdbID)
+	if err == nil && !result.NoMatch && !result.Conflict {
 		err = enricher.syncPictures(ctx, showID, result)
 	}
 	if err != nil {
@@ -693,8 +747,18 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		}
 		return providerResult{}, err
 	}
+	if result.Conflict {
+		enricher.logIDNotice(showID, tmdbID, imdbID, result.Reason, true)
+		if err := enricher.saveIDNotice(ctx, showID, fingerprint, enricher.now(), result.Reason); err != nil {
+			return providerResult{}, err
+		}
+		return result, nil
+	}
 	if result.NoMatch {
-		if err := enricher.saveNoMatch(ctx, showID, fingerprint, enricher.now()); err != nil {
+		if result.Reason != "" {
+			enricher.logIDNotice(showID, tmdbID, imdbID, result.Reason, false)
+		}
+		if err := enricher.saveNoMatchWithReason(ctx, showID, fingerprint, enricher.now(), result.Reason); err != nil {
 			return providerResult{}, err
 		}
 		return result, nil
@@ -724,7 +788,34 @@ func factsEmpty(facts Facts) bool {
 		facts.OriginalLanguage == nil
 }
 
+func (enricher *Enricher) saveIDNotice(ctx context.Context, itemID, fingerprint string, now time.Time, reason string) error {
+	var reasonValue *string
+	if reason != "" {
+		reasonValue = &reason
+	}
+	_, err := enricher.Pool.Exec(ctx, `INSERT INTO title_enrichment
+			(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, failure_count, retry_at, last_failure, updated_at)
+		VALUES ($1::uuid, 'tmdb', $2, $3, $4, 0, NULL, $5, $3)
+		ON CONFLICT (item_id) DO UPDATE SET
+			query_fingerprint = EXCLUDED.query_fingerprint,
+			next_refresh_at = EXCLUDED.next_refresh_at,
+			failure_count = 0,
+			retry_at = NULL,
+			last_failure = EXCLUDED.last_failure,
+			updated_at = EXCLUDED.updated_at`,
+		itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue)
+	return err
+}
+
 func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint string, now time.Time) error {
+	return enricher.saveNoMatchWithReason(ctx, itemID, fingerprint, now, "")
+}
+
+func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fingerprint string, now time.Time, reason string) error {
+	var reasonValue *string
+	if reason != "" {
+		reasonValue = &reason
+	}
 	tx, err := enricher.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -738,9 +829,9 @@ func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint s
 		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(&oldFingerprint, &oldLocation, &oldKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
-				(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, updated_at)
-			VALUES ($1::uuid, 'tmdb', $2, $3, $4, $3)`,
-			itemID, fingerprint, now, now.Add(enricher.Refresh)); err != nil {
+				(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, last_failure, updated_at)
+			VALUES ($1::uuid, 'tmdb', $2, $3, $4, $5, $3)`,
+			itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue); err != nil {
 			return err
 		}
 		// A title with no row can still have pictures: a worker stopped after saving them and before recording the title.
@@ -764,14 +855,14 @@ func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint s
 		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
 				query_fingerprint = $2, provider_id = NULL, facts = NULL,
 				fetched_at = $3, next_refresh_at = $4, failure_count = 0, retry_at = NULL,
-				last_failure = NULL, still_location = NULL, still_key = NULL, still_version = NULL,
+				last_failure = $5, still_location = NULL, still_key = NULL, still_version = NULL,
 				still_sha256 = NULL, still_at = NULL, updated_at = $3
-			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh))
+			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue)
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
 				query_fingerprint = $2, fetched_at = $3, next_refresh_at = $4,
-				failure_count = 0, retry_at = NULL, last_failure = NULL, updated_at = $3
-			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh))
+				failure_count = 0, retry_at = NULL, last_failure = $5, updated_at = $3
+			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue)
 	}
 	if err != nil {
 		return err

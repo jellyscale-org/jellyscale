@@ -19,6 +19,7 @@ type showName struct {
 	Name string
 	Year int
 	TMDB string // Only a show folder's: an episode file's identifier is not used.
+	IMDb string // Only a show folder's: an episode file's identifier is not used.
 }
 
 // reading is what a video's names say it is.
@@ -141,7 +142,7 @@ func readEpisode(stem, folder string, code episodeCode) (reading, string) {
 func showOfEpisode(stem, folder string, code episodeCode) showName {
 	fromFolder := func(name string) showName {
 		parsed := parseName(name)
-		return showName{Name: parsed.Name, Year: parsed.Year, TMDB: parsed.TMDB}
+		return showName{Name: parsed.Name, Year: parsed.Year, TMDB: parsed.TMDB, IMDb: parsed.IMDb}
 	}
 	_, inSeason := seasonOfFolder(baseOf(folder))
 	if above := folderOf(folder); inSeason && above != "" {

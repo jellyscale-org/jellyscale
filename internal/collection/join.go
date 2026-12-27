@@ -2,7 +2,9 @@ package collection
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -35,7 +37,7 @@ func (known *catalogue) filmPartners(film *title) []*title {
 			return true
 		}
 		if sharesIdentifier(film, other) {
-			return false
+			return film.NameKey != other.NameKey
 		}
 		return film.Year == 0 || other.Year == 0 || other.NameKey != film.NameKey || !known.shareOwnFilmFolder(film, other)
 	})
@@ -54,6 +56,13 @@ func (known *catalogue) showPartners(show *title) []*title {
 	var partners []*title
 	if show.TMDB != "" {
 		partners = known.index.find(identifierEntry(kindShow, "tmdb", show.TMDB))
+	}
+	if show.IMDb != "" {
+		for _, other := range known.index.find(identifierEntry(kindShow, "imdb", show.IMDb)) {
+			if !slices.Contains(partners, other) {
+				partners = append(partners, other)
+			}
+		}
 	}
 	for _, other := range sameName {
 		if other.NameKey == show.NameKey && (show.Year != 0 || undated == 2) && !slices.Contains(partners, other) {
@@ -106,7 +115,34 @@ func (known *catalogue) notJoined() []string {
 	}
 	held(kindShow, known.showPartners)
 	held(kindFilm, known.filmPartners)
+	films := known.live(kindFilm)
+	for i, first := range films {
+		if first.Hidden || (first.TMDB == "" && first.IMDb == "") {
+			continue
+		}
+		for _, second := range films[i+1:] {
+			if second.Hidden || first.Label != second.Label || first.NameKey == second.NameKey || !sharesIdentifier(first, second) || !titlesAgree(first, second) {
+				continue
+			}
+			var shared []string
+			if first.TMDB != "" && first.TMDB == second.TMDB {
+				shared = append(shared, "tmdb-"+first.TMDB)
+			}
+			if first.IMDb != "" && first.IMDb == second.IMDb {
+				shared = append(shared, "imdb-"+first.IMDb)
+			}
+			lines = append(lines, fmt.Sprintf("Not joined: %s (%s) and %s (%s) share identifier %s, but have different names or years. Both stay listed; check the identifier in each file's name.",
+				first.ID, filmLabel(first), second.ID, filmLabel(second), strings.Join(shared, ", ")))
+		}
+	}
 	return lines
+}
+
+func filmLabel(film *title) string {
+	if film.Year != 0 {
+		return fmt.Sprintf("%s, %d", film.Name, film.Year)
+	}
+	return film.Name
 }
 
 // joinConfirmedReplacements continues a previously held or awaited film title
