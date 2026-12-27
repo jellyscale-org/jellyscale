@@ -156,9 +156,9 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, trigger string, co
 		} else {
 			known.grace = DefaultScheduledGrace
 		}
-		if err := known.loadPending(ctx, scanner.Pool); err != nil {
-			return counts{}, nil, err
-		}
+	}
+	if err := known.loadPending(ctx, scanner.Pool); err != nil {
+		return counts{}, nil, err
 	}
 	found, err := listLocations(ctx, scanner.Locations, known.readKeysAt)
 	if err != nil {

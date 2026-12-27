@@ -180,6 +180,27 @@ func TestScheduledGraceDefersEpisodeNoteNamesFilePath(t *testing.T) {
 	}
 }
 
+func TestWaitsReportsTrueForDeferredByGrace(t *testing.T) {
+	t0 := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	known := testFilmCatalogue(t0)
+	filmA := known.newTitle(titleData{
+		Kind: kindFilm, Name: "Lantern Ridge", Year: 2005,
+		NameKey: nameKey(kindFilm, "Lantern Ridge", 2005, ""), Season: -1, First: -1, Last: -1,
+	})
+	r := &row{ID: "rw1", rowData: rowData{
+		Title: filmA.ID, Location: "films", Key: "Lantern Ridge (2005).mkv",
+		Token: "tok", Size: 1000, Identity: "rw-id", ReadKey: filmA.NameKey, State: statePresent,
+	}, finishedState: statePresent, finishedLocation: "films", addedAt: t0.Add(-time.Hour), deferredByGrace: true}
+	s := r.rowData
+	r.stored = &s
+	known.addRow(r)
+	known.reindex()
+
+	if !known.waits(filmA) {
+		t.Fatal("waits() returned false for a title with a deferredByGrace row")
+	}
+}
+
 func TestGradualLossAcrossScheduledScansHoldsRestAndMarksLocationAway(t *testing.T) {
 	t0 := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	known := testFilmCatalogue(t0)

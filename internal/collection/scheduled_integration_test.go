@@ -874,3 +874,138 @@ CREATE TRIGGER hold_scheduled_insert BEFORE INSERT ON scans FOR EACH ROW WHEN (N
 		t.Fatalf("expected 1 scheduled scan row, got %d", n)
 	}
 }
+
+func TestDeferredFilmWithNewFileInOwnFolderStaysOneTitle(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	const oldKey = "Alpha Harbor (2001)/Alpha Harbor (2001) {tmdb-111}.mkv"
+	const movedKey = "Beta Harbor (2002) {tmdb-222}.mkv"
+	const newKey = "Alpha Harbor (2001)/Alpha Harbor (2001).mkv"
+	deploy.put("films", oldKey, content("own-old", 2048))
+	deploy.migrate()
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	var origID string
+	for _, r := range deploy.titles() {
+		if r.Kind == "film" && r.Name == "Alpha Harbor" {
+			origID = r.ID
+		}
+	}
+	if origID == "" {
+		t.Fatal("initial Alpha Harbor title not found")
+	}
+	const profileID = "22222222-2222-2222-2222-222222222222"
+	servertest.RunSQL(t, deploy.db.Name, "INSERT INTO places (profile_id, title_id, position_ms) VALUES ($1::uuid, $2::uuid, 654321)", profileID, origID)
+
+	// Move mislabeled file out under its real name/ID and put the right file in Alpha Harbor's own folder.
+	deploy.rename("films", oldKey, movedKey)
+	deploy.put("films", newKey, content("own-new", 3072))
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	scanner := openTestPool(t, deploy)
+	scanner.Grace = 60 * time.Minute
+	scanner.Now = func() time.Time { return now }
+
+	// Within grace: still one Alpha Harbor title (holding both rows until grace expires).
+	runOneScheduled(t, deploy, scanner)
+	alphaCount := 0
+	for _, r := range listed(deploy.titles()) {
+		if r.Kind == "film" && r.Name == "Alpha Harbor" {
+			alphaCount++
+		}
+	}
+	if alphaCount != 1 {
+		t.Fatalf("expected 1 Alpha Harbor title within grace, got %d (%v)", alphaCount, listed(deploy.titles()))
+	}
+
+	// After grace expires: original Alpha Harbor stays listed with its saved position and new file.
+	now = now.Add(61 * time.Minute)
+	runOneScheduled(t, deploy, scanner)
+	foundOrig := false
+	alphaCount = 0
+	for _, r := range listed(deploy.titles()) {
+		if r.Kind == "film" && r.Name == "Alpha Harbor" {
+			alphaCount++
+			if r.ID == origID {
+				foundOrig = true
+			}
+		}
+	}
+	if alphaCount != 1 || !foundOrig {
+		t.Fatalf("expected original Alpha Harbor (%s) as sole listed copy after grace, got count=%d foundOrig=%v (%v)",
+			origID, alphaCount, foundOrig, listed(deploy.titles()))
+	}
+}
+
+func TestDeferredFilmWithReplacementOutsideOwnFolderJoinsAfterGraceOrRequest(t *testing.T) {
+	for _, settleBy := range []string{"scheduled", "request"} {
+		t.Run(settleBy, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			const oldKey = "Alpha Harbor (2001)/Alpha Harbor (2001) {tmdb-111}.mkv"
+			const movedKey = "Beta Harbor (2002) {tmdb-222}.mkv"
+			const newKey = "Alpha Harbor (2001).mkv"
+			deploy.put("films", oldKey, content("rep-old", 2048))
+			deploy.migrate()
+			worker := deploy.worker()
+			deploy.awaitFinished(worker, 1)
+			worker.Kill()
+
+			var origID string
+			for _, r := range deploy.titles() {
+				if r.Kind == "film" && r.Name == "Alpha Harbor" {
+					origID = r.ID
+				}
+			}
+			if origID == "" {
+				t.Fatal("initial Alpha Harbor title not found")
+			}
+			const profileID = "33333333-3333-3333-3333-333333333333"
+			servertest.RunSQL(t, deploy.db.Name, "INSERT INTO places (profile_id, title_id, position_ms) VALUES ($1::uuid, $2::uuid, 777777)", profileID, origID)
+
+			deploy.rename("films", oldKey, movedKey)
+			deploy.put("films", newKey, content("rep-new", 3072))
+
+			now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+			scanner := openTestPool(t, deploy)
+			scanner.Grace = 60 * time.Minute
+			scanner.Now = func() time.Time { return now }
+
+			// First scheduled scan sees both: Beta Harbor deferred, Alpha Harbor (root) listed as a second title while old file waits.
+			runOneScheduled(t, deploy, scanner)
+			var origHidden bool
+			for _, r := range deploy.titles() {
+				if r.ID == origID {
+					origHidden = r.Hidden
+				}
+			}
+			if origHidden {
+				t.Fatal("original Alpha Harbor was hidden during grace wait")
+			}
+
+			if settleBy == "scheduled" {
+				now = now.Add(61 * time.Minute)
+				runOneScheduled(t, deploy, scanner)
+			} else {
+				now = now.Add(15 * time.Minute)
+				runOneWithTrigger(t, deploy, scanner, "request")
+			}
+
+			// After grace expires (or requested scan runs): replacement joins into original Alpha Harbor (keeping saved position).
+			var listedAlphas []titleRow
+			for _, r := range listed(deploy.titles()) {
+				if r.Kind == "film" && r.Name == "Alpha Harbor" {
+					listedAlphas = append(listedAlphas, r)
+				}
+			}
+			if len(listedAlphas) != 1 || listedAlphas[0].ID != origID {
+				t.Fatalf("after %s settle: expected sole Alpha Harbor %s, got %v", settleBy, origID, listedAlphas)
+			}
+			if got := servertest.CountRows(t, deploy.db.Name, fmt.Sprintf("SELECT count(*) FROM media_sources WHERE item_id = '%s'::uuid AND store_key = '%s' AND state = 'present'", origID, newKey)); got != 1 {
+				t.Fatalf("after %s settle: replacement file not attached to original Alpha Harbor %s", settleBy, origID)
+			}
+		})
+	}
+}

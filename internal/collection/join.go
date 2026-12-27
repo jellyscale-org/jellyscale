@@ -213,16 +213,24 @@ func (known *catalogue) joinConfirmedReplacements() {
 				lostAt = max(lostAt, r.changedScan)
 			}
 		}
-		if !hasWaiting {
+		pendingSince, hadGrace := known.pendingFirstSeen[keeper.ID]
+		if !hasWaiting && !hadGrace {
 			continue
 		}
 		var lostSince time.Time
 		lostKnown := true
 		switch {
+		case hadPresent && hadGrace:
+			lostSince = pendingSince
 		case hadPresent:
 			lostSince = known.started
 		case lostAt > 0:
 			lostSince, lostKnown = known.scanStarts[lostAt]
+			if lostKnown && hadGrace && pendingSince.Before(lostSince) {
+				lostSince = pendingSince
+			}
+		case hadGrace:
+			lostSince = pendingSince
 		default:
 			lostKnown = false
 		}
@@ -280,9 +288,15 @@ func (known *catalogue) joinConfirmedReplacements() {
 			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with "+replacements[0].ID+": their identifiers disagree.")
 		default:
 			keeperHeld := known.heldByGrace(keeper)
-			replacementHeld := known.heldByGrace(replacements[0])
-			if keeperHeld || replacementHeld {
-				continue
+			if hadGrace {
+				if keeperHeld {
+					continue
+				}
+			} else {
+				replacementHeld := known.heldByGrace(replacements[0])
+				if keeperHeld || replacementHeld {
+					continue
+				}
 			}
 			known.markSettled(keeper)
 			known.markSettled(replacements[0])
