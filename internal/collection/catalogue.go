@@ -36,9 +36,10 @@ type titleData struct {
 type title struct {
 	ID string
 	titleData
-	created   int64      // The order titles were made in: the older keeps a join.
-	stored    *titleData // As the database holds it; nil for one not written yet.
-	wasHidden bool       // As the scan found it.
+	created     int64      // The order titles were made in: the older keeps a join.
+	stored      *titleData // As the database holds it; nil for one not written yet.
+	wasHidden   bool       // As the scan found it.
+	hiddenSince time.Time  // Zero when not hidden.
 }
 
 // rowData is a stored file as the database holds it.

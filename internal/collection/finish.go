@@ -105,8 +105,20 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if _, err := tx.Exec(ctx, "UPDATE scans SET state = 'finished', ended_at = now(), counts = $2 WHERE id = $1", held.scan, totals); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM scans WHERE state IN ('finished', 'stopped') AND id NOT IN
-			(SELECT id FROM scans WHERE state IN ('finished', 'stopped') ORDER BY id DESC LIMIT $1)`, reportsKept)
+		// Keep scan rows referenced by held or awaited files (and hidden rows of
+		// those same titles) so later confirmed replacements know when the loss began.
+		_, err = tx.Exec(ctx, `DELETE FROM scans s WHERE s.state IN ('finished', 'stopped')
+			AND s.id NOT IN (SELECT id FROM scans WHERE state IN ('finished', 'stopped') ORDER BY id DESC LIMIT $1)
+			AND NOT EXISTS (
+				SELECT 1 FROM media_sources m
+				WHERE m.changed_scan = s.id
+					AND (m.state = 'held' OR m.awaited OR (
+						m.state = 'hidden' AND EXISTS (
+							SELECT 1 FROM media_sources h
+							WHERE h.item_id = m.item_id AND (h.state = 'held' OR h.awaited)
+						)
+					))
+			)`, reportsKept)
 		return err
 	})
 }

@@ -713,6 +713,193 @@ func TestHeldReplacementContinuesHistoryAfterConfirmation(t *testing.T) {
 			expectNoLine(joinLine),
 		)
 	})
+
+	t.Run("other film upgraded while held never joins into held title", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Upgrade Twin (2001).mkv", content("up-twin-a", 4096)),
+			put("shelf", "Upgrade Twin (2001).mkv", content("up-twin-b", 4096)),
+			put("shelf", "Anchor (2001).mkv", content("up-twin-anchor", 4096)),
+			startWorker(),
+			remember("a", "films", "Upgrade Twin (2001).mkv"),
+			remember("b", "shelf", "Upgrade Twin (2001).mkv"),
+			expectNotSameTitle("a", "shelf", "Upgrade Twin (2001).mkv"),
+			// Film A goes missing and is held.
+			remove("films", "Upgrade Twin (2001).mkv"),
+			scanNow(),
+			expectFiles("held", 1),
+			// Film B is replaced with a new file while Film A is held; B becomes hidden, C is listed.
+			remove("shelf", "Upgrade Twin (2001).mkv"),
+			put("shelf", "Upgrade Twin (2001) 2160p.mkv", content("up-twin-c", 4096)),
+			scanNow(),
+			expectTitleState("b", true),
+			remember("c", "shelf", "Upgrade Twin (2001) 2160p.mkv"),
+			// Confirming Film A gone must not join Film C into Film A.
+			scanNow("films"),
+			expectTitleState("a", true),
+			expectNotSameTitle("a", "shelf", "Upgrade Twin (2001) 2160p.mkv"),
+			expectNoLine(joinLine),
+			expectLines("Confirmed gone title {a} was not joined with its new namesake: another title with the same name and year existed before the loss began. Give them the same identifier if they are one film."),
+		)
+	})
+
+	t.Run("waiting namesake at confirmation never joins into held title", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		runSteps(t, deploy,
+			put("films", "Wait Twin (2001).mkv", content("wait-twin-a", 4096)),
+			put("shelf", "Wait Twin (2001).mkv", content("wait-twin-b", 4096)),
+			startWorker(),
+			remember("a", "films", "Wait Twin (2001).mkv"),
+			remember("b", "shelf", "Wait Twin (2001).mkv"),
+			remove("films", "Wait Twin (2001).mkv"),
+			scanNow(),
+			expectFiles("held", 1),
+			// Unmount shelf so B is waiting, and add a new file in films.
+			unmount("shelf"),
+			put("films", "Wait Twin (2001) 1080p.mkv", content("wait-twin-c", 4096)),
+			scanNow(),
+			expectNotSameTitle("a", "films", "Wait Twin (2001) 1080p.mkv"),
+			// Confirming films gone must not join C into A while B existed before the loss.
+			scanNow("films"),
+			expectTitleState("a", true),
+			expectNotSameTitle("a", "films", "Wait Twin (2001) 1080p.mkv"),
+			expectNoLine(joinLine),
+			expectLines("Confirmed gone title {a} was not joined with its new namesake: another title with the same name and year existed before the loss began. Give them the same identifier if they are one film."),
+		)
+	})
+
+	t.Run("namesake hidden before loss began does not block gone replacement", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		deploy.disk("shelf")
+		profile, savePlace := recordPlace("a", 88000)
+		runSteps(t, deploy,
+			put("films", "Earlier Hidden (2001).mkv", content("eh-a", 4096)),
+			put("shelf", "Earlier Hidden (2001).mkv", content("eh-b", 4096)),
+			put("shelf", "Anchor (2001).mkv", content("eh-anchor", 4096)),
+			startWorker(),
+			remember("a", "films", "Earlier Hidden (2001).mkv"),
+			savePlace,
+			// Film B is removed and hidden before Film A's loss begins.
+			remove("shelf", "Earlier Hidden (2001).mkv"),
+			scanNow(),
+			// Now Film A is held and replaced during its loss.
+			remove("films", "Earlier Hidden (2001).mkv"),
+			put("films", "Earlier Hidden (2001) 1080p.mkv", content("eh-c", 4096)),
+			scanNow(),
+			expectFiles("held", 1),
+			scanNow("films"),
+			expectSameTitle("a", "films", "Earlier Hidden (2001) 1080p.mkv"),
+			expectTitleState("a", false),
+			expectPlace(profile, "a", 88000),
+			expectNoLine(lookAlikeLine),
+		)
+	})
+
+	t.Run("held file keeps its loss scan across more than ten intervening scans", func(t *testing.T) {
+		deploy := newRig(t)
+		deploy.disk("films")
+		profile, savePlace := recordPlace("orig", 44000)
+		var heldScan int64
+		steps := []op{
+			put("films", "Long Hold (2001).mkv", content("long-hold-1", 4096)),
+			startWorker(),
+			remember("orig", "films", "Long Hold (2001).mkv"),
+			savePlace,
+			remove("films", "Long Hold (2001).mkv"),
+			put("films", "Long Hold (2001) 1080p.mkv", content("long-hold-2", 4096)),
+			scanNow(),
+			expectFiles("held", 1),
+			func(scene *scenario) {
+				type scanRef struct {
+					ID int64 `db:"changed_scan"`
+				}
+				rows := rowsOf[scanRef](scene.t, scene.deploy.db.Name,
+					"SELECT changed_scan FROM media_sources WHERE state = 'held'")
+				if len(rows) != 1 {
+					scene.t.Fatalf("expected 1 held row, got %d", len(rows))
+				}
+				heldScan = rows[0].ID
+			},
+		}
+		for range 12 {
+			steps = append(steps, scanNow())
+		}
+		steps = append(steps,
+			func(scene *scenario) {
+				type countRow struct {
+					N int `db:"n"`
+				}
+				rows := rowsOf[countRow](scene.t, scene.deploy.db.Name,
+					fmt.Sprintf("SELECT count(*) AS n FROM scans WHERE id = %d", heldScan))
+				if len(rows) != 1 || rows[0].N != 1 {
+					scene.t.Fatalf("scan row %d for held file was pruned (count=%v)", heldScan, rows)
+				}
+			},
+			scanNow("films"),
+			expectSameTitle("orig", "films", "Long Hold (2001) 1080p.mkv"),
+			expectTitleState("orig", false),
+			expectPlace(profile, "orig", 44000),
+			expectNoLine(lookAlikeLine),
+		)
+		runSteps(t, deploy, steps...)
+	})
+
+	t.Run("namesake listed beside second copy before that copy is removed never joins", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			tail []op
+		}{
+			{
+				name: "second copy held before gone",
+				tail: []op{
+					remove("shelf", "Two Copy (2001) {tmdb-77}.mkv"),
+					scanNow(),
+					expectFiles("held", 2),
+					scanNow("films", "shelf"),
+				},
+			},
+			{
+				name: "second copy removed in gone scan",
+				tail: []op{
+					remove("shelf", "Two Copy (2001) {tmdb-77}.mkv"),
+					scanNow("films", "shelf"),
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				deploy := newRig(t)
+				deploy.disk("films")
+				deploy.disk("shelf")
+				steps := []op{
+					put("films", "Two Copy (2001) {tmdb-77}.mkv", content("tc-a", 4096)),
+					put("shelf", "Two Copy (2001) {tmdb-77}.mkv", content("tc-b", 4096)),
+					startWorker(),
+					remember("orig", "films", "Two Copy (2001) {tmdb-77}.mkv"),
+					expectSameTitle("orig", "shelf", "Two Copy (2001) {tmdb-77}.mkv"),
+					// First copy is removed and held while second copy stays present.
+					remove("films", "Two Copy (2001) {tmdb-77}.mkv"),
+					scanNow(),
+					expectFiles("held", 1),
+					// An untagged namesake arrives while the second copy is still playing.
+					put("films", "Two Copy (2001).mkv", content("tc-other", 4096)),
+					scanNow(),
+					expectNotSameTitle("orig", "films", "Two Copy (2001).mkv"),
+				}
+				steps = append(steps, tc.tail...)
+				steps = append(steps,
+					expectTitleState("orig", true),
+					expectNotSameTitle("orig", "films", "Two Copy (2001).mkv"),
+					expectNoLine(joinLine),
+				)
+				runSteps(t, deploy, steps...)
+			})
+		}
+	})
 }
 
 // TestRenamingOneSameIDCopyStaysOnItsTitle checks that renaming one copy whose

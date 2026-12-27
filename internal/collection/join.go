@@ -3,6 +3,7 @@ package collection
 import (
 	"cmp"
 	"slices"
+	"time"
 )
 
 // Films and shows that turn out to be one become one, under the older. Episodes
@@ -110,51 +111,92 @@ func (known *catalogue) notJoined() []string {
 
 // joinConfirmedReplacements continues a previously held or awaited film title
 // in its lone same-name replacement once the loss is confirmed, provided that
-// replacement was first listed during the loss and no namesake existed before.
+// replacement was first listed after the title lost its last present file and
+// no other namesake was listed before the loss began (ignoring only ones that
+// were already hidden before the loss began).
 func (known *catalogue) joinConfirmedReplacements() {
 	for _, keeper := range known.live(kindFilm) {
 		if keeper.Year == 0 || !known.isGone(keeper) {
 			continue
 		}
 		var lostAt int64
+		var hasWaiting, hadPresent bool
 		for _, r := range known.rowsOf[keeper.ID] {
-			if r.stored == nil || r.stored.State != stateHeld && !r.stored.Awaited {
+			if r.stored == nil {
 				continue
 			}
-			if r.changedScan > 0 && (lostAt == 0 || r.changedScan < lostAt) {
-				lostAt = r.changedScan
+			switch {
+			case r.stored.State == statePresent:
+				hadPresent = true
+			case r.stored.State == stateHeld || r.stored.Awaited:
+				hasWaiting = true
+				lostAt = max(lostAt, r.changedScan)
+			case r.stored.State == stateHidden:
+				lostAt = max(lostAt, r.changedScan)
 			}
 		}
-		if lostAt == 0 {
+		if !hasWaiting {
 			continue
 		}
-		lostSince, ok := known.scanStarts[lostAt]
-		if !ok {
-			continue
+		var lostSince time.Time
+		lostKnown := true
+		switch {
+		case hadPresent:
+			lostSince = known.started
+		case lostAt > 0:
+			lostSince, lostKnown = known.scanStarts[lostAt]
+		default:
+			lostKnown = false
 		}
 		var replacements []*title
+		var candidates []*title
 		blocked := false
 		for _, other := range known.index.find(keeper.NameKey) {
-			if other == keeper || other.wasHidden || known.allRowsSuperseded(other) || known.waits(other) {
+			if other == keeper || known.allRowsSuperseded(other) {
 				continue
 			}
-			present := known.presentRows(known.rowsOf[other.ID])
-			if len(present) == 0 {
+			// Ignore only namesakes that were already hidden before the loss began;
+			// any namesake listed before the loss blocks the join whatever its state now.
+			if lostKnown && other.wasHidden && !other.hiddenSince.IsZero() && other.hiddenSince.Before(lostSince) {
 				continue
 			}
-			first := slices.MinFunc(present, byAdded)
-			if first.addedAt.Before(lostSince) {
-				// Another namesake already existed before the loss began: never
-				// recombine two different films.
+			rows := known.rowsOf[other.ID]
+			if len(rows) == 0 {
+				continue
+			}
+			first := slices.MinFunc(rows, byAdded)
+			if lostKnown && first.addedAt.Before(lostSince) {
 				blocked = true
-				break
+				continue
+			}
+			if other.wasHidden || known.waits(other) || len(known.presentRows(rows)) == 0 {
+				continue
+			}
+			if !lostKnown {
+				candidates = append(candidates, other)
+				continue
 			}
 			replacements = append(replacements, other)
 		}
-		if blocked || len(replacements) != 1 || !titlesAgree(keeper, replacements[0]) {
+		if !lostKnown {
+			if len(candidates) > 0 {
+				known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with its new namesake: the scan that held its missing file is no longer recorded. Give them the same identifier if they are one film.")
+			}
 			continue
 		}
-		known.join(keeper, replacements[0])
+		if len(replacements) == 0 {
+			continue
+		}
+		switch {
+		case blocked:
+			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with its new namesake: another title with the same name and year existed before the loss began. Give them the same identifier if they are one film.")
+		case len(replacements) > 1:
+			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with its new namesakes: more than one replacement has the same name and year. Give them the same identifier if they are one film.")
+		case !titlesAgree(keeper, replacements[0]):
+			known.note(keeper.ID, "Confirmed gone title "+keeper.ID+" was not joined with "+replacements[0].ID+": their identifiers disagree.")
+		default:
+			known.join(keeper, replacements[0])
+		}
 	}
 }
 
