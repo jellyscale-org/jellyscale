@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -100,7 +102,7 @@ func TestManualMatchSurvivesScansRefreshesRestartsAndRenames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !applied.ChosenByHand || applied.Name != "Manual Film" || applied.FileIDClash == nil || applied.FileIDClash.Title != "File ID Film" {
+	if !applied.ChosenByHand || applied.Name != "Manual Film" || applied.FileID == nil || !applied.FileID.Clashes || applied.FileID.Title != "File ID Film" {
 		t.Fatalf("applied = %+v", applied)
 	}
 
@@ -126,8 +128,8 @@ func TestManualMatchSurvivesScansRefreshesRestartsAndRenames(t *testing.T) {
 	if !afterScan.ChosenByHand || afterScan.Name != "Manual Film" || afterScan.Year == nil || *afterScan.Year != 2012 {
 		t.Fatalf("scan overwrote manual match: %+v", afterScan)
 	}
-	if afterScan.FileIDClash == nil || afterScan.FileIDClash.TMDBID != "333" {
-		t.Fatalf("expected immediate clash for new file id 333, got %+v", afterScan.FileIDClash)
+	if afterScan.FileID == nil || afterScan.FileID.TMDBID != "333" || !afterScan.FileID.Clashes {
+		t.Fatalf("expected immediate clash for new file id 333, got %+v", afterScan.FileID)
 	}
 
 	// Scheduled refresh (new Enricher instance simulating restart) uses manual ID 222,
@@ -168,8 +170,8 @@ func TestManualMatchSurvivesScansRefreshesRestartsAndRenames(t *testing.T) {
 	if !afterRefresh.ChosenByHand || afterRefresh.Current == nil || afterRefresh.Current.ProviderID != "222" {
 		t.Fatalf("refresh replaced manual match: %+v", afterRefresh)
 	}
-	if afterRefresh.FileIDClash == nil || afterRefresh.FileIDClash.Title != "New File ID Film" {
-		t.Fatalf("refresh did not populate new clash title: %+v", afterRefresh.FileIDClash)
+	if afterRefresh.FileID == nil || afterRefresh.FileID.Title != "New File ID Film" || !afterRefresh.FileID.Clashes {
+		t.Fatalf("refresh did not populate new fileId title: %+v", afterRefresh.FileID)
 	}
 
 	// Upstream 404 during refresh still keeps the manual match locked.
@@ -191,8 +193,8 @@ func TestManualMatchSurvivesScansRefreshesRestartsAndRenames(t *testing.T) {
 	if reset.ChosenByHand || reset.Name != "Renamed Beta" || reset.Year == nil || *reset.Year != 2001 {
 		t.Fatalf("reset did not restore renamed local name/year: %+v", reset)
 	}
-	if reset.Current == nil || reset.Current.ProviderID != "333" || reset.FileIDClash != nil {
-		t.Fatalf("reset did not apply file id 333: %+v", reset)
+	if reset.Current == nil || reset.Current.ProviderID != "333" || reset.FileID == nil || reset.FileID.Clashes {
+		t.Fatalf("reset did not apply file id 333 cleanly: %+v", reset)
 	}
 }
 
@@ -392,5 +394,355 @@ func TestWriteTitleMidScanPreservesManualMatch(t *testing.T) {
 	}
 	if reset.Name != "After Scan Rename" || reset.Year == nil || *reset.Year != 2001 {
 		t.Fatalf("reset did not restore mid-scan renamed local name/year: %+v", reset)
+	}
+}
+
+func TestWorkerGoesIdleAfterRenamingFilmAndShowToChosenID(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := openEnrichmentPool(t)
+	filmsDir := t.TempDir()
+	made := store.NewPosix(t.TempDir())
+
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/movie/222":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 222, "title": "Chosen Film", "release_date": "2010-01-01"})
+		case "/3/tv/777":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 777, "name": "Chosen Show", "first_air_date": "2020-01-01"})
+		case "/3/tv/777/season/1/episode/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 77701, "overview": "Ep 1."})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	filmPath := filepath.Join(filmsDir, "My Film (2010) {tmdb-111}.mkv")
+	if err := os.WriteFile(filmPath, makeSyntheticContent("idle-film"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	showDir := filepath.Join(filmsDir, "My Show (2020) {tmdb-111}", "Season 01")
+	if err := os.MkdirAll(showDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	epPath := filepath.Join(showDir, "My Show - S01E01.mkv")
+	if err := os.WriteFile(epPath, makeSyntheticContent("idle-ep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locations := []Location{{Name: "films", Files: store.NewPosix(filmsDir)}}
+	scanner := &Scanner{Pool: pool, Locations: locations, Worker: "w1", Out: &bytes.Buffer{}, Disagree: func(context.Context, pgx.Tx) (bool, error) { return false, nil }}
+	runScan(t, scanner)
+
+	var filmID, showID string
+	_ = pool.QueryRow(ctx, `SELECT id::text FROM items WHERE kind = 'film' LIMIT 1`).Scan(&filmID)
+	_ = pool.QueryRow(ctx, `SELECT id::text FROM items WHERE kind = 'show' LIMIT 1`).Scan(&showID)
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	matchSvc := &MatchService{Pool: pool, Made: made, MadeLocation: "made", Key: "test-key", APIBase: tmdb.URL, ImageBase: tmdb.URL, BackdropBase: tmdb.URL, Now: func() time.Time { return now }, MinInterval: time.Millisecond}
+	fc, _ := matchSvc.CurrentMatch(ctx, filmID)
+	sc, _ := matchSvc.CurrentMatch(ctx, showID)
+	if _, err := matchSvc.ApplyMatch(ctx, filmID, "tmdb", "222", fc.MatchVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := matchSvc.ApplyMatch(ctx, showID, "tmdb", "777", sc.MatchVersion); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rename both film file and show folder to carry the chosen IDs.
+	if err := os.Rename(filmPath, filepath.Join(filmsDir, "My Film (2010) {tmdb-222}.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(filmsDir, "My Show (2020) {tmdb-111}"), filepath.Join(filmsDir, "My Show (2020) {tmdb-777}")); err != nil {
+		t.Fatal(err)
+	}
+	runScan(t, scanner)
+
+	enricher := &Enricher{Pool: pool, Made: made, MadeLocation: "made", Key: "test-key", APIBase: tmdb.URL, ImageBase: tmdb.URL, BackdropBase: tmdb.URL, Now: func() time.Time { return now }, MinInterval: time.Millisecond}
+	for i := range 5 {
+		worked, err := enricher.runOnce(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !worked {
+			goto idle
+		}
+		if i == 4 {
+			t.Fatalf("worker did not go idle after renaming film and show to match chosen IDs")
+		}
+	}
+idle:
+	afterFilm, _ := matchSvc.CurrentMatch(ctx, filmID)
+	afterShow, _ := matchSvc.CurrentMatch(ctx, showID)
+	if afterFilm.FileID == nil || afterFilm.FileID.Clashes || afterFilm.FileID.ProviderID != "222" {
+		t.Fatalf("film fileId after agreeing rename = %+v", afterFilm.FileID)
+	}
+	if afterShow.FileID == nil || afterShow.FileID.Clashes || afterShow.FileID.ProviderID != "777" {
+		t.Fatalf("show fileId after agreeing rename = %+v", afterShow.FileID)
+	}
+}
+
+func TestSelfHealAfterOldBinaryOverwriteAndLoadSubstitution(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := openEnrichmentPool(t)
+	filmsDir := t.TempDir()
+	made := store.NewPosix(t.TempDir())
+
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/3/movie/222" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 222, "title": "Healed Film", "release_date": "2018-04-05", "overview": "Healed overview."})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer tmdb.Close()
+
+	if err := os.WriteFile(filepath.Join(filmsDir, "Local File (2001).mkv"), makeSyntheticContent("heal-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locations := []Location{{Name: "films", Files: store.NewPosix(filmsDir)}}
+	scanner := &Scanner{Pool: pool, Locations: locations, Worker: "w1", Out: &bytes.Buffer{}, Disagree: func(context.Context, pgx.Tx) (bool, error) { return false, nil }}
+	runScan(t, scanner)
+
+	var filmID string
+	_ = pool.QueryRow(ctx, `SELECT id::text FROM items WHERE kind = 'film' LIMIT 1`).Scan(&filmID)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	matchSvc := &MatchService{Pool: pool, Made: made, MadeLocation: "made", Key: "test-key", APIBase: tmdb.URL, ImageBase: tmdb.URL, BackdropBase: tmdb.URL, Now: func() time.Time { return now }, MinInterval: time.Millisecond}
+	cur, _ := matchSvc.CurrentMatch(ctx, filmID)
+	if _, err := matchSvc.ApplyMatch(ctx, filmID, "tmdb", "222", cur.MatchVersion); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify loadCatalogue substitutes local_name/local_year into title.Name/Year.
+	known, err := loadCatalogue(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := known.titles[filmID]
+	if loaded.Name != "Local File" || loaded.Year != 2001 || loaded.manualName != "Healed Film" || loaded.manualYear != 2018 {
+		t.Fatalf("loadCatalogue substitution = (name=%q year=%d manual=%q/%d)", loaded.Name, loaded.Year, loaded.manualName, loaded.manualYear)
+	}
+
+	// Simulate an old scanner + old worker overwriting items and title_enrichment.
+	if _, err := pool.Exec(ctx, `UPDATE items SET name = 'Local File', year = 2001, sort_name = 'local file', sort_group = 'L' WHERE id = $1::uuid`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE title_enrichment SET provider_id = NULL, facts = NULL WHERE item_id = $1::uuid`, filmID); err != nil {
+		t.Fatal(err)
+	}
+
+	// New scanner repairs the items name, year, sort_name, and sort_group immediately.
+	runScan(t, scanner)
+	var name, sortName string
+	var year int
+	_ = pool.QueryRow(ctx, `SELECT name, year, sort_name FROM items WHERE id = $1::uuid`, filmID).Scan(&name, &year, &sortName)
+	if name != "Healed Film" || year != 2018 || sortName != "healed film" {
+		t.Fatalf("scanner did not self-heal items: (%q, %d, %q)", name, year, sortName)
+	}
+
+	// New worker repairs provider_id and facts, then goes idle.
+	enricher := &Enricher{Pool: pool, Made: made, MadeLocation: "made", Key: "test-key", APIBase: tmdb.URL, ImageBase: tmdb.URL, BackdropBase: tmdb.URL, Now: func() time.Time { return now }, MinInterval: time.Millisecond}
+	if worked, err := enricher.runOnce(ctx); err != nil || !worked {
+		t.Fatalf("worker heal runOnce = (%v, %v), want (true, nil)", worked, err)
+	}
+	if worked, err := enricher.runOnce(ctx); err != nil || worked {
+		t.Fatalf("worker did not go idle after healing: (%v, %v)", worked, err)
+	}
+	healed, _ := matchSvc.CurrentMatch(ctx, filmID)
+	if !healed.ChosenByHand || healed.Current == nil || healed.Current.ProviderID != "222" {
+		t.Fatalf("healed match = %+v", healed)
+	}
+}
+
+func TestWorkerRaceGuardsAndWriteTitleLocking(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := openEnrichmentPool(t)
+	made := store.NewPosix(t.TempDir())
+
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/movie/222":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 222, "title": "Chosen Race", "release_date": "2015-05-05"})
+		case "/3/tv/777":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 777, "name": "Chosen Show", "first_air_date": "2015-05-05"})
+		case "/3/tv/777/season/1/episode/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 77701, "overview": "Chosen ep 1."})
+		case "/3/search/movie":
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	var filmID, showID, seasonID, epID string
+	_ = pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
+		VALUES (gen_random_uuid(), 'film', 'Local Race', 2000, 'film|local race|2000|', 'local race', 'L', 1, 1) RETURNING id::text`).Scan(&filmID)
+	_ = pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
+		VALUES (gen_random_uuid(), 'show', 'Local Show', 2000, 'show|local show|2000|', 'local show', 'L', 2, 2) RETURNING id::text`).Scan(&showID)
+	_ = pool.QueryRow(ctx, `INSERT INTO items (id, kind, parent_id, season, created)
+		VALUES (gen_random_uuid(), 'season', $1::uuid, 1, 3) RETURNING id::text`, showID).Scan(&seasonID)
+	_ = pool.QueryRow(ctx, `INSERT INTO items (id, kind, parent_id, season, episode, name, created)
+		VALUES (gen_random_uuid(), 'episode', $1::uuid, 1, 1, 'Pilot', 4) RETURNING id::text`, seasonID).Scan(&epID)
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	matchSvc := &MatchService{Pool: pool, Made: made, MadeLocation: "made", Key: "test-key", APIBase: tmdb.URL, ImageBase: tmdb.URL, BackdropBase: tmdb.URL, Now: func() time.Time { return now }, MinInterval: time.Millisecond}
+	enricher := &Enricher{Pool: pool, Made: made, MadeLocation: "made", Key: "test-key", APIBase: tmdb.URL, ImageBase: tmdb.URL, BackdropBase: tmdb.URL, Now: func() time.Time { return now }, MinInterval: time.Millisecond}
+	enricher.prepare()
+
+	// Stale automatic guard (rev=0) must NOT overwrite committed manual match (rev=1) for film, no-match, picture, or episode!
+	fc, _ := matchSvc.CurrentMatch(ctx, filmID)
+	if _, err := matchSvc.ApplyMatch(ctx, filmID, "tmdb", "222", fc.MatchVersion); err != nil {
+		t.Fatal(err)
+	}
+	staleFilmGuard := matchGuard{lockItemID: filmID, expectedRevision: 0, expectChosen: false}
+	oldID := int64(111)
+	if err := enricher.persistResultWithNotice(ctx, filmID, &oldID, Facts{}, nil, "old-fp", "", nil, staleFilmGuard); err != nil {
+		t.Fatal(err)
+	}
+	if err := enricher.saveNoMatchWithReason(ctx, filmID, "old-fp", now, "", nil, staleFilmGuard); err != nil {
+		t.Fatal(err)
+	}
+	oldPic := makeStill(makeSyntheticContent("x"), ".png", 10, 10).under("posters", filmID)
+	if err := saveProviderPicture(ctx, pool, made, "made", now, nil, filmID, "poster", "/old.png", oldPic, "", staleFilmGuard); !errors.Is(err, errMatchRevisionChanged) {
+		t.Fatalf("stale saveProviderPicture err = %v, want errMatchRevisionChanged", err)
+	}
+	afterFilm, _ := matchSvc.CurrentMatch(ctx, filmID)
+	if afterFilm.Current == nil || afterFilm.Current.ProviderID != "222" {
+		t.Fatalf("stale worker write overwrote manual film: %+v", afterFilm)
+	}
+
+	sc, _ := matchSvc.CurrentMatch(ctx, showID)
+	if _, err := matchSvc.ApplyMatch(ctx, showID, "tmdb", "777", sc.MatchVersion); err != nil {
+		t.Fatal(err)
+	}
+	staleShowGuard := matchGuard{lockItemID: showID, expectedRevision: 0, expectChosen: false}
+	oldEpDesc := "OLD show episode 1"
+	if err := enricher.persistResultWithNotice(ctx, epID, &oldID, Facts{Description: &oldEpDesc}, nil, "old-ep-fp", "", nil, staleShowGuard); err != nil {
+		t.Fatal(err)
+	}
+	var epDesc string
+	_ = pool.QueryRow(ctx, `SELECT facts->>'description' FROM title_enrichment WHERE item_id = $1::uuid`, epID).Scan(&epDesc)
+	if epDesc != "Chosen ep 1." {
+		t.Fatalf("stale worker write overwrote episode after show match commit: %q", epDesc)
+	}
+
+	// writeTitle blocking on items FOR UPDATE while ResetMatch commits must write consistent local name and sort_name/sort_group.
+	known, err := loadCatalogue(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedFilm := known.titles[filmID]
+	if !loadedFilm.chosenByHand {
+		t.Fatalf("expected loadedFilm.chosenByHand=true")
+	}
+
+	lockTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockTx.Rollback(ctx) //nolint:errcheck
+	if _, err := lockTx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	// Reset commits once lockTx finishes; simulate concurrent DELETE winning before writeTitle's SELECT.
+	if _, err := lockTx.Exec(ctx, `UPDATE items SET name = 'Local Race', year = 2000, sort_name = 'local race', sort_group = 'L' WHERE id = $1::uuid`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockTx.Exec(ctx, `UPDATE title_enrichment SET chosen_by_hand = false, manual_name = NULL, manual_year = NULL WHERE item_id = $1::uuid`, filmID); err != nil {
+		t.Fatal(err)
+	}
+
+	scanDone := make(chan error, 1)
+	go func() {
+		tx, beginErr := pool.Begin(ctx)
+		if beginErr != nil {
+			scanDone <- beginErr
+			return
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if wErr := writeTitle(ctx, tx, loadedFilm); wErr != nil {
+			scanDone <- wErr
+			return
+		}
+		scanDone <- tx.Commit(ctx)
+	}()
+
+	// Wait explicitly until writeTitle is blocked on the row lock held by lockTx.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var waiting int
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		if waiting > 0 || time.Now().After(deadline) {
+			break
+		}
+		runtime.Gosched()
+	}
+	if err := lockTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-scanDone; err != nil {
+		t.Fatal(err)
+	}
+	var gotName, gotSort, gotGroup string
+	_ = pool.QueryRow(ctx, `SELECT name, sort_name, sort_group FROM items WHERE id = $1::uuid`, filmID).Scan(&gotName, &gotSort, &gotGroup)
+	if gotName != "Local Race" || gotSort != "local race" || gotGroup != "L" {
+		t.Fatalf("writeTitle left inconsistent sort facts after concurrent reset: name=%q sort=%q group=%q", gotName, gotSort, gotGroup)
+	}
+
+	// Now verify the reverse direction: writeTitle blocking on items FOR UPDATE while ApplyMatch commits.
+	known2, err := loadCatalogue(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoFilm := known2.titles[filmID]
+	if autoFilm.chosenByHand {
+		t.Fatalf("expected autoFilm.chosenByHand=false after reset")
+	}
+	putTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer putTx.Rollback(ctx) //nolint:errcheck
+	if _, err := putTx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := putTx.Exec(ctx, `UPDATE items SET name = 'Chosen Under Lock', year = 2023, sort_name = 'chosen under lock', sort_group = 'C' WHERE id = $1::uuid`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := putTx.Exec(ctx, `UPDATE title_enrichment SET chosen_by_hand = true, chosen_provider_id = 222, manual_name = 'Chosen Under Lock', manual_year = 2023 WHERE item_id = $1::uuid`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	scanDone2 := make(chan error, 1)
+	go func() {
+		tx, beginErr := pool.Begin(ctx)
+		if beginErr != nil {
+			scanDone2 <- beginErr
+			return
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if wErr := writeTitle(ctx, tx, autoFilm); wErr != nil {
+			scanDone2 <- wErr
+			return
+		}
+		scanDone2 <- tx.Commit(ctx)
+	}()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		var waiting int
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		if waiting > 0 || time.Now().After(deadline) {
+			break
+		}
+		runtime.Gosched()
+	}
+	if err := putTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-scanDone2; err != nil {
+		t.Fatal(err)
+	}
+	_ = pool.QueryRow(ctx, `SELECT name, sort_name, sort_group FROM items WHERE id = $1::uuid`, filmID).Scan(&gotName, &gotSort, &gotGroup)
+	if gotName != "Chosen Under Lock" || gotSort != "chosen under lock" || gotGroup != "C" {
+		t.Fatalf("writeTitle overwrote chosen match committed while blocked: name=%q sort=%q group=%q", gotName, gotSort, gotGroup)
 	}
 }

@@ -24,6 +24,37 @@ const (
 	pictureRenewal = 30 * 24 * time.Hour
 )
 
+// matchGuard ensures a worker write only commits if the guarded item (the film
+// itself, or an episode's parent show) still has the expected chosen_by_hand
+// flag and match_revision under the per-title advisory lock.
+type matchGuard struct {
+	lockItemID       string
+	expectedRevision int64
+	expectChosen     bool
+}
+
+var errMatchRevisionChanged = errors.New("match revision changed during enrichment")
+
+func checkMatchGuardTx(ctx context.Context, tx pgx.Tx, guard matchGuard) (bool, error) {
+	if guard.lockItemID == "" {
+		return true, nil
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", guard.lockItemID); err != nil {
+		return false, err
+	}
+	var chosen bool
+	var revision int64
+	err := tx.QueryRow(ctx, `SELECT chosen_by_hand, match_revision FROM title_enrichment
+		WHERE item_id = $1::uuid FOR UPDATE`, guard.lockItemID).Scan(&chosen, &revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return !guard.expectChosen && guard.expectedRevision == 0, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return chosen == guard.expectChosen && revision == guard.expectedRevision, nil
+}
+
 // storedPicture is a cached provider picture as its row names it; the zero
 // value is none.
 type storedPicture struct {
@@ -37,7 +68,7 @@ type storedPicture struct {
 // are stored, so a made location that cannot hold a picture backs the title off
 // like any other failure. When recordChanged is true, an unavailable new image
 // drops the previous record's picture instead of keeping it.
-func (enricher *Enricher) syncPictures(ctx context.Context, itemID string, result providerResult, recordChanged bool) error {
+func (enricher *Enricher) syncPictures(ctx context.Context, itemID string, result providerResult, recordChanged bool, guard matchGuard) error {
 	rows, err := enricher.Pool.Query(ctx, `SELECT kind, provider_path, key, fetched_at
 		FROM title_provider_pictures WHERE item_id = $1::uuid`, itemID)
 	if err != nil {
@@ -56,15 +87,15 @@ func (enricher *Enricher) syncPictures(ctx context.Context, itemID string, resul
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := enricher.syncPicture(ctx, itemID, "poster", "posters", result.PosterPath, stored["poster"], enricher.client.image, recordChanged); err != nil {
+	if err := enricher.syncPicture(ctx, itemID, "poster", "posters", result.PosterPath, stored["poster"], enricher.client.image, recordChanged, guard); err != nil {
 		return err
 	}
-	return enricher.syncPicture(ctx, itemID, "wide", "backdrops", result.BackdropPath, stored["wide"], enricher.client.backdrop, recordChanged)
+	return enricher.syncPicture(ctx, itemID, "wide", "backdrops", result.BackdropPath, stored["wide"], enricher.client.backdrop, recordChanged, guard)
 }
 
-func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder, wanted string, stored storedPicture, download func(context.Context, string) (stillBytes, error), recordChanged bool) error {
+func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder, wanted string, stored storedPicture, download func(context.Context, string) (stillBytes, error), recordChanged bool, guard matchGuard) error {
 	if wanted == "" {
-		return enricher.dropPicture(ctx, itemID, kind, stored)
+		return enricher.dropPicture(ctx, itemID, kind, stored, guard)
 	}
 	if stored.path == wanted && enricher.now().Sub(stored.fetchedAt) < pictureRenewal {
 		switch _, err := enricher.Made.Stat(ctx, stored.key); {
@@ -78,7 +109,7 @@ func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder,
 	if imageUnavailable(err) {
 		if recordChanged {
 			enricher.log().Warn("a provider picture for the new record is unavailable; dropping the previous record's picture", "item_id", itemID, "kind", kind, "reason", err.Error())
-			return enricher.dropPicture(ctx, itemID, kind, stored)
+			return enricher.dropPicture(ctx, itemID, kind, stored, guard)
 		}
 		// What is kept stays as dated, so a picture the provider no longer gives ages out.
 		enricher.log().Warn("a provider picture is unavailable; the one kept is left as it is", "item_id", itemID, "kind", kind, "reason", err.Error())
@@ -87,17 +118,10 @@ func (enricher *Enricher) syncPicture(ctx context.Context, itemID, kind, folder,
 	if err != nil {
 		return err
 	}
-	return enricher.savePicture(ctx, itemID, kind, wanted, picture.under(folder, itemID), stored.key)
+	return saveProviderPicture(ctx, enricher.Pool, enricher.Made, enricher.MadeLocation, enricher.now(), enricher.log(), itemID, kind, wanted, picture.under(folder, itemID), stored.key, guard)
 }
 
-// savePicture writes the object and names it in its row while holding the
-// title's shared asset lock, which the made sweep must win before it deletes
-// anything of the title, so the sweep cannot take an object no row names yet.
-func (enricher *Enricher) savePicture(ctx context.Context, itemID, kind, providerPath string, picture stillBytes, oldKey string) error {
-	return saveProviderPicture(ctx, enricher.Pool, enricher.Made, enricher.MadeLocation, enricher.now(), enricher.log(), itemID, kind, providerPath, picture, oldKey)
-}
-
-func saveProviderPicture(ctx context.Context, pool *pgxpool.Pool, made store.Store, madeLocation string, now time.Time, log *slog.Logger, itemID, kind, providerPath string, picture stillBytes, oldKey string) error {
+func saveProviderPicture(ctx context.Context, pool *pgxpool.Pool, made store.Store, madeLocation string, now time.Time, log *slog.Logger, itemID, kind, providerPath string, picture stillBytes, oldKey string, guard matchGuard) error {
 	conn, err := lockAssetShared(ctx, pool, itemID)
 	if err != nil {
 		return err
@@ -106,7 +130,19 @@ func saveProviderPicture(ctx context.Context, pool *pgxpool.Pool, made store.Sto
 	if err := ensureObject(ctx, made, picture.key, picture.bytes); err != nil {
 		return &providerError{reason: failureStore}
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO title_provider_pictures
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	ok, err := checkMatchGuardTx(ctx, tx, guard)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errMatchRevisionChanged
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO title_provider_pictures
 			(item_id, kind, provider_path, location, key, sha256, width, height, fetched_at)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (item_id, kind) DO UPDATE SET
@@ -116,17 +152,35 @@ func saveProviderPicture(ctx context.Context, pool *pgxpool.Pool, made store.Sto
 		itemID, kind, providerPath, madeLocation, picture.key, picture.sha256, picture.width, picture.height, now); err != nil {
 		return err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
 	if oldKey != "" && oldKey != picture.key {
 		deleteRetiredObject(ctx, made, log, oldKey)
 	}
 	return nil
 }
 
-func (enricher *Enricher) dropPicture(ctx context.Context, itemID, kind string, stored storedPicture) error {
+func (enricher *Enricher) dropPicture(ctx context.Context, itemID, kind string, stored storedPicture, guard matchGuard) error {
 	if stored.key == "" {
 		return nil
 	}
-	if _, err := enricher.Pool.Exec(ctx, `DELETE FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = $2`, itemID, kind); err != nil {
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	ok, err := checkMatchGuardTx(ctx, tx, guard)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errMatchRevisionChanged
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = $2`, itemID, kind); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	deleteRetiredObject(ctx, enricher.Made, enricher.log(), stored.key)

@@ -21,33 +21,36 @@ var (
 	providerIDRe   = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 )
 
-// FileIDClash describes a clash between an administrator's chosen match and
-// an explicit TMDB or IMDb identifier in a file or folder name.
-type FileIDClash struct {
+// FileID describes an explicit TMDB or IMDb identifier found in a title's file
+// or folder name, both before and after a hand pick. Clashes is true only when
+// chosenByHand is true and the file/folder ID disagrees with the chosen record,
+// conflicts, or could not be resolved.
+type FileID struct {
 	TMDBID     string
 	IMDbID     string
 	ProviderID string
 	Title      string
 	Year       *int
+	Clashes    bool
 }
 
-// storedClash records what a title's file/folder-name IDs resolved to against
-// the administrator's chosen providerId so getTitleMatch never calls TMDB.
-type storedClash struct {
-	ForProviderID int64  `json:"forProviderId"`
-	ForTMDBID     string `json:"forTmdbId,omitempty"`
-	ForIMDbID     string `json:"forImdbId,omitempty"`
-	Clash         bool   `json:"clash"`
-	ProviderID    string `json:"providerId,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Year          *int   `json:"year,omitempty"`
+// storedFileID caches what a title's file/folder-name IDs resolve to so
+// getTitleMatch never calls TMDB. Failed transient lookups are never cached as
+// resolved (Resolved=false or NULL row), so the worker retries them cleanly.
+type storedFileID struct {
+	ForTMDBID  string `json:"forTmdbId,omitempty"`
+	ForIMDbID  string `json:"forImdbId,omitempty"`
+	Resolved   bool   `json:"resolved"`
+	ProviderID string `json:"providerId,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Year       *int   `json:"year,omitempty"`
 }
 
-func marshalClash(clash *storedClash) (*string, error) {
-	if clash == nil {
+func marshalFileID(info *storedFileID) (*string, error) {
+	if info == nil {
 		return nil, nil
 	}
-	data, err := json.Marshal(clash)
+	data, err := json.Marshal(info)
 	if err != nil {
 		return nil, err
 	}
@@ -55,69 +58,101 @@ func marshalClash(clash *storedClash) (*string, error) {
 	return &text, nil
 }
 
-func unmarshalClash(raw *string) *storedClash {
+func unmarshalFileID(raw *string) *storedFileID {
 	if raw == nil || *raw == "" || *raw == "null" {
 		return nil
 	}
-	var clash storedClash
-	if err := json.Unmarshal([]byte(*raw), &clash); err != nil {
+	var info storedFileID
+	if err := json.Unmarshal([]byte(*raw), &info); err != nil {
 		return nil
 	}
-	return &clash
+	return &info
 }
 
-func clashNeedsRefresh(clash *storedClash, chosenProviderID int64, fileTMDB, fileIMDb string) bool {
+// fileIDNeedsLookup reports whether cached file-ID metadata is missing,
+// unresolved, or belongs to different file/folder IDs than currently stored.
+// This predicate matches the SQL check in Enricher.nextDue.
+func fileIDNeedsLookup(cached *storedFileID, fileTMDB, fileIMDb string) bool {
 	if fileTMDB == "" && fileIMDb == "" {
 		return false
 	}
-	if fileTMDB == strconv.FormatInt(chosenProviderID, 10) && fileIMDb == "" {
-		return false
-	}
-	if clash == nil {
+	if cached == nil || !cached.Resolved {
 		return true
 	}
-	return clash.ForProviderID != chosenProviderID || clash.ForTMDBID != fileTMDB || clash.ForIMDbID != fileIMDb
+	return cached.ForTMDBID != fileTMDB || cached.ForIMDbID != fileIMDb
 }
 
-func fileIDClashForResponse(chosenByHand bool, chosenProviderID int64, fileTMDB, fileIMDb string, cached *storedClash) *FileIDClash {
-	if !chosenByHand || (fileTMDB == "" && fileIMDb == "") {
+func fileIDFromResult(fileTMDB, fileIMDb string, result providerResult) *storedFileID {
+	if fileTMDB == "" && fileIMDb == "" {
 		return nil
 	}
-	if fileTMDB == strconv.FormatInt(chosenProviderID, 10) && fileIMDb == "" {
+	info := &storedFileID{
+		ForTMDBID: fileTMDB,
+		ForIMDbID: fileIMDb,
+		Resolved:  true,
+	}
+	if !result.NoMatch && !result.Conflict {
+		if result.ProviderID != nil && *result.ProviderID > 0 {
+			info.ProviderID = strconv.FormatInt(*result.ProviderID, 10)
+		}
+		if result.Facts.Title != nil {
+			info.Title = *result.Facts.Title
+		}
+		info.Year = result.Facts.Year
+	}
+	return info
+}
+
+func fileIDForResponse(chosenByHand bool, chosenOrCurrentID *int64, fileTMDB, fileIMDb string, cached *storedFileID, currentFacts Facts) *FileID {
+	if fileTMDB == "" && fileIMDb == "" {
 		return nil
 	}
-	if cached != nil && cached.ForProviderID == chosenProviderID && cached.ForTMDBID == fileTMDB && cached.ForIMDbID == fileIMDb {
-		if !cached.Clash {
-			return nil
-		}
-		return &FileIDClash{
-			TMDBID:     fileTMDB,
-			IMDbID:     fileIMDb,
-			ProviderID: cached.ProviderID,
-			Title:      cached.Title,
-			Year:       cached.Year,
-		}
-	}
-	// Report the clash immediately from stored file/folder IDs even before the
-	// provider lookup has populated the clashing record's title and year.
-	return &FileIDClash{
+	out := &FileID{
 		TMDBID: fileTMDB,
 		IMDbID: fileIMDb,
 	}
+	var chosenIDStr string
+	if chosenOrCurrentID != nil && *chosenOrCurrentID > 0 {
+		chosenIDStr = strconv.FormatInt(*chosenOrCurrentID, 10)
+	}
+	if cached != nil && cached.Resolved && cached.ForTMDBID == fileTMDB && cached.ForIMDbID == fileIMDb {
+		out.ProviderID = cached.ProviderID
+		out.Title = cached.Title
+		out.Year = cached.Year
+		if chosenByHand {
+			out.Clashes = out.ProviderID == "" || chosenIDStr == "" || out.ProviderID != chosenIDStr
+		}
+		return out
+	}
+	// Pre-migration fallback when the single explicit TMDB ID already matches
+	// the loaded current record without calling the provider.
+	if fileTMDB != "" && fileIMDb == "" && chosenIDStr != "" && fileTMDB == chosenIDStr {
+		out.ProviderID = chosenIDStr
+		if currentFacts.Title != nil {
+			out.Title = *currentFacts.Title
+		}
+		out.Year = currentFacts.Year
+		out.Clashes = false
+		return out
+	}
+	if chosenByHand {
+		out.Clashes = true
+	}
+	return out
 }
 
-func resolveClash(ctx context.Context, client *tmdbClient, isShow bool, chosenProviderID int64, fileTMDB, fileIMDb string, onRateLimit func(error)) *storedClash {
+// resolveFileID looks up what (fileTMDB, fileIMDb) resolves to on TMDB. If the
+// lookup succeeds (including 404 unknown ID or conflicting IDs), it returns a
+// Resolved=true entry safe to cache. If a transient provider error occurs, it
+// returns (nil, err) so the caller never caches a false clash permanently.
+func resolveFileID(ctx context.Context, client *tmdbClient, isShow bool, fileTMDB, fileIMDb string, known *providerResult, onRateLimit func(error)) (*storedFileID, error) {
 	fileTMDB = strings.TrimSpace(fileTMDB)
 	fileIMDb = strings.TrimSpace(fileIMDb)
 	if fileTMDB == "" && fileIMDb == "" {
-		return nil
+		return nil, nil
 	}
-	if fileTMDB == strconv.FormatInt(chosenProviderID, 10) && fileIMDb == "" {
-		return &storedClash{
-			ForProviderID: chosenProviderID,
-			ForTMDBID:     fileTMDB,
-			Clash:         false,
-		}
+	if known != nil && known.ProviderID != nil && *known.ProviderID > 0 && fileIMDb == "" && fileTMDB == strconv.FormatInt(*known.ProviderID, 10) {
+		return fileIDFromResult(fileTMDB, fileIMDb, *known), nil
 	}
 	byID := client.movieByID
 	if isShow {
@@ -128,65 +163,36 @@ func resolveClash(ctx context.Context, client *tmdbClient, isShow bool, chosenPr
 		if onRateLimit != nil && isRealRateLimit(err) {
 			onRateLimit(err)
 		}
-		// Degrade gracefully: keep recording that a clash exists without title/year.
-		return &storedClash{
-			ForProviderID: chosenProviderID,
-			ForTMDBID:     fileTMDB,
-			ForIMDbID:     fileIMDb,
-			Clash:         true,
-		}
+		return nil, err
 	}
 	if result.NoMatch {
-		return &storedClash{
-			ForProviderID: chosenProviderID,
-			ForTMDBID:     fileTMDB,
-			ForIMDbID:     fileIMDb,
-			Clash:         true,
-		}
+		return &storedFileID{
+			ForTMDBID: fileTMDB,
+			ForIMDbID: fileIMDb,
+			Resolved:  true,
+		}, nil
 	}
 	if result.Conflict {
-		clash := &storedClash{
-			ForProviderID: chosenProviderID,
-			ForTMDBID:     fileTMDB,
-			ForIMDbID:     fileIMDb,
-			Clash:         true,
+		info := &storedFileID{
+			ForTMDBID: fileTMDB,
+			ForIMDbID: fileIMDb,
+			Resolved:  true,
 		}
-		// Best-effort lookup of the TMDB id when it differs from the chosen record.
-		if id, ok := parseTMDBID(fileTMDB); ok && id != chosenProviderID {
+		// Best-effort lookup of the TMDB record when both IDs disagree.
+		if id, ok := parseTMDBID(fileTMDB); ok {
 			if other, otherErr := byID(ctx, id); otherErr == nil && !other.NoMatch {
 				if other.ProviderID != nil {
-					clash.ProviderID = strconv.FormatInt(*other.ProviderID, 10)
+					info.ProviderID = strconv.FormatInt(*other.ProviderID, 10)
 				}
 				if other.Facts.Title != nil {
-					clash.Title = *other.Facts.Title
+					info.Title = *other.Facts.Title
 				}
-				clash.Year = other.Facts.Year
+				info.Year = other.Facts.Year
 			}
 		}
-		return clash
+		return info, nil
 	}
-	if result.ProviderID != nil && *result.ProviderID == chosenProviderID {
-		return &storedClash{
-			ForProviderID: chosenProviderID,
-			ForTMDBID:     fileTMDB,
-			ForIMDbID:     fileIMDb,
-			Clash:         false,
-		}
-	}
-	clash := &storedClash{
-		ForProviderID: chosenProviderID,
-		ForTMDBID:     fileTMDB,
-		ForIMDbID:     fileIMDb,
-		Clash:         true,
-	}
-	if result.ProviderID != nil {
-		clash.ProviderID = strconv.FormatInt(*result.ProviderID, 10)
-	}
-	if result.Facts.Title != nil {
-		clash.Title = *result.Facts.Title
-	}
-	clash.Year = result.Facts.Year
-	return clash
+	return fileIDFromResult(fileTMDB, fileIMDb, result), nil
 }
 
 func computeMatchVersion(titleID, kind, name string, year *int, tmdbID, imdbID, provider string, providerID *int64, chosenByHand bool, revision int64) string {
@@ -232,14 +238,15 @@ func ValidateMatchProvider(raw string) bool {
 }
 
 type matchSnapshot struct {
-	title         matchTitleRow
-	provider      string
-	providerID    *int64
-	chosenByHand  bool
-	matchRevision int64
-	localName     *string
-	localYear     *int
-	matchVersion  string
+	title            matchTitleRow
+	provider         string
+	providerID       *int64
+	chosenProviderID *int64
+	chosenByHand     bool
+	matchRevision    int64
+	localName        *string
+	localYear        *int
+	matchVersion     string
 }
 
 type matchQuerier interface {
@@ -267,16 +274,20 @@ func readMatchSnapshot(ctx context.Context, db matchQuerier, titleID string, for
 	if err != nil {
 		return matchSnapshot{}, err
 	}
-	err = db.QueryRow(ctx, `SELECT provider, provider_id, chosen_by_hand, match_revision, local_name, local_year
+	err = db.QueryRow(ctx, `SELECT provider, provider_id, chosen_provider_id, chosen_by_hand, match_revision, local_name, local_year
 		FROM title_enrichment WHERE item_id = $1::uuid`+lock, titleID).Scan(
-		&snap.provider, &snap.providerID, &snap.chosenByHand, &snap.matchRevision, &snap.localName, &snap.localYear)
+		&snap.provider, &snap.providerID, &snap.chosenProviderID, &snap.chosenByHand, &snap.matchRevision, &snap.localName, &snap.localYear)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return matchSnapshot{}, err
+	}
+	effectiveID := snap.providerID
+	if snap.chosenByHand && snap.chosenProviderID != nil && *snap.chosenProviderID > 0 {
+		effectiveID = snap.chosenProviderID
 	}
 	snap.matchVersion = computeMatchVersion(
 		snap.title.id, snap.title.kind, snap.title.name, snap.title.year,
 		snap.title.tmdbID, snap.title.imdbID,
-		snap.provider, snap.providerID, snap.chosenByHand, snap.matchRevision,
+		snap.provider, effectiveID, snap.chosenByHand, snap.matchRevision,
 	)
 	return snap, nil
 }
@@ -288,19 +299,26 @@ type showEpisodeTarget struct {
 }
 
 type fetchedEpisode struct {
-	id          string
-	fingerprint string
-	noMatch     bool
-	providerID  *int64
-	facts       Facts
-	still       *stillBytes
+	id             string
+	fingerprint    string
+	noMatch        bool
+	providerID     *int64
+	facts          Facts
+	still          *stillBytes
+	stillTransient bool
 }
 
 type fetchedArtwork struct {
-	posterPath   string
-	poster       *stillBytes
-	backdropPath string
-	backdrop     *stillBytes
+	posterPath        string
+	poster            *stillBytes
+	posterTransient   bool
+	backdropPath      string
+	backdrop          *stillBytes
+	backdropTransient bool
+}
+
+func (art fetchedArtwork) hasTransient() bool {
+	return art.posterTransient || art.backdropTransient
 }
 
 func listShowEpisodes(ctx context.Context, pool *pgxpool.Pool, showID string) ([]showEpisodeTarget, error) {
@@ -337,7 +355,8 @@ func (service *MatchService) fetchTitleArtwork(ctx context.Context, itemID strin
 			if isRealRateLimit(err) {
 				service.recordRateLimit(ctx, err)
 			}
-			service.Log.Warn("a chosen match poster could not be downloaded", "item_id", itemID, "reason", err.Error())
+			art.posterTransient = true
+			service.Log.Warn("a chosen match poster download failed transiently; scheduling retry", "item_id", itemID, "reason", err.Error())
 		}
 	}
 	if result.BackdropPath != "" {
@@ -353,7 +372,8 @@ func (service *MatchService) fetchTitleArtwork(ctx context.Context, itemID strin
 			if isRealRateLimit(err) {
 				service.recordRateLimit(ctx, err)
 			}
-			service.Log.Warn("a chosen match backdrop could not be downloaded", "item_id", itemID, "reason", err.Error())
+			art.backdropTransient = true
+			service.Log.Warn("a chosen match backdrop download failed transiently; scheduling retry", "item_id", itemID, "reason", err.Error())
 		}
 	}
 	return art
@@ -400,6 +420,7 @@ func (service *MatchService) fetchShowEpisodes(callerCtx, workCtx context.Contex
 		}
 		merged := mergeShowFacts(epResult.Facts, showResult.Facts)
 		var still *stillBytes
+		var stillTransient bool
 		if service.Made != nil && epResult.StillPath != "" {
 			picture, imageErr := service.client.image(budgetCtx, epResult.StillPath)
 			switch {
@@ -412,15 +433,17 @@ func (service *MatchService) fetchShowEpisodes(callerCtx, workCtx context.Contex
 				if isRealRateLimit(imageErr) {
 					service.recordRateLimit(callerCtx, imageErr)
 				}
-				service.Log.Warn("an episode still could not be downloaded while applying a show match", "item_id", ep.id, "reason", imageErr.Error())
+				stillTransient = true
+				service.Log.Warn("an episode still download failed transiently; scheduling retry", "item_id", ep.id, "reason", imageErr.Error())
 			}
 		}
 		out = append(out, fetchedEpisode{
-			id:          ep.id,
-			fingerprint: fingerprint,
-			providerID:  epResult.ProviderID,
-			facts:       merged,
-			still:       still,
+			id:             ep.id,
+			fingerprint:    fingerprint,
+			providerID:     epResult.ProviderID,
+			facts:          merged,
+			still:          still,
+			stillTransient: stillTransient,
 		})
 	}
 	return out, nil
@@ -436,31 +459,27 @@ func (service *MatchService) handleApplyProviderError(callerCtx, workCtx context
 	return service.handleProviderError(callerCtx, workCtx, err)
 }
 
-func (service *MatchService) lockAssetsSorted(ctx context.Context, ids []string) ([]*pgxpool.Conn, error) {
+// lockAssetsSorted acquires ONE pooled connection and holds all shared asset
+// locks on it in sorted UUID order, preventing both deadlocks and connection
+// pool exhaustion on large shows.
+func (service *MatchService) lockAssetsSorted(ctx context.Context, ids []string) (*pgxpool.Conn, error) {
 	if service.Made == nil || len(ids) == 0 {
 		return nil, nil
 	}
 	sorted := slices.Clone(ids)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
-	conns := make([]*pgxpool.Conn, 0, len(sorted))
+	conn, err := service.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range sorted {
-		conn, err := lockAssetShared(ctx, service.Pool, id)
-		if err != nil {
-			for _, held := range conns {
-				unlockAssetShared(ctx, held)
-			}
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock_shared(hashtextextended($1, 0))", "asset:"+id); err != nil {
+			unlockAssetShared(ctx, conn)
 			return nil, err
 		}
-		conns = append(conns, conn)
 	}
-	return conns, nil
-}
-
-func unlockAssets(ctx context.Context, conns []*pgxpool.Conn) {
-	for _, conn := range conns {
-		unlockAssetShared(ctx, conn)
-	}
+	return conn, nil
 }
 
 func (service *MatchService) uploadArtwork(ctx context.Context, art fetchedArtwork, episodes []fetchedEpisode) error {
@@ -507,89 +526,41 @@ func applyTitleDisplay(ctx context.Context, tx pgx.Tx, titleID, name string, yea
 	return err
 }
 
-func syncProviderPicturesInTx(ctx context.Context, tx pgx.Tx, titleID, madeLocation string, art fetchedArtwork, now time.Time) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT kind, key FROM title_provider_pictures WHERE item_id = $1::uuid`, titleID)
-	if err != nil {
-		return nil, err
-	}
-	oldKeys := map[string]string{}
-	for rows.Next() {
-		var kind, key string
-		if err := rows.Scan(&kind, &key); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		oldKeys[kind] = key
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	var retired []string
-	applyOne := func(kind, path string, pic *stillBytes) error {
-		oldKey := oldKeys[kind]
-		if pic == nil {
-			if oldKey != "" {
-				if _, err := tx.Exec(ctx, `DELETE FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = $2`, titleID, kind); err != nil {
-					return err
-				}
-				retired = append(retired, oldKey)
-			}
+func syncProviderPicturesInTx(ctx context.Context, tx pgx.Tx, titleID, madeLocation string, art fetchedArtwork, now time.Time) error {
+	applyOne := func(kind, path string, pic *stillBytes, transient bool) error {
+		if transient {
+			// Leave any existing picture intact until the worker retries the transient failure.
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO title_provider_pictures
+		if pic == nil {
+			_, err := tx.Exec(ctx, `DELETE FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = $2`, titleID, kind)
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO title_provider_pictures
 				(item_id, kind, provider_path, location, key, sha256, width, height, fetched_at)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
 			ON CONFLICT (item_id, kind) DO UPDATE SET
 				provider_path = EXCLUDED.provider_path, location = EXCLUDED.location, key = EXCLUDED.key,
 				sha256 = EXCLUDED.sha256, width = EXCLUDED.width, height = EXCLUDED.height,
 				fetched_at = EXCLUDED.fetched_at`,
-			titleID, kind, path, madeLocation, pic.key, pic.sha256, pic.width, pic.height, now); err != nil {
-			return err
-		}
-		if oldKey != "" && oldKey != pic.key {
-			retired = append(retired, oldKey)
-		}
-		return nil
+			titleID, kind, path, madeLocation, pic.key, pic.sha256, pic.width, pic.height, now)
+		return err
 	}
-	if err := applyOne("poster", art.posterPath, art.poster); err != nil {
-		return nil, err
+	if err := applyOne("poster", art.posterPath, art.poster, art.posterTransient); err != nil {
+		return err
 	}
-	if err := applyOne("wide", art.backdropPath, art.backdrop); err != nil {
-		return nil, err
-	}
-	return retired, nil
+	return applyOne("wide", art.backdropPath, art.backdrop, art.backdropTransient)
 }
 
-func applyEpisodesInTx(ctx context.Context, tx pgx.Tx, showID, madeLocation string, allEpisodeIDs []string, fetched []fetchedEpisode, now, nextRefresh time.Time) ([]string, error) {
+func applyEpisodesInTx(ctx context.Context, tx pgx.Tx, madeLocation string, allEpisodeIDs []string, fetched []fetchedEpisode, now, nextRefresh time.Time) error {
 	if len(allEpisodeIDs) == 0 {
-		return nil, nil
+		return nil
 	}
-	// Collect existing still keys for all listed episodes so every retired still
-	// is deleted after commit and no episode keeps the previous show's details.
-	rows, err := tx.Query(ctx, `SELECT item_id::text, still_key FROM title_enrichment
-		WHERE item_id = ANY($1::uuid[]) AND still_key IS NOT NULL`, allEpisodeIDs)
-	if err != nil {
-		return nil, err
-	}
-	oldStills := map[string]string{}
-	for rows.Next() {
-		var id, key string
-		if err := rows.Scan(&id, &key); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		oldStills[id] = key
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
 	fetchedByID := make(map[string]fetchedEpisode, len(fetched))
 	for _, ep := range fetched {
 		fetchedByID[ep.id] = ep
 	}
 
-	var retired []string
 	for _, id := range allEpisodeIDs {
 		ep, ok := fetchedByID[id]
 		if !ok {
@@ -601,10 +572,7 @@ func applyEpisodesInTx(ctx context.Context, tx pgx.Tx, showID, madeLocation stri
 					last_failure = NULL, still_location = NULL, still_key = NULL, still_version = NULL,
 					still_sha256 = NULL, still_at = NULL, updated_at = $2
 				WHERE item_id = $1::uuid`, id, now); err != nil {
-				return nil, err
-			}
-			if oldKey := oldStills[id]; oldKey != "" {
-				retired = append(retired, oldKey)
+				return err
 			}
 			continue
 		}
@@ -621,16 +589,17 @@ func applyEpisodesInTx(ctx context.Context, tx pgx.Tx, showID, madeLocation stri
 					last_failure = NULL, still_location = NULL, still_key = NULL, still_version = NULL,
 					still_sha256 = NULL, still_at = NULL, updated_at = EXCLUDED.updated_at`,
 				id, ep.fingerprint, now, nextRefresh); err != nil {
-				return nil, err
-			}
-			if oldKey := oldStills[id]; oldKey != "" {
-				retired = append(retired, oldKey)
+				return err
 			}
 			continue
 		}
 		encoded, err := json.Marshal(ep.facts)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		epNextRefresh := nextRefresh
+		if ep.stillTransient {
+			epNextRefresh = now
 		}
 		var stillLoc, stillKey, stillVer, stillSHA *string
 		var stillAt *time.Time
@@ -654,15 +623,12 @@ func applyEpisodesInTx(ctx context.Context, tx pgx.Tx, showID, madeLocation stri
 				still_location = EXCLUDED.still_location, still_key = EXCLUDED.still_key,
 				still_version = EXCLUDED.still_version, still_sha256 = EXCLUDED.still_sha256,
 				still_at = EXCLUDED.still_at, updated_at = EXCLUDED.updated_at`,
-			id, ep.fingerprint, ep.providerID, string(encoded), now, nextRefresh,
+			id, ep.fingerprint, ep.providerID, string(encoded), now, epNextRefresh,
 			stillLoc, stillKey, stillVer, stillSHA, stillAt); err != nil {
-			return nil, err
-		}
-		if oldKey := oldStills[id]; oldKey != "" && (stillKey == nil || *stillKey != oldKey) {
-			retired = append(retired, oldKey)
+			return err
 		}
 	}
-	return retired, nil
+	return nil
 }
 
 // ApplyMatch applies an administrator's chosen TMDB record to a film or show at
@@ -710,7 +676,7 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 		return TitleMatch{}, ErrMetadataProviderUnavailable
 	}
 
-	// Phase 2: fetch record, clash info, artwork, and show episodes with no DB tx or lock held.
+	// Phase 2: fetch record, file-ID target info, artwork, and show episodes with no DB tx or lock held.
 	isShow := initial.title.kind == kindShow
 	var result providerResult
 	if isShow {
@@ -724,11 +690,15 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 	if result.NoMatch || result.ProviderID == nil || *result.ProviderID <= 0 {
 		return TitleMatch{}, ErrMatchNotFound
 	}
-	chosenID := *result.ProviderID
 	art := service.fetchTitleArtwork(workCtx, resolved.id, result)
-	clash := resolveClash(workCtx, service.client, isShow, chosenID, initial.title.tmdbID, initial.title.imdbID, func(err error) {
+	fileIDInfo, fileIDErr := resolveFileID(workCtx, service.client, isShow, initial.title.tmdbID, initial.title.imdbID, &result, func(err error) {
 		service.recordRateLimit(ctx, err)
 	})
+	if fileIDErr != nil {
+		// Never cache a transient lookup failure as resolved; worker will retry.
+		service.Log.Warn("file identifier lookup failed transiently during apply; leaving unresolved for retry", "item_id", resolved.id, "reason", fileIDErr.Error())
+		fileIDInfo = nil
+	}
 
 	var allEpisodes []showEpisodeTarget
 	var episodeIDs []string
@@ -757,46 +727,49 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 		return TitleMatch{}, ErrMatchChanged
 	}
 
-	// Phase 3: upload artwork under shared asset locks, then commit atomically under the enrichment lock.
-	lockConns, err := service.lockAssetsSorted(ctx, assetIDsForUpload(resolved.id, art, fetchedEpisodes))
+	// Phase 3: upload artwork under ONE connection holding sorted shared asset locks,
+	// with a bounded deadline, then commit atomically under the enrichment lock.
+	uploadCtx, uploadCancel := context.WithTimeout(ctx, defaultMatchUploadTimeout)
+	defer uploadCancel()
+
+	lockConn, err := service.lockAssetsSorted(uploadCtx, assetIDsForUpload(resolved.id, art, fetchedEpisodes))
 	if err != nil {
 		return TitleMatch{}, err
 	}
-	if err := service.uploadArtwork(ctx, art, fetchedEpisodes); err != nil {
-		unlockAssets(ctx, lockConns)
+	defer func() {
+		if lockConn != nil {
+			unlockAssetShared(ctx, lockConn)
+		}
+	}()
+	if err := service.uploadArtwork(uploadCtx, art, fetchedEpisodes); err != nil {
 		service.Log.Warn("could not store chosen match artwork", "item_id", resolved.id, "reason", err.Error())
 		return TitleMatch{}, ErrMetadataProviderUnavailable
 	}
 
+	chosenID := *result.ProviderID
 	encodedFacts, err := json.Marshal(result.Facts)
 	if err != nil {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, err
 	}
-	clashJSON, err := marshalClash(clash)
+	fileIDJSON, err := marshalFileID(fileIDInfo)
 	if err != nil {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, err
 	}
 
-	tx, err := service.Pool.Begin(ctx)
+	tx, err := service.Pool.Begin(uploadCtx)
 	if err != nil {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", resolved.id); err != nil {
-		unlockAssets(ctx, lockConns)
+	if _, err := tx.Exec(uploadCtx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", resolved.id); err != nil {
 		return TitleMatch{}, err
 	}
-	current, err := readMatchSnapshot(ctx, tx, resolved.id, true)
+	current, err := readMatchSnapshot(uploadCtx, tx, resolved.id, true)
 	if err != nil {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, err
 	}
 	if current.matchVersion != expectedMatchVersion {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, ErrMatchChanged
 	}
 
@@ -811,32 +784,33 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 	if result.Facts.Title != nil && strings.TrimSpace(*result.Facts.Title) != "" {
 		displayName = strings.TrimSpace(*result.Facts.Title)
 	}
+	// Clear items.year to NULL when the chosen record has no year rather than keeping the old one.
 	displayYear := result.Facts.Year
-	if displayYear == nil {
-		displayYear = current.title.year
-	}
 	searchName := Fold(displayName)
 	nextRevision := current.matchRevision + 1
 	now = service.Now()
 	nextRefresh := now.Add(service.Refresh)
-	if service.Made == nil {
-		// Trigger the worker immediately to download artwork when api has no made store.
+	if service.Made == nil || art.hasTransient() {
+		// Trigger the worker immediately to download artwork when api has no made store
+		// or when a poster/backdrop download failed transiently.
 		nextRefresh = now
 	}
 
-	if err := applyTitleDisplay(ctx, tx, resolved.id, displayName, displayYear); err != nil {
-		unlockAssets(ctx, lockConns)
+	if err := applyTitleDisplay(uploadCtx, tx, resolved.id, displayName, displayYear); err != nil {
 		return TitleMatch{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
-			(item_id, provider, query_fingerprint, provider_id, facts, fetched_at, next_refresh_at,
-			 failure_count, retry_at, last_failure,
+	if _, err := tx.Exec(uploadCtx, `INSERT INTO title_enrichment
+			(item_id, provider, query_fingerprint, provider_id, chosen_provider_id, manual_name, manual_year,
+			 facts, fetched_at, next_refresh_at, failure_count, retry_at, last_failure,
 			 chosen_by_hand, match_revision, local_name, local_year, search_name, clash_info, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, NULL, true, $7, $8, $9, $10, $11::jsonb, $5)
+		VALUES ($1::uuid, 'tmdb', $2, $3, $3, $4, $5, $6::jsonb, $7, $8, 0, NULL, NULL, true, $9, $10, $11, $12, $13::jsonb, $7)
 		ON CONFLICT (item_id) DO UPDATE SET
 			provider = 'tmdb',
 			query_fingerprint = EXCLUDED.query_fingerprint,
 			provider_id = EXCLUDED.provider_id,
+			chosen_provider_id = EXCLUDED.chosen_provider_id,
+			manual_name = EXCLUDED.manual_name,
+			manual_year = EXCLUDED.manual_year,
 			facts = EXCLUDED.facts,
 			fetched_at = EXCLUDED.fetched_at,
 			next_refresh_at = EXCLUDED.next_refresh_at,
@@ -850,42 +824,35 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 			search_name = EXCLUDED.search_name,
 			clash_info = EXCLUDED.clash_info,
 			updated_at = EXCLUDED.updated_at`,
-		resolved.id, "manual:"+strconv.FormatInt(chosenID, 10), chosenID, string(encodedFacts), now, nextRefresh,
-		nextRevision, localName, localYear, searchName, clashJSON); err != nil {
-		unlockAssets(ctx, lockConns)
+		resolved.id, "manual:"+strconv.FormatInt(chosenID, 10), chosenID, displayName, displayYear,
+		string(encodedFacts), now, nextRefresh, nextRevision, localName, localYear, searchName, fileIDJSON); err != nil {
 		return TitleMatch{}, err
 	}
 
-	retired, err := syncProviderPicturesInTx(ctx, tx, resolved.id, service.MadeLocation, art, now)
-	if err != nil {
-		unlockAssets(ctx, lockConns)
+	if err := syncProviderPicturesInTx(uploadCtx, tx, resolved.id, service.MadeLocation, art, now); err != nil {
 		return TitleMatch{}, err
 	}
 	if isShow {
-		retiredStills, err := applyEpisodesInTx(ctx, tx, resolved.id, service.MadeLocation, episodeIDs, fetchedEpisodes, now, nextRefresh)
-		if err != nil {
-			unlockAssets(ctx, lockConns)
+		if err := applyEpisodesInTx(uploadCtx, tx, service.MadeLocation, episodeIDs, fetchedEpisodes, now, nextRefresh); err != nil {
 			return TitleMatch{}, err
 		}
-		retired = append(retired, retiredStills...)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		unlockAssets(ctx, lockConns)
+	if err := tx.Commit(uploadCtx); err != nil {
 		return TitleMatch{}, err
 	}
-	unlockAssets(ctx, lockConns)
-
-	// Phase 4: delete retired objects after commit.
-	for _, key := range retired {
-		deleteRetiredObject(ctx, service.Made, service.Log, key)
+	if lockConn != nil {
+		unlockAssetShared(ctx, lockConn)
+		lockConn = nil
 	}
+	// Retired objects are collected by asset_sweep under exclusive asset locks.
 	return service.CurrentMatch(ctx, resolved.id)
 }
 
 // ResetMatch returns a film or show to automatic matching immediately,
 // restoring its file-derived listed name and year and re-evaluating its match
 // (using an explicit file/folder ID if present, else name-and-year matching).
+// When the title is not currently hand-picked, it is a safe no-op.
 func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMatchVersion string) (TitleMatch, error) {
 	service.prepare()
 	if !ValidateMatchVersion(expectedMatchVersion) {
@@ -908,10 +875,13 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 	if initial.matchVersion != expectedMatchVersion {
 		return TitleMatch{}, ErrMatchChanged
 	}
+	if !initial.chosenByHand {
+		return service.CurrentMatch(ctx, resolved.id)
+	}
 
 	restoredName := initial.title.name
 	restoredYear := initial.title.year
-	if initial.chosenByHand && initial.localName != nil {
+	if initial.localName != nil {
 		restoredName = *initial.localName
 		restoredYear = initial.localYear
 	}
@@ -920,6 +890,7 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 	hasProvider := strings.TrimSpace(service.Key) != ""
 	var result providerResult
 	var art fetchedArtwork
+	var fileIDInfo *storedFileID
 	var allEpisodes []showEpisodeTarget
 	var episodeIDs []string
 	var fetchedEpisodes []fetchedEpisode
@@ -944,6 +915,13 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 		}
 		if err != nil {
 			return TitleMatch{}, service.handleProviderError(ctx, workCtx, err)
+		}
+		if initial.title.tmdbID != "" || initial.title.imdbID != "" {
+			if !result.NoMatch && !result.Conflict {
+				fileIDInfo = fileIDFromResult(initial.title.tmdbID, initial.title.imdbID, result)
+			} else if result.NoMatch {
+				fileIDInfo = &storedFileID{ForTMDBID: initial.title.tmdbID, ForIMDbID: initial.title.imdbID, Resolved: true}
+			}
 		}
 		if !result.NoMatch && !result.Conflict && result.ProviderID != nil && *result.ProviderID > 0 {
 			art = service.fetchTitleArtwork(workCtx, resolved.id, result)
@@ -987,46 +965,59 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 	if recheck.matchVersion != expectedMatchVersion {
 		return TitleMatch{}, ErrMatchChanged
 	}
+	if !recheck.chosenByHand {
+		return service.CurrentMatch(ctx, resolved.id)
+	}
 
-	lockConns, err := service.lockAssetsSorted(ctx, assetIDsForUpload(resolved.id, art, fetchedEpisodes))
+	uploadCtx, uploadCancel := context.WithTimeout(ctx, defaultMatchUploadTimeout)
+	defer uploadCancel()
+
+	lockConn, err := service.lockAssetsSorted(uploadCtx, assetIDsForUpload(resolved.id, art, fetchedEpisodes))
 	if err != nil {
 		return TitleMatch{}, err
 	}
-	if err := service.uploadArtwork(ctx, art, fetchedEpisodes); err != nil {
-		unlockAssets(ctx, lockConns)
+	defer func() {
+		if lockConn != nil {
+			unlockAssetShared(ctx, lockConn)
+		}
+	}()
+	if err := service.uploadArtwork(uploadCtx, art, fetchedEpisodes); err != nil {
 		service.Log.Warn("could not store automatic match artwork", "item_id", resolved.id, "reason", err.Error())
 		return TitleMatch{}, ErrMetadataProviderUnavailable
 	}
 
-	tx, err := service.Pool.Begin(ctx)
+	tx, err := service.Pool.Begin(uploadCtx)
 	if err != nil {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", resolved.id); err != nil {
-		unlockAssets(ctx, lockConns)
+	if _, err := tx.Exec(uploadCtx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", resolved.id); err != nil {
 		return TitleMatch{}, err
 	}
-	current, err := readMatchSnapshot(ctx, tx, resolved.id, true)
+	current, err := readMatchSnapshot(uploadCtx, tx, resolved.id, true)
 	if err != nil {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, err
 	}
 	if current.matchVersion != expectedMatchVersion {
-		unlockAssets(ctx, lockConns)
 		return TitleMatch{}, ErrMatchChanged
+	}
+	if !current.chosenByHand {
+		_ = tx.Rollback(ctx)
+		if lockConn != nil {
+			unlockAssetShared(ctx, lockConn)
+			lockConn = nil
+		}
+		return service.CurrentMatch(ctx, resolved.id)
 	}
 
 	finalName := current.title.name
 	finalYear := current.title.year
-	if current.chosenByHand && current.localName != nil {
+	if current.localName != nil {
 		finalName = *current.localName
 		finalYear = current.localYear
 	}
-	if err := applyTitleDisplay(ctx, tx, resolved.id, finalName, finalYear); err != nil {
-		unlockAssets(ctx, lockConns)
+	if err := applyTitleDisplay(uploadCtx, tx, resolved.id, finalName, finalYear); err != nil {
 		return TitleMatch{}, err
 	}
 
@@ -1046,12 +1037,11 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 			providerID = result.ProviderID
 			encoded, err := json.Marshal(result.Facts)
 			if err != nil {
-				unlockAssets(ctx, lockConns)
 				return TitleMatch{}, err
 			}
 			text := string(encoded)
 			factsValue = &text
-			if service.Made == nil {
+			if service.Made == nil || art.hasTransient() {
 				nextRefresh = now
 			}
 		} else if result.Reason != "" {
@@ -1061,16 +1051,23 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 	} else {
 		nextRefresh = now
 	}
+	fileIDJSON, err := marshalFileID(fileIDInfo)
+	if err != nil {
+		return TitleMatch{}, err
+	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
-			(item_id, provider, query_fingerprint, provider_id, facts, fetched_at, next_refresh_at,
-			 failure_count, retry_at, last_failure,
+	if _, err := tx.Exec(uploadCtx, `INSERT INTO title_enrichment
+			(item_id, provider, query_fingerprint, provider_id, chosen_provider_id, manual_name, manual_year,
+			 facts, fetched_at, next_refresh_at, failure_count, retry_at, last_failure,
 			 chosen_by_hand, match_revision, local_name, local_year, search_name, clash_info, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, $7, false, $8, NULL, NULL, NULL, NULL, $9)
+		VALUES ($1::uuid, 'tmdb', $2, $3, NULL, NULL, NULL, $4::jsonb, $5, $6, 0, NULL, $7, false, $8, NULL, NULL, NULL, $9::jsonb, $10)
 		ON CONFLICT (item_id) DO UPDATE SET
 			provider = 'tmdb',
 			query_fingerprint = EXCLUDED.query_fingerprint,
 			provider_id = EXCLUDED.provider_id,
+			chosen_provider_id = NULL,
+			manual_name = NULL,
+			manual_year = NULL,
 			facts = EXCLUDED.facts,
 			fetched_at = EXCLUDED.fetched_at,
 			next_refresh_at = EXCLUDED.next_refresh_at,
@@ -1082,35 +1079,28 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 			local_name = NULL,
 			local_year = NULL,
 			search_name = NULL,
-			clash_info = NULL,
+			clash_info = EXCLUDED.clash_info,
 			updated_at = EXCLUDED.updated_at`,
-		resolved.id, fpValue, providerID, factsValue, fetchedAt, nextRefresh, lastFailure, nextRevision, now); err != nil {
-		unlockAssets(ctx, lockConns)
+		resolved.id, fpValue, providerID, factsValue, fetchedAt, nextRefresh, lastFailure, nextRevision, fileIDJSON, now); err != nil {
 		return TitleMatch{}, err
 	}
 
-	retired, err := syncProviderPicturesInTx(ctx, tx, resolved.id, service.MadeLocation, art, now)
-	if err != nil {
-		unlockAssets(ctx, lockConns)
+	if err := syncProviderPicturesInTx(uploadCtx, tx, resolved.id, service.MadeLocation, art, now); err != nil {
 		return TitleMatch{}, err
 	}
 	if isShow {
-		retiredStills, err := applyEpisodesInTx(ctx, tx, resolved.id, service.MadeLocation, episodeIDs, fetchedEpisodes, now, nextRefresh)
-		if err != nil {
-			unlockAssets(ctx, lockConns)
+		if err := applyEpisodesInTx(uploadCtx, tx, service.MadeLocation, episodeIDs, fetchedEpisodes, now, nextRefresh); err != nil {
 			return TitleMatch{}, err
 		}
-		retired = append(retired, retiredStills...)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		unlockAssets(ctx, lockConns)
+	if err := tx.Commit(uploadCtx); err != nil {
 		return TitleMatch{}, err
 	}
-	unlockAssets(ctx, lockConns)
-
-	for _, key := range retired {
-		deleteRetiredObject(ctx, service.Made, service.Log, key)
+	if lockConn != nil {
+		unlockAssetShared(ctx, lockConn)
+		lockConn = nil
 	}
+	// Retired objects are collected by asset_sweep under exclusive asset locks.
 	return service.CurrentMatch(ctx, resolved.id)
 }

@@ -19,7 +19,7 @@ type changes struct {
 func (known *catalogue) changes() changes {
 	var pending changes
 	for _, candidate := range known.ordered {
-		if candidate.stored == nil || candidate.titleData != *candidate.stored {
+		if candidate.stored == nil || candidate.titleData != *candidate.stored || candidate.displayDirty {
 			pending.titles = append(pending.titles, candidate)
 		}
 	}

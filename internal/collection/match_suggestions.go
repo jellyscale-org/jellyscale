@@ -33,10 +33,11 @@ const (
 	defaultMatchConcurrency   = 4
 	defaultMatchPosterConns   = 16
 	defaultMatchApplyConns    = 4
-	defaultMatchApplyTimeout  = 25 * time.Second
+	defaultMatchApplyTimeout  = 20 * time.Second
+	defaultMatchUploadTimeout = 10 * time.Second
 	defaultMatchRefresh       = 7 * 24 * time.Hour
-	defaultMatchSyncEpisodes  = 25
-	defaultMatchEpisodeBudget = 12 * time.Second
+	defaultMatchSyncEpisodes  = 20
+	defaultMatchEpisodeBudget = 10 * time.Second
 	defaultMatchCooldown      = 30 * time.Second
 	defaultMatchPosterTTL     = 24 * time.Hour
 	maxMatchPosterTTL         = ProviderPictureDays * 24 * time.Hour
@@ -124,7 +125,7 @@ type TitleMatch struct {
 	ProviderName string
 	ChosenByHand bool
 	MatchVersion string
-	FileIDClash  *FileIDClash
+	FileID       *FileID
 	Current      *CurrentMatch
 }
 
@@ -267,6 +268,9 @@ type matchTitleRow struct {
 	year           *int
 	tmdbID, imdbID string
 	poster         PictureFile
+	chosenByHand   bool
+	localName      *string
+	localYear      *int
 }
 
 const matchTitleSQL = `WITH RECURSIVE joined AS (
@@ -276,8 +280,10 @@ const matchTitleSQL = `WITH RECURSIVE joined AS (
 	)
 	SELECT t.id::text, t.kind, t.name, t.year,
 		COALESCE(t.tmdb_id, ''), COALESCE(t.imdb_id, ''),
-		COALESCE(t.picture_location, ''), COALESCE(t.picture_key, ''), COALESCE(t.picture_version, '')
+		COALESCE(t.picture_location, ''), COALESCE(t.picture_key, ''), COALESCE(t.picture_version, ''),
+		COALESCE(e.chosen_by_hand, false), e.local_name, e.local_year
 	FROM joined j JOIN items t ON t.id = j.id
+	LEFT JOIN title_enrichment e ON e.item_id = t.id
 	WHERE j.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`
 
 func readMatchTitle(ctx context.Context, pool *pgxpool.Pool, titleID string) (matchTitleRow, error) {
@@ -289,6 +295,7 @@ func readMatchTitle(ctx context.Context, pool *pgxpool.Pool, titleID string) (ma
 		&found.id, &found.kind, &found.name, &found.year,
 		&found.tmdbID, &found.imdbID,
 		&found.poster.Location, &found.poster.Key, &found.poster.Version,
+		&found.chosenByHand, &found.localName, &found.localYear,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return matchTitleRow{}, ErrMatchTitleNotFound
@@ -360,13 +367,13 @@ func (service *MatchService) CurrentMatch(ctx context.Context, titleID string) (
 	}
 
 	var provider string
-	var providerID *int64
-	var factsText, clashText *string
+	var providerID, chosenProviderID *int64
+	var factsText, fileIDText *string
 	var chosenByHand bool
 	var matchRevision int64
-	err = service.Pool.QueryRow(ctx, `SELECT provider, provider_id, facts::text, chosen_by_hand, match_revision, clash_info::text
+	err = service.Pool.QueryRow(ctx, `SELECT provider, provider_id, chosen_provider_id, facts::text, chosen_by_hand, match_revision, clash_info::text
 		FROM title_enrichment WHERE item_id = $1::uuid`, title.id).Scan(
-		&provider, &providerID, &factsText, &chosenByHand, &matchRevision, &clashText)
+		&provider, &providerID, &chosenProviderID, &factsText, &chosenByHand, &matchRevision, &fileIDText)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return TitleMatch{}, err
 	}
@@ -377,16 +384,21 @@ func (service *MatchService) CurrentMatch(ctx context.Context, titleID string) (
 	if hasRow {
 		result.ChosenByHand = chosenByHand
 	}
-	result.MatchVersion = computeMatchVersion(title.id, title.kind, title.name, title.year, title.tmdbID, title.imdbID, provider, providerID, chosenByHand, matchRevision)
-	if hasRow && providerID != nil && *providerID > 0 {
-		result.FileIDClash = fileIDClashForResponse(chosenByHand, *providerID, title.tmdbID, title.imdbID, unmarshalClash(clashText))
-		current := &CurrentMatch{ProviderID: strconv.FormatInt(*providerID, 10)}
-		if factsText != nil && *factsText != "null" {
-			if unmarshalErr := json.Unmarshal([]byte(*factsText), &current.Facts); unmarshalErr != nil {
-				service.Log.Warn("a title's stored enrichment facts do not decode", "error", unmarshalErr)
-				current.Facts = Facts{}
-			}
+	effectiveID := providerID
+	if chosenByHand && chosenProviderID != nil && *chosenProviderID > 0 {
+		effectiveID = chosenProviderID
+	}
+	result.MatchVersion = computeMatchVersion(title.id, title.kind, title.name, title.year, title.tmdbID, title.imdbID, provider, effectiveID, chosenByHand, matchRevision)
+	var currentFacts Facts
+	if hasRow && factsText != nil && *factsText != "null" {
+		if unmarshalErr := json.Unmarshal([]byte(*factsText), &currentFacts); unmarshalErr != nil {
+			service.Log.Warn("a title's stored enrichment facts do not decode", "error", unmarshalErr)
+			currentFacts = Facts{}
 		}
+	}
+	result.FileID = fileIDForResponse(chosenByHand, effectiveID, title.tmdbID, title.imdbID, unmarshalFileID(fileIDText), currentFacts)
+	if hasRow && providerID != nil && *providerID > 0 {
+		current := &CurrentMatch{ProviderID: strconv.FormatInt(*providerID, 10), Facts: currentFacts}
 		poster := title.poster
 		if poster.Key == "" {
 			var location, key, version string
@@ -524,6 +536,11 @@ func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery 
 	}
 
 	searchQuery := title.name
+	searchYear := title.year
+	if title.chosenByHand && title.localName != nil && strings.TrimSpace(*title.localName) != "" {
+		searchQuery = *title.localName
+		searchYear = title.localYear
+	}
 	strippedQuery := ""
 	trailingYear := 0
 	hasTrailing := false
@@ -539,8 +556,8 @@ func (service *MatchService) Suggestions(ctx context.Context, titleID, rawQuery 
 		}
 	} else if yearProvided {
 		hintYear = year
-	} else if title.year != nil && *title.year >= minMatchYear && *title.year <= maxMatchYear {
-		hintYear = *title.year
+	} else if searchYear != nil && *searchYear >= minMatchYear && *searchYear <= maxMatchYear {
+		hintYear = *searchYear
 	}
 
 	var hintYearPtr *int

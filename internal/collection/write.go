@@ -2,6 +2,7 @@ package collection
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,69 +22,93 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			return err
 		}
 	}
-	// Only films and shows are listed, so only they have sort facts.
-	var sortName, sortGroup *string
-	if changed.Kind == kindFilm || changed.Kind == kindShow {
-		displayName := changed.Name
-		if changed.chosenByHand {
-			displayName = changed.manualName
-		}
-		read, group := sortFacts(displayName)
-		sortName, sortGroup = &read, &group
-	}
 	var lettering *bool
 	if changed.Wide.Key != "" {
 		lettering = &changed.Wide.Lettering
 	}
-	var err error
 	if changed.stored != nil && (changed.Kind == kindFilm || changed.Kind == kindShow) {
-		// Guard against a manual match being applied mid-scan: never overwrite
-		// displayed name, year, or sort facts when chosen_by_hand is true.
-		_, err = tx.Exec(ctx, `UPDATE items SET kind = $2,
+		// Lock the items row first, then read chosen_by_hand in a separate
+		// statement inside the same tx. Because ApplyMatch and ResetMatch also
+		// lock items FOR UPDATE before committing, name, year, sort_name, and
+		// sort_group are always written from one consistent decision under
+		// READ COMMITTED, and a row overwritten by an older scanner self-heals.
+		var curName string
+		var curYear *int
+		if err := tx.QueryRow(ctx, `SELECT name, year FROM items WHERE id = $1::uuid FOR UPDATE`, changed.ID).Scan(&curName, &curYear); err != nil {
+			return err
+		}
+		var chosenByHand bool
+		var manualName *string
+		var manualYear *int
+		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year
+			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		displayName := changed.Name
+		var displayYear *int
+		if changed.Year != 0 {
+			y := changed.Year
+			displayYear = &y
+		}
+		if chosenByHand {
+			if manualName != nil && *manualName != "" {
+				displayName = *manualName
+				displayYear = manualYear
+			} else {
+				displayName = curName
+				displayYear = curYear
+			}
+		}
+		sortName, sortGroup := sortFacts(displayName)
+		if _, err := tx.Exec(ctx, `UPDATE items SET kind = $2,
 				parent_id = NULLIF($3, '')::uuid,
-				name = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.name ELSE $4 END,
-				year = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.year ELSE NULLIF($5, 0) END,
+				name = $4,
+				year = $5,
 				name_key = $6, label = $7,
 				tmdb_id = NULLIF($8, ''), imdb_id = NULLIF($9, ''), season = NULLIF($10, -1), episode = NULLIF($11, -1),
 				episode_last = NULLIF($12, -1), linked_to = NULLIF($13, '')::uuid, merged_into = NULLIF($14, '')::uuid,
 				hidden_since = CASE WHEN $15 THEN COALESCE(hidden_since, now()) END,
 				picture_location = NULLIF($16, ''), picture_key = NULLIF($17, ''), picture_version = NULLIF($18, ''),
-				sort_name = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.sort_name ELSE $19 END,
-				sort_group = CASE WHEN EXISTS (SELECT 1 FROM title_enrichment e WHERE e.item_id = items.id AND e.chosen_by_hand) THEN items.sort_group ELSE $20 END,
+				sort_name = $19, sort_group = $20,
 				wide_location = NULLIF($21, ''), wide_key = NULLIF($22, ''), wide_version = NULLIF($23, ''),
 				wide_width = NULLIF($24, 0), wide_height = NULLIF($25, 0), wide_lettering = $26
 			WHERE id = $1`,
-			changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
+			changed.ID, changed.Kind, changed.Parent, displayName, displayYear, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
 			changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
 			changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
-			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering)
-		if err != nil {
+			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering); err != nil {
 			return err
 		}
-		if changed.stored.Name != changed.Name || changed.stored.Year != changed.Year {
-			if _, err = tx.Exec(ctx, `UPDATE title_enrichment SET local_name = $2, local_year = NULLIF($3, 0)
+		if chosenByHand && (changed.stored.Name != changed.Name || changed.stored.Year != changed.Year) {
+			if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET local_name = $2, local_year = NULLIF($3, 0)
 				WHERE item_id = $1::uuid AND chosen_by_hand`,
 				changed.ID, changed.Name, changed.Year); err != nil {
 				return err
 			}
 		}
 	} else {
-		_, err = tx.Exec(ctx, "UPDATE items SET kind = $2, "+titleValues+" WHERE id = $1",
+		var sortName, sortGroup *string
+		if changed.Kind == kindFilm || changed.Kind == kindShow {
+			read, group := sortFacts(changed.Name)
+			sortName, sortGroup = &read, &group
+		}
+		if _, err := tx.Exec(ctx, "UPDATE items SET kind = $2, "+titleValues+" WHERE id = $1",
 			changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
 			changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
 			changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
-			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering)
-		if err != nil {
+			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering); err != nil {
 			return err
 		}
 	}
 	// Clear stale ID notices immediately when the title's IDs change, even before enrichment runs.
 	if changed.stored != nil && (changed.stored.TMDB != changed.TMDB || changed.stored.IMDb != changed.IMDb) {
-		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET last_failure = NULL
+		_, err := tx.Exec(ctx, `UPDATE title_enrichment SET last_failure = NULL
 			WHERE item_id = $1::uuid AND (last_failure = $2 OR last_failure = $3 OR last_failure LIKE $3 || ':%')`,
 			changed.ID, failureConflictingIDs, failureUnknownID)
+		return err
 	}
-	return err
+	return nil
 }
 
 func insertTitle(ctx context.Context, tx pgx.Tx, added *title) error {

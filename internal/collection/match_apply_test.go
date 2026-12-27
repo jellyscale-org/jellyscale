@@ -73,7 +73,7 @@ func TestComputeMatchVersionSensitiveToAllState(t *testing.T) {
 	}
 }
 
-func TestResolveClashAndGracefulDegradation(t *testing.T) {
+func TestResolveFileIDAndResponseProjection(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -117,48 +117,76 @@ func TestResolveClashAndGracefulDegradation(t *testing.T) {
 		now:         time.Now,
 	}
 
-	// Fast path: matching TMDB id makes no HTTP call.
-	same := resolveClash(context.Background(), client, false, 222, "222", "", nil)
-	if same == nil || same.Clash || calls.Load() != 0 {
-		t.Fatalf("same TMDB id = %+v (calls=%d), want Clash=false and 0 calls", same, calls.Load())
+	id222 := int64(222)
+	title222 := "Right Coast"
+	year2001 := 2001
+	known222 := &providerResult{ProviderID: &id222, Facts: Facts{Title: &title222, Year: &year2001}}
+
+	// Fast path: matching known TMDB id makes no HTTP call.
+	same, err := resolveFileID(context.Background(), client, false, "222", "", known222, nil)
+	if err != nil || same == nil || !same.Resolved || same.ProviderID != "222" || same.Title != "Right Coast" || calls.Load() != 0 {
+		t.Fatalf("same TMDB id = (%+v, %v, calls=%d)", same, err, calls.Load())
 	}
 
 	// Clashing TMDB id resolves title and year.
-	clash := resolveClash(context.Background(), client, false, 222, "111", "", nil)
-	if clash == nil || !clash.Clash || clash.Title != "Wrong Lantern" || clash.Year == nil || *clash.Year != 1998 || clash.ProviderID != "111" {
-		t.Fatalf("clashing TMDB id = %+v", clash)
+	info111, err := resolveFileID(context.Background(), client, false, "111", "", known222, nil)
+	if err != nil || info111 == nil || !info111.Resolved || info111.Title != "Wrong Lantern" || info111.Year == nil || *info111.Year != 1998 || info111.ProviderID != "111" {
+		t.Fatalf("TMDB 111 = (%+v, %v)", info111, err)
 	}
 
-	// Clashing IMDb id resolves via /3/find.
-	imdbClash := resolveClash(context.Background(), client, false, 222, "", "tt0000111", nil)
-	if imdbClash == nil || !imdbClash.Clash || imdbClash.Title != "Wrong Lantern" || imdbClash.Year == nil || *imdbClash.Year != 1998 {
-		t.Fatalf("clashing IMDb id = %+v", imdbClash)
+	// Response projection: pre-pick reports fileId with clashes=false; post-pick reports clashes=true.
+	prePick := fileIDForResponse(false, &id222, "111", "", info111, Facts{})
+	if prePick == nil || prePick.Clashes || prePick.Title != "Wrong Lantern" || prePick.ProviderID != "111" {
+		t.Fatalf("pre-pick fileId = %+v, want clashes=false with Wrong Lantern", prePick)
+	}
+	postClash := fileIDForResponse(true, &id222, "111", "", info111, Facts{})
+	if postClash == nil || !postClash.Clashes || postClash.Title != "Wrong Lantern" {
+		t.Fatalf("post-pick clashing fileId = %+v, want clashes=true", postClash)
+	}
+	postAgree := fileIDForResponse(true, &id222, "222", "", same, Facts{})
+	if postAgree == nil || postAgree.Clashes || postAgree.ProviderID != "222" || postAgree.Title != "Right Coast" {
+		t.Fatalf("post-pick agreeing fileId = %+v, want clashes=false with Right Coast", postAgree)
 	}
 
-	// Matching IMDb id resolves to no clash.
-	imdbSame := resolveClash(context.Background(), client, false, 222, "", "tt0000222", nil)
-	if imdbSame == nil || imdbSame.Clash {
-		t.Fatalf("matching IMDb id = %+v, want Clash=false", imdbSame)
+	// Clashing and matching IMDb ids resolve via /3/find.
+	imdb111, err := resolveFileID(context.Background(), client, false, "", "tt0000111", nil, nil)
+	if err != nil || imdb111 == nil || !imdb111.Resolved || imdb111.ProviderID != "111" {
+		t.Fatalf("IMDb tt0000111 = (%+v, %v)", imdb111, err)
+	}
+	imdb222, err := resolveFileID(context.Background(), client, false, "", "tt0000222", nil, nil)
+	if err != nil || imdb222 == nil || !imdb222.Resolved || imdb222.ProviderID != "222" {
+		t.Fatalf("IMDb tt0000222 = (%+v, %v)", imdb222, err)
+	}
+	if got := fileIDForResponse(true, &id222, "", "tt0000222", imdb222, Facts{}); got == nil || got.Clashes {
+		t.Fatalf("matching IMDb fileId = %+v, want clashes=false", got)
 	}
 
-	// Provider 500 degrades gracefully without losing clash flag.
-	degraded := resolveClash(context.Background(), client, false, 222, "500", "", nil)
-	if degraded == nil || !degraded.Clash || degraded.Title != "" || degraded.Year != nil {
-		t.Fatalf("provider error clash = %+v, want Clash=true with empty title/year", degraded)
+	// Transient provider 500 returns error and is never cached as resolved.
+	failed, err := resolveFileID(context.Background(), client, false, "500", "", nil, nil)
+	if err == nil || failed != nil {
+		t.Fatalf("provider 500 = (%+v, %v), want (nil, err)", failed, err)
 	}
 
-	// Unknown ID degrades gracefully without losing clash flag.
-	missing := resolveClash(context.Background(), client, false, 222, "404", "", nil)
-	if missing == nil || !missing.Clash || missing.Title != "" || missing.Year != nil {
-		t.Fatalf("unknown ID clash = %+v, want Clash=true with empty title/year", missing)
+	// Unknown ID (404) caches as Resolved=true with empty providerId (no worker loop).
+	missing, err := resolveFileID(context.Background(), client, false, "404", "", nil, nil)
+	if err != nil || missing == nil || !missing.Resolved || missing.ProviderID != "" {
+		t.Fatalf("unknown ID = (%+v, %v), want Resolved=true and empty providerId", missing, err)
+	}
+	if got := fileIDForResponse(true, &id222, "404", "", missing, Facts{}); got == nil || !got.Clashes {
+		t.Fatalf("unknown ID chosenByHand projection = %+v, want clashes=true", got)
 	}
 
-	// Response projection degrades to raw IDs when cache is stale.
-	stale := fileIDClashForResponse(true, 222, "333", "", clash)
-	if stale == nil || stale.TMDBID != "333" || stale.Title != "" || stale.Year != nil {
-		t.Fatalf("stale cache projection = %+v", stale)
+	// fileIDNeedsLookup checks match unified SQL predicate.
+	if fileIDNeedsLookup(info111, "111", "") {
+		t.Errorf("resolved matching cache should not need lookup")
 	}
-	if got := fileIDClashForResponse(false, 222, "333", "", clash); got != nil {
-		t.Fatalf("automatic match should report nil clash, got %+v", got)
+	if !fileIDNeedsLookup(info111, "333", "") {
+		t.Errorf("stale cache should need lookup")
+	}
+	if !fileIDNeedsLookup(&storedFileID{ForTMDBID: "111", Resolved: false}, "111", "") {
+		t.Errorf("unresolved cache should need lookup")
+	}
+	if fileIDNeedsLookup(nil, "", "") {
+		t.Errorf("empty file IDs should not need lookup")
 	}
 }

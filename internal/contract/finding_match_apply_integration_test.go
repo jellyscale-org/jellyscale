@@ -236,6 +236,11 @@ func TestApplyAndResetFilmMatchUpdatesEverythingAndPreservesIdentity(t *testing.
 	initial := readMatch(filmID)
 	v1 := initial["matchVersion"].(string)
 	oldPoster := initial["currentMatch"].(map[string]any)["poster"].(string)
+	// Pre-pick fileId reports the file/folder ID target before any hand pick with clashes=false.
+	preFileID, ok := initial["fileId"].(map[string]any)
+	if !ok || preFileID["tmdbId"].(string) != "111" || preFileID["providerId"].(string) != "111" || preFileID["title"].(string) != "Wrong Wharf" || preFileID["clashes"].(bool) {
+		t.Fatalf("pre-pick fileId = %#v, want tmdbId=111 providerId=111 title='Wrong Wharf' clashes=false", initial["fileId"])
+	}
 
 	// Authorization & origin checks.
 	if code, reason, _ := readRefusal(t, env.send(http.MethodPut, "/api/v1/titles/"+filmID+"/match", []byte(`{"providerId":"222","matchVersion":"`+v1+`"}`), nil, "")); code != 401 || reason != "not-signed-in" {
@@ -311,23 +316,27 @@ func TestApplyAndResetFilmMatchUpdatesEverythingAndPreservesIdentity(t *testing.
 	if newPoster == oldPoster {
 		t.Errorf("poster URL did not change: %s", newPoster)
 	}
-	clash, ok := applied["fileIdClash"].(map[string]any)
-	if !ok || clash["tmdbId"].(string) != "111" || clash["title"].(string) != "Wrong Wharf" || int(clash["year"].(float64)) != 1995 {
-		t.Fatalf("fileIdClash = %#v, want tmdbId=111 title='Wrong Wharf' year=1995", applied["fileIdClash"])
+	fileIDInfo, ok := applied["fileId"].(map[string]any)
+	if !ok || fileIDInfo["tmdbId"].(string) != "111" || fileIDInfo["title"].(string) != "Wrong Wharf" || int(fileIDInfo["year"].(float64)) != 1995 || !fileIDInfo["clashes"].(bool) {
+		t.Fatalf("fileId = %#v, want tmdbId=111 title='Wrong Wharf' year=1995 clashes=true", applied["fileId"])
 	}
 
 	// getTitleMatch must still report the clash with title/year while TMDB is completely down.
 	providerDown.Store(true)
 	duringOutage := readMatch(filmID)
-	outageClash := duringOutage["fileIdClash"].(map[string]any)
-	if outageClash["title"].(string) != "Wrong Wharf" || int(outageClash["year"].(float64)) != 1995 {
-		t.Fatalf("getTitleMatch during outage lost clash info: %#v", outageClash)
+	outageFileID := duringOutage["fileId"].(map[string]any)
+	if outageFileID["title"].(string) != "Wrong Wharf" || int(outageFileID["year"].(float64)) != 1995 || !outageFileID["clashes"].(bool) {
+		t.Fatalf("getTitleMatch during outage lost fileId info: %#v", outageFileID)
 	}
 	providerDown.Store(false)
 
-	// Old poster object retired from made store.
-	if _, err := made.Stat(ctx, "metadata/posters/"+filmID+"/oldposter.png"); err == nil {
-		t.Errorf("old poster object was not deleted after apply")
+	// Old poster row is replaced (retired object removal is handled safely by asset_sweep).
+	var posterKey string
+	if err := env.pool.QueryRow(ctx, `SELECT key FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = 'poster'`, filmID).Scan(&posterKey); err != nil {
+		t.Fatal(err)
+	}
+	if posterKey == "metadata/posters/"+filmID+"/oldposter.png" {
+		t.Errorf("old poster row was not replaced after apply")
 	}
 
 	// Sort by name and year immediately reflect "Amber Beacon" (2008).
@@ -411,8 +420,12 @@ func TestApplyAndResetFilmMatchUpdatesEverythingAndPreservesIdentity(t *testing.
 		t.Fatal(err)
 	}
 	resetResp.Body.Close()
-	if reset["chosenByHand"].(bool) || reset["fileIdClash"] != nil {
-		t.Fatalf("reset did not clear manual flag/clash: %+v", reset)
+	if reset["chosenByHand"].(bool) {
+		t.Fatalf("reset did not clear manual flag: %+v", reset)
+	}
+	resetFileID, ok := reset["fileId"].(map[string]any)
+	if !ok || resetFileID["tmdbId"].(string) != "111" || resetFileID["providerId"].(string) != "111" || resetFileID["clashes"].(bool) {
+		t.Fatalf("reset fileId = %#v, want tmdbId=111 providerId=111 clashes=false", reset["fileId"])
 	}
 	if reset["name"].(string) != "Middle Pier" || int(reset["year"].(float64)) != 2000 {
 		t.Fatalf("reset did not restore file name/year: %v / %v", reset["name"], reset["year"])
@@ -728,11 +741,369 @@ func TestApplyMatchDegradesGracefullyWhenClashLookupFails(t *testing.T) {
 	var applied map[string]any
 	_ = json.NewDecoder(applyResp.Body).Decode(&applied)
 	applyResp.Body.Close()
-	clash, ok := applied["fileIdClash"].(map[string]any)
-	if !ok || clash["tmdbId"].(string) != "111" {
-		t.Fatalf("expected degraded clash with tmdbId=111, got %#v", applied["fileIdClash"])
+	fileIDInfo, ok := applied["fileId"].(map[string]any)
+	if !ok || fileIDInfo["tmdbId"].(string) != "111" || !fileIDInfo["clashes"].(bool) {
+		t.Fatalf("expected degraded fileId with tmdbId=111 clashes=true, got %#v", applied["fileId"])
 	}
-	if _, hasTitle := clash["title"]; hasTitle {
-		t.Fatalf("expected omitted title on degraded clash, got %#v", clash)
+	if _, hasTitle := fileIDInfo["title"]; hasTitle {
+		t.Fatalf("expected omitted title on degraded fileId, got %#v", fileIDInfo)
+	}
+	// Verify transient lookup failure was NOT cached as resolved in clash_info.
+	var clashInfo *string
+	if err := env.pool.QueryRow(ctx, `SELECT clash_info::text FROM title_enrichment WHERE item_id = $1::uuid`, filmID).Scan(&clashInfo); err != nil {
+		t.Fatal(err)
+	}
+	if clashInfo != nil {
+		t.Fatalf("transient lookup failure was cached in clash_info: %s", *clashInfo)
+	}
+}
+
+func TestApplyAndResetLargeShowOnDefaultPool(t *testing.T) {
+	ctx := context.Background()
+	made := store.NewPosix(t.TempDir())
+	poster := testSolidPNG(t, 20, 30, color.RGBA{R: 50, G: 60, B: 200, A: 255})
+	still := testSolidPNG(t, 32, 18, color.RGBA{R: 200, G: 60, B: 50, A: 255})
+
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/3/tv/800":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 800, "name": "Long Harbour", "first_air_date": "2019-01-01", "poster_path": "/poster.png"})
+		case strings.HasPrefix(r.URL.Path, "/3/tv/800/season/1/episode/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 80001, "overview": "Episode detail.", "still_path": "/still.png"})
+		case r.URL.Path == "/img/poster.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(poster)
+		case r.URL.Path == "/img/still.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(still)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	env := newMatchTestEnv(t, func(svc *collection.MatchService) {
+		svc.Key = "test-key"
+		svc.APIBase = tmdb.URL
+		svc.ImageBase = tmdb.URL + "/img"
+		svc.BackdropBase = tmdb.URL + "/img"
+		svc.Made = made
+		svc.MadeLocation = "made"
+		svc.MaxSyncEpisodes = 20
+		svc.EpisodeBudget = 10 * time.Second
+	})
+	operator := env.newDevice("admin", true, false)
+
+	var showID, seasonID string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, tmdb_id, created, added_order)
+		VALUES (gen_random_uuid(), 'show', 'Long Harbour', 2019, 'show|long harbour|2019|', 'long harbour', 'L', '800', 1, 1) RETURNING id::text`).Scan(&showID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(ctx, `INSERT INTO items (id, kind, parent_id, season, created)
+		VALUES (gen_random_uuid(), 'season', $1::uuid, 1, 2) RETURNING id::text`, showID).Scan(&seasonID); err != nil {
+		t.Fatal(err)
+	}
+	for ep := 1; ep <= 18; ep++ {
+		if _, err := env.pool.Exec(ctx, `INSERT INTO items (id, kind, parent_id, season, episode, name, created)
+			VALUES (gen_random_uuid(), 'episode', $1::uuid, 1, $2, 'Ep', $3)`, seasonID, ep, 2+ep); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	curResp := env.get("/api/v1/titles/"+showID+"/match", &operator, "")
+	var cur map[string]any
+	_ = json.NewDecoder(curResp.Body).Decode(&cur)
+	curResp.Body.Close()
+	v1 := cur["matchVersion"].(string)
+
+	// Apply 18-episode show with poster + 18 stills on the default 16-connection pool.
+	applyResp := env.send(http.MethodPut, "/api/v1/titles/"+showID+"/match", []byte(`{"providerId":"800","matchVersion":"`+v1+`"}`), &operator, "")
+	if applyResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(applyResp.Body)
+		t.Fatalf("large show apply = %d %s", applyResp.StatusCode, b)
+	}
+	var applied map[string]any
+	_ = json.NewDecoder(applyResp.Body).Decode(&applied)
+	applyResp.Body.Close()
+	v2 := applied["matchVersion"].(string)
+
+	// Concurrent unrelated GET succeeds.
+	checkResp := env.get("/api/v1/titles/"+showID+"/match", &operator, "")
+	checkResp.Body.Close()
+	if checkResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET after large show apply = %d", checkResp.StatusCode)
+	}
+
+	// Resetting the same 18-episode show also completes without exhausting the 16-connection pool.
+	resetResp := env.send(http.MethodDelete, "/api/v1/titles/"+showID+"/match?matchVersion="+v2, nil, &operator, "")
+	if resetResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resetResp.Body)
+		t.Fatalf("large show reset = %d %s", resetResp.StatusCode, b)
+	}
+	resetResp.Body.Close()
+}
+
+func TestSuggestionsWithoutQueryUsesLocalNameAfterManualPick(t *testing.T) {
+	ctx := context.Background()
+	var seenQuery string
+	var seenYear string
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/movie/222":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 222, "title": "Completely Different", "release_date": "2024-01-01"})
+		case "/3/search/movie":
+			seenQuery = r.URL.Query().Get("query")
+			seenYear = r.URL.Query().Get("primary_release_year")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	env := newMatchTestEnv(t, func(svc *collection.MatchService) {
+		svc.Key = "test-key"
+		svc.APIBase = tmdb.URL
+	})
+	operator := env.newDevice("admin", true, false)
+
+	var filmID string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
+		VALUES (gen_random_uuid(), 'film', 'Local Harbour', 1998, 'film|local harbour|1998|', 'local harbour', 'L', 1, 1) RETURNING id::text`).Scan(&filmID); err != nil {
+		t.Fatal(err)
+	}
+	curResp := env.get("/api/v1/titles/"+filmID+"/match", &operator, "")
+	var cur map[string]any
+	_ = json.NewDecoder(curResp.Body).Decode(&cur)
+	curResp.Body.Close()
+	v1 := cur["matchVersion"].(string)
+
+	applyResp := env.send(http.MethodPut, "/api/v1/titles/"+filmID+"/match", []byte(`{"providerId":"222","matchVersion":"`+v1+`"}`), &operator, "")
+	applyResp.Body.Close()
+	if applyResp.StatusCode != http.StatusOK {
+		t.Fatalf("apply = %d", applyResp.StatusCode)
+	}
+
+	suggResp := env.get("/api/v1/titles/"+filmID+"/match/suggestions", &operator, "")
+	var sugg map[string]any
+	_ = json.NewDecoder(suggResp.Body).Decode(&sugg)
+	suggResp.Body.Close()
+	if suggResp.StatusCode != http.StatusOK {
+		t.Fatalf("suggestions = %d", suggResp.StatusCode)
+	}
+	if seenQuery != "Local Harbour" || seenYear != "1998" {
+		t.Fatalf("suggestions searched (%q, %q), want ('Local Harbour', '1998')", seenQuery, seenYear)
+	}
+}
+
+func TestApplyMatchNoYearClearsYearAndTransientImageSchedulesRetry(t *testing.T) {
+	ctx := context.Background()
+	made := store.NewPosix(t.TempDir())
+	oldPoster := testSolidPNG(t, 20, 30, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/movie/300":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 300, "title": "Undated Film", "poster_path": "/retry.png"})
+		case "/img/retry.png":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	env := newMatchTestEnv(t, func(svc *collection.MatchService) {
+		svc.Key = "test-key"
+		svc.APIBase = tmdb.URL
+		svc.ImageBase = tmdb.URL + "/img"
+		svc.BackdropBase = tmdb.URL + "/img"
+		svc.Made = made
+		svc.MadeLocation = "made"
+		svc.Now = func() time.Time { return now }
+	})
+	operator := env.newDevice("admin", true, false)
+
+	var filmID string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
+		VALUES (gen_random_uuid(), 'film', 'Old Dated', 2005, 'film|old dated|2005|', 'old dated', 'O', 1, 1) RETURNING id::text`).Scan(&filmID); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := "metadata/posters/" + filmID + "/old.png"
+	if err := made.Put(ctx, oldKey, bytes.NewReader(oldPoster)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO title_provider_pictures (item_id, kind, provider_path, location, key, sha256, width, height, fetched_at)
+		VALUES ($1::uuid, 'poster', '/old.png', 'made', $2, 'oldsha', 20, 30, now())`, filmID, oldKey); err != nil {
+		t.Fatal(err)
+	}
+
+	curResp := env.get("/api/v1/titles/"+filmID+"/match", &operator, "")
+	var cur map[string]any
+	_ = json.NewDecoder(curResp.Body).Decode(&cur)
+	curResp.Body.Close()
+
+	applyResp := env.send(http.MethodPut, "/api/v1/titles/"+filmID+"/match", []byte(`{"providerId":"300","matchVersion":"`+cur["matchVersion"].(string)+`"}`), &operator, "")
+	var applied map[string]any
+	_ = json.NewDecoder(applyResp.Body).Decode(&applied)
+	applyResp.Body.Close()
+	if applyResp.StatusCode != http.StatusOK {
+		t.Fatalf("apply = %d", applyResp.StatusCode)
+	}
+	if applied["year"] != nil {
+		t.Fatalf("expected items.year cleared to null, got %#v", applied["year"])
+	}
+	var keptKey string
+	if err := env.pool.QueryRow(ctx, `SELECT key FROM title_provider_pictures WHERE item_id = $1::uuid AND kind = 'poster'`, filmID).Scan(&keptKey); err != nil || keptKey != oldKey {
+		t.Fatalf("transient image failure dropped existing poster: key=%q err=%v", keptKey, err)
+	}
+	var nextRefresh time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT next_refresh_at FROM title_enrichment WHERE item_id = $1::uuid`, filmID).Scan(&nextRefresh); err != nil {
+		t.Fatal(err)
+	}
+	if nextRefresh.After(now) {
+		t.Fatalf("expected immediate retry next_refresh_at <= %v, got %v", now, nextRefresh)
+	}
+}
+
+func TestResetNonManualWithoutKeyIsNoOp(t *testing.T) {
+	ctx := context.Background()
+	env := newMatchTestEnv(t, func(svc *collection.MatchService) {
+		svc.Key = ""
+	})
+	operator := env.newDevice("admin", true, false)
+
+	var filmID string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
+		VALUES (gen_random_uuid(), 'film', 'Auto Film', 2001, 'film|auto film|2001|', 'auto film', 'A', 1, 1) RETURNING id::text`).Scan(&filmID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO title_enrichment (item_id, provider, provider_id, facts, chosen_by_hand, match_revision)
+		VALUES ($1::uuid, 'tmdb', 444, '{"title":"Auto Film","description":"Keep me."}'::jsonb, false, 0)`, filmID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO title_provider_pictures (item_id, kind, provider_path, location, key, sha256, width, height, fetched_at)
+		VALUES ($1::uuid, 'poster', '/keep.png', 'made', $2, 'keepsha', 20, 30, now())`, filmID, "metadata/posters/"+filmID+"/keep.png"); err != nil {
+		t.Fatal(err)
+	}
+
+	curResp := env.get("/api/v1/titles/"+filmID+"/match", &operator, "")
+	var cur map[string]any
+	_ = json.NewDecoder(curResp.Body).Decode(&cur)
+	curResp.Body.Close()
+
+	resetResp := env.send(http.MethodDelete, "/api/v1/titles/"+filmID+"/match?matchVersion="+cur["matchVersion"].(string), nil, &operator, "")
+	var reset map[string]any
+	_ = json.NewDecoder(resetResp.Body).Decode(&reset)
+	resetResp.Body.Close()
+	if resetResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE on non-manual title = %d", resetResp.StatusCode)
+	}
+	if reset["currentMatch"] == nil || reset["currentMatch"].(map[string]any)["providerId"].(string) != "444" {
+		t.Fatalf("DELETE on non-manual title wiped enrichment: %#v", reset)
+	}
+	var picCount int
+	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM title_provider_pictures WHERE item_id = $1::uuid`, filmID).Scan(&picCount)
+	if picCount != 1 {
+		t.Fatalf("DELETE on non-manual title wiped picture row")
+	}
+}
+
+func TestConcurrentResetAndApplyOnlyOneWins(t *testing.T) {
+	ctx := context.Background()
+	gate := make(chan struct{})
+	var hits atomic.Int32
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/movie/10":
+			if hits.Add(1) == 2 {
+				close(gate)
+			}
+			<-gate
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "title": "Choice A", "release_date": "2001-01-01"})
+		case "/3/movie/20":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 20, "title": "Choice B", "release_date": "2002-01-01"})
+		case "/3/search/movie":
+			if hits.Add(1) == 2 {
+				close(gate)
+			}
+			<-gate
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdb.Close()
+
+	env := newMatchTestEnv(t, func(svc *collection.MatchService) {
+		svc.Key = "test-key"
+		svc.APIBase = tmdb.URL
+	})
+	operator := env.newDevice("admin", true, false)
+
+	var filmID string
+	if err := env.pool.QueryRow(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
+		VALUES (gen_random_uuid(), 'film', 'Race Reset Film', 2000, 'film|race reset film|2000|', 'race reset film', 'R', 1, 1) RETURNING id::text`).Scan(&filmID); err != nil {
+		t.Fatal(err)
+	}
+	curResp := env.get("/api/v1/titles/"+filmID+"/match", &operator, "")
+	var cur map[string]any
+	_ = json.NewDecoder(curResp.Body).Decode(&cur)
+	curResp.Body.Close()
+
+	// Seed a manual match first so DELETE actually fetches TMDB and races PUT in-tx.
+	applySeed := env.send(http.MethodPut, "/api/v1/titles/"+filmID+"/match", []byte(`{"providerId":"20","matchVersion":"`+cur["matchVersion"].(string)+`"}`), &operator, "")
+	var seeded map[string]any
+	_ = json.NewDecoder(applySeed.Body).Decode(&seeded)
+	applySeed.Body.Close()
+	if applySeed.StatusCode != http.StatusOK {
+		t.Fatalf("seed apply = %d", applySeed.StatusCode)
+	}
+	v := seeded["matchVersion"].(string)
+
+	var wg sync.WaitGroup
+	statuses := make([]int, 2)
+	reasons := make([]string, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r := env.send(http.MethodPut, "/api/v1/titles/"+filmID+"/match", []byte(`{"providerId":"10","matchVersion":"`+v+`"}`), &operator, "")
+		defer r.Body.Close()
+		statuses[0] = r.StatusCode
+		if r.StatusCode != http.StatusOK {
+			var parsed struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&parsed)
+			reasons[0] = parsed.Reason
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		r := env.send(http.MethodDelete, "/api/v1/titles/"+filmID+"/match?matchVersion="+v, nil, &operator, "")
+		defer r.Body.Close()
+		statuses[1] = r.StatusCode
+		if r.StatusCode != http.StatusOK {
+			var parsed struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&parsed)
+			reasons[1] = parsed.Reason
+		}
+	}()
+	wg.Wait()
+
+	wins := 0
+	conflicts := 0
+	for i, code := range statuses {
+		if code == http.StatusOK {
+			wins++
+		} else if code == http.StatusConflict && reasons[i] == "match-changed" {
+			conflicts++
+		}
+	}
+	if wins != 1 || conflicts != 1 {
+		t.Fatalf("concurrent PUT/DELETE statuses=%v reasons=%v, want one 200 and one 409 match-changed", statuses, reasons)
 	}
 }

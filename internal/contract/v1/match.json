@@ -42,7 +42,7 @@
         "operationId": "getTitleMatch",
         "x-who-may-call": "signed-in-operator",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Reads a listed film's or show's current stored metadata match alongside local file clues (file name for films, folder name, running time for films), whether the match was chosen by hand, and the provider name for credit. Never contacts the metadata provider, so a provider outage or missing key leaves this operation usable. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Reads a listed film's or show's current stored metadata match alongside local file clues (file name for films, folder name, running time for films), whether the match was chosen by hand, any explicit TMDB or IMDb identifier named in the file or folder (both before and after a hand pick, with clashes true only when chosenByHand is true and the identifier disagrees, conflicts, or could not be resolved), and the provider name for credit. Never contacts the metadata provider, so a provider outage or missing key leaves this operation usable. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case. A merged id resolves to its surviving title; a season, episode, hidden or unknown id answers title-not-found.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
@@ -68,7 +68,7 @@
                       "providerName": "TMDB",
                       "chosenByHand": false,
                       "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                      "fileIdClash": null,
+                      "fileId": null,
                       "currentMatch": {
                         "providerId": "12345",
                         "title": "The Quiet Coast",
@@ -98,7 +98,7 @@
                       "providerName": "TMDB",
                       "chosenByHand": false,
                       "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                      "fileIdClash": null,
+                      "fileId": null,
                       "currentMatch": null
                     }
                   },
@@ -115,7 +115,7 @@
                       "providerName": "TMDB",
                       "chosenByHand": false,
                       "matchVersion": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                      "fileIdClash": null,
+                      "fileId": null,
                       "currentMatch": {
                         "providerId": "67890",
                         "title": "The Harbour",
@@ -146,7 +146,7 @@
         "operationId": "applyTitleMatch",
         "x-who-may-call": "signed-in-operator",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Applies an administrator's chosen metadata record to a listed film or show immediately, updating its displayed name, year, sorting, search, stored details, provider artwork (with new content-digest addresses when bytes change), and for a show its episodes matched by existing season and episode numbers (clearing old show details on episodes the chosen show lacks while keeping them listed and playable). The chosen match survives scans, scheduled refreshes, and restarts, never changes which files make up the title or its title id, and outranks any explicit TMDB or IMDb identifier in a file or folder name (reporting the clash in fileIdClash, including the clashing record's title and year when available). Requires the matchVersion returned by getTitleMatch; a stale version is refused match-changed (409) without modifying anything. Provider failures leave existing details and playback untouched. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Applies an administrator's chosen metadata record to a listed film or show immediately, updating its displayed name, year, sorting, search, stored details, provider artwork (with new content-digest addresses when bytes change), and for a show its episodes matched by existing season and episode numbers (clearing old show details on episodes the chosen show lacks while keeping them listed and playable). The chosen match survives scans, scheduled refreshes, and restarts, never changes which files make up the title or its title id, and outranks any explicit TMDB or IMDb identifier in a file or folder name (reporting it in fileId with clashes true, including the record's title and year when available). Requires the matchVersion returned by getTitleMatch; a stale version is refused match-changed (409) without modifying anything. Provider failures leave existing details and playback untouched. Artwork (when the api role lacks made storage access or after a transient image download failure) and show episodes beyond the synchronous budget may finish asynchronously after 200. If a request times out or its outcome is unknown, clients should re-read getTitleMatch before retrying. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case. A merged id resolves to its surviving title; a season, episode, hidden or unknown id answers title-not-found.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
@@ -183,11 +183,12 @@
                   "providerName": "TMDB",
                   "chosenByHand": true,
                   "matchVersion": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-                  "fileIdClash": {
+                  "fileId": {
                     "tmdbId": "99999",
                     "providerId": "99999",
                     "title": "Harbour Mist",
-                    "year": 1962
+                    "year": 1962,
+                    "clashes": true
                   },
                   "currentMatch": {
                     "providerId": "12345",
@@ -221,7 +222,7 @@
         "operationId": "resetTitleMatch",
         "x-who-may-call": "signed-in-operator",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Returns a listed film or show to automatic matching immediately, restoring the file-derived listed name and year and re-evaluating matching without waiting for a scan or scheduled refresh (using an explicit TMDB or IMDb identifier in the file or folder name if present, else name-and-year matching). When no provider key is configured, restores the local name and year and clears the manual match so it does not stick. When a provider is configured and fails, existing details and playback remain untouched. Requires matchVersion from getTitleMatch as a query parameter; a stale version is refused match-changed (409) without modifying anything. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Returns a listed film or show to automatic matching immediately, restoring the file-derived listed name and year and re-evaluating matching without waiting for a scan or scheduled refresh (using an explicit TMDB or IMDb identifier in the file or folder name if present, else name-and-year matching). When the title is not currently hand-picked, returns its current match state unchanged. When no provider key is configured, restores the local name and year and clears the manual match so it does not stick. When a provider is configured and fails, existing details and playback remain untouched. Artwork (when the api role lacks made storage access or after a transient image download failure) and show episodes beyond the synchronous budget may finish asynchronously after 200. If a request times out or its outcome is unknown, clients should re-read getTitleMatch before retrying. Requires matchVersion from getTitleMatch as a query parameter; a stale version is refused match-changed (409) without modifying anything. Accepts only a signed-in operator account, via either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Non-operator accounts are refused operator-required (403). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"},
@@ -246,7 +247,7 @@
                   "providerName": "TMDB",
                   "chosenByHand": false,
                   "matchVersion": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                  "fileIdClash": null,
+                  "fileId": null,
                   "currentMatch": null
                 }
               }
@@ -403,19 +404,21 @@
           "matchVersion": {"type": "string", "minLength": 64, "maxLength": 64, "description": "Opaque match state version returned by getTitleMatch, guarding against stale concurrent changes."}
         }
       },
-      "FileIdClash": {
+      "FileId": {
         "type": "object",
+        "required": ["clashes"],
         "properties": {
           "tmdbId": {"type": "string", "description": "Explicit TMDB id named in the file or folder, omitted when absent."},
           "imdbId": {"type": "string", "description": "Explicit IMDb id named in the file or folder, omitted when absent."},
           "providerId": {"type": "string", "description": "TMDB record id that the file or folder id resolves to, omitted when unavailable or unknown."},
           "title": {"type": "string", "description": "Title of the record the file or folder id points to, omitted when lookup is unavailable or unknown."},
-          "year": {"type": "integer", "description": "Release or first-air year of the record the file or folder id points to, omitted when lookup is unavailable or unknown."}
+          "year": {"type": "integer", "description": "Release or first-air year of the record the file or folder id points to, omitted when lookup is unavailable or unknown."},
+          "clashes": {"type": "boolean", "description": "True when chosenByHand is true and the file or folder id disagrees with the chosen record, conflicts, or could not be resolved."}
         }
       },
       "TitleMatch": {
         "type": "object",
-        "required": ["titleId", "kind", "name", "year", "fileName", "folderName", "fileCount", "runtimeMs", "providerName", "chosenByHand", "matchVersion", "fileIdClash", "currentMatch"],
+        "required": ["titleId", "kind", "name", "year", "fileName", "folderName", "fileCount", "runtimeMs", "providerName", "chosenByHand", "matchVersion", "fileId", "currentMatch"],
         "properties": {
           "titleId": {"type": "string", "description": "Canonical UUID of the film or show."},
           "kind": {"type": "string", "enum": ["film", "show"]},
@@ -428,7 +431,7 @@
           "providerName": {"type": "string", "description": "Metadata provider credit name."},
           "chosenByHand": {"type": "boolean", "description": "Whether the current match was chosen manually by an administrator."},
           "matchVersion": {"type": "string", "description": "Opaque version of the title's current match state, required when applying or resetting a match."},
-          "fileIdClash": {"oneOf": [{"$ref": "#/components/schemas/FileIdClash"}, {"type": "null"}], "description": "Details of a clash between the administrator's chosen match and an explicit TMDB or IMDb id in the file or folder name, or null when there is no clash."},
+          "fileId": {"oneOf": [{"$ref": "#/components/schemas/FileId"}, {"type": "null"}], "description": "Explicit TMDB or IMDb id named in the file or folder (populated both before and after a hand pick, with clashes true only when it clashes with a hand-picked match), or null when no id is named."},
           "currentMatch": {"oneOf": [{"$ref": "#/components/schemas/CurrentMatch"}, {"type": "null"}], "description": "The stored metadata match, or null when unmatched."}
         }
       },

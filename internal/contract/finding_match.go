@@ -32,12 +32,13 @@ type currentMatchAnswer struct {
 	Poster        *string  `json:"poster,omitempty"`
 }
 
-type fileIDClashAnswer struct {
+type fileIDAnswer struct {
 	TMDBID     string `json:"tmdbId,omitempty"`
 	IMDbID     string `json:"imdbId,omitempty"`
 	ProviderID string `json:"providerId,omitempty"`
 	Title      string `json:"title,omitempty"`
 	Year       *int   `json:"year,omitempty"`
+	Clashes    bool   `json:"clashes"`
 }
 
 type titleMatchAnswer struct {
@@ -52,7 +53,7 @@ type titleMatchAnswer struct {
 	ProviderName string              `json:"providerName"`
 	ChosenByHand bool                `json:"chosenByHand"`
 	MatchVersion string              `json:"matchVersion"`
-	FileIDClash  *fileIDClashAnswer  `json:"fileIdClash"`
+	FileID       *fileIDAnswer       `json:"fileId"`
 	CurrentMatch *currentMatchAnswer `json:"currentMatch"`
 }
 
@@ -121,13 +122,14 @@ func titleMatchOf(match collection.TitleMatch) titleMatchAnswer {
 		ChosenByHand: match.ChosenByHand,
 		MatchVersion: match.MatchVersion,
 	}
-	if match.FileIDClash != nil {
-		answer.FileIDClash = &fileIDClashAnswer{
-			TMDBID:     match.FileIDClash.TMDBID,
-			IMDbID:     match.FileIDClash.IMDbID,
-			ProviderID: match.FileIDClash.ProviderID,
-			Title:      match.FileIDClash.Title,
-			Year:       match.FileIDClash.Year,
+	if match.FileID != nil {
+		answer.FileID = &fileIDAnswer{
+			TMDBID:     match.FileID.TMDBID,
+			IMDbID:     match.FileID.IMDbID,
+			ProviderID: match.FileID.ProviderID,
+			Title:      match.FileID.Title,
+			Year:       match.FileID.Year,
+			Clashes:    match.FileID.Clashes,
 		}
 	}
 	if match.Current != nil {

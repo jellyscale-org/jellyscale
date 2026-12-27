@@ -43,6 +43,7 @@ type title struct {
 	chosenByHand bool       // Manual match overrides displayed name/year on items.
 	manualName   string     // Displayed items.name while chosenByHand is true.
 	manualYear   int        // Displayed items.year while chosenByHand is true (0 for none).
+	displayDirty bool       // items.name/year differs from manualName/manualYear (needs self-heal).
 }
 
 // rowData is a stored file as the database holds it.
