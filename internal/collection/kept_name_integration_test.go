@@ -15,6 +15,7 @@ var joinedOrSplitLine = regexp.MustCompile(`^(Split|Titles) `)
 
 const (
 	alphaFile    = "Alpha (2001) {tmdb-1}.mkv"
+	alphaVersion = "x/Alpha (2001) {tmdb-1}.mkv"
 	realBeta     = "Beta (2001).mkv"
 	betaAsAlpha  = "x/Beta (2001) {tmdb-1}.mkv"
 	movedAlpha   = "moved/Alpha (2001) {tmdb-1}.mkv"
@@ -34,14 +35,17 @@ func expectAlphaKept(withBeta bool) []op {
 	return append(checks, expectTitles(want...))
 }
 
-// alphaWithASecondVersion lists the first film from films, and then a version
-// of it on the shelf, named as another film but with its identifier.
+// alphaWithASecondVersion lists the first film from films, attaches a version
+// on the shelf with the same name and identifier, then renames that version to
+// read as another film while keeping its identifier.
 func alphaWithASecondVersion() []op {
 	return []op{
 		put("films", alphaFile, content(alphaContent, 4096)),
 		startWorker(),
 		remember("alpha", "films", alphaFile),
-		put("shelf", betaAsAlpha, content("kn-version", 4096)),
+		put("shelf", alphaVersion, content("kn-version", 4096)),
+		scanNow(),
+		rename("shelf", alphaVersion, betaAsAlpha),
 		scanNow(),
 		expectSameTitle("alpha", "shelf", betaAsAlpha),
 	}
@@ -64,7 +68,9 @@ func TestAMissingFileThatMayStillBeThereKeepsItsTitlesName(t *testing.T) {
 				startWorker(),
 				remember("alpha", "films", alphaFile),
 				remember("beta", "shelf", realBeta),
-				put("shelf", betaAsAlpha, content("kn-version", 4096)),
+				put("shelf", alphaVersion, content("kn-version", 4096)),
+				scanNow(),
+				rename("shelf", alphaVersion, betaAsAlpha),
 				scanNow(),
 				unmount("films"), remount("films"),
 				scanNow(),
@@ -104,8 +110,9 @@ func TestAMissingFileThatMayStillBeThereKeepsItsTitlesName(t *testing.T) {
 				scanNow(),
 				expectFiles("held", 1),
 				unmount("films"),
-				put("shelf", betaAsAlpha, content("kn-version", 4096)),
+				put("shelf", alphaVersion, content("kn-version", 4096)),
 				scanNow(),
+				rename("shelf", alphaVersion, betaAsAlpha),
 				scanNow(),
 			},
 			expectAlphaKept(false),
@@ -119,8 +126,9 @@ func TestAMissingFileThatMayStillBeThereKeepsItsTitlesName(t *testing.T) {
 				scanNow(),
 				put("films", alphaFile, content(alphaContent, 4096)),
 				unreadable("films", alphaFile),
-				put("shelf", betaAsAlpha, content("kn-version", 4096)),
+				put("shelf", alphaVersion, content("kn-version", 4096)),
 				scanNow(),
+				rename("shelf", alphaVersion, betaAsAlpha),
 				scanNow(),
 			},
 			expectAlphaKept(false),
