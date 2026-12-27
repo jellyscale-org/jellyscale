@@ -18,6 +18,10 @@ patches:
     target:
       kind: Deployment
       name: jellyscale-(worker|stream)
+  - path: made-location.yaml
+    target:
+      kind: Deployment
+      name: jellyscale-api
   - path: metrics.yaml
     target:
       kind: Deployment
