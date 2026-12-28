@@ -145,7 +145,7 @@ func States(ctx context.Context, pool *pgxpool.Pool, profileID string, titleIDs 
 		out[lower] = State{}
 	}
 	rows, err := pool.Query(ctx, `WITH RECURSIVE up AS (
-			SELECT id AS asked, id, merged_into FROM items WHERE id = ANY($1::uuid[])
+			SELECT id AS asked, id, merged_into FROM items WHERE id = ANY($2::uuid[])
 			UNION
 			SELECT up.asked, i.id, i.merged_into FROM items i JOIN up ON i.id = up.merged_into
 		), kept AS (
@@ -154,115 +154,55 @@ func States(ctx context.Context, pool *pgxpool.Pool, profileID string, titleIDs 
 			SELECT kept.asked, kept.kept_id, kept.kept_id AS id FROM kept
 			UNION
 			SELECT down.asked, down.kept_id, i.id FROM items i JOIN down ON i.merged_into = down.id
+		), mapped AS (
+			SELECT asked, kept_id, id FROM down
+			UNION
+			SELECT a.id AS asked, a.id AS kept_id, a.id FROM unnest($2::uuid[]) AS a(id)
+			WHERE NOT EXISTS (SELECT 1 FROM down WHERE down.asked = a.id)
+		), best_place AS (
+			SELECT DISTINCT ON (m.asked) m.asked, p.position_ms, p.moved_at
+			FROM mapped m JOIN places p ON p.profile_id = $1::uuid AND p.title_id = m.id
+			ORDER BY m.asked, p.moved_at DESC, (p.title_id = m.kept_id) DESC
+		), max_played AS (
+			SELECT m.asked, max(p.played_at) AS played_at
+			FROM mapped m JOIN places p ON p.profile_id = $1::uuid AND p.title_id = m.id
+			WHERE p.played_at IS NOT NULL
+			GROUP BY m.asked
+		), best_mark AS (
+			SELECT DISTINCT ON (m.asked) m.asked, w.watched, w.marked_at
+			FROM mapped m JOIN place_watched_marks w ON w.profile_id = $1::uuid AND w.title_id = m.id
+			ORDER BY m.asked, w.marked_at DESC, (w.title_id = m.kept_id) DESC
 		)
-		SELECT asked::text, kept_id::text, id::text FROM down`, asked)
+		SELECT a.id::text, bp.position_ms, bp.moved_at, mp.played_at, bm.watched, bm.marked_at
+		FROM unnest($2::uuid[]) AS a(id)
+		LEFT JOIN best_place bp ON bp.asked = a.id
+		LEFT JOIN max_played mp ON mp.asked = a.id
+		LEFT JOIN best_mark bm ON bm.asked = a.id`, profileID, asked)
 	if err != nil {
 		return nil, err
 	}
-	type link struct{ asked, kept, id string }
-	keptByAsked := map[string]string{}
-	keptByID := map[string]string{}
-	allIDs := make([]string, 0, len(asked))
-	seenID := map[string]bool{}
-	links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (link, error) {
-		var l link
-		err := row.Scan(&l.asked, &l.kept, &l.id)
-		return l, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range links {
-		keptByAsked[l.asked] = l.kept
-		keptByID[l.id] = l.kept
-		if !seenID[l.id] {
-			seenID[l.id] = true
-			allIDs = append(allIDs, l.id)
-		}
-	}
-	// Fall back to direct lookup for IDs not present in items.
-	for _, id := range asked {
-		if _, ok := keptByAsked[id]; !ok {
-			keptByAsked[id] = id
-			keptByID[id] = id
-			if !seenID[id] {
-				seenID[id] = true
-				allIDs = append(allIDs, id)
-			}
-		}
-	}
-
-	pRows, err := pool.Query(ctx, `SELECT title_id::text, position_ms, moved_at, played_at FROM places
-		WHERE profile_id = $1::uuid AND title_id = ANY($2::uuid[])`, profileID, allIDs)
-	if err != nil {
-		return nil, err
-	}
-	places, err := pgx.CollectRows(pRows, func(row pgx.CollectableRow) (held, error) {
-		var p held
-		err := row.Scan(&p.titleID, &p.positionMs, &p.movedAt, &p.playedAt)
-		return p, err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	mRows, err := pool.Query(ctx, `SELECT title_id::text, watched, marked_at FROM place_watched_marks
-		WHERE profile_id = $1::uuid AND title_id = ANY($2::uuid[])`, profileID, allIDs)
-	if err != nil {
-		return nil, err
-	}
-	marks, err := pgx.CollectRows(mRows, func(row pgx.CollectableRow) (markEntry, error) {
-		var m markEntry
-		err := row.Scan(&m.titleID, &m.watched, &m.markedAt)
-		return m, err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	latestPlace := map[string]held{}
-	maxPlayed := map[string]time.Time{}
-	for _, p := range places {
-		kept := keptByID[p.titleID]
-		if before, seen := latestPlace[kept]; !seen || p.movedAt.After(before.movedAt) ||
-			p.movedAt.Equal(before.movedAt) && p.titleID == kept {
-			latestPlace[kept] = p
-		}
-		if p.playedAt != nil {
-			if before, seen := maxPlayed[kept]; !seen || p.playedAt.After(before) {
-				maxPlayed[kept] = *p.playedAt
-			}
-		}
-	}
-	latestMark := map[string]markEntry{}
-	for _, m := range marks {
-		kept := keptByID[m.titleID]
-		if before, seen := latestMark[kept]; !seen || m.markedAt.After(before.markedAt) ||
-			m.markedAt.Equal(before.markedAt) && m.titleID == kept {
-			latestMark[kept] = m
-		}
-	}
-
-	for _, id := range asked {
-		kept := keptByAsked[id]
+	var (
+		id       string
+		pos      *int64
+		movedAt  *time.Time
+		playedAt *time.Time
+		watched  *bool
+		markedAt *time.Time
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &pos, &movedAt, &playedAt, &watched, &markedAt}, func() error {
 		var play *held
-		if p, ok := latestPlace[kept]; ok {
-			cp := p
-			play = &cp
-		}
-		var played *time.Time
-		if t, ok := maxPlayed[kept]; ok {
-			cp := t
-			played = &cp
+		if pos != nil && movedAt != nil {
+			play = &held{positionMs: *pos, movedAt: *movedAt}
 		}
 		var mark *markEntry
-		if m, ok := latestMark[kept]; ok {
-			cp := m
-			mark = &cp
+		if watched != nil && markedAt != nil {
+			mark = &markEntry{watched: *watched, markedAt: *markedAt}
 		}
-		out[id] = effectiveState(play, played, mark)
-	}
-	return out, nil
+		out[id] = effectiveState(play, playedAt, mark)
+		pos, movedAt, playedAt, watched, markedAt = nil, nil, nil, nil, nil
+		return nil
+	})
+	return out, err
 }
 
 // effectiveState combines a title's newest play row, latest finish timestamp,

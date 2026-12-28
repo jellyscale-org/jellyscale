@@ -154,7 +154,7 @@ func TestListsAreOnlyForASignedInDeviceAndHoldOnlyTheirEntries(t *testing.T) {
 	deploy.put("Dogwood.mkv", "Dogwood.jpg", episodeKey("Brook", "Brook", 1))
 	deploy.scan()
 
-	for kind, keys := range map[string][]string{"films": {"id", "label", "name", "year"}, "shows": {"id", "name", "year"}} {
+	for kind, keys := range map[string][]string{"films": {"id", "label", "name", "watched", "year"}, "shows": {"id", "name", "year"}} {
 		entries := deploy.all(kind, "name", "asc", 0)
 		if len(entries) != 1 {
 			t.Fatalf("%s: %v, want the one title", kind, entries)
