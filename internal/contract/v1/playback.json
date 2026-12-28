@@ -1476,7 +1476,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 before any change is recorded; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode, a stream move, or an in-session audio switch), the versionId currently playing (updated on a stream move), and selectedAudioTrackId (the active or default audio track, or null for video-only media or a playback started before an upgrade that did not record it). For a playback with separate video and audio, an in-session audio switch updates selectedAudioTrackId and how.sound while leaving how.picture unchanged; when the switch report includes hlsRenditionId for a track present in multiple codec groups, how.sound reflects that specific entry in hlsRenditions. A failed or refused alternate audio leaves the previous track playing and records no change. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen. Revisions belong to one playback id and start fresh on a new Play; an app keeps the revision from this response body, which can be higher than the Jellyscale-Delivery-Revision header that prompted the read. Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Returns the playback's current delivered state in Play's exact how schema, along with its monotonic delivery revision (0 before any change is recorded; 1, 2, ... after each mid-play change such as a copy fallback to a re-encode, a stream move, or an in-session audio switch), the versionId currently playing (updated on a stream move), selectedAudioTrackId (the active or default audio track, or null for video-only media or a playback started before an upgrade that did not record it), and selectedSubtitleTrackId (the active subtitle track matching Play's meaning and updated to the new version's track id on a stream move, or null when no subtitle is being delivered or for a playback started before an upgrade that did not record it). For a playback with separate video and audio, an in-session audio switch updates selectedAudioTrackId and how.sound while leaving how.picture unchanged; when the switch report includes hlsRenditionId for a track present in multiple codec groups, how.sound reflects that specific entry in hlsRenditions. A failed or refused alternate audio leaves the previous track playing and records no change. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen. Revisions belong to one playback id and start fresh on a new Play; an app keeps the revision from this response body, which can be higher than the Jellyscale-Delivery-Revision header that prompted the read. Authenticated and scoped identically to reportPlayback: only the playback's own signed-in device may read it; another device's playback, an unknown id, or an ended playback returns playback-ended (410). Reading this never interrupts playback; a failed client read leaves playback running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1521,6 +1521,7 @@
                   "revision": 1,
                   "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
                   "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.0",
+                  "selectedSubtitleTrackId": null,
                   "how": {
                     "as": "converted",
                     "picture": {
@@ -3430,6 +3431,7 @@
           "revision",
           "versionId",
           "selectedAudioTrackId",
+          "selectedSubtitleTrackId",
           "how"
         ],
         "description": "The playback's current delivered state, returned by getPlaybackDelivery. how describes what the server delivers from now on, which can be ahead of what is currently buffered on screen.",
@@ -3451,6 +3453,14 @@
             ],
             "description": "The audio track currently active on this playback (after an in-session audio switch, or as planned/defaulted at Play), or null for video-only media or a playback started before an upgrade that did not record it.",
             "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1"
+          },
+          "selectedSubtitleTrackId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subtitle track currently being delivered on this playback (matching Play's selectedSubtitleTrackId, updated to the new version's track id when an in-session stream move switches versions), or null when no subtitle is being delivered or for a playback started before an upgrade that did not record it. The id can be passed directly to the next startPlayback as subtitleTrackId.",
+            "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2"
           },
           "how": {
             "$ref": "#/components/schemas/How"

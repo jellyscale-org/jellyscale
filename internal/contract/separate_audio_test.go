@@ -101,6 +101,14 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	if !slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "selectedAudioTrackId") {
 		t.Error("PlaybackDelivery must require selectedAudioTrackId")
 	}
+	if !slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "selectedSubtitleTrackId") {
+		t.Error("PlaybackDelivery must require selectedSubtitleTrackId")
+	}
+	if subProp, ok := doc.Components.Schemas.PlaybackDelivery.Properties["selectedSubtitleTrackId"]; !ok {
+		t.Error("PlaybackDelivery missing selectedSubtitleTrackId property")
+	} else if types, ok := subProp.Type.([]any); !ok || len(types) != 2 || types[0] != "string" || types[1] != "null" {
+		t.Errorf("PlaybackDelivery.selectedSubtitleTrackId type = %#v, want [string null]", subProp.Type)
+	}
 	if !slices.Contains(doc.Components.Schemas.PlaybackDelivery.Required, "versionId") {
 		t.Error("PlaybackDelivery must require versionId")
 	}
@@ -800,6 +808,13 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 		}
 		if err := json.Unmarshal(raw, &swDel); err != nil || swDel.Revision < 1 || swDel.VersionID == "" || swDel.SelectedAudioTrackID == nil || *swDel.SelectedAudioTrackID == "" {
 			t.Fatalf("invalid switch-delivery-response.json: %+v (%v)", swDel, err)
+		}
+		var swDelMap map[string]any
+		if err := json.Unmarshal(raw, &swDelMap); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasSub := swDelMap["selectedSubtitleTrackId"]; !hasSub {
+			t.Fatalf("switch-delivery-response.json missing selectedSubtitleTrackId key")
 		}
 		for _, ref := range []struct {
 			file       string
