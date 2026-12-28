@@ -38,10 +38,10 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			return err
 		}
 		var chosenByHand bool
-		var manualName *string
+		var manualName, localName *string
 		var manualYear *int
-		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year
-			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear)
+		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name
+			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear, &localName)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -51,6 +51,7 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			y := changed.Year
 			displayYear = &y
 		}
+		nameOrYearChanged := changed.stored.Name != changed.Name || changed.stored.Year != changed.Year
 		if chosenByHand {
 			if manualName != nil && *manualName != "" {
 				displayName = *manualName
@@ -59,6 +60,11 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 				displayName = curName
 				displayYear = curYear
 			}
+		} else if localName != nil && !nameOrYearChanged {
+			// Keep the provider-localized display title when only unrelated
+			// scan fields (artwork, identifiers, hidden state) changed.
+			displayName = curName
+			displayYear = curYear
 		}
 		sortName, sortGroup := sortFacts(displayName)
 		if _, err := tx.Exec(ctx, `UPDATE items SET kind = $2,
@@ -80,10 +86,16 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering); err != nil {
 			return err
 		}
-		if chosenByHand && (changed.stored.Name != changed.Name || changed.stored.Year != changed.Year) {
+		if chosenByHand && nameOrYearChanged {
 			if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET local_name = $2, local_year = NULLIF($3, 0)
 				WHERE item_id = $1::uuid AND chosen_by_hand`,
 				changed.ID, changed.Name, changed.Year); err != nil {
+				return err
+			}
+		} else if !chosenByHand && localName != nil && nameOrYearChanged {
+			if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET local_name = NULL, local_year = NULL, search_name = NULL
+				WHERE item_id = $1::uuid AND NOT chosen_by_hand`,
+				changed.ID); err != nil {
 				return err
 			}
 		}

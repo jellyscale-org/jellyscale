@@ -25,11 +25,12 @@ import (
 )
 
 const (
-	defaultAPIBase      = "https://api.themoviedb.org"
-	defaultImageBase    = "https://image.tmdb.org/t/p/w500"
-	defaultBackdropBase = "https://image.tmdb.org/t/p/w1280"
-	tmdbJSONLimit       = 2 << 20
-	tmdbImageLimit      = 10 << 20
+	defaultAPIBase          = "https://api.themoviedb.org"
+	defaultImageBase        = "https://image.tmdb.org/t/p/w500"
+	defaultBackdropBase     = "https://image.tmdb.org/t/p/w1280"
+	defaultMetadataLanguage = "en-US"
+	tmdbJSONLimit           = 2 << 20
+	tmdbImageLimit          = 10 << 20
 
 	maxDescriptionBytes = 2000
 	maxNameBytes        = 200
@@ -69,6 +70,7 @@ func isNotFound(err error) bool {
 
 type tmdbClient struct {
 	key           string
+	language      string
 	apiBase       string
 	imageBase     string
 	backdropBase  string
@@ -225,6 +227,9 @@ func (client *tmdbClient) getJSON(ctx context.Context, path string, query url.Va
 	values := url.Values{}
 	for name, given := range query {
 		values[name] = append([]string(nil), given...)
+	}
+	if client.language != "" && !values.Has("language") {
+		values.Set("language", client.language)
 	}
 	if !bearerToken(client.key) {
 		values.Set("api_key", client.key)
@@ -509,15 +514,12 @@ func normalizeTitle(name string) string {
 func matchIDs(results []searchResult, name string, year int, show, normalized bool) []int64 {
 	var ids []int64
 	for _, result := range results {
-		title, date := result.Title, result.ReleaseDate
-		if show {
-			title, date = result.Name, result.FirstAirDate
-		}
-		title = strings.TrimSpace(title)
+		title, original, date := resultFields(result, show)
 		if normalized {
 			title = normalizeTitle(title)
+			original = normalizeTitle(original)
 		}
-		if !strings.EqualFold(title, name) {
+		if !strings.EqualFold(title, name) && !strings.EqualFold(original, name) {
 			continue
 		}
 		if year != 0 && releaseYear(date) != year {

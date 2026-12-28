@@ -190,15 +190,15 @@ func TestMovieEnrichmentSendsOnlyNameAndYearAndExtractsBoundedFacts(t *testing.T
 	if search.query.Get("query") != "Quiet Coast" || search.query.Get("primary_release_year") != "1961" {
 		t.Errorf("search query = %v, want only the local name and year", search.query)
 	}
-	if len(search.query) != 3 || search.query.Get("api_key") != "v3-key-not-logged" {
-		t.Errorf("search query = %v, want query, primary_release_year and authentication only", search.query)
+	if len(search.query) != 4 || search.query.Get("api_key") != "v3-key-not-logged" || search.query.Get("language") != "en-US" {
+		t.Errorf("search query = %v, want query, primary_release_year, language and authentication only", search.query)
 	}
 	details := requests[1]
 	if details.path != "/3/movie/123" {
 		t.Errorf("details path = %q", details.path)
 	}
-	if details.query.Get("append_to_response") != "credits" || len(details.query) != 2 {
-		t.Errorf("details query = %v, want append_to_response and authentication only", details.query)
+	if details.query.Get("append_to_response") != "credits" || details.query.Get("language") != "en-US" || len(details.query) != 3 {
+		t.Errorf("details query = %v, want append_to_response, language and authentication only", details.query)
 	}
 }
 
@@ -278,14 +278,14 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 		t.Fatalf("provider got %d requests, want 3: %+v", len(requests), requests)
 	}
 	tvSearch := requests[0]
-	if tvSearch.query.Get("first_air_date_year") != "2012" || tvSearch.query.Get("query") != "The Harbour" || len(tvSearch.query) != 3 {
+	if tvSearch.query.Get("first_air_date_year") != "2012" || tvSearch.query.Get("query") != "The Harbour" || tvSearch.query.Get("language") != "en-US" || len(tvSearch.query) != 4 {
 		t.Errorf("TV search query = %v", tvSearch.query)
 	}
-	if tvDetails := requests[1]; tvDetails.path != "/3/tv/55" || tvDetails.query.Get("append_to_response") != "aggregate_credits" || len(tvDetails.query) != 2 {
+	if tvDetails := requests[1]; tvDetails.path != "/3/tv/55" || tvDetails.query.Get("append_to_response") != "aggregate_credits" || tvDetails.query.Get("language") != "en-US" || len(tvDetails.query) != 3 {
 		t.Errorf("TV details request = %+v", tvDetails)
 	}
 	episodeRequest := requests[2]
-	if episodeRequest.path != "/3/tv/55/season/2/episode/4" || episodeRequest.query.Get("api_key") != "v3-key-not-logged" || len(episodeRequest.query) != 1 {
+	if episodeRequest.path != "/3/tv/55/season/2/episode/4" || episodeRequest.query.Get("api_key") != "v3-key-not-logged" || episodeRequest.query.Get("language") != "en-US" || len(episodeRequest.query) != 2 {
 		t.Errorf("episode request = %+v", episodeRequest)
 	}
 }
@@ -1425,5 +1425,208 @@ func TestQueryFingerprintTracksIDsAndKeepsEmptyIDHash(t *testing.T) {
 			t.Errorf("fingerprint collision between %s and %s: %s", prev, name, fp)
 		}
 		seen[fp] = name
+	}
+}
+
+func TestMatchingMatchesOriginalTitleAndOriginalName(t *testing.T) {
+	cases := []struct {
+		name   string
+		query  string
+		year   int
+		show   bool
+		answer string
+		wantID int64
+	}{
+		{
+			"film exact original title", "Mare Alta", 2024, false,
+			`{"results":[{"id":41,"title":"High Tide","original_title":"Mare Alta","release_date":"2024-11-01"}]}`, 41,
+		},
+		{
+			"film case-insensitive original title", "maré alta", 2024, false,
+			`{"results":[{"id":42,"title":"High Tide","original_title":"Maré Alta","release_date":"2024-05-12"}]}`, 42,
+		},
+		{
+			"film normalized punctuation original title", "Mare Alta O Retorno", 2024, false,
+			`{"results":[{"id":43,"title":"High Tide: The Return","original_title":"Mare Alta: O Retorno","release_date":"2024-08-20"}]}`, 43,
+		},
+		{
+			"film original title wrong year refused", "Mare Alta", 2024, false,
+			`{"results":[{"id":44,"title":"High Tide","original_title":"Mare Alta","release_date":"2023-11-01"}]}`, 0,
+		},
+		{
+			"film ambiguous across title and original title refused", "Mare Alta", 2024, false,
+			`{"results":[{"id":45,"title":"High Tide","original_title":"Mare Alta","release_date":"2024-01-01"},{"id":46,"title":"Mare Alta","original_title":"Mare Alta","release_date":"2024-02-02"}]}`, 0,
+		},
+		{
+			"film exact original title beats punctuation variant", "Mare Alta", 2024, false,
+			`{"results":[{"id":47,"title":"High Tide","original_title":"Mare: Alta","release_date":"2024-01-01"},{"id":48,"title":"High Tide","original_title":"Mare Alta","release_date":"2024-02-02"}]}`, 48,
+		},
+		{
+			"show exact original name", "Balsa da Noite", 2022, true,
+			`{"results":[{"id":51,"name":"Night Ferry","original_name":"Balsa da Noite","first_air_date":"2022-03-10"}]}`, 51,
+		},
+		{
+			"show normalized original name", "Balsa da Noite Parte 2", 2022, true,
+			`{"results":[{"id":52,"name":"Night Ferry: Part 2","original_name":"Balsa da Noite - Parte 2","first_air_date":"2022-09-01"}]}`, 52,
+		},
+		{
+			"show original name wrong year refused", "Balsa da Noite", 2022, true,
+			`{"results":[{"id":53,"name":"Night Ferry","original_name":"Balsa da Noite","first_air_date":"2021-03-10"}]}`, 0,
+		},
+		{
+			"show same id matching both fields deduplicates", "Balsa da Noite", 2022, true,
+			`{"results":[{"id":54,"name":"Balsa da Noite","original_name":"Balsa da Noite","first_air_date":"2022-03-10"}]}`, 54,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var detailsCalls int
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch {
+				case request.URL.Path == "/3/search/movie" || request.URL.Path == "/3/search/tv":
+					if got := request.URL.Query().Get("language"); got != "pt-BR" {
+						t.Errorf("search language = %q, want pt-BR", got)
+					}
+					io.WriteString(writer, tc.answer)
+				case strings.HasPrefix(request.URL.Path, "/3/movie/") || strings.HasPrefix(request.URL.Path, "/3/tv/"):
+					detailsCalls++
+					if got := request.URL.Query().Get("language"); got != "pt-BR" {
+						t.Errorf("details language = %q, want pt-BR", got)
+					}
+					io.WriteString(writer, `{}`)
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+			enricher := newEnricherForTest(server, "key")
+			enricher.client.language = "pt-BR"
+			var result providerResult
+			var err error
+			if tc.show {
+				result, err = enricher.client.show(context.Background(), tc.query, tc.year)
+			} else {
+				result, err = enricher.client.movie(context.Background(), tc.query, tc.year)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantID == 0 {
+				if !result.NoMatch || detailsCalls != 0 {
+					t.Errorf("result = %+v, detailsCalls = %d; want no-match with 0 detail calls", result, detailsCalls)
+				}
+				return
+			}
+			if result.NoMatch || result.ProviderID == nil || *result.ProviderID != tc.wantID {
+				t.Errorf("result = %+v, want provider id %d", result, tc.wantID)
+			}
+		})
+	}
+}
+
+func TestDedicatedFilmFolderNaming(t *testing.T) {
+	cases := []struct {
+		name       string
+		key        string
+		alone      bool
+		readBefore []string
+		disc       bool
+		wantName   string
+		wantYear   int
+		wantLabel  string
+		wantTMDB   string
+		wantIMDb   string
+		conflict   int
+	}{
+		{
+			name:     "dedicated folder beats original-language release filename",
+			key:      "movies/High Tide (2024)/Mare.Alta.2024.REPACK.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP.mkv",
+			alone:    true,
+			wantName: "High Tide", wantYear: 2024,
+		},
+		{
+			name:     "dedicated folder preserves edition label from filename",
+			key:      "movies/High Tide (2024)/Mare.Alta.2024.Extended.1080p.mkv",
+			alone:    true,
+			wantName: "High Tide", wantYear: 2024, wantLabel: "Extended",
+		},
+		{
+			name:     "dedicated folder merges file and folder ids",
+			key:      "movies/High Tide (2024) {tmdb-77}/Mare.Alta.2024.{imdb-tt0000077}.mkv",
+			alone:    true,
+			wantName: "High Tide", wantYear: 2024, wantTMDB: "77", wantIMDb: "tt0000077",
+		},
+		{
+			name:     "dedicated folder detects conflicting tmdb ids",
+			key:      "movies/High Tide (2024) {tmdb-77}/Mare.Alta.2024.{tmdb-88}.mkv",
+			alone:    true,
+			wantName: "High Tide", wantYear: 2024, conflict: 2,
+		},
+		{
+			name:     "multi-film folder keeps filename title",
+			key:      "movies/High Tide (2024)/Mare.Alta.2024.1080p.mkv",
+			alone:    false,
+			wantName: "Mare Alta", wantYear: 2024,
+		},
+		{
+			name:       "folder that already named file keeps naming it when another is added",
+			key:        "movies/High Tide (2024)/Mare.Alta.2024.1080p.mkv",
+			alone:      false,
+			readBefore: []string{nameKey(kindFilm, "High Tide", 2024, "")},
+			wantName:   "High Tide", wantYear: 2024,
+		},
+		{
+			name:     "mismatched file year keeps filename title",
+			key:      "movies/High Tide (2024)/Mare.Alta.2021.1080p.mkv",
+			alone:    true,
+			wantName: "Mare Alta", wantYear: 2021,
+		},
+		{
+			name:     "flat folder without year keeps filename title",
+			key:      "movies/Mare.Alta.2024.1080p.mkv",
+			alone:    true,
+			wantName: "Mare Alta", wantYear: 2024,
+		},
+		{
+			name:     "disc folder keeps disc name",
+			key:      "movies/High Tide (2024)",
+			alone:    true,
+			disc:     true,
+			wantName: "High Tide", wantYear: 2024,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reason := readVideo(video{Key: tc.key, Disc: tc.disc}, tc.alone, tc.readBefore)
+			if reason != "" {
+				t.Fatalf("readVideo(%q) unexpected reason %q", tc.key, reason)
+			}
+			if got.Name != tc.wantName || got.Year != tc.wantYear || got.Label != tc.wantLabel ||
+				got.TMDB != tc.wantTMDB || got.IMDb != tc.wantIMDb || len(got.ConflictTMDB) != tc.conflict {
+				t.Errorf("readVideo(%q) = %+v, want name=%q year=%d label=%q tmdb=%q imdb=%q conflict=%d",
+					tc.key, got, tc.wantName, tc.wantYear, tc.wantLabel, tc.wantTMDB, tc.wantIMDb, tc.conflict)
+			}
+		})
+	}
+}
+
+func TestLanguageAndUnmatchedFingerprints(t *testing.T) {
+	year := 2024
+	legacy := queryFingerprint(kindFilm, "Mare Alta", &year, "", nil, nil, nil, "", "")
+	defaultMatched := queryFingerprintForLanguage(kindFilm, "Mare Alta", &year, "", nil, nil, nil, "", "", "en-US")
+	if defaultMatched != legacy {
+		t.Errorf("default matched fingerprint changed: got %s, want %s", defaultMatched, legacy)
+	}
+	ptMatched := queryFingerprintForLanguage(kindFilm, "Mare Alta", &year, "", nil, nil, nil, "", "", "pt-BR")
+	if ptMatched == defaultMatched {
+		t.Errorf("non-default language matched fingerprint collided with default")
+	}
+	defaultUnmatched := unmatchedQueryFingerprint(kindFilm, "Mare Alta", &year, "", nil, nil, nil, "", "", "en-US")
+	if defaultUnmatched == legacy {
+		t.Errorf("unmatched fingerprint must differ from legacy hash so upgrade re-checks unmatched rows")
+	}
+	ptUnmatched := unmatchedQueryFingerprint(kindFilm, "Mare Alta", &year, "", nil, nil, nil, "", "", "pt-BR")
+	if ptUnmatched == defaultUnmatched || ptUnmatched == ptMatched {
+		t.Errorf("unmatched fingerprint for pt-BR collided with default or matched hash")
 	}
 }

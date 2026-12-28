@@ -109,6 +109,7 @@ func runAPI(args []string) {
 		Made:         made,
 		MadeLocation: madeLocation,
 		Key:          config.TMDBKey(),
+		Language:     cfg.EffectiveMetadataLanguage(),
 		SealKey:      sealKey,
 		Log:          slog.Default(),
 	}

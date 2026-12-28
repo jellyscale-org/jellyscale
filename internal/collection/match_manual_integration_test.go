@@ -596,10 +596,10 @@ func TestWorkerRaceGuardsAndWriteTitleLocking(t *testing.T) {
 	}
 	staleFilmGuard := matchGuard{lockItemID: filmID, expectedRevision: 0, expectChosen: false}
 	oldID := int64(111)
-	if err := enricher.persistResultWithNotice(ctx, filmID, &oldID, Facts{}, nil, "old-fp", "", nil, staleFilmGuard); err != nil {
+	if err := enricher.persistResultWithNotice(ctx, filmID, &oldID, Facts{}, nil, "old-fp", "", nil, staleFilmGuard, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := enricher.saveNoMatchWithReason(ctx, filmID, "old-fp", now, "", nil, staleFilmGuard); err != nil {
+	if err := enricher.saveNoMatchWithReason(ctx, filmID, "old-fp", now, "", nil, staleFilmGuard, true); err != nil {
 		t.Fatal(err)
 	}
 	oldPic := makeStill(makeSyntheticContent("x"), ".png", 10, 10).under("posters", filmID)
@@ -617,7 +617,7 @@ func TestWorkerRaceGuardsAndWriteTitleLocking(t *testing.T) {
 	}
 	staleShowGuard := matchGuard{lockItemID: showID, expectedRevision: 0, expectChosen: false}
 	oldEpDesc := "OLD show episode 1"
-	if err := enricher.persistResultWithNotice(ctx, epID, &oldID, Facts{Description: &oldEpDesc}, nil, "old-ep-fp", "", nil, staleShowGuard); err != nil {
+	if err := enricher.persistResultWithNotice(ctx, epID, &oldID, Facts{Description: &oldEpDesc}, nil, "old-ep-fp", "", nil, staleShowGuard, false); err != nil {
 		t.Fatal(err)
 	}
 	var epDesc string

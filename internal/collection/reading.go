@@ -147,11 +147,21 @@ func readVideo(found video, alone bool, readBefore []string) (read reading, reas
 		return reading{}, "its name gives no episode number"
 	}
 	own := parseName(stem)
-	if own.Year != 0 || folder == "" {
+	if folder == "" {
+		return readFilm(own), ""
+	}
+	named := parseName(baseOf(folder))
+	// A film sitting alone in its own named film folder takes the folder's
+	// clean title when the file has no year or the same year, so a release-tagged
+	// or original-language filename does not override it. Once the folder has
+	// named a file it goes on naming it, whatever is added beside it: what a
+	// file reads must not turn on its neighbours.
+	if named.Name == "" || named.Year == 0 || (own.Year != 0 && own.Year != named.Year) {
 		return mergeFolderIDs(readFilm(own), folder), ""
 	}
-	// A film alone in its own folder may be named by the folder.
-	named := parseName(baseOf(folder))
+	if named.Label == "" && own.Label != "" {
+		named.Label = own.Label
+	}
 	var conflictTMDB, conflictIMDb []string
 	if own.TMDB != "" && named.TMDB != "" && own.TMDB != named.TMDB {
 		conflictTMDB = []string{own.TMDB, named.TMDB}
@@ -168,9 +178,7 @@ func readVideo(found video, alone bool, readBefore []string) (read reading, reas
 	byFolder := readFilm(named)
 	byFolder.ConflictTMDB = conflictTMDB
 	byFolder.ConflictIMDb = conflictIMDb
-	// Once the folder has named a file it goes on naming it, whatever is added
-	// beside it: what a file reads must not turn on its neighbours.
-	if named.Year == 0 || !alone && !slices.Contains(readBefore, byFolder.key()) {
+	if !alone && !slices.Contains(readBefore, byFolder.key()) {
 		return mergeFolderIDs(readFilm(own), folder), ""
 	}
 	return mergeFolderIDs(byFolder, folderOf(folder)), ""
