@@ -99,18 +99,7 @@ func logDeferred(location, key, reason string) {
 // to a paced scheduled catch-up scan, and didWork=true when it made forward
 // progress.
 func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan bool, err error) {
-	disagree, err := scanner.checkDisagree(ctx)
-	if err != nil {
-		return false, false, err
-	}
-	if disagree {
-		slog.Warn("deferring scan hints: running workers declare different films locations")
-		return false, false, nil
-	}
-
 	limit := scanner.maxTargetedBatch()
-	// Check overLimit / reconcile before leasing so scheduled mode paces one
-	// catch-up scan without touching individual folders.
 	var running bool
 	if err := scanner.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scans WHERE state = 'running')").Scan(&running); err != nil {
 		return false, false, err
@@ -118,6 +107,28 @@ func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan 
 	if running {
 		return false, false, nil
 	}
+	var anyDue bool
+	if err := scanner.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scan_hints WHERE settle_after <= clock_timestamp())`).Scan(&anyDue); err != nil {
+		return false, false, err
+	}
+	if !anyDue {
+		return false, false, nil
+	}
+
+	// Check worker location agreement only when hints are actually due, and
+	// throttle the warning to blockedEvery so rolling upgrades stay quiet.
+	disagree, err := scanner.checkDisagree(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if disagree {
+		if time.Since(scanner.saidHintsBlocked) >= blockedEvery {
+			scanner.saidHintsBlocked = time.Now()
+			slog.Warn("deferring scan hints: running workers declare different films locations")
+		}
+		return false, false, nil
+	}
+
 	var hasReconcile bool
 	if err := scanner.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scan_hints WHERE kind = 'reconcile' AND settle_after <= clock_timestamp())`).Scan(&hasReconcile); err != nil {
 		return false, false, err
@@ -125,11 +136,20 @@ func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan 
 	if hasReconcile {
 		if scanner.Interval > 0 {
 			queued, _, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
-			return queued, queued, err
+			if err != nil {
+				return false, false, err
+			}
+			if queued {
+				return true, true, nil
+			}
+			// Paced or already waiting: fall through to drain due folder hints
+			// instead of stalling targeted discovery behind the reconcile hint.
+		} else {
+			slog.Warn("ignoring reconcile hint because scheduled scans are disabled; request a manual scan if full reconciliation is needed")
+			if _, err := scanner.Pool.Exec(ctx, "DELETE FROM scan_hints WHERE kind = 'reconcile' AND settle_after <= clock_timestamp()"); err != nil {
+				return false, false, err
+			}
 		}
-		slog.Warn("ignoring reconcile hint because scheduled scans are disabled; request a manual scan if full reconciliation is needed")
-		_, err := scanner.Pool.Exec(ctx, "DELETE FROM scan_hints WHERE kind = 'reconcile' AND settle_after <= clock_timestamp()")
-		return err == nil, false, err
 	}
 	if scanner.Interval > 0 {
 		var dueCount int
@@ -140,7 +160,13 @@ func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan 
 		}
 		if dueCount > limit {
 			queued, _, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
-			return queued, queued, err
+			if err != nil {
+				return false, false, err
+			}
+			if queued {
+				return true, true, nil
+			}
+			// Paced or already waiting: fall through to drain a bounded batch.
 		}
 	}
 
@@ -487,10 +513,11 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 
 	// Check whether any episode in a season folder of an unknown show might
 	// belong to a renamed show whose other season holds moved files.
-	showDirMoved, err := scanner.checkMovedSiblingSeasons(ctx, h.location, folder, files, found.files, existingByPlace)
+	showDirMoved, siblingTransient, err := scanner.checkMovedSiblingSeasons(ctx, h.location, folder, files, found.files, existingByPlace)
 	if err != nil {
 		return false, false, err
 	}
+	transientErr = transientErr || siblingTransient
 
 	// Pre-check existing posters/wide pictures outside this folder so targeted
 	// inspection never flaps pictures between two locations.
@@ -542,11 +569,11 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 		if err != nil {
 			return err
 		}
-		if curLastSeen.After(h.lastSeenAt) || (curWorker != "" && curWorker != scanner.Worker) {
+		if curLastSeen.After(h.lastSeenAt) || curWorker != scanner.Worker {
 			return errHintSuperseded
 		}
 
-		woke, wrote, err := scanner.applyTargetedTx(ctx, tx, h, folder, found, identities, missingOnDisk, showDirMoved, existingPics, wideSizes)
+		woke, wrote, err := scanner.applyTargetedTx(ctx, tx, h, folder, found, identities, missingOnDisk, showDirMoved, existingPics, wideSizes, transientErr)
 		if err != nil {
 			return err
 		}
@@ -589,9 +616,11 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 // checkMovedSiblingSeasons handles a new-season import inside a renamed show
 // folder (e.g. "Shows/Renamed/Season 02/...") where the moved episode lives in
 // a sibling season folder ("Shows/Renamed/Season 01/..."). It lists the show
-// folder only when a brand-new show name sits below a season subfolder.
-func (scanner *Scanner) checkMovedSiblingSeasons(ctx context.Context, location, folder string, files store.Store, foundFiles []*foundFile, existingByPlace map[place]row) (map[string]bool, error) {
+// folder only when a brand-new show name sits below a season subfolder, and
+// fails closed on any storage error so no duplicate show is created.
+func (scanner *Scanner) checkMovedSiblingSeasons(ctx context.Context, location, folder string, files store.Store, foundFiles []*foundFile, existingByPlace map[place]row) (map[string]bool, bool, error) {
 	movedDirs := map[string]bool{}
+	transient := false
 	var checkDirs []string
 	seenDir := map[string]bool{}
 	for _, f := range foundFiles {
@@ -606,13 +635,11 @@ func (scanner *Scanner) checkMovedSiblingSeasons(ctx context.Context, location, 
 			continue
 		}
 		seenDir[showDir] = true
-		// Only inspect the parent show directory if no show with this name is
-		// already in the catalogue.
 		var hasShow bool
 		if err := scanner.Pool.QueryRow(ctx, `SELECT EXISTS (
 			SELECT 1 FROM items WHERE kind = 'show' AND merged_into IS NULL AND name_key = $1
 		)`, showKey(f.read.Show.Name, f.read.Show.Year)).Scan(&hasShow); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !hasShow {
 			checkDirs = append(checkDirs, showDir)
@@ -622,8 +649,12 @@ func (scanner *Scanner) checkMovedSiblingSeasons(ctx context.Context, location, 
 		objs, _, err := files.List(ctx, showDir)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, false, ctx.Err()
 			}
+			slog.Warn("listing sibling show folder failed; deferring new show creation with backoff",
+				"location", location, "folder", showDir, "error", faultWords(err))
+			movedDirs[showDir] = true
+			transient = true
 			continue
 		}
 		var vids []video
@@ -640,12 +671,28 @@ func (scanner *Scanner) checkMovedSiblingSeasons(ctx context.Context, location, 
 			continue
 		}
 		var ids []string
+		failedIdentity := false
 		for _, v := range vids {
 			id, err := contentIdentity(ctx, files, v)
-			if err != nil || id == "" {
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, false, ctx.Err()
+				}
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				slog.Warn("reading sibling season file identity failed; deferring new show creation with backoff",
+					"location", location, "key", v.Key, "error", faultWords(err))
+				failedIdentity = true
 				continue
 			}
-			ids = append(ids, id)
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if failedIdentity {
+			movedDirs[showDir] = true
+			transient = true
 		}
 		if len(ids) == 0 {
 			continue
@@ -654,13 +701,13 @@ func (scanner *Scanner) checkMovedSiblingSeasons(ctx context.Context, location, 
 		if err := scanner.Pool.QueryRow(ctx, `SELECT EXISTS (
 			SELECT 1 FROM media_sources WHERE content_identity <> '' AND content_identity = ANY($1::text[])
 		)`, ids).Scan(&matchesExisting); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if matchesExisting {
 			movedDirs[showDir] = true
 		}
 	}
-	return movedDirs, nil
+	return movedDirs, transient, nil
 }
 
 func (scanner *Scanner) statExistingPictures(ctx context.Context, location, folder string, foundFiles []*foundFile, images map[string]store.Object) (map[string]pictureStatus, error) {
@@ -847,7 +894,7 @@ func (scanner *Scanner) measureWideImages(ctx context.Context, files store.Store
 
 func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRow, folder string, found *listing,
 	identities []string, missingOnDisk map[string]bool, showDirMoved map[string]bool,
-	existingPics map[string]pictureStatus, wideSizes map[string]measuredWide) (wakeRead bool, wrote bool, err error) {
+	existingPics map[string]pictureStatus, wideSizes map[string]measuredWide, transientErr bool) (wakeRead bool, wrote bool, err error) {
 	var started time.Time
 	if scanner.Now != nil {
 		started = scanner.Now()
@@ -975,6 +1022,14 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 				wakeRead = true
 			}
 			wrote = true
+			continue
+		}
+
+		// If any file in this pass hit a transient read/stat fault, do not
+		// create new film or show titles because the unreadable file may be a
+		// moved or renamed title in the same folder.
+		if transientErr {
+			logDeferred(file.Location, file.Key, "another file in this folder hit a transient read error")
 			continue
 		}
 

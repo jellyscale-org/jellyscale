@@ -158,7 +158,7 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 		key := hintKey{h.Location, folder, kind}
 		if prev, exists := merged[key]; exists {
 			if kind == HintFolder {
-				prev.NeedsStability = prev.NeedsStability && h.NeedsStability
+				prev.NeedsStability = prev.NeedsStability || h.NeedsStability
 			}
 			merged[key] = prev
 			continue
@@ -190,17 +190,18 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 		stabilities[i] = h.NeedsStability
 	}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		// On a non-stability hint arriving while stability checks are in flight,
-		// keep observed so per-file pending checks survive a sibling's close
-		// event, and reset settle_after to excluded.settle_after without
-		// clamping into the past via first_seen_at + 30s.
+		// Preserve needs_stability with OR so a sibling close event never clears
+		// stability checking for a still-copying file before its first
+		// observation. Keep observed so per-file pending checks also survive,
+		// and reset settle_after to excluded.settle_after without clamping into
+		// the past via first_seen_at + 30s.
 		_, err := tx.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind, needs_stability, first_seen_at, last_seen_at, settle_after)
 			SELECT loc, fld, knd, stab, clock_timestamp(), clock_timestamp(), clock_timestamp() + make_interval(secs => $5)
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::bool[]) AS incoming(loc, fld, knd, stab)
 			ON CONFLICT (location, folder, kind) DO UPDATE SET
 				needs_stability = CASE
 					WHEN scan_hints.kind = 'reconcile' THEN false
-					ELSE scan_hints.needs_stability AND excluded.needs_stability
+					ELSE scan_hints.needs_stability OR excluded.needs_stability
 				END,
 				attempts = CASE
 					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability THEN 0
@@ -255,14 +256,16 @@ func clearHandledHints(ctx context.Context, tx pgx.Tx, scanID int64, found *list
 			return err
 		}
 		if c.kind == HintReconcile {
-			if len(found.untouched[c.location]) > 0 || len(unreadFolders[c.location]) > 0 {
+			// Ignore permanent symlink skips so a location with symlinks does not
+			// keep a reconcile hint alive forever.
+			if len(found.unreadable[c.location]) > 0 || len(unreadFolders[c.location]) > 0 {
 				continue
 			}
 			toDelete = append(toDelete, c)
 			continue
 		}
 		blocked := false
-		for _, skip := range found.untouched[c.location] {
+		for _, skip := range found.unreadable[c.location] {
 			if c.folder == skip || (c.folder != "" && (within(c.folder, skip) || within(skip, c.folder))) || skip == "" {
 				blocked = true
 				break

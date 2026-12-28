@@ -155,6 +155,24 @@ func TestTargetedStaleHintWorkerAbortsWithoutWriting(t *testing.T) {
 	if len(claimed) != 0 {
 		t.Fatalf("expected leased hint skipped, claimed %d", len(claimed))
 	}
+
+	// Verify an empty curWorker (lease expired/cleared) also causes abort without writing.
+	if _, err := pool.Exec(ctx, "UPDATE scan_hints SET worker = NULL, lease_expires_at = NULL, last_seen_at = clock_timestamp() - interval '1 second', settle_after = clock_timestamp() - interval '1 second'"); err != nil {
+		t.Fatal(err)
+	}
+	cleared := false
+	st.onList = func(f string) {
+		if f == folder && !cleared {
+			cleared = true
+			_, _ = pool.Exec(ctx, "UPDATE scan_hints SET worker = NULL, lease_expires_at = NULL WHERE location = 'films' AND folder = $1", folder)
+		}
+	}
+	if _, _, err := scanner.runHints(ctx); err != nil {
+		t.Fatalf("runHints returned unexpected error on cleared lease: %v", err)
+	}
+	if n := servertest.CountRows(t, d.Name, "SELECT count(*) FROM media_sources"); n != 0 {
+		t.Fatalf("lease-cleared worker wrote %d media_sources rows", n)
+	}
 }
 
 type byteReadCloser struct {

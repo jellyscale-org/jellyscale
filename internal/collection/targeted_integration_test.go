@@ -552,8 +552,8 @@ func TestTargetedStabilityDefersChangingFileAndCancelsEarly(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "SELECT attempts, needs_stability FROM scan_hints WHERE location = 'films' AND folder = $1", folder).Scan(&attemptsAfter, &needsStab); err != nil {
 		t.Fatal(err)
 	}
-	if attemptsAfter != 0 || needsStab {
-		t.Fatalf("non-stability hint did not cancel backoff: attempts=%d needs_stability=%v", attemptsAfter, needsStab)
+	if attemptsAfter != 0 || !needsStab {
+		t.Fatalf("non-stability hint should cancel backoff while keeping needs_stability=true: attempts=%d needs_stability=%v", attemptsAfter, needsStab)
 	}
 	advance(3 * time.Second)
 	settleNow(t, pool, "films", folder)
@@ -1292,5 +1292,175 @@ func TestTargetedFullScanPreservesHintsForUnansweredAndUnreadableAndNoPosterFlap
 	}
 	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints WHERE location = 'loc2' AND folder = 'Films/Twin Peak (2024)'"); n != 1 {
 		t.Fatalf("unanswered location hint should have been preserved, got %d", n)
+	}
+}
+
+func TestTargetedSiblingCloseBeforeFirstObservationKeepsStability(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  bool
+		second bool
+	}{
+		{"create then sibling close", true, false},
+		{"sibling close then create", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			deploy.migrate()
+			scanner, pool, _ := openCountingScanner(t, deploy, 0)
+			var fakeNowMu sync.Mutex
+			fakeNow := time.Now().UTC()
+			scanner.Now = func() time.Time {
+				fakeNowMu.Lock()
+				defer fakeNowMu.Unlock()
+				return fakeNow
+			}
+			scanner.MinStabilityInterval = 2 * time.Second
+
+			folder := "Shows/Birch Line/Season 01"
+			deploy.put("films", folder+"/Birch Line S01E01.mkv", nonBlankBytes(1, 4096))
+			deploy.put("films", folder+"/Birch Line S01E02.mkv", nonBlankBytes(2, 2048))
+
+			if err := collection.AddHint(context.Background(), pool, collection.Hint{
+				Location: "films", Folder: folder, NeedsStability: tc.first,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := collection.AddHint(context.Background(), pool, collection.Hint{
+				Location: "films", Folder: folder, NeedsStability: tc.second,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			settleNow(t, pool, "films", folder)
+			runScannerUntil(t, scanner, func() bool {
+				return servertest.CountRows(t, deploy.db.Name, "SELECT attempts FROM scan_hints WHERE folder = $1", folder) >= 1
+			})
+			if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE store_key LIKE '%S01E02%'"); n != 0 {
+				t.Fatalf("copying E02 committed on first sight in case %q: %d rows", tc.name, n)
+			}
+		})
+	}
+}
+
+func TestTargetedReconcileWithSymlinkAndPacingStillDrainsFolderHints(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.migrate()
+	scanner, pool, counters := openCountingScanner(t, deploy, time.Hour)
+
+	// Record a recently stopped scan so the reconcile hint cannot enqueue an
+	// immediate catch-up scan; folder hints must still drain instead of stalling.
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO scans (trigger, state, started_at, ended_at, cause, changed)
+		 VALUES ('scheduled', 'stopped', clock_timestamp() - interval '2 seconds', clock_timestamp() - interval '1 second', 'failed', false)`); err != nil {
+		t.Fatal(err)
+	}
+	deploy.put("films", "Films/Frost Owl (2024)/Frost Owl (2024).mkv", nonBlankBytes(51, 4096))
+	if err := collection.AddHints(context.Background(), pool, []collection.Hint{
+		{Location: "films", Kind: collection.HintReconcile},
+		{Location: "films", Folder: "Films/Frost Owl (2024)"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settleAllNow(t, pool)
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints WHERE kind = 'folder' AND folder = 'Films/Frost Owl (2024)'") == 0
+	})
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE store_key = 'Films/Frost Owl (2024)/Frost Owl (2024).mkv'"); n != 1 {
+		t.Fatalf("folder hint stalled behind paced reconcile hint: got %d rows", n)
+	}
+
+	// A full scan finishing on a location with a permanent symlink skip must
+	// clear the reconcile hint instead of keeping it alive forever.
+	counters["films"].listHook = func(folder string) ([]store.Object, []store.Skipped, error, bool) {
+		if folder == "" {
+			objs, skipped, err := counters["films"].Store.List(context.Background(), "")
+			skipped = append(skipped, store.Skipped{Key: "Films/Link", Kind: "link"})
+			return objs, skipped, err, true
+		}
+		return nil, nil, nil, false
+	}
+	if _, err := pool.Exec(context.Background(), "UPDATE scan_hints SET last_seen_at = clock_timestamp() - interval '5 seconds' WHERE kind = 'reconcile'"); err != nil {
+		t.Fatal(err)
+	}
+	runFullRequest(t, deploy, scanner)
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints WHERE kind = 'reconcile'"); n != 0 {
+		t.Fatalf("permanent symlink kept reconcile hint alive after full scan: got %d", n)
+	}
+}
+
+func TestTargetedTransientReadErrorBlocksNewTitlesAndSiblingSeasonFailsClosed(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.migrate()
+	scanner, pool, counters := openCountingScanner(t, deploy, 0)
+	cs := counters["films"]
+
+	origFilm := nonBlankBytes(61, 4096)
+	origEp := nonBlankBytes(62, 4096)
+	deploy.put("films", "Films/Quiet Brook (2022)/Quiet Brook (2022).mkv", origFilm)
+	deploy.put("films", "Shows/Stone Gate/Season 01/Stone Gate S01E01.mkv", origEp)
+	runFullRequest(t, deploy, scanner)
+
+	// 1. Folder rename + better copy where reading the moved file fails once transiently.
+	deploy.remove("films", "Films/Quiet Brook (2022)/Quiet Brook (2022).mkv")
+	deploy.put("films", "Films/Quiet Brook 4K (2022)/Quiet Brook (2022).mkv", origFilm)
+	deploy.put("films", "Films/Quiet Brook 4K (2022)/Better Film (2024).mkv", nonBlankBytes(63, 4096))
+
+	var failOnceMu sync.Mutex
+	failedMoved := false
+	cs.statHook = func(key string) (store.Object, error, bool) {
+		failOnceMu.Lock()
+		defer failOnceMu.Unlock()
+		if key == "Films/Quiet Brook 4K (2022)/Quiet Brook (2022).mkv" && !failedMoved {
+			failedMoved = true
+			return store.Object{}, store.ErrTimeout, true
+		}
+		return store.Object{}, nil, false
+	}
+	if err := collection.AddHint(context.Background(), pool, collection.Hint{
+		Location: "films", Folder: "Films/Quiet Brook 4K (2022)",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settleNow(t, pool, "films", "Films/Quiet Brook 4K (2022)")
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT attempts FROM scan_hints WHERE folder = 'Films/Quiet Brook 4K (2022)'") >= 1
+	})
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM items WHERE kind = 'film'"); n != 1 {
+		t.Fatalf("transient read error on moved file allowed duplicate film creation: got %d films, want 1", n)
+	}
+	// Retry once readable: moved file is detected and new file defers cleanly.
+	settleNow(t, pool, "films", "Films/Quiet Brook 4K (2022)")
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints WHERE folder = 'Films/Quiet Brook 4K (2022)'") == 0
+	})
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM items WHERE kind = 'film'"); n != 1 {
+		t.Fatalf("retry after transient error created duplicate film: got %d films, want 1", n)
+	}
+
+	// 2. Transient List error in checkMovedSiblingSeasons fails closed (no new show, hint kept).
+	deploy.remove("films", "Shows/Stone Gate/Season 01/Stone Gate S01E01.mkv")
+	deploy.put("films", "Shows/Stone Gate Renamed/Season 01/Stone Gate Renamed S01E01.mkv", origEp)
+	deploy.put("films", "Shows/Stone Gate Renamed/Season 02/Stone Gate Renamed S02E01.mkv", nonBlankBytes(64, 4096))
+	cs.listHook = func(folder string) ([]store.Object, []store.Skipped, error, bool) {
+		if folder == "Shows/Stone Gate Renamed" {
+			return nil, nil, store.ErrTimeout, true
+		}
+		return nil, nil, nil, false
+	}
+	if err := collection.AddHint(context.Background(), pool, collection.Hint{
+		Location: "films", Folder: "Shows/Stone Gate Renamed/Season 02",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settleNow(t, pool, "films", "Shows/Stone Gate Renamed/Season 02")
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT attempts FROM scan_hints WHERE folder = 'Shows/Stone Gate Renamed/Season 02'") >= 1
+	})
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM items WHERE kind = 'show'"); n != 1 {
+		t.Fatalf("transient sibling-season list error failed open and created duplicate show: got %d shows, want 1", n)
 	}
 }

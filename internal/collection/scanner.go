@@ -53,6 +53,8 @@ type Scanner struct {
 	// sets the threshold above which scheduled scans promote to a catch-up scan.
 	// Zero uses defaultMaxTargetedBatch (100).
 	MaxTargetedBatch int
+
+	saidHintsBlocked time.Time
 }
 
 func (scanner *Scanner) say(line string) { fmt.Fprintln(scanner.Out, line) }
