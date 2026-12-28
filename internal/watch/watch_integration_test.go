@@ -699,7 +699,7 @@ func TestEndToEndNestedSubfolderOpenMarkersScopedProperly(t *testing.T) {
 		return present && fin == "targeted"
 	})
 
-	// (ii) Open Show/Season 01/E01.mkv, then close Show/poster.png ->
+	// (ii) Open Show/Season 01/E02.mkv, then close Show/poster.png ->
 	// recursive inspection of Show must honor Season 01's open video marker.
 	seedEpKey := seasonDir + "/Pine Glass - S01E01.mkv"
 	if err := os.WriteFile(filepath.Join(rig.root, seedEpKey), nonBlankBytes(83, 4096), 0o644); err != nil {
@@ -736,6 +736,181 @@ func TestEndToEndNestedSubfolderOpenMarkersScopedProperly(t *testing.T) {
 	}
 	waitForCondition(t, 15*time.Second, "open Show/Season 01/E02.mkv discovered after close", func() bool {
 		present, fin := sourcePresent(ctx, rig.pool, openEpKey)
+		return present && fin == "targeted"
+	})
+}
+
+func TestEndToEndAncestorAndDescendantOpenMarkers(t *testing.T) {
+	showADir := "Shows/Alder Tide (2024)"
+	seasonADir := showADir + "/Season 01"
+	showBDir := "Shows/Brine Loom (2024)"
+	seasonBDir := showBDir + "/Season 01"
+	filmDir := "Films/Moss Lantern (2024)"
+	extrasDir := filmDir + "/Extras"
+	rig := startWatchRig(t, 15*time.Minute, false, showADir, seasonADir, showBDir, seasonBDir, filmDir, extrasDir)
+	ctx := context.Background()
+
+	// Seed both shows so poster.png attaches to existing show rows.
+	seedA := seasonADir + "/Alder Tide - S01E01.mkv"
+	seedB := seasonBDir + "/Brine Loom - S01E01.mkv"
+	if err := os.WriteFile(filepath.Join(rig.root, seedA), nonBlankBytes(91, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.root, seedB), nonBlankBytes(92, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "seed episodes discovered", func() bool {
+		pA, _ := sourcePresent(ctx, rig.pool, seedA)
+		pB, _ := sourcePresent(ctx, rig.pool, seedB)
+		return pA && pB
+	})
+
+	// Case 1: Show/poster.png closes (queues hint on Show), then
+	// Show/Season 01/E02.mkv opens 0.7s later (after 500ms flush, before 1.5s
+	// settle) -> ancestor-row MarkOpenFiles keeps E02 unlisted until closed.
+	if err := os.WriteFile(filepath.Join(rig.root, showADir, "poster.png"), testPosterPNG(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showA poster hint queued", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = $1 AND kind = 'folder'`, showADir).Scan(&n)
+		return n == 1
+	})
+	openAKey := seasonADir + "/Alder Tide - S01E02.mkv"
+	openAFile, err := os.Create(filepath.Join(rig.root, openAKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openAFile.Write(nonBlankBytes(93, 4096)); err != nil {
+		_ = openAFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showA poster attached", func() bool {
+		var pic string
+		_ = rig.pool.QueryRow(ctx, `SELECT COALESCE(picture_key, '') FROM items WHERE kind = 'show' AND name = 'Alder Tide'`).Scan(&pic)
+		return pic == showADir+"/poster.png"
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, openAKey); present {
+		_ = openAFile.Close()
+		t.Fatal("open Show/Season 01/E02.mkv opened after Show/poster.png was listed before closing")
+	}
+	if err := openAFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showA E02 discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, openAKey)
+		return present && fin == "targeted"
+	})
+
+	// Case 2: Show/poster.png closes, then Show/Season 01/E01.en.srt closes,
+	// then Show/Season 01/E02.mkv opens -> E02 stays unlisted until closed
+	// across both parent and descendant hint rows.
+	if err := os.WriteFile(filepath.Join(rig.root, showBDir, "poster.png"), testPosterPNG(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showB poster hint queued", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = $1 AND kind = 'folder'`, showBDir).Scan(&n)
+		return n == 1
+	})
+	srtB := seasonBDir + "/Brine Loom - S01E01.en.srt"
+	if err := os.WriteFile(filepath.Join(rig.root, srtB), []byte("1\n00:00:00,000 --> 00:00:01,000\nhello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showB Season 01 hint queued", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = $1 AND kind = 'folder'`, seasonBDir).Scan(&n)
+		return n == 1
+	})
+	openBKey := seasonBDir + "/Brine Loom - S01E02.mkv"
+	openBFile, err := os.Create(filepath.Join(rig.root, openBKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openBFile.Write(nonBlankBytes(94, 4096)); err != nil {
+		_ = openBFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showB poster and subtitle processed", func() bool {
+		var pic string
+		var subs int
+		_ = rig.pool.QueryRow(ctx, `SELECT COALESCE(picture_key, '') FROM items WHERE kind = 'show' AND name = 'Brine Loom'`).Scan(&pic)
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM side_files s JOIN media_sources m ON m.id = s.media_source_id WHERE m.store_key = $1`, seedB).Scan(&subs)
+		return pic == showBDir+"/poster.png" && subs == 1
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, openBKey); present {
+		_ = openBFile.Close()
+		t.Fatal("open Show/Season 01/E02.mkv was listed after Show/poster.png and E01.en.srt closed")
+	}
+	if err := openBFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "showB E02 discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, openBKey)
+		return present && fin == "targeted"
+	})
+
+	// Case 3: Film/Film.en.srt closes beside open Film/Film.mkv, then
+	// Film/Extras/Trailer.mkv opens -> Extras's open-marker update must not
+	// overwrite Film/Film.mkv's marker on the Film row.
+	filmKey := filmDir + "/Moss Lantern (2024).mkv"
+	filmFile, err := os.Create(filepath.Join(rig.root, filmKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filmFile.Write(nonBlankBytes(95, 4096)); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.root, filmDir, "Moss Lantern (2024).en.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nline\n"), 0o644); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "Film hint queued with Film.mkv open", func() bool {
+		var ok bool
+		_ = rig.pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM scan_hints
+			WHERE location = 'films' AND folder = $1 AND kind = 'folder'
+				AND COALESCE((observed->$2->>'open')::boolean, false) = true
+		)`, filmDir, filmKey).Scan(&ok)
+		return ok
+	})
+	trailerKey := extrasDir + "/Trailer.mkv"
+	trailerFile, err := os.Create(filepath.Join(rig.root, trailerKey))
+	if err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	if _, err := trailerFile.Write(nonBlankBytes(96, 4096)); err != nil {
+		_ = trailerFile.Close()
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "Extras trailer open marker written on Film row", func() bool {
+		var ok bool
+		_ = rig.pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM scan_hints
+			WHERE location = 'films' AND folder = $1 AND kind = 'folder'
+				AND COALESCE((observed->$2->>'open')::boolean, false) = true
+		)`, filmDir, trailerKey).Scan(&ok)
+		return ok
+	})
+	waitForCondition(t, 15*time.Second, "Film hint processed", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = $1 AND kind = 'folder'`, filmDir).Scan(&n)
+		return n == 0
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, filmKey); present {
+		_ = trailerFile.Close()
+		_ = filmFile.Close()
+		t.Fatal("open Film/Film.mkv was listed after Film/Extras/Trailer.mkv opened")
+	}
+	_ = trailerFile.Close()
+	if err := filmFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "Film/Film.mkv discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, filmKey)
 		return present && fin == "targeted"
 	})
 }

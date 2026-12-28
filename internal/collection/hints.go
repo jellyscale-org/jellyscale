@@ -142,10 +142,33 @@ func cleanRawHintFolder(folder string) (string, bool) {
 	return cleaned, true
 }
 
-// updateOpenMarkersTx replaces open-file markers on one scan_hints row ONLY
-// for entries whose direct parent directory equals rawFolder, leaving open
-// markers from sibling/parent/child directories and non-open entries intact.
-func updateOpenMarkersTx(ctx context.Context, tx pgx.Tx, location, normFolder, rawFolder string, openFiles []string, dbNow time.Time, bumpLastSeen bool) error {
+// openMarkerFolders returns normFolder, all of its non-empty ancestor folders,
+// and rawFolder if it differs, so open-file updates reach any existing parent
+// hint row whose recursive listing covers rawFolder without inserting rows.
+func openMarkerFolders(normFolder, rawFolder string) []string {
+	if normFolder == "" && rawFolder == "" {
+		return []string{""}
+	}
+	var folders []string
+	for cur := normFolder; cur != "" && cur != "."; {
+		folders = append(folders, cur)
+		parent := path.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if rawFolder != "" && !slices.Contains(folders, rawFolder) {
+		folders = append(folders, rawFolder)
+	}
+	return folders
+}
+
+// updateOpenMarkersTx replaces open-file markers on existing scan_hints rows
+// matching folders ONLY for entries whose direct parent directory equals
+// rawFolder, leaving open markers from sibling/parent/child directories and
+// non-open entries intact.
+func updateOpenMarkersTx(ctx context.Context, tx pgx.Tx, location string, folders []string, rawFolder string, openFiles []string, dbNow time.Time, bumpLastSeen bool) error {
 	openMap := make(map[string]observedFile, len(openFiles))
 	for _, name := range openFiles {
 		if name == "" {
@@ -166,8 +189,8 @@ func updateOpenMarkersTx(ctx context.Context, tx pgx.Tx, location, normFolder, r
 					OR (CASE WHEN strpos(k, '/') = 0 THEN '' ELSE regexp_replace(k, '/[^/]*$', '') END) <> $4
 			), '{}'::jsonb) || $5::jsonb,
 			last_seen_at = GREATEST(last_seen_at, $6)
-			WHERE location = $1 AND folder = $2 AND kind = $3`,
-			location, normFolder, HintFolder, rawFolder, encoded, dbNow)
+			WHERE location = $1 AND folder = ANY($2) AND kind = $3`,
+			location, folders, HintFolder, rawFolder, encoded, dbNow)
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE scan_hints
@@ -177,15 +200,16 @@ func updateOpenMarkersTx(ctx context.Context, tx pgx.Tx, location, normFolder, r
 			WHERE COALESCE((v->>'open')::boolean, false) = false
 				OR (CASE WHEN strpos(k, '/') = 0 THEN '' ELSE regexp_replace(k, '/[^/]*$', '') END) <> $4
 		), '{}'::jsonb) || $5::jsonb
-		WHERE location = $1 AND folder = $2 AND kind = $3`,
-		location, normFolder, HintFolder, rawFolder, encoded)
+		WHERE location = $1 AND folder = ANY($2) AND kind = $3`,
+		location, folders, HintFolder, rawFolder, encoded)
 	return err
 }
 
-// MarkOpenFiles updates open-file markers on an existing folder hint without
-// creating a new hint row (preserving zero hints for solo open copies) and
-// bumps last_seen_at so an in-flight targeted inspection supersedes cleanly
-// instead of committing a newly opened file.
+// MarkOpenFiles updates open-file markers on existing folder hints (the folder
+// itself and its non-empty ancestors) without creating a new hint row
+// (preserving zero hints for solo open copies), and bumps last_seen_at so an
+// in-flight targeted inspection supersedes cleanly instead of committing a
+// newly opened file.
 func MarkOpenFiles(ctx context.Context, pool *pgxpool.Pool, location, folder string, openFiles []string) error {
 	if pool == nil || location == "" || !utf8.ValidString(location) || len(location) > maxHintFolderBytes {
 		return nil
@@ -198,12 +222,13 @@ func MarkOpenFiles(ctx context.Context, pool *pgxpool.Pool, location, folder str
 	if !ok || len(normFolder) > maxHintFolderBytes {
 		return nil
 	}
+	folders := openMarkerFolders(normFolder, rawFolder)
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var dbNow time.Time
 		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbNow); err != nil {
 			return err
 		}
-		return updateOpenMarkersTx(ctx, tx, location, normFolder, rawFolder, openFiles, dbNow, true)
+		return updateOpenMarkersTx(ctx, tx, location, folders, rawFolder, openFiles, dbNow, true)
 	})
 }
 
@@ -367,7 +392,7 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 			}
 			slices.Sort(rawFolders)
 			for _, raw := range rawFolders {
-				if err := updateOpenMarkersTx(ctx, tx, key.location, key.folder, raw, scopes[raw], dbNow, false); err != nil {
+				if err := updateOpenMarkersTx(ctx, tx, key.location, openMarkerFolders(key.folder, raw), raw, scopes[raw], dbNow, false); err != nil {
 					return err
 				}
 			}
