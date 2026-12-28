@@ -104,7 +104,23 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	film := deploy.details(id)
 	versions := objects(t, film, "versions")
 	delete(film, "versions")
-	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":"`+poster+`","widePicture":null,"ready":true}`)
+	var wantLength any = "null"
+	for _, v := range versions {
+		if v["state"] == "ready" && v["lengthMs"] != nil {
+			wantLength = v["lengthMs"]
+			break
+		}
+	}
+	// StartLengths picks the HDR version first, then largest pixels.
+	for _, v := range versions {
+		if v["state"] == "ready" {
+			if pic, ok := v["picture"].(map[string]any); ok && pic["hdr"] != "sdr" && v["lengthMs"] != nil {
+				wantLength = v["lengthMs"]
+				break
+			}
+		}
+	}
+	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":"`+poster+`","widePicture":null,"watched":false,"ready":true,"positionMs":0,"lengthMs":`+asJSON(t, wantLength)+`}`)
 	if len(versions) != 2 {
 		t.Fatalf("%d versions, want the two whose files are there: %s", len(versions), asJSON(t, versions))
 	}

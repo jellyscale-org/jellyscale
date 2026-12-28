@@ -5,11 +5,13 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/place"
 )
 
 // ErrNotFound is an id that names no listed title.
@@ -27,6 +29,8 @@ type Details struct {
 type Film struct {
 	Entry
 	Ready      bool // A version was read.
+	PositionMs int64
+	LengthMs   *int64
 	Versions   []collection.Version
 	Enrichment collection.Enrichment
 }
@@ -34,8 +38,17 @@ type Film struct {
 // Show is a show with its listed seasons.
 type Show struct {
 	Entry
-	Seasons    []Season
-	Enrichment collection.Enrichment
+	Seasons         []Season
+	ContinueEpisode *ShowContinueEpisode
+	Enrichment      collection.Enrichment
+}
+
+// ShowContinueEpisode is the regular episode a person can carry on with for a
+// show, whether or not the show is in Continue watching.
+type ShowContinueEpisode struct {
+	Episode    Episode
+	PositionMs int64
+	LengthMs   *int64
 }
 
 // Season is a season with its listed episodes.
@@ -56,6 +69,7 @@ type Episode struct {
 	SeasonName   *string
 	ShowName     string
 	Ready        bool
+	Watched      *bool
 }
 
 // SeasonDetails are a season's own.
@@ -68,6 +82,8 @@ type SeasonDetails struct {
 type EpisodeDetails struct {
 	Episode
 	ShowID, SeasonID string
+	PositionMs       int64
+	LengthMs         *int64
 	Versions         []collection.Version
 	Enrichment       collection.Enrichment
 }
@@ -110,7 +126,7 @@ type title struct {
 }
 
 // Title is the details of the viewer's title with the id.
-func Title(ctx context.Context, pool *pgxpool.Pool, _ Viewer, id string) (Details, error) {
+func Title(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, id string) (Details, error) {
 	if !idShape.MatchString(id) {
 		return Details{}, ErrNotFound
 	}
@@ -135,20 +151,42 @@ func Title(ctx context.Context, pool *pgxpool.Pool, _ Viewer, id string) (Detail
 	}
 	switch found.kind {
 	case "show":
-		return showDetails(ctx, pool, found)
+		return showDetails(ctx, pool, viewer, found)
 	case "season":
-		return seasonDetails(ctx, pool, found)
+		return seasonDetails(ctx, pool, viewer, found)
 	case "episode":
-		return episodeDetails(ctx, pool, found)
+		return episodeDetails(ctx, pool, viewer, found)
 	}
-	return filmDetails(ctx, pool, found)
+	return filmDetails(ctx, pool, viewer, found)
 }
 
 func (found title) entry() Entry {
 	return Entry{ID: found.id, Name: found.name, Label: found.label, Year: found.year, Poster: found.poster.Digest(), Wide: found.wide}
 }
 
-func filmDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details, error) {
+func titleState(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string) (place.State, error) {
+	if viewer.ProfileID == "" {
+		return place.State{}, nil
+	}
+	states, err := place.States(ctx, pool, viewer.ProfileID, []string{titleID})
+	if err != nil {
+		return place.State{}, err
+	}
+	return states[strings.ToLower(titleID)], nil
+}
+
+func clampedPosition(ctx context.Context, pool *pgxpool.Pool, titleID string, pos int64) (int64, *int64, error) {
+	lengths, err := collection.StartLengths(ctx, pool, []string{titleID})
+	if err != nil {
+		return 0, nil, err
+	}
+	if length, known := lengths[titleID]; known {
+		return min(pos, length), &length, nil
+	}
+	return pos, nil, nil
+}
+
+func filmDetails(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, found title) (Details, error) {
 	versions, err := collection.Versions(ctx, pool, found.id)
 	if err != nil {
 		return Details{}, err
@@ -157,7 +195,22 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details,
 	if err != nil {
 		return Details{}, err
 	}
-	return Details{Film: &Film{Entry: found.entry(), Ready: anyRead(versions), Versions: versions,
+	entry := found.entry()
+	var pos int64
+	var length *int64
+	if viewer.ProfileID != "" {
+		state, err := titleState(ctx, pool, viewer, found.id)
+		if err != nil {
+			return Details{}, err
+		}
+		pos, length, err = clampedPosition(ctx, pool, found.id, state.PositionMs)
+		if err != nil {
+			return Details{}, err
+		}
+		watched := state.Watched
+		entry.Watched = &watched
+	}
+	return Details{Film: &Film{Entry: entry, Ready: anyRead(versions), PositionMs: pos, LengthMs: length, Versions: versions,
 		Enrichment: enrichment}}, nil
 }
 
@@ -165,7 +218,7 @@ func anyRead(versions []collection.Version) bool {
 	return slices.ContainsFunc(versions, func(version collection.Version) bool { return version.State == "read" })
 }
 
-func showDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details, error) {
+func showDetails(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, found title) (Details, error) {
 	rows, err := pool.Query(ctx, `SELECT id::text, season, NULLIF(name, '') FROM items
 		WHERE parent_id = $1::uuid AND kind = 'season' AND hidden_since IS NULL AND merged_into IS NULL
 		ORDER BY season = 0, season, id`, found.id)
@@ -180,19 +233,46 @@ func showDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details,
 	if err != nil {
 		return Details{}, err
 	}
-	if err := addEpisodes(ctx, pool, found.name, seasons); err != nil {
+	if err := addEpisodes(ctx, pool, viewer, found.name, seasons); err != nil {
 		return Details{}, err
+	}
+	var continueEpisode *ShowContinueEpisode
+	if viewer.ProfileID != "" {
+		cont, err := place.ShowContinueEpisode(ctx, pool, viewer.ProfileID, found.id)
+		if err != nil {
+			return Details{}, err
+		}
+		if cont != nil {
+			if ep, ok := findEpisode(seasons, cont.TitleID); ok {
+				pos, length, err := clampedPosition(ctx, pool, cont.TitleID, cont.PositionMs)
+				if err != nil {
+					return Details{}, err
+				}
+				continueEpisode = &ShowContinueEpisode{Episode: ep, PositionMs: pos, LengthMs: length}
+			}
+		}
 	}
 	enrichment, err := collection.EnrichmentOf(ctx, pool, found.id)
 	if err != nil {
 		return Details{}, err
 	}
-	return Details{Show: &Show{Entry: found.entry(), Seasons: seasons, Enrichment: enrichment}}, nil
+	return Details{Show: &Show{Entry: found.entry(), Seasons: seasons, ContinueEpisode: continueEpisode, Enrichment: enrichment}}, nil
+}
+
+func findEpisode(seasons []Season, id string) (Episode, bool) {
+	for _, season := range seasons {
+		for _, ep := range season.Episodes {
+			if ep.ID == id {
+				return ep, true
+			}
+		}
+	}
+	return Episode{}, false
 }
 
 // addEpisodes gives each season its listed episodes. All seasons are read at
-// once, and then which episodes are ready.
-func addEpisodes(ctx context.Context, pool *pgxpool.Pool, showName string, seasons []Season) error {
+// once, and then which episodes are ready and watched.
+func addEpisodes(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, showName string, seasons []Season) error {
 	var seasonIDs []string
 	places := map[string]int{}
 	for place, season := range seasons {
@@ -226,9 +306,20 @@ func addEpisodes(ctx context.Context, pool *pgxpool.Pool, showName string, seaso
 	if err != nil {
 		return err
 	}
+	var states map[string]place.State
+	if viewer.ProfileID != "" && len(episodeIDs) > 0 {
+		states, err = place.States(ctx, pool, viewer.ProfileID, episodeIDs)
+		if err != nil {
+			return err
+		}
+	}
 	for _, season := range seasons {
-		for place, episode := range season.Episodes {
-			season.Episodes[place].Ready = ready[episode.ID]
+		for index, episode := range season.Episodes {
+			season.Episodes[index].Ready = ready[episode.ID]
+			if states != nil {
+				watched := states[strings.ToLower(episode.ID)].Watched
+				season.Episodes[index].Watched = &watched
+			}
 		}
 	}
 	return nil
@@ -250,15 +341,15 @@ func nameOf(name string) *string {
 	return &name
 }
 
-func seasonDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details, error) {
+func seasonDetails(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, found title) (Details, error) {
 	seasons := []Season{{ID: found.id, Number: found.season, Name: nameOf(found.name)}}
-	if err := addEpisodes(ctx, pool, found.parentName, seasons); err != nil {
+	if err := addEpisodes(ctx, pool, viewer, found.parentName, seasons); err != nil {
 		return Details{}, err
 	}
 	return Details{Season: &SeasonDetails{Season: seasons[0], ShowID: found.parentID, ShowName: found.parentName}}, nil
 }
 
-func episodeDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details, error) {
+func episodeDetails(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, found title) (Details, error) {
 	versions, err := collection.Versions(ctx, pool, found.id)
 	if err != nil {
 		return Details{}, err
@@ -267,12 +358,27 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Detai
 	if err != nil {
 		return Details{}, err
 	}
+	var pos int64
+	var length *int64
+	var watched *bool
+	if viewer.ProfileID != "" {
+		state, err := titleState(ctx, pool, viewer, found.id)
+		if err != nil {
+			return Details{}, err
+		}
+		pos, length, err = clampedPosition(ctx, pool, found.id, state.PositionMs)
+		if err != nil {
+			return Details{}, err
+		}
+		w := state.Watched
+		watched = &w
+	}
 	return Details{Episode: &EpisodeDetails{
 		Episode: Episode{
 			ID: found.id, Number: found.number, LastNumber: lastNumber(found.number, found.last), Name: nameOf(found.name),
 			SeasonNumber: found.parentSeason, SeasonName: nameOf(found.parentName),
-			ShowName: found.grandparentName, Ready: anyRead(versions),
+			ShowName: found.grandparentName, Ready: anyRead(versions), Watched: watched,
 		},
-		ShowID: found.grandparentID, SeasonID: found.parentID, Versions: versions, Enrichment: enrichment,
+		ShowID: found.grandparentID, SeasonID: found.parentID, PositionMs: pos, LengthMs: length, Versions: versions, Enrichment: enrichment,
 	}}, nil
 }

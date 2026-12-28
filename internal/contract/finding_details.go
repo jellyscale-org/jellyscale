@@ -14,16 +14,25 @@ import (
 type filmDetails struct {
 	Kind string `json:"kind"`
 	film
-	Ready    bool            `json:"ready"`
-	Versions []versionAnswer `json:"versions"`
+	Ready      bool            `json:"ready"`
+	PositionMs int64           `json:"positionMs"`
+	LengthMs   *int64          `json:"lengthMs"`
+	Versions   []versionAnswer `json:"versions"`
 	factsAnswer
 }
 
 type showDetails struct {
 	Kind string `json:"kind"`
 	show
-	Seasons []seasonAnswer `json:"seasons"`
+	Seasons         []seasonAnswer      `json:"seasons"`
+	ContinueEpisode *showContinueAnswer `json:"continueEpisode"`
 	factsAnswer
+}
+
+type showContinueAnswer struct {
+	Episode    episodeAnswer `json:"episode"`
+	PositionMs int64         `json:"positionMs"`
+	LengthMs   *int64        `json:"lengthMs"`
 }
 
 type seasonAnswer struct {
@@ -51,14 +60,17 @@ type episodeAnswer struct {
 	SeasonName     *string `json:"seasonName"`
 	ShowName       string  `json:"showName"`
 	Ready          bool    `json:"ready"`
+	Watched        *bool   `json:"watched,omitempty"`
 }
 
 type episodeDetails struct {
 	Kind string `json:"kind"`
 	episodeAnswer
-	ShowID   string          `json:"showId"`
-	SeasonID string          `json:"seasonId"`
-	Versions []versionAnswer `json:"versions"`
+	ShowID     string          `json:"showId"`
+	SeasonID   string          `json:"seasonId"`
+	PositionMs int64           `json:"positionMs"`
+	LengthMs   *int64          `json:"lengthMs"`
+	Versions   []versionAnswer `json:"versions"`
 	factsAnswer
 }
 
@@ -166,20 +178,28 @@ func detailsAnswer(details finding.Details) any {
 		for index, season := range found.Seasons {
 			seasons[index] = seasonOf(season)
 		}
+		var cont *showContinueAnswer
+		if found.ContinueEpisode != nil {
+			cont = &showContinueAnswer{
+				Episode:    episodeOf(found.ContinueEpisode.Episode),
+				PositionMs: found.ContinueEpisode.PositionMs,
+				LengthMs:   found.ContinueEpisode.LengthMs,
+			}
+		}
 		return showDetails{Kind: "show", show: showOf(found.Entry), Seasons: seasons,
-			factsAnswer: showEnrichmentOf(found.Enrichment)}
+			ContinueEpisode: cont, factsAnswer: showEnrichmentOf(found.Enrichment)}
 	case details.Season != nil:
 		found := details.Season
 		return seasonDetails{Kind: "season", seasonAnswer: seasonOf(found.Season), ShowID: found.ShowID, ShowName: found.ShowName}
 	case details.Episode != nil:
 		found := details.Episode
 		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
-			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions),
+			SeasonID: found.SeasonID, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.Versions),
 			factsAnswer: enrichmentOf(found.ID, found.Enrichment, true)}
 	}
 	found := details.Film
 	return filmDetails{Kind: "film", film: filmOf(found.Entry),
-		Ready: found.Ready, Versions: versionsOf(found.Versions),
+		Ready: found.Ready, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.Versions),
 		factsAnswer: enrichmentOf(found.ID, found.Enrichment, false)}
 }
 
@@ -195,7 +215,7 @@ func seasonOf(season finding.Season) seasonAnswer {
 func episodeOf(episode finding.Episode) episodeAnswer {
 	return episodeAnswer{ID: episode.ID, Number: episode.Number, LastNumber: episode.LastNumber, Name: episode.Name,
 		SeasonNumber: episode.SeasonNumber, SeasonSpecials: episode.SeasonNumber == 0, SeasonName: episode.SeasonName,
-		ShowName: episode.ShowName, Ready: episode.Ready}
+		ShowName: episode.ShowName, Ready: episode.Ready, Watched: episode.Watched}
 }
 
 func versionsOf(versions []collection.Version) []versionAnswer {

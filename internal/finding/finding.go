@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/place"
 )
 
 // MaxLimit is the largest page of a list.
@@ -48,12 +49,13 @@ type Query struct {
 
 // Entry is a title as a list holds it.
 type Entry struct {
-	ID     string
-	Name   string
-	Label  *string // The cut or part; nil for none.
-	Year   *int    // nil for none.
-	Poster string  // The digest of the title's poster, "" for none.
-	Wide   collection.WidePicture
+	ID      string
+	Name    string
+	Label   *string // The cut or part; nil for none.
+	Year    *int    // nil for none.
+	Poster  string  // The digest of the title's poster, "" for none.
+	Wide    collection.WidePicture
+	Watched *bool // Set for films when read for a profile.
 }
 
 // Page is a part of a list.
@@ -175,7 +177,7 @@ func (found row) cursor(sort, order string) (string, error) {
 }
 
 // List is one page of the viewer's films or shows.
-func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Query) (Page, error) {
+func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, query Query) (Page, error) {
 	way, known := directions[query.Order]
 	if !known || !slices.Contains(sorts, query.Sort) || query.Limit < 1 || query.Limit > MaxLimit {
 		return Page{}, ErrInvalid
@@ -216,6 +218,17 @@ func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Qu
 	if err := addProviderPictures(ctx, pool, found[:min(len(found), query.Limit)]); err != nil {
 		return Page{}, err
 	}
+	var states map[string]place.State
+	if kind == Films && viewer.ProfileID != "" && len(found) > 0 {
+		ids := make([]string, 0, min(len(found), query.Limit))
+		for _, each := range found[:min(len(found), query.Limit)] {
+			ids = append(ids, each.entry.ID)
+		}
+		states, err = place.States(ctx, pool, viewer.ProfileID, ids)
+		if err != nil {
+			return Page{}, err
+		}
+	}
 	page := Page{Entries: []Entry{}}
 	for index, each := range found {
 		if index == query.Limit {
@@ -223,6 +236,10 @@ func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Qu
 			return page, err
 		}
 		each.entry.Poster = each.poster.Digest()
+		if kind == Films && states != nil {
+			watched := states[strings.ToLower(each.entry.ID)].Watched
+			each.entry.Watched = &watched
+		}
 		page.Entries = append(page.Entries, each.entry)
 	}
 	return page, nil

@@ -176,7 +176,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	if body.MaxBitrate != nil {
 		maxBitrate = *body.MaxBitrate
 	}
-	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), body.TitleID)
+	details, err := finding.Title(request.Context(), server.deps.DB, finding.Viewer{}, body.TitleID)
 	if err != nil {
 		server.refuseFinding(writer, "startPlayback", err)
 		return

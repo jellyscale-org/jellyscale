@@ -69,6 +69,12 @@ func TestAPurgeWaitsForAReportInFlightAndLeavesNothingOfThePerson(t *testing.T) 
 	if _, err := conn.Exec(ctx, `INSERT INTO continue_watching_hidden (profile_id, title_id, hidden_at) VALUES ($1::uuid, $2::uuid, clock_timestamp())`, second, titleID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `INSERT INTO place_watched_marks (profile_id, title_id, watched, marked_at) VALUES ($1::uuid, $2::uuid, true, clock_timestamp())`, second, titleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO place_continue_overrides (profile_id, show_id, episode_id, at, marked_at) VALUES ($1::uuid, $2::uuid, NULL, clock_timestamp(), clock_timestamp())`, second, titleID); err != nil {
+		t.Fatal(err)
+	}
 	report, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +105,8 @@ func TestAPurgeWaitsForAReportInFlightAndLeavesNothingOfThePerson(t *testing.T) 
 
 	for what, query := range map[string]string{
 		"places":                   `SELECT count(*) FROM places WHERE profile_id = $1::uuid`,
+		"place_watched_marks":      `SELECT count(*) FROM place_watched_marks WHERE profile_id = $1::uuid`,
+		"place_continue_overrides": `SELECT count(*) FROM place_continue_overrides WHERE profile_id = $1::uuid`,
 		"continue_watching_hidden": `SELECT count(*) FROM continue_watching_hidden WHERE profile_id = $1::uuid`,
 		"playbacks":                `SELECT count(*) FROM playbacks WHERE profile_id = $1::uuid`,
 		"profiles":                 `SELECT count(*) FROM profiles WHERE id = $1::uuid`,
