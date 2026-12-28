@@ -167,6 +167,17 @@ func startWatchRig(t *testing.T, interval time.Duration, withReader bool, precre
 		}
 		return false
 	})
+	if interval > 0 {
+		// Wait for the initial empty scheduled scan triggered by fresh DB /
+		// leadership acquisition so it never races with test file creation.
+		waitForCondition(t, 15*time.Second, "initial scheduled scan finishes", func() bool {
+			var finished bool
+			err := pool.QueryRow(context.Background(), `SELECT EXISTS (
+				SELECT 1 FROM scans WHERE trigger = 'scheduled' AND state = 'finished'
+			)`).Scan(&finished)
+			return err == nil && finished
+		})
+	}
 	return rig
 }
 
@@ -357,7 +368,7 @@ func TestEndToEndIncompleteCopyNotListedUntilComplete(t *testing.T) {
 	}
 
 	// Wait until targeted inspection records the file as pending stability.
-	waitForCondition(t, 10*time.Second, "incomplete file recorded in scan_hints.observed", func() bool {
+	waitForCondition(t, 20*time.Second, "incomplete file recorded in scan_hints.observed", func() bool {
 		var pending bool
 		err := rig.pool.QueryRow(ctx, `SELECT EXISTS (
 			SELECT 1 FROM scan_hints

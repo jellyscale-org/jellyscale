@@ -30,8 +30,12 @@ DROP FUNCTION IF EXISTS stop_scan_partway();`
 
 // stoppedScan runs a scan over ten films and five thousand more, and waits until an
 // error stops it partway. The last finished scan is the first one, of the ten.
+// Local disk watching is turned off so the 5,000-file setup is not committed by
+// targeted folder inspection before the forced-stop full scan runs.
 func stoppedScan() []op {
-	steps := append(filmSet("films", "St", 10), startWorker())
+	steps := append(filmSet("films", "St", 10),
+		func(scene *scenario) { scene.deploy.setConfig("location.films.watch = off") },
+		startWorker())
 	for index := 1; index <= 5000; index++ {
 		key := fmt.Sprintf("St Added %04d (2001).mkv", index)
 		steps = append(steps, put("films", key, content(key, 1024)))
