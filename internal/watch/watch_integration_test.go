@@ -124,6 +124,7 @@ func startWatchRig(t *testing.T, interval time.Duration, withReader bool, precre
 					Kind:           collection.HintFolder,
 					NeedsStability: h.NeedsStability,
 					OpenFiles:      h.OpenFiles,
+					DescendantOpen: h.DescendantOpen,
 				}
 			}
 			return collection.AddHints(emitCtx, pool, converted)
@@ -538,8 +539,8 @@ func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
 		return present && fin == "targeted"
 	})
 
-	// (2A) Open video E01 + hard-linked sibling E02 (stability retry) -> E01
-	// stays unlisted across the sibling's requeue while E02 commits cleanly.
+	// Open video E01 + hard-linked sibling E02 (stability retry) -> E01
+	// stays marked open and unlisted across the sibling's requeue while E02 commits cleanly.
 	openRetryKey := retryDir + "/Slate Mist - S01E01.mkv"
 	openRetryFile, err := os.Create(filepath.Join(rig.root, openRetryKey))
 	if err != nil {
@@ -551,9 +552,46 @@ func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
 	}
 	hardLinkKey := retryDir + "/Slate Mist - S01E02.mkv"
 	makeHardLink(t, rig.root, rig.staging, filepath.Join(rig.root, hardLinkKey), nonBlankBytes(72, 4096))
+	// Wait until the first inspection pass requeues E02 as pending stability,
+	// and assert E01's open marker survived the requeue.
+	waitForCondition(t, 15*time.Second, "hard-linked E02 requeued as pending", func() bool {
+		var pending bool
+		err := rig.pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM scan_hints
+			WHERE location = 'films' AND folder = $1 AND kind = 'folder'
+				AND COALESCE((observed->$2->>'pending')::boolean, false) = true
+		)`, retryDir, hardLinkKey).Scan(&pending)
+		return err == nil && pending
+	})
+	var openKeptAfterRequeue bool
+	if err := rig.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM scan_hints
+		WHERE location = 'films' AND folder = $1 AND kind = 'folder'
+			AND COALESCE((observed->$2->>'open')::boolean, false) = true
+	)`, retryDir, openRetryKey).Scan(&openKeptAfterRequeue); err != nil {
+		_ = openRetryFile.Close()
+		t.Fatal(err)
+	}
+	if !openKeptAfterRequeue {
+		_ = openRetryFile.Close()
+		t.Fatal("open marker for E01 was dropped when sibling E02 requeued")
+	}
 	waitForCondition(t, 20*time.Second, "hard-linked sibling E02 discovered", func() bool {
 		present, fin := sourcePresent(ctx, rig.pool, hardLinkKey)
 		return present && fin == "targeted"
+	})
+	// Close a sibling subtitle after E02 commits to trigger one more
+	// inspection cycle while E01 is still open.
+	if err := os.WriteFile(filepath.Join(rig.root, retryDir, "Slate Mist - S01E02.en.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\nSub\n"), 0o644); err != nil {
+		_ = openRetryFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "sibling subtitle for E02 attached", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM side_files s
+			JOIN media_sources m ON m.id = s.media_source_id
+			WHERE m.store_key = $1`, hardLinkKey).Scan(&n)
+		return n == 1
 	})
 	if present, _ := sourcePresent(ctx, rig.pool, openRetryKey); present {
 		_ = openRetryFile.Close()
@@ -567,7 +605,7 @@ func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
 		return present && fin == "targeted"
 	})
 
-	// (2B) Reverse order: close sibling first, wait past 500ms flush (before
+	// Reverse order: close sibling first, wait past 500ms flush (before
 	// 1.5s settle inspection runs), then open a new growing 1-link video ->
 	// the newly opened video is NOT listed until closed.
 	closedFirstKey := revDir + "/Frost Cove - S01E01.mkv"
@@ -604,6 +642,100 @@ func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
 	}
 	waitForCondition(t, 15*time.Second, "late-opened video E02 discovered after close", func() bool {
 		present, fin := sourcePresent(ctx, rig.pool, lateOpenKey)
+		return present && fin == "targeted"
+	})
+}
+
+func TestEndToEndNestedSubfolderOpenMarkersScopedProperly(t *testing.T) {
+	filmDir := "Films/Cinder Harbor (2024)"
+	extrasDir := filmDir + "/Extras"
+	showDir := "Shows/Pine Glass (2024)"
+	seasonDir := showDir + "/Season 01"
+	rig := startWatchRig(t, 15*time.Minute, false, filmDir, extrasDir, showDir, seasonDir)
+	ctx := context.Background()
+
+	// (i) Open Film/Film.mkv, then open and close Film/Extras/Trailer.mkv ->
+	// Extras's open-marker update must not clear Film/Film.mkv's open marker.
+	filmKey := filmDir + "/Cinder Harbor (2024).mkv"
+	filmFile, err := os.Create(filepath.Join(rig.root, filmKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filmFile.Write(nonBlankBytes(81, 4096)); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	trailerKey := extrasDir + "/Trailer.mkv"
+	if err := os.WriteFile(filepath.Join(rig.root, trailerKey), nonBlankBytes(82, 4096), 0o644); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	// Wait until the watcher has flushed the Extras hint and the scanner has
+	// processed past it (hint row cleared).
+	waitForCondition(t, 15*time.Second, "extras hint emitted", func() bool {
+		rig.mu.Lock()
+		defer rig.mu.Unlock()
+		for _, h := range rig.emitted {
+			if h.Folder == extrasDir {
+				return true
+			}
+		}
+		return false
+	})
+	waitForCondition(t, 15*time.Second, "extras hint processed", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = $1`, filmDir).Scan(&n)
+		return n == 0
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, filmKey); present {
+		_ = filmFile.Close()
+		t.Fatal("open Film/Film.mkv was listed after closing Film/Extras/Trailer.mkv")
+	}
+	if err := filmFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "Film/Film.mkv discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, filmKey)
+		return present && fin == "targeted"
+	})
+
+	// (ii) Open Show/Season 01/E01.mkv, then close Show/poster.png ->
+	// recursive inspection of Show must honor Season 01's open video marker.
+	seedEpKey := seasonDir + "/Pine Glass - S01E01.mkv"
+	if err := os.WriteFile(filepath.Join(rig.root, seedEpKey), nonBlankBytes(83, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "seed episode E01 discovered", func() bool {
+		present, _ := sourcePresent(ctx, rig.pool, seedEpKey)
+		return present
+	})
+	openEpKey := seasonDir + "/Pine Glass - S01E02.mkv"
+	openEpFile, err := os.Create(filepath.Join(rig.root, openEpKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openEpFile.Write(nonBlankBytes(84, 4096)); err != nil {
+		_ = openEpFile.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.root, showDir, "poster.png"), testPosterPNG(t), 0o644); err != nil {
+		_ = openEpFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "show poster attached after closing Show/poster.png", func() bool {
+		var pic string
+		_ = rig.pool.QueryRow(ctx, `SELECT COALESCE(picture_key, '') FROM items WHERE kind = 'show' AND name = 'Pine Glass'`).Scan(&pic)
+		return pic == showDir+"/poster.png"
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, openEpKey); present {
+		_ = openEpFile.Close()
+		t.Fatal("open Show/Season 01/E02.mkv was listed when Show/poster.png closed")
+	}
+	if err := openEpFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "open Show/Season 01/E02.mkv discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, openEpKey)
 		return present && fin == "targeted"
 	})
 }

@@ -68,7 +68,8 @@ type Hint struct {
 	Location       string
 	Folder         string
 	NeedsStability bool
-	OpenFiles      []string // Non-nil authoritative list of open 1-link basenames in Folder.
+	OpenFiles      []string            // Non-nil authoritative list of open 1-link basenames directly in Folder.
+	DescendantOpen map[string][]string // Descendant folder -> open 1-link basenames (for recursive parent inspections).
 }
 
 // Capability describes the statfs(2) local-watching heuristic for a path.
@@ -314,11 +315,34 @@ func (b *batcher) drain() []Hint {
 			openList = append(openList, name)
 		}
 		slices.Sort(openList)
+		var descOpen map[string][]string
+		scopeRoot := openScopeRoot(folder)
+		if scopeRoot != "" {
+			prefix := scopeRoot + "/"
+			for sub, set := range b.openFiles {
+				if sub == folder || len(set) == 0 {
+					continue
+				}
+				if sub != scopeRoot && !strings.HasPrefix(sub, prefix) {
+					continue
+				}
+				if descOpen == nil {
+					descOpen = make(map[string][]string)
+				}
+				list := make([]string, 0, len(set))
+				for name := range set {
+					list = append(list, name)
+				}
+				slices.Sort(list)
+				descOpen[sub] = list
+			}
+		}
 		hints = append(hints, Hint{
 			Location:       b.location,
 			Folder:         folder,
 			NeedsStability: needsStability,
 			OpenFiles:      openList,
+			DescendantOpen: descOpen,
 		})
 	}
 	clear(b.dirty)
@@ -328,6 +352,36 @@ func (b *batcher) drain() []Hint {
 		return strings.Compare(a.Folder, b.Folder)
 	})
 	return hints
+}
+
+var foldedSubfolders = []string{
+	"extras", "featurettes", "trailers", "samples", "sample",
+	"behind the scenes", "deleted scenes", "interviews",
+}
+
+// openScopeRoot mirrors collection's folder normalization for disc and extras
+// subfolders so a closing file inside Film/Extras carries open-file markers
+// from its parent title folder Film/ when Film has no prior hint row.
+func openScopeRoot(folder string) string {
+	if folder == "" {
+		return ""
+	}
+	parts := strings.Split(folder, "/")
+	for i, part := range parts {
+		lower := strings.ToLower(strings.TrimSpace(part))
+		if lower == "bdmv" || lower == "video_ts" {
+			if i == 0 {
+				return ""
+			}
+			return path.Join(parts[:i]...)
+		}
+	}
+	for i := 1; i < len(parts); i++ {
+		if slices.Contains(foldedSubfolders, strings.ToLower(strings.TrimSpace(parts[i]))) {
+			return path.Join(parts[:i]...)
+		}
+	}
+	return folder
 }
 
 // drainOpenUpdates returns open-file snapshots for folders whose open set

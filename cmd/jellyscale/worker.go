@@ -123,6 +123,7 @@ func runWorker(args []string) {
 					Kind:           collection.HintFolder,
 					NeedsStability: h.NeedsStability,
 					OpenFiles:      h.OpenFiles,
+					DescendantOpen: h.DescendantOpen,
 				}
 			}
 			return collection.AddHints(emitCtx, pool, converted)

@@ -3,6 +3,7 @@ package collection
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -362,6 +363,38 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 		return false, false, err
 	}
 
+	// Also honor unexpired open-file markers recorded on descendant folder rows
+	// because Store.List(ctx, folder) walks subfolders recursively.
+	descendantOpen := map[string]bool{}
+	if folder != "" {
+		rows, qErr := scanner.Pool.Query(ctx, `SELECT observed FROM scan_hints
+			WHERE location = $1 AND kind = 'folder' AND folder LIKE $2 ESCAPE '\' AND observed IS NOT NULL`,
+			h.location, escapeLike(folder)+"/%")
+		if qErr != nil {
+			return false, false, qErr
+		}
+		for rows.Next() {
+			var raw []byte
+			if sErr := rows.Scan(&raw); sErr != nil {
+				rows.Close()
+				return false, false, sErr
+			}
+			var subObs map[string]observedFile
+			if json.Unmarshal(raw, &subObs) != nil {
+				continue
+			}
+			for key, obs := range subObs {
+				if obs.Open && now.Sub(obs.SeenAt) < openFileExpiry {
+					descendantOpen[key] = true
+				}
+			}
+		}
+		rows.Close()
+		if rErr := rows.Err(); rErr != nil {
+			return false, false, rErr
+		}
+	}
+
 	// Per-file stability evaluation: stable files proceed and commit, while
 	// still-changing or not-yet-aged files remain in nextPending and keep the
 	// hint alive with backoff. Files that already passed stability checking stay
@@ -407,7 +440,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 			continue
 		}
 		prev, hadPrev := h.observed[obj.Key]
-		if hadPrev && prev.Open && now.Sub(prev.SeenAt) < openFileExpiry {
+		if (hadPrev && prev.Open && now.Sub(prev.SeenAt) < openFileExpiry) || descendantOpen[obj.Key] {
 			// Actively open 1-link write reported by the watcher: skip without
 			// polling until IN_CLOSE_WRITE removes the open marker and emits a
 			// fresh hint, while closed siblings in the same folder commit now.
