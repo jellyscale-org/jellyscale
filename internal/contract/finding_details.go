@@ -16,6 +16,7 @@ type filmDetails struct {
 	film
 	Ready      bool            `json:"ready"`
 	PositionMs int64           `json:"positionMs"`
+	LengthMs   *int64          `json:"lengthMs"`
 	Versions   []versionAnswer `json:"versions"`
 	factsAnswer
 }
@@ -68,6 +69,7 @@ type episodeDetails struct {
 	ShowID     string          `json:"showId"`
 	SeasonID   string          `json:"seasonId"`
 	PositionMs int64           `json:"positionMs"`
+	LengthMs   *int64          `json:"lengthMs"`
 	Versions   []versionAnswer `json:"versions"`
 	factsAnswer
 }
@@ -192,12 +194,12 @@ func detailsAnswer(details finding.Details) any {
 	case details.Episode != nil:
 		found := details.Episode
 		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
-			SeasonID: found.SeasonID, PositionMs: found.PositionMs, Versions: versionsOf(found.Versions),
+			SeasonID: found.SeasonID, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.Versions),
 			factsAnswer: enrichmentOf(found.ID, found.Enrichment, true)}
 	}
 	found := details.Film
 	return filmDetails{Kind: "film", film: filmOf(found.Entry),
-		Ready: found.Ready, PositionMs: found.PositionMs, Versions: versionsOf(found.Versions),
+		Ready: found.Ready, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.Versions),
 		factsAnswer: enrichmentOf(found.ID, found.Enrichment, false)}
 }
 

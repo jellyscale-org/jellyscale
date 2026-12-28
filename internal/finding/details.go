@@ -30,6 +30,7 @@ type Film struct {
 	Entry
 	Ready      bool // A version was read.
 	PositionMs int64
+	LengthMs   *int64
 	Versions   []collection.Version
 	Enrichment collection.Enrichment
 }
@@ -82,6 +83,7 @@ type EpisodeDetails struct {
 	Episode
 	ShowID, SeasonID string
 	PositionMs       int64
+	LengthMs         *int64
 	Versions         []collection.Version
 	Enrichment       collection.Enrichment
 }
@@ -193,18 +195,22 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, found t
 	if err != nil {
 		return Details{}, err
 	}
-	state, err := titleState(ctx, pool, viewer, found.id)
-	if err != nil {
-		return Details{}, err
-	}
-	pos, _, err := clampedPosition(ctx, pool, found.id, state.PositionMs)
-	if err != nil {
-		return Details{}, err
-	}
 	entry := found.entry()
-	watched := state.Watched
-	entry.Watched = &watched
-	return Details{Film: &Film{Entry: entry, Ready: anyRead(versions), PositionMs: pos, Versions: versions,
+	var pos int64
+	var length *int64
+	if viewer.ProfileID != "" {
+		state, err := titleState(ctx, pool, viewer, found.id)
+		if err != nil {
+			return Details{}, err
+		}
+		pos, length, err = clampedPosition(ctx, pool, found.id, state.PositionMs)
+		if err != nil {
+			return Details{}, err
+		}
+		watched := state.Watched
+		entry.Watched = &watched
+	}
+	return Details{Film: &Film{Entry: entry, Ready: anyRead(versions), PositionMs: pos, LengthMs: length, Versions: versions,
 		Enrichment: enrichment}}, nil
 }
 
@@ -352,21 +358,27 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, foun
 	if err != nil {
 		return Details{}, err
 	}
-	state, err := titleState(ctx, pool, viewer, found.id)
-	if err != nil {
-		return Details{}, err
+	var pos int64
+	var length *int64
+	var watched *bool
+	if viewer.ProfileID != "" {
+		state, err := titleState(ctx, pool, viewer, found.id)
+		if err != nil {
+			return Details{}, err
+		}
+		pos, length, err = clampedPosition(ctx, pool, found.id, state.PositionMs)
+		if err != nil {
+			return Details{}, err
+		}
+		w := state.Watched
+		watched = &w
 	}
-	pos, _, err := clampedPosition(ctx, pool, found.id, state.PositionMs)
-	if err != nil {
-		return Details{}, err
-	}
-	watched := state.Watched
 	return Details{Episode: &EpisodeDetails{
 		Episode: Episode{
 			ID: found.id, Number: found.number, LastNumber: lastNumber(found.number, found.last), Name: nameOf(found.name),
 			SeasonNumber: found.parentSeason, SeasonName: nameOf(found.parentName),
-			ShowName: found.grandparentName, Ready: anyRead(versions), Watched: &watched,
+			ShowName: found.grandparentName, Ready: anyRead(versions), Watched: watched,
 		},
-		ShowID: found.grandparentID, SeasonID: found.parentID, PositionMs: pos, Versions: versions, Enrichment: enrichment,
+		ShowID: found.grandparentID, SeasonID: found.parentID, PositionMs: pos, LengthMs: length, Versions: versions, Enrichment: enrichment,
 	}}, nil
 }

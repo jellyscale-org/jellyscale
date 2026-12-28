@@ -55,7 +55,7 @@ func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *h
 	if !ok {
 		return
 	}
-	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), params["titleId"])
+	details, err := finding.Title(request.Context(), server.deps.DB, finding.Viewer{}, params["titleId"])
 	if err != nil {
 		server.refuseFinding(writer, "getTitlePlayability", err)
 		return

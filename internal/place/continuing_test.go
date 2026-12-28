@@ -107,13 +107,23 @@ func TestResolvedMarksKeepsNewestAcrossJoins(t *testing.T) {
 	if m := got["film-kept"]; m.watched || !m.markedAt.Equal(t2) {
 		t.Errorf("resolvedMarks tie = %+v, want kept row watched=false", m)
 	}
-	// Latest unmarkedAt is preserved across joined rows when later re-marked watched.
-	got = resolvedMarks([]markEntry{
-		{titleID: "film-alias", watched: false, markedAt: t1, unmarkedAt: &t1},
-		{titleID: "film-kept", watched: true, markedAt: t2},
+}
+
+func TestResolvedOverridesKeepsNewestAcrossJoins(t *testing.T) {
+	t1 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	titles := map[string]collection.Placed{
+		"show-kept":  {Kept: "show-kept", Kind: "show"},
+		"show-alias": {Kept: "show-kept", Kind: "show"},
+		"ep-alias":   {Kept: "ep-kept", Kind: "episode"},
+	}
+	got := resolvedOverrides([]continueOverride{
+		{showID: "show-alias", episodeID: "ep-old", at: t1, markedAt: t1},
+		{showID: "show-kept", episodeID: "ep-alias", at: t1, markedAt: t2},
 	}, titles)
-	if m := got["film-kept"]; !m.watched || !m.markedAt.Equal(t2) || m.unmarkedAt == nil || !m.unmarkedAt.Equal(t1) {
-		t.Errorf("resolvedMarks unmarkedAt = %+v, want watched=true markedAt=%v unmarkedAt=%v", m, t2, t1)
+	ov := got["show-kept"]
+	if ov.episodeID != "ep-kept" || !ov.markedAt.Equal(t2) {
+		t.Errorf("resolvedOverrides = %+v, want episodeID=ep-kept markedAt=%v", ov, t2)
 	}
 }
 
@@ -173,7 +183,8 @@ func TestEffectiveState(t *testing.T) {
 		{"mark unwatched clears finish", ptrHeld(0, t1, ptrTime(t1)), ptrTime(t1), ptrMark(false, t2), State{PositionMs: 0, Watched: false}},
 		{"mark unwatched clears part-way", ptrHeld(5000, t1, nil), nil, ptrMark(false, t2), State{PositionMs: 0, Watched: false}},
 		{"late report ignored on mark tie", ptrHeld(5000, t2, nil), nil, ptrMark(true, t2), State{PositionMs: 0, Watched: true}},
-		{"open playback overrides watched mark", ptrHeld(4000, t2, nil), nil, ptrMark(true, t1), State{PositionMs: 4000, Watched: false}},
+		{"open playback updates position keeping watched mark", ptrHeld(4000, t2, nil), nil, ptrMark(true, t1), State{PositionMs: 4000, Watched: true}},
+		{"rewind to start keeps watched mark", ptrHeld(0, t2, nil), nil, ptrMark(true, t1), State{PositionMs: 0, Watched: true}},
 		{"open playback overrides unwatched mark part-way", ptrHeld(4000, t2, ptrTime(t0)), ptrTime(t0), ptrMark(false, t1), State{PositionMs: 4000, Watched: false}},
 		{"new finish overrides unwatched mark", ptrHeld(0, t3, ptrTime(t3)), ptrTime(t3), ptrMark(false, t1), State{PositionMs: 0, Watched: true}},
 		{"rewatch after watched mark keeps prior finish", ptrHeld(3000, t2, ptrTime(t0)), ptrTime(t0), ptrMark(true, t1), State{PositionMs: 3000, Watched: true}},

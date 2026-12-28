@@ -164,7 +164,7 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	delete(winch, "versions")
 	same(t, "the episode", winch, `{"kind":"episode","id":"`+winchID+`","number":1,"lastNumber":null,"name":"Winch",`+
 		`"seasonNumber":1,"seasonSpecials":false,"seasonName":null,"showName":"Cobble Court","ready":true,"watched":false,`+
-		`"showId":"`+id+`","seasonId":"`+first+`","positionMs":0}`)
+		`"showId":"`+id+`","seasonId":"`+first+`","positionMs":0,"lengthMs":`+asJSON(t, versions[0]["lengthMs"])+`}`)
 
 	if got := deploy.details(joined); got["id"] != id {
 		t.Errorf("the joined show's id answers %v, want %s", got["id"], id)

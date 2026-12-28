@@ -187,6 +187,33 @@ func TestIdentityAndContractPublishSetTitleWatched(t *testing.T) {
 	if responses["204"] == nil {
 		t.Errorf("responses missing 204: %v", responses)
 	}
+
+	var schemasDoc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `json:"required"`
+				Properties map[string]any `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(cRec.Body.Bytes(), &schemasDoc); err != nil {
+		t.Fatal(err)
+	}
+	for name, wantReq := range map[string][]string{
+		"FilmDetails":    {"watched", "positionMs", "lengthMs"},
+		"EpisodeDetails": {"watched", "positionMs", "lengthMs"},
+		"ShowDetails":    {"continueEpisode"},
+	} {
+		schema := schemasDoc.Components.Schemas[name]
+		for _, field := range wantReq {
+			if !slices.Contains(schema.Required, field) {
+				t.Errorf("%s.required = %v, want %q", name, schema.Required, field)
+			}
+			if schema.Properties[field] == nil {
+				t.Errorf("%s.properties missing %q", name, field)
+			}
+		}
+	}
 }
 
 func TestSetTitleWatchedAuthOriginAndValidation(t *testing.T) {

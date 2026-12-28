@@ -90,13 +90,14 @@ func markedAtOrAfter(ctx context.Context, tx pgx.Tx, profileID, titleID string, 
 	return exists, err
 }
 
-// ForgetIn deletes every place, watched mark and Continue watching removal a
-// person kept, as the operator's purge of a removed person does inside its own
-// transaction.
+// ForgetIn deletes every place, watched mark, Continue watching override and
+// Continue watching removal a person kept, as the operator's purge of a removed
+// person does inside its own transaction.
 func ForgetIn(ctx context.Context, tx pgx.Tx, profileID string) error {
 	for _, stmt := range []string{
 		`DELETE FROM places WHERE profile_id = $1::uuid`,
 		`DELETE FROM place_watched_marks WHERE profile_id = $1::uuid`,
+		`DELETE FROM place_continue_overrides WHERE profile_id = $1::uuid`,
 		`DELETE FROM continue_watching_hidden WHERE profile_id = $1::uuid`,
 	} {
 		if _, err := tx.Exec(ctx, stmt, profileID); err != nil {

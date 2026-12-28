@@ -118,14 +118,19 @@ func TestPlaceWatchedMarksMigrationIsAdditive(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO place_watched_marks (profile_id, title_id, watched, marked_at) VALUES ($1::uuid, $2::uuid, true, clock_timestamp())`, profileID, titleID); err != nil {
 		t.Fatalf("insert into place_watched_marks: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO place_continue_overrides (profile_id, show_id, episode_id, at, marked_at) VALUES ($1::uuid, $2::uuid, NULL, clock_timestamp(), clock_timestamp())`, profileID, titleID); err != nil {
+		t.Fatalf("insert into place_continue_overrides: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `DELETE FROM profiles WHERE id = $1::uuid`, profileID); err != nil {
 		t.Fatalf("delete profile: %v", err)
 	}
-	var left int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM place_watched_marks WHERE profile_id = $1::uuid`, profileID).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if left != 0 {
-		t.Errorf("place_watched_marks has %d rows after deleting profile, want 0 (cascade)", left)
+	for _, table := range []string{"place_watched_marks", "place_continue_overrides"} {
+		var left int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE profile_id = $1::uuid`, profileID).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if left != 0 {
+			t.Errorf("%s has %d rows after deleting profile, want 0 (cascade)", table, left)
+		}
 	}
 }
