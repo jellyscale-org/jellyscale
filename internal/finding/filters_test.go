@@ -1,6 +1,7 @@
 package finding
 
 import (
+	"encoding/base64"
 	"slices"
 	"strings"
 	"testing"
@@ -108,10 +109,25 @@ func TestCursorRejectsMismatchedFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	filteredA := base
-	filteredA.Filter = hashA
+	filteredA.Sort = cursorSort("name", hashA)
 	cursorA, err := filteredA.encode()
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	rawUnfiltered, err := base64.RawURLEncoding.DecodeString(unfiltered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawUnfiltered), `"f"`) || !strings.Contains(string(rawUnfiltered), `"s":"name"`) {
+		t.Errorf("unfiltered cursor JSON unexpected: %s", rawUnfiltered)
+	}
+	rawFiltered, err := base64.RawURLEncoding.DecodeString(cursorA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawFiltered), `"f"`) || !strings.Contains(string(rawFiltered), `"s":"name+`+hashA+`"`) {
+		t.Errorf("filtered cursor JSON unexpected: %s", rawFiltered)
 	}
 
 	if _, err := decode(cursorA, "name", "asc", hashA); err != nil {

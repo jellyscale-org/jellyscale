@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"jellyscale/internal/finding"
 )
@@ -225,7 +226,7 @@ func filtersOf(values url.Values) (finding.Filters, bool) {
 	}
 	if given, sent := values["watched"]; sent {
 		var watched bool
-		switch given[0] {
+		switch strings.ToLower(given[0]) {
 		case "true":
 			watched = true
 		case "false":

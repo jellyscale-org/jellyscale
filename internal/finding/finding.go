@@ -165,7 +165,7 @@ func (found *row) targets() []any {
 
 // cursor names where the title is in a sort, order and filter set.
 func (found row) cursor(sort, order, filter string) (string, error) {
-	at := position{Sort: sort, Order: order, Filter: filter, ID: found.entry.ID}
+	at := position{Sort: cursorSort(sort, filter), Order: order, ID: found.entry.ID}
 	if sort == "added" {
 		at.Added = found.at.Added
 		return at.encode()

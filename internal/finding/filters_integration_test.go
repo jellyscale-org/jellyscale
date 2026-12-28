@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/dbtest"
+	"jellyscale/internal/finding"
 	"jellyscale/internal/place"
+	"jellyscale/internal/testenv/servertest"
 )
 
 type filterSeed struct {
@@ -147,6 +150,10 @@ func (s *filterSeed) copyWithTracks(itemID, state, readingState string, tracks [
 }
 
 func (s *filterSeed) sidecar(sourceID, key, readingState string, checked bool, tracks []map[string]any) {
+	s.sidecarKind(sourceID, "subtitle", key, readingState, checked, tracks)
+}
+
+func (s *filterSeed) sidecarKind(sourceID, readingKind, key, readingState string, checked bool, tracks []map[string]any) {
 	s.env.t.Helper()
 	payload, err := json.Marshal(map[string]any{"tracks": tracks})
 	if err != nil {
@@ -156,8 +163,8 @@ func (s *filterSeed) sidecar(sourceID, key, readingState string, checked bool, t
 	var readingID string
 	err = s.env.pool.QueryRow(ctx,
 		`INSERT INTO readings (id, kind, media_source_id, token, state, tracks)
-		VALUES (gen_random_uuid(), 'subtitle', $1::uuid, $2, $3, $4::jsonb) RETURNING id::text`,
-		sourceID, key, readingState, string(payload)).Scan(&readingID)
+		VALUES (gen_random_uuid(), $1, $2::uuid, $3, $4, $5::jsonb) RETURNING id::text`,
+		readingKind, sourceID, key, readingState, string(payload)).Scan(&readingID)
 	if err != nil {
 		s.env.t.Fatal(err)
 	}
@@ -364,6 +371,8 @@ func TestFilmLibraryFiltersFacetsLettersAndCursors(t *testing.T) {
 	})
 	s.sidecar(amberSrc, "amber.spa.srt", "read", true, []map[string]any{subTrack("spa-MX", true, false, false)})
 	s.sidecar(amberSrc, "amber.deu.srt", "read", false, []map[string]any{subTrack("deu", true, false, false)}) // unchecked
+	s.sidecarKind(amberSrc, "audio", "amber.nld.ac3", "read", true, []map[string]any{audioTrack("nld", false)})
+	s.sidecar(amberSrc, "amber.swe.sup", "read", true, []map[string]any{subTrack("swe", false, true, false)})
 
 	// Birch Lane: Drama, marked watched then started on a rewatch; two split versions (no single version has both eng audio and eng sub).
 	birch := s.film("Birch Lane", 2018, "")
@@ -452,6 +461,8 @@ func TestFilmLibraryFiltersFacetsLettersAndCursors(t *testing.T) {
 		{"same version audio+sidecar sub matches Amber+Harbor", devA, url.Values{"audioLanguage": {"eng"}, "subtitleLanguage": {"spa"}}, []string{"Amber Bay", "Harbor Gate"}},
 		{"combined AND", devA, url.Values{"genre": {"Drama"}, "watched": {"true"}, "audioLanguage": {"eng"}, "subtitleLanguage": {"spa"}}, []string{"Amber Bay"}},
 		{"unreadable audio excluded", devA, url.Values{"audioLanguage": {"fra"}}, nil},
+		{"beside audio excluded", devA, url.Values{"audioLanguage": {"nld"}}, nil},
+		{"beside picture subtitle excluded", devA, url.Values{"subtitleLanguage": {"swe"}}, nil},
 		{"unchecked sidecar excluded", devA, url.Values{"subtitleLanguage": {"deu"}}, nil},
 		{"unreadable sub excluded", devA, url.Values{"subtitleLanguage": {"ita"}}, nil},
 		{"waiting version excluded", devA, url.Values{"audioLanguage": {"kor"}}, nil},
@@ -519,6 +530,9 @@ func TestFilmLibraryFiltersFacetsLettersAndCursors(t *testing.T) {
 	expectInvalid(t, e, devA, "/api/v1/films?genre=Western&from="+url.QueryEscape(letters[0].From))
 	expectInvalid(t, e, devA, "/api/v1/films?audioLanguage=und")
 	expectInvalid(t, e, devA, "/api/v1/films?watched=maybe")
+	if status, _ := e.getWithDevice(devA, "/api/v1/films?watched=TRUE"); status != http.StatusOK {
+		t.Errorf("watched=TRUE returned %d, want 200", status)
+	}
 
 	_, unfiltBody := e.getWithDevice(devA, "/api/v1/films?limit=1")
 	var unfiltPage struct {
@@ -559,6 +573,8 @@ func TestShowLibraryFiltersFacetsAndLetters(t *testing.T) {
 	s.copyWithTracks(beaE1, "present", "read", []map[string]any{audioTrack("eng", false), subTrack("fra", true, false, false)})
 	beaE2Src := s.copyWithTracks(beaE2, "present", "read", []map[string]any{audioTrack("kor", false)})
 	s.sidecar(beaE2Src, "beacon.e2.eng.srt", "read", true, []map[string]any{subTrack("eng", true, false, false)})
+	s.sidecarKind(beaE2Src, "audio", "beacon.e2.nld.ac3", "read", true, []map[string]any{audioTrack("nld", false)})
+	s.sidecar(beaE2Src, "beacon.e2.swe.sup", "read", true, []map[string]any{subTrack("swe", false, true, false)})
 
 	// Show 3: "Cove" — only a special (no regular episodes) -> always unwatched.
 	cove := s.show("Cove", 2019)
@@ -599,6 +615,8 @@ func TestShowLibraryFiltersFacetsAndLetters(t *testing.T) {
 		{"special genre excluded", url.Values{"genre": {"Horror"}}, nil},
 		{"special audio excluded", url.Values{"audioLanguage": {"jpn"}}, nil},
 		{"regular sidecar subtitle included", url.Values{"subtitleLanguage": {"eng"}}, []string{"Beacon"}},
+		{"regular beside audio excluded", url.Values{"audioLanguage": {"nld"}}, nil},
+		{"regular beside picture subtitle excluded", url.Values{"subtitleLanguage": {"swe"}}, nil},
 		{"split episodes do not satisfy audio+sub together", url.Values{"audioLanguage": {"eng"}, "subtitleLanguage": {"eng"}}, nil},
 		{"same episode satisfies audio+sub together", url.Values{"audioLanguage": {"eng"}, "subtitleLanguage": {"spa"}}, []string{"Albatross"}},
 		{"year asc filtered", url.Values{"watched": {"false"}, "sort": {"year"}, "order": {"asc"}}, []string{"Cove", "Beacon"}},
@@ -622,122 +640,76 @@ func TestShowLibraryFiltersFacetsAndLetters(t *testing.T) {
 	}
 }
 
-func TestFilterQueryPlansOnLargeLibrary(t *testing.T) {
-	s := newFilterSeed(t)
+func TestNonASCIIGenreFiltersAndFacetsOnCLocalePostgres(t *testing.T) {
+	db := servertest.NewDatabase(t)
+	servertest.DropDatabase(t, db.Name)
+	servertest.RunSQL(t, "postgres", "CREATE DATABASE "+servertest.Quote(db.Name)+" OWNER "+servertest.Quote(db.User)+
+		" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'")
+	host, port := servertest.PostgresAddress(t)
+	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable", db.User, db.Password, host, port, db.Name)
 	ctx := context.Background()
-	_, prof := s.env.addAccount("scale-viewer")
-
-	// Seed 2,000 films with enrichment genres, checked readings, and watched marks.
-	_, err := s.env.pool.Exec(ctx, `
-		WITH nums AS (SELECT generate_series(1, 2000) AS n),
-		ins_items AS (
-			INSERT INTO items (id, kind, name, year, sort_name, sort_group, name_key, added_order, created)
-			SELECT gen_random_uuid(), 'film',
-				'Film ' || lpad(n::text, 4, '0'),
-				1950 + (n % 75),
-				'film ' || lpad(n::text, 4, '0'),
-				'F',
-				'Film ' || lpad(n::text, 4, '0'),
-				n,
-				n
-			FROM nums
-			RETURNING id, added_order
-		),
-		ins_enrich AS (
-			INSERT INTO title_enrichment (item_id, provider, facts)
-			SELECT id, 'tmdb', jsonb_build_object('genres', jsonb_build_array(
-				CASE WHEN added_order % 5 = 0 THEN 'Sci-Fi' ELSE 'Drama' END,
-				CASE WHEN added_order % 3 = 0 THEN 'Mystery' ELSE 'Action' END
-			))
-			FROM ins_items
-		),
-		ins_src AS (
-			INSERT INTO media_sources (id, item_id, store_key, object_etag, size, location, content_identity, state, checked_token)
-			SELECT gen_random_uuid(), id, 'scale-' || added_order || '.mkv', 'et-' || added_order, 1024, 'films', '', 'present', 'et-' || added_order
-			FROM ins_items
-			RETURNING id, object_etag
-		),
-		ins_read AS (
-			INSERT INTO readings (id, kind, media_source_id, token, state, tracks)
-			SELECT gen_random_uuid(), 'video', id, object_etag, 'read',
-				CASE WHEN (split_part(object_etag, '-', 2)::int % 4) = 0
-					THEN '{"tracks":[{"kind":"audio","codec":"aac","language":"eng"},{"kind":"subtitle","codec":"subrip","text":true,"language":"spa"}]}'::jsonb
-					ELSE '{"tracks":[{"kind":"audio","codec":"aac","language":"fra"},{"kind":"subtitle","codec":"subrip","text":true,"language":"eng"}]}'::jsonb
-				END
-			FROM ins_src
-		)
-		INSERT INTO places (profile_id, title_id, position_ms, moved_at, played_at)
-		SELECT $1::uuid, id, 0, now(), now() FROM ins_items WHERE added_order % 2 = 0
-	`, prof)
+	pool, err := dbtest.OpenDSN(ctx, dsn)
 	if err != nil {
+		t.Fatalf("open C-locale pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	// Confirm the database's default lower() leaves Cyrillic capitals unchanged so
+	// this test would fail without pg_unicode_fast folding.
+	var unchanged bool
+	if err := pool.QueryRow(ctx, `SELECT lower('Драма') = 'Драма'`).Scan(&unchanged); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.env.pool.Exec(ctx, `UPDATE media_sources m SET reading_id = r.id FROM readings r WHERE r.media_source_id = m.id`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.env.pool.Exec(ctx, `ANALYZE items, title_enrichment, media_sources, readings, side_files, places, place_watched_marks`); err != nil {
-		t.Fatal(err)
+	if !unchanged {
+		t.Fatal("database lower() folded Cyrillic under C locale, so this test could not catch the bug")
 	}
 
-	var checkedCount int
-	if err := s.env.pool.QueryRow(ctx, `SELECT count(*) FROM checked_sources WHERE reading_state = 'read'`).Scan(&checkedCount); err != nil {
-		t.Fatal(err)
-	}
-	if checkedCount != 2000 {
-		t.Fatalf("seeded %d checked_sources rows, want 2000", checkedCount)
-	}
-
-	var watchedIDs []string
-	watchedIDs, err = place.WatchedTitleIDs(ctx, s.env.pool, prof)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	explain := func(label, sql string, args ...any) {
+	insertFilm := func(name string, ord int64, genre string) {
 		t.Helper()
-		rows, err := s.env.pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+sql, args...)
-		if err != nil {
-			t.Fatalf("%s: %v", label, err)
+		var id string
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO items (id, kind, name, year, sort_name, sort_group, name_key, added_order, created)
+			VALUES (gen_random_uuid(), 'film', $1, 2021, $2, 'A', $1, $3, $3) RETURNING id::text`,
+			name, name, ord).Scan(&id); err != nil {
+			t.Fatal(err)
 		}
-		defer rows.Close()
-		t.Logf("=== %s ===", label)
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				t.Fatal(err)
-			}
-			t.Log(line)
+		facts, _ := json.Marshal(map[string]any{"genres": []string{genre}})
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO title_enrichment (item_id, provider, facts) VALUES ($1::uuid, 'tmdb', $2::jsonb)`,
+			id, string(facts)); err != nil {
+			t.Fatal(err)
 		}
 	}
+	insertFilm("alpha", 1, "Драма")
+	insertFilm("beta", 2, "драма")
 
-	explain("2000-film filtered page (genre+watched+audio+sub, limit 61)",
-		`SELECT id FROM items WHERE kind = 'film' AND hidden_since IS NULL AND merged_into IS NULL
-			AND id = ANY($1::uuid[])
-			AND EXISTS (
-				SELECT 1 FROM title_enrichment te WHERE te.item_id = items.id
-					AND jsonb_typeof(te.facts->'genres') = 'array'
-					AND EXISTS (SELECT 1 FROM jsonb_array_elements(te.facts->'genres') AS g WHERE jsonb_typeof(g) = 'string' AND lower(btrim(g #>> '{}')) = ANY($2::text[]))
-			)
-			AND EXISTS (
-				SELECT 1 FROM checked_sources c WHERE c.item_id = items.id AND c.state IN ('present', 'held') AND c.reading_state = 'read'
-					AND jsonb_typeof(c.tracks->'tracks') = 'array'
-					AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.tracks->'tracks') AS t WHERE t->>'kind' = 'audio' AND lower(split_part(btrim(t->>'language'), '-', 1)) = ANY($3::text[]))
-					AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.tracks->'tracks') AS t WHERE t->>'kind' = 'subtitle' AND (COALESCE((t->>'text')::boolean, false) OR COALESCE((t->>'image')::boolean, false)) AND lower(split_part(btrim(t->>'language'), '-', 1)) = ANY($4::text[]))
-			)
-		ORDER BY sort_name ASC, COALESCE(year, 10000) ASC, left(label, 40) COLLATE "C" ASC, id ASC LIMIT 61`,
-		watchedIDs, []string{"sci-fi"}, []string{"eng"}, []string{"spa"})
-
-	explain("2000-film facets languages",
-		`WITH target AS (SELECT id FROM items WHERE kind = 'film' AND hidden_since IS NULL AND merged_into IS NULL),
-		copies AS (SELECT c.id, c.reading_id FROM target t JOIN checked_sources c ON c.item_id = t.id WHERE c.state IN ('present', 'held') AND c.reading_state = 'read'),
-		reading_ids AS (
-			SELECT DISTINCT reading_id AS id FROM copies
-			UNION
-			SELECT DISTINCT sf.reading_id AS id FROM copies c JOIN side_files sf ON sf.media_source_id = c.id JOIN readings sr ON sr.id = sf.reading_id WHERE sf.checked_token IS NOT NULL AND sr.state = 'read'
-		)
-		SELECT DISTINCT t->>'kind' AS kind, lower(split_part(btrim(t->>'language'), '-', 1)) AS lang
-		FROM reading_ids ri JOIN readings r ON r.id = ri.id
-		CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.tracks->'tracks') = 'array' THEN r.tracks->'tracks' ELSE '[]'::jsonb END) AS t
-		WHERE jsonb_typeof(t->'language') = 'string' AND lower(split_part(btrim(t->>'language'), '-', 1)) NOT IN ('', 'und', 'zxx', 'mul', 'mis', 'zzz')
-		ORDER BY kind, lang`)
+	facets, err := finding.ListFacets(ctx, pool, finding.Viewer{}, finding.Films)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(facets.Genres, []string{"Драма"}) {
+		t.Fatalf("facets.Genres = %v, want single deduplicated [Драма]", facets.Genres)
+	}
+	for _, queryGenre := range []string{"Драма", "драма"} {
+		page, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+			Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
+		})
+		if err != nil {
+			t.Fatalf("List(genre=%q): %v", queryGenre, err)
+		}
+		var got []string
+		for _, entry := range page.Entries {
+			got = append(got, entry.Name)
+		}
+		if !slices.Equal(got, []string{"alpha", "beta"}) {
+			t.Errorf("List(genre=%q) = %v, want [alpha beta]", queryGenre, got)
+		}
+		letters, err := finding.Letters(ctx, pool, finding.Viewer{}, finding.Films, "asc", finding.Filters{Genres: []string{queryGenre}})
+		if err != nil {
+			t.Fatalf("Letters(genre=%q): %v", queryGenre, err)
+		}
+		if len(letters) != 1 || letters[0].Letter != "A" {
+			t.Errorf("Letters(genre=%q) = %+v, want [A]", queryGenre, letters)
+		}
+	}
 }

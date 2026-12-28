@@ -178,14 +178,24 @@ func trackPredicateSQL(kind, alias string) string {
 }
 
 func copyHasLangSQL(copyAlias, kind, param string) string {
-	check := trackPredicateSQL(kind, "t") +
+	embeddedCheck := trackPredicateSQL(kind, "t") +
+		` AND jsonb_typeof(t->'language') = 'string'` +
+		` AND ` + baseLangSQL("t->>'language'") + ` = ANY(` + param + `::text[])`
+	embedded := `(jsonb_typeof(` + copyAlias + `.tracks->'tracks') = 'array' AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(` + copyAlias + `.tracks->'tracks') AS t
+			WHERE ` + embeddedCheck + `
+		))`
+	if kind != "subtitle" {
+		return embedded
+	}
+	// Playback delivers only text subtitles from files beside a copy, never beside
+	// audio or picture subtitles.
+	sidecarCheck := `t->>'kind' = 'subtitle' AND NOT COALESCE((t->>'unreadable')::boolean, false)` +
+		` AND COALESCE((t->>'text')::boolean, false)` +
 		` AND jsonb_typeof(t->'language') = 'string'` +
 		` AND ` + baseLangSQL("t->>'language'") + ` = ANY(` + param + `::text[])`
 	return `(
-		(jsonb_typeof(` + copyAlias + `.tracks->'tracks') = 'array' AND EXISTS (
-			SELECT 1 FROM jsonb_array_elements(` + copyAlias + `.tracks->'tracks') AS t
-			WHERE ` + check + `
-		))
+		` + embedded + `
 		OR EXISTS (
 			SELECT 1 FROM side_files sf
 			JOIN readings sr ON sr.id = sf.reading_id
@@ -195,7 +205,7 @@ func copyHasLangSQL(copyAlias, kind, param string) string {
 				AND jsonb_typeof(sr.tracks->'tracks') = 'array'
 				AND EXISTS (
 					SELECT 1 FROM jsonb_array_elements(sr.tracks->'tracks') AS t
-					WHERE ` + check + `
+					WHERE ` + sidecarCheck + `
 				)
 		)
 	)`
@@ -209,7 +219,9 @@ func itemHasGenreSQL(itemExpr, param string) string {
 			AND EXISTS (
 				SELECT 1 FROM jsonb_array_elements(te.facts->'genres') AS g
 				WHERE jsonb_typeof(g) = 'string'
-					AND lower(btrim(g #>> '{}')) = ANY(` + param + `::text[])
+					AND lower(btrim(g #>> '{}') COLLATE "pg_unicode_fast") COLLATE "C" = ANY(
+						ARRAY(SELECT lower(val COLLATE "pg_unicode_fast") COLLATE "C" FROM unnest(` + param + `::text[]) AS val)
+					)
 			)
 	)`
 }
@@ -238,18 +250,18 @@ func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clause
 			} else {
 				clauses = append(clauses,
 					"EXISTS (SELECT 1 "+regularEpisodesSQL+")"+
-						" AND NOT EXISTS (SELECT 1 "+regularEpisodesSQL+" AND NOT (e.id = ANY("+p+"::uuid[])))")
+						" AND NOT EXISTS (SELECT 1 "+regularEpisodesSQL+" AND e.id NOT IN (SELECT unnest("+p+"::uuid[])))")
 			}
 		} else if len(watchedIDs) > 0 {
 			// When watchedIDs is empty, every listed film or show is unwatched.
 			values = append(values, watchedIDs)
 			p := fmt.Sprintf("$%d", len(values))
 			if kind == Films {
-				clauses = append(clauses, "NOT (items.id = ANY("+p+"::uuid[]))")
+				clauses = append(clauses, "items.id NOT IN (SELECT unnest("+p+"::uuid[]))")
 			} else {
 				clauses = append(clauses,
 					"(NOT EXISTS (SELECT 1 "+regularEpisodesSQL+")"+
-						" OR EXISTS (SELECT 1 "+regularEpisodesSQL+" AND NOT (e.id = ANY("+p+"::uuid[]))))")
+						" OR EXISTS (SELECT 1 "+regularEpisodesSQL+" AND e.id NOT IN (SELECT unnest("+p+"::uuid[]))))")
 			}
 		}
 	}
@@ -330,11 +342,13 @@ func listFacetGenres(ctx context.Context, pool *pgxpool.Pool, kind Kind) ([]stri
 			WHERE jsonb_typeof(g) = 'string' AND btrim(g #>> '{}') <> ''
 		),
 		dedup AS (
-			SELECT DISTINCT ON (lower(name)) name
+			SELECT DISTINCT ON (lower(name COLLATE "pg_unicode_fast") COLLATE "C")
+				name,
+				lower(name COLLATE "pg_unicode_fast") COLLATE "C" AS folded
 			FROM raw_genres
-			ORDER BY lower(name), name COLLATE "C"
+			ORDER BY lower(name COLLATE "pg_unicode_fast") COLLATE "C", name COLLATE "C"
 		)
-		SELECT name FROM dedup ORDER BY lower(name), name COLLATE "C"`
+		SELECT name FROM dedup ORDER BY folded, name COLLATE "C"`
 	rows, err := pool.Query(ctx, statement)
 	if err != nil {
 		return nil, err
@@ -366,9 +380,10 @@ func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, kind Kind) (aud
 			JOIN checked_sources c ON c.item_id = t.id
 			WHERE c.state IN ('present', 'held') AND c.reading_state = 'read'
 		),
-		reading_ids AS (
+		embedded_readings AS (
 			SELECT DISTINCT reading_id AS id FROM copies
-			UNION
+		),
+		sidecar_readings AS (
 			SELECT DISTINCT sf.reading_id AS id
 			FROM copies c
 			JOIN side_files sf ON sf.media_source_id = c.id
@@ -376,7 +391,7 @@ func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, kind Kind) (aud
 			WHERE sf.checked_token IS NOT NULL AND sr.state = 'read'
 		)
 		SELECT DISTINCT t->>'kind' AS kind, ` + baseLangSQL("t->>'language'") + ` AS lang
-		FROM reading_ids ri
+		FROM embedded_readings ri
 		JOIN readings r ON r.id = ri.id
 		CROSS JOIN LATERAL jsonb_array_elements(
 			CASE WHEN jsonb_typeof(r.tracks->'tracks') = 'array' THEN r.tracks->'tracks' ELSE '[]'::jsonb END
@@ -387,6 +402,18 @@ func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, kind Kind) (aud
 				(` + trackPredicateSQL("audio", "t") + `)
 				OR (` + trackPredicateSQL("subtitle", "t") + `)
 			)
+		UNION
+		SELECT DISTINCT 'subtitle' AS kind, ` + baseLangSQL("t->>'language'") + ` AS lang
+		FROM sidecar_readings ri
+		JOIN readings r ON r.id = ri.id
+		CROSS JOIN LATERAL jsonb_array_elements(
+			CASE WHEN jsonb_typeof(r.tracks->'tracks') = 'array' THEN r.tracks->'tracks' ELSE '[]'::jsonb END
+		) AS t
+		WHERE jsonb_typeof(t->'language') = 'string'
+			AND ` + baseLangSQL("t->>'language'") + ` NOT IN ` + excludedLangSQL + `
+			AND t->>'kind' = 'subtitle'
+			AND NOT COALESCE((t->>'unreadable')::boolean, false)
+			AND COALESCE((t->>'text')::boolean, false)
 		ORDER BY kind, lang`
 	rows, err := pool.Query(ctx, statement)
 	if err != nil {

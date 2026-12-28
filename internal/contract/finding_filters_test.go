@@ -34,10 +34,24 @@ func TestListQueryParsesFiltersAndRejectsDuplicatesOrBadWatched(t *testing.T) {
 		t.Errorf("empty list query produced filters: %+v", unfiltered.Filters)
 	}
 
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"watched=TRUE", true},
+		{"watched=True", true},
+		{"watched=FALSE", false},
+		{"watched=False", false},
+	} {
+		parsed, ok := listQuery(tc.raw)
+		if !ok || parsed.Filters.Watched == nil || *parsed.Filters.Watched != tc.want {
+			t.Errorf("listQuery(%q) = (ok=%v, watched=%v), want (true, %v)", tc.raw, ok, parsed.Filters.Watched, tc.want)
+		}
+	}
+
 	for _, bad := range []string{
 		"watched=yes",
 		"watched=1",
-		"watched=TRUE",
 		"watched=true&watched=false",
 		"sort=name&sort=year",
 		"genre=Drama&watched=",
