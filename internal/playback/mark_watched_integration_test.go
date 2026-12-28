@@ -4,6 +4,8 @@ package playback_test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -474,14 +476,199 @@ func TestMarkWatchedUnmarkNeverAddsAndUndoLeavesEntry(t *testing.T) {
 	deploy.mustMarkWatched(mine, epsE["Gamma"], false)
 	deploy.wantContinuing("show E after unmarking skipped Gamma", mine, "Juniper Reach: Epsilon@0")
 
-	// Undo after marking part-way Beta watched (CW=Gamma) leaves Gamma in CW.
+	// Undo after marking part-way Beta watched (CW=Gamma) recomputes from remaining
+	// watched episodes: with Alpha finished, moves back to Beta@0.
 	epsF := deploy.episodeIDs("Birch Reach")
+	showFID := deploy.showIDOf("Birch Reach")
 	deploy.stopAt(mine, epsF["Alpha"], -1)
 	deploy.stopAt(mine, epsF["Beta"], 2000)
 	deploy.mustMarkWatched(mine, epsF["Beta"], true)
 	deploy.wantContinuing("show F advanced to Gamma", mine, "Birch Reach: Gamma@0", "Juniper Reach: Epsilon@0")
 	deploy.mustMarkWatched(mine, epsF["Beta"], false)
-	deploy.wantContinuing("show F undo keeps Gamma", mine, "Birch Reach: Gamma@0", "Juniper Reach: Epsilon@0")
+	deploy.wantContinuing("show F undo moves back to Beta@0", mine, "Birch Reach: Beta@0", "Juniper Reach: Epsilon@0")
+	if sd := deploy.showDetails(mine, showFID); sd.ContinueEpisode == nil ||
+		sd.ContinueEpisode.Episode.ID != epsF["Beta"] || sd.ContinueEpisode.PositionMs != 0 {
+		t.Errorf("show F continueEpisode after undo = %+v, want Beta@0", sd.ContinueEpisode)
+	}
+}
+
+func TestMarkWatchedDeltaRegressions(t *testing.T) {
+	const (
+		showOnlyMark  = "Cairn Cove (2018)/"
+		showCaughtUp  = "Dune Sound (2019)/"
+		showClearedA  = "Ember Bay (2020)/"
+		showClearedB  = "Frost Quay (2021)/"
+		showClearedC  = "Grove Reach (2022)/"
+		showUnmarkAll = "Hearth Run (2023)/"
+		showMissing   = "Iron Point (2024)/"
+		showUndoNone  = "Jetty Bend (2025)/"
+	)
+	// 6s clip so 2000ms stops are strictly part-way (well below the 95% finish threshold).
+	clipData := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=320x180:rate=24:duration=6",
+		"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-disposition:a:0", "default")
+	deploy := started(t, map[string][]byte{
+		showOnlyMark + "Season 01/Cairn Cove S01E01 - One.mkv":    clipData,
+		showOnlyMark + "Season 01/Cairn Cove S01E02 - Two.mkv":    clipData,
+		showCaughtUp + "Season 01/Dune Sound S01E01 - One.mkv":    clipData,
+		showCaughtUp + "Season 01/Dune Sound S01E02 - Two.mkv":    clipData,
+		showClearedA + "Season 01/Ember Bay S01E01 - Alpha.mkv":   clipData,
+		showClearedA + "Season 01/Ember Bay S01E02 - Beta.mkv":    clipData,
+		showClearedB + "Season 01/Frost Quay S01E01 - Alpha.mkv":  clipData,
+		showClearedB + "Season 01/Frost Quay S01E02 - Beta.mkv":   clipData,
+		showClearedC + "Season 01/Grove Reach S01E01 - Alpha.mkv": clipData,
+		showClearedC + "Season 01/Grove Reach S01E02 - Beta.mkv":  clipData,
+		showUnmarkAll + "Season 01/Hearth Run S01E01 - One.mkv":   clipData,
+		showUnmarkAll + "Season 01/Hearth Run S01E02 - Two.mkv":   clipData,
+		showMissing + "Season 01/Iron Point S01E01 - One.mkv":     clipData,
+		showMissing + "Season 01/Iron Point S01E02 - Two.mkv":     clipData,
+		showMissing + "Season 01/Iron Point S01E03 - Three.mkv":   clipData,
+		showMissing + "Season 01/Iron Point S01E04 - Four.mkv":    clipData,
+		showUndoNone + "Season 01/Jetty Bend S01E01 - One.mkv":    clipData,
+		showUndoNone + "Season 01/Jetty Bend S01E02 - Two.mkv":    clipData,
+		showUndoNone + "Season 01/Jetty Bend S01E03 - Three.mkv":  clipData,
+	})
+	mine := deploy.credential
+
+	// F12: A profile with zero places rows that only marks E1 watched still gets
+	// continueEpisode = E2@0 while Continue watching stays empty.
+	onlyMarkID := deploy.showIDOf("Cairn Cove")
+	onlyMarkEps := deploy.episodeIDs("Cairn Cove")
+	deploy.mustMarkWatched(mine, onlyMarkEps["One"], true)
+	deploy.wantContinuing("F12 profile with only a mark stays out of CW", mine)
+	if sd := deploy.showDetails(mine, onlyMarkID); sd.ContinueEpisode == nil ||
+		sd.ContinueEpisode.Episode.ID != onlyMarkEps["Two"] || sd.ContinueEpisode.PositionMs != 0 {
+		t.Errorf("F12 continueEpisode = %+v, want Two@0", sd.ContinueEpisode)
+	}
+
+	// F13: Show caught up by marking returns once a new episode arrives.
+	caughtEps := deploy.episodeIDs("Dune Sound")
+	deploy.stopAt(mine, caughtEps["One"], -1)
+	deploy.mustMarkWatched(mine, caughtEps["Two"], true)
+	deploy.wantContinuing("F13 caught up by marking", mine)
+
+	// F14(d): Caught up by playing, mark whole show unwatched, new episode arrives -> stays empty.
+	unmarkAllID := deploy.showIDOf("Hearth Run")
+	unmarkAllEps := deploy.episodeIDs("Hearth Run")
+	deploy.stopAt(mine, unmarkAllEps["One"], -1)
+	deploy.stopAt(mine, unmarkAllEps["Two"], -1)
+	deploy.mustMarkWatched(mine, unmarkAllID, false)
+
+	// F14(a): Stop Alpha at 2s, remove show from CW, mark Alpha watched -> continueEpisode must not carry Alpha@2000.
+	clearedAID := deploy.showIDOf("Ember Bay")
+	clearedAEps := deploy.episodeIDs("Ember Bay")
+	deploy.stopAt(mine, clearedAEps["Alpha"], 2000)
+	deploy.removeContinuing(mine, clearedAID)
+	deploy.mustMarkWatched(mine, clearedAEps["Alpha"], true)
+	if sd := deploy.showDetails(mine, clearedAID); sd.ContinueEpisode == nil ||
+		sd.ContinueEpisode.Episode.ID != clearedAEps["Beta"] || sd.ContinueEpisode.PositionMs != 0 {
+		t.Errorf("F14(a) continueEpisode = %+v, want Beta@0", sd.ContinueEpisode)
+	}
+
+	// F14(b): Alpha and Beta part-way, mark Alpha watched, rewind Beta to 0 -> CW must not resurface Alpha@2000.
+	clearedBEps := deploy.episodeIDs("Frost Quay")
+	deploy.stopAt(mine, clearedBEps["Alpha"], 2000)
+	var betaB startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": clearedBEps["Beta"], "startMs": 0, "device": phone()}), http.StatusCreated, &betaB)
+	deploy.reached(mine, betaB.ID, betaB.FileStartMs+2000)
+	deploy.mustMarkWatched(mine, clearedBEps["Alpha"], true)
+	deploy.reached(mine, betaB.ID, betaB.FileStartMs)
+	deploy.end(mine, betaB.ID)
+	deploy.wantContinuing("F14(b) CW must not resurface Alpha@2000", mine)
+
+	// F14(c): Same with Alpha marked unwatched -> CW must not resurface Alpha@2000.
+	clearedCEps := deploy.episodeIDs("Grove Reach")
+	deploy.stopAt(mine, clearedCEps["Alpha"], 2000)
+	var betaC startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": clearedCEps["Beta"], "startMs": 0, "device": phone()}), http.StatusCreated, &betaC)
+	deploy.reached(mine, betaC.ID, betaC.FileStartMs+2000)
+	deploy.mustMarkWatched(mine, clearedCEps["Alpha"], false)
+	deploy.reached(mine, betaC.ID, betaC.FileStartMs)
+	deploy.end(mine, betaC.ID)
+	deploy.wantContinuing("F14(c) CW must not resurface Alpha@2000", mine)
+
+	// F15: Mark-written CW entry whose episode loses its file advances to Four@0.
+	missingEps := deploy.episodeIDs("Iron Point")
+	deploy.stopAt(mine, missingEps["One"], -1)
+	deploy.mustMarkWatched(mine, missingEps["Two"], true)
+	deploy.wantContinuing("F15 before removing Three", mine, "Iron Point: Three@0")
+	threePath := filepath.Join(deploy.films, showMissing, "Season 01", "Iron Point S01E03 - Three.mkv")
+	if err := os.Remove(threePath); err != nil {
+		t.Fatal(err)
+	}
+	// Also add new episodes for F13 and F14(d) before scanning once.
+	newCaughtPath := filepath.Join(deploy.films, showCaughtUp, "Season 01", "Dune Sound S01E03 - Three.mkv")
+	if err := os.WriteFile(newCaughtPath, clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newUnmarkPath := filepath.Join(deploy.films, showUnmarkAll, "Season 01", "Hearth Run S01E03 - Three.mkv")
+	if err := os.WriteFile(newUnmarkPath, clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+	deploy.wantContinuing("F13 + F14(d) + F15 after scan", mine, "Dune Sound: Three@0", "Iron Point: Four@0")
+
+	// F16 (no earlier finished episode): stop Two part-way, mark Two watched, unmark Two -> leaves CW & continueEpisode=nil.
+	undoID := deploy.showIDOf("Jetty Bend")
+	undoEps := deploy.episodeIDs("Jetty Bend")
+	deploy.stopAt(mine, undoEps["Two"], 2000)
+	deploy.mustMarkWatched(mine, undoEps["Two"], true)
+	deploy.wantContinuing("F16 after marking Two watched", mine, "Jetty Bend: Three@0", "Dune Sound: Three@0", "Iron Point: Four@0")
+	deploy.mustMarkWatched(mine, undoEps["Two"], false)
+	deploy.wantContinuing("F16 after unmarking Two with nothing else watched", mine, "Dune Sound: Three@0", "Iron Point: Four@0")
+	if sd := deploy.showDetails(mine, undoID); sd.ContinueEpisode != nil {
+		t.Errorf("F16 continueEpisode after unmarking Two = %+v, want nil", sd.ContinueEpisode)
+	}
+}
+
+func TestLateFinishOnNeverMovedUnmarkedEpisodeStaysEmpty(t *testing.T) {
+	const show = "Kelp Point (2020)/"
+	deploy := started(t, filmsNamed(t,
+		show+"Season 01/Kelp Point S01E01 - One.mkv",
+		show+"Season 01/Kelp Point S01E02 - Two.mkv",
+	))
+	mine := deploy.credential
+	showID := deploy.showIDOf("Kelp Point")
+	eps := deploy.episodeIDs("Kelp Point")
+
+	// Play One without moving, end it, mark it unwatched, then deliver a late
+	// finishing report carrying its moved_at. Removing the mark check in
+	// place.Record writes a finish row and fails this test.
+	var neverMoved startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": eps["One"], "startMs": 0, "device": phone()}), http.StatusCreated, &neverMoved)
+	deploy.end(mine, neverMoved.ID)
+
+	var profileID string
+	var movedAt time.Time
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(t.Context())
+	if err := conn.QueryRow(t.Context(), `SELECT profile_id::text, moved_at FROM playbacks WHERE id = $1::uuid`, neverMoved.ID).Scan(&profileID, &movedAt); err != nil {
+		t.Fatal(err)
+	}
+	deploy.mustMarkWatched(mine, eps["One"], false)
+	if got := deploy.report(mine, neverMoved.ID, neverMoved.FileStartMs+neverMoved.LengthMs); got.status != http.StatusGone {
+		t.Fatalf("late finish HTTP status = %d, want 410: %s", got.status, got.body)
+	}
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := place.Record(t.Context(), tx, place.Move{
+		ProfileID:  profileID,
+		TitleID:    eps["One"],
+		PositionMs: neverMoved.LengthMs,
+		LengthMs:   neverMoved.LengthMs,
+		At:         movedAt,
+	}); err != nil {
+		tx.Rollback(t.Context()) //nolint:errcheck
+		t.Fatalf("place.Record late finish: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	deploy.wantContinuing("after late finish on never-moved unmarked episode", mine)
+	if sd := deploy.showDetails(mine, showID); sd.ContinueEpisode != nil {
+		t.Errorf("continueEpisode = %+v, want nil", sd.ContinueEpisode)
+	}
 }
 
 func TestLateEndedReportCannotOverwriteMarkWhileOpenPlaybackCan(t *testing.T) {

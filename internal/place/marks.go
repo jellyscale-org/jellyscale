@@ -28,13 +28,16 @@ type markEntry struct {
 }
 
 // continueOverride records the Continue watching entry decided by Mark for a
-// show at markedAt. An empty episodeID means the show has no Continue watching
-// entry until a regular episode's place moves strictly after markedAt.
+// show at markedAt. When episodeID is empty, caughtUpAfter differentiates a
+// show caught up by marking (comes back when a later episode arrives) from one
+// cleared/unmarked (stays off until a regular episode's place moves strictly
+// after markedAt).
 type continueOverride struct {
-	showID    string
-	episodeID string
-	at        time.Time
-	markedAt  time.Time
+	showID        string
+	episodeID     string
+	caughtUpAfter string
+	at            time.Time
+	markedAt      time.Time
 }
 
 // Mark sets watched or unwatched for a person on a film, episode (regular or
@@ -120,7 +123,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 		return err
 	}
 
-	if affectsShow && before.hasEntry {
+	if affectsShow && (before.hasEntry || (kind == "show" && !watched)) {
 		if err := applyShowTransition(ctx, tx, profileID, showID, kind, watched, covered, before, markedAt); err != nil {
 			return err
 		}
@@ -169,15 +172,26 @@ func markTargets(ctx context.Context, tx pgx.Tx, kept, kind string) ([]string, e
 
 func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind string,
 	watched bool, covered map[string]bool, before showEntry, markedAt time.Time) error {
-	writeOverride := func(episodeID *string) error {
-		_, err := tx.Exec(ctx, `INSERT INTO place_continue_overrides (profile_id, show_id, episode_id, at, marked_at)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::timestamptz)
+	at := before.at
+	if at.IsZero() {
+		at = markedAt
+	}
+	writeOverride := func(episodeID, caughtUpAfter *string) error {
+		_, err := tx.Exec(ctx, `INSERT INTO place_continue_overrides (profile_id, show_id, episode_id, caught_up_after_episode_id, at, marked_at)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::timestamptz, $6::timestamptz)
 			ON CONFLICT (profile_id, show_id) DO UPDATE SET
 				episode_id = EXCLUDED.episode_id,
+				caught_up_after_episode_id = EXCLUDED.caught_up_after_episode_id,
 				at = EXCLUDED.at,
 				marked_at = GREATEST(place_continue_overrides.marked_at, EXCLUDED.marked_at)`,
-			profileID, showID, episodeID, before.at, markedAt)
+			profileID, showID, episodeID, caughtUpAfter, at, markedAt)
 		return err
+	}
+	if !watched && kind == "show" {
+		return writeOverride(nil, nil)
+	}
+	if !before.hasEntry {
+		return nil
 	}
 	if watched {
 		if !covered[before.episodeID] {
@@ -188,22 +202,42 @@ func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind
 			return err
 		}
 		if nextID == "" {
-			return writeOverride(nil)
+			lastID, err := lastRegularEpisode(ctx, tx, showID)
+			if err != nil {
+				return err
+			}
+			if lastID == "" {
+				return writeOverride(nil, nil)
+			}
+			return writeOverride(nil, &lastID)
 		}
-		return writeOverride(&nextID)
-	}
-	if kind == "show" {
-		return writeOverride(nil)
+		return writeOverride(&nextID, nil)
 	}
 	if before.partWay {
 		if covered[before.episodeID] {
-			return writeOverride(nil)
+			return writeOverride(nil, nil)
 		}
 		return nil
 	}
+	if before.fromOverride {
+		// Recompute from remaining watched regular episodes so undoing a mark
+		// never leaves the suggestion past unwatched episodes (or keeps a show
+		// in Continue watching when nothing remains watched or part-way).
+		lastWatchedID, nextUnwatchedID, err := lastWatchedAndNext(ctx, tx, profileID, showID)
+		if err != nil {
+			return err
+		}
+		if lastWatchedID == "" {
+			return writeOverride(nil, nil)
+		}
+		if nextUnwatchedID == "" {
+			return writeOverride(nil, &lastWatchedID)
+		}
+		return writeOverride(&nextUnwatchedID, nil)
+	}
 	if before.lastFinishedID != "" && covered[before.lastFinishedID] {
 		ep := before.lastFinishedID
-		return writeOverride(&ep)
+		return writeOverride(&ep, nil)
 	}
 	return nil
 }
@@ -320,14 +354,14 @@ func marksOf(ctx context.Context, q querier, profileID string) ([]markEntry, err
 }
 
 func overridesOf(ctx context.Context, q querier, profileID string) ([]continueOverride, error) {
-	rows, err := q.Query(ctx, `SELECT show_id::text, COALESCE(episode_id::text, ''), at, marked_at
+	rows, err := q.Query(ctx, `SELECT show_id::text, COALESCE(episode_id::text, ''), COALESCE(caught_up_after_episode_id::text, ''), at, marked_at
 		FROM place_continue_overrides WHERE profile_id = $1::uuid`, profileID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (continueOverride, error) {
 		var entry continueOverride
-		err := row.Scan(&entry.showID, &entry.episodeID, &entry.at, &entry.markedAt)
+		err := row.Scan(&entry.showID, &entry.episodeID, &entry.caughtUpAfter, &entry.at, &entry.markedAt)
 		return entry, err
 	})
 }

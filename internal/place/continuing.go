@@ -23,6 +23,7 @@ var ErrNotThisList = errors.New("not a cursor of Continue watching")
 // querier is satisfied by both *pgxpool.Pool and pgx.Tx.
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // Continuing is a title a person can carry on with.
@@ -66,6 +67,7 @@ type showEntry struct {
 	positionMs     int64
 	at             time.Time
 	partWay        bool
+	fromOverride   bool
 	lastFinishedID string
 }
 
@@ -182,9 +184,6 @@ func ShowContinueEpisode(ctx context.Context, pool *pgxpool.Pool, profileID, sho
 	if err != nil {
 		return nil, err
 	}
-	if len(places) == 0 {
-		return nil, nil
-	}
 	marks, err := marksOf(ctx, pool, profileID)
 	if err != nil {
 		return nil, err
@@ -192,6 +191,9 @@ func ShowContinueEpisode(ctx context.Context, pool *pgxpool.Pool, profileID, sho
 	overrides, err := overridesOf(ctx, pool, profileID)
 	if err != nil {
 		return nil, err
+	}
+	if len(places) == 0 && len(marks) == 0 && len(overrides) == 0 {
+		return nil, nil
 	}
 	ids := collectIDs(places, marks, overrides, nil)
 	ids = append(ids, showID)
@@ -283,6 +285,69 @@ func fallbackShowEpisode(ctx context.Context, q querier, showID string, effState
 	return &Continuing{TitleID: nextID, PositionMs: effState(nextID).PositionMs, key: showID}, nil
 }
 
+// lastRegularEpisode returns the last listed regular episode of showID in show
+// order, or "" when the show has none.
+func lastRegularEpisode(ctx context.Context, q querier, showID string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT e.id::text
+		FROM items r JOIN items e ON e.parent_id = r.id
+		WHERE r.parent_id = $1::uuid AND r.kind = 'season' AND r.season > 0
+			AND r.hidden_since IS NULL AND r.merged_into IS NULL
+			AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
+		ORDER BY r.season DESC, e.episode DESC NULLS FIRST, e.episode_last DESC NULLS FIRST, e.name COLLATE "C" DESC, e.id DESC
+		LIMIT 1`, showID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// lastWatchedAndNext returns the last effectively watched regular episode in
+// showID and the regular episode immediately following it (if any).
+func lastWatchedAndNext(ctx context.Context, tx pgx.Tx, profileID, showID string) (lastWatchedID, nextID string, err error) {
+	rows, err := tx.Query(ctx, `SELECT e.id::text
+		FROM items r JOIN items e ON e.parent_id = r.id
+		WHERE r.parent_id = $1::uuid AND r.kind = 'season' AND r.season > 0
+			AND r.hidden_since IS NULL AND r.merged_into IS NULL
+			AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
+		ORDER BY r.season, e.episode, e.episode_last, e.name COLLATE "C", e.id`, showID)
+	if err != nil {
+		return "", "", err
+	}
+	eps, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(eps) == 0 {
+		return "", "", err
+	}
+	places, err := placesOf(ctx, tx, profileID)
+	if err != nil {
+		return "", "", err
+	}
+	marks, err := marksOf(ctx, tx, profileID)
+	if err != nil {
+		return "", "", err
+	}
+	titles, err := queryPlacedTitles(ctx, tx, collectIDs(places, marks, nil, nil))
+	if err != nil {
+		return "", "", err
+	}
+	markByKept := resolvedMarks(marks, titles)
+	latestPlace, maxPlayed := indexPlaces(places, titles)
+	lastIdx := -1
+	for i, epID := range eps {
+		if lookupState(epID, latestPlace, maxPlayed, markByKept).Watched {
+			lastIdx = i
+		}
+	}
+	if lastIdx < 0 {
+		return "", "", nil
+	}
+	lastWatchedID = eps[lastIdx]
+	if lastIdx+1 < len(eps) {
+		nextID = eps[lastIdx+1]
+	}
+	return lastWatchedID, nextID, nil
+}
+
 // firstLaterUnwatched returns the first listed regular episode after episodeID
 // in show order that is currently unwatched for profileID (using the post-mark
 // state inside Mark's transaction).
@@ -340,6 +405,9 @@ func collectIDs(places []held, marks []markEntry, overrides []continueOverride, 
 		ids = append(ids, ov.showID)
 		if ov.episodeID != "" {
 			ids = append(ids, ov.episodeID)
+		}
+		if ov.caughtUpAfter != "" {
+			ids = append(ids, ov.caughtUpAfter)
 		}
 	}
 	for _, h := range hidden {
@@ -497,6 +565,11 @@ func resolvedOverrides(rows []continueOverride, titles map[string]collection.Pla
 				row.episodeID = ep.Kept
 			}
 		}
+		if row.caughtUpAfter != "" {
+			if ep, known := titles[row.caughtUpAfter]; known {
+				row.caughtUpAfter = ep.Kept
+			}
+		}
 		if before, seen := resolved[keptShow]; !seen || row.markedAt.After(before.markedAt) ||
 			row.markedAt.Equal(before.markedAt) && row.showID == keptShow {
 			resolved[keptShow] = row
@@ -596,6 +669,7 @@ func resolveShowsWithMeta(ctx context.Context, q querier, places []held, titles 
 		return lookupState(kept, latestPlace, maxPlayed, marks)
 	}
 	last := map[string]held{}
+	rawLastAt := map[string]time.Time{}
 	for _, place := range places {
 		// A watched title taken back to its start still counts as finished, as
 		// of when it was finished.
@@ -607,6 +681,15 @@ func resolveShowsWithMeta(ctx context.Context, q querier, places []held, titles 
 			continue
 		}
 		if onlyShow != "" && title.ShowID != onlyShow {
+			continue
+		}
+		if before, seen := rawLastAt[title.ShowID]; !seen || place.movedAt.After(before) {
+			rawLastAt[title.ShowID] = place.movedAt
+		}
+		// Never let a part-way position cleared by a later mark resurface as a
+		// Continue watching anchor. Finish rows remain anchored so unmarking a
+		// caught-up show's last episode never falls back to an earlier finish.
+		if mark, ok := marks[title.Kept]; ok && !place.movedAt.After(mark.markedAt) && place.partWay() {
 			continue
 		}
 		before, seen := last[title.ShowID]
@@ -621,22 +704,41 @@ func resolveShowsWithMeta(ctx context.Context, q querier, places []held, titles 
 	var after []string
 	afterShow := map[string]string{}
 	afterAt := map[string]time.Time{}
+	afterFromOv := map[string]bool{}
 
-	for showID, place := range last {
-		if hidden, ok := hiddenAt[showID]; ok && !place.movedAt.After(hidden) {
+	for showID, rawAt := range rawLastAt {
+		if hidden, ok := hiddenAt[showID]; ok && !rawAt.After(hidden) {
 			continue
 		}
-		if ov, ok := overrides[showID]; ok && !place.movedAt.After(ov.markedAt) {
+		if ov, ok := overrides[showID]; ok && !rawAt.After(ov.markedAt) {
 			if ov.episodeID == "" {
+				// Caught up by marking: come back if a newer regular episode is
+				// listed after caughtUpAfter. Unmarked/cleared stays off.
+				if ov.caughtUpAfter != "" {
+					after = append(after, ov.caughtUpAfter)
+					afterShow[ov.caughtUpAfter] = showID
+					afterAt[ov.caughtUpAfter] = ov.at
+					afterFromOv[showID] = true
+				}
 				continue
 			}
 			epTitle, known := titles[ov.episodeID]
 			if !known || !epTitle.Listed {
+				// Episode lost its file: advance to the next available episode
+				// rather than dropping the show.
+				after = append(after, ov.episodeID)
+				afterShow[ov.episodeID] = showID
+				afterAt[ov.episodeID] = ov.at
+				afterFromOv[showID] = true
 				continue
 			}
 			pos := effState(epTitle.Kept).PositionMs
 			entries = append(entries, Continuing{TitleID: epTitle.Kept, PositionMs: pos, At: ov.at, key: showID})
-			meta[showID] = showEntry{hasEntry: true, episodeID: epTitle.Kept, positionMs: pos, at: ov.at, partWay: pos > 0}
+			meta[showID] = showEntry{hasEntry: true, episodeID: epTitle.Kept, positionMs: pos, at: ov.at, partWay: pos > 0, fromOverride: true}
+			continue
+		}
+		place, hasPlace := last[showID]
+		if !hasPlace {
 			continue
 		}
 		kept := titles[place.titleID].Kept
@@ -666,8 +768,13 @@ func resolveShowsWithMeta(ctx context.Context, q querier, places []held, titles 
 				at = next.FirstListed
 			}
 			pos := effState(next.ID).PositionMs
+			fromOv := afterFromOv[showID]
+			lastFinished := kept
+			if fromOv {
+				lastFinished = ""
+			}
 			entries = append(entries, Continuing{TitleID: next.ID, PositionMs: pos, At: at, key: showID})
-			meta[showID] = showEntry{hasEntry: true, episodeID: next.ID, positionMs: pos, at: at, partWay: pos > 0, lastFinishedID: kept}
+			meta[showID] = showEntry{hasEntry: true, episodeID: next.ID, positionMs: pos, at: at, partWay: pos > 0, fromOverride: fromOv, lastFinishedID: lastFinished}
 		}
 	}
 	return entries, effState, meta, nil

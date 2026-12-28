@@ -626,7 +626,7 @@
       "ShowContinueEpisode": {
         "type": "object",
         "required": ["episode", "positionMs", "lengthMs"],
-        "description": "The regular episode the active profile can carry on with for a show (stopped part-way or next after the last finished regular episode), whether or not the show is currently in Continue watching.",
+        "description": "The regular episode the active profile can carry on with for a show (stopped part-way or next after the last finished or watched regular episode), whether or not the show is currently in Continue watching.",
         "properties": {
           "episode": {"$ref": "#/components/schemas/Episode"},
           "positionMs": {"type": "integer", "minimum": 0, "description": "Where Play with no startMs starts for this episode, counted from its first moment; 0 for a next episode not started."},
