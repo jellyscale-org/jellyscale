@@ -1009,3 +1009,96 @@ func TestDeferredFilmWithReplacementOutsideOwnFolderJoinsAfterGraceOrRequest(t *
 		})
 	}
 }
+
+func TestCoexistingNamesakeNotJoinedAfterUnrelatedPendingChange(t *testing.T) {
+	for _, settleBy := range []string{"scheduled", "request"} {
+		t.Run(settleBy, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			deploy.put("films", "Alpha Harbor (2001).mkv", content("coex-1", 2048))
+			deploy.migrate()
+			worker := deploy.worker()
+			deploy.awaitFinished(worker, 1)
+			worker.Kill()
+
+			var firstID string
+			for _, r := range deploy.titles() {
+				if r.Kind == "film" && r.Name == "Alpha Harbor" {
+					firstID = r.ID
+				}
+			}
+			now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+			scanner := openTestPool(t, deploy)
+			scanner.Grace = 60 * time.Minute
+			scanner.Now = func() time.Time { return now }
+
+			// Add {tmdb-111} to the first film so it has an unrelated pending change (identifier adoption, not a loss).
+			deploy.rename("films", "Alpha Harbor (2001).mkv", "Alpha Harbor (2001) {tmdb-111}.mkv")
+			runOneScheduled(t, deploy, scanner)
+
+			// Add a coexisting namesake while the first film is still present, then delete the first file.
+			now = now.Add(20 * time.Minute)
+			deploy.put("films", "Alpha Harbor (2001) - 720p.mkv", content("coex-2", 3072))
+			runOneScheduled(t, deploy, scanner)
+			deploy.remove("films", "Alpha Harbor (2001) {tmdb-111}.mkv")
+
+			if settleBy == "scheduled" {
+				now = now.Add(41 * time.Minute)
+				runOneScheduled(t, deploy, scanner)
+			} else {
+				runOneWithTrigger(t, deploy, scanner, "request")
+			}
+
+			// The coexisting namesake existed before the loss began, so it must NOT merge into firstID.
+			for _, r := range deploy.titles() {
+				if r.Kind == "film" && r.ID != firstID && r.MergedInto == firstID {
+					t.Fatalf("coexisting namesake %s was wrongly merged into %s (%s settle)", r.ID, firstID, settleBy)
+				}
+			}
+		})
+	}
+}
+
+func TestMidRenameReplacementNotJoinedIntoDeferredTitle(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	const oldKey = "Alpha Harbor (2001)/Alpha Harbor (2001) {tmdb-111}.mkv"
+	const movedKey = "Beta Harbor (2002) {tmdb-222}.mkv"
+	const newKey = "Alpha Harbor (2001).mkv"
+	const renamedKey = "Delta Shore (1999).mkv"
+	deploy.put("films", oldKey, content("mr-old", 2048))
+	deploy.migrate()
+	worker := deploy.worker()
+	deploy.awaitFinished(worker, 1)
+	worker.Kill()
+
+	var origID string
+	for _, r := range deploy.titles() {
+		if r.Kind == "film" && r.Name == "Alpha Harbor" {
+			origID = r.ID
+		}
+	}
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	scanner := openTestPool(t, deploy)
+	scanner.Grace = 60 * time.Minute
+	scanner.Now = func() time.Time { return now }
+
+	deploy.rename("films", oldKey, movedKey)
+	deploy.put("films", newKey, content("mr-new", 3072))
+	runOneScheduled(t, deploy, scanner)
+
+	// Rename the replacement before the first title's grace expires; observe it at +50m.
+	deploy.rename("films", newKey, renamedKey)
+	now = now.Add(50 * time.Minute)
+	runOneScheduled(t, deploy, scanner)
+
+	// At +61m, origID's grace expired, but the replacement is only 11m into its own rename wait.
+	now = now.Add(11 * time.Minute)
+	runOneScheduled(t, deploy, scanner)
+
+	for _, r := range deploy.titles() {
+		if r.Kind == "film" && r.ID != origID && r.MergedInto == origID {
+			t.Fatalf("mid-rename replacement %s was wrongly merged into %s", r.ID, origID)
+		}
+	}
+}

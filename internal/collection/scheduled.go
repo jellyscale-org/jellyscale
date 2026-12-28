@@ -71,14 +71,18 @@ func queueScheduled(ctx context.Context, pool *pgxpool.Pool, interval time.Durat
 }
 
 func (known *catalogue) loadPending(ctx context.Context, pool *pgxpool.Pool) error {
-	rows, err := pool.Query(ctx, "SELECT item_id::text, first_seen_at FROM scan_pending_changes")
+	rows, err := pool.Query(ctx, "SELECT item_id::text, first_seen_at, loss_started_at FROM scan_pending_changes")
 	if err != nil {
 		return err
 	}
 	var id string
 	var firstSeen time.Time
-	_, err = pgx.ForEachRow(rows, []any{&id, &firstSeen}, func() error {
+	var lossStarted *time.Time
+	_, err = pgx.ForEachRow(rows, []any{&id, &firstSeen, &lossStarted}, func() error {
 		known.pendingFirstSeen[id] = firstSeen
+		if lossStarted != nil {
+			known.pendingLossSince[id] = *lossStarted
+		}
 		return nil
 	})
 	return err
@@ -95,6 +99,7 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 	}
 	ids := make([]string, 0, len(known.pendingKept))
 	times := make([]time.Time, 0, len(known.pendingKept))
+	lossTimes := make([]*time.Time, 0, len(known.pendingKept))
 	for id, firstSeen := range known.pendingKept {
 		// Only keep titles that still exist in the catalogue and did not settle
 		// this scan so future edits get a fresh grace window.
@@ -103,6 +108,12 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 		}
 		ids = append(ids, id)
 		times = append(times, firstSeen)
+		if lossAt, ok := known.pendingLossKept[id]; ok {
+			t := lossAt
+			lossTimes = append(lossTimes, &t)
+		} else {
+			lossTimes = append(lossTimes, nil)
+		}
 	}
 	if len(ids) == 0 {
 		_, err := tx.Exec(ctx, "DELETE FROM scan_pending_changes")
@@ -111,10 +122,16 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, "DELETE FROM scan_pending_changes WHERE NOT (item_id = ANY($1::uuid[]))", ids); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO scan_pending_changes (item_id, first_seen_at)
-		SELECT id, seen FROM unnest($1::uuid[], $2::timestamptz[]) AS next(id, seen)
-		ON CONFLICT (item_id) DO UPDATE SET first_seen_at = LEAST(scan_pending_changes.first_seen_at, excluded.first_seen_at)`,
-		ids, times)
+	_, err := tx.Exec(ctx, `INSERT INTO scan_pending_changes (item_id, first_seen_at, loss_started_at)
+		SELECT id, seen, loss_seen FROM unnest($1::uuid[], $2::timestamptz[], $3::timestamptz[]) AS next(id, seen, loss_seen)
+		ON CONFLICT (item_id) DO UPDATE SET
+			first_seen_at = LEAST(scan_pending_changes.first_seen_at, excluded.first_seen_at),
+			loss_started_at = CASE
+				WHEN scan_pending_changes.loss_started_at IS NULL THEN excluded.loss_started_at
+				WHEN excluded.loss_started_at IS NULL THEN scan_pending_changes.loss_started_at
+				ELSE LEAST(scan_pending_changes.loss_started_at, excluded.loss_started_at)
+			END`,
+		ids, times, lossTimes)
 	return err
 }
 
@@ -204,6 +221,11 @@ func (known *catalogue) deferDoubtful() {
 				firstSeen = known.started
 			}
 			known.pendingKept[holder.ID] = firstSeen
+			lossAt, hadLoss := known.pendingLossSince[holder.ID]
+			if !hadLoss {
+				lossAt = known.started
+			}
+			known.pendingLossKept[holder.ID] = lossAt
 			if known.started.Sub(firstSeen) < known.grace {
 				anyHeld = true
 				if earliest.IsZero() || firstSeen.Before(earliest) {
@@ -231,6 +253,16 @@ func (known *catalogue) markSettled(owner *title) {
 	if known.scheduled && owner != nil {
 		known.pendingSettled[owner.ID] = true
 	}
+}
+
+// hasPendingWait reports whether owner already has an active, unsettled grace
+// wait in this scheduled scan without starting a new timer.
+func (known *catalogue) hasPendingWait(owner *title) bool {
+	if !known.scheduled || known.grace <= 0 || owner == nil {
+		return false
+	}
+	firstSeen, seen := known.pendingKept[owner.ID]
+	return seen && !known.pendingSettled[owner.ID] && known.started.Sub(firstSeen) < known.grace
 }
 
 // scanChanged reports whether this scan should replace the last meaningful scan

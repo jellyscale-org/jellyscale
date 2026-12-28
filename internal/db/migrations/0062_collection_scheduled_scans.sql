@@ -33,5 +33,9 @@ CREATE INDEX media_sources_lost_since_request_idx
 -- stateless worker replicas.
 CREATE TABLE scan_pending_changes (
     item_id uuid PRIMARY KEY REFERENCES items ON DELETE CASCADE,
-    first_seen_at timestamptz NOT NULL
+    first_seen_at timestamptz NOT NULL,
+    -- Set only when a scheduled scan deferred a conflicting-identifier file
+    -- that would have replaced or covered the title's missing file. Used so
+    -- unrelated pending rename or identifier timers never backdate a loss.
+    loss_started_at timestamptz
 );
