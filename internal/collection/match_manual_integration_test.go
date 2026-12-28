@@ -599,7 +599,7 @@ func TestWorkerRaceGuardsAndWriteTitleLocking(t *testing.T) {
 	if err := enricher.persistResultWithNotice(ctx, filmID, &oldID, Facts{}, nil, "old-fp", "", nil, staleFilmGuard, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := enricher.saveNoMatchWithReason(ctx, filmID, "old-fp", now, "", nil, staleFilmGuard, true); err != nil {
+	if err := enricher.saveNoMatchWithReason(ctx, filmID, "old-fp", "old-fp", now, "", nil, staleFilmGuard, true); err != nil {
 		t.Fatal(err)
 	}
 	oldPic := makeStill(makeSyntheticContent("x"), ".png", 10, 10).under("posters", filmID)

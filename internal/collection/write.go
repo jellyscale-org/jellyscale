@@ -3,6 +3,7 @@ package collection
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -38,10 +39,10 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			return err
 		}
 		var chosenByHand bool
-		var manualName, localName *string
+		var manualName, localName, localizedTitle *string
 		var manualYear *int
-		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name
-			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear, &localName)
+		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name, facts->>'title'
+			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear, &localName, &localizedTitle)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -52,6 +53,7 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			displayYear = &y
 		}
 		nameOrYearChanged := changed.stored.Name != changed.Name || changed.stored.Year != changed.Year
+		clearLocalization := false
 		if chosenByHand {
 			if manualName != nil && *manualName != "" {
 				displayName = *manualName
@@ -60,11 +62,18 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 				displayName = curName
 				displayYear = curYear
 			}
-		} else if localName != nil && !nameOrYearChanged {
-			// Keep the provider-localized display title when only unrelated
-			// scan fields (artwork, identifiers, hidden state) changed.
-			displayName = curName
-			displayYear = curYear
+		} else if localName != nil {
+			if nameOrYearChanged {
+				clearLocalization = true
+			} else if localizedTitle != nil && strings.TrimSpace(*localizedTitle) != "" {
+				// Preserve or self-heal the provider-localized display title
+				// when an older scanner overwrote items.name or unrelated scan
+				// fields changed.
+				displayName = strings.TrimSpace(*localizedTitle)
+				displayYear = curYear
+			} else {
+				clearLocalization = true
+			}
 		}
 		sortName, sortGroup := sortFacts(displayName)
 		if _, err := tx.Exec(ctx, `UPDATE items SET kind = $2,
@@ -92,7 +101,7 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 				changed.ID, changed.Name, changed.Year); err != nil {
 				return err
 			}
-		} else if !chosenByHand && localName != nil && nameOrYearChanged {
+		} else if clearLocalization {
 			if _, err := tx.Exec(ctx, `UPDATE title_enrichment SET local_name = NULL, local_year = NULL, search_name = NULL
 				WHERE item_id = $1::uuid AND NOT chosen_by_hand`,
 				changed.ID); err != nil {
