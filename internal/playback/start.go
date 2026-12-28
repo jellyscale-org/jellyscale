@@ -193,6 +193,10 @@ type Plan struct {
 	// SelectedAudioTrackID records the initial active or default audio track so
 	// getPlaybackDelivery reports it consistently across all deliveries.
 	SelectedAudioTrackID string `json:"selectedAudioTrackId,omitempty"`
+	// SelectedSubtitleTrackID records the active subtitle track so
+	// getPlaybackDelivery reports it consistently across all deliveries and
+	// after stream moves.
+	SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId,omitempty"`
 }
 
 // EscalationContext stores the device statement and explicit viewer locks from
@@ -1842,7 +1846,8 @@ type recordedPlan struct {
 // planOf is what the playback's link may send.
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
-		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
+		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType,
+		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID}
 	switch {
 	case started.SelectedAudioTrackID != "":
 		plan.SelectedAudioTrackID = started.SelectedAudioTrackID

@@ -904,3 +904,415 @@ func TestCachedSubtitlesSurviveStreamMoveOnWorkerLoss(t *testing.T) {
 		})
 	}
 }
+
+func hdrWithEnglishSRTScaled(t *testing.T, seconds, width, height int) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "hdr.mp4")
+	srt := filepath.Join(dir, "eng.srt")
+	out := filepath.Join(dir, "hdr_sub.mkv")
+	if err := os.WriteFile(src, hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: seconds}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srt, []byte("1\n00:00:00,200 --> 00:00:02,000\nhello world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-nostdin", "-v", "error", "-y", "-i", src, "-i", srt, "-map", "0:v:0", "-map", "0:a:0", "-map", "1:s:0"}
+	if width > 0 && height > 0 {
+		args = append(args,
+			"-vf", "scale="+intStr(width)+":"+intStr(height),
+			"-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+			"-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10-opt=1",
+			"-c:a", "copy",
+		)
+	} else {
+		args = append(args, "-c:v", "copy", "-c:a", "copy")
+	}
+	args = append(args, "-c:s", "srt", "-metadata:s:s:0", "language=eng", out)
+	cmd := exec.Command("ffmpeg", args...)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("muxing scaled HDR with SRT: %v\n%s", err, msg)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func hdrWithEnglishPGS(t *testing.T, seconds int) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "hdr.mp4")
+	if err := os.WriteFile(src, hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: seconds}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := bitmapFilm(".mkv", testenv.PGS(1280, 720, bitmapCue),
+		[]string{"-i", src},
+		"-map", "0:v:0", "-map", "0:a:0", "-map", "1:s:0",
+		"-c:v", "copy", "-c:a", "copy", "-c:s", "copy",
+		"-metadata:s:s:0", "language=eng")
+	if err != nil {
+		t.Fatalf("muxing HDR with PGS: %v", err)
+	}
+	return raw
+}
+
+func fetchDeliveryJSON(t *testing.T, deploy *rig, playbackID string) (playbacks.PlaybackDelivery, map[string]any) {
+	t.Helper()
+	res := deploy.send(http.MethodGet, "/api/v1/playbacks/"+playbackID+"/delivery", deploy.credential, nil)
+	if res.status != http.StatusOK {
+		t.Fatalf("GET delivery: %d %s", res.status, res.body)
+	}
+	var body playbacks.PlaybackDelivery
+	if err := json.Unmarshal([]byte(res.body), &body); err != nil {
+		t.Fatalf("decode PlaybackDelivery: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(res.body), &raw); err != nil {
+		t.Fatalf("decode raw PlaybackDelivery: %v", err)
+	}
+	return body, raw
+}
+
+func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
+	t.Run("cross-version embedded text subtitle updates and plays on next Play", func(t *testing.T) {
+		large := hdrWithEnglishSRTScaled(t, 20, 1920, 1080)
+		small := hdrWithEnglishSRTScaled(t, 20, 1280, 720)
+		deploy := started(t, map[string][]byte{
+			"Lantern Drift (2020)/Lantern Drift (2020) - 1080p.mkv": large,
+			"Lantern Drift (2020)/Lantern Drift (2020) - 720p.mkv":  small,
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Lantern Drift")
+		versions := deploy.versions(titleID)
+		if len(versions) != 2 {
+			t.Fatalf("got %d versions, want 2", len(versions))
+		}
+		var verA, verB, subA, subB string
+		for _, v := range versions {
+			var sub string
+			for _, tr := range v.Tracks {
+				if tr.Kind == "subtitle" {
+					sub = tr.ID
+					break
+				}
+			}
+			if sub == "" {
+				t.Fatalf("version %s missing subtitle track", v.ID)
+			}
+			if v.Picture.Height == 1080 {
+				verA, subA = v.ID, sub
+			} else {
+				verB, subB = v.ID, sub
+			}
+		}
+		if verA == "" || verB == "" || subA == subB {
+			t.Fatalf("expected two distinct versions and subtitle ids: verA=%s subA=%s verB=%s subB=%s", verA, subA, verB, subB)
+		}
+
+		device := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		var startedResp struct {
+			converted
+			VersionID               string `json:"versionId"`
+			SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":                   titleID,
+			"device":                    device,
+			"preferredSubtitleLanguage": "eng",
+		}), http.StatusCreated, &startedResp)
+		if startedResp.VersionID != verA || startedResp.SelectedSubtitleTrackID != subA {
+			t.Fatalf("Play started on version=%s sub=%s, want verA=%s subA=%s",
+				startedResp.VersionID, startedResp.SelectedSubtitleTrackID, verA, subA)
+		}
+		playing := startedResp.converted
+		names := deploy.segmentNames(playing)
+		if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+			t.Fatalf("first segment: %d %s", got.status, got.body)
+		}
+
+		before, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+		if before.VersionID != verA || before.SelectedSubtitleTrackID == nil || *before.SelectedSubtitleTrackID != subA {
+			t.Fatalf("delivery before move = {version:%s sub:%v}, want verA=%s subA=%s",
+				before.VersionID, before.SelectedSubtitleTrackID, verA, subA)
+		}
+
+		// Seed a ready SDR prepared rendition on verB and saturate the worker so
+		// verA's unmade segment starves twice and moves cleanly to verB while
+		// the worker remains alive for verB's WebVTT subtitle.
+		plan := readStoredPlan(t, pool, playing.ID)
+		seedReadySDRPreparedForVersion(t, pool, deploy, titleID, verB, plan)
+		var workerID string
+		if err := pool.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'worker' LIMIT 1`).Scan(&workerID); err != nil {
+			t.Fatal(err)
+		}
+		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, state, worker, start_segment, next_segment, output_version, cost, memory, scratch, lease_expires_at, kind)
+			VALUES ('blocker-spec', '{}'::jsonb, 'blocker', 'running', $1, 0, 0, $2, 100, 0, 0, now() + interval '10 minutes', 'muxed')`,
+			workerID, spec.OutputVersion)
+
+		last := names[len(names)-1]
+		wantRefused(t, "incident 1 waits", fetch(t, deploy.base, playing.in(last), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+		deploy.sql(`UPDATE playbacks SET incident_at = clock_timestamp() - interval '25 seconds' WHERE id = $1::uuid`, playing.ID)
+		wantRefused(t, "incident 2 moves to verB", fetch(t, deploy.base, playing.in(last), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+		after, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+		if after.Revision != 1 || after.VersionID != verB {
+			t.Fatalf("delivery after move = {rev:%d version:%s}, want rev=1 verB=%s", after.Revision, after.VersionID, verB)
+		}
+		if after.SelectedSubtitleTrackID == nil || *after.SelectedSubtitleTrackID != subB {
+			t.Fatalf("delivery after move selectedSubtitleTrackId = %v, want verB's subB=%q", after.SelectedSubtitleTrackID, subB)
+		}
+
+		// Clear blocker and verify the returned subtitle id can be passed directly to the next Play.
+		deploy.sql(`DELETE FROM transcode_jobs WHERE spec_hash = 'blocker-spec'`)
+		var nextPlay struct {
+			VersionID               string `json:"versionId"`
+			SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":         titleID,
+			"subtitleTrackId": *after.SelectedSubtitleTrackID,
+			"device":          device,
+		}), http.StatusCreated, &nextPlay)
+		if nextPlay.VersionID != verB || nextPlay.SelectedSubtitleTrackID != subB {
+			t.Fatalf("next Play with returned subId = {version:%s sub:%s}, want verB=%s subB=%s",
+				nextPlay.VersionID, nextPlay.SelectedSubtitleTrackID, verB, subB)
+		}
+	})
+
+	t.Run("no subtitle returns null before and after cross-version move", func(t *testing.T) {
+		large := hdrWithEnglishSRTScaled(t, 20, 1920, 1080)
+		small := hdrWithEnglishSRTScaled(t, 20, 1280, 720)
+		deploy := started(t, map[string][]byte{
+			"Quiet Drift (2020)/Quiet Drift (2020) - 1080p.mkv": large,
+			"Quiet Drift (2020)/Quiet Drift (2020) - 720p.mkv":  small,
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Quiet Drift")
+		versions := deploy.versions(titleID)
+		var verA, verB string
+		for _, v := range versions {
+			if v.Picture.Height == 1080 {
+				verA = v.ID
+			} else {
+				verB = v.ID
+			}
+		}
+		device := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+		names := deploy.segmentNames(playing)
+		if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+			t.Fatalf("first segment: %d %s", got.status, got.body)
+		}
+
+		before, beforeRaw := fetchDeliveryJSON(t, deploy, playing.ID)
+		if val, exists := beforeRaw["selectedSubtitleTrackId"]; !exists || val != nil || before.VersionID != verA {
+			t.Fatalf("before move = {version:%s sub:%#v exists:%v}, want verA=%s present null",
+				before.VersionID, val, exists, verA)
+		}
+
+		plan := readStoredPlan(t, pool, playing.ID)
+		seedReadySDRPreparedForVersion(t, pool, deploy, titleID, verB, plan)
+		var workerID string
+		if err := pool.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'worker' LIMIT 1`).Scan(&workerID); err != nil {
+			t.Fatal(err)
+		}
+		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, state, worker, start_segment, next_segment, output_version, cost, memory, scratch, lease_expires_at, kind)
+			VALUES ('blocker-spec', '{}'::jsonb, 'blocker', 'running', $1, 0, 0, $2, 100, 0, 0, now() + interval '10 minutes', 'muxed')`,
+			workerID, spec.OutputVersion)
+
+		last := names[len(names)-1]
+		wantRefused(t, "incident 1 waits", fetch(t, deploy.base, playing.in(last), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+		deploy.sql(`UPDATE playbacks SET incident_at = clock_timestamp() - interval '25 seconds' WHERE id = $1::uuid`, playing.ID)
+		wantRefused(t, "incident 2 moves to verB", fetch(t, deploy.base, playing.in(last), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+		after, afterRaw := fetchDeliveryJSON(t, deploy, playing.ID)
+		if val, exists := afterRaw["selectedSubtitleTrackId"]; !exists || val != nil || after.VersionID != verB || after.Revision != 1 {
+			t.Fatalf("after move = {rev:%d version:%s sub:%#v exists:%v}, want rev=1 verB=%s present null",
+				after.Revision, after.VersionID, val, exists, verB)
+		}
+	})
+
+	t.Run("sidecar text subtitle persists across move and plays on next Play", func(t *testing.T) {
+		film := hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4})
+		deploy := started(t, map[string][]byte{
+			"Harbor Signal (2020).mkv":    film,
+			"Harbor Signal (2020).en.srt": []byte("1\n00:00:00,200 --> 00:00:02,000\nsidecar cue\n"),
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Harbor Signal")
+		version := deploy.onlyVersion(titleID)
+		sidecarID := deploy.subtitleFileIn(titleID, "eng")
+		device := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		var startedResp struct {
+			converted
+			Subtitles []answeredTrack
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":         titleID,
+			"subtitleTrackId": sidecarID,
+			"device":          device,
+		}), http.StatusCreated, &startedResp)
+		var subLink string
+		for _, s := range startedResp.Subtitles {
+			if s.TrackID == sidecarID && s.Link != "" {
+				subLink = s.Link
+				break
+			}
+		}
+		if subLink == "" {
+			t.Fatalf("expected sidecar WebVTT link for %s, got %+v", sidecarID, startedResp.Subtitles)
+		}
+		playing := startedResp.converted
+		names := deploy.segmentNames(playing)
+		if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+			t.Fatalf("first segment: %d %s", got.status, got.body)
+		}
+		if got := fetch(t, deploy.base, subLink, nil); got.status != http.StatusOK {
+			t.Fatalf("sidecar subtitle before move: %d %s", got.status, got.body)
+		}
+
+		before, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+		if before.SelectedSubtitleTrackID == nil || *before.SelectedSubtitleTrackID != sidecarID {
+			t.Fatalf("delivery before move = %v, want %q", before.SelectedSubtitleTrackID, sidecarID)
+		}
+
+		plan := readStoredPlan(t, pool, playing.ID)
+		seedReadySDRPreparedForVersion(t, pool, deploy, titleID, version.ID, plan)
+		deploy.worker.Terminate()
+		deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
+			VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+			playing.ID, spec.OutputVersion+50)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+
+		wantRefused(t, "sidecar subtitle survives worker loss move", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+		after, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+		if after.Revision != 1 || after.SelectedSubtitleTrackID == nil || *after.SelectedSubtitleTrackID != sidecarID {
+			t.Fatalf("delivery after move = {rev:%d sub:%v}, want rev=1 sub=%q", after.Revision, after.SelectedSubtitleTrackID, sidecarID)
+		}
+		var nextPlay struct {
+			SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":         titleID,
+			"subtitleTrackId": *after.SelectedSubtitleTrackID,
+			"device":          device,
+		}), http.StatusCreated, &nextPlay)
+		if nextPlay.SelectedSubtitleTrackID != sidecarID {
+			t.Fatalf("next Play selectedSubtitleTrackId = %q, want %q", nextPlay.SelectedSubtitleTrackID, sidecarID)
+		}
+	})
+
+	t.Run("embedded picture subtitle persists across move and plays on next Play", func(t *testing.T) {
+		film := hdrWithEnglishPGS(t, 4)
+		deploy := started(t, map[string][]byte{
+			"Amber Fog (2020).mkv": film,
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Amber Fog")
+		version := deploy.onlyVersion(titleID)
+		var pgsID string
+		for _, tr := range version.Tracks {
+			if tr.Kind == "subtitle" {
+				pgsID = tr.ID
+				break
+			}
+		}
+		if pgsID == "" {
+			t.Fatal("expected embedded PGS subtitle track")
+		}
+		device := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		device["subtitles"] = map[string]any{"externalBitmap": []string{"bitmap-cues-png"}}
+
+		playing := deploy.playedConverted(map[string]any{
+			"titleId":         titleID,
+			"subtitleTrackId": pgsID,
+			"device":          device,
+		})
+		names := deploy.segmentNames(playing)
+		if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+			t.Fatalf("first segment: %d %s", got.status, got.body)
+		}
+
+		before, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+		if before.SelectedSubtitleTrackID == nil || *before.SelectedSubtitleTrackID != pgsID {
+			t.Fatalf("delivery before move = %v, want %q", before.SelectedSubtitleTrackID, pgsID)
+		}
+
+		plan := readStoredPlan(t, pool, playing.ID)
+		seedReadySDRPreparedForVersion(t, pool, deploy, titleID, version.ID, plan)
+		deploy.worker.Terminate()
+		deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
+			VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+			playing.ID, spec.OutputVersion+50)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+
+		wantRefused(t, "picture subtitle survives worker loss move", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+
+		after, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+		if after.Revision != 1 || after.SelectedSubtitleTrackID == nil || *after.SelectedSubtitleTrackID != pgsID {
+			t.Fatalf("delivery after move = {rev:%d sub:%v}, want rev=1 sub=%q", after.Revision, after.SelectedSubtitleTrackID, pgsID)
+		}
+		var nextPlay struct {
+			SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+		}
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId":         titleID,
+			"subtitleTrackId": *after.SelectedSubtitleTrackID,
+			"device":          device,
+		}), http.StatusCreated, &nextPlay)
+		if nextPlay.SelectedSubtitleTrackID != pgsID {
+			t.Fatalf("next Play selectedSubtitleTrackId = %q, want %q", nextPlay.SelectedSubtitleTrackID, pgsID)
+		}
+	})
+}

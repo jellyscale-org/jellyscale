@@ -55,10 +55,11 @@ type HowSound struct {
 // PlaybackDelivery is the playback's current delivered state and its monotonic
 // delivery revision (0 while delivery still matches Play's original plan).
 type PlaybackDelivery struct {
-	Revision             int     `json:"revision"`
-	VersionID            string  `json:"versionId"`
-	SelectedAudioTrackID *string `json:"selectedAudioTrackId"`
-	How                  How     `json:"how"`
+	Revision                int     `json:"revision"`
+	VersionID               string  `json:"versionId"`
+	SelectedAudioTrackID    *string `json:"selectedAudioTrackId"`
+	SelectedSubtitleTrackID *string `json:"selectedSubtitleTrackId"`
+	How                     How     `json:"how"`
 }
 
 // ReportNotice carries optional additive notices returned on a live playback's
@@ -439,7 +440,17 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 	} else if trackID, ok := service.soleAudioTrackFromReading(ctx, versionID); ok {
 		selectedAudio = &trackID
 	}
-	return PlaybackDelivery{Revision: revision, VersionID: versionID, SelectedAudioTrackID: selectedAudio, How: current}, nil
+	var selectedSubtitle *string
+	if trackID, ok := selectedSubtitleTrackFromPlan(planRaw); ok {
+		selectedSubtitle = &trackID
+	}
+	return PlaybackDelivery{
+		Revision:                revision,
+		VersionID:               versionID,
+		SelectedAudioTrackID:    selectedAudio,
+		SelectedSubtitleTrackID: selectedSubtitle,
+		How:                     current,
+	}, nil
 }
 
 // soleAudioTrackFromReading resolves a pre-upgrade playback row's active audio
@@ -551,6 +562,14 @@ func selectedAudioTrackFromPlan(planRaw []byte) (string, bool) {
 	}
 	m, ok := defaultPlanAudioMember(plan)
 	return m.TrackID, ok
+}
+
+func selectedSubtitleTrackFromPlan(planRaw []byte) (string, bool) {
+	var plan Plan
+	if json.Unmarshal(planRaw, &plan) != nil || plan.SelectedSubtitleTrackID == "" {
+		return "", false
+	}
+	return plan.SelectedSubtitleTrackID, true
 }
 
 func findPlanAudioMember(plan Plan, trackID, rendID string) (PlanAudioMember, bool) {

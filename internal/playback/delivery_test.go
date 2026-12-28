@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
 )
@@ -433,4 +434,82 @@ func TestFallbackDetailsPlacesPictureReasonsBeforeSoundReasons(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("why=%v, want %v", got, want)
 	}
+}
+
+func TestPlaybackDeliverySelectedSubtitleTrackJSONAndPlan(t *testing.T) {
+	t.Run("marshals null when unset and string when set", func(t *testing.T) {
+		unset, err := json.Marshal(PlaybackDelivery{Revision: 0, VersionID: "ver-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unsetMap map[string]any
+		if err := json.Unmarshal(unset, &unsetMap); err != nil {
+			t.Fatal(err)
+		}
+		val, exists := unsetMap["selectedSubtitleTrackId"]
+		if !exists || val != nil {
+			t.Fatalf("unset selectedSubtitleTrackId = %#v (exists=%v), want present null", val, exists)
+		}
+
+		subID := "list.2"
+		set, err := json.Marshal(PlaybackDelivery{Revision: 1, VersionID: "ver-2", SelectedSubtitleTrackID: &subID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var setMap map[string]any
+		if err := json.Unmarshal(set, &setMap); err != nil {
+			t.Fatal(err)
+		}
+		if setMap["selectedSubtitleTrackId"] != subID {
+			t.Fatalf("set selectedSubtitleTrackId = %#v, want %q", setMap["selectedSubtitleTrackId"], subID)
+		}
+	})
+
+	t.Run("planOf and selectedSubtitleTrackFromPlan preserve subtitle track id", func(t *testing.T) {
+		subIdx := 2
+		for _, tc := range []struct {
+			name     string
+			selected string
+			webVTT   *int
+			bitmap   map[string]int
+			derived  bool
+		}{
+			{name: "no subtitle", selected: ""},
+			{name: "in-file subtitle", selected: "list.2"},
+			{name: "embedded webvtt", selected: "list.2", webVTT: &subIdx},
+			{name: "derived webvtt", selected: "list.2.text", webVTT: &subIdx, derived: true},
+			{name: "bitmap cues", selected: "list.3", bitmap: map[string]int{"list.3": 3}},
+			{name: "unselected bitmap cues offered", selected: "", bitmap: map[string]int{"list.3": 3}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				plan := planOf(candidate{
+					webVTT: tc.webVTT,
+					bitmap: tc.bitmap,
+					picks:  trackPicks{subtitle: collection.Track{ID: tc.selected, Derived: tc.derived}},
+				}, Started{
+					Delivery:                "hls",
+					SelectedSubtitleTrackID: tc.selected,
+				})
+				raw, err := json.Marshal(plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, ok := selectedSubtitleTrackFromPlan(raw)
+				if tc.selected == "" {
+					if ok || got != "" {
+						t.Fatalf("selectedSubtitleTrackFromPlan = (%q, %v), want (\"\", false)", got, ok)
+					}
+					return
+				}
+				if !ok || got != tc.selected {
+					t.Fatalf("selectedSubtitleTrackFromPlan = (%q, %v), want (%q, true)", got, ok, tc.selected)
+				}
+			})
+		}
+
+		// Pre-upgrade plan JSON without selectedSubtitleTrackId returns false.
+		if got, ok := selectedSubtitleTrackFromPlan([]byte(`{"delivery":"hls","webVtt":2}`)); ok || got != "" {
+			t.Fatalf("pre-upgrade plan = (%q, %v), want (\"\", false)", got, ok)
+		}
+	})
 }
