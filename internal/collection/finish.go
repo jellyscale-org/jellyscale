@@ -135,7 +135,7 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if _, err := tx.Exec(ctx, "UPDATE scans SET state = 'finished', ended_at = now(), counts = $2, changed = $3 WHERE id = $1", held.scan, totals, changed); err != nil {
 			return err
 		}
-		if err := clearHandledHints(ctx, tx, held.scan); err != nil {
+		if err := clearHandledHints(ctx, tx, held.scan, known.found); err != nil {
 			return err
 		}
 		// Keep the last reportsKept finished/stopped scans overall, the last

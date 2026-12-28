@@ -13,10 +13,12 @@ CREATE TABLE scan_hints (
     needs_stability boolean NOT NULL DEFAULT false,
     attempts integer NOT NULL DEFAULT 0,
     observed jsonb,
+    worker text,
+    lease_expires_at timestamptz,
     first_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     settle_after timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (location, folder)
+    PRIMARY KEY (location, folder, kind)
 );
 
 CREATE INDEX scan_hints_settle_idx ON scan_hints (settle_after);

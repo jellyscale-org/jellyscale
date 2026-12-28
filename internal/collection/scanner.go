@@ -41,8 +41,13 @@ type Scanner struct {
 	// Hub delivers jellyscale_collection LISTEN/NOTIFY wakeups. Nil falls back
 	// to polling on pollEvery.
 	Hub *Hub
+	// MinStabilityInterval is the minimum elapsed time required between two
+	// observations of a create-only file before it can be treated as stable.
+	// Zero uses DefaultMinStabilityInterval (2s).
+	MinStabilityInterval time.Duration
 	// StabilityBackoffs controls retry delays for create-only hints whose files
-	// are still changing. Empty uses defaultStabilityBackoffs (5s, 10s, 30s).
+	// are still changing or failing transiently. Empty uses
+	// defaultStabilityBackoffs (5s, 10s, 30s).
 	StabilityBackoffs []time.Duration
 	// MaxTargetedBatch caps how many dirty folders are drained in one pass and
 	// sets the threshold above which scheduled scans promote to a catch-up scan.
@@ -65,6 +70,7 @@ func (scanner *Scanner) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		next, err := scanner.claim(ctx)
 		var blocked errBlocked
+		var continueNow bool
 		switch {
 		case errors.As(err, &blocked):
 			if time.Since(saidBlocked) >= blockedEvery {
@@ -82,7 +88,7 @@ func (scanner *Scanner) Run(ctx context.Context) {
 			if hintErr != nil && ctx.Err() == nil {
 				slog.Warn("processing scan hints failed: " + stopCause(hintErr))
 			} else if queuedScan || didWork {
-				continue
+				continueNow = true
 			}
 		}
 		if scanner.Interval > 0 && time.Now().After(nextScheduleCheck) {
@@ -96,6 +102,9 @@ func (scanner *Scanner) Run(ctx context.Context) {
 					continue
 				}
 			}
+		}
+		if continueNow {
+			continue
 		}
 		select {
 		case <-ctx.Done():

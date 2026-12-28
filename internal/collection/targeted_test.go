@@ -27,10 +27,19 @@ func TestNormalizeHintFolder(t *testing.T) {
 		{"Films/Cobalt Lantern (2024)/VIDEO_TS", "Films/Cobalt Lantern (2024)", true},
 		{"Films/Cobalt Lantern (2024)/video_ts", "Films/Cobalt Lantern (2024)", true},
 		{"BDMV/STREAM", "", true},
+		{"Films/Cobalt Lantern (2024)/Extras", "Films/Cobalt Lantern (2024)", true},
+		{"Films/Cobalt Lantern (2024)/Trailers", "Films/Cobalt Lantern (2024)", true},
+		{"Films/Cobalt Lantern (2024)/Sample", "Films/Cobalt Lantern (2024)", true},
+		{"Films/Cobalt Lantern (2024)/Extras/Behind the Scenes", "Films/Cobalt Lantern (2024)", true},
+		{"Shows/Harbor Glass/Extras", "Shows/Harbor Glass", true},
+		{"Shows/Harbor Glass/Season 01/Extras", "Shows/Harbor Glass/Season 01", true},
+		{"Extras", "Extras", true},
+		{"Extras/Bonus", "Extras/Bonus", true},
 		{"..", "", false},
 		{"../outside", "", false},
 		{"Films/../../outside", "", false},
 		{"Films/bad\x00name", "", false},
+		{"Films/\xffbad", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := normalizeHintFolder(tc.in)
@@ -129,6 +138,25 @@ func TestStabilityBackoffSchedule(t *testing.T) {
 	want := []time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}
 	if !slices.Equal(got, want) {
 		t.Fatalf("stabilityBackoff = %v, want %v", got, want)
+	}
+}
+
+func TestFilterRootOnly(t *testing.T) {
+	objs := []store.Object{
+		{Key: "Root Film (2024).mkv", Size: 100},
+		{Key: "poster.png", Size: 50},
+		{Key: "Sub/Nested Film (2024).mkv", Size: 200},
+	}
+	skipped := []store.Skipped{
+		{Key: "link", Kind: "link"},
+		{Key: "Sub/bad", Kind: "unreadable"},
+	}
+	gotObjs, gotSkipped := filterRootOnly(objs, skipped)
+	if len(gotObjs) != 2 || gotObjs[0].Key != "Root Film (2024).mkv" || gotObjs[1].Key != "poster.png" {
+		t.Fatalf("filterRootOnly objects = %v, want only root entries", gotObjs)
+	}
+	if len(gotSkipped) != 1 || gotSkipped[0].Key != "link" {
+		t.Fatalf("filterRootOnly skipped = %v, want only root skipped entries", gotSkipped)
 	}
 }
 

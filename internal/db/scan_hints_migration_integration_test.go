@@ -103,8 +103,11 @@ func TestScanHintsMigrationIsAdditive(t *testing.T) {
 	if _, err := newPool.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind) VALUES ('films', '', 'reconcile')`); err != nil {
 		t.Fatalf("insert valid reconcile hint: %v", err)
 	}
+	if _, err := newPool.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind) VALUES ('films', '', 'folder')`); err != nil {
+		t.Fatalf("root folder hint should coexist with reconcile hint: %v", err)
+	}
 	if _, err := newPool.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind) VALUES ('films', 'Alpha (2024)', 'folder')`); err == nil {
-		t.Fatal("duplicate (location, folder) was accepted")
+		t.Fatal("duplicate (location, folder, kind) was accepted")
 	}
 	if _, err := newPool.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind) VALUES ('films', 'Beta (2024)', 'invalid')`); err == nil {
 		t.Fatal("invalid kind was accepted")

@@ -67,6 +67,9 @@ func queueScheduled(ctx context.Context, pool *pgxpool.Pool, interval time.Durat
 		nextCheck = time.Now().Add(min(interval, time.Minute))
 		return nil
 	})
+	if err == nil && queued {
+		Notify(ctx, pool, ScanNotify)
+	}
 	return queued, nextCheck, err
 }
 
