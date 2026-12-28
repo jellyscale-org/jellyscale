@@ -41,10 +41,11 @@ const (
 
 // Query asks for one page of a list.
 type Query struct {
-	Sort  string // name, year or added.
-	Order string // asc or desc.
-	From  string // The cursor the page starts at, "" for the start of the list.
-	Limit int
+	Sort    string // name, year or added.
+	Order   string // asc or desc.
+	From    string // The cursor the page starts at, "" for the start of the list.
+	Limit   int
+	Filters Filters
 }
 
 // Entry is a title as a list holds it.
@@ -162,9 +163,9 @@ func (found *row) targets() []any {
 		&found.poster.Location, &found.poster.Key, &found.poster.Version}, wideTargets(&found.entry.Wide)...)
 }
 
-// cursor names where the title is in a sort and order.
-func (found row) cursor(sort, order string) (string, error) {
-	at := position{Sort: sort, Order: order, ID: found.entry.ID}
+// cursor names where the title is in a sort, order and filter set.
+func (found row) cursor(sort, order, filter string) (string, error) {
+	at := position{Sort: cursorSort(sort, filter), Order: order, ID: found.entry.ID}
 	if sort == "added" {
 		at.Added = found.at.Added
 		return at.encode()
@@ -182,10 +183,14 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 	if !known || !slices.Contains(sorts, query.Sort) || query.Limit < 1 || query.Limit > MaxLimit {
 		return Page{}, ErrInvalid
 	}
-	statement := "SELECT " + columns + " FROM items WHERE " + listed(kind)
+	filters, filterHash, err := cleanFilters(query.Filters)
+	if err != nil {
+		return Page{}, err
+	}
 	var values []any
+	var clauses []string
 	if query.From != "" {
-		at, err := decode(query.From, query.Sort, query.Order)
+		at, err := decode(query.From, query.Sort, query.Order, filterHash)
 		if err != nil {
 			return Page{}, err
 		}
@@ -195,7 +200,23 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 			names = append(names, each.column)
 			places = append(places, fmt.Sprintf("$%d", len(values)))
 		}
-		statement += fmt.Sprintf(" AND (%s) %s (%s)", strings.Join(names, ", "), way.atOrPast, strings.Join(places, ", "))
+		clauses = append(clauses, fmt.Sprintf("(%s) %s (%s)", strings.Join(names, ", "), way.atOrPast, strings.Join(places, ", ")))
+	}
+	var watchedIDs []string
+	if filters.Watched != nil && viewer.ProfileID != "" {
+		watchedIDs, err = place.WatchedTitleIDs(ctx, pool, viewer.ProfileID)
+		if err != nil {
+			return Page{}, err
+		}
+	}
+	var empty bool
+	clauses, values, empty = appendFilterClauses(kind, filters, watchedIDs, clauses, values)
+	if empty {
+		return Page{Entries: []Entry{}}, nil
+	}
+	statement := "SELECT " + columns + " FROM items WHERE " + listed(kind)
+	if len(clauses) > 0 {
+		statement += " AND " + strings.Join(clauses, " AND ")
 	}
 	// One more than the page says where the next one starts.
 	values = append(values, query.Limit+1)
@@ -232,7 +253,7 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 	page := Page{Entries: []Entry{}}
 	for index, each := range found {
 		if index == query.Limit {
-			page.Next, err = each.cursor(query.Sort, query.Order)
+			page.Next, err = each.cursor(query.Sort, query.Order, filterHash)
 			return page, err
 		}
 		each.entry.Poster = each.poster.Digest()
@@ -266,22 +287,42 @@ func addProviderPictures(ctx context.Context, pool *pgxpool.Pool, page []row) er
 // letterGroups are the first letters in ascending name order.
 var letterGroups = strings.Fields("# A B C D E F G H I J K L M N O P Q R S T U V W X Y Z other")
 
-// Letters says where each first letter that holds a title starts in the list by
-// name, in the order asked for.
-func Letters(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, order string) ([]Letter, error) {
+// Letters says where each first letter that holds a matching title starts in
+// the list by name, in the order asked for.
+func Letters(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, order string, rawFilters Filters) ([]Letter, error) {
 	way, known := directions[order]
 	if !known {
 		return nil, ErrInvalid
+	}
+	filters, filterHash, err := cleanFilters(rawFilters)
+	if err != nil {
+		return nil, err
+	}
+	var watchedIDs []string
+	if filters.Watched != nil && viewer.ProfileID != "" {
+		watchedIDs, err = place.WatchedTitleIDs(ctx, pool, viewer.ProfileID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	groups := slices.Clone(letterGroups)
 	if order == "desc" {
 		slices.Reverse(groups)
 	}
+	values := []any{groups}
+	clauses, values, empty := appendFilterClauses(kind, filters, watchedIDs, nil, values)
+	if empty {
+		return []Letter{}, nil
+	}
+	where := listed(kind) + " AND sort_group = wanted.letter"
+	if len(clauses) > 0 {
+		where += " AND " + strings.Join(clauses, " AND ")
+	}
 	// One index probe for each group.
 	statement := fmt.Sprintf(`SELECT wanted.letter, first.* FROM unnest($1::text[]) WITH ORDINALITY AS wanted(letter, place)
-		CROSS JOIN LATERAL (SELECT %s FROM items WHERE %s AND sort_group = wanted.letter ORDER BY %s LIMIT 1) AS first
-		ORDER BY wanted.place`, columns, listed(kind), orderBy(position{}.keys("name", way), way))
-	rows, err := pool.Query(ctx, statement, groups)
+		CROSS JOIN LATERAL (SELECT %s FROM items WHERE %s ORDER BY %s LIMIT 1) AS first
+		ORDER BY wanted.place`, columns, where, orderBy(position{}.keys("name", way), way))
+	rows, err := pool.Query(ctx, statement, values...)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +330,7 @@ func Letters(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, order
 	var letter string
 	var first row
 	_, err = pgx.ForEachRow(rows, append([]any{&letter}, first.targets()...), func() error {
-		from, err := first.cursor("name", order)
+		from, err := first.cursor("name", order, filterHash)
 		if err != nil {
 			return err
 		}

@@ -73,7 +73,7 @@ func TestSearchRefusesAPageThatIsNotOne(t *testing.T) {
 // cursor: any given is not one the server gave.
 func TestSearchOfNothingToFindTakesNoCursor(t *testing.T) {
 	found := row{entry: Entry{ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f"}}
-	cursor, err := found.cursor(searchSort, searchOrder(""))
+	cursor, err := found.cursor(searchSort, searchOrder(""), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,28 +107,28 @@ func TestEveryTypedStartOfATitleIsAStartOfItsStoredName(t *testing.T) {
 // A cursor is one query's: another query's, or a list's, is invalid.
 func TestASearchCursorIsTheQuerys(t *testing.T) {
 	found := row{entry: Entry{ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f"}, at: position{Name: "quiet coast", Tier: 2}}
-	cursor, err := found.cursor(searchSort, searchOrder("quiet"))
+	cursor, err := found.cursor(searchSort, searchOrder("quiet"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := decode(cursor, searchSort, searchOrder("quiet")); err != nil || got.Tier != 2 || got.Name != "quiet coast" {
+	if got, err := decode(cursor, searchSort, searchOrder("quiet"), ""); err != nil || got.Tier != 2 || got.Name != "quiet coast" {
 		t.Errorf("the query's own cursor reads %+v, %v; want tier 2 at quiet coast", got, err)
 	}
-	if _, err := decode(cursor, searchSort, searchOrder("harbour")); !errors.Is(err, ErrInvalid) {
+	if _, err := decode(cursor, searchSort, searchOrder("harbour"), ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("another query's cursor: %v, want it invalid", err)
 	}
-	if _, err := decode(cursor, "name", "asc"); !errors.Is(err, ErrInvalid) {
+	if _, err := decode(cursor, "name", "asc", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a search cursor in a list: %v, want it invalid", err)
 	}
-	listCursor, err := found.cursor("name", "asc")
+	listCursor, err := found.cursor("name", "asc", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decode(listCursor, searchSort, searchOrder("quiet")); !errors.Is(err, ErrInvalid) {
+	if _, err := decode(listCursor, searchSort, searchOrder("quiet"), ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a list cursor in a search: %v, want it invalid", err)
 	}
 	// Only a search says how well it found a title.
-	if _, err := decode(listCursor, "name", "asc"); !errors.Is(err, ErrInvalid) {
+	if _, err := decode(listCursor, "name", "asc", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a list cursor with a tier: %v, want it invalid", err)
 	}
 }

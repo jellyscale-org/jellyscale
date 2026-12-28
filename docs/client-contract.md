@@ -120,9 +120,11 @@ Generated documentation of the published contract: every reason, action and oper
 | listCollections | GET | /api/{version}/collections | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listDevices | GET | /api/{version}/devices | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listFilmFilters | GET | /api/{version}/films/filters | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listFilmLetters | GET | /api/{version}/films/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listFilms | GET | /api/{version}/films | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listProfiles | GET | /api/{version}/profiles | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listShowFilters | GET | /api/{version}/shows/filters | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listShowLetters | GET | /api/{version}/shows/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
