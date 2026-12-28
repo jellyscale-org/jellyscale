@@ -70,6 +70,59 @@ func TestCleanFiltersCanonicalizesAndFingerprintsDeterministically(t *testing.T)
 	}
 }
 
+func TestCleanFiltersUnicodeCaseFolding(t *testing.T) {
+	cases := []struct {
+		name     string
+		a        string
+		b        string
+		distinct string
+		wantFold string
+	}{
+		{
+			name:     "Turkish dotted capital I",
+			a:        "İstanbul",
+			b:        "i\u0307stanbul",
+			distinct: "istanbul",
+			wantFold: "i\u0307stanbul",
+		},
+		{
+			name:     "Greek word-final sigma",
+			a:        "ΟΔΟΣ",
+			b:        "οδος",
+			distinct: "οδοσ",
+			wantFold: "οδος",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fa, ha, err := cleanFilters(Filters{Genres: []string{tc.a}})
+			if err != nil {
+				t.Fatalf("cleanFilters(%q): %v", tc.a, err)
+			}
+			fb, hb, err := cleanFilters(Filters{Genres: []string{tc.b}})
+			if err != nil {
+				t.Fatalf("cleanFilters(%q): %v", tc.b, err)
+			}
+			fd, hd, err := cleanFilters(Filters{Genres: []string{tc.distinct}})
+			if err != nil {
+				t.Fatalf("cleanFilters(%q): %v", tc.distinct, err)
+			}
+			if !slices.Equal(fa.Genres, []string{tc.wantFold}) {
+				t.Errorf("cleanFilters(%q).Genres = %v, want [%q]", tc.a, fa.Genres, tc.wantFold)
+			}
+			if !slices.Equal(fb.Genres, []string{tc.wantFold}) {
+				t.Errorf("cleanFilters(%q).Genres = %v, want [%q]", tc.b, fb.Genres, tc.wantFold)
+			}
+			if ha != hb {
+				t.Errorf("equivalent spellings %q and %q produced different hashes: %q vs %q", tc.a, tc.b, ha, hb)
+			}
+			if hd == ha || slices.Equal(fd.Genres, fa.Genres) {
+				t.Errorf("distinct spelling %q collided with %q (hash %q vs %q)", tc.distinct, tc.a, hd, ha)
+			}
+		})
+	}
+}
+
 func TestCleanFiltersRefusesInvalidValues(t *testing.T) {
 	tooMany := make([]string, MaxFilterValues+1)
 	for i := range tooMany {

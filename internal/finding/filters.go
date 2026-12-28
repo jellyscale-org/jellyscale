@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 
 	"jellyscale/internal/library"
 )
@@ -102,6 +104,9 @@ func cleanGenres(values []string) ([]string, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
+	// Use full Unicode casing (matching PostgreSQL pg_unicode_fast lower()) so
+	// mappings like Turkish İ and word-final Greek Σ agree between Go and SQL.
+	lower := cases.Lower(language.Und)
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
@@ -111,7 +116,7 @@ func cleanGenres(values []string) ([]string, error) {
 		if trimmed == "" || utf8.RuneCountInString(trimmed) > MaxGenreRunes {
 			return nil, ErrInvalid
 		}
-		out = append(out, strings.ToLower(trimmed))
+		out = append(out, lower.String(trimmed))
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
