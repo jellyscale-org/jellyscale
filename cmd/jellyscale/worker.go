@@ -116,8 +116,14 @@ func runWorker(args []string) {
 	} else {
 		slog.Info("scheduled scans disabled")
 	}
-	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree, Interval: scanInterval}
-	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID, Disagree: disagree}
+	collectionHub := &collection.Hub{Pool: pool, Log: slog.Default()}
+	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree, Interval: scanInterval, Hub: collectionHub}
+	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID, Disagree: disagree, Hub: collectionHub}
+	listening := make(chan struct{})
+	go func() {
+		defer close(listening)
+		collectionHub.Run(ctx)
+	}()
 	reading := make(chan struct{})
 	go func() {
 		defer close(reading)
@@ -134,6 +140,7 @@ func runWorker(args []string) {
 		enricher.Run(ctx)
 	}()
 	scanner.Run(ctx)
+	<-listening
 	<-reading
 	<-making
 	<-enriching

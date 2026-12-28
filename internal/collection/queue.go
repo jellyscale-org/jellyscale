@@ -44,6 +44,9 @@ func enqueue(ctx context.Context, pool *pgxpool.Pool, trigger string, gone []str
 		DO UPDATE SET trigger = CASE WHEN excluded.trigger = 'request' THEN 'request' ELSE scans.trigger END,
 			gone = ARRAY(SELECT DISTINCT name FROM unnest(scans.gone || excluded.gone) AS names(name) ORDER BY name)
 		RETURNING id, requested_at`, trigger, gone).Scan(&queued.ID, &queued.Since)
+	if err == nil {
+		Notify(ctx, pool, ScanNotify)
+	}
 	return queued, err
 }
 
@@ -66,6 +69,9 @@ func (blocked errBlocked) Error() string { return disagreementLine(blocked.scan)
 func (scanner *Scanner) claim(ctx context.Context) (*claimed, error) {
 	var taken *claimed
 	err := pgx.BeginFunc(ctx, scanner.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", scanSerializeLock); err != nil {
+			return err
+		}
 		next, err := claimable(ctx, tx)
 		if err != nil || next == nil {
 			return err
@@ -77,7 +83,7 @@ func (scanner *Scanner) claim(ctx context.Context) (*claimed, error) {
 		if disagree {
 			return errBlocked{next.id}
 		}
-		_, err = tx.Exec(ctx, `UPDATE scans SET state = 'running', worker = $2, started_at = COALESCE(started_at, now()),
+		_, err = tx.Exec(ctx, `UPDATE scans SET state = 'running', worker = $2, started_at = COALESCE(started_at, clock_timestamp()),
 			lease_expires_at = clock_timestamp() + make_interval(secs => $3) WHERE id = $1`, next.id, scanner.Worker, leaseTime.Seconds())
 		taken = next
 		return err

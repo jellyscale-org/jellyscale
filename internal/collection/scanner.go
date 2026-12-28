@@ -38,6 +38,16 @@ type Scanner struct {
 	// Now returns the current time for grace checks. Nil uses Postgres's
 	// clock_timestamp().
 	Now func() time.Time
+	// Hub delivers jellyscale_collection LISTEN/NOTIFY wakeups. Nil falls back
+	// to polling on pollEvery.
+	Hub *Hub
+	// StabilityBackoffs controls retry delays for create-only hints whose files
+	// are still changing. Empty uses defaultStabilityBackoffs (5s, 10s, 30s).
+	StabilityBackoffs []time.Duration
+	// MaxTargetedBatch caps how many dirty folders are drained in one pass and
+	// sets the threshold above which scheduled scans promote to a catch-up scan.
+	// Zero uses defaultMaxTargetedBatch (100).
+	MaxTargetedBatch int
 }
 
 func (scanner *Scanner) say(line string) { fmt.Fprintln(scanner.Out, line) }
@@ -46,6 +56,10 @@ func (scanner *Scanner) say(line string) { fmt.Fprintln(scanner.Out, line) }
 func (scanner *Scanner) Run(ctx context.Context) {
 	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
+	hintCh, stopHints := scanner.Hub.Subscribe(HintNotify)
+	defer stopHints()
+	scanCh, stopScans := scanner.Hub.Subscribe(ScanNotify)
+	defer stopScans()
 	var saidBlocked time.Time
 	var nextScheduleCheck time.Time
 	for ctx.Err() == nil {
@@ -63,6 +77,13 @@ func (scanner *Scanner) Run(ctx context.Context) {
 			scanner.run(ctx, *next)
 			nextScheduleCheck = time.Time{}
 			continue
+		default:
+			didWork, queuedScan, hintErr := scanner.runHints(ctx)
+			if hintErr != nil && ctx.Err() == nil {
+				slog.Warn("processing scan hints failed: " + stopCause(hintErr))
+			} else if queuedScan || didWork {
+				continue
+			}
 		}
 		if scanner.Interval > 0 && time.Now().After(nextScheduleCheck) {
 			queued, nextCheck, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
@@ -79,6 +100,8 @@ func (scanner *Scanner) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+		case <-hintCh:
+		case <-scanCh:
 		}
 	}
 }
