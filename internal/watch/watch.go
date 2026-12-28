@@ -56,8 +56,10 @@ const (
 // Sentinel errors returned by Watcher implementations.
 var (
 	ErrWatchLimit  = errors.New("inotify watch limit exhausted (ENOSPC)")
+	ErrOverflow    = errors.New("inotify event queue overflowed")
 	ErrUnsupported = errors.New("local filesystem watching is not supported on this platform")
 	ErrUnmounted   = errors.New("watched root was unmounted")
+	ErrRemounted   = errors.New("watched mount device changed")
 	ErrRootGone    = errors.New("watched root was moved or deleted")
 )
 
@@ -71,6 +73,7 @@ type Hint struct {
 // Capability describes the statfs(2) local-watching heuristic for a path.
 type Capability struct {
 	Watchable bool
+	Retryable bool // True when probing failed transiently (e.g. missing/unmounted root).
 	FSType    string
 	Magic     uint64
 	Reason    string

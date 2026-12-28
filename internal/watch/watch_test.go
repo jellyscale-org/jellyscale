@@ -299,7 +299,7 @@ func TestManagerOverflowAndWatchLimitRetry(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
-			var reconciles []string
+			var events []string
 			var attempts atomic.Int32
 			ready := make(chan struct{}, 2)
 
@@ -310,22 +310,33 @@ func TestManagerOverflowAndWatchLimitRetry(t *testing.T) {
 				ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
 				OnReconcile: func(_ context.Context, loc, reason string) error {
 					mu.Lock()
-					reconciles = append(reconciles, loc+":"+reason)
+					events = append(events, "reconcile:"+reason)
 					mu.Unlock()
 					return nil
 				},
 				NewWatcher: func(Location, bool) Watcher {
 					n := attempts.Add(1)
 					return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
-						if n == 1 {
+						switch n {
+						case 1:
 							hooks.OnStatus(HealthHealthy, "", 4)
 							hooks.OnOverflow()
+							return ErrOverflow
+						case 2:
+							mu.Lock()
+							events = append(events, "walk:overflow-rebuild")
+							mu.Unlock()
+							hooks.OnStatus(HealthHealthy, "", 4)
 							return ErrWatchLimit
+						default:
+							mu.Lock()
+							events = append(events, "walk:restart")
+							mu.Unlock()
+							hooks.OnStatus(HealthHealthy, "", 4)
+							ready <- struct{}{}
+							<-ctx.Done()
+							return ctx.Err()
 						}
-						hooks.OnStatus(HealthHealthy, "", 4)
-						ready <- struct{}{}
-						<-ctx.Done()
-						return ctx.Err()
 					}}
 				},
 			}
@@ -340,24 +351,35 @@ func TestManagerOverflowAndWatchLimitRetry(t *testing.T) {
 			select {
 			case <-ready:
 			case <-time.After(5 * time.Second):
-				t.Fatal("watcher did not retry and recover after ErrWatchLimit")
+				t.Fatal("watcher did not rebuild and recover after ErrOverflow and ErrWatchLimit")
 			}
 
 			waitUntil(t, func() bool {
 				return gatherMetricValue(t, m, "jellyscale_watch_overflows_total", map[string]string{"location": "films"}) == 1 &&
-					gatherMetricValue(t, m, "jellyscale_watch_retries_total", map[string]string{"location": "films"}) == 1
+					gatherMetricValue(t, m, "jellyscale_watch_retries_total", map[string]string{"location": "films"}) == 2
 			}, "overflow and retry metrics recorded")
 
 			mu.Lock()
-			gotReconciles := slices.Clone(reconciles)
+			gotEvents := slices.Clone(events)
 			mu.Unlock()
 			if scheduled {
-				if len(gotReconciles) < 2 {
-					t.Errorf("scheduled=true: reconciles = %v, want leadership + overflow/restart", gotReconciles)
+				// OnReconcile for overflow and restart must fire AFTER the
+				// rebuilt watch tree reports healthy.
+				idxOverflowWalk := slices.Index(gotEvents, "walk:overflow-rebuild")
+				idxOverflowRec := slices.Index(gotEvents, "reconcile:inotify queue overflow")
+				if idxOverflowWalk < 0 || idxOverflowRec < 0 || idxOverflowRec < idxOverflowWalk {
+					t.Errorf("scheduled=true: overflow reconcile must follow rebuild walk, got %v", gotEvents)
+				}
+				idxRestartWalk := slices.Index(gotEvents, "walk:restart")
+				idxRestartRec := slices.Index(gotEvents, "reconcile:watcher restarted after failure")
+				if idxRestartWalk < 0 || idxRestartRec < 0 || idxRestartRec < idxRestartWalk {
+					t.Errorf("scheduled=true: restart reconcile must follow restart walk, got %v", gotEvents)
 				}
 			} else {
-				if len(gotReconciles) != 0 {
-					t.Errorf("scheduled=false: reconciles = %v, want none", gotReconciles)
+				for _, ev := range gotEvents {
+					if strings.HasPrefix(ev, "reconcile:") {
+						t.Errorf("scheduled=false: unexpected reconcile event in %v", gotEvents)
+					}
 				}
 			}
 
@@ -365,6 +387,45 @@ func TestManagerOverflowAndWatchLimitRetry(t *testing.T) {
 			<-done
 		})
 	}
+}
+
+func TestManagerMissingRootIsRetryableDegraded(t *testing.T) {
+	var probes atomic.Int32
+	started := make(chan struct{}, 1)
+	m := &Manager{
+		Locations:     []Location{{Name: "films", Kind: "disk", Path: "/missing", Watch: ModeAuto}},
+		RetryInterval: 20 * time.Millisecond,
+		ProbeFS: func(string) Capability {
+			if probes.Add(1) == 1 {
+				return Capability{Watchable: false, Retryable: true, FSType: "unknown", Reason: "statfs failed: no such file or directory"}
+			}
+			return Capability{Watchable: true, FSType: "ext4"}
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthHealthy, "", 1)
+				started <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manager did not retry missing root and start watching once present")
+	}
+	if probes.Load() < 2 {
+		t.Fatalf("probes = %d, want >= 2", probes.Load())
+	}
+	cancel()
+	<-done
 }
 
 func TestManagerStopCancelsWatcher(t *testing.T) {

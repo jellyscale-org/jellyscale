@@ -34,9 +34,14 @@ var (
 	)
 	watchRetriesDesc = prometheus.NewDesc(
 		"jellyscale_watch_retries_total",
-		"Total times this worker retried watching a location after ENOSPC, unmount, or watcher failure.",
+		"Total times this worker retried watching a location after ENOSPC, overflow, unmount, or watcher failure.",
 		[]string{"location"}, nil,
 	)
+)
+
+const (
+	overflowCooldown = 2 * time.Second
+	overflowPause    = time.Second
 )
 
 // Manager supervises local filesystem watchers for all declared films locations
@@ -231,14 +236,6 @@ func (m *Manager) Run(ctx context.Context) {
 			reason := "disabled by configuration"
 			m.setStatus(loc.Name, m.fallbackMode(), HealthDisabled, reason, 0)
 			m.log().Info("local watching disabled for location", "location", loc.Name, "reason", reason, "fallback", m.fallbackPhrase())
-		case configured == ModeAuto:
-			cap := m.probe(loc.Path)
-			if !cap.Watchable {
-				m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, cap.Reason, 0)
-				m.log().Info("local watching skipped for location", "location", loc.Name, "fstype", cap.FSType, "reason", cap.Reason, "fallback", m.fallbackPhrase())
-				continue
-			}
-			watchable = append(watchable, loc)
 		default:
 			watchable = append(watchable, loc)
 		}
@@ -298,8 +295,31 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 	lockName := watchLockName(loc.Name)
 	autoMode := loc.EffectiveWatch() == ModeAuto
 	loggedLockErr := false
+	catchUpReason := "leadership acquired"
 
 	for ctx.Err() == nil {
+		if autoMode {
+			cap := m.probe(loc.Path)
+			if !cap.Watchable {
+				if cap.Retryable {
+					st.retries.Add(1)
+					m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, cap.Reason, 0)
+					m.log().Warn("probing location for watching failed; will retry",
+						"location", loc.Name, "reason", cap.Reason,
+						"fallback", m.fallbackPhrase(), "retry_in", m.retryInterval().String())
+					if !waitOrDone(ctx, nil, m.retryInterval()) {
+						return
+					}
+					catchUpReason = "watcher restarted after probe failure"
+					continue
+				}
+				m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, cap.Reason, 0)
+				m.log().Info("local watching skipped for location", "location", loc.Name, "fstype", cap.FSType, "reason", cap.Reason, "fallback", m.fallbackPhrase())
+				<-ctx.Done()
+				return
+			}
+		}
+
 		var lost <-chan struct{}
 		if m.Locks != nil {
 			var acquired bool
@@ -329,10 +349,9 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 			}
 		}
 
-		// Leadership acquired (or single-worker mode with nil Locks): enqueue a
-		// catch-up reconcile hint when scheduled scans are enabled.
-		m.triggerReconcile(ctx, loc.Name, "leadership acquired")
-		m.runWhileLeader(ctx, loc, st, autoMode, lost)
+		// Catch-up reconciliation is queued AFTER the watch tree walk completes
+		// inside runWhileLeader so events occurring during the walk are covered.
+		result := m.runWhileLeader(ctx, loc, st, autoMode, lost, catchUpReason)
 
 		if m.Locks != nil {
 			m.Locks.Release(context.WithoutCancel(ctx), lockName)
@@ -340,24 +359,49 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 		if ctx.Err() != nil {
 			return
 		}
-		m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "leadership lost; waiting to re-acquire", 0)
-		if !waitOrDone(ctx, nil, m.lockPoll()) {
+		switch result {
+		case leaderUnsupported:
+			<-ctx.Done()
 			return
+		case leaderLost:
+			catchUpReason = "leadership acquired"
+			m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "leadership lost; waiting to re-acquire", 0)
+			if !waitOrDone(ctx, nil, m.lockPoll()) {
+				return
+			}
+		case leaderRetry:
+			// Lock was already released above so a healthy standby worker can
+			// take over immediately while this worker waits to retry.
+			catchUpReason = "watcher restarted after failure"
+			if !waitOrDone(ctx, nil, m.retryInterval()) {
+				return
+			}
 		}
 	}
 }
 
-func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState, autoMode bool, lost <-chan struct{}) {
-	needsCatchUp := false
+type leaderResult int
+
+const (
+	leaderLost leaderResult = iota
+	leaderRetry
+	leaderUnsupported
+)
+
+func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState, autoMode bool, lost <-chan struct{}, initialCatchUp string) leaderResult {
+	catchUpReason := initialCatchUp
+	var lastOverflow time.Time
 	for ctx.Err() == nil {
 		watcher := m.makeWatcher(loc, autoMode)
 		watchCtx, cancelWatch := context.WithCancel(ctx)
 		var catchUpPending atomic.Bool
-		catchUpPending.Store(needsCatchUp)
-		needsCatchUp = false
+		if catchUpReason != "" {
+			catchUpPending.Store(true)
+		}
+		pendingReason := catchUpReason
 
 		// Buffer reconcile triggers so kernel inotify draining never blocks on
-		// Postgres writes during overflow bursts or restarts.
+		// Postgres writes.
 		reconcileCh := make(chan string, 1)
 		queueReconcile := func(reason string) {
 			select {
@@ -369,14 +413,13 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 		hooks := Hooks{
 			OnStatus: func(health, reason string, watchCount int) {
 				if (health == HealthHealthy || health == HealthPartial) && catchUpPending.CompareAndSwap(true, false) {
-					queueReconcile("watcher restarted after failure")
+					queueReconcile(pendingReason)
 				}
 				m.setStatus(loc.Name, EffectiveInotify, health, reason, watchCount)
 			},
 			OnOverflow: func() {
 				st.overflows.Add(1)
-				m.log().Warn("inotify event queue overflowed", "location", loc.Name, "fallback", m.fallbackPhrase())
-				queueReconcile("inotify queue overflow")
+				m.log().Warn("inotify event queue overflowed; rebuilding watch tree", "location", loc.Name, "fallback", m.fallbackPhrase())
 			},
 		}
 
@@ -395,7 +438,7 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 			case <-ctx.Done():
 				cancelWatch()
 				<-done
-				return
+				return leaderLost
 			case <-lost:
 				lostRole = true
 				cancelWatch()
@@ -407,26 +450,28 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 				break activeLoop
 			}
 		}
-		if lostRole {
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		// Drain any overflow queued just as the watcher exited.
-		select {
-		case reason := <-reconcileCh:
-			m.triggerReconcile(ctx, loc.Name, reason)
-		default:
+		if lostRole || ctx.Err() != nil {
+			return leaderLost
 		}
 		if errors.Is(watchErr, ErrUnsupported) {
 			m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, watchErr.Error(), 0)
 			m.log().Info("local watching unsupported for location", "location", loc.Name, "reason", watchErr.Error(), "fallback", m.fallbackPhrase())
-			<-ctx.Done()
-			return
+			return leaderUnsupported
+		}
+		if errors.Is(watchErr, ErrOverflow) {
+			// Rebuild the watch tree in place (even with scheduled scans off)
+			// and queue catch-up reconciliation only after the rebuild walk ends.
+			st.retries.Add(1)
+			catchUpReason = "inotify queue overflow"
+			if !lastOverflow.IsZero() && time.Since(lastOverflow) < overflowCooldown {
+				if !waitOrDone(ctx, lost, overflowPause) {
+					return leaderLost
+				}
+			}
+			lastOverflow = time.Now()
+			continue
 		}
 		st.retries.Add(1)
-		needsCatchUp = true
 		if errors.Is(watchErr, ErrWatchLimit) {
 			reason := "inotify watch limit exhausted (ENOSPC); raise fs.inotify.max_user_watches"
 			m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, reason, 0)
@@ -446,15 +491,9 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 				"retry_in", m.retryInterval().String(),
 			)
 		}
-		if !waitOrDone(ctx, lost, m.retryInterval()) {
-			return
-		}
-		select {
-		case <-lost:
-			return
-		default:
-		}
+		return leaderRetry
 	}
+	return leaderLost
 }
 
 func waitOrDone(ctx context.Context, lost <-chan struct{}, delay time.Duration) bool {

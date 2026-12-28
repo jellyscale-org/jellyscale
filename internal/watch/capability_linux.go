@@ -18,6 +18,7 @@ func ProbeFS(path string) Capability {
 	if err := unix.Statfs(path, &st); err != nil {
 		return Capability{
 			Watchable: false,
+			Retryable: true,
 			FSType:    "unknown",
 			Reason:    fmt.Sprintf("statfs failed: %s", err),
 		}

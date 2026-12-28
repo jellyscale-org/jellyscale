@@ -24,13 +24,16 @@ const (
 
 	// DefaultHintSettle is how long a new hint waits to coalesce bursts before
 	// targeted inspection runs.
-	DefaultHintSettle = 2 * time.Second
+	DefaultHintSettle = 1500 * time.Millisecond
 	// DefaultMinStabilityInterval is the minimum real time between two
 	// observations of a create-only file before treating it as stable.
-	DefaultMinStabilityInterval = 2 * time.Second
+	DefaultMinStabilityInterval = 1500 * time.Millisecond
 	// maxHintSettle bounds coalescing at first_seen_at + 30s so continuous
 	// incoming events cannot starve a folder indefinitely.
 	maxHintSettle = 30 * time.Second
+	// maxHintFolderBytes keeps scan_hints primary-key rows well below
+	// Postgres's btree index entry limit (~2704 bytes).
+	maxHintFolderBytes = 2000
 	// defaultMaxTargetedBatch is the largest dirty-folder batch drained in one
 	// pass before promoting to a scheduled catch-up scan (when scheduled scans
 	// are enabled).
@@ -38,8 +41,9 @@ const (
 )
 
 var defaultStabilityBackoffs = []time.Duration{
+	1500 * time.Millisecond,
 	5 * time.Second,
-	10 * time.Second,
+	15 * time.Second,
 	30 * time.Second,
 }
 
@@ -134,7 +138,7 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 	merged := make(map[hintKey]Hint, len(hints))
 	keys := make([]hintKey, 0, len(hints))
 	for _, h := range hints {
-		if h.Location == "" || !utf8.ValidString(h.Location) {
+		if h.Location == "" || !utf8.ValidString(h.Location) || len(h.Location) > maxHintFolderBytes {
 			slog.Warn("dropping discovery hint with invalid location", "location", h.Location, "folder", h.Folder)
 			continue
 		}
@@ -152,6 +156,10 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 			folder, ok = normalizeHintFolder(h.Folder)
 			if !ok {
 				slog.Warn("dropping discovery hint with invalid folder", "location", h.Location, "folder", h.Folder)
+				continue
+			}
+			if len(folder) > maxHintFolderBytes {
+				slog.Warn("dropping discovery hint whose folder path exceeds index key limit", "location", h.Location, "folder_bytes", len(folder))
 				continue
 			}
 		}

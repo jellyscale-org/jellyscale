@@ -19,8 +19,8 @@ var ErrSessionLocksClosed = errors.New("session lock manager is closed")
 
 // SessionLocks holds multiple Postgres session advisory locks on at most one
 // dedicated connection outside the pool. If that connection fails or drops,
-// every held lock's lost channel closes immediately so callers stop work
-// before another worker can take over.
+// every held lock's lost channel closes when detected so callers stop watching
+// within seconds, before another worker can take over.
 type SessionLocks struct {
 	dial func(ctx context.Context) (*Lock, error)
 

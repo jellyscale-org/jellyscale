@@ -93,25 +93,26 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if err := orderShows(ctx, tx, shows); err != nil {
 			return err
 		}
-		// What this finished scan leaves is what the next decides from. Only rows
-		// changed since the last finished one can differ.
+		// What this finished scan leaves is what the next decides from. Promote
+		// targeted additions in answered locations into the finished baseline
+		// alongside rows changed by this scan.
+		var answered []string
+		for location, ok := range known.found.answered {
+			if ok {
+				answered = append(answered, location)
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE media_sources SET finished_state = state, finished_location = location
-			WHERE changed_scan > (SELECT COALESCE(max(id), 0) FROM scans WHERE state = 'finished')
-				AND (finished_state, finished_location) IS DISTINCT FROM (state, location)`); err != nil {
+			WHERE (changed_scan > (SELECT COALESCE(max(id), 0) FROM scans WHERE state = 'finished')
+					OR (finished_state = $1 AND location = ANY($2::text[])))
+				AND (finished_state, finished_location) IS DISTINCT FROM (state, location)`,
+			stateTargeted, answered); err != nil {
 			return err
 		}
-		if known.requested {
-			var answered []string
-			for location, ok := range known.found.answered {
-				if ok {
-					answered = append(answered, location)
-				}
-			}
-			if len(answered) > 0 {
-				if _, err := tx.Exec(ctx, `UPDATE media_sources SET lost_since_request = false, lost_location = NULL
-					WHERE lost_since_request AND lost_location = ANY($1::text[])`, answered); err != nil {
-					return err
-				}
+		if known.requested && len(answered) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE media_sources SET lost_since_request = false, lost_location = NULL
+				WHERE lost_since_request AND lost_location = ANY($1::text[])`, answered); err != nil {
+				return err
 			}
 		}
 		notice, err := removedNotice(ctx, tx)

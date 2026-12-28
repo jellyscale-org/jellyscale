@@ -26,6 +26,10 @@ const scanSerializeLock int64 = 730302
 // sibling file holds back creating a brand-new film or show title.
 const maxTransientHoldAttempts = 3
 
+// reconcileMinInterval rate-limits watcher-triggered catch-up scans so they
+// run promptly instead of waiting up to a full scheduled scan interval.
+const reconcileMinInterval = time.Minute
+
 var (
 	errScanRunning    = errors.New("a full scan is running")
 	errHintSuperseded = errors.New("hint was superseded or deleted before commit")
@@ -139,7 +143,7 @@ func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan 
 	}
 	if hasReconcile {
 		if scanner.Interval > 0 {
-			queued, _, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
+			queued, _, err := queueScheduled(ctx, scanner.Pool, min(scanner.Interval, reconcileMinInterval))
 			if err != nil {
 				return false, false, err
 			}
@@ -1101,7 +1105,9 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 	for _, r := range updated {
 		if _, err := tx.Exec(ctx, `UPDATE media_sources SET object_etag = $2, size = $3, content_identity = $4,
 				read_key = $5, state = 'present', awaited = false, lost_since_request = false, lost_location = NULL,
-				finished_state = 'present', finished_location = $6, hidden_since = NULL,
+				finished_state = CASE WHEN finished_state IN ('present', 'held') THEN finished_state ELSE 'targeted' END,
+				finished_location = CASE WHEN finished_state IN ('present', 'held') THEN finished_location ELSE $6 END,
+				hidden_since = NULL,
 				seen = ($4 <> '' AND EXISTS (SELECT 1 FROM readings WHERE content_identity = $4 AND fingerprint <> ''))
 			WHERE id = $1::uuid`,
 			r.ID, r.Token, r.Size, r.Identity, r.ReadKey, r.Location); err != nil {
@@ -1122,7 +1128,7 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 		if _, err := tx.Exec(ctx, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size,
 				content_identity, read_key, state, awaited, lost_since_request, lost_location, finished_state, finished_location,
 				changed_scan, added_at, seen)
-			VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, 'present', false, false, NULL, 'present', $3, 0, $9,
+			VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, 'present', false, false, NULL, 'targeted', $3, 0, $9,
 				($7 <> '' AND EXISTS (SELECT 1 FROM readings WHERE content_identity = $7 AND fingerprint <> '')))`,
 			r.ID, r.Title, r.Location, r.Key, r.Token, r.Size, r.Identity, r.ReadKey, r.addedAt); err != nil {
 			return false, false, err

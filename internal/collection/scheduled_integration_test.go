@@ -176,7 +176,6 @@ func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
 	deploy.setConfig("scan.interval = 2s")
-	deploy.setConfig("location.films.watch = off")
 	deploy.migrate()
 
 	first := deploy.worker()

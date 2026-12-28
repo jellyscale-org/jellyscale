@@ -35,7 +35,6 @@ const watchMask uint32 = unix.IN_CLOSE_WRITE |
 
 const (
 	eventBufSize  = 64 * 1024
-	moveCookieTTL = 2 * time.Second
 	pollTimeoutMS = 1000
 )
 
@@ -63,11 +62,6 @@ func (unixInotifySys) rmWatch(fd int, wd int) error {
 
 func (unixInotifySys) close(fd int) error {
 	return unix.Close(fd)
-}
-
-type pendingMove struct {
-	oldRel    string
-	expiresAt time.Time
 }
 
 type rawEvent struct {
@@ -129,8 +123,22 @@ func (w *InotifyWatcher) flushEvery() time.Duration {
 	return DefaultFlushWindow
 }
 
+func statDev(abs string) (uint64, bool) {
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return 0, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Dev), true
+}
+
 // Run watches w.Root until ctx ends, emitting coalesced folder hints via emit.
 // On ENOSPC it removes every partial watch before returning ErrWatchLimit.
+// On IN_Q_OVERFLOW it tears down watches and returns ErrOverflow so the manager
+// rebuilds the watch tree cleanly.
 func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []Hint) error, hooks Hooks) error {
 	sys := w.syscalls()
 	fd, err := sys.init()
@@ -158,7 +166,14 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		_ = unix.Close(pipeFDs[1])
 	}()
 
-	rootInfo, err := os.Lstat(w.Root)
+	// Resolve symlinks on the root itself (matching store.Posix) while keeping
+	// IN_DONT_FOLLOW / IN_ONLYDIR for everything below the root.
+	resolvedRoot, err := filepath.EvalSymlinks(w.Root)
+	if err != nil {
+		_ = sys.close(fd)
+		return fmt.Errorf("resolving watched root: %w", err)
+	}
+	rootInfo, err := os.Lstat(resolvedRoot)
 	if err != nil {
 		_ = sys.close(fd)
 		return fmt.Errorf("stat watched root: %w", err)
@@ -174,12 +189,13 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 
 	state := &inotifyState{
 		w:            w,
+		resolvedRoot: resolvedRoot,
 		sys:          sys,
 		fd:           fd,
 		rootDev:      rootDev,
 		wdToRel:      make(map[int32]string),
 		relToWD:      make(map[string]int32),
-		pendingMoves: make(map[uint32]pendingMove),
+		mountDevs:    make(map[string]uint64),
 		hooks:        hooks,
 		batch:        newBatcher(w.Location, hooks.OnOverflow),
 	}
@@ -236,7 +252,9 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 			return fmt.Errorf("polling inotify fd: %w", err)
 		}
 		if n == 0 {
-			state.expireMoves(time.Now())
+			if err := state.checkMounts(); err != nil {
+				return err
+			}
 			continue
 		}
 		if pollFDs[1].Revents != 0 {
@@ -250,7 +268,7 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 			if readN > 0 {
 				events := parseInotifyEvents(buf[:readN])
 				for _, ev := range events {
-					if err := state.handleEvent(ev, time.Now()); err != nil {
+					if err := state.handleEvent(ev); err != nil {
 						return err
 					}
 				}
@@ -269,7 +287,9 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 			}
 			return fmt.Errorf("reading inotify events: %w", readErr)
 		}
-		state.expireMoves(time.Now())
+		if err := state.checkMounts(); err != nil {
+			return err
+		}
 	}
 	return ctx.Err()
 }
@@ -297,16 +317,17 @@ func parseInotifyEvents(raw []byte) []rawEvent {
 }
 
 type inotifyState struct {
-	w       *InotifyWatcher
-	sys     inotifySys
-	fd      int
-	rootDev uint64
-	hooks   Hooks
-	batch   *batcher
+	w            *InotifyWatcher
+	resolvedRoot string
+	sys          inotifySys
+	fd           int
+	rootDev      uint64
+	hooks        Hooks
+	batch        *batcher
 
-	wdToRel      map[int32]string
-	relToWD      map[string]int32
-	pendingMoves map[uint32]pendingMove
+	wdToRel   map[int32]string
+	relToWD   map[string]int32
+	mountDevs map[string]uint64
 
 	partialReason string
 	lastHealth    string
@@ -316,9 +337,9 @@ type inotifyState struct {
 
 func (s *inotifyState) absPath(rel string) string {
 	if rel == "" {
-		return s.w.Root
+		return s.resolvedRoot
 	}
-	return filepath.Join(s.w.Root, filepath.FromSlash(rel))
+	return filepath.Join(s.resolvedRoot, filepath.FromSlash(rel))
 }
 
 func (s *inotifyState) reportStatus() {
@@ -345,15 +366,34 @@ func (s *inotifyState) markPartial(reason string) {
 	s.reportStatus()
 }
 
+// checkMounts detects mounts or remounts at the watched root or tracked nested
+// mountpoints so the manager tears down stale watches and rebuilds cleanly.
+func (s *inotifyState) checkMounts() error {
+	dev, ok := statDev(s.resolvedRoot)
+	if !ok || dev != s.rootDev {
+		s.teardown()
+		return ErrRemounted
+	}
+	for rel, oldDev := range s.mountDevs {
+		curDev, ok := statDev(s.absPath(rel))
+		if !ok || curDev != oldDev {
+			s.markPartial("nested mount changed")
+			s.teardown()
+			return ErrRemounted
+		}
+	}
+	return nil
+}
+
 // teardown removes every registered watch and clears internal maps so a
-// location is never left half-watched after ENOSPC or unmount.
+// location is never left half-watched after ENOSPC, overflow, or unmount.
 func (s *inotifyState) teardown() {
 	for wd := range s.wdToRel {
 		_ = s.sys.rmWatch(s.fd, int(wd))
 	}
 	clear(s.wdToRel)
 	clear(s.relToWD)
-	clear(s.pendingMoves)
+	clear(s.mountDevs)
 	s.lastCount = 0
 }
 
@@ -370,48 +410,14 @@ func (s *inotifyState) removeSubtree(prefix string) {
 		if s.relToWD[rel] == wd {
 			delete(s.relToWD, rel)
 		}
+		delete(s.mountDevs, rel)
 		_ = s.sys.rmWatch(s.fd, int(wd))
 	}
 	s.reportStatus()
 }
 
-func (s *inotifyState) renamePrefix(oldPrefix, newPrefix string) {
-	type update struct {
-		wd     int32
-		newRel string
-	}
-	var updates []update
-	for wd, rel := range s.wdToRel {
-		if rel == oldPrefix {
-			updates = append(updates, update{wd: wd, newRel: newPrefix})
-		} else if strings.HasPrefix(rel, oldPrefix+"/") {
-			updates = append(updates, update{wd: wd, newRel: newPrefix + rel[len(oldPrefix):]})
-		}
-	}
-	for _, u := range updates {
-		oldRel := s.wdToRel[u.wd]
-		if s.relToWD[oldRel] == u.wd {
-			delete(s.relToWD, oldRel)
-		}
-	}
-	for _, u := range updates {
-		s.wdToRel[u.wd] = u.newRel
-		s.relToWD[u.newRel] = u.wd
-	}
-}
-
-func (s *inotifyState) expireMoves(now time.Time) {
-	for cookie, pm := range s.pendingMoves {
-		if now.Before(pm.expiresAt) {
-			continue
-		}
-		delete(s.pendingMoves, cookie)
-		s.removeSubtree(pm.oldRel)
-	}
-}
-
 // watchDir registers an inotify watch on rel BEFORE reading its contents so a
-// newly created subfolder filled immediately misses no files.
+// newly created or moved subfolder filled immediately misses no files.
 func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) error {
 	abs := s.absPath(rel)
 	info, err := os.Lstat(abs)
@@ -433,14 +439,17 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 		return nil
 	}
-	if s.w.AutoMode && rel != "" {
+	if rel != "" {
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && uint64(st.Dev) != s.rootDev {
-			cap := s.w.probe(abs)
-			if !cap.Watchable {
-				s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
-				s.markPartial("nested non-watchable mount skipped")
-				return nil
+			if s.w.AutoMode {
+				cap := s.w.probe(abs)
+				if !cap.Watchable {
+					s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
+					s.markPartial("nested non-watchable mount skipped")
+					return nil
+				}
 			}
+			s.mountDevs[rel] = uint64(st.Dev)
 		}
 	}
 
@@ -536,12 +545,13 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 	return nil
 }
 
-func (s *inotifyState) handleEvent(ev rawEvent, now time.Time) error {
+func (s *inotifyState) handleEvent(ev rawEvent) error {
 	if ev.mask&unix.IN_Q_OVERFLOW != 0 {
 		if s.hooks.OnOverflow != nil {
 			s.hooks.OnOverflow()
 		}
-		return nil
+		s.teardown()
+		return ErrOverflow
 	}
 	if ev.mask&unix.IN_IGNORED != 0 {
 		if rel, ok := s.wdToRel[ev.wd]; ok {
@@ -549,6 +559,8 @@ func (s *inotifyState) handleEvent(ev rawEvent, now time.Time) error {
 			if s.relToWD[rel] == ev.wd {
 				delete(s.relToWD, rel)
 			}
+			delete(s.mountDevs, rel)
+			s.reportStatus()
 		}
 		return nil
 	}
@@ -563,16 +575,17 @@ func (s *inotifyState) handleEvent(ev rawEvent, now time.Time) error {
 			s.teardown()
 			return ErrUnmounted
 		}
-		s.removeSubtree(dirRel)
-		return nil
+		s.markPartial("nested mount was unmounted")
+		s.teardown()
+		return ErrUnmounted
 	}
 	if ev.mask&(unix.IN_DELETE_SELF|unix.IN_MOVE_SELF) != 0 {
 		if dirRel == "" {
 			s.teardown()
 			return ErrRootGone
 		}
-		// Subdirectory IN_MOVE_SELF accompanies IN_MOVED_FROM/IN_MOVED_TO on
-		// its parent; do not drop its watch here.
+		// Subdirectory lifecycle events arrive alongside parent IN_MOVED_FROM /
+		// IN_MOVED_TO; handle directory tree updates there.
 		return nil
 	}
 
@@ -584,28 +597,15 @@ func (s *inotifyState) handleEvent(ev rawEvent, now time.Time) error {
 	if isDir {
 		targetRel := joinRel(dirRel, ev.name)
 		if ev.mask&unix.IN_MOVED_FROM != 0 {
-			if ev.cookie != 0 {
-				s.pendingMoves[ev.cookie] = pendingMove{
-					oldRel:    targetRel,
-					expiresAt: now.Add(moveCookieTTL),
-				}
+			s.removeSubtree(targetRel)
+			if !IgnorePath(targetRel) {
+				s.batch.addDir(cleanRelDir(targetRel), false)
 			}
 			return nil
 		}
 		if ev.mask&unix.IN_MOVED_TO != 0 {
-			if ev.cookie != 0 {
-				if pm, found := s.pendingMoves[ev.cookie]; found {
-					delete(s.pendingMoves, ev.cookie)
-					if IgnorePath(targetRel) {
-						s.removeSubtree(pm.oldRel)
-					} else {
-						s.renamePrefix(pm.oldRel, targetRel)
-					}
-					return nil
-				}
-			}
 			if !IgnorePath(targetRel) {
-				if err := s.watchDir(targetRel, true, false); err != nil {
+				if err := s.watchDir(targetRel, true, true); err != nil {
 					return err
 				}
 				s.reportStatus()
@@ -629,7 +629,16 @@ func (s *inotifyState) handleEvent(ev rawEvent, now time.Time) error {
 	case ev.mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0:
 		s.batch.addFileReady(folder, ev.name)
 	case ev.mask&unix.IN_CREATE != 0:
-		s.batch.addFileCreate(folder, ev.name)
+		// Ordinary new files (nlink == 1) wait for IN_CLOSE_WRITE so open or
+		// stalled copies are never hinted mid-write. Hard links (nlink >= 2)
+		// never emit IN_CLOSE_WRITE and enter with needs_stability = true.
+		info, err := os.Lstat(s.absPath(joinRel(dirRel, ev.name)))
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink >= 2 {
+			s.batch.addFileCreate(folder, ev.name)
+		}
 	case ev.mask&unix.IN_MOVED_FROM != 0:
 		s.batch.removeFilePending(folder, ev.name)
 	}

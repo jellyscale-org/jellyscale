@@ -135,7 +135,7 @@ func TestStabilityBackoffSchedule(t *testing.T) {
 		scanner.stabilityBackoff(3),
 		scanner.stabilityBackoff(10),
 	}
-	want := []time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}
+	want := []time.Duration{1500 * time.Millisecond, 5 * time.Second, 15 * time.Second, 30 * time.Second, 30 * time.Second}
 	if !slices.Equal(got, want) {
 		t.Fatalf("stabilityBackoff = %v, want %v", got, want)
 	}

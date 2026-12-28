@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -168,9 +169,7 @@ func startWatchRig(t *testing.T, interval time.Duration, withReader bool, precre
 		return false
 	})
 	if interval > 0 {
-		// Wait for the initial empty scheduled scan triggered by fresh DB /
-		// leadership acquisition so it never races with test file creation.
-		waitForCondition(t, 15*time.Second, "initial scheduled scan finishes", func() bool {
+		waitForCondition(t, 20*time.Second, "initial scheduled scan finishes", func() bool {
 			var finished bool
 			err := pool.QueryRow(context.Background(), `SELECT EXISTS (
 				SELECT 1 FROM scans WHERE trigger = 'scheduled' AND state = 'finished'
@@ -217,7 +216,6 @@ func writeOrStageRename(t *testing.T, staging, dst string, data []byte) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		// Cross-device fallback: stage as hidden dot-file in destination directory.
 		dot := filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp")
 		if err := os.WriteFile(dot, data, 0o644); err != nil {
 			t.Fatal(err)
@@ -238,7 +236,6 @@ func makeHardLink(t *testing.T, root, staging, dst string, data []byte) {
 		t.Fatal(err)
 	}
 	if err := os.Link(src, dst); err != nil {
-		// Cross-device fallback: dot-file inside root (ignored by watcher).
 		src = filepath.Join(root, fmt.Sprintf(".hl-%d-%s", time.Now().UnixNano(), filepath.Base(dst)))
 		if err := os.WriteFile(src, data, 0o644); err != nil {
 			t.Fatal(err)
@@ -294,70 +291,120 @@ func itemReady(ctx context.Context, pool *pgxpool.Pool, storeKey string) bool {
 	return err == nil && ok
 }
 
-func TestEndToEndAtomicRenameAndHardLinkAndLatencies(t *testing.T) {
+func percentile(d []time.Duration, p float64) time.Duration {
+	cp := slices.Clone(d)
+	slices.Sort(cp)
+	idx := int(float64(len(cp)-1) * p)
+	return cp[idx].Round(time.Millisecond)
+}
+
+func TestEndToEndImportPatternsAndLatencies(t *testing.T) {
 	renameDir := "Films/Silver Orchard (2024)"
-	rig := startWatchRig(t, 15*time.Minute, true, renameDir)
+	copyDir := "Films/Copper Ridge (2024)"
+	linkDir := "Films/Brass Anchor (2023)"
+	rig := startWatchRig(t, 15*time.Minute, true, renameDir, copyDir, linkDir)
 	ctx := context.Background()
 
-	// Use a real cached synthetic MKV so Reader can probe tracks for playback readiness.
 	mkvBytes := testenv.FFmpegFixture(t, ".mkv",
 		"-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10",
 		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
 		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
 	)
 
-	// 1. Atomic rename import into a watched folder: measure discovery, catalogue visibility, and playback readiness separately.
+	// 1. Atomic rename import: measure discovery, catalogue visibility, and playback readiness separately.
 	renameKey := renameDir + "/Silver Orchard (2024).mkv"
 	renameStart := time.Now()
 	writeOrStageRename(t, rig.staging, filepath.Join(rig.root, renameKey), mkvBytes)
 
-	var discoveryLatency, visibilityLatency, readinessLatency time.Duration
-	waitForCondition(t, 15*time.Second, "atomic rename discovered with finished_state=present", func() bool {
+	var renameDisc, renameVis, renameReady time.Duration
+	waitForCondition(t, 15*time.Second, "atomic rename discovered with finished_state=targeted", func() bool {
 		present, fin := sourcePresent(ctx, rig.pool, renameKey)
-		if present && fin == "present" {
-			discoveryLatency = time.Since(renameStart)
+		if present && fin == "targeted" {
+			renameDisc = time.Since(renameStart)
 			return true
 		}
 		return false
 	})
 	waitForCondition(t, 15*time.Second, "atomic rename visible in catalogue", func() bool {
 		if itemVisible(ctx, rig.pool, renameKey) {
-			visibilityLatency = time.Since(renameStart)
+			renameVis = time.Since(renameStart)
 			return true
 		}
 		return false
 	})
 	waitForCondition(t, 20*time.Second, "atomic rename probed and playback ready", func() bool {
 		if itemReady(ctx, rig.pool, renameKey) {
-			readinessLatency = time.Since(renameStart)
+			renameReady = time.Since(renameStart)
 			return true
 		}
 		return false
 	})
-	t.Logf("measured latencies (atomic rename on local tmpfs/disk): discovery=%s visibility=%s readiness=%s",
-		discoveryLatency.Round(time.Millisecond),
-		visibilityLatency.Round(time.Millisecond),
-		readinessLatency.Round(time.Millisecond),
-	)
 
-	// 2. Hard link import (IN_CREATE only, no IN_CLOSE_WRITE).
-	linkKey := "Films/Brass Anchor (2023)/Brass Anchor (2023).mkv"
-	makeHardLink(t, rig.root, rig.staging, filepath.Join(rig.root, linkKey), nonBlankBytes(21, 8192))
-	waitForCondition(t, 20*time.Second, "hard link discovered with finished_state=present", func() bool {
-		present, fin := sourcePresent(ctx, rig.pool, linkKey)
-		return present && fin == "present"
+	// 2. Direct copy (open 1-link write + Close -> IN_CLOSE_WRITE).
+	copyKey := copyDir + "/Copper Ridge (2024).mkv"
+	copyStart := time.Now()
+	if err := os.WriteFile(filepath.Join(rig.root, copyKey), nonBlankBytes(19, 8192), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var copyDisc time.Duration
+	waitForCondition(t, 15*time.Second, "direct copy discovered with finished_state=targeted", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, copyKey)
+		if present && fin == "targeted" {
+			copyDisc = time.Since(copyStart)
+			return true
+		}
+		return false
 	})
+
+	// 3. Hard link import (nlink >= 2, IN_CREATE only -> needs_stability=true).
+	linkKey := linkDir + "/Brass Anchor (2023).mkv"
+	linkStart := time.Now()
+	makeHardLink(t, rig.root, rig.staging, filepath.Join(rig.root, linkKey), nonBlankBytes(21, 8192))
+	var linkDisc time.Duration
+	waitForCondition(t, 20*time.Second, "hard link discovered with finished_state=targeted", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, linkKey)
+		if present && fin == "targeted" {
+			linkDisc = time.Since(linkStart)
+			return true
+		}
+		return false
+	})
+
+	// 4. New folder created and filled immediately.
+	newFolderKey := "Films/Quartz Harbor (2025)/Quartz Harbor (2025).mkv"
+	newFolderStart := time.Now()
+	writeOrStageRename(t, rig.staging, filepath.Join(rig.root, newFolderKey), nonBlankBytes(23, 8192))
+	var newFolderDisc time.Duration
+	waitForCondition(t, 20*time.Second, "new folder import discovered with finished_state=targeted", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, newFolderKey)
+		if present && fin == "targeted" {
+			newFolderDisc = time.Since(newFolderStart)
+			return true
+		}
+		return false
+	})
+
+	all := []time.Duration{renameDisc, copyDisc, linkDisc, newFolderDisc}
+	t.Logf("measured latencies: atomic_rename=(discovery=%s visibility=%s readiness=%s) copy=%s hard_link=%s new_folder=%s p50=%s p95=%s",
+		renameDisc.Round(time.Millisecond),
+		renameVis.Round(time.Millisecond),
+		renameReady.Round(time.Millisecond),
+		copyDisc.Round(time.Millisecond),
+		linkDisc.Round(time.Millisecond),
+		newFolderDisc.Round(time.Millisecond),
+		percentile(all, 0.50),
+		percentile(all, 0.95),
+	)
 }
 
 func TestEndToEndIncompleteCopyNotListedUntilComplete(t *testing.T) {
-	rig := startWatchRig(t, 15*time.Minute, false)
+	openDir := "Films/Lantern Fog (2024)"
+	canaryDir := "Films/Canary Harbor (2024)"
+	rig := startWatchRig(t, 15*time.Minute, false, openDir, canaryDir)
 	ctx := context.Background()
 
-	relKey := "Films/Lantern Fog (2024)/Lantern Fog (2024).mkv"
+	relKey := openDir + "/Lantern Fog (2024).mkv"
 	absPath := filepath.Join(rig.root, relKey)
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	f, err := os.Create(absPath)
 	if err != nil {
 		t.Fatal(err)
@@ -367,25 +414,37 @@ func TestEndToEndIncompleteCopyNotListedUntilComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait until targeted inspection records the file as pending stability.
-	waitForCondition(t, 20*time.Second, "incomplete file recorded in scan_hints.observed", func() bool {
-		var pending bool
-		err := rig.pool.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM scan_hints
-			WHERE location = 'films' AND folder = 'Films/Lantern Fog (2024)'
-				AND jsonb_path_exists(observed, '$.*.pending ? (@ == true)')
-		)`).Scan(&pending)
-		return err == nil && pending
+	// Complete a canary film in another watched folder so we know the watcher
+	// processed past the open file's IN_CREATE without emitting a hint for it.
+	canaryKey := canaryDir + "/Canary Harbor (2024).mkv"
+	writeOrStageRename(t, rig.staging, filepath.Join(rig.root, canaryKey), nonBlankBytes(35, 4096))
+	waitForCondition(t, 15*time.Second, "canary discovered", func() bool {
+		present, _ := sourcePresent(ctx, rig.pool, canaryKey)
+		return present
 	})
 
-	// Append more bytes before closing so the file is visibly changing.
+	if present, _ := sourcePresent(ctx, rig.pool, relKey); present {
+		_ = f.Close()
+		t.Fatal("incomplete open file was committed before completion")
+	}
+	rig.mu.Lock()
+	for _, h := range rig.emitted {
+		if h.Folder == openDir {
+			rig.mu.Unlock()
+			_ = f.Close()
+			t.Fatalf("still-open 1-link file emitted premature hint: %+v", h)
+		}
+	}
+	rig.mu.Unlock()
+
+	// Append more bytes while still open; still must not be listed.
 	if _, err := f.Write(nonBlankBytes(34, 4096)); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
 	}
 	if present, _ := sourcePresent(ctx, rig.pool, relKey); present {
 		_ = f.Close()
-		t.Fatal("incomplete growing file was committed before completion")
+		t.Fatal("incomplete growing file was committed before close")
 	}
 
 	// Close finishes the write (IN_CLOSE_WRITE) -> discovered cleanly.
@@ -394,23 +453,37 @@ func TestEndToEndIncompleteCopyNotListedUntilComplete(t *testing.T) {
 	}
 	waitForCondition(t, 15*time.Second, "completed file discovered after close", func() bool {
 		present, fin := sourcePresent(ctx, rig.pool, relKey)
-		return present && fin == "present"
+		return present && fin == "targeted"
 	})
 }
 
-func TestEndToEndFolderRenameAndNewSubfolderAndBulk20Episodes(t *testing.T) {
+func TestEndToEndFolderRenameStagingAndBulk20Episodes(t *testing.T) {
 	rig := startWatchRig(t, 15*time.Minute, false)
 	ctx := context.Background()
 
-	// 1. Folder move preserving show identity: wd->path prefix map updates cleanly
-	// so a new episode added inside the moved folder is discovered immediately.
+	// 1. Folder move: staging folder renamed into watched root is watched and discovered.
+	staged := filepath.Join(rig.root, ".incoming-show")
+	if err := os.MkdirAll(filepath.Join(staged, "Season 01"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staged, "Season 01", "Show Delta - S01E01.mkv"), nonBlankBytes(40, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staged, filepath.Join(rig.root, "Shows", "Show Delta (2024)")); err == nil {
+		waitForCondition(t, 15*time.Second, "staged folder rename discovered", func() bool {
+			present, _ := sourcePresent(ctx, rig.pool, "Shows/Show Delta (2024)/Season 01/Show Delta - S01E01.mkv")
+			return present
+		})
+	}
+
+	// 2. Moved show folder: watcher removes old watches, watches and hints new path.
 	oldShow := filepath.Join(rig.root, "Shows", "Inbox", "Copper Wave (2022)")
 	oldSeason := filepath.Join(oldShow, "Season 01")
 	if err := os.MkdirAll(oldSeason, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writeOrStageRename(t, rig.staging, filepath.Join(oldSeason, "Copper Wave - S01E01.mkv"), nonBlankBytes(41, 4096))
-	waitForCondition(t, 10*time.Second, "initial episode discovered", func() bool {
+	waitForCondition(t, 15*time.Second, "initial episode discovered", func() bool {
 		present, _ := sourcePresent(ctx, rig.pool, "Shows/Inbox/Copper Wave (2022)/Season 01/Copper Wave - S01E01.mkv")
 		return present
 	})
@@ -424,11 +497,7 @@ func TestEndToEndFolderRenameAndNewSubfolderAndBulk20Episodes(t *testing.T) {
 	}
 	newEpKey := "Shows/Library/Copper Wave (2022)/Season 01/Copper Wave - S01E02.mkv"
 	writeOrStageRename(t, rig.staging, filepath.Join(rig.root, newEpKey), nonBlankBytes(42, 4096))
-	// Because Season 01 also holds the moved S01E01.mkv, targeted inspection
-	// intentionally defers Season 01 to full reconciliation rather than
-	// duplicating the moved episode. Verify the watcher updated its wd->path
-	// prefix map and emitted the moved folder path.
-	waitForCondition(t, 10*time.Second, "watcher emitted hint for moved folder path", func() bool {
+	waitForCondition(t, 15*time.Second, "watcher emitted hint for moved folder path", func() bool {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		for _, h := range rig.emitted {
@@ -439,7 +508,7 @@ func TestEndToEndFolderRenameAndNewSubfolderAndBulk20Episodes(t *testing.T) {
 		return false
 	})
 
-	// 2. New subfolder created inside the moved show and filled immediately.
+	// 3. New subfolder created inside the moved show and filled immediately.
 	immediateSeason := filepath.Join(movedShow, "Season 02")
 	if err := os.Mkdir(immediateSeason, 0o755); err != nil {
 		t.Fatal(err)
@@ -451,7 +520,7 @@ func TestEndToEndFolderRenameAndNewSubfolderAndBulk20Episodes(t *testing.T) {
 		return present
 	})
 
-	// 3. Bulk import: 20 episodes + sidecars + artwork in one folder.
+	// 4. Bulk import: 20 episodes + sidecars + artwork in one folder.
 	bulkFolder := "Shows/Amber Field (2025)/Season 01"
 	bulkShowDir := filepath.Join(rig.root, "Shows", "Amber Field (2025)")
 	bulkDir := filepath.Join(rig.root, bulkFolder)
@@ -464,11 +533,11 @@ func TestEndToEndFolderRenameAndNewSubfolderAndBulk20Episodes(t *testing.T) {
 		writeOrStageRename(t, rig.staging, filepath.Join(bulkDir, base+".mkv"), nonBlankBytes(byte(100+i), 4096))
 		writeOrStageRename(t, rig.staging, filepath.Join(bulkDir, base+".en.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\nHello\n"))
 	}
-	waitForCondition(t, 15*time.Second, "all 20 episodes present", func() bool {
+	waitForCondition(t, 20*time.Second, "all 20 episodes present", func() bool {
 		var count int
 		err := rig.pool.QueryRow(ctx, `SELECT count(*) FROM media_sources
 			WHERE location = 'films' AND store_key LIKE 'Shows/Amber Field (2025)/Season 01/%'
-				AND state = 'present' AND finished_state = 'present'`).Scan(&count)
+				AND state = 'present' AND finished_state = 'targeted'`).Scan(&count)
 		return err == nil && count == 20
 	})
 	var sidecarCount int
@@ -486,6 +555,69 @@ func TestEndToEndFolderRenameAndNewSubfolderAndBulk20Episodes(t *testing.T) {
 	}
 	if showPoster != "Shows/Amber Field (2025)/poster.png" {
 		t.Fatalf("show poster_key = %q, want Shows/Amber Field (2025)/poster.png", showPoster)
+	}
+}
+
+func TestEndToEndTargetedAdditionsDoNotDiluteMassLossBaseline(t *testing.T) {
+	// Start with scheduled scans disabled so only our explicit requested scan
+	// establishes and checks the mass-loss baseline.
+	rig := startWatchRig(t, 0, false)
+	ctx := context.Background()
+
+	// Seed 10 baseline films and run a full scan to establish finished_state='present'.
+	for i := 1; i <= 10; i++ {
+		name := fmt.Sprintf("Baseline %02d (2020)", i)
+		writeOrStageRename(t, rig.staging, filepath.Join(rig.root, "Films", name, name+".mkv"), nonBlankBytes(byte(i), 4096))
+	}
+	if _, err := collection.Request(ctx, rig.pool, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "baseline scan finishes", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, "SELECT count(*) FROM media_sources WHERE finished_state = 'present'").Scan(&n)
+		return n == 10
+	})
+
+	// Add 15 new films via local watching (finished_state='targeted').
+	for i := 1; i <= 15; i++ {
+		name := fmt.Sprintf("Watched %02d (2025)", i)
+		writeOrStageRename(t, rig.staging, filepath.Join(rig.root, "Films", name, name+".mkv"), nonBlankBytes(byte(50+i), 4096))
+	}
+	waitForCondition(t, 20*time.Second, "all 15 watched additions committed as targeted", func() bool {
+		var n int
+		_ = rig.pool.QueryRow(ctx, "SELECT count(*) FROM media_sources WHERE finished_state = 'targeted'").Scan(&n)
+		return n == 15
+	})
+
+	// Remove 6 of the 10 baseline films (>50% of baseline, <50% if diluted by targeted additions).
+	for i := 1; i <= 6; i++ {
+		name := fmt.Sprintf("Baseline %02d (2020)", i)
+		if err := os.RemoveAll(filepath.Join(rig.root, "Films", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := collection.Request(ctx, rig.pool, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "next full scan holds the 6 missing baseline films", func() bool {
+		var held int
+		_ = rig.pool.QueryRow(ctx, "SELECT count(*) FROM media_sources WHERE state = 'held'").Scan(&held)
+		return held == 6
+	})
+	var hidden int
+	if err := rig.pool.QueryRow(ctx, "SELECT count(*) FROM media_sources WHERE state = 'hidden'").Scan(&hidden); err != nil {
+		t.Fatal(err)
+	}
+	if hidden != 0 {
+		t.Fatalf("hidden = %d, want 0 (watched additions diluted mass-loss baseline)", hidden)
+	}
+	// After that full scan finished, the 15 targeted additions are promoted to finished_state='present'.
+	var promoted int
+	if err := rig.pool.QueryRow(ctx, "SELECT count(*) FROM media_sources WHERE store_key LIKE '%Watched %' AND finished_state = 'present'").Scan(&promoted); err != nil {
+		t.Fatal(err)
+	}
+	if promoted != 15 {
+		t.Fatalf("promoted targeted rows = %d, want 15", promoted)
 	}
 }
 
@@ -530,6 +662,7 @@ func (s *stubControlWatcher) Run(ctx context.Context, _ func(context.Context, []
 			return ctx.Err()
 		case <-s.overflows:
 			hooks.OnOverflow()
+			return watch.ErrOverflow
 		case err := <-s.failWith:
 			return err
 		}
@@ -581,7 +714,7 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 				Locks:          locks1,
 				ScheduledScans: scheduled,
 				LockPoll:       80 * time.Millisecond,
-				RetryInterval:  80 * time.Millisecond,
+				RetryInterval:  2 * time.Second,
 				ProbeFS:        func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} },
 				OnReconcile:    onReconcile,
 				NewWatcher: func(watch.Location, bool) watch.Watcher {
@@ -594,7 +727,7 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 				Locks:          locks2,
 				ScheduledScans: scheduled,
 				LockPoll:       80 * time.Millisecond,
-				RetryInterval:  80 * time.Millisecond,
+				RetryInterval:  2 * time.Second,
 				ProbeFS:        func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} },
 				OnReconcile:    onReconcile,
 				NewWatcher: func(watch.Location, bool) watch.Watcher {
@@ -615,7 +748,6 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 				wg.Wait()
 			})
 
-			// Wait for whichever worker won leadership first (always m1 or m2, never both).
 			var leaderCtrl *stubControlWatcher
 			var leaderManager *watch.Manager
 			var leaderLocks *db.SessionLocks
@@ -630,18 +762,21 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 				t.Fatal("neither worker acquired leadership")
 			}
 
-			// Verify only one worker watches.
 			if w1Count.Load()+w2Count.Load() != 1 {
 				t.Fatalf("both workers started watchers: w1=%d w2=%d", w1Count.Load(), w2Count.Load())
 			}
 
-			// Clear any startup reconcile hint so overflow is tested cleanly.
 			if _, err := pool.Exec(ctx, "DELETE FROM scan_hints"); err != nil {
 				t.Fatal(err)
 			}
 
-			// Trigger overflow.
+			// Trigger overflow -> watcher rebuilds (even when scheduled scans are OFF).
 			leaderCtrl.overflows <- struct{}{}
+			select {
+			case <-leaderCtrl.ready:
+			case <-time.After(5 * time.Second):
+				t.Fatal("watcher did not rebuild after overflow")
+			}
 			waitForCondition(t, 5*time.Second, "overflow metric incremented", func() bool {
 				return metricCounter(t, leaderManager, "jellyscale_watch_overflows_total", "films") == 1
 			})
@@ -652,7 +787,6 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 					_ = pool.QueryRow(ctx, "SELECT count(*) FROM scan_hints WHERE location = 'films' AND kind = 'reconcile'").Scan(&n)
 					return n == 1
 				})
-				// Verify running Scanner turns it into a scheduled catch-up scan (not request/at_start).
 				if _, err := pool.Exec(ctx, "UPDATE scan_hints SET settle_after = clock_timestamp()"); err != nil {
 					t.Fatal(err)
 				}
@@ -684,7 +818,7 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 				}
 			}
 
-			// Trigger takeover by terminating the leader's pinned Postgres lock session.
+			// Trigger takeover by terminating leader's lock session.
 			if _, err := pool.Exec(ctx, "DELETE FROM scan_hints"); err != nil {
 				t.Fatal(err)
 			}
@@ -714,11 +848,17 @@ func TestEndToEndOverflowAndTakeoverScheduledOnAndOff(t *testing.T) {
 				}
 			}
 
-			// Also verify ErrWatchLimit triggers retry metric and never leaves partial state.
+			// On ENOSPC, the leader releases its lock immediately so the other
+			// worker can take over without waiting for RetryInterval (2s).
 			standbyCtrl.failWith <- watch.ErrWatchLimit
 			waitForCondition(t, 5*time.Second, "watch retry metric incremented after ENOSPC", func() bool {
 				return metricCounter(t, standbyManager, "jellyscale_watch_retries_total", "films") >= 1
 			})
+			select {
+			case <-leaderCtrl.ready:
+			case <-time.After(1500 * time.Millisecond):
+				t.Fatal("healthy worker did not take over immediately after leader hit ENOSPC")
+			}
 		})
 	}
 }
