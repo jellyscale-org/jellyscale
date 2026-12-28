@@ -24,13 +24,16 @@ const (
 
 	// DefaultHintSettle is how long a new hint waits to coalesce bursts before
 	// targeted inspection runs.
-	DefaultHintSettle = 2 * time.Second
+	DefaultHintSettle = 1500 * time.Millisecond
 	// DefaultMinStabilityInterval is the minimum real time between two
 	// observations of a create-only file before treating it as stable.
-	DefaultMinStabilityInterval = 2 * time.Second
+	DefaultMinStabilityInterval = 1500 * time.Millisecond
 	// maxHintSettle bounds coalescing at first_seen_at + 30s so continuous
 	// incoming events cannot starve a folder indefinitely.
 	maxHintSettle = 30 * time.Second
+	// maxHintFolderBytes keeps scan_hints primary-key rows well below
+	// Postgres's btree index entry limit (~2704 bytes).
+	maxHintFolderBytes = 2000
 	// defaultMaxTargetedBatch is the largest dirty-folder batch drained in one
 	// pass before promoting to a scheduled catch-up scan (when scheduled scans
 	// are enabled).
@@ -38,8 +41,9 @@ const (
 )
 
 var defaultStabilityBackoffs = []time.Duration{
+	1500 * time.Millisecond,
 	5 * time.Second,
-	10 * time.Second,
+	15 * time.Second,
 	30 * time.Second,
 }
 
@@ -48,8 +52,10 @@ var defaultStabilityBackoffs = []time.Duration{
 type Hint struct {
 	Location       string
 	Folder         string
-	Kind           string // HintFolder (default when empty) or HintReconcile.
-	NeedsStability bool   // True for create-only events whose file may still be writing.
+	Kind           string              // HintFolder (default when empty) or HintReconcile.
+	NeedsStability bool                // True for create-only events whose file may still be writing.
+	OpenFiles      []string            // Non-nil authoritative list of open 1-link basenames directly in Folder; nil preserves existing open flags.
+	DescendantOpen map[string][]string // Optional map of descendant raw folder -> open 1-link basenames (used when Folder lists recursively).
 }
 
 type observedFile struct {
@@ -58,7 +64,12 @@ type observedFile struct {
 	SeenAt   time.Time `json:"seen_at"`
 	Attempts int       `json:"attempts,omitempty"`
 	Pending  bool      `json:"pending,omitempty"`
+	Open     bool      `json:"open,omitempty"`
 }
+
+// openFileExpiry bounds how long a persisted open-file marker suppresses
+// targeted inspection if a watcher dies before reporting close.
+const openFileExpiry = 10 * time.Minute
 
 type hintRow struct {
 	location       string
@@ -110,6 +121,117 @@ func normalizeHintFolder(folder string) (string, bool) {
 	return cleaned, true
 }
 
+// cleanRawHintFolder validates and cleans a relative folder path without
+// folding disc or extras subfolders, so open-file markers stay keyed by their
+// real storage paths.
+func cleanRawHintFolder(folder string) (string, bool) {
+	if !utf8.ValidString(folder) || strings.ContainsRune(folder, 0) {
+		return "", false
+	}
+	trimmed := strings.Trim(folder, "/")
+	if trimmed == "" || trimmed == "." {
+		return "", true
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "." {
+		return "", true
+	}
+	if !fs.ValidPath(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// openMarkerFolders returns normFolder, all of its non-empty ancestor folders,
+// and rawFolder if it differs, so open-file updates reach any existing parent
+// hint row whose recursive listing covers rawFolder without inserting rows.
+func openMarkerFolders(normFolder, rawFolder string) []string {
+	if normFolder == "" && rawFolder == "" {
+		return []string{""}
+	}
+	var folders []string
+	for cur := normFolder; cur != "" && cur != "."; {
+		folders = append(folders, cur)
+		parent := path.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if rawFolder != "" && !slices.Contains(folders, rawFolder) {
+		folders = append(folders, rawFolder)
+	}
+	return folders
+}
+
+// updateOpenMarkersTx replaces open-file markers on existing scan_hints rows
+// matching folders ONLY for entries whose direct parent directory equals
+// rawFolder, leaving open markers from sibling/parent/child directories and
+// non-open entries intact.
+func updateOpenMarkersTx(ctx context.Context, tx pgx.Tx, location string, folders []string, rawFolder string, openFiles []string, dbNow time.Time, bumpLastSeen bool) error {
+	openMap := make(map[string]observedFile, len(openFiles))
+	for _, name := range openFiles {
+		if name == "" {
+			continue
+		}
+		openMap[path.Join(rawFolder, name)] = observedFile{Open: true, SeenAt: dbNow}
+	}
+	encoded, err := json.Marshal(openMap)
+	if err != nil {
+		return err
+	}
+	if bumpLastSeen {
+		_, err = tx.Exec(ctx, `UPDATE scan_hints
+			SET observed = COALESCE((
+				SELECT jsonb_object_agg(k, v)
+				FROM jsonb_each(COALESCE(observed, '{}'::jsonb)) AS e(k, v)
+				WHERE COALESCE((v->>'open')::boolean, false) = false
+					OR (CASE WHEN strpos(k, '/') = 0 THEN '' ELSE regexp_replace(k, '/[^/]*$', '') END) <> $4
+			), '{}'::jsonb) || $5::jsonb,
+			last_seen_at = GREATEST(last_seen_at, $6)
+			WHERE location = $1 AND folder = ANY($2) AND kind = $3`,
+			location, folders, HintFolder, rawFolder, encoded, dbNow)
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE scan_hints
+		SET observed = COALESCE((
+			SELECT jsonb_object_agg(k, v)
+			FROM jsonb_each(COALESCE(observed, '{}'::jsonb)) AS e(k, v)
+			WHERE COALESCE((v->>'open')::boolean, false) = false
+				OR (CASE WHEN strpos(k, '/') = 0 THEN '' ELSE regexp_replace(k, '/[^/]*$', '') END) <> $4
+		), '{}'::jsonb) || $5::jsonb
+		WHERE location = $1 AND folder = ANY($2) AND kind = $3`,
+		location, folders, HintFolder, rawFolder, encoded)
+	return err
+}
+
+// MarkOpenFiles updates open-file markers on existing folder hints (the folder
+// itself and its non-empty ancestors) without creating a new hint row
+// (preserving zero hints for solo open copies), and bumps last_seen_at so an
+// in-flight targeted inspection supersedes cleanly instead of committing a
+// newly opened file.
+func MarkOpenFiles(ctx context.Context, pool *pgxpool.Pool, location, folder string, openFiles []string) error {
+	if pool == nil || location == "" || !utf8.ValidString(location) || len(location) > maxHintFolderBytes {
+		return nil
+	}
+	rawFolder, ok := cleanRawHintFolder(folder)
+	if !ok || len(rawFolder) > maxHintFolderBytes {
+		return nil
+	}
+	normFolder, ok := normalizeHintFolder(folder)
+	if !ok || len(normFolder) > maxHintFolderBytes {
+		return nil
+	}
+	folders := openMarkerFolders(normFolder, rawFolder)
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var dbNow time.Time
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbNow); err != nil {
+			return err
+		}
+		return updateOpenMarkersTx(ctx, tx, location, folders, rawFolder, openFiles, dbNow, true)
+	})
+}
+
 // AddHint durably enqueues one discovery hint and sends a best-effort wakeup
 // notification after commit.
 func AddHint(ctx context.Context, pool *pgxpool.Pool, hint Hint) error {
@@ -132,9 +254,16 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 	}
 	type hintKey struct{ location, folder, kind string }
 	merged := make(map[hintKey]Hint, len(hints))
+	openScopes := make(map[hintKey]map[string][]string, len(hints))
 	keys := make([]hintKey, 0, len(hints))
+	recordOpen := func(key hintKey, raw string, files []string) {
+		if openScopes[key] == nil {
+			openScopes[key] = make(map[string][]string)
+		}
+		openScopes[key][raw] = files
+	}
 	for _, h := range hints {
-		if h.Location == "" || !utf8.ValidString(h.Location) {
+		if h.Location == "" || !utf8.ValidString(h.Location) || len(h.Location) > maxHintFolderBytes {
 			slog.Warn("dropping discovery hint with invalid location", "location", h.Location, "folder", h.Folder)
 			continue
 		}
@@ -147,15 +276,35 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 			continue
 		}
 		folder := ""
+		rawFolder := ""
 		if kind == HintFolder {
 			var ok bool
+			rawFolder, ok = cleanRawHintFolder(h.Folder)
+			if !ok {
+				slog.Warn("dropping discovery hint with invalid folder", "location", h.Location, "folder", h.Folder)
+				continue
+			}
 			folder, ok = normalizeHintFolder(h.Folder)
 			if !ok {
 				slog.Warn("dropping discovery hint with invalid folder", "location", h.Location, "folder", h.Folder)
 				continue
 			}
+			if len(folder) > maxHintFolderBytes || len(rawFolder) > maxHintFolderBytes {
+				slog.Warn("dropping discovery hint whose folder path exceeds index key limit", "location", h.Location, "folder_bytes", max(len(folder), len(rawFolder)))
+				continue
+			}
 		}
 		key := hintKey{h.Location, folder, kind}
+		if kind == HintFolder {
+			if h.OpenFiles != nil {
+				recordOpen(key, rawFolder, h.OpenFiles)
+			}
+			for sub, files := range h.DescendantOpen {
+				if cleanSub, ok := cleanRawHintFolder(sub); ok && len(cleanSub) <= maxHintFolderBytes {
+					recordOpen(key, cleanSub, files)
+				}
+			}
+		}
 		if prev, exists := merged[key]; exists {
 			if kind == HintFolder {
 				prev.NeedsStability = prev.NeedsStability || h.NeedsStability
@@ -216,7 +365,39 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 					ELSE LEAST(GREATEST(scan_hints.settle_after, excluded.settle_after), scan_hints.first_seen_at + make_interval(secs => $6))
 				END`,
 			locations, folders, kinds, stabilities, settleDelay.Seconds(), maxHintSettle.Seconds())
-		return err
+		if err != nil {
+			return err
+		}
+		var dbNow time.Time
+		needNow := false
+		for _, key := range keys {
+			if len(openScopes[key]) > 0 {
+				needNow = true
+				break
+			}
+		}
+		if needNow {
+			if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbNow); err != nil {
+				return err
+			}
+		}
+		for _, key := range keys {
+			scopes := openScopes[key]
+			if len(scopes) == 0 {
+				continue
+			}
+			rawFolders := make([]string, 0, len(scopes))
+			for raw := range scopes {
+				rawFolders = append(rawFolders, raw)
+			}
+			slices.Sort(rawFolders)
+			for _, raw := range rawFolders {
+				if err := updateOpenMarkersTx(ctx, tx, key.location, openMarkerFolders(key.folder, raw), raw, scopes[raw], dbNow, false); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -257,11 +438,11 @@ func clearHandledHints(ctx context.Context, tx pgx.Tx, scanID int64, found *list
 			return err
 		}
 		if c.kind == HintReconcile {
-			// Ignore permanent symlink skips so a location with symlinks does not
-			// keep a reconcile hint alive forever.
-			if len(found.unreadable[c.location]) > 0 || len(unreadFolders[c.location]) > 0 {
-				continue
-			}
+			// A finished full scan of an answering location satisfies its
+			// reconcile hint even if individual files or subfolders inside it
+			// (such as ext4 lost+found or mode-000 entries) were unreadable;
+			// otherwise a permanent unreadable entry loops catch-up scans every
+			// minute.
 			toDelete = append(toDelete, c)
 			continue
 		}

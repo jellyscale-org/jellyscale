@@ -125,6 +125,8 @@ Active playbacks stop during the upgrade and resume from where the viewer left o
 
 **Scheduled scans upgrade note:** Workers now run scheduled scans every `15m` by default (coordinated in Postgres across replicas), covering both disk and S3 locations. To change the interval or turn scheduled scans off, set `scan.interval` (for example `scan.interval = 1h` or `scan.interval = off`) after upgrading all roles; remove `scan.interval` and ensure no `scheduled` scan is waiting or running before rolling back to an older release. See [collection.md](collection.md#scanning) for the 60-minute half-done move grace limit and estimated S3 listing costs.
 
+**Local disk watching upgrade note:** On Linux, workers now watch locally watchable disk locations automatically by default (`location.<name>.watch = auto`) using `inotify`, covering `ext4`, `xfs`, `btrfs`, `zfs`, `tmpfs`, `overlayfs`, `f2fs`, and `bcachefs` and falling back cleanly on `nfs`, `cifs`/`smb`, `smb2`, `9p`, `ceph`, `fuse`, unknown filesystem types, and `kind = s3`. Set `location.<name>.watch = off` to disable watching for a location. Turning `scan.interval = off` for a long reorganization no longer stops additions on watched locations unless `location.<name>.watch = off` is also set; with scheduled scans off, missed events and fallen-back locations get no additions until a requested scan or worker start. Upgrade all roles before adding `location.<name>.watch`, and remove it before rolling back ([collection.md](collection.md#local-disk-watching)).
+
 ## Remove
 
 Back up first if you may want to restore ([backup-restore-and-removal.md](backup-restore-and-removal.md#back-up)), then uninstall the release and delete the namespace:

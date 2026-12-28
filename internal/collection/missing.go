@@ -31,6 +31,12 @@ type losses struct {
 	undeclared map[string]int // By location no longer declared.
 }
 
+// stateTargeted marks media_sources rows added by targeted folder inspection
+// before a full scan finishes over them. They are excluded from the >50%
+// mass-loss hold baseline until a full scan confirms them, while routine
+// deletions hide them instead of falsely holding them.
+const stateTargeted = "targeted"
+
 // finishedIn is the location the last finished scan left a row in, "" for a row
 // that scan did not leave listed.
 func finishedIn(candidate *row) string {
@@ -160,8 +166,10 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 		case verdict.covered:
 			verdict.awaited = away[at]
 		// A blank file can't be seen to have moved, and a file a stopped scan
-		// added was never in a finished one: both wait for the operator.
-		case gone.State == stateHeld || gone.Identity == "" || finishedIn(gone) == "" || 2*lost[at] > decided.size[at]:
+		// added was never in a finished one: both wait for the operator. A file
+		// added by targeted inspection (stateTargeted) stays outside the mass-loss
+		// baseline until a full scan finishes, but hides normally on routine delete.
+		case gone.State == stateHeld || gone.Identity == "" || (finishedIn(gone) == "" && gone.finishedState != stateTargeted) || 2*lost[at] > decided.size[at]:
 			verdict.state = stateHeld
 		case unread[gone.Size]:
 			// An unread file may be this one, moved, at later scans too.

@@ -266,15 +266,16 @@ func TestTargetedImportNeverListsWholeLibraryAndAddsFilmAndEpisode(t *testing.T)
 		t.Fatalf("targeted import List calls = %v, want exact %v", lists, wantLists)
 	}
 
-	// Verify film inserted with finished_state='present' and finished_location='films'.
+	// Verify film inserted with finished_state='targeted' and finished_location='films'
+	// so it stays outside the >50% mass-loss hold baseline until a full scan finishes.
 	var fState, fLoc, mState string
 	if err := pool.QueryRow(context.Background(), `SELECT state, COALESCE(finished_state, ''), COALESCE(finished_location, '')
 		FROM media_sources WHERE store_key = 'Films/Cobalt Lantern (2024)/Cobalt Lantern (2024).mkv'`).
 		Scan(&mState, &fState, &fLoc); err != nil {
 		t.Fatalf("new film missing from media_sources: %v", err)
 	}
-	if mState != "present" || fState != "present" || fLoc != "films" {
-		t.Fatalf("new film state=%q finished_state=%q finished_location=%q, want present/present/films", mState, fState, fLoc)
+	if mState != "present" || fState != "targeted" || fLoc != "films" {
+		t.Fatalf("new film state=%q finished_state=%q finished_location=%q, want present/targeted/films", mState, fState, fLoc)
 	}
 
 	// Verify episode joined existing show and season.

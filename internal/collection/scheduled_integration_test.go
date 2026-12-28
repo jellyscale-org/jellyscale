@@ -175,7 +175,7 @@ func TestScheduledScanPicksUpNewFilmOnS3(t *testing.T) {
 func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
-	deploy.setConfig("scan.interval = 2s")
+	deploy.setConfig("scan.interval = 30s")
 	deploy.migrate()
 
 	first := deploy.worker()
@@ -188,6 +188,9 @@ func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	if running := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'running'"); running != 0 {
 		t.Errorf("got %d concurrent running scheduled scans", running)
 	}
+	if finished := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'"); finished != 1 {
+		t.Errorf("got %d finished scheduled scans for one interval, want 1", finished)
+	}
 	// Check across scanners racing directly on the advisory lock.
 	conn := deploy.openConn(t)
 	defer conn.Close(context.Background())
@@ -195,9 +198,11 @@ func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	if err := conn.QueryRow(context.Background(), "SELECT max(ended_at) FROM scans").Scan(&lastEnd); err != nil {
 		t.Fatal(err)
 	}
-	// Stop both workers before backdating so neither races to queue the scan.
+	// Stop both workers before backdating so neither races to queue the scan,
+	// and clear any scan left waiting or running by the stopped workers.
 	first.Kill()
 	second.Kill()
+	servertest.RunSQL(t, deploy.db.Name, "DELETE FROM scans WHERE state IN ('waiting', 'running')")
 	// Backdate last end beyond the interval and race 3 scanners concurrently.
 	servertest.RunSQL(t, deploy.db.Name, "UPDATE scans SET ended_at = now() - interval '10 seconds'")
 	before := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled'")

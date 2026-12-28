@@ -21,6 +21,7 @@ import (
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
+	"jellyscale/internal/watch"
 )
 
 const removeBound = 5 * time.Second
@@ -96,7 +97,55 @@ func runWorker(args []string) {
 		Pool: pool, Made: opened[cfg.Made], MadeLocation: cfg.Made,
 		Key: config.TMDBKey(), Log: slog.Default(),
 	}
-	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher)...)
+	scanInterval, scanEnabled := cfg.EffectiveScanInterval()
+	watchLocations := make([]watch.Location, 0, len(cfg.Films()))
+	for _, location := range cfg.Films() {
+		watchLocations = append(watchLocations, watch.Location{
+			Name:  location.Name,
+			Kind:  location.Kind,
+			Path:  location.Path,
+			Watch: location.EffectiveWatch(),
+		})
+	}
+	watchLocks := db.NewSessionLocks(pool)
+	defer watchLocks.Close()
+	watcher := &watch.Manager{
+		Locations:      watchLocations,
+		Locks:          watchLocks,
+		ScheduledScans: scanEnabled,
+		Log:            slog.Default(),
+		Emit: func(emitCtx context.Context, hints []watch.Hint) error {
+			converted := make([]collection.Hint, len(hints))
+			for i, h := range hints {
+				converted[i] = collection.Hint{
+					Location:       h.Location,
+					Folder:         h.Folder,
+					Kind:           collection.HintFolder,
+					NeedsStability: h.NeedsStability,
+					OpenFiles:      h.OpenFiles,
+					DescendantOpen: h.DescendantOpen,
+				}
+			}
+			return collection.AddHints(emitCtx, pool, converted)
+		},
+		OnOpenFiles: func(openCtx context.Context, hints []watch.Hint) error {
+			var firstErr error
+			for _, h := range hints {
+				if err := collection.MarkOpenFiles(openCtx, pool, h.Location, h.Folder, h.OpenFiles); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+			return firstErr
+		},
+		OnReconcile: func(reconcileCtx context.Context, location, reason string) error {
+			slog.Info("queueing catch-up reconcile hint", "location", location, "reason", reason)
+			return collection.AddHint(reconcileCtx, pool, collection.Hint{
+				Location: location,
+				Kind:     collection.HintReconcile,
+			})
+		},
+	}
+	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher)...)
 
 	queued, err := collection.RequestAtStart(ctx, pool)
 	if err != nil {
@@ -110,7 +159,6 @@ func runWorker(args []string) {
 	disagree := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return transcode.FilmsDisagree(ctx, tx, node.Films)
 	}
-	scanInterval, scanEnabled := cfg.EffectiveScanInterval()
 	if scanEnabled {
 		slog.Info("scheduled scans enabled", "interval", scanInterval.String(), "grace", collection.DefaultScheduledGrace.String())
 	} else {
@@ -119,6 +167,11 @@ func runWorker(args []string) {
 	collectionHub := &collection.Hub{Pool: pool, Log: slog.Default()}
 	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree, Interval: scanInterval, Hub: collectionHub}
 	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID, Disagree: disagree, Hub: collectionHub}
+	watching := make(chan struct{})
+	go func() {
+		defer close(watching)
+		watcher.Run(ctx)
+	}()
 	listening := make(chan struct{})
 	go func() {
 		defer close(listening)
@@ -140,6 +193,7 @@ func runWorker(args []string) {
 		enricher.Run(ctx)
 	}()
 	scanner.Run(ctx)
+	<-watching
 	<-listening
 	<-reading
 	<-making
