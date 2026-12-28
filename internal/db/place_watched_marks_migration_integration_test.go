@@ -61,7 +61,7 @@ func TestPlaceWatchedMarksMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0063" {
+		if entry.Name() >= "0064" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
@@ -74,7 +74,7 @@ func TestPlaceWatchedMarksMigrationIsAdditive(t *testing.T) {
 
 	pool, err := Open(ctx, settings)
 	if err != nil {
-		t.Fatalf("open before migration 0063: %v", err)
+		t.Fatalf("open before migration 0064: %v", err)
 	}
 	var minBefore int
 	if err := pool.QueryRow(ctx, `SELECT minimum_revision FROM public.jellyscale_schema`).Scan(&minBefore); err != nil {
@@ -97,7 +97,7 @@ func TestPlaceWatchedMarksMigrationIsAdditive(t *testing.T) {
 	migrationSource = original
 	pool, err = Open(ctx, settings)
 	if err != nil {
-		t.Fatalf("open after migration 0063: %v", err)
+		t.Fatalf("open after migration 0064: %v", err)
 	}
 	defer pool.Close()
 
