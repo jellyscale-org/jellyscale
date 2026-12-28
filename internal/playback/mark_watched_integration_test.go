@@ -492,68 +492,103 @@ func TestMarkWatchedUnmarkNeverAddsAndUndoLeavesEntry(t *testing.T) {
 	}
 }
 
-func TestMarkWatchedDeltaRegressions(t *testing.T) {
+func TestMarkWatchedEdgeTransitions(t *testing.T) {
 	const (
-		showOnlyMark  = "Cairn Cove (2018)/"
-		showCaughtUp  = "Dune Sound (2019)/"
-		showClearedA  = "Ember Bay (2020)/"
-		showClearedB  = "Frost Quay (2021)/"
-		showClearedC  = "Grove Reach (2022)/"
-		showUnmarkAll = "Hearth Run (2023)/"
-		showMissing   = "Iron Point (2024)/"
-		showUndoNone  = "Jetty Bend (2025)/"
+		showOnlyMark       = "Cairn Cove (2018)/"
+		showCaughtUp       = "Dune Sound (2019)/"
+		showClearedA       = "Ember Bay (2020)/"
+		showClearedB       = "Frost Quay (2021)/"
+		showClearedC       = "Grove Reach (2022)/"
+		showUnmarkAll      = "Hearth Run (2023)/"
+		showMissing        = "Iron Point (2024)/"
+		showUndoNone       = "Jetty Bend (2025)/"
+		showUnmarkCaughtMk = "Kestrel Bay (2017)/"
+		showUnmarkCaughtPl = "Lantern Sound (2016)/"
+		showRemarkCaught   = "Marsh Point (2015)/"
+		showUnrelated      = "Narrows Bend (2014)/"
 	)
 	// 6s clip so 2000ms stops are strictly part-way (well below the 95% finish threshold).
 	clipData := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=320x180:rate=24:duration=6",
 		"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-disposition:a:0", "default")
 	deploy := started(t, map[string][]byte{
-		showOnlyMark + "Season 01/Cairn Cove S01E01 - One.mkv":    clipData,
-		showOnlyMark + "Season 01/Cairn Cove S01E02 - Two.mkv":    clipData,
-		showCaughtUp + "Season 01/Dune Sound S01E01 - One.mkv":    clipData,
-		showCaughtUp + "Season 01/Dune Sound S01E02 - Two.mkv":    clipData,
-		showClearedA + "Season 01/Ember Bay S01E01 - Alpha.mkv":   clipData,
-		showClearedA + "Season 01/Ember Bay S01E02 - Beta.mkv":    clipData,
-		showClearedB + "Season 01/Frost Quay S01E01 - Alpha.mkv":  clipData,
-		showClearedB + "Season 01/Frost Quay S01E02 - Beta.mkv":   clipData,
-		showClearedC + "Season 01/Grove Reach S01E01 - Alpha.mkv": clipData,
-		showClearedC + "Season 01/Grove Reach S01E02 - Beta.mkv":  clipData,
-		showUnmarkAll + "Season 01/Hearth Run S01E01 - One.mkv":   clipData,
-		showUnmarkAll + "Season 01/Hearth Run S01E02 - Two.mkv":   clipData,
-		showMissing + "Season 01/Iron Point S01E01 - One.mkv":     clipData,
-		showMissing + "Season 01/Iron Point S01E02 - Two.mkv":     clipData,
-		showMissing + "Season 01/Iron Point S01E03 - Three.mkv":   clipData,
-		showMissing + "Season 01/Iron Point S01E04 - Four.mkv":    clipData,
-		showUndoNone + "Season 01/Jetty Bend S01E01 - One.mkv":    clipData,
-		showUndoNone + "Season 01/Jetty Bend S01E02 - Two.mkv":    clipData,
-		showUndoNone + "Season 01/Jetty Bend S01E03 - Three.mkv":  clipData,
+		showOnlyMark + "Season 01/Cairn Cove S01E01 - One.mkv":          clipData,
+		showOnlyMark + "Season 01/Cairn Cove S01E02 - Two.mkv":          clipData,
+		showCaughtUp + "Season 01/Dune Sound S01E01 - One.mkv":          clipData,
+		showCaughtUp + "Season 01/Dune Sound S01E02 - Two.mkv":          clipData,
+		showClearedA + "Season 01/Ember Bay S01E01 - Alpha.mkv":         clipData,
+		showClearedA + "Season 01/Ember Bay S01E02 - Beta.mkv":          clipData,
+		showClearedB + "Season 01/Frost Quay S01E01 - Alpha.mkv":        clipData,
+		showClearedB + "Season 01/Frost Quay S01E02 - Beta.mkv":         clipData,
+		showClearedC + "Season 01/Grove Reach S01E01 - Alpha.mkv":       clipData,
+		showClearedC + "Season 01/Grove Reach S01E02 - Beta.mkv":        clipData,
+		showUnmarkAll + "Season 01/Hearth Run S01E01 - One.mkv":         clipData,
+		showUnmarkAll + "Season 01/Hearth Run S01E02 - Two.mkv":         clipData,
+		showMissing + "Season 01/Iron Point S01E01 - One.mkv":           clipData,
+		showMissing + "Season 01/Iron Point S01E02 - Two.mkv":           clipData,
+		showMissing + "Season 01/Iron Point S01E03 - Three.mkv":         clipData,
+		showMissing + "Season 01/Iron Point S01E04 - Four.mkv":          clipData,
+		showMissing + "Season 01/Iron Point S01E05 - Five.mkv":          clipData,
+		showUndoNone + "Season 01/Jetty Bend S01E01 - One.mkv":          clipData,
+		showUndoNone + "Season 01/Jetty Bend S01E02 - Two.mkv":          clipData,
+		showUndoNone + "Season 01/Jetty Bend S01E03 - Three.mkv":        clipData,
+		showUnmarkCaughtMk + "Season 01/Kestrel Bay S01E01 - One.mkv":   clipData,
+		showUnmarkCaughtMk + "Season 01/Kestrel Bay S01E02 - Two.mkv":   clipData,
+		showUnmarkCaughtPl + "Season 01/Lantern Sound S01E01 - One.mkv": clipData,
+		showUnmarkCaughtPl + "Season 01/Lantern Sound S01E02 - Two.mkv": clipData,
+		showRemarkCaught + "Season 01/Marsh Point S01E01 - One.mkv":     clipData,
+		showRemarkCaught + "Season 01/Marsh Point S01E02 - Two.mkv":     clipData,
+		showUnrelated + "Season 01/Narrows Bend S01E01 - One.mkv":       clipData,
+		showUnrelated + "Season 01/Narrows Bend S01E02 - Two.mkv":       clipData,
+		showUnrelated + "Season 01/Narrows Bend S01E03 - Three.mkv":     clipData,
+		showUnrelated + "Season 01/Narrows Bend S01E04 - Four.mkv":      clipData,
+		showUnrelated + "Season 01/Narrows Bend S01E05 - Five.mkv":      clipData,
 	})
 	mine := deploy.credential
 
-	// F12: A profile with zero places rows that only marks E1 watched still gets
-	// continueEpisode = E2@0 while Continue watching stays empty.
+	// A profile with zero places rows that only marks One watched still gets
+	// continueEpisode = Two@0 while Continue watching stays empty.
 	onlyMarkID := deploy.showIDOf("Cairn Cove")
 	onlyMarkEps := deploy.episodeIDs("Cairn Cove")
 	deploy.mustMarkWatched(mine, onlyMarkEps["One"], true)
-	deploy.wantContinuing("F12 profile with only a mark stays out of CW", mine)
+	deploy.wantContinuing("profile with only a mark stays out of CW", mine)
 	if sd := deploy.showDetails(mine, onlyMarkID); sd.ContinueEpisode == nil ||
 		sd.ContinueEpisode.Episode.ID != onlyMarkEps["Two"] || sd.ContinueEpisode.PositionMs != 0 {
-		t.Errorf("F12 continueEpisode = %+v, want Two@0", sd.ContinueEpisode)
+		t.Errorf("mark-only continueEpisode = %+v, want Two@0", sd.ContinueEpisode)
 	}
 
-	// F13: Show caught up by marking returns once a new episode arrives.
+	// Show caught up by marking returns once a new episode arrives.
 	caughtEps := deploy.episodeIDs("Dune Sound")
 	deploy.stopAt(mine, caughtEps["One"], -1)
 	deploy.mustMarkWatched(mine, caughtEps["Two"], true)
-	deploy.wantContinuing("F13 caught up by marking", mine)
+	deploy.wantContinuing("caught up by marking", mine)
 
-	// F14(d): Caught up by playing, mark whole show unwatched, new episode arrives -> stays empty.
+	// Caught up by playing, mark whole show unwatched, new episode arrives -> stays empty.
 	unmarkAllID := deploy.showIDOf("Hearth Run")
 	unmarkAllEps := deploy.episodeIDs("Hearth Run")
 	deploy.stopAt(mine, unmarkAllEps["One"], -1)
 	deploy.stopAt(mine, unmarkAllEps["Two"], -1)
 	deploy.mustMarkWatched(mine, unmarkAllID, false)
 
-	// F14(a): Stop Alpha at 2s, remove show from CW, mark Alpha watched -> continueEpisode must not carry Alpha@2000.
+	// Caught up by marking, then unmark Two -> new episode Three must not skip unwatched Two.
+	unmarkCaughtMkEps := deploy.episodeIDs("Kestrel Bay")
+	deploy.stopAt(mine, unmarkCaughtMkEps["One"], -1)
+	deploy.mustMarkWatched(mine, unmarkCaughtMkEps["Two"], true)
+	deploy.mustMarkWatched(mine, unmarkCaughtMkEps["Two"], false)
+
+	// Caught up by playing, then unmark Two -> new episode Three must not skip unwatched Two.
+	unmarkCaughtPlEps := deploy.episodeIDs("Lantern Sound")
+	deploy.stopAt(mine, unmarkCaughtPlEps["One"], -1)
+	deploy.stopAt(mine, unmarkCaughtPlEps["Two"], -1)
+	deploy.mustMarkWatched(mine, unmarkCaughtPlEps["Two"], false)
+
+	// Caught up by marking, unmark Two, then re-mark Two watched -> returns once Three arrives.
+	remarkCaughtEps := deploy.episodeIDs("Marsh Point")
+	deploy.stopAt(mine, remarkCaughtEps["One"], -1)
+	deploy.mustMarkWatched(mine, remarkCaughtEps["Two"], true)
+	deploy.mustMarkWatched(mine, remarkCaughtEps["Two"], false)
+	deploy.mustMarkWatched(mine, remarkCaughtEps["Two"], true)
+
+	// Stop Alpha at 2s, remove show from CW, mark Alpha watched -> continueEpisode must not carry Alpha@2000.
 	clearedAID := deploy.showIDOf("Ember Bay")
 	clearedAEps := deploy.episodeIDs("Ember Bay")
 	deploy.stopAt(mine, clearedAEps["Alpha"], 2000)
@@ -561,10 +596,10 @@ func TestMarkWatchedDeltaRegressions(t *testing.T) {
 	deploy.mustMarkWatched(mine, clearedAEps["Alpha"], true)
 	if sd := deploy.showDetails(mine, clearedAID); sd.ContinueEpisode == nil ||
 		sd.ContinueEpisode.Episode.ID != clearedAEps["Beta"] || sd.ContinueEpisode.PositionMs != 0 {
-		t.Errorf("F14(a) continueEpisode = %+v, want Beta@0", sd.ContinueEpisode)
+		t.Errorf("removed-then-watched continueEpisode = %+v, want Beta@0", sd.ContinueEpisode)
 	}
 
-	// F14(b): Alpha and Beta part-way, mark Alpha watched, rewind Beta to 0 -> CW must not resurface Alpha@2000.
+	// Alpha and Beta part-way, mark Alpha watched, rewind Beta to 0 -> CW must not resurface Alpha@2000.
 	clearedBEps := deploy.episodeIDs("Frost Quay")
 	deploy.stopAt(mine, clearedBEps["Alpha"], 2000)
 	var betaB startedAt
@@ -573,9 +608,9 @@ func TestMarkWatchedDeltaRegressions(t *testing.T) {
 	deploy.mustMarkWatched(mine, clearedBEps["Alpha"], true)
 	deploy.reached(mine, betaB.ID, betaB.FileStartMs)
 	deploy.end(mine, betaB.ID)
-	deploy.wantContinuing("F14(b) CW must not resurface Alpha@2000", mine)
+	deploy.wantContinuing("rewind Beta must not resurface watched Alpha@2000", mine)
 
-	// F14(c): Same with Alpha marked unwatched -> CW must not resurface Alpha@2000.
+	// Same with Alpha marked unwatched -> CW must not resurface Alpha@2000.
 	clearedCEps := deploy.episodeIDs("Grove Reach")
 	deploy.stopAt(mine, clearedCEps["Alpha"], 2000)
 	var betaC startedAt
@@ -584,40 +619,59 @@ func TestMarkWatchedDeltaRegressions(t *testing.T) {
 	deploy.mustMarkWatched(mine, clearedCEps["Alpha"], false)
 	deploy.reached(mine, betaC.ID, betaC.FileStartMs)
 	deploy.end(mine, betaC.ID)
-	deploy.wantContinuing("F14(c) CW must not resurface Alpha@2000", mine)
+	deploy.wantContinuing("rewind Beta must not resurface unmarked Alpha@2000", mine)
 
-	// F15: Mark-written CW entry whose episode loses its file advances to Four@0.
+	// Mark-written CW entry whose episode loses its file skips already-watched Four and offers Five@0.
 	missingEps := deploy.episodeIDs("Iron Point")
 	deploy.stopAt(mine, missingEps["One"], -1)
+	deploy.mustMarkWatched(mine, missingEps["Four"], true)
 	deploy.mustMarkWatched(mine, missingEps["Two"], true)
-	deploy.wantContinuing("F15 before removing Three", mine, "Iron Point: Three@0")
+	deploy.wantContinuing("before removing Three", mine, "Iron Point: Three@0")
 	threePath := filepath.Join(deploy.films, showMissing, "Season 01", "Iron Point S01E03 - Three.mkv")
 	if err := os.Remove(threePath); err != nil {
 		t.Fatal(err)
 	}
-	// Also add new episodes for F13 and F14(d) before scanning once.
-	newCaughtPath := filepath.Join(deploy.films, showCaughtUp, "Season 01", "Dune Sound S01E03 - Three.mkv")
-	if err := os.WriteFile(newCaughtPath, clipData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	newUnmarkPath := filepath.Join(deploy.films, showUnmarkAll, "Season 01", "Hearth Run S01E03 - Three.mkv")
-	if err := os.WriteFile(newUnmarkPath, clipData, 0o600); err != nil {
-		t.Fatal(err)
+	// Add new episodes for caught-up and unmarked-after-caught-up shows before scanning once.
+	for _, path := range []string{
+		filepath.Join(deploy.films, showCaughtUp, "Season 01", "Dune Sound S01E03 - Three.mkv"),
+		filepath.Join(deploy.films, showUnmarkAll, "Season 01", "Hearth Run S01E03 - Three.mkv"),
+		filepath.Join(deploy.films, showUnmarkCaughtMk, "Season 01", "Kestrel Bay S01E03 - Three.mkv"),
+		filepath.Join(deploy.films, showUnmarkCaughtPl, "Season 01", "Lantern Sound S01E03 - Three.mkv"),
+		filepath.Join(deploy.films, showRemarkCaught, "Season 01", "Marsh Point S01E03 - Three.mkv"),
+	} {
+		if err := os.WriteFile(path, clipData, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	deploy.scan()
-	deploy.wantContinuing("F13 + F14(d) + F15 after scan", mine, "Dune Sound: Three@0", "Iron Point: Four@0")
+	deploy.wantContinuing("after scan for new episodes and lost file", mine,
+		"Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
 
-	// F16 (no earlier finished episode): stop Two part-way, mark Two watched, unmark Two -> leaves CW & continueEpisode=nil.
+	// Unmark with no earlier finished episode: stop Two part-way, mark Two watched, unmark Two -> leaves CW and continueEpisode=nil.
 	undoID := deploy.showIDOf("Jetty Bend")
 	undoEps := deploy.episodeIDs("Jetty Bend")
 	deploy.stopAt(mine, undoEps["Two"], 2000)
 	deploy.mustMarkWatched(mine, undoEps["Two"], true)
-	deploy.wantContinuing("F16 after marking Two watched", mine, "Jetty Bend: Three@0", "Dune Sound: Three@0", "Iron Point: Four@0")
+	deploy.wantContinuing("after marking Two watched", mine, "Jetty Bend: Three@0", "Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
 	deploy.mustMarkWatched(mine, undoEps["Two"], false)
-	deploy.wantContinuing("F16 after unmarking Two with nothing else watched", mine, "Dune Sound: Three@0", "Iron Point: Four@0")
+	deploy.wantContinuing("after unmarking Two with nothing else watched", mine, "Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
 	if sd := deploy.showDetails(mine, undoID); sd.ContinueEpisode != nil {
-		t.Errorf("F16 continueEpisode after unmarking Two = %+v, want nil", sd.ContinueEpisode)
+		t.Errorf("continueEpisode after unmarking Two = %+v, want nil", sd.ContinueEpisode)
 	}
+
+	// Unmarking unrelated episodes (Four or One) while entry is Three following Two (with Five watched)
+	// leaves the entry at Three@0; unmarking Two moves it back to Two@0.
+	unrelatedEps := deploy.episodeIDs("Narrows Bend")
+	deploy.stopAt(mine, unrelatedEps["One"], -1)
+	deploy.mustMarkWatched(mine, unrelatedEps["Five"], true)
+	deploy.mustMarkWatched(mine, unrelatedEps["Two"], true)
+	deploy.wantContinuing("unrelated setup at Three", mine, "Narrows Bend: Three@0", "Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
+	deploy.mustMarkWatched(mine, unrelatedEps["Four"], false)
+	deploy.wantContinuing("after unmarking unrelated Four", mine, "Narrows Bend: Three@0", "Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
+	deploy.mustMarkWatched(mine, unrelatedEps["One"], false)
+	deploy.wantContinuing("after unmarking unrelated One", mine, "Narrows Bend: Three@0", "Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
+	deploy.mustMarkWatched(mine, unrelatedEps["Two"], false)
+	deploy.wantContinuing("after unmarking followed Two", mine, "Narrows Bend: Two@0", "Marsh Point: Three@0", "Dune Sound: Three@0", "Iron Point: Five@0")
 }
 
 func TestLateFinishOnNeverMovedUnmarkedEpisodeStaysEmpty(t *testing.T) {

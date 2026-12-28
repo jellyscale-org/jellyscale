@@ -123,7 +123,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 		return err
 	}
 
-	if affectsShow && (before.hasEntry || (kind == "show" && !watched)) {
+	if affectsShow {
 		if err := applyShowTransition(ctx, tx, profileID, showID, kind, watched, covered, before, markedAt); err != nil {
 			return err
 		}
@@ -191,7 +191,18 @@ func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind
 		return writeOverride(nil, nil)
 	}
 	if !before.hasEntry {
-		return nil
+		// Keep the override consistent with the show's post-mark watched state:
+		// catching up replaces any prior stay-off override so a new episode
+		// returns to Continue watching, while unmarking or partial marks clear
+		// any stale caught-up anchor without adding a Continue watching entry.
+		allWatched, lastRegularID, err := showWatchedSummary(ctx, tx, profileID, showID)
+		if err != nil {
+			return err
+		}
+		if allWatched && lastRegularID != "" {
+			return writeOverride(nil, &lastRegularID)
+		}
+		return writeOverride(nil, nil)
 	}
 	if watched {
 		if !covered[before.episodeID] {
@@ -219,25 +230,28 @@ func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind
 		}
 		return nil
 	}
+	if before.lastFinishedID != "" && covered[before.lastFinishedID] {
+		ep := before.lastFinishedID
+		return writeOverride(&ep, nil)
+	}
 	if before.fromOverride {
-		// Recompute from remaining watched regular episodes so undoing a mark
-		// never leaves the suggestion past unwatched episodes (or keeps a show
-		// in Continue watching when nothing remains watched or part-way).
-		lastWatchedID, nextUnwatchedID, err := lastWatchedAndNext(ctx, tx, profileID, showID)
+		// Only recompute when the unmark covers the episode this entry follows;
+		// unmarking an unrelated episode leaves the Continue watching entry as is.
+		prevID, err := previousRegularEpisode(ctx, tx, before.episodeID)
+		if err != nil {
+			return err
+		}
+		if prevID == "" || !covered[prevID] {
+			return nil
+		}
+		lastWatchedID, _, err := lastWatchedAndNext(ctx, tx, profileID, showID)
 		if err != nil {
 			return err
 		}
 		if lastWatchedID == "" {
 			return writeOverride(nil, nil)
 		}
-		if nextUnwatchedID == "" {
-			return writeOverride(nil, &lastWatchedID)
-		}
-		return writeOverride(&nextUnwatchedID, nil)
-	}
-	if before.lastFinishedID != "" && covered[before.lastFinishedID] {
-		ep := before.lastFinishedID
-		return writeOverride(&ep, nil)
+		return writeOverride(&prevID, nil)
 	}
 	return nil
 }
