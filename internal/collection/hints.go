@@ -204,15 +204,15 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 					ELSE scan_hints.needs_stability OR excluded.needs_stability
 				END,
 				attempts = CASE
-					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability AND scan_hints.observed IS NOT NULL THEN 0
+					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability AND jsonb_path_exists(scan_hints.observed, '$.*.pending ? (@ == true)') THEN 0
 					ELSE scan_hints.attempts
 				END,
 				last_seen_at = GREATEST(scan_hints.last_seen_at, excluded.last_seen_at),
 				settle_after = CASE
 					WHEN scan_hints.kind = 'reconcile' THEN LEAST(scan_hints.settle_after, excluded.settle_after)
-					WHEN scan_hints.needs_stability AND NOT excluded.needs_stability AND scan_hints.observed IS NOT NULL THEN
+					WHEN scan_hints.needs_stability AND NOT excluded.needs_stability AND jsonb_path_exists(scan_hints.observed, '$.*.pending ? (@ == true)') THEN
 						LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $6))
-					WHEN scan_hints.attempts > 0 THEN GREATEST(scan_hints.settle_after, excluded.settle_after)
+					WHEN scan_hints.attempts > 0 THEN GREATEST(scan_hints.settle_after, LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $6)))
 					ELSE LEAST(GREATEST(scan_hints.settle_after, excluded.settle_after), scan_hints.first_seen_at + make_interval(secs => $6))
 				END`,
 			locations, folders, kinds, stabilities, settleDelay.Seconds(), maxHintSettle.Seconds())

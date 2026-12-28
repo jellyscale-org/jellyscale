@@ -1557,3 +1557,66 @@ func TestTargetedAddHintsBatchORAndPacedLargeBatchDrains(t *testing.T) {
 		t.Fatalf("paced large batch queued extra full scan: got %d scan rows, want 1", n)
 	}
 }
+
+func TestTargetedLongCopyBesideRenameCreatesNoDuplicateTitle(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.migrate()
+	scanner, pool, _ := openCountingScanner(t, deploy, 0)
+	var fakeNowMu sync.Mutex
+	fakeNow := time.Now().UTC()
+	scanner.Now = func() time.Time {
+		fakeNowMu.Lock()
+		defer fakeNowMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		fakeNowMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		fakeNowMu.Unlock()
+	}
+	scanner.MinStabilityInterval = 2 * time.Second
+
+	origBytes := nonBlankBytes(81, 4096)
+	deploy.put("films", "Films/Maple Ridge (2022)/Maple Ridge (2022).mkv", origBytes)
+	runFullRequest(t, deploy, scanner)
+
+	// Rename existing film into a new folder alongside a second copy that keeps
+	// growing across multiple passes.
+	folder := "Films/Maple Ridge New (2022)"
+	deploy.remove("films", "Films/Maple Ridge (2022)/Maple Ridge (2022).mkv")
+	deploy.put("films", folder+"/Maple Ridge (2022).mkv", origBytes)
+	deploy.put("films", folder+"/Maple Ridge Better (2024).mkv", nonBlankBytes(82, 2048))
+
+	if err := collection.AddHint(context.Background(), pool, collection.Hint{
+		Location: "films", Folder: folder, NeedsStability: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settleNow(t, pool, "films", folder)
+	// Pass 1: both recorded as pending.
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT attempts FROM scan_hints WHERE folder = $1", folder) >= 1
+	})
+
+	// Pass 2: renamed film stays stable; better copy grows again.
+	deploy.put("films", folder+"/Maple Ridge Better (2024).mkv", nonBlankBytes(82, 4096))
+	advance(3 * time.Second)
+	settleNow(t, pool, "films", folder)
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT attempts FROM scan_hints WHERE folder = $1", folder) >= 2
+	})
+
+	// Pass 3: better copy finishes and ages past minStabilityInterval. The
+	// renamed film must still be remembered as passed so it suppresses creating
+	// a duplicate title.
+	advance(3 * time.Second)
+	settleNow(t, pool, "films", folder)
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints WHERE folder = $1", folder) == 0
+	})
+
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM items WHERE kind = 'film'"); n != 1 {
+		t.Fatalf("long copy beside rename created duplicate film: got %d films, want 1", n)
+	}
+}

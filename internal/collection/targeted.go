@@ -360,7 +360,10 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 
 	// Per-file stability evaluation: stable files proceed and commit, while
 	// still-changing or not-yet-aged files remain in nextPending and keep the
-	// hint alive with backoff.
+	// hint alive with backoff. Files that already passed stability checking stay
+	// in passed so a deferred rename beside a still-growing copy is not
+	// re-checked and excluded on later passes.
+	passed := map[string]observedFile{}
 	nextPending := map[string]observedFile{}
 	var maxPendingAttempts int
 	var minWaitRemaining time.Duration
@@ -394,6 +397,10 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 			continue
 		}
 		prev, hadPrev := h.observed[obj.Key]
+		if hadPrev && !prev.Pending && prev.Size == obj.Size && prev.ETag == obj.ETag {
+			passed[obj.Key] = prev
+			continue
+		}
 		needsCheck := h.needsStability || (hadPrev && prev.Pending)
 		if !needsCheck {
 			continue
@@ -419,7 +426,9 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 				minWaitRemaining = rem
 			}
 			unstableKeys[obj.Key] = true
+			continue
 		}
+		passed[obj.Key] = observedFile{Size: obj.Size, ETag: obj.ETag}
 	}
 
 	// Exclude unstable files from listing so only stable files commit; keep
@@ -606,7 +615,12 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 					backoff = scanner.stabilityBackoff(maxPendingAttempts - 1)
 				}
 			}
-			return requeueHintPending(ctx, tx, h, nextPending, backoff, attempts)
+			saved := maps.Clone(passed)
+			if saved == nil {
+				saved = map[string]observedFile{}
+			}
+			maps.Copy(saved, nextPending)
+			return requeueHintPending(ctx, tx, h, saved, backoff, attempts)
 		}
 		return deleteHintTx(ctx, tx, h)
 	})

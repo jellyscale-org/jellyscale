@@ -195,11 +195,12 @@ func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	if err := conn.QueryRow(context.Background(), "SELECT max(ended_at) FROM scans").Scan(&lastEnd); err != nil {
 		t.Fatal(err)
 	}
+	// Stop both workers before backdating so neither races to queue the scan.
+	first.Kill()
+	second.Kill()
 	// Backdate last end beyond the interval and race 3 scanners concurrently.
 	servertest.RunSQL(t, deploy.db.Name, "UPDATE scans SET ended_at = now() - interval '10 seconds'")
 	before := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled'")
-	first.Kill()
-	second.Kill()
 	// Use a dedicated pool with 3 goroutines calling QueueScheduled directly.
 	scanner := openTestPool(t, deploy)
 	scanner.Interval = 5 * time.Second
