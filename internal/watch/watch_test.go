@@ -1,0 +1,406 @@
+package watch
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+)
+
+func TestClassifyFSMagic(t *testing.T) {
+	watchable := []struct {
+		magic  uint64
+		fsType string
+	}{
+		{0xef53, "ext4"},
+		{0x58465342, "xfs"},
+		{0x9123683e, "btrfs"},
+		{0x2fc12fc1, "zfs"},
+		{0x1021994, "tmpfs"},
+		{0x794c7630, "overlayfs"},
+		{0xf2f52010, "f2fs"},
+		{0xca451a4e, "bcachefs"},
+	}
+	for _, tc := range watchable {
+		got := ClassifyFSMagic(tc.magic)
+		if !got.Watchable || got.FSType != tc.fsType {
+			t.Errorf("ClassifyFSMagic(0x%x) = %+v, want watchable %s", tc.magic, got, tc.fsType)
+		}
+	}
+
+	nonWatchable := []struct {
+		magic  uint64
+		fsType string
+	}{
+		{0x6969, "nfs"},
+		{0xff534d42, "cifs"},
+		{0xfe534d42, "smb2"},
+		{0x1021997, "9p"},
+		{0xc36400, "ceph"},
+		{0x65735546, "fuse"},
+		{0xdeadbeef, "unknown"},
+	}
+	for _, tc := range nonWatchable {
+		got := ClassifyFSMagic(tc.magic)
+		if got.Watchable || got.FSType != tc.fsType || got.Reason == "" {
+			t.Errorf("ClassifyFSMagic(0x%x) = %+v, want non-watchable %s with reason", tc.magic, got, tc.fsType)
+		}
+	}
+}
+
+func TestIgnoreNameAndPath(t *testing.T) {
+	ignored := []string{
+		"",
+		".hidden.mkv",
+		".put-abc123",
+		".DS_Store",
+		"film.mkv.part",
+		"film.mkv.partial~",
+		"film.mkv.tmp",
+		"film.mkv.!qB",
+		"film.mkv.crdownload",
+	}
+	for _, name := range ignored {
+		if !IgnoreName(name) {
+			t.Errorf("IgnoreName(%q) = false, want true", name)
+		}
+	}
+	kept := []string{
+		"Harbor Glass (2024).mkv",
+		"Harbor Glass (2024).en.srt",
+		"poster.jpg",
+		"fanart.png",
+		"partial-recall.mkv",
+	}
+	for _, name := range kept {
+		if IgnoreName(name) {
+			t.Errorf("IgnoreName(%q) = true, want false", name)
+		}
+	}
+	if !IgnorePath("Shows/.staging/Season 01") {
+		t.Error("IgnorePath should ignore dot-directories")
+	}
+	if IgnorePath("Shows/Harbor Glass (2024)/Season 01") {
+		t.Error("IgnorePath should allow normal directories")
+	}
+}
+
+func TestBatcherCoalescing(t *testing.T) {
+	var overflows atomic.Int64
+	b := newBatcher("films", func() { overflows.Add(1) })
+
+	// Create followed by close-write in same window settles with NeedsStability=false.
+	b.addFileCreate("Show/S01", "ep01.mkv")
+	b.addFileReady("Show/S01", "ep01.mkv")
+	got := b.drain()
+	if len(got) != 1 || got[0].Folder != "Show/S01" || got[0].NeedsStability {
+		t.Fatalf("create+close-write = %+v, want 1 hint NeedsStability=false", got)
+	}
+
+	// Create-only (hard link or still-copying) keeps NeedsStability=true.
+	b.addFileCreate("Show/S02", "ep01.mkv")
+	got = b.drain()
+	if len(got) != 1 || got[0].Folder != "Show/S02" || !got[0].NeedsStability {
+		t.Fatalf("create-only = %+v, want 1 hint NeedsStability=true", got)
+	}
+
+	// Atomic rename (MOVED_TO) uses NeedsStability=false.
+	b.addFileReady("Films/Cobalt Lantern (2024)", "Cobalt Lantern (2024).mkv")
+	got = b.drain()
+	if len(got) != 1 || got[0].NeedsStability {
+		t.Fatalf("moved-to = %+v, want 1 hint NeedsStability=false", got)
+	}
+
+	// Mixed batch keeps NeedsStability=true so the unclosed file is checked safely.
+	b.addFileCreate("Show/S03", "ep01.mkv")
+	b.addFileReady("Show/S03", "ep02.mkv")
+	got = b.drain()
+	if len(got) != 1 || !got[0].NeedsStability {
+		t.Fatalf("mixed = %+v, want 1 hint NeedsStability=true", got)
+	}
+
+	// 20 episodes + sidecars + artwork in one folder coalesce to 1 hint.
+	for i := range 20 {
+		name := string(rune('a'+i)) + ".mkv"
+		b.addFileReady("Show/Bulk", name)
+		b.addFileReady("Show/Bulk", name+".srt")
+	}
+	b.addFileReady("Show/Bulk", "poster.jpg")
+	got = b.drain()
+	if len(got) != 1 || got[0].Folder != "Show/Bulk" || got[0].NeedsStability {
+		t.Fatalf("bulk = %+v, want 1 coalesced hint NeedsStability=false", got)
+	}
+
+	// Restore preserves hints after a transient emit failure.
+	b.restore(got)
+	restored := b.drain()
+	if !slices.Equal(restored, got) {
+		t.Fatalf("restore = %+v, want %+v", restored, got)
+	}
+
+	// Overflow cap drops runaway backlog and fires callback.
+	for i := range maxBatchFolders + 1 {
+		b.addDir("dir/"+strings.Repeat("x", 1)+string(rune(i%26+'a'))+"/"+itoa(i), false)
+	}
+	if overflows.Load() != 1 {
+		t.Fatalf("overflows = %d, want 1", overflows.Load())
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+type fakeWatcher struct {
+	run func(ctx context.Context, emit func(context.Context, []Hint) error, hooks Hooks) error
+}
+
+func (f fakeWatcher) Run(ctx context.Context, emit func(context.Context, []Hint) error, hooks Hooks) error {
+	return f.run(ctx, emit, hooks)
+}
+
+func gatherMetricValue(t *testing.T, collector prometheus.Collector, name string, labels map[string]string) float64 {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collector)
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fam := range fams {
+		if fam.GetName() != name {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			if matchLabels(m.GetLabel(), labels) {
+				if m.GetGauge() != nil {
+					return m.GetGauge().GetValue()
+				}
+				if m.GetCounter() != nil {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func matchLabels(got []*dto.LabelPair, want map[string]string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for _, lp := range got {
+		if v, ok := want[lp.GetName()]; !ok || v != lp.GetValue() {
+			return false
+		}
+	}
+	return true
+}
+
+func waitUntil(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-ticker.C:
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting: %s", msg)
+			}
+		}
+	}
+}
+
+func TestManagerModesAndAutoFallback(t *testing.T) {
+	var started atomic.Int32
+	m := &Manager{
+		Locations: []Location{
+			{Name: "offloc", Kind: "disk", Path: "/off", Watch: ModeOff},
+			{Name: "s3loc", Kind: "s3"},
+			{Name: "nfsloc", Kind: "disk", Path: "/nfs", Watch: ModeAuto},
+			{Name: "optin", Kind: "disk", Path: "/mergerfs", Watch: ModeOn},
+		},
+		ScheduledScans: true,
+		ProbeFS: func(path string) Capability {
+			if path == "/nfs" {
+				return Capability{Watchable: false, FSType: "nfs", Reason: "nfs mount detected via statfs"}
+			}
+			return Capability{Watchable: false, FSType: "fuse", Reason: "fuse mount detected via statfs"}
+		},
+		NewWatcher: func(loc Location, autoMode bool) Watcher {
+			if loc.Name != "optin" {
+				t.Errorf("unexpected watcher started for %s", loc.Name)
+			}
+			started.Add(1)
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthHealthy, "", 3)
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+
+	waitUntil(t, func() bool { return started.Load() == 1 }, "optin watcher starts")
+	statuses := m.Statuses()
+	byName := map[string]Status{}
+	for _, s := range statuses {
+		byName[s.Location] = s
+	}
+	if byName["offloc"].Health != HealthDisabled || byName["offloc"].EffectiveMode != EffectiveScheduledOnly {
+		t.Errorf("offloc status = %+v", byName["offloc"])
+	}
+	if byName["s3loc"].Health != HealthUnsupported || byName["s3loc"].EffectiveMode != EffectiveScheduledOnly {
+		t.Errorf("s3loc status = %+v", byName["s3loc"])
+	}
+	if byName["nfsloc"].Health != HealthUnsupported || !strings.Contains(byName["nfsloc"].Reason, "nfs") {
+		t.Errorf("nfsloc status = %+v", byName["nfsloc"])
+	}
+	if byName["optin"].Health != HealthHealthy || byName["optin"].EffectiveMode != EffectiveInotify || byName["optin"].WatchCount != 3 {
+		t.Errorf("optin status = %+v", byName["optin"])
+	}
+
+	cancel()
+	<-done
+}
+
+func TestManagerOverflowAndWatchLimitRetry(t *testing.T) {
+	for _, scheduled := range []bool{true, false} {
+		name := "scheduled_on"
+		if !scheduled {
+			name = "scheduled_off"
+		}
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var reconciles []string
+			var attempts atomic.Int32
+			ready := make(chan struct{}, 2)
+
+			m := &Manager{
+				Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+				ScheduledScans: scheduled,
+				RetryInterval:  20 * time.Millisecond,
+				ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+				OnReconcile: func(_ context.Context, loc, reason string) error {
+					mu.Lock()
+					reconciles = append(reconciles, loc+":"+reason)
+					mu.Unlock()
+					return nil
+				},
+				NewWatcher: func(Location, bool) Watcher {
+					n := attempts.Add(1)
+					return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+						if n == 1 {
+							hooks.OnStatus(HealthHealthy, "", 4)
+							hooks.OnOverflow()
+							return ErrWatchLimit
+						}
+						hooks.OnStatus(HealthHealthy, "", 4)
+						ready <- struct{}{}
+						<-ctx.Done()
+						return ctx.Err()
+					}}
+				},
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				m.Run(ctx)
+			}()
+
+			select {
+			case <-ready:
+			case <-time.After(5 * time.Second):
+				t.Fatal("watcher did not retry and recover after ErrWatchLimit")
+			}
+
+			waitUntil(t, func() bool {
+				return gatherMetricValue(t, m, "jellyscale_watch_overflows_total", map[string]string{"location": "films"}) == 1 &&
+					gatherMetricValue(t, m, "jellyscale_watch_retries_total", map[string]string{"location": "films"}) == 1
+			}, "overflow and retry metrics recorded")
+
+			mu.Lock()
+			gotReconciles := slices.Clone(reconciles)
+			mu.Unlock()
+			if scheduled {
+				if len(gotReconciles) < 2 {
+					t.Errorf("scheduled=true: reconciles = %v, want leadership + overflow/restart", gotReconciles)
+				}
+			} else {
+				if len(gotReconciles) != 0 {
+					t.Errorf("scheduled=false: reconciles = %v, want none", gotReconciles)
+				}
+			}
+
+			cancel()
+			<-done
+		})
+	}
+}
+
+func TestManagerStopCancelsWatcher(t *testing.T) {
+	watcherStopped := make(chan struct{})
+	m := &Manager{
+		Locations: []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+		ProbeFS:   func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthHealthy, "", 1)
+				<-ctx.Done()
+				close(watcherStopped)
+				return ctx.Err()
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	waitUntil(t, func() bool {
+		return gatherMetricValue(t, m, "jellyscale_watch_state", map[string]string{"location": "films", "state": HealthHealthy}) == 1
+	}, "healthy state reported")
+	cancel()
+	select {
+	case <-watcherStopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher was not stopped on cancel")
+	}
+	<-done
+}
+
+func TestErrorSentinelCheck(t *testing.T) {
+	if !errors.Is(ErrWatchLimit, ErrWatchLimit) {
+		t.Fatal("ErrWatchLimit sentinel check failed")
+	}
+}

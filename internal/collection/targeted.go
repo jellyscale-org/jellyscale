@@ -370,7 +370,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	unstableKeys := map[string]bool{}
 	markPending := func(key string, size int64, etag string, prev observedFile, hadPrev bool) {
 		attempts := 1
-		if hadPrev && prev.Pending {
+		if hadPrev && prev.Pending && h.attempts > 0 {
 			attempts = prev.Attempts + 1
 		}
 		nextPending[key] = observedFile{

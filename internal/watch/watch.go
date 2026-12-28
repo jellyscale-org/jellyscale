@@ -1,0 +1,312 @@
+// Package watch monitors locally watchable POSIX library folders and emits
+// coalesced discovery hints without acting as an authority on file state.
+package watch
+
+import (
+	"context"
+	"errors"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Configured watch modes for a films location.
+const (
+	ModeAuto = "auto"
+	ModeOn   = "on"
+	ModeOff  = "off"
+)
+
+// Effective discovery modes reported in Status.
+const (
+	EffectiveInotify       = "inotify"
+	EffectiveScheduledOnly = "scheduled-only"
+	EffectiveNone          = "none"
+)
+
+// Watcher health states (bounded vocabulary shared with Prometheus metrics).
+const (
+	HealthHealthy     = "healthy"
+	HealthDegraded    = "degraded"
+	HealthPartial     = "partial"
+	HealthUnsupported = "unsupported"
+	HealthDisabled    = "disabled"
+	HealthStandby     = "standby"
+)
+
+var allHealthStates = []string{
+	HealthHealthy,
+	HealthDegraded,
+	HealthPartial,
+	HealthUnsupported,
+	HealthDisabled,
+	HealthStandby,
+}
+
+// Defaults for watcher scheduling and coalescing.
+const (
+	DefaultFlushWindow   = 500 * time.Millisecond
+	DefaultLockPoll      = 2 * time.Second
+	DefaultRetryInterval = 10 * time.Minute
+	maxBatchFolders      = 10000
+)
+
+// Sentinel errors returned by Watcher implementations.
+var (
+	ErrWatchLimit  = errors.New("inotify watch limit exhausted (ENOSPC)")
+	ErrUnsupported = errors.New("local filesystem watching is not supported on this platform")
+	ErrUnmounted   = errors.New("watched root was unmounted")
+	ErrRootGone    = errors.New("watched root was moved or deleted")
+)
+
+// Hint is an untrusted discovery hint emitted by a watcher for a location.
+type Hint struct {
+	Location       string
+	Folder         string
+	NeedsStability bool
+}
+
+// Capability describes the statfs(2) local-watching heuristic for a path.
+type Capability struct {
+	Watchable bool
+	FSType    string
+	Magic     uint64
+	Reason    string
+}
+
+// Location describes a films location managed by Manager.
+type Location struct {
+	Name  string
+	Kind  string // "disk" or "s3"
+	Path  string // absolute path for disk locations
+	Watch string // "auto" (default when empty), "on", or "off"
+}
+
+// EffectiveWatch returns the configured watch mode, defaulting empty to auto.
+func (loc Location) EffectiveWatch() string {
+	if loc.Watch == "" {
+		return ModeAuto
+	}
+	return loc.Watch
+}
+
+// Status is a snapshot of one location's watching state, suitable for metrics
+// and operator CLI status views.
+type Status struct {
+	Location      string
+	Configured    string
+	EffectiveMode string
+	Health        string
+	Reason        string
+	WatchCount    int
+	Retries       int64
+}
+
+// Hooks receives watcher lifecycle and health updates.
+type Hooks struct {
+	OnStatus   func(health, reason string, watchCount int)
+	OnOverflow func()
+}
+
+// Watcher monitors one location's root directory until ctx ends.
+type Watcher interface {
+	Run(ctx context.Context, emit func(context.Context, []Hint) error, hooks Hooks) error
+}
+
+var partialSuffixes = []string{
+	".part",
+	".partial~",
+	".tmp",
+	".!qB",
+	".crdownload",
+}
+
+// IgnoreName reports whether a single directory entry name should be ignored by
+// the watcher (dot-files, temp upload files, and partial-download suffixes).
+func IgnoreName(name string) bool {
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, ".put-") {
+		return true
+	}
+	for _, suffix := range partialSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// IgnorePath reports whether any component of a relative slash-separated path
+// is ignored (for example dot-directories).
+func IgnorePath(rel string) bool {
+	if rel == "" {
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if IgnoreName(part) {
+			return true
+		}
+	}
+	return false
+}
+
+func joinRel(parent, name string) string {
+	if parent == "" {
+		return name
+	}
+	return parent + "/" + name
+}
+
+// batcher coalesces raw filesystem events into batched folder hints without
+// blocking the kernel event drain loop. Tracking create-only files per folder
+// lets an IN_CREATE followed by IN_CLOSE_WRITE in the same flush window emit
+// needs_stability = false while keeping create-only hard links or ongoing
+// copies at needs_stability = true.
+type batcher struct {
+	location   string
+	onOverflow func()
+
+	mu            sync.Mutex
+	dirty         map[string]bool // true when explicit stability=true was requested for the folder itself
+	pendingCreate map[string]map[string]struct{}
+}
+
+func newBatcher(location string, onOverflow func()) *batcher {
+	return &batcher{
+		location:      location,
+		onOverflow:    onOverflow,
+		dirty:         make(map[string]bool),
+		pendingCreate: make(map[string]map[string]struct{}),
+	}
+}
+
+func (b *batcher) checkCapLocked() bool {
+	if len(b.dirty) >= maxBatchFolders {
+		clear(b.dirty)
+		clear(b.pendingCreate)
+		return true
+	}
+	return false
+}
+
+func (b *batcher) addDir(folder string, needsStability bool) {
+	b.mu.Lock()
+	overflow := false
+	if _, exists := b.dirty[folder]; !exists {
+		overflow = b.checkCapLocked()
+	}
+	if !overflow {
+		b.dirty[folder] = b.dirty[folder] || needsStability
+	}
+	b.mu.Unlock()
+	if overflow && b.onOverflow != nil {
+		b.onOverflow()
+	}
+}
+
+func (b *batcher) addFileCreate(folder, name string) {
+	b.mu.Lock()
+	overflow := false
+	if _, exists := b.dirty[folder]; !exists {
+		overflow = b.checkCapLocked()
+	}
+	if !overflow {
+		b.dirty[folder] = b.dirty[folder]
+		if b.pendingCreate[folder] == nil {
+			b.pendingCreate[folder] = make(map[string]struct{})
+		}
+		b.pendingCreate[folder][name] = struct{}{}
+	}
+	b.mu.Unlock()
+	if overflow && b.onOverflow != nil {
+		b.onOverflow()
+	}
+}
+
+func (b *batcher) addFileReady(folder, name string) {
+	b.mu.Lock()
+	overflow := false
+	if _, exists := b.dirty[folder]; !exists {
+		overflow = b.checkCapLocked()
+	}
+	if !overflow {
+		b.dirty[folder] = b.dirty[folder]
+		if set := b.pendingCreate[folder]; set != nil {
+			delete(set, name)
+			if len(set) == 0 {
+				delete(b.pendingCreate, folder)
+			}
+		}
+	}
+	b.mu.Unlock()
+	if overflow && b.onOverflow != nil {
+		b.onOverflow()
+	}
+}
+
+func (b *batcher) removeFilePending(folder, name string) {
+	b.mu.Lock()
+	if set := b.pendingCreate[folder]; set != nil {
+		delete(set, name)
+		if len(set) == 0 {
+			delete(b.pendingCreate, folder)
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *batcher) drain() []Hint {
+	b.mu.Lock()
+	if len(b.dirty) == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	hints := make([]Hint, 0, len(b.dirty))
+	for folder, forceStable := range b.dirty {
+		needsStability := forceStable || len(b.pendingCreate[folder]) > 0
+		hints = append(hints, Hint{
+			Location:       b.location,
+			Folder:         folder,
+			NeedsStability: needsStability,
+		})
+	}
+	clear(b.dirty)
+	clear(b.pendingCreate)
+	b.mu.Unlock()
+	slices.SortFunc(hints, func(a, b Hint) int {
+		return strings.Compare(a.Folder, b.Folder)
+	})
+	return hints
+}
+
+// restore merges failed hints back so a transient database error never drops
+// pending folder notifications.
+func (b *batcher) restore(hints []Hint) {
+	if len(hints) == 0 {
+		return
+	}
+	b.mu.Lock()
+	overflow := false
+	for _, h := range hints {
+		if _, exists := b.dirty[h.Folder]; !exists && len(b.dirty) >= maxBatchFolders {
+			clear(b.dirty)
+			clear(b.pendingCreate)
+			overflow = true
+			break
+		}
+		b.dirty[h.Folder] = b.dirty[h.Folder] || h.NeedsStability
+	}
+	b.mu.Unlock()
+	if overflow && b.onOverflow != nil {
+		b.onOverflow()
+	}
+}
+
+func cleanRelDir(rel string) string {
+	trimmed := strings.Trim(rel, "/")
+	if trimmed == "" || trimmed == "." {
+		return ""
+	}
+	return path.Clean(trimmed)
+}

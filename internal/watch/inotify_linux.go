@@ -1,0 +1,637 @@
+//go:build linux
+
+package watch
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// watchMask subscribes to completion, move, creation, lifecycle, and unmount
+// events while refusing symlinks and non-directories. IN_MODIFY is omitted to
+// avoid write storms on multi-gigabyte copies. IN_ISDIR and IN_Q_OVERFLOW are
+// output-only flags always reported by the kernel.
+const watchMask uint32 = unix.IN_CLOSE_WRITE |
+	unix.IN_MOVED_TO |
+	unix.IN_MOVED_FROM |
+	unix.IN_CREATE |
+	unix.IN_DONT_FOLLOW |
+	unix.IN_ONLYDIR |
+	unix.IN_DELETE_SELF |
+	unix.IN_MOVE_SELF |
+	unix.IN_UNMOUNT
+
+const (
+	eventBufSize  = 64 * 1024
+	moveCookieTTL = 2 * time.Second
+	pollTimeoutMS = 1000
+)
+
+type inotifySys interface {
+	init() (int, error)
+	addWatch(fd int, path string, mask uint32) (int, error)
+	rmWatch(fd int, wd int) error
+	close(fd int) error
+}
+
+type unixInotifySys struct{}
+
+func (unixInotifySys) init() (int, error) {
+	return unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+}
+
+func (unixInotifySys) addWatch(fd int, path string, mask uint32) (int, error) {
+	return unix.InotifyAddWatch(fd, path, mask)
+}
+
+func (unixInotifySys) rmWatch(fd int, wd int) error {
+	_, err := unix.InotifyRmWatch(fd, uint32(wd))
+	return err
+}
+
+func (unixInotifySys) close(fd int) error {
+	return unix.Close(fd)
+}
+
+type pendingMove struct {
+	oldRel    string
+	expiresAt time.Time
+}
+
+type rawEvent struct {
+	wd     int32
+	mask   uint32
+	cookie uint32
+	name   string
+}
+
+// InotifyWatcher watches a local POSIX directory tree with Linux inotify.
+type InotifyWatcher struct {
+	Location    string
+	Root        string
+	AutoMode    bool
+	FlushWindow time.Duration
+	ProbeFS     func(path string) Capability
+	Log         *slog.Logger
+
+	sys inotifySys
+}
+
+// NewInotifyWatcher returns a Watcher backed by direct Linux inotify syscalls.
+func NewInotifyWatcher(location, root string, autoMode bool, flushWindow time.Duration, log *slog.Logger) Watcher {
+	return &InotifyWatcher{
+		Location:    location,
+		Root:        root,
+		AutoMode:    autoMode,
+		FlushWindow: flushWindow,
+		ProbeFS:     ProbeFS,
+		Log:         log,
+	}
+}
+
+func (w *InotifyWatcher) syscalls() inotifySys {
+	if w.sys != nil {
+		return w.sys
+	}
+	return unixInotifySys{}
+}
+
+func (w *InotifyWatcher) probe(path string) Capability {
+	if w.ProbeFS != nil {
+		return w.ProbeFS(path)
+	}
+	return ProbeFS(path)
+}
+
+func (w *InotifyWatcher) log() *slog.Logger {
+	if w.Log != nil {
+		return w.Log
+	}
+	return slog.Default()
+}
+
+func (w *InotifyWatcher) flushEvery() time.Duration {
+	if w.FlushWindow > 0 {
+		return w.FlushWindow
+	}
+	return DefaultFlushWindow
+}
+
+// Run watches w.Root until ctx ends, emitting coalesced folder hints via emit.
+// On ENOSPC it removes every partial watch before returning ErrWatchLimit.
+func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []Hint) error, hooks Hooks) error {
+	sys := w.syscalls()
+	fd, err := sys.init()
+	if err != nil {
+		return fmt.Errorf("inotify_init1 failed: %w", err)
+	}
+
+	var pipeFDs [2]int
+	if err := unix.Pipe2(pipeFDs[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+		_ = sys.close(fd)
+		return fmt.Errorf("creating watcher wakeup pipe: %w", err)
+	}
+	runCtx, stopRun := context.WithCancel(ctx)
+	wakeDone := make(chan struct{})
+	go func() {
+		defer close(wakeDone)
+		<-runCtx.Done()
+		var b [1]byte
+		_, _ = unix.Write(pipeFDs[1], b[:])
+	}()
+	defer func() {
+		stopRun()
+		<-wakeDone
+		_ = unix.Close(pipeFDs[0])
+		_ = unix.Close(pipeFDs[1])
+	}()
+
+	rootInfo, err := os.Lstat(w.Root)
+	if err != nil {
+		_ = sys.close(fd)
+		return fmt.Errorf("stat watched root: %w", err)
+	}
+	if !rootInfo.IsDir() {
+		_ = sys.close(fd)
+		return fmt.Errorf("watched root is not a directory")
+	}
+	var rootDev uint64
+	if st, ok := rootInfo.Sys().(*syscall.Stat_t); ok {
+		rootDev = uint64(st.Dev)
+	}
+
+	state := &inotifyState{
+		w:            w,
+		sys:          sys,
+		fd:           fd,
+		rootDev:      rootDev,
+		wdToRel:      make(map[int32]string),
+		relToWD:      make(map[string]int32),
+		pendingMoves: make(map[uint32]pendingMove),
+		hooks:        hooks,
+		batch:        newBatcher(w.Location, hooks.OnOverflow),
+	}
+	defer func() {
+		state.teardown()
+		_ = sys.close(fd)
+	}()
+
+	if err := state.watchDir("", false, false); err != nil {
+		return err
+	}
+	state.reportStatus()
+
+	flushCtx, stopFlush := context.WithCancel(ctx)
+	var flushWG sync.WaitGroup
+	flushWG.Add(1)
+	go func() {
+		defer flushWG.Done()
+		ticker := time.NewTicker(w.flushEvery())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-flushCtx.Done():
+				return
+			case <-ticker.C:
+				hints := state.batch.drain()
+				if len(hints) == 0 {
+					continue
+				}
+				if err := emit(flushCtx, hints); err != nil && flushCtx.Err() == nil {
+					w.log().Warn("flushing watch hints failed; will retry", "location", w.Location, "count", len(hints), "error", err)
+					state.batch.restore(hints)
+				}
+			}
+		}
+	}()
+	defer func() {
+		stopFlush()
+		flushWG.Wait()
+	}()
+
+	buf := make([]byte, eventBufSize)
+	pollFDs := []unix.PollFd{
+		{Fd: int32(fd), Events: unix.POLLIN},
+		{Fd: int32(pipeFDs[0]), Events: unix.POLLIN},
+	}
+
+	for ctx.Err() == nil {
+		n, err := unix.Poll(pollFDs, pollTimeoutMS)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return fmt.Errorf("polling inotify fd: %w", err)
+		}
+		if n == 0 {
+			state.expireMoves(time.Now())
+			continue
+		}
+		if pollFDs[1].Revents != 0 {
+			return ctx.Err()
+		}
+		if pollFDs[0].Revents&(unix.POLLIN|unix.POLLERR|unix.POLLHUP) == 0 {
+			continue
+		}
+		for {
+			readN, readErr := unix.Read(fd, buf)
+			if readN > 0 {
+				events := parseInotifyEvents(buf[:readN])
+				for _, ev := range events {
+					if err := state.handleEvent(ev, time.Now()); err != nil {
+						return err
+					}
+				}
+			}
+			if readErr == nil {
+				if readN == 0 {
+					break
+				}
+				continue
+			}
+			if errors.Is(readErr, unix.EAGAIN) || errors.Is(readErr, unix.EWOULDBLOCK) {
+				break
+			}
+			if errors.Is(readErr, unix.EINTR) {
+				continue
+			}
+			return fmt.Errorf("reading inotify events: %w", readErr)
+		}
+		state.expireMoves(time.Now())
+	}
+	return ctx.Err()
+}
+
+func parseInotifyEvents(raw []byte) []rawEvent {
+	const headerSize = unix.SizeofInotifyEvent
+	var events []rawEvent
+	for offset := 0; offset+headerSize <= len(raw); {
+		wd := int32(binary.NativeEndian.Uint32(raw[offset : offset+4]))
+		mask := binary.NativeEndian.Uint32(raw[offset+4 : offset+8])
+		cookie := binary.NativeEndian.Uint32(raw[offset+8 : offset+12])
+		nameLen := int(binary.NativeEndian.Uint32(raw[offset+12 : offset+16]))
+		end := offset + headerSize + nameLen
+		if end > len(raw) {
+			break
+		}
+		var name string
+		if nameLen > 0 {
+			name = strings.TrimRight(string(raw[offset+headerSize:end]), "\x00")
+		}
+		events = append(events, rawEvent{wd: wd, mask: mask, cookie: cookie, name: name})
+		offset = end
+	}
+	return events
+}
+
+type inotifyState struct {
+	w       *InotifyWatcher
+	sys     inotifySys
+	fd      int
+	rootDev uint64
+	hooks   Hooks
+	batch   *batcher
+
+	wdToRel      map[int32]string
+	relToWD      map[string]int32
+	pendingMoves map[uint32]pendingMove
+
+	partialReason string
+	lastHealth    string
+	lastReason    string
+	lastCount     int
+}
+
+func (s *inotifyState) absPath(rel string) string {
+	if rel == "" {
+		return s.w.Root
+	}
+	return filepath.Join(s.w.Root, filepath.FromSlash(rel))
+}
+
+func (s *inotifyState) reportStatus() {
+	health := HealthHealthy
+	reason := ""
+	if s.partialReason != "" {
+		health = HealthPartial
+		reason = s.partialReason
+	}
+	count := len(s.wdToRel)
+	if health == s.lastHealth && reason == s.lastReason && count == s.lastCount {
+		return
+	}
+	s.lastHealth, s.lastReason, s.lastCount = health, reason, count
+	if s.hooks.OnStatus != nil {
+		s.hooks.OnStatus(health, reason, count)
+	}
+}
+
+func (s *inotifyState) markPartial(reason string) {
+	if s.partialReason == "" {
+		s.partialReason = reason
+	}
+	s.reportStatus()
+}
+
+// teardown removes every registered watch and clears internal maps so a
+// location is never left half-watched after ENOSPC or unmount.
+func (s *inotifyState) teardown() {
+	for wd := range s.wdToRel {
+		_ = s.sys.rmWatch(s.fd, int(wd))
+	}
+	clear(s.wdToRel)
+	clear(s.relToWD)
+	clear(s.pendingMoves)
+	s.lastCount = 0
+}
+
+func (s *inotifyState) removeSubtree(prefix string) {
+	var toRemove []int32
+	for wd, rel := range s.wdToRel {
+		if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+			toRemove = append(toRemove, wd)
+		}
+	}
+	for _, wd := range toRemove {
+		rel := s.wdToRel[wd]
+		delete(s.wdToRel, wd)
+		if s.relToWD[rel] == wd {
+			delete(s.relToWD, rel)
+		}
+		_ = s.sys.rmWatch(s.fd, int(wd))
+	}
+	s.reportStatus()
+}
+
+func (s *inotifyState) renamePrefix(oldPrefix, newPrefix string) {
+	type update struct {
+		wd     int32
+		newRel string
+	}
+	var updates []update
+	for wd, rel := range s.wdToRel {
+		if rel == oldPrefix {
+			updates = append(updates, update{wd: wd, newRel: newPrefix})
+		} else if strings.HasPrefix(rel, oldPrefix+"/") {
+			updates = append(updates, update{wd: wd, newRel: newPrefix + rel[len(oldPrefix):]})
+		}
+	}
+	for _, u := range updates {
+		oldRel := s.wdToRel[u.wd]
+		if s.relToWD[oldRel] == u.wd {
+			delete(s.relToWD, oldRel)
+		}
+	}
+	for _, u := range updates {
+		s.wdToRel[u.wd] = u.newRel
+		s.relToWD[u.newRel] = u.wd
+	}
+}
+
+func (s *inotifyState) expireMoves(now time.Time) {
+	for cookie, pm := range s.pendingMoves {
+		if now.Before(pm.expiresAt) {
+			continue
+		}
+		delete(s.pendingMoves, cookie)
+		s.removeSubtree(pm.oldRel)
+	}
+}
+
+// watchDir registers an inotify watch on rel BEFORE reading its contents so a
+// newly created subfolder filled immediately misses no files.
+func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) error {
+	abs := s.absPath(rel)
+	info, err := os.Lstat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+		if errors.Is(err, os.ErrPermission) {
+			s.w.log().Warn("skipping unreadable directory while setting up watch", "location", s.w.Location, "folder", rel, "error", err)
+			s.markPartial("unreadable subdirectory skipped")
+			return nil
+		}
+		if rel == "" {
+			return err
+		}
+		s.w.log().Warn("skipping directory while setting up watch", "location", s.w.Location, "folder", rel, "error", err)
+		return nil
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return nil
+	}
+	if s.w.AutoMode && rel != "" {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && uint64(st.Dev) != s.rootDev {
+			cap := s.w.probe(abs)
+			if !cap.Watchable {
+				s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
+				s.markPartial("nested non-watchable mount skipped")
+				return nil
+			}
+		}
+	}
+
+	wdInt, err := s.sys.addWatch(s.fd, abs, watchMask)
+	if err != nil {
+		switch {
+		case errors.Is(err, syscall.ENOSPC):
+			s.teardown()
+			return fmt.Errorf("%w: %s", ErrWatchLimit, err)
+		case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+			return nil
+		case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
+			s.w.log().Warn("permission denied adding watch on directory", "location", s.w.Location, "folder", rel, "error", err)
+			s.markPartial("unreadable subdirectory skipped")
+			return nil
+		default:
+			if rel == "" {
+				s.teardown()
+				return fmt.Errorf("adding watch on root: %w", err)
+			}
+			s.w.log().Warn("adding watch on subdirectory failed", "location", s.w.Location, "folder", rel, "error", err)
+			s.markPartial("subdirectory could not be watched")
+			return nil
+		}
+	}
+
+	wd := int32(wdInt)
+	if prevWD, exists := s.relToWD[rel]; exists && prevWD != wd {
+		delete(s.wdToRel, prevWD)
+	}
+	if prevRel, exists := s.wdToRel[wd]; exists && prevRel != rel {
+		if s.relToWD[prevRel] == wd {
+			delete(s.relToWD, prevRel)
+		}
+	}
+	s.wdToRel[wd] = rel
+	s.relToWD[rel] = wd
+
+	// Scan AFTER addWatch succeeds so files arriving during or after the scan
+	// are always observed either by ReadDir or by an inotify event.
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.removeSubtree(rel)
+			return nil
+		}
+		if errors.Is(err, os.ErrPermission) {
+			s.w.log().Warn("permission denied listing directory while setting up watch", "location", s.w.Location, "folder", rel, "error", err)
+			s.markPartial("unreadable subdirectory skipped")
+			return nil
+		}
+		return nil
+	}
+
+	var existingFiles []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if IgnoreName(name) {
+			continue
+		}
+		subRel := joinRel(rel, name)
+		typ := entry.Type()
+		if typ == fs.ModeSymlink {
+			continue
+		}
+		if typ == 0 {
+			entryInfo, statErr := os.Lstat(s.absPath(subRel))
+			if statErr != nil || entryInfo.Mode()&fs.ModeSymlink != 0 {
+				continue
+			}
+			typ = entryInfo.Mode().Type()
+		}
+		if typ == fs.ModeDir {
+			if err := s.watchDir(subRel, emitExisting, emitStable); err != nil {
+				return err
+			}
+		} else if typ.IsRegular() && emitExisting {
+			existingFiles = append(existingFiles, name)
+		}
+	}
+	if emitExisting && len(existingFiles) > 0 {
+		for _, name := range existingFiles {
+			if emitStable {
+				// Track per-file so a matching IN_MOVED_TO or IN_CLOSE_WRITE in
+				// the same flush window settles immediately instead of waiting
+				// for stability backoff.
+				s.batch.addFileCreate(rel, name)
+			} else {
+				s.batch.addFileReady(rel, name)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *inotifyState) handleEvent(ev rawEvent, now time.Time) error {
+	if ev.mask&unix.IN_Q_OVERFLOW != 0 {
+		if s.hooks.OnOverflow != nil {
+			s.hooks.OnOverflow()
+		}
+		return nil
+	}
+	if ev.mask&unix.IN_IGNORED != 0 {
+		if rel, ok := s.wdToRel[ev.wd]; ok {
+			delete(s.wdToRel, ev.wd)
+			if s.relToWD[rel] == ev.wd {
+				delete(s.relToWD, rel)
+			}
+		}
+		return nil
+	}
+
+	dirRel, ok := s.wdToRel[ev.wd]
+	if !ok {
+		return nil
+	}
+
+	if ev.mask&unix.IN_UNMOUNT != 0 {
+		if dirRel == "" {
+			s.teardown()
+			return ErrUnmounted
+		}
+		s.removeSubtree(dirRel)
+		return nil
+	}
+	if ev.mask&(unix.IN_DELETE_SELF|unix.IN_MOVE_SELF) != 0 {
+		if dirRel == "" {
+			s.teardown()
+			return ErrRootGone
+		}
+		// Subdirectory IN_MOVE_SELF accompanies IN_MOVED_FROM/IN_MOVED_TO on
+		// its parent; do not drop its watch here.
+		return nil
+	}
+
+	if ev.name == "" {
+		return nil
+	}
+
+	isDir := ev.mask&unix.IN_ISDIR != 0
+	if isDir {
+		targetRel := joinRel(dirRel, ev.name)
+		if ev.mask&unix.IN_MOVED_FROM != 0 {
+			if ev.cookie != 0 {
+				s.pendingMoves[ev.cookie] = pendingMove{
+					oldRel:    targetRel,
+					expiresAt: now.Add(moveCookieTTL),
+				}
+			}
+			return nil
+		}
+		if ev.mask&unix.IN_MOVED_TO != 0 {
+			if ev.cookie != 0 {
+				if pm, found := s.pendingMoves[ev.cookie]; found {
+					delete(s.pendingMoves, ev.cookie)
+					if IgnorePath(targetRel) {
+						s.removeSubtree(pm.oldRel)
+					} else {
+						s.renamePrefix(pm.oldRel, targetRel)
+					}
+					return nil
+				}
+			}
+			if !IgnorePath(targetRel) {
+				if err := s.watchDir(targetRel, true, false); err != nil {
+					return err
+				}
+				s.reportStatus()
+			}
+			return nil
+		}
+		if ev.mask&unix.IN_CREATE != 0 && !IgnorePath(targetRel) {
+			if err := s.watchDir(targetRel, true, true); err != nil {
+				return err
+			}
+			s.reportStatus()
+		}
+		return nil
+	}
+
+	if IgnoreName(ev.name) || IgnorePath(dirRel) {
+		return nil
+	}
+	folder := cleanRelDir(dirRel)
+	switch {
+	case ev.mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0:
+		s.batch.addFileReady(folder, ev.name)
+	case ev.mask&unix.IN_CREATE != 0:
+		s.batch.addFileCreate(folder, ev.name)
+	case ev.mask&unix.IN_MOVED_FROM != 0:
+		s.batch.removeFilePending(folder, ev.name)
+	}
+	return nil
+}

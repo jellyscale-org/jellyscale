@@ -54,6 +54,8 @@ Secrets come from the environment only:
 
 `scan.interval` is optional: how often workers run a scheduled scan across the cluster, as a Go duration between `1s` and `168h` (such as `5m`, `15m`, or `1h`), or `off` to disable scheduled scans. **Unset, scheduled scans run every `15m` by default.** Workers coordinate through Postgres so one interval produces one scan across all replicas. Keep the same value on every worker and restart workers after a change. Every role and command that reads the file refuses a key its release doesn't know, so upgrade all of them before you add `scan.interval`, and remove the line before rolling back ([Scanning](collection.md#scanning)).
 
+`location.<name>.watch` is optional, on a films location only: `auto` (default when unset), `on`, or `off`. Under `auto`, Linux workers watch locally watchable filesystems (`ext4`, `xfs`, `btrfs`, `zfs`, `tmpfs`, `overlayfs`, `f2fs`, `bcachefs`) with `inotify` and fall back cleanly on `nfs`, `cifs`/`smb`, `smb2`, `9p`, `ceph`, `fuse`, unknown filesystem types, and `kind = s3`. `on` explicitly opts in a disk location (such as single-host `mergerfs`) and is refused for `kind = s3`. `off` disables watching for that location. Setting `location.<name>.watch` does not change worker location fingerprints. Every role and command refuses unknown values, so upgrade all roles before adding `location.<name>.watch`, and remove it before rolling back ([Local disk watching](collection.md#local-disk-watching)).
+
 ## Roles
 
 Each is a Deployment of the same image.
