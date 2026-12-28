@@ -30,13 +30,14 @@ func countedIn(candidate *row) string {
 func (known *catalogue) awayLocations(confirmed []string) map[string]bool {
 	size, lost := map[string]int{}, map[string]int{}
 	for _, candidate := range known.rows {
-		in := countedIn(candidate)
-		if in == "" {
-			continue
-		}
-		size[in]++
-		if candidate.file == nil || candidate.Location != in {
-			lost[in]++
+		if in := countedIn(candidate); in != "" {
+			size[in]++
+			if candidate.file == nil || candidate.Location != in {
+				lost[in]++
+			}
+		} else if candidate.file == nil && candidate.lostSinceRequest && candidate.lostLocation != "" && known.found.declared[candidate.lostLocation] {
+			size[candidate.lostLocation]++
+			lost[candidate.lostLocation]++
 		}
 	}
 	away := map[string]bool{}
@@ -76,7 +77,7 @@ func (known *catalogue) waits(owner *title) bool {
 			rows = append(rows, known.rowsOf[episode.ID]...)
 		}
 	}
-	return slices.ContainsFunc(rows, func(candidate *row) bool { return candidate.mayStillBeThere })
+	return slices.ContainsFunc(rows, func(candidate *row) bool { return candidate.mayStillBeThere || candidate.deferredByGrace })
 }
 
 // waitingLines tell the operator what is waited for, location by location.

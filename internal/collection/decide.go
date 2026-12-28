@@ -8,6 +8,7 @@ import "slices"
 // returns what is to become of the missing files.
 func (known *catalogue) follow(confirmed []string) losses {
 	known.match()
+	known.deferDoubtful()
 	away := known.awayLocations(confirmed)
 	known.keepInPlace(away)
 	// Judged before any title is renamed or joined: a file that may still be
@@ -42,6 +43,10 @@ func (known *catalogue) refreshNames() {
 		if first.file == nil || first.file.read.Name == owner.Name && first.file.read.Label == owner.Label {
 			continue
 		}
+		if known.heldByGrace(owner) {
+			continue
+		}
+		known.markSettled(owner)
 		owner.Name, owner.Label = first.file.read.Name, first.file.read.Label
 		known.index.add(owner)
 	}

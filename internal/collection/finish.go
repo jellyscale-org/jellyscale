@@ -68,7 +68,7 @@ func (known *catalogue) settle(decided losses) (counts, []string) {
 
 // finish holds and hides in one transaction, and only while the lease is held and
 // the running workers still agree on the locations.
-func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue, totals counts, lines []string) error {
+func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue, totals counts, batchNotes, lines []string, wrote bool) error {
 	return held.transaction(ctx, func(tx pgx.Tx) error {
 		disagree, err := scanner.Disagree(ctx, tx)
 		if err != nil {
@@ -77,7 +77,12 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if disagree {
 			return errDisagreement
 		}
-		if err := known.changes().write(ctx, tx, held.scan); err != nil {
+		pending := known.changes()
+		wrote = wrote || len(pending.titles) > 0 || len(pending.rows) > 0
+		if err := pending.write(ctx, tx, held.scan); err != nil {
+			return err
+		}
+		if err := known.savePending(ctx, tx); err != nil {
 			return err
 		}
 		// Which episodes are listed was decided above, for any show.
@@ -95,20 +100,49 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 				AND (finished_state, finished_location) IS DISTINCT FROM (state, location)`); err != nil {
 			return err
 		}
+		if known.requested {
+			var answered []string
+			for location, ok := range known.found.answered {
+				if ok {
+					answered = append(answered, location)
+				}
+			}
+			if len(answered) > 0 {
+				if _, err := tx.Exec(ctx, `UPDATE media_sources SET lost_since_request = false, lost_location = NULL
+					WHERE lost_since_request AND lost_location = ANY($1::text[])`, answered); err != nil {
+					return err
+				}
+			}
+		}
 		notice, err := removedNotice(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if err := writeNotes(ctx, tx, held.scan, append(lines, notice...)); err != nil {
+		allLines := append(lines, notice...)
+		if err := writeNotes(ctx, tx, held.scan, allLines); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "UPDATE scans SET state = 'finished', ended_at = now(), counts = $2 WHERE id = $1", held.scan, totals); err != nil {
+		emitted := make([]string, 0, len(batchNotes)+len(pending.notes)+len(allLines))
+		emitted = append(emitted, batchNotes...)
+		for _, n := range pending.notes {
+			emitted = append(emitted, n.line)
+		}
+		emitted = append(emitted, allLines...)
+		changed, err := scanChanged(ctx, tx, known, totals, emitted, wrote)
+		if err != nil {
 			return err
 		}
-		// Keep scan rows referenced by held or awaited files (and hidden rows of
-		// those same titles) so later confirmed replacements know when the loss began.
+		if _, err := tx.Exec(ctx, "UPDATE scans SET state = 'finished', ended_at = now(), counts = $2, changed = $3 WHERE id = $1", held.scan, totals, changed); err != nil {
+			return err
+		}
+		// Keep the last reportsKept finished/stopped scans overall, the last
+		// reportsKept changed ones (so quiet scheduled scans never prune prior
+		// meaningful reports), and scan rows referenced by held or awaited files
+		// (and hidden rows of those same titles) so later confirmed replacements
+		// know when the loss began.
 		_, err = tx.Exec(ctx, `DELETE FROM scans s WHERE s.state IN ('finished', 'stopped')
 			AND s.id NOT IN (SELECT id FROM scans WHERE state IN ('finished', 'stopped') ORDER BY id DESC LIMIT $1)
+			AND s.id NOT IN (SELECT id FROM scans WHERE state IN ('finished', 'stopped') AND changed ORDER BY id DESC LIMIT $1)
 			AND NOT EXISTS (
 				SELECT 1 FROM media_sources m
 				WHERE m.changed_scan = s.id

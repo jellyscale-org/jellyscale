@@ -116,6 +116,10 @@ func (known *catalogue) splitConflictingFilms() {
 				keepIMDb = cmp.Or(keepIMDb, v.imdb)
 				continue
 			}
+			if known.heldByGrace(owner) {
+				break
+			}
+			known.markSettled(owner)
 			from := firstListed(v.present)
 			target := known.filmTargetByIdentifierMode(from.file.read, owner, true)
 			if target == nil {
@@ -268,6 +272,10 @@ func (known *catalogue) adoptIdentifiers() {
 		if adoptedTMDB == owner.TMDB && adoptedIMDb == owner.IMDb {
 			continue
 		}
+		if known.heldByGrace(owner) {
+			continue
+		}
+		known.markSettled(owner)
 		owner.TMDB, owner.IMDb = adoptedTMDB, adoptedIMDb
 		known.index.add(owner)
 	}

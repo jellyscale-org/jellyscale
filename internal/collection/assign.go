@@ -21,6 +21,9 @@ func noYear(other *title) string {
 func (known *catalogue) assign() {
 	var exact, sameNameGone, rest []*foundFile
 	for _, file := range known.unmatched() {
+		if known.deferredFiles[file] {
+			continue
+		}
 		switch {
 		case file.read.Kind == kindFilm && known.filmTargetByIdentifierMode(file.read, nil, true) != nil:
 			exact = append(exact, file)
@@ -143,9 +146,9 @@ func ownFilmFolders(location, key string, disc bool, readKey string) []place {
 func (known *catalogue) titleOwnFilmFolders(owner *title) []place {
 	var folders []place
 	for _, r := range known.rowsOf[owner.ID] {
-		// Waiting/held files still count for own-folder matching so a copy or
-		// replacement inside the same film folder stays with the title.
-		if !known.isPresent(r) && !r.mayStillBeThere || r.ReadKey != owner.NameKey {
+		// Waiting/held/grace-deferred files still count for own-folder matching
+		// so a copy or replacement inside the same film folder stays with the title.
+		if !known.isPresent(r) && !r.mayStillBeThere && !r.deferredByGrace || r.ReadKey != owner.NameKey {
 			continue
 		}
 		folders = append(folders, ownFilmFolders(r.Location, r.Key, !isVideo(r.Key), r.ReadKey)...)

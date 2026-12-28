@@ -110,7 +110,13 @@ func runWorker(args []string) {
 	disagree := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return transcode.FilmsDisagree(ctx, tx, node.Films)
 	}
-	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree}
+	scanInterval, scanEnabled := cfg.EffectiveScanInterval()
+	if scanEnabled {
+		slog.Info("scheduled scans enabled", "interval", scanInterval.String(), "grace", collection.DefaultScheduledGrace.String())
+	} else {
+		slog.Info("scheduled scans disabled")
+	}
+	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree, Interval: scanInterval}
 	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID, Disagree: disagree}
 	reading := make(chan struct{})
 	go func() {

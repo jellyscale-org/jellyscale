@@ -94,14 +94,15 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 
 func (known *catalogue) loadRows(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `SELECT id::text, item_id::text, location, store_key, object_etag, size, content_identity, read_key, state, awaited,
-			added_at, COALESCE(finished_state, ''), COALESCE(finished_location, ''), changed_scan
+			lost_since_request, COALESCE(lost_location, ''), added_at, COALESCE(finished_state, ''), COALESCE(finished_location, ''), changed_scan
 		FROM media_sources ORDER BY added_at, store_key, location, id`)
 	if err != nil {
 		return err
 	}
 	var loaded row
 	_, err = pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.Title, &loaded.Location, &loaded.Key, &loaded.Token, &loaded.Size,
-		&loaded.Identity, &loaded.ReadKey, &loaded.State, &loaded.Awaited, &loaded.addedAt, &loaded.finishedState, &loaded.finishedLocation, &loaded.changedScan},
+		&loaded.Identity, &loaded.ReadKey, &loaded.State, &loaded.Awaited, &loaded.lostSinceRequest, &loaded.lostLocation,
+		&loaded.addedAt, &loaded.finishedState, &loaded.finishedLocation, &loaded.changedScan},
 		func() error {
 			kept := loaded
 			stored := loaded.rowData

@@ -23,15 +23,15 @@ const uncheckBesideSQL = `UPDATE side_files s SET checked_token = NULL, changes 
 	WHERE s.media_source_id = m.id AND m.location = listed.location AND s.key = listed.key
 		AND (s.checked_token <> listed.token OR s.checked_token IS NULL AND s.seen_token IS DISTINCT FROM listed.token)`
 
-func uncheckListedBeside(ctx context.Context, tx pgx.Tx, files []*foundFile) error {
+func uncheckListedBeside(ctx context.Context, tx pgx.Tx, files []*foundFile) (bool, error) {
 	var keys, locations, tokens []string
 	for _, file := range files {
 		for _, beside := range file.beside {
 			keys, locations, tokens = append(keys, beside.File.Key), append(locations, file.Location), append(tokens, beside.Token())
 		}
 	}
-	_, err := tx.Exec(ctx, uncheckBesideSQL, keys, locations, tokens)
-	return err
+	tag, err := tx.Exec(ctx, uncheckBesideSQL, keys, locations, tokens)
+	return tag.RowsAffected() > 0, err
 }
 
 // storedBeside is what a row holds of one file beside a copy.
@@ -85,19 +85,20 @@ func (known *catalogue) besideChanges(held []storedBeside) []besideChange {
 
 // writeBeside brings what is held of the files beside the listed copies up to
 // date, in batches under the scan's lease, once the copies are written.
-func (known *catalogue) writeBeside(ctx context.Context, held lease) error {
+func (known *catalogue) writeBeside(ctx context.Context, held lease) (bool, error) {
 	rows, err := held.pool.Query(ctx, "SELECT media_source_id::text, key, partner_key, COALESCE(checked_token, '') FROM side_files")
 	if err != nil {
-		return err
+		return false, err
 	}
 	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (found storedBeside, err error) {
 		err = row.Scan(&found.sourceID, &found.key, &found.partner, &found.checked)
 		return found, err
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	for batch := range slices.Chunk(known.besideChanges(stored), batchFiles) {
+	changes := known.besideChanges(stored)
+	for batch := range slices.Chunk(changes, batchFiles) {
 		err := held.transaction(ctx, func(tx pgx.Tx) error {
 			for _, change := range batch {
 				if err := change(ctx, tx); err != nil {
@@ -107,10 +108,10 @@ func (known *catalogue) writeBeside(ctx context.Context, held lease) error {
 			return nil
 		})
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return len(changes) > 0, nil
 }
 
 // unusedBesideLine says which files beside a video are past the most that are

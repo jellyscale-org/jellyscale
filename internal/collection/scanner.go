@@ -29,6 +29,15 @@ type Scanner struct {
 	// locations.
 	Disagree func(context.Context, pgx.Tx) (bool, error)
 	Out      io.Writer // Gets a line for each state of a scan.
+	// Interval is how often scheduled scans run across the cluster. Zero
+	// disables scheduled scans.
+	Interval time.Duration
+	// Grace is how long a scheduled scan waits before applying a rename, split,
+	// join, or identifier adoption on a title. Zero uses DefaultScheduledGrace.
+	Grace time.Duration
+	// Now returns the current time for grace checks. Nil uses Postgres's
+	// clock_timestamp().
+	Now func() time.Time
 }
 
 func (scanner *Scanner) say(line string) { fmt.Fprintln(scanner.Out, line) }
@@ -38,6 +47,7 @@ func (scanner *Scanner) Run(ctx context.Context) {
 	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
 	var saidBlocked time.Time
+	var nextScheduleCheck time.Time
 	for ctx.Err() == nil {
 		next, err := scanner.claim(ctx)
 		var blocked errBlocked
@@ -51,7 +61,20 @@ func (scanner *Scanner) Run(ctx context.Context) {
 			slog.Warn("taking a scan from the queue failed: " + stopCause(err))
 		case next != nil:
 			scanner.run(ctx, *next)
+			nextScheduleCheck = time.Time{}
 			continue
+		}
+		if scanner.Interval > 0 && time.Now().After(nextScheduleCheck) {
+			queued, nextCheck, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("queueing a scheduled scan failed: " + stopCause(err))
+				nextScheduleCheck = time.Now().Add(min(scanner.Interval, time.Minute))
+			} else {
+				nextScheduleCheck = nextCheck
+				if queued {
+					continue
+				}
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -67,7 +90,7 @@ func (scanner *Scanner) run(ctx context.Context, next claimed) {
 	working, lost := context.WithCancelCause(ctx)
 	defer lost(nil)
 	go held.keep(working, lost)
-	totals, unanswered, err := scanner.scan(working, held, next.gone)
+	totals, unanswered, err := scanner.scan(working, held, next.trigger, next.gone)
 	if err == nil {
 		for _, line := range unanswered {
 			scanner.say(line)
@@ -96,7 +119,7 @@ func (scanner *Scanner) run(ctx context.Context, next claimed) {
 func (scanner *Scanner) stop(ctx context.Context, held lease, cause string) error {
 	ctx, cancel := context.WithTimeout(ctx, stopBound)
 	defer cancel()
-	_, err := scanner.Pool.Exec(ctx, `UPDATE scans SET state = 'stopped', ended_at = now(), cause = $3
+	_, err := scanner.Pool.Exec(ctx, `UPDATE scans SET state = 'stopped', ended_at = now(), cause = $3, changed = false
 		WHERE id = $1 AND worker = $2 AND state = 'running'`, held.scan, held.worker, cause)
 	return err
 }
@@ -116,9 +139,25 @@ func stopCause(err error) string {
 
 // scan lists the locations, follows the files, writes what changed in batches
 // and finishes.
-func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string) (counts, []string, error) {
+func (scanner *Scanner) scan(ctx context.Context, held lease, trigger string, confirmed []string) (counts, []string, error) {
 	known, err := loadCatalogue(ctx, scanner.Pool)
 	if err != nil {
+		return counts{}, nil, err
+	}
+	if scanner.Now != nil {
+		known.started = scanner.Now()
+	}
+	known.trigger = trigger
+	known.scheduled = trigger == onSchedule
+	known.requested = trigger == onRequest
+	if known.scheduled {
+		if scanner.Grace > 0 {
+			known.grace = scanner.Grace
+		} else {
+			known.grace = DefaultScheduledGrace
+		}
+	}
+	if err := known.loadPending(ctx, scanner.Pool); err != nil {
 		return counts{}, nil, err
 	}
 	found, err := listLocations(ctx, scanner.Locations, known.readKeysAt)
@@ -128,11 +167,18 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string
 	known.found = found
 	// Another version of a file unchecks its copy before anything is read of
 	// it, so that nothing read earlier is used even if this scan stops here.
+	var unchecked bool
 	err = held.transaction(ctx, func(tx pgx.Tx) error {
-		if err := uncheckListed(ctx, tx, found.files); err != nil {
+		u1, err := uncheckListed(ctx, tx, found.files)
+		if err != nil {
 			return err
 		}
-		return uncheckListedBeside(ctx, tx, found.files)
+		u2, err := uncheckListedBeside(ctx, tx, found.files)
+		if err != nil {
+			return err
+		}
+		unchecked = u1 || u2
+		return nil
 	})
 	if err != nil {
 		return counts{}, nil, err
@@ -142,10 +188,12 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string
 	}
 	decided := known.follow(confirmed)
 	known.revealFound()
-	if err := known.writeBatches(ctx, held); err != nil {
+	wrote, batchNotes, err := known.writeBatches(ctx, held)
+	if err != nil {
 		return counts{}, nil, err
 	}
-	if err := known.writeBeside(ctx, held); err != nil {
+	besideChanged, err := known.writeBeside(ctx, held)
+	if err != nil {
 		return counts{}, nil, err
 	}
 	totals, lines := known.settle(decided)
@@ -154,5 +202,5 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string
 	if err != nil {
 		return counts{}, nil, err
 	}
-	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, append(lines, wide...))
+	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, batchNotes, append(lines, wide...), unchecked || wrote || besideChanged)
 }

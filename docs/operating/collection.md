@@ -4,7 +4,7 @@ For the operator: how files become films and shows, what a scan does, and what y
 
 ## Scanning
 
-The `worker` role finds your films. A scan runs when a worker starts, and when you ask. Both commands read the configuration file and the database password, as the roles do:
+The `worker` role finds your films. A scan runs when a worker starts, on a repeating interval (every **15 minutes** by default), and when you ask. Both commands read the configuration file and the database password, as the roles do:
 
 ```
 jellyscale worker --config <file>
@@ -12,7 +12,25 @@ jellyscale scan request --config <file> [--gone <location>]...
 jellyscale scan report --config <file>
 ```
 
-The report shows the latest scan: what it hid, held, left out, couldn't read and wasn't sure of, each by file.
+The report shows the latest meaningful scan: what it hid, held, left out, couldn't read, deferred, and wasn't sure of, each by file. Later quiet scheduled scans that change nothing and emit no new notices do not bury that report; instead the report appends one line naming the latest quiet scheduled scan and when it finished.
+
+Scheduled scans are coordinated in Postgres across all worker replicas, so one interval produces one scan regardless of how many workers run. A scheduled scan never confirms a file as gone (`--gone`), and never drops or alters a confirmation you already have waiting.
+
+Set `scan.interval` in the configuration file to change the interval (a duration between `1s` and `168h`, such as `5m` or `1h`), or set `scan.interval = off` to disable scheduled scans ([configuration.md](configuration.md#configuration)).
+
+### Listing cost of scheduled scans
+
+Each scan lists every declared films location once. An unchanged file is never opened or read: its size and modification time (disk) or ETag (S3) match the stored record.
+
+On **S3-compatible object storage** (`kind = s3`), listing uses `ListObjectsV2` with the default page size of 1,000 objects, returning size and ETag inline (0 HEAD requests and 0 range reads for unchanged files). The figures below are **estimates** computed from that page size and interval; provider pricing varies (shown at $0.005 per 1,000 LIST requests as an illustrative S3 Standard rate):
+
+| Library objects | `ListObjectsV2` / scan | At 15m (default, 96/day) | At 15m / month (~2,880 scans) | Estimated monthly LIST cost |
+|---|---|---|---|---|
+| 1,000 | 1 | 96 | 2,880 | ~$0.014 |
+| 10,000 | 10 | 960 | 28,800 | ~$0.14 |
+| 100,000 | 100 | 9,600 | 288,000 | ~$1.44 |
+
+At `5m` (288 scans/day), multiply by 3; at `1h` (24 scans/day), divide by 4. On **disk** (`kind = disk`), each scan walks the directory tree and calls `lstat` on each entry without reading file bytes for unchanged files.
 
 Every worker must declare the same films locations. While running workers differ, as during a rollout that changes them, scans wait and nothing is hidden. Moving the made location means stopping every worker.
 
@@ -169,7 +187,9 @@ A re-encoded or replaced file is recognised only by its identifier, or its name 
 
 ## What you can't undo
 
-**Joins are for good.** Two listed films with the same name, year and label that come to have the same identifier, or are kept together in the film's own folder, become one. Two shows with the same name and year become one (two undated shows of one name also become one when no third exists). Renaming back does not separate them. An identifier never merges two films or two shows of different names or years: both titles stay listed and the scan report explains why. Check the report: it names each join. Removing the cut or part word from a name joins that file into the film only when they share an identifier or are kept together in the film's own folder. When swapping or chaining the names of two films, finish before you ask for a scan, and don't start a worker meanwhile.
+**Joins are for good.** Two listed films with the same name, year and label that come to have the same identifier, or are kept together in the film's own folder, become one. Two shows with the same name and year become one (two undated shows of one name also become one when no third exists). Renaming back does not separate them. An identifier never merges two films or two shows of different names or years: both titles stay listed and the scan report explains why. Check the report: it names each join. Removing the cut or part word from a name joins that file into the film only when they share an identifier or are kept together in the film's own folder.
+
+**Half-done moves, renames, and name swaps:** A scheduled scan waits **60 minutes** (the grace limit) after first seeing a pending rename, split, join, identifier adoption, or conflicting-identifier replacement on a title before applying it, while newly added films elsewhere still appear immediately. Within that 60-minute limit, a move, rename, or name swap left partway leaves joins, listings, and watch history unchanged on scheduled scans. **Worker-start, Play-check, and manual `scan request` scans do not wait for the 60-minute grace window:** when swapping or chaining the names of two films or shows, finish before you ask for a scan, and do not restart a worker meanwhile. **For moves or reorganizations that may sit half-done longer than 60 minutes, set `scan.interval = off` and restart workers before you start** (this stops only scheduled scans, not worker starts or Play-triggered checks), finish the move without restarting workers or running a manual scan, run `jellyscale scan request --config <file>` once everything is in place, and re-enable scheduled scans afterward. Joins cannot be undone.
 
 If two versions already combined under one film (different files, such as from before an upgrade) are given different identifiers in one scan, the scan separates them: the older version keeps the film's identity and history, the other becomes its own title, and the report names the split. If they have identical bytes or a file of the film may still be there, they are not separated and every report says why: give the copies the same identifier, or replace one with a different file so they can be listed separately.
 
@@ -181,7 +201,7 @@ A film or show that could be joined with two that name different identifiers is 
 
 A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns.
 
-A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too. A title you can't play still keeps your place in it: while a file is unchecked, Play answers `not-ready` (409, retry); when no file of the title is there, it answers `film-gone` (410, reload); and a media link that can't be checked answers `unavailable` (503, retry). These answers say only that the film cannot play just now. While the source stays away the film stays unplayable, and nothing here promises it will come back. Your place is kept through the scan that held the file and through a refused Play, and is there again if the title becomes playable.
+A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. Loss spread across unrequested scans (scheduled, start, check, or missing) since the last requested scan still counts toward that limit: once cumulative losses pass half of a location, the remaining missing files are held rather than hidden, and the scan report states how many were already hidden since the last requested scan. Because that count resets only on a requested scan, steady routine deletions accumulate until they trip the hold — run `jellyscale scan request --config <file>` (with `--gone <location>` if a hold has already started) to reset the baseline. A mostly blank file is held too. A title you can't play still keeps your place in it: while a file is unchecked, Play answers `not-ready` (409, retry); when no file of the title is there, it answers `film-gone` (410, reload); and a media link that can't be checked answers `unavailable` (503, retry). These answers say only that the film cannot play just now. While the source stays away the film stays unplayable, and nothing here promises it will come back. Your place is kept through the scan that held the file and through a refused Play, and is there again if the title becomes playable.
 
 The report groups waiting files by what would end their wait. Files in a location that didn't answer wait for it to answer again, or for you to take it out of the configuration. Files in a folder that couldn't be read, or that couldn't be read themselves, wait for you to fix access. Files behind a skipped link wait for the files to be there without the link, or for you to take the location out of the configuration. Confirming files gone ends none of these waits.
 

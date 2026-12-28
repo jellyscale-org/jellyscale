@@ -159,17 +159,17 @@ func (known *catalogue) lineage(written []*title) []string {
 const seenOfIdentitySQL = `($7 <> '' AND EXISTS (SELECT 1 FROM readings WHERE content_identity = $7 AND fingerprint <> ''))`
 
 const insertRow = `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size,
-		content_identity, read_key, state, awaited, changed_scan, hidden_since, added_at, seen)
-	VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $9 = 'hidden' THEN now() END, $12, ` + seenOfIdentitySQL + `)`
+		content_identity, read_key, state, awaited, lost_since_request, lost_location, changed_scan, hidden_since, added_at, seen)
+	VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, ''), $13, CASE WHEN $9 = 'hidden' THEN now() END, $14, ` + seenOfIdentitySQL + `)`
 
 const updateRow = `UPDATE media_sources SET item_id = $2, location = $3, store_key = $4, object_etag = $5, size = $6,
-		content_identity = $7, read_key = $8, state = $9, awaited = $10, changed_scan = $11,
+		content_identity = $7, read_key = $8, state = $9, awaited = $10, lost_since_request = $11, lost_location = NULLIF($12, ''), changed_scan = $13,
 		hidden_since = CASE WHEN $9 = 'hidden' THEN COALESCE(hidden_since, now()) END, seen = ` + seenOfIdentitySQL + `
 	WHERE id = $1`
 
 func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error {
 	values := []any{changed.ID, changed.Title, changed.Location, changed.Key, changed.Token, changed.Size,
-		changed.Identity, changed.ReadKey, changed.State, changed.Awaited, scanID}
+		changed.Identity, changed.ReadKey, changed.State, changed.Awaited, changed.lostSinceRequest, changed.lostLocation, scanID}
 	if changed.stored == nil {
 		_, err := tx.Exec(ctx, insertRow, append(values, changed.addedAt)...)
 		if err != nil {
@@ -238,10 +238,16 @@ func (pending changes) written() {
 
 // writeBatches writes what following the files changed, each batch in its own
 // transaction under the scan's lease. Links between films wait for the finish.
-func (known *catalogue) writeBatches(ctx context.Context, held lease) error {
+func (known *catalogue) writeBatches(ctx context.Context, held lease) (wrote bool, notes []string, err error) {
 	batches := known.changes().batches()
 	known.notes = nil
 	for _, batch := range batches {
+		if len(batch.titles) > 0 || len(batch.rows) > 0 {
+			wrote = true
+		}
+		for _, n := range batch.notes {
+			notes = append(notes, n.line)
+		}
 		err := held.transaction(ctx, func(tx pgx.Tx) error {
 			if err := batch.write(ctx, tx, held.scan); err != nil {
 				return err
@@ -250,9 +256,9 @@ func (known *catalogue) writeBatches(ctx context.Context, held lease) error {
 			return orderShows(ctx, tx, known.lineage(batch.titles))
 		})
 		if err != nil {
-			return err
+			return false, nil, err
 		}
 		batch.written()
 	}
-	return nil
+	return wrote, notes, nil
 }

@@ -48,14 +48,16 @@ type title struct {
 
 // rowData is a stored file as the database holds it.
 type rowData struct {
-	Title         string
-	Location, Key string
-	Token         string
-	Size          int64
-	Identity      string
-	ReadKey       string
-	State         string
-	Awaited       bool // Hidden, and waited for where it was.
+	Title            string
+	Location, Key    string
+	Token            string
+	Size             int64
+	Identity         string
+	ReadKey          string
+	State            string
+	Awaited          bool // Hidden, and waited for where it was.
+	lostSinceRequest bool
+	lostLocation     string
 }
 
 type row struct {
@@ -72,6 +74,10 @@ type row struct {
 	renamed bool       // It took a file of the same bytes that reads otherwise.
 	// mayStillBeThere marks a file not listed that can't be believed gone.
 	mayStillBeThere bool
+	// deferredByGrace marks a missing row whose replacing/covering file was
+	// deferred by a scheduled scan's grace window. It blocks renames and joins
+	// like mayStillBeThere without printing a --gone prompt in waitingLines.
+	deferredByGrace bool
 	// foundAt is where the row was when the scan started.
 	foundAt struct{ location, key string }
 }
@@ -83,20 +89,33 @@ type note struct{ title, line string }
 
 // catalogue is the collection while a scan decides what changed.
 type catalogue struct {
-	found       *listing
-	titles      map[string]*title
-	ordered     []*title // Oldest first.
-	rows        []*row
-	rowsAt      map[place][]*row
-	byIdentity  map[string][]*row
-	rowsOf      map[string][]*row // By title.
-	index       titleIndex
-	notes       []note
-	listedPaths map[place]bool
-	scanStarts  map[int64]time.Time
-	started     time.Time
-	newest      int64
-	unsure      int
+	found            *listing
+	titles           map[string]*title
+	ordered          []*title // Oldest first.
+	rows             []*row
+	rowsAt           map[place][]*row
+	byIdentity       map[string][]*row
+	rowsOf           map[string][]*row // By title.
+	index            titleIndex
+	notes            []note
+	listedPaths      map[place]bool
+	scanStarts       map[int64]time.Time
+	started          time.Time
+	newest           int64
+	unsure           int
+	trigger          string
+	scheduled        bool
+	requested        bool
+	grace            time.Duration
+	pendingFirstSeen map[string]time.Time
+	pendingLossSince map[string]time.Time
+	pendingKept      map[string]time.Time
+	pendingLossKept  map[string]time.Time
+	pendingNoted     map[string]bool
+	pendingSettled   map[string]bool
+	deferredFiles    map[*foundFile]bool
+	deferredIdentity map[string]bool
+	deferredPaths    map[place]bool
 }
 
 func newCatalogue(started time.Time) *catalogue {
@@ -104,6 +123,10 @@ func newCatalogue(started time.Time) *catalogue {
 		titles: map[string]*title{}, rowsAt: map[place][]*row{}, byIdentity: map[string][]*row{},
 		rowsOf: map[string][]*row{}, index: titleIndex{}, listedPaths: map[place]bool{},
 		scanStarts: map[int64]time.Time{}, started: started,
+		pendingFirstSeen: map[string]time.Time{}, pendingLossSince: map[string]time.Time{},
+		pendingKept: map[string]time.Time{}, pendingLossKept: map[string]time.Time{},
+		pendingNoted: map[string]bool{}, pendingSettled: map[string]bool{},
+		deferredFiles: map[*foundFile]bool{}, deferredIdentity: map[string]bool{}, deferredPaths: map[place]bool{},
 	}
 }
 
@@ -151,6 +174,7 @@ func (known *catalogue) take(file *foundFile, taken *row) {
 	taken.Location, taken.Key = file.Location, file.Key
 	taken.Token, taken.Size, taken.Identity = file.Token, file.Size, file.Identity
 	taken.ReadKey, taken.State, taken.Awaited = file.read.key(), statePresent, false
+	taken.lostSinceRequest, taken.lostLocation = false, ""
 	taken.disc = file.unreadableKind()
 }
 
