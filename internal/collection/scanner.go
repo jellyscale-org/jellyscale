@@ -38,6 +38,23 @@ type Scanner struct {
 	// Now returns the current time for grace checks. Nil uses Postgres's
 	// clock_timestamp().
 	Now func() time.Time
+	// Hub delivers jellyscale_collection LISTEN/NOTIFY wakeups. Nil falls back
+	// to polling on pollEvery.
+	Hub *Hub
+	// MinStabilityInterval is the minimum elapsed time required between two
+	// observations of a create-only file before it can be treated as stable.
+	// Zero uses DefaultMinStabilityInterval (2s).
+	MinStabilityInterval time.Duration
+	// StabilityBackoffs controls retry delays for create-only hints whose files
+	// are still changing or failing transiently. Empty uses
+	// defaultStabilityBackoffs (5s, 10s, 30s).
+	StabilityBackoffs []time.Duration
+	// MaxTargetedBatch caps how many dirty folders are drained in one pass and
+	// sets the threshold above which scheduled scans promote to a catch-up scan.
+	// Zero uses defaultMaxTargetedBatch (100).
+	MaxTargetedBatch int
+
+	saidHintsBlocked time.Time
 }
 
 func (scanner *Scanner) say(line string) { fmt.Fprintln(scanner.Out, line) }
@@ -46,11 +63,16 @@ func (scanner *Scanner) say(line string) { fmt.Fprintln(scanner.Out, line) }
 func (scanner *Scanner) Run(ctx context.Context) {
 	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
+	hintCh, stopHints := scanner.Hub.Subscribe(HintNotify)
+	defer stopHints()
+	scanCh, stopScans := scanner.Hub.Subscribe(ScanNotify)
+	defer stopScans()
 	var saidBlocked time.Time
 	var nextScheduleCheck time.Time
 	for ctx.Err() == nil {
 		next, err := scanner.claim(ctx)
 		var blocked errBlocked
+		var continueNow bool
 		switch {
 		case errors.As(err, &blocked):
 			if time.Since(saidBlocked) >= blockedEvery {
@@ -63,6 +85,13 @@ func (scanner *Scanner) Run(ctx context.Context) {
 			scanner.run(ctx, *next)
 			nextScheduleCheck = time.Time{}
 			continue
+		default:
+			didWork, queuedScan, hintErr := scanner.runHints(ctx)
+			if hintErr != nil && ctx.Err() == nil {
+				slog.Warn("processing scan hints failed: " + stopCause(hintErr))
+			} else if queuedScan || didWork {
+				continueNow = true
+			}
 		}
 		if scanner.Interval > 0 && time.Now().After(nextScheduleCheck) {
 			queued, nextCheck, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
@@ -76,9 +105,14 @@ func (scanner *Scanner) Run(ctx context.Context) {
 				}
 			}
 		}
+		if continueNow {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+		case <-hintCh:
+		case <-scanCh:
 		}
 	}
 }

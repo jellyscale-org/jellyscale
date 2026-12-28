@@ -44,6 +44,9 @@ type Reader struct {
 	// Disagree says whether the running workers declare different films
 	// locations. Nothing is taken from the queue while they do.
 	Disagree func(context.Context, pgx.Tx) (bool, error)
+	// Hub delivers jellyscale_collection LISTEN/NOTIFY wakeups. Nil falls back
+	// to polling on readerPoll.
+	Hub *Hub
 
 	// claiming keeps this process to one claim of a check at a time, so that
 	// frozen inside one it holds every other worker's claims up for one
@@ -82,6 +85,8 @@ func (reader *Reader) takes() (general, checks []takeWork) {
 func (reader *Reader) work(ctx context.Context, takes []takeWork) {
 	ticker := time.NewTicker(readerPoll)
 	defer ticker.Stop()
+	readCh, stopReads := reader.Hub.Subscribe(ReadNotify)
+	defer stopReads()
 	for ctx.Err() == nil {
 		worked, err := reader.next(ctx, takes)
 		if err != nil && ctx.Err() == nil {
@@ -93,6 +98,7 @@ func (reader *Reader) work(ctx context.Context, takes []takeWork) {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+		case <-readCh:
 		}
 	}
 }
