@@ -14,6 +14,7 @@ CREATE TABLE collection_watch_status (
     reason text NOT NULL DEFAULT '',
     watch_count integer NOT NULL DEFAULT 0,
     owner text NOT NULL DEFAULT '',
+    is_leader boolean NOT NULL DEFAULT false,
     missed_events_at timestamptz,
     missed_events_reason text NOT NULL DEFAULT '',
     last_reconciled_at timestamptz,

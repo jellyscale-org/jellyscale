@@ -99,6 +99,7 @@ func runWorker(args []string) {
 	}
 	scanInterval, scanEnabled := cfg.EffectiveScanInterval()
 	watchLocations := make([]watch.Location, 0, len(cfg.Films()))
+	declaredNames := make([]string, 0, len(cfg.Films()))
 	for _, location := range cfg.Films() {
 		watchLocations = append(watchLocations, watch.Location{
 			Name:  location.Name,
@@ -106,6 +107,12 @@ func runWorker(args []string) {
 			Path:  location.Path,
 			Watch: location.EffectiveWatch(),
 		})
+		declaredNames = append(declaredNames, location.Name)
+	}
+	if disagree, derr := transcode.FilmsDisagree(ctx, pool, node.Films); derr == nil && !disagree {
+		if err := collection.PruneWatchStatus(ctx, pool, declaredNames); err != nil {
+			slog.Warn("pruning stale watch status rows failed", "error", err)
+		}
 	}
 	watchLocks := db.NewSessionLocks(pool)
 	defer watchLocks.Close()
@@ -146,20 +153,21 @@ func runWorker(args []string) {
 			})
 		},
 		OnStatus: func(statusCtx context.Context, s watch.Status) error {
-			return collection.SaveWatchStatus(statusCtx, pool, node.ID, collection.WatchStatus{
+			return collection.SaveWatchStatus(statusCtx, pool, s.Owner, collection.WatchStatus{
 				Location:       s.Location,
 				ConfiguredMode: s.Configured,
 				EffectiveMode:  s.EffectiveMode,
 				Health:         s.Health,
 				Reason:         s.Reason,
 				WatchCount:     s.WatchCount,
+				IsLeader:       s.IsLeader,
 			})
 		},
 		OnMissedEvents: func(missedCtx context.Context, location, reason string) error {
 			return collection.RecordWatchMissedEvents(missedCtx, pool, location, reason)
 		},
 	}
-	watchCollector := collection.WatchStatusCollector{Pool: pool}
+	watchCollector := collection.WatchStatusCollector{Pool: pool, Locations: declaredNames, Log: slog.Default()}
 	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher, watchCollector)...)
 
 	queued, err := collection.RequestAtStart(ctx, pool)

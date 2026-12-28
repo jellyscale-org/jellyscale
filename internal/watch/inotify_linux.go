@@ -11,7 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -290,9 +290,13 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 	}
 	lastMountCheck := time.Now()
 	mountEvery := w.mountCheckEvery()
+	pollTimeout := pollTimeoutMS
+	if ms := int(mountEvery.Milliseconds()); ms > 0 && ms < pollTimeout {
+		pollTimeout = ms
+	}
 
 	for ctx.Err() == nil {
-		n, err := unix.Poll(pollFDs, pollTimeoutMS)
+		n, err := unix.Poll(pollFDs, pollTimeout)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
@@ -386,10 +390,35 @@ type inotifyState struct {
 	relToWD map[string]int32
 	dirDevs map[string]uint64
 
-	partialReasons []string
-	lastHealth     string
-	lastReason     string
-	lastCount      int
+	unreadableDirs map[string]struct{}
+	skippedMounts  map[string]skippedMount
+	diffFSMounts   map[string]string
+	otherPartial   map[string]string
+
+	lastHealth string
+	lastReason string
+	lastCount  int
+}
+
+type skippedMount struct {
+	dev         uint64
+	reason      string
+	probeFailed bool
+}
+
+func (s *inotifyState) initMaps() {
+	if s.unreadableDirs == nil {
+		s.unreadableDirs = make(map[string]struct{})
+	}
+	if s.skippedMounts == nil {
+		s.skippedMounts = make(map[string]skippedMount)
+	}
+	if s.diffFSMounts == nil {
+		s.diffFSMounts = make(map[string]string)
+	}
+	if s.otherPartial == nil {
+		s.otherPartial = make(map[string]string)
+	}
 }
 
 func (s *inotifyState) absPath(rel string) string {
@@ -399,12 +428,41 @@ func (s *inotifyState) absPath(rel string) string {
 	return filepath.Join(s.resolvedRoot, filepath.FromSlash(rel))
 }
 
+func (s *inotifyState) partialReasonString() string {
+	seen := make(map[string]struct{})
+	add := func(r string) {
+		if r != "" {
+			seen[r] = struct{}{}
+		}
+	}
+	if len(s.unreadableDirs) > 0 {
+		add("unreadable subdirectory skipped")
+	}
+	for _, entry := range s.skippedMounts {
+		add(entry.reason)
+	}
+	for _, reason := range s.diffFSMounts {
+		add(reason)
+	}
+	for _, reason := range s.otherPartial {
+		add(reason)
+	}
+	if len(seen) == 0 {
+		return ""
+	}
+	reasons := make([]string, 0, len(seen))
+	for r := range seen {
+		reasons = append(reasons, r)
+	}
+	sort.Strings(reasons)
+	return strings.Join(reasons, "; ")
+}
+
 func (s *inotifyState) reportStatus() {
+	reason := s.partialReasonString()
 	health := HealthHealthy
-	reason := ""
-	if len(s.partialReasons) > 0 {
+	if reason != "" {
 		health = HealthPartial
-		reason = strings.Join(s.partialReasons, "; ")
 	}
 	count := len(s.wdToRel)
 	if health == s.lastHealth && reason == s.lastReason && count == s.lastCount {
@@ -416,15 +474,36 @@ func (s *inotifyState) reportStatus() {
 	}
 }
 
-func (s *inotifyState) markPartial(reason string) {
-	if reason != "" && !slices.Contains(s.partialReasons, reason) {
-		s.partialReasons = append(s.partialReasons, reason)
+func (s *inotifyState) markUnreadable(rel string, err error, logMsg string) {
+	s.initMaps()
+	if _, already := s.unreadableDirs[rel]; !already {
+		s.unreadableDirs[rel] = struct{}{}
+		s.w.log().Warn(logMsg, "location", s.w.Location, "folder", rel, "error", err)
 	}
 	s.reportStatus()
 }
 
+func (s *inotifyState) markSkippedMount(rel string, dev uint64, reason string, probeFailed bool) {
+	s.initMaps()
+	s.skippedMounts[rel] = skippedMount{dev: dev, reason: reason, probeFailed: probeFailed}
+	s.reportStatus()
+}
+
+func (s *inotifyState) markDiffFS(rel, reason string) {
+	s.initMaps()
+	s.diffFSMounts[rel] = reason
+	s.reportStatus()
+}
+
+func (s *inotifyState) markOtherPartial(rel, reason string) {
+	s.initMaps()
+	s.otherPartial[rel] = reason
+	s.reportStatus()
+}
+
 // checkMounts detects mounts or remounts at the watched root or any watched
-// directory so late mounts over existing folders trigger an immediate rebuild.
+// directory, rechecks skipped nested mounts, and retries previously unreadable
+// subdirectories so recovery transitions partial back to healthy automatically.
 func (s *inotifyState) checkMounts() error {
 	rootDev, ok := s.w.devOf(s.resolvedRoot)
 	if !ok {
@@ -446,10 +525,43 @@ func (s *inotifyState) checkMounts() error {
 			continue
 		}
 		if curDev != oldDev {
-			s.markPartial("nested mount changed")
+			s.markOtherPartial(rel, "nested mount changed")
 			s.teardown()
 			return ErrMountChanged
 		}
+	}
+	for rel, entry := range s.skippedMounts {
+		abs := s.absPath(rel)
+		curDev, ok := s.w.devOf(abs)
+		if !ok {
+			delete(s.skippedMounts, rel)
+			s.reportStatus()
+			continue
+		}
+		if curDev != entry.dev {
+			s.teardown()
+			return ErrMountChanged
+		}
+		if entry.probeFailed {
+			cap := s.w.probe(abs)
+			if cap.Watchable || !cap.Retryable {
+				s.teardown()
+				return ErrMountChanged
+			}
+		}
+	}
+	if len(s.unreadableDirs) > 0 {
+		var retry []string
+		for rel := range s.unreadableDirs {
+			retry = append(retry, rel)
+		}
+		sort.Strings(retry)
+		for _, rel := range retry {
+			if err := s.watchDir(rel, true, false); err != nil {
+				return err
+			}
+		}
+		s.reportStatus()
 	}
 	return nil
 }
@@ -463,7 +575,19 @@ func (s *inotifyState) teardown() {
 	clear(s.wdToRel)
 	clear(s.relToWD)
 	clear(s.dirDevs)
+	clear(s.unreadableDirs)
+	clear(s.skippedMounts)
+	clear(s.diffFSMounts)
+	clear(s.otherPartial)
 	s.lastCount = 0
+}
+
+func deletePrefixed[V any](m map[string]V, prefix string) {
+	for rel := range m {
+		if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+			delete(m, rel)
+		}
+	}
 }
 
 func (s *inotifyState) removeSubtree(prefix string) {
@@ -482,6 +606,10 @@ func (s *inotifyState) removeSubtree(prefix string) {
 		delete(s.dirDevs, rel)
 		_ = s.sys.rmWatch(s.fd, int(wd))
 	}
+	deletePrefixed(s.unreadableDirs, prefix)
+	deletePrefixed(s.skippedMounts, prefix)
+	deletePrefixed(s.diffFSMounts, prefix)
+	deletePrefixed(s.otherPartial, prefix)
 	s.batch.removeOpenSubtree(prefix)
 	s.reportStatus()
 }
@@ -489,15 +617,23 @@ func (s *inotifyState) removeSubtree(prefix string) {
 // watchDir registers an inotify watch on rel BEFORE reading its contents so a
 // newly created or moved subfolder filled immediately misses no files.
 func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) error {
+	s.initMaps()
 	abs := s.absPath(rel)
 	info, err := os.Lstat(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			delete(s.unreadableDirs, rel)
+			delete(s.skippedMounts, rel)
+			delete(s.diffFSMounts, rel)
+			delete(s.otherPartial, rel)
 			return nil
 		}
 		if errors.Is(err, os.ErrPermission) {
-			s.w.log().Warn("skipping unreadable directory while setting up watch", "location", s.w.Location, "folder", rel, "error", err)
-			s.markPartial("unreadable subdirectory skipped")
+			if rel == "" {
+				s.teardown()
+				return fmt.Errorf("location root is unreadable: %w", err)
+			}
+			s.markUnreadable(rel, err, "skipping unreadable directory while setting up watch")
 			return nil
 		}
 		if rel == "" {
@@ -507,6 +643,10 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 		return nil
 	}
 	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		delete(s.unreadableDirs, rel)
+		delete(s.skippedMounts, rel)
+		delete(s.diffFSMounts, rel)
+		delete(s.otherPartial, rel)
 		return nil
 	}
 	var dirDev uint64
@@ -523,16 +663,22 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 		switch {
 		case !cap.Watchable && cap.Retryable:
 			s.w.log().Warn("skipping nested mount that could not be probed", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
-			s.markPartial("nested mount could not be probed")
+			s.markSkippedMount(rel, dirDev, "nested mount could not be probed", true)
 			return nil
 		case !cap.Watchable && (s.w.AutoMode || differentFS):
 			s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
-			s.markPartial("nested non-watchable mount skipped")
+			s.markSkippedMount(rel, dirDev, "nested non-watchable mount skipped", false)
 			return nil
 		case differentFS:
 			s.w.log().Warn("nested mount of another filesystem type detected", "location", s.w.Location, "folder", rel, "fstype", cap.FSType, "root_fstype", s.rootFSType)
-			s.markPartial(fmt.Sprintf("nested %s mount inside %s location", cap.FSType, s.rootFSType))
+			s.markDiffFS(rel, fmt.Sprintf("nested %s mount inside %s location", cap.FSType, s.rootFSType))
+		default:
+			delete(s.diffFSMounts, rel)
+			delete(s.skippedMounts, rel)
 		}
+	} else if rel != "" {
+		delete(s.diffFSMounts, rel)
+		delete(s.skippedMounts, rel)
 	}
 
 	wdInt, err := s.sys.addWatch(s.fd, abs, watchMask)
@@ -542,10 +688,15 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 			s.teardown()
 			return fmt.Errorf("%w: %s", ErrWatchLimit, err)
 		case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+			delete(s.unreadableDirs, rel)
+			delete(s.otherPartial, rel)
 			return nil
 		case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
-			s.w.log().Warn("permission denied adding watch on directory", "location", s.w.Location, "folder", rel, "error", err)
-			s.markPartial("unreadable subdirectory skipped")
+			if rel == "" {
+				s.teardown()
+				return fmt.Errorf("permission denied watching location root: %w", err)
+			}
+			s.markUnreadable(rel, err, "permission denied adding watch on directory")
 			return nil
 		default:
 			if rel == "" {
@@ -553,10 +704,11 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 				return fmt.Errorf("adding watch on root: %w", err)
 			}
 			s.w.log().Warn("adding watch on subdirectory failed", "location", s.w.Location, "folder", rel, "error", err)
-			s.markPartial("subdirectory could not be watched")
+			s.markOtherPartial(rel, "subdirectory could not be watched")
 			return nil
 		}
 	}
+	delete(s.otherPartial, rel)
 
 	wd := int32(wdInt)
 	if prevWD, exists := s.relToWD[rel]; exists && prevWD != wd {
@@ -580,12 +732,16 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 			return nil
 		}
 		if errors.Is(err, os.ErrPermission) {
-			s.w.log().Warn("permission denied listing directory while setting up watch", "location", s.w.Location, "folder", rel, "error", err)
-			s.markPartial("unreadable subdirectory skipped")
+			if rel == "" {
+				s.teardown()
+				return fmt.Errorf("location root cannot be listed: %w", err)
+			}
+			s.markUnreadable(rel, err, "permission denied listing directory while setting up watch")
 			return nil
 		}
 		return nil
 	}
+	delete(s.unreadableDirs, rel)
 
 	var existingFiles []string
 	for _, entry := range entries {
@@ -659,7 +815,7 @@ func (s *inotifyState) handleEvent(ev rawEvent) error {
 			s.teardown()
 			return ErrUnmounted
 		}
-		s.markPartial("nested mount was unmounted")
+		s.markOtherPartial(dirRel, "nested mount was unmounted")
 		s.teardown()
 		return ErrMountChanged
 	}

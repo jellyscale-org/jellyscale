@@ -53,10 +53,11 @@ var allHealthStates = []string{
 
 // Defaults for watcher scheduling and coalescing.
 const (
-	DefaultFlushWindow   = 500 * time.Millisecond
-	DefaultLockPoll      = 2 * time.Second
-	DefaultRetryInterval = 10 * time.Minute
-	maxBatchFolders      = 10000
+	DefaultFlushWindow       = 500 * time.Millisecond
+	DefaultLockPoll          = 2 * time.Second
+	DefaultRetryInterval     = 10 * time.Minute
+	DefaultHeartbeatInterval = 30 * time.Second
+	maxBatchFolders          = 10000
 )
 
 // Sentinel errors returned by Watcher implementations.
@@ -106,6 +107,7 @@ func (loc Location) EffectiveWatch() string {
 // Status is a snapshot of one location's watching state, suitable for metrics
 // and operator CLI status views.
 type Status struct {
+	Owner         string
 	Location      string
 	Configured    string
 	EffectiveMode string
@@ -113,6 +115,7 @@ type Status struct {
 	Reason        string
 	WatchCount    int
 	Retries       int64
+	IsLeader      bool
 	MissedEvents  bool
 	MissedReason  string
 }

@@ -52,21 +52,22 @@ const (
 // Manager supervises local filesystem watchers for all declared films locations
 // on one worker process while sharing a single Postgres advisory-lock session.
 type Manager struct {
-	Owner          string
-	Locations      []Location
-	Locks          *db.SessionLocks
-	Emit           func(ctx context.Context, hints []Hint) error
-	OnOpenFiles    func(ctx context.Context, hints []Hint) error
-	OnReconcile    func(ctx context.Context, location string, reason string) error
-	OnStatus       func(ctx context.Context, status Status) error
-	OnMissedEvents func(ctx context.Context, location string, reason string) error
-	ScheduledScans bool
-	Log            *slog.Logger
-	LockPoll       time.Duration
-	RetryInterval  time.Duration
-	FlushWindow    time.Duration
-	ProbeFS        func(path string) Capability
-	NewWatcher     func(loc Location, autoMode bool) Watcher
+	Owner             string
+	Locations         []Location
+	Locks             *db.SessionLocks
+	Emit              func(ctx context.Context, hints []Hint) error
+	OnOpenFiles       func(ctx context.Context, hints []Hint) error
+	OnReconcile       func(ctx context.Context, location string, reason string) error
+	OnStatus          func(ctx context.Context, status Status) error
+	OnMissedEvents    func(ctx context.Context, location string, reason string) error
+	ScheduledScans    bool
+	Log               *slog.Logger
+	LockPoll          time.Duration
+	RetryInterval     time.Duration
+	HeartbeatInterval time.Duration
+	FlushWindow       time.Duration
+	ProbeFS           func(path string) Capability
+	NewWatcher        func(loc Location, autoMode bool) Watcher
 
 	mu          sync.Mutex
 	states      map[string]*locState
@@ -111,6 +112,13 @@ func (m *Manager) flushWindow() time.Duration {
 	return DefaultFlushWindow
 }
 
+func (m *Manager) heartbeatInterval() time.Duration {
+	if m.HeartbeatInterval > 0 {
+		return m.HeartbeatInterval
+	}
+	return DefaultHeartbeatInterval
+}
+
 func (m *Manager) probe(path string) Capability {
 	if m.ProbeFS != nil {
 		return m.ProbeFS(path)
@@ -150,6 +158,7 @@ func (m *Manager) ensureState(loc Location) *locState {
 	}
 	st := &locState{
 		status: Status{
+			Owner:         m.Owner,
 			Location:      loc.Name,
 			Configured:    loc.EffectiveWatch(),
 			EffectiveMode: m.fallbackMode(),
@@ -160,17 +169,19 @@ func (m *Manager) ensureState(loc Location) *locState {
 	return st
 }
 
-func (m *Manager) setStatus(name, effectiveMode, health, reason string, watchCount int) {
+func (m *Manager) setStatus(name, effectiveMode, health, reason string, watchCount int, isLeader bool) {
 	m.mu.Lock()
 	st, ok := m.states[name]
 	if !ok {
 		m.mu.Unlock()
 		return
 	}
+	st.status.Owner = m.Owner
 	st.status.EffectiveMode = effectiveMode
 	st.status.Health = health
 	st.status.Reason = reason
 	st.status.WatchCount = watchCount
+	st.status.IsLeader = isLeader
 	st.status.Retries = st.retries.Load()
 	wake := m.persistWake
 	m.mu.Unlock()
@@ -192,26 +203,28 @@ func (m *Manager) recordMissedEvents(ctx context.Context, location, reason strin
 	if m.OnMissedEvents == nil {
 		return
 	}
-	saveCtx := ctx
-	if saveCtx.Err() != nil {
+	if ctx.Err() != nil {
 		return
 	}
-	if err := m.OnMissedEvents(saveCtx, location, reason); err != nil && saveCtx.Err() == nil {
+	if err := m.OnMissedEvents(ctx, location, reason); err != nil && ctx.Err() == nil {
 		m.log().Warn("recording missed filesystem events failed", "location", location, "reason", reason, "error", err)
 	}
 }
 
-func (m *Manager) flushStatuses(ctx context.Context, last map[string]Status) {
+func (m *Manager) flushStatuses(ctx context.Context, last map[string]Status, force bool) {
 	if m.OnStatus == nil {
 		return
 	}
 	for _, s := range m.Statuses() {
 		if prev, ok := last[s.Location]; ok &&
+			prev.Owner == s.Owner &&
 			prev.Configured == s.Configured &&
 			prev.EffectiveMode == s.EffectiveMode &&
 			prev.Health == s.Health &&
 			prev.Reason == s.Reason &&
-			prev.WatchCount == s.WatchCount {
+			prev.WatchCount == s.WatchCount &&
+			prev.IsLeader == s.IsLeader &&
+			(!force || (!s.IsLeader && s.Health != HealthDegraded)) {
 			continue
 		}
 		if err := m.OnStatus(ctx, s); err != nil {
@@ -302,12 +315,16 @@ func (m *Manager) Run(ctx context.Context) {
 		persistWG.Add(1)
 		go func() {
 			defer persistWG.Done()
+			ticker := time.NewTicker(m.heartbeatInterval())
+			defer ticker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-wake:
-					m.flushStatuses(ctx, lastPersisted)
+					m.flushStatuses(ctx, lastPersisted, false)
+				case <-ticker.C:
+					m.flushStatuses(ctx, lastPersisted, true)
 				}
 			}
 		}()
@@ -320,11 +337,11 @@ func (m *Manager) Run(ctx context.Context) {
 		switch {
 		case loc.Kind == "s3":
 			reason := "object storage location cannot be watched locally"
-			m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, reason, 0)
+			m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, reason, 0, false)
 			m.log().Info("local watching not enabled for location", "location", loc.Name, "mode", configured, "reason", reason, "fallback", m.fallbackPhrase())
 		case configured == ModeOff:
 			reason := "disabled by configuration"
-			m.setStatus(loc.Name, m.fallbackMode(), HealthDisabled, reason, 0)
+			m.setStatus(loc.Name, m.fallbackMode(), HealthDisabled, reason, 0, false)
 			m.log().Info("local watching disabled for location", "location", loc.Name, "reason", reason, "fallback", m.fallbackPhrase())
 		default:
 			watchable = append(watchable, loc)
@@ -337,7 +354,7 @@ func (m *Manager) Run(ctx context.Context) {
 		if m.OnStatus != nil {
 			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
-			m.flushStatuses(flushCtx, lastPersisted)
+			m.flushStatuses(flushCtx, lastPersisted, false)
 		}
 		return
 	}
@@ -373,13 +390,13 @@ func (m *Manager) Run(ctx context.Context) {
 	persistWG.Wait()
 	if m.OnStatus != nil {
 		for _, s := range m.Statuses() {
-			if s.EffectiveMode == EffectiveInotify {
-				m.setStatus(s.Location, m.fallbackMode(), HealthStandby, "worker stopped", 0)
+			if s.EffectiveMode == EffectiveInotify || s.Health == HealthDegraded {
+				m.setStatus(s.Location, m.fallbackMode(), HealthStandby, "worker stopped", 0, false)
 			}
 		}
 		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		m.flushStatuses(flushCtx, lastPersisted)
+		m.flushStatuses(flushCtx, lastPersisted, false)
 	}
 }
 
@@ -414,7 +431,7 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 			if !cap.Watchable {
 				if cap.Retryable {
 					st.retries.Add(1)
-					m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, cap.Reason, 0)
+					m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, cap.Reason, 0, false)
 					if !m.ScheduledScans {
 						m.recordMissedEvents(ctx, loc.Name, cap.Reason)
 					}
@@ -427,7 +444,7 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 					catchUpReason = "watcher restarted after probe failure"
 					continue
 				}
-				m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, cap.Reason, 0)
+				m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, cap.Reason, 0, false)
 				m.log().Info("local watching skipped for location", "location", loc.Name, "fstype", cap.FSType, "reason", cap.Reason, "fallback", m.fallbackPhrase())
 				<-ctx.Done()
 				return
@@ -447,7 +464,7 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 					m.log().Warn("acquiring watch lock failed; retrying", "location", loc.Name, "error", err)
 					loggedLockErr = true
 				}
-				m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "waiting for lock database", 0)
+				m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "waiting for lock database", 0, false)
 				if !waitOrDone(ctx, nil, m.lockPoll()) {
 					return
 				}
@@ -456,7 +473,7 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 			loggedLockErr = false
 			if !acquired {
 				sawOtherLeader = true
-				m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "watched by another worker", 0)
+				m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "watched by another worker", 0, false)
 				if !waitOrDone(ctx, nil, m.lockPoll()) {
 					return
 				}
@@ -484,7 +501,7 @@ func (m *Manager) supervise(ctx context.Context, loc Location) {
 			return
 		case leaderLost:
 			catchUpReason = "leadership re-acquired after loss"
-			m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "leadership lost; waiting to re-acquire", 0)
+			m.setStatus(loc.Name, m.fallbackMode(), HealthStandby, "leadership lost; waiting to re-acquire", 0, false)
 			if !waitOrDone(ctx, nil, m.lockPoll()) {
 				return
 			}
@@ -519,8 +536,8 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 		}
 		pendingReason := catchUpReason
 
-		// Buffer reconcile triggers so kernel inotify draining never blocks on
-		// Postgres writes.
+		// Buffer reconcile and missed-event triggers so kernel inotify draining
+		// never blocks on Postgres writes.
 		reconcileCh := make(chan string, 1)
 		queueReconcile := func(reason string) {
 			select {
@@ -528,13 +545,34 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 			default:
 			}
 		}
+		missedCh := make(chan string, 1)
+		queueMissed := func(reason string) {
+			select {
+			case missedCh <- reason:
+			default:
+			}
+		}
+		var partialMu sync.Mutex
+		var lastPartialReason string
 
 		hooks := Hooks{
 			OnStatus: func(health, reason string, watchCount int) {
 				if (health == HealthHealthy || health == HealthPartial) && catchUpPending.CompareAndSwap(true, false) {
 					queueReconcile(pendingReason)
 				}
-				m.setStatus(loc.Name, EffectiveInotify, health, reason, watchCount)
+				partialMu.Lock()
+				if health == HealthPartial {
+					if reason != lastPartialReason {
+						lastPartialReason = reason
+						if !m.ScheduledScans {
+							queueMissed("partial watch: " + reason)
+						}
+					}
+				} else {
+					lastPartialReason = ""
+				}
+				partialMu.Unlock()
+				m.setStatus(loc.Name, EffectiveInotify, health, reason, watchCount, true)
 			},
 			OnOverflow: func() {
 				st.overflows.Add(1)
@@ -555,6 +593,8 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 			select {
 			case reason := <-reconcileCh:
 				m.triggerReconcile(watchCtx, loc.Name, reason)
+			case reason := <-missedCh:
+				m.recordMissedEvents(watchCtx, loc.Name, reason)
 			case <-ctx.Done():
 				cancelWatch()
 				<-done
@@ -574,7 +614,7 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 			return leaderLost
 		}
 		if errors.Is(watchErr, ErrUnsupported) {
-			m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, watchErr.Error(), 0)
+			m.setStatus(loc.Name, m.fallbackMode(), HealthUnsupported, watchErr.Error(), 0, false)
 			m.log().Info("local watching unsupported for location", "location", loc.Name, "reason", watchErr.Error(), "fallback", m.fallbackPhrase())
 			return leaderUnsupported
 		}
@@ -599,7 +639,7 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 		st.retries.Add(1)
 		if errors.Is(watchErr, ErrWatchLimit) {
 			reason := "inotify watch limit exhausted (ENOSPC); raise fs.inotify.max_user_watches"
-			m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, reason, 0)
+			m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, reason, 0, false)
 			if !m.ScheduledScans {
 				m.recordMissedEvents(ctx, loc.Name, "inotify watch limit exhausted (ENOSPC)")
 			}
@@ -611,7 +651,7 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 			)
 		} else {
 			reason := fmt.Sprintf("watcher stopped: %s", watchErr)
-			m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, reason, 0)
+			m.setStatus(loc.Name, m.fallbackMode(), HealthDegraded, reason, 0, false)
 			if !m.ScheduledScans {
 				m.recordMissedEvents(ctx, loc.Name, reason)
 			}

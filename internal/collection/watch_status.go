@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+// DefaultWatchStatusStaleAfter is how old a persisted active/degraded status
+// row may be without a worker heartbeat before scan status reports it stale.
+const DefaultWatchStatusStaleAfter = 2 * time.Minute
 
 var (
 	watchMissedEventsDesc = prometheus.NewDesc(
@@ -35,6 +40,7 @@ type WatchStatus struct {
 	Health             string
 	Reason             string
 	WatchCount         int
+	IsLeader           bool
 	MissedEventsAt     *time.Time
 	MissedEventsReason string
 	LastReconciledAt   *time.Time
@@ -51,7 +57,7 @@ type DiscoveryLocation struct {
 
 // SaveWatchStatus upserts a worker's view of one location's discovery status
 // without modifying missed-event markers or last reconciliation timestamps.
-// A standby worker never overwrites another worker's active status row.
+// A non-leader worker never overwrites a fresh active leader's status row.
 func SaveWatchStatus(ctx context.Context, pool *pgxpool.Pool, owner string, s WatchStatus) error {
 	if pool == nil || s.Location == "" {
 		return nil
@@ -61,8 +67,8 @@ func SaveWatchStatus(ctx context.Context, pool *pgxpool.Pool, owner string, s Wa
 		configured = "auto"
 	}
 	_, err := pool.Exec(ctx, `INSERT INTO collection_watch_status (
-			location, configured_mode, effective_mode, health, reason, watch_count, owner, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
+			location, configured_mode, effective_mode, health, reason, watch_count, owner, is_leader, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp())
 		ON CONFLICT (location) DO UPDATE SET
 			configured_mode = excluded.configured_mode,
 			effective_mode = excluded.effective_mode,
@@ -70,12 +76,29 @@ func SaveWatchStatus(ctx context.Context, pool *pgxpool.Pool, owner string, s Wa
 			reason = excluded.reason,
 			watch_count = excluded.watch_count,
 			owner = excluded.owner,
+			is_leader = excluded.is_leader,
 			updated_at = clock_timestamp()
-		WHERE excluded.health <> 'standby'
+		WHERE excluded.is_leader
+			OR NOT collection_watch_status.is_leader
 			OR collection_watch_status.owner = excluded.owner
 			OR collection_watch_status.owner = ''
-			OR collection_watch_status.configured_mode = ''`,
-		s.Location, configured, s.EffectiveMode, s.Health, s.Reason, s.WatchCount, owner)
+			OR collection_watch_status.configured_mode = ''
+			OR collection_watch_status.updated_at < clock_timestamp() - make_interval(secs => $9)`,
+		s.Location, configured, s.EffectiveMode, s.Health, s.Reason, s.WatchCount, owner, s.IsLeader, DefaultWatchStatusStaleAfter.Seconds())
+	return err
+}
+
+// PruneWatchStatus deletes persisted discovery status rows for locations that
+// are no longer declared in configuration.
+func PruneWatchStatus(ctx context.Context, pool *pgxpool.Pool, keep []string) error {
+	if pool == nil {
+		return nil
+	}
+	if len(keep) == 0 {
+		_, err := pool.Exec(ctx, "DELETE FROM collection_watch_status")
+		return err
+	}
+	_, err := pool.Exec(ctx, "DELETE FROM collection_watch_status WHERE NOT (location = ANY($1::text[]))", keep)
 	return err
 }
 
@@ -127,7 +150,7 @@ func recordLocationReconciledTx(ctx context.Context, tx pgx.Tx, scanID int64, an
 // ordered by location name.
 func ListWatchStatus(ctx context.Context, pool *pgxpool.Pool) ([]WatchStatus, error) {
 	rows, err := pool.Query(ctx, `SELECT location, configured_mode, effective_mode, health, reason, watch_count,
-			missed_events_at, missed_events_reason, last_reconciled_at, updated_at
+			is_leader, missed_events_at, missed_events_reason, last_reconciled_at, updated_at
 		FROM collection_watch_status
 		ORDER BY location`)
 	if err != nil {
@@ -139,7 +162,7 @@ func ListWatchStatus(ctx context.Context, pool *pgxpool.Pool) ([]WatchStatus, er
 		var s WatchStatus
 		if err := rows.Scan(
 			&s.Location, &s.ConfiguredMode, &s.EffectiveMode, &s.Health, &s.Reason, &s.WatchCount,
-			&s.MissedEventsAt, &s.MissedEventsReason, &s.LastReconciledAt, &s.UpdatedAt,
+			&s.IsLeader, &s.MissedEventsAt, &s.MissedEventsReason, &s.LastReconciledAt, &s.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -152,7 +175,16 @@ func ListWatchStatus(ctx context.Context, pool *pgxpool.Pool) ([]WatchStatus, er
 // metrics read from Postgres at scrape time. Labels contain only declared
 // location names—never film titles, file paths, or reason text.
 type WatchStatusCollector struct {
-	Pool *pgxpool.Pool
+	Pool      *pgxpool.Pool
+	Locations []string // Optional filter to currently declared films locations.
+	Log       *slog.Logger
+}
+
+func (c WatchStatusCollector) log() *slog.Logger {
+	if c.Log != nil {
+		return c.Log
+	}
+	return slog.Default()
 }
 
 // Describe implements prometheus.Collector.
@@ -168,10 +200,24 @@ func (c WatchStatusCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	rows, err := c.Pool.Query(ctx, `SELECT location, missed_events_at IS NOT NULL, last_reconciled_at
-		FROM collection_watch_status
-		ORDER BY location`)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if len(c.Locations) > 0 {
+		rows, err = c.Pool.Query(ctx, `SELECT location, missed_events_at IS NOT NULL, last_reconciled_at
+			FROM collection_watch_status
+			WHERE location = ANY($1::text[])
+			ORDER BY location`, c.Locations)
+	} else {
+		rows, err = c.Pool.Query(ctx, `SELECT location, missed_events_at IS NOT NULL, last_reconciled_at
+			FROM collection_watch_status
+			ORDER BY location`)
+	}
 	if err != nil {
+		c.log().Warn("reading watch discovery status metrics failed", "error", err)
+		ch <- prometheus.NewInvalidMetric(watchMissedEventsDesc, err)
+		ch <- prometheus.NewInvalidMetric(watchLastReconciledDesc, err)
 		return
 	}
 	defer rows.Close()
@@ -180,6 +226,9 @@ func (c WatchStatusCollector) Collect(ch chan<- prometheus.Metric) {
 		var missed bool
 		var lastReconciled *time.Time
 		if err := rows.Scan(&location, &missed, &lastReconciled); err != nil {
+			c.log().Warn("scanning watch discovery status metric row failed", "error", err)
+			ch <- prometheus.NewInvalidMetric(watchMissedEventsDesc, err)
+			ch <- prometheus.NewInvalidMetric(watchLastReconciledDesc, err)
 			return
 		}
 		val := 0.0
@@ -191,15 +240,24 @@ func (c WatchStatusCollector) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(watchLastReconciledDesc, prometheus.GaugeValue, float64(lastReconciled.Unix()), location)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		c.log().Warn("iterating watch discovery status metrics failed", "error", err)
+		ch <- prometheus.NewInvalidMetric(watchMissedEventsDesc, err)
+		ch <- prometheus.NewInvalidMetric(watchLastReconciledDesc, err)
+	}
 }
 
 // PrintDiscoveryStatus writes the per-location discovery status report for all
 // declared films locations to out.
 func PrintDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []DiscoveryLocation, scheduledScans bool, out io.Writer) error {
+	return printDiscoveryStatus(ctx, pool, locations, scheduledScans, time.Now(), DefaultWatchStatusStaleAfter, out)
+}
+
+func printDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []DiscoveryLocation, scheduledScans bool, now time.Time, staleAfter time.Duration, out io.Writer) error {
 	var buf bytes.Buffer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT location, configured_mode, effective_mode, health, reason, watch_count,
-				missed_events_at, missed_events_reason, last_reconciled_at, updated_at
+				is_leader, missed_events_at, missed_events_reason, last_reconciled_at, updated_at
 			FROM collection_watch_status
 			ORDER BY location`)
 		if err != nil {
@@ -210,7 +268,7 @@ func PrintDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []D
 			var s WatchStatus
 			if err := rows.Scan(
 				&s.Location, &s.ConfiguredMode, &s.EffectiveMode, &s.Health, &s.Reason, &s.WatchCount,
-				&s.MissedEventsAt, &s.MissedEventsReason, &s.LastReconciledAt, &s.UpdatedAt,
+				&s.IsLeader, &s.MissedEventsAt, &s.MissedEventsReason, &s.LastReconciledAt, &s.UpdatedAt,
 			); err != nil {
 				rows.Close()
 				return err
@@ -239,7 +297,8 @@ func PrintDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []D
 				configured = "auto"
 			}
 			s, hasRow := byLoc[loc.Name]
-			if !hasRow || s.ConfiguredMode == "" {
+			hasWorkerRow := hasRow && s.ConfiguredMode != ""
+			if !hasWorkerRow {
 				s.Location = loc.Name
 				s.ConfiguredMode = configured
 				if scheduledScans {
@@ -259,7 +318,7 @@ func PrintDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []D
 					s.Reason = "no worker has reported status yet"
 				}
 			}
-			formatDiscoveryLocation(&buf, loc, s, scheduledScans)
+			formatDiscoveryLocation(&buf, loc, s, scheduledScans, hasWorkerRow, now, staleAfter)
 		}
 		return nil
 	})
@@ -270,7 +329,7 @@ func PrintDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []D
 	return err
 }
 
-func formatDiscoveryLocation(out io.Writer, loc DiscoveryLocation, s WatchStatus, scheduledScans bool) {
+func formatDiscoveryLocation(out io.Writer, loc DiscoveryLocation, s WatchStatus, scheduledScans, hasWorkerRow bool, now time.Time, staleAfter time.Duration) {
 	configured := loc.Watch
 	if configured == "" {
 		configured = "auto"
@@ -285,6 +344,9 @@ func formatDiscoveryLocation(out io.Writer, loc DiscoveryLocation, s WatchStatus
 	if s.Reason != "" {
 		fmt.Fprintf(out, "  Reason: %s\n", s.Reason)
 	}
+	if hasWorkerRow && staleAfter > 0 && (s.Health == "healthy" || s.Health == "partial" || s.Health == "degraded") && !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > staleAfter {
+		fmt.Fprintf(out, "  Status freshness: stale (last reported %s; worker may have stopped unexpectedly)\n", s.UpdatedAt.UTC().Format(time.RFC3339))
+	}
 	if s.MissedEventsAt != nil {
 		when := s.MissedEventsAt.UTC().Format(time.RFC3339)
 		why := s.MissedEventsReason
@@ -298,12 +360,24 @@ func formatDiscoveryLocation(out io.Writer, loc DiscoveryLocation, s WatchStatus
 		}
 	}
 	switch {
+	case s.Health == "degraded":
+		if scheduledScans {
+			fmt.Fprintln(out, "  Action: check the reason above; scheduled scans cover this location until watching recovers.")
+		} else if s.MissedEventsAt != nil {
+			fmt.Fprintln(out, "  Action: fix the cause above; watching will retry automatically.")
+		} else {
+			fmt.Fprintln(out, "  Action: fix the cause above and run jellyscale scan request --config <file> once resolved; watching will retry automatically.")
+		}
+	case s.Health == "partial":
+		if scheduledScans {
+			fmt.Fprintln(out, "  Action: fix the skipped subdirectory or nested mount so watching covers the whole location; scheduled scans cover missed folders when enabled.")
+		} else if s.MissedEventsAt != nil {
+			fmt.Fprintln(out, "  Action: fix the skipped subdirectory or nested mount so watching covers the whole location.")
+		} else {
+			fmt.Fprintln(out, "  Action: fix the skipped subdirectory or nested mount so watching covers the whole location; scheduled scans are off, so run jellyscale scan request --config <file> to pick up changes there.")
+		}
 	case s.EffectiveMode == "none" && s.MissedEventsAt == nil:
 		fmt.Fprintln(out, "  Action: no automatic discovery; run jellyscale scan request --config <file> to discover new files.")
-	case s.Health == "degraded" && s.EffectiveMode != "none":
-		fmt.Fprintln(out, "  Action: check the reason above; scheduled scans cover this location until watching recovers.")
-	case s.Health == "partial":
-		fmt.Fprintln(out, "  Action: fix the skipped subdirectory or nested mount so watching covers the whole location; scheduled scans cover missed folders when enabled.")
 	}
 	if s.LastReconciledAt != nil {
 		fmt.Fprintf(out, "  Last full reconciliation: %s\n", s.LastReconciledAt.UTC().Format(time.RFC3339))

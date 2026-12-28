@@ -823,8 +823,115 @@ func TestManagerOnStatusMarksActiveLocationStandbyOnStop(t *testing.T) {
 	if last := local[len(local)-1]; last.Health != HealthStandby || last.Reason != "worker stopped" {
 		t.Fatalf("local final status = %+v, want standby (worker stopped)", last)
 	}
+	if local[0].Owner != "worker-1" {
+		t.Fatalf("status Owner = %q, want worker-1", local[0].Owner)
+	}
 	remote := history["remote"]
 	if last := remote[len(remote)-1]; last.Health != HealthUnsupported {
 		t.Fatalf("remote final status = %+v, want unsupported", last)
+	}
+}
+
+func TestManagerPartialWithScheduledOffRecordsMissedEvents(t *testing.T) {
+	var mu sync.Mutex
+	var missed []string
+	triggerRuntime := make(chan struct{}, 1)
+	m := &Manager{
+		Owner:          "worker-1",
+		Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+		ScheduledScans: false,
+		ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		OnMissedEvents: func(_ context.Context, loc, reason string) error {
+			mu.Lock()
+			missed = append(missed, loc+":"+reason)
+			mu.Unlock()
+			return nil
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthPartial, "unreadable subdirectory skipped", 2)
+				select {
+				case <-triggerRuntime:
+					hooks.OnStatus(HealthHealthy, "", 3)
+					hooks.OnStatus(HealthPartial, "nested non-watchable mount skipped", 3)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(missed) == 1 && strings.Contains(missed[0], "unreadable subdirectory skipped")
+	}, "initial partial recorded missed events")
+
+	triggerRuntime <- struct{}{}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(missed) == 2 && strings.Contains(missed[1], "nested non-watchable mount skipped")
+	}, "runtime partial recorded missed events")
+	if !m.Statuses()[0].MissedEvents {
+		t.Fatalf("status MissedEvents = false, want true: %+v", m.Statuses())
+	}
+	cancel()
+	<-done
+}
+
+func TestManagerDegradedTransitionsToStandbyOnCleanStop(t *testing.T) {
+	var mu sync.Mutex
+	var history []Status
+	degraded := make(chan struct{}, 1)
+	m := &Manager{
+		Owner:          "worker-1",
+		Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+		ScheduledScans: true,
+		RetryInterval:  time.Minute,
+		ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		OnStatus: func(_ context.Context, s Status) error {
+			mu.Lock()
+			history = append(history, s)
+			if s.Health == HealthDegraded {
+				select {
+				case degraded <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+			return nil
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(context.Context, func(context.Context, []Hint) error, Hooks) error {
+				return ErrWatchLimit
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-degraded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manager did not persist degraded status")
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if last := history[len(history)-1]; last.Health != HealthStandby || last.Reason != "worker stopped" {
+		t.Fatalf("degraded final status on clean stop = %+v, want standby (worker stopped)", last)
 	}
 }
