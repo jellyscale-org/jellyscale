@@ -110,6 +110,7 @@ func runWorker(args []string) {
 	watchLocks := db.NewSessionLocks(pool)
 	defer watchLocks.Close()
 	watcher := &watch.Manager{
+		Owner:          node.ID,
 		Locations:      watchLocations,
 		Locks:          watchLocks,
 		ScheduledScans: scanEnabled,
@@ -144,8 +145,22 @@ func runWorker(args []string) {
 				Kind:     collection.HintReconcile,
 			})
 		},
+		OnStatus: func(statusCtx context.Context, s watch.Status) error {
+			return collection.SaveWatchStatus(statusCtx, pool, node.ID, collection.WatchStatus{
+				Location:       s.Location,
+				ConfiguredMode: s.Configured,
+				EffectiveMode:  s.EffectiveMode,
+				Health:         s.Health,
+				Reason:         s.Reason,
+				WatchCount:     s.WatchCount,
+			})
+		},
+		OnMissedEvents: func(missedCtx context.Context, location, reason string) error {
+			return collection.RecordWatchMissedEvents(missedCtx, pool, location, reason)
+		},
 	}
-	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher)...)
+	watchCollector := collection.WatchStatusCollector{Pool: pool}
+	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher, watchCollector)...)
 
 	queued, err := collection.RequestAtStart(ctx, pool)
 	if err != nil {

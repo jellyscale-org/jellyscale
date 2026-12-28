@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -85,7 +86,8 @@ type InotifyWatcher struct {
 	ProbeFS            func(path string) Capability
 	Log                *slog.Logger
 
-	sys inotifySys
+	sys     inotifySys
+	statDev func(path string) (uint64, bool)
 }
 
 // NewInotifyWatcher returns a Watcher backed by direct Linux inotify syscalls.
@@ -133,6 +135,13 @@ func (w *InotifyWatcher) mountCheckEvery() time.Duration {
 		return w.MountCheckInterval
 	}
 	return DefaultMountCheckInterval
+}
+
+func (w *InotifyWatcher) devOf(abs string) (uint64, bool) {
+	if w.statDev != nil {
+		return w.statDev(abs)
+	}
+	return statDev(abs)
 }
 
 func statDev(abs string) (uint64, bool) {
@@ -198,6 +207,12 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 	if st, ok := rootInfo.Sys().(*syscall.Stat_t); ok {
 		rootDev = uint64(st.Dev)
 	}
+	if w.statDev != nil {
+		if dev, ok := w.statDev(resolvedRoot); ok {
+			rootDev = dev
+		}
+	}
+	rootCap := w.probe(resolvedRoot)
 
 	openWakeCh := make(chan struct{}, 1)
 	state := &inotifyState{
@@ -206,6 +221,8 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		sys:          sys,
 		fd:           fd,
 		rootDev:      rootDev,
+		rootMagic:    rootCap.Magic,
+		rootFSType:   rootCap.FSType,
 		wdToRel:      make(map[int32]string),
 		relToWD:      make(map[string]int32),
 		dirDevs:      make(map[string]uint64),
@@ -359,6 +376,8 @@ type inotifyState struct {
 	sys          inotifySys
 	fd           int
 	rootDev      uint64
+	rootMagic    uint64
+	rootFSType   string
 	hooks        Hooks
 	batch        *batcher
 	openWakeCh   chan struct{}
@@ -367,10 +386,10 @@ type inotifyState struct {
 	relToWD map[string]int32
 	dirDevs map[string]uint64
 
-	partialReason string
-	lastHealth    string
-	lastReason    string
-	lastCount     int
+	partialReasons []string
+	lastHealth     string
+	lastReason     string
+	lastCount      int
 }
 
 func (s *inotifyState) absPath(rel string) string {
@@ -383,9 +402,9 @@ func (s *inotifyState) absPath(rel string) string {
 func (s *inotifyState) reportStatus() {
 	health := HealthHealthy
 	reason := ""
-	if s.partialReason != "" {
+	if len(s.partialReasons) > 0 {
 		health = HealthPartial
-		reason = s.partialReason
+		reason = strings.Join(s.partialReasons, "; ")
 	}
 	count := len(s.wdToRel)
 	if health == s.lastHealth && reason == s.lastReason && count == s.lastCount {
@@ -398,8 +417,8 @@ func (s *inotifyState) reportStatus() {
 }
 
 func (s *inotifyState) markPartial(reason string) {
-	if s.partialReason == "" {
-		s.partialReason = reason
+	if reason != "" && !slices.Contains(s.partialReasons, reason) {
+		s.partialReasons = append(s.partialReasons, reason)
 	}
 	s.reportStatus()
 }
@@ -407,7 +426,7 @@ func (s *inotifyState) markPartial(reason string) {
 // checkMounts detects mounts or remounts at the watched root or any watched
 // directory so late mounts over existing folders trigger an immediate rebuild.
 func (s *inotifyState) checkMounts() error {
-	rootDev, ok := statDev(s.resolvedRoot)
+	rootDev, ok := s.w.devOf(s.resolvedRoot)
 	if !ok {
 		s.teardown()
 		return ErrUnmounted
@@ -420,7 +439,7 @@ func (s *inotifyState) checkMounts() error {
 		if rel == "" {
 			continue
 		}
-		curDev, ok := statDev(s.absPath(rel))
+		curDev, ok := s.w.devOf(s.absPath(rel))
 		if !ok {
 			// Directory may have been deleted right before checkMounts;
 			// inotify delivers IN_IGNORED to drop it cleanly.
@@ -491,15 +510,28 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 		return nil
 	}
 	var dirDev uint64
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+	if s.w.statDev != nil {
+		if dev, ok := s.w.statDev(abs); ok {
+			dirDev = dev
+		}
+	} else if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		dirDev = uint64(st.Dev)
-		if rel != "" && dirDev != s.rootDev && s.w.AutoMode {
-			cap := s.w.probe(abs)
-			if !cap.Watchable {
-				s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
-				s.markPartial("nested non-watchable mount skipped")
-				return nil
-			}
+	}
+	if rel != "" && dirDev != s.rootDev {
+		cap := s.w.probe(abs)
+		differentFS := s.rootMagic != 0 && cap.Magic != 0 && cap.Magic != s.rootMagic
+		switch {
+		case !cap.Watchable && cap.Retryable:
+			s.w.log().Warn("skipping nested mount that could not be probed", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
+			s.markPartial("nested mount could not be probed")
+			return nil
+		case !cap.Watchable && (s.w.AutoMode || differentFS):
+			s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
+			s.markPartial("nested non-watchable mount skipped")
+			return nil
+		case differentFS:
+			s.w.log().Warn("nested mount of another filesystem type detected", "location", s.w.Location, "folder", rel, "fstype", cap.FSType, "root_fstype", s.rootFSType)
+			s.markPartial(fmt.Sprintf("nested %s mount inside %s location", cap.FSType, s.rootFSType))
 		}
 	}
 

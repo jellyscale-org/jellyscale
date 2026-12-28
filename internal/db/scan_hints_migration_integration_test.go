@@ -57,7 +57,7 @@ func TestScanHintsMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == "0065_collection_scan_hints.sql" {
+		if entry.Name() >= "0065" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
@@ -79,7 +79,18 @@ func TestScanHintsMigrationIsAdditive(t *testing.T) {
 	}
 	oldPool.Close()
 
-	migrationSource = original
+	target := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() >= "0066" {
+			continue
+		}
+		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+	}
+	migrationSource = target
 	newPool, err := Open(ctx, settings)
 	if err != nil {
 		t.Fatalf("upgrade to scan_hints schema: %v", err)

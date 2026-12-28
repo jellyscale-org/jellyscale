@@ -36,6 +36,12 @@ const (
 	HealthStandby     = "standby"
 )
 
+var allEffectiveModes = []string{
+	EffectiveInotify,
+	EffectiveScheduledOnly,
+	EffectiveNone,
+}
+
 var allHealthStates = []string{
 	HealthHealthy,
 	HealthDegraded,
@@ -107,6 +113,8 @@ type Status struct {
 	Reason        string
 	WatchCount    int
 	Retries       int64
+	MissedEvents  bool
+	MissedReason  string
 }
 
 // Hooks receives watcher lifecycle and health updates.
