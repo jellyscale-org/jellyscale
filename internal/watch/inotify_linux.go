@@ -37,6 +37,9 @@ const watchMask uint32 = unix.IN_CLOSE_WRITE |
 const (
 	eventBufSize  = 64 * 1024
 	pollTimeoutMS = 1000
+	// DefaultMountCheckInterval bounds idle lstat overhead on large trees
+	// while still detecting late mounts and remounts promptly.
+	DefaultMountCheckInterval = 10 * time.Second
 )
 
 type inotifySys interface {
@@ -74,12 +77,13 @@ type rawEvent struct {
 
 // InotifyWatcher watches a local POSIX directory tree with Linux inotify.
 type InotifyWatcher struct {
-	Location    string
-	Root        string
-	AutoMode    bool
-	FlushWindow time.Duration
-	ProbeFS     func(path string) Capability
-	Log         *slog.Logger
+	Location           string
+	Root               string
+	AutoMode           bool
+	FlushWindow        time.Duration
+	MountCheckInterval time.Duration
+	ProbeFS            func(path string) Capability
+	Log                *slog.Logger
 
 	sys inotifySys
 }
@@ -122,6 +126,13 @@ func (w *InotifyWatcher) flushEvery() time.Duration {
 		return w.FlushWindow
 	}
 	return DefaultFlushWindow
+}
+
+func (w *InotifyWatcher) mountCheckEvery() time.Duration {
+	if w.MountCheckInterval > 0 {
+		return w.MountCheckInterval
+	}
+	return DefaultMountCheckInterval
 }
 
 func statDev(abs string) (uint64, bool) {
@@ -188,6 +199,7 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		rootDev = uint64(st.Dev)
 	}
 
+	openWakeCh := make(chan struct{}, 1)
 	state := &inotifyState{
 		w:            w,
 		resolvedRoot: resolvedRoot,
@@ -199,6 +211,7 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		dirDevs:      make(map[string]uint64),
 		hooks:        hooks,
 		batch:        newBatcher(w.Location, hooks.OnOverflow),
+		openWakeCh:   openWakeCh,
 	}
 	defer func() {
 		state.teardown()
@@ -217,11 +230,26 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		defer flushWG.Done()
 		ticker := time.NewTicker(w.flushEvery())
 		defer ticker.Stop()
+		flushOpen := func() {
+			if hooks.OnOpenFiles == nil {
+				return
+			}
+			updates := state.batch.drainOpenUpdates()
+			if len(updates) == 0 {
+				return
+			}
+			if err := hooks.OnOpenFiles(flushCtx, updates); err != nil && flushCtx.Err() == nil {
+				w.log().Warn("updating open-file markers failed", "location", w.Location, "count", len(updates), "error", err)
+			}
+		}
 		for {
 			select {
 			case <-flushCtx.Done():
 				return
+			case <-openWakeCh:
+				flushOpen()
 			case <-ticker.C:
+				flushOpen()
 				hints := state.batch.drain()
 				if len(hints) == 0 {
 					continue
@@ -243,6 +271,8 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		{Fd: int32(fd), Events: unix.POLLIN},
 		{Fd: int32(pipeFDs[0]), Events: unix.POLLIN},
 	}
+	lastMountCheck := time.Now()
+	mountEvery := w.mountCheckEvery()
 
 	for ctx.Err() == nil {
 		n, err := unix.Poll(pollFDs, pollTimeoutMS)
@@ -253,8 +283,11 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 			return fmt.Errorf("polling inotify fd: %w", err)
 		}
 		if n == 0 {
-			if err := state.checkMounts(); err != nil {
-				return err
+			if time.Since(lastMountCheck) >= mountEvery {
+				lastMountCheck = time.Now()
+				if err := state.checkMounts(); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -288,8 +321,11 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 			}
 			return fmt.Errorf("reading inotify events: %w", readErr)
 		}
-		if err := state.checkMounts(); err != nil {
-			return err
+		if time.Since(lastMountCheck) >= mountEvery {
+			lastMountCheck = time.Now()
+			if err := state.checkMounts(); err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()
@@ -325,6 +361,7 @@ type inotifyState struct {
 	rootDev      uint64
 	hooks        Hooks
 	batch        *batcher
+	openWakeCh   chan struct{}
 
 	wdToRel map[int32]string
 	relToWD map[string]int32
@@ -656,6 +693,12 @@ func (s *inotifyState) handleEvent(ev rawEvent) error {
 			s.batch.addFileCreate(folder, ev.name)
 		} else {
 			s.batch.addOpenFile(folder, ev.name)
+			if s.openWakeCh != nil {
+				select {
+				case s.openWakeCh <- struct{}{}:
+				default:
+				}
+			}
 		}
 	case ev.mask&(unix.IN_MOVED_FROM|unix.IN_DELETE) != 0:
 		s.batch.removeFilePending(folder, ev.name)

@@ -50,6 +50,7 @@ type Manager struct {
 	Locations      []Location
 	Locks          *db.SessionLocks
 	Emit           func(ctx context.Context, hints []Hint) error
+	OnOpenFiles    func(ctx context.Context, hints []Hint) error
 	OnReconcile    func(ctx context.Context, location string, reason string) error
 	ScheduledScans bool
 	Log            *slog.Logger
@@ -421,6 +422,7 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 				st.overflows.Add(1)
 				m.log().Warn("inotify event queue overflowed; rebuilding watch tree", "location", loc.Name, "fallback", m.fallbackPhrase())
 			},
+			OnOpenFiles: m.OnOpenFiles,
 		}
 
 		done := make(chan error, 1)

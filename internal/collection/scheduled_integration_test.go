@@ -175,7 +175,7 @@ func TestScheduledScanPicksUpNewFilmOnS3(t *testing.T) {
 func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
-	deploy.setConfig("scan.interval = 2s")
+	deploy.setConfig("scan.interval = 30s")
 	deploy.migrate()
 
 	first := deploy.worker()
@@ -185,8 +185,11 @@ func TestMultipleWorkersProduceOneScheduledScanPerInterval(t *testing.T) {
 	servertest.WaitUntil(t, "first scheduled scan to finish", func() bool {
 		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'") >= 1
 	})
-	if running := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'running'"); running > 1 {
+	if running := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'running'"); running != 0 {
 		t.Errorf("got %d concurrent running scheduled scans", running)
+	}
+	if finished := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'"); finished != 1 {
+		t.Errorf("got %d finished scheduled scans for one interval, want 1", finished)
 	}
 	// Check across scanners racing directly on the advisory lock.
 	conn := deploy.openConn(t)

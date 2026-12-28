@@ -128,6 +128,15 @@ func startWatchRig(t *testing.T, interval time.Duration, withReader bool, precre
 			}
 			return collection.AddHints(emitCtx, pool, converted)
 		},
+		OnOpenFiles: func(openCtx context.Context, hints []watch.Hint) error {
+			var firstErr error
+			for _, h := range hints {
+				if err := collection.MarkOpenFiles(openCtx, pool, h.Location, h.Folder, h.OpenFiles); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+			return firstErr
+		},
 		OnReconcile: func(reconcileCtx context.Context, location, _ string) error {
 			return collection.AddHint(reconcileCtx, pool, collection.Hint{
 				Location: location,
@@ -440,7 +449,9 @@ func TestEndToEndImportPatternsAndLatencies(t *testing.T) {
 
 func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
 	dirA := "Shows/Harbor Mist (2024)/Season 01"
-	rig := startWatchRig(t, 15*time.Minute, false, dirA)
+	retryDir := "Shows/Slate Mist (2024)/Season 01"
+	revDir := "Shows/Frost Cove (2025)/Season 01"
+	rig := startWatchRig(t, 15*time.Minute, false, dirA, retryDir, revDir)
 	ctx := context.Background()
 
 	// (a) Open 1-link video + sibling subtitle closes -> video NOT listed until closed.
@@ -524,6 +535,75 @@ func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
 	}
 	waitForCondition(t, 15*time.Second, "open video in new folder discovered after close", func() bool {
 		present, fin := sourcePresent(ctx, rig.pool, openFilmKey)
+		return present && fin == "targeted"
+	})
+
+	// (2A) Open video E01 + hard-linked sibling E02 (stability retry) -> E01
+	// stays unlisted across the sibling's requeue while E02 commits cleanly.
+	openRetryKey := retryDir + "/Slate Mist - S01E01.mkv"
+	openRetryFile, err := os.Create(filepath.Join(rig.root, openRetryKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRetryFile.Write(nonBlankBytes(71, 4096)); err != nil {
+		_ = openRetryFile.Close()
+		t.Fatal(err)
+	}
+	hardLinkKey := retryDir + "/Slate Mist - S01E02.mkv"
+	makeHardLink(t, rig.root, rig.staging, filepath.Join(rig.root, hardLinkKey), nonBlankBytes(72, 4096))
+	waitForCondition(t, 20*time.Second, "hard-linked sibling E02 discovered", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, hardLinkKey)
+		return present && fin == "targeted"
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, openRetryKey); present {
+		_ = openRetryFile.Close()
+		t.Fatal("open video E01 was listed after hard-linked sibling stability retry")
+	}
+	if err := openRetryFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "open video E01 discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, openRetryKey)
+		return present && fin == "targeted"
+	})
+
+	// (2B) Reverse order: close sibling first, wait past 500ms flush (before
+	// 1.5s settle inspection runs), then open a new growing 1-link video ->
+	// the newly opened video is NOT listed until closed.
+	closedFirstKey := revDir + "/Frost Cove - S01E01.mkv"
+	if err := os.WriteFile(filepath.Join(rig.root, closedFirstKey), nonBlankBytes(73, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the folder hint row exists in scan_hints (flushed, not yet inspected).
+	waitForCondition(t, 5*time.Second, "sibling hint flushed to scan_hints", func() bool {
+		var exists bool
+		err := rig.pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM scan_hints WHERE location = 'films' AND folder = $1 AND kind = 'folder'
+		)`, revDir).Scan(&exists)
+		return err == nil && exists
+	})
+	lateOpenKey := revDir + "/Frost Cove - S01E02.mkv"
+	lateOpenFile, err := os.Create(filepath.Join(rig.root, lateOpenKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lateOpenFile.Write(nonBlankBytes(74, 4096)); err != nil {
+		_ = lateOpenFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "closed-first sibling E01 discovered", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, closedFirstKey)
+		return present && fin == "targeted"
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, lateOpenKey); present {
+		_ = lateOpenFile.Close()
+		t.Fatal("late-opened growing video E02 was listed when earlier sibling hint ran")
+	}
+	if err := lateOpenFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "late-opened video E02 discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, lateOpenKey)
 		return present && fin == "targeted"
 	})
 }

@@ -369,6 +369,12 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	// re-checked and excluded on later passes.
 	passed := map[string]observedFile{}
 	nextPending := map[string]observedFile{}
+	openKept := map[string]observedFile{}
+	for key, prev := range h.observed {
+		if prev.Open && now.Sub(prev.SeenAt) < openFileExpiry {
+			openKept[key] = prev
+		}
+	}
 	var maxPendingAttempts int
 	var minWaitRemaining time.Duration
 	unstableKeys := map[string]bool{}
@@ -631,6 +637,9 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 				saved = map[string]observedFile{}
 			}
 			maps.Copy(saved, nextPending)
+			// Preserve unexpired open-file markers across sibling retries so a
+			// hard-linked or transiently failing sibling never exposes an open video.
+			maps.Copy(saved, openKept)
 			return requeueHintPending(ctx, tx, h, saved, backoff, attempts)
 		}
 		return deleteHintTx(ctx, tx, h)

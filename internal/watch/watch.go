@@ -110,8 +110,9 @@ type Status struct {
 
 // Hooks receives watcher lifecycle and health updates.
 type Hooks struct {
-	OnStatus   func(health, reason string, watchCount int)
-	OnOverflow func()
+	OnStatus    func(health, reason string, watchCount int)
+	OnOverflow  func()
+	OnOpenFiles func(ctx context.Context, hints []Hint) error
 }
 
 // Watcher monitors one location's root directory until ctx ends.
@@ -175,6 +176,7 @@ type batcher struct {
 	dirty         map[string]bool // true when explicit stability=true was requested for the folder itself
 	pendingCreate map[string]map[string]struct{}
 	openFiles     map[string]map[string]struct{} // open 1-link basenames per folder until close/delete/move
+	openDirty     map[string]struct{}            // folders whose openFiles changed since last open-only flush
 }
 
 func newBatcher(location string, onOverflow func()) *batcher {
@@ -184,6 +186,7 @@ func newBatcher(location string, onOverflow func()) *batcher {
 		dirty:         make(map[string]bool),
 		pendingCreate: make(map[string]map[string]struct{}),
 		openFiles:     make(map[string]map[string]struct{}),
+		openDirty:     make(map[string]struct{}),
 	}
 }
 
@@ -192,6 +195,7 @@ func (b *batcher) checkCapLocked() bool {
 		clear(b.dirty)
 		clear(b.pendingCreate)
 		clear(b.openFiles)
+		clear(b.openDirty)
 		return true
 	}
 	return false
@@ -203,6 +207,7 @@ func (b *batcher) addOpenFile(folder, name string) {
 		b.openFiles[folder] = make(map[string]struct{})
 	}
 	b.openFiles[folder][name] = struct{}{}
+	b.openDirty[folder] = struct{}{}
 	b.mu.Unlock()
 }
 
@@ -212,6 +217,7 @@ func (b *batcher) removeOpenFileLocked(folder, name string) {
 		if len(set) == 0 {
 			delete(b.openFiles, folder)
 		}
+		b.openDirty[folder] = struct{}{}
 	}
 }
 
@@ -220,6 +226,7 @@ func (b *batcher) removeOpenSubtree(prefix string) {
 	for folder := range b.openFiles {
 		if folder == prefix || (prefix != "" && strings.HasPrefix(folder, prefix+"/")) {
 			delete(b.openFiles, folder)
+			delete(b.openDirty, folder)
 		}
 	}
 	b.mu.Unlock()
@@ -321,6 +328,39 @@ func (b *batcher) drain() []Hint {
 		return strings.Compare(a.Folder, b.Folder)
 	})
 	return hints
+}
+
+// drainOpenUpdates returns open-file snapshots for folders whose open set
+// changed without waiting for a full folder hint, so already-queued hints learn
+// about newly opened 1-link files before inspection runs.
+func (b *batcher) drainOpenUpdates() []Hint {
+	b.mu.Lock()
+	if len(b.openDirty) == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	updates := make([]Hint, 0, len(b.openDirty))
+	for folder := range b.openDirty {
+		if _, isDirty := b.dirty[folder]; isDirty {
+			continue
+		}
+		openList := make([]string, 0, len(b.openFiles[folder]))
+		for name := range b.openFiles[folder] {
+			openList = append(openList, name)
+		}
+		slices.Sort(openList)
+		updates = append(updates, Hint{
+			Location:  b.location,
+			Folder:    folder,
+			OpenFiles: openList,
+		})
+	}
+	clear(b.openDirty)
+	b.mu.Unlock()
+	slices.SortFunc(updates, func(a, b Hint) int {
+		return strings.Compare(a.Folder, b.Folder)
+	})
+	return updates
 }
 
 // restore merges failed hints back so a transient database error never drops

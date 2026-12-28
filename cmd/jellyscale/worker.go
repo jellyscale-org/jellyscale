@@ -127,6 +127,15 @@ func runWorker(args []string) {
 			}
 			return collection.AddHints(emitCtx, pool, converted)
 		},
+		OnOpenFiles: func(openCtx context.Context, hints []watch.Hint) error {
+			var firstErr error
+			for _, h := range hints {
+				if err := collection.MarkOpenFiles(openCtx, pool, h.Location, h.Folder, h.OpenFiles); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+			return firstErr
+		},
 		OnReconcile: func(reconcileCtx context.Context, location, reason string) error {
 			slog.Info("queueing catch-up reconcile hint", "location", location, "reason", reason)
 			return collection.AddHint(reconcileCtx, pool, collection.Hint{

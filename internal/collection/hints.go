@@ -120,6 +120,45 @@ func normalizeHintFolder(folder string) (string, bool) {
 	return cleaned, true
 }
 
+// MarkOpenFiles updates open-file markers on an existing folder hint without
+// creating a new hint row (preserving zero hints for solo open copies) and
+// bumps last_seen_at so an in-flight targeted inspection supersedes cleanly
+// instead of committing a newly opened file.
+func MarkOpenFiles(ctx context.Context, pool *pgxpool.Pool, location, folder string, openFiles []string) error {
+	if pool == nil || location == "" || !utf8.ValidString(location) || len(location) > maxHintFolderBytes {
+		return nil
+	}
+	normFolder, ok := normalizeHintFolder(folder)
+	if !ok || len(normFolder) > maxHintFolderBytes {
+		return nil
+	}
+	var dbNow time.Time
+	if err := pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbNow); err != nil {
+		return err
+	}
+	openMap := make(map[string]observedFile, len(openFiles))
+	for _, name := range openFiles {
+		if name == "" {
+			continue
+		}
+		openMap[path.Join(normFolder, name)] = observedFile{Open: true, SeenAt: dbNow}
+	}
+	encoded, err := json.Marshal(openMap)
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx, `UPDATE scan_hints
+		SET observed = COALESCE((
+			SELECT jsonb_object_agg(k, v)
+			FROM jsonb_each(COALESCE(observed, '{}'::jsonb)) AS e(k, v)
+			WHERE COALESCE((v->>'open')::boolean, false) = false
+		), '{}'::jsonb) || $3::jsonb,
+		last_seen_at = GREATEST(last_seen_at, $4)
+		WHERE location = $1 AND folder = $2 AND kind = 'folder'`,
+		location, normFolder, encoded, dbNow)
+	return err
+}
+
 // AddHint durably enqueues one discovery hint and sends a best-effort wakeup
 // notification after commit.
 func AddHint(ctx context.Context, pool *pgxpool.Pool, hint Hint) error {
