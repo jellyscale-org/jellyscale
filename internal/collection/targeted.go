@@ -22,6 +22,10 @@ import (
 // so neither interleaves with the other's catalogue writes.
 const scanSerializeLock int64 = 730302
 
+// maxTransientHoldAttempts bounds how many retries a transient read fault on a
+// sibling file holds back creating a brand-new film or show title.
+const maxTransientHoldAttempts = 3
+
 var (
 	errScanRunning    = errors.New("a full scan is running")
 	errHintSuperseded = errors.New("hint was superseded or deleted before commit")
@@ -1025,13 +1029,11 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 			continue
 		}
 
-		// If any file in this pass hit a transient read/stat fault, do not
-		// create new film or show titles because the unreadable file may be a
-		// moved or renamed title in the same folder.
-		if transientErr {
-			logDeferred(file.Location, file.Key, "another file in this folder hit a transient read error")
-			continue
-		}
+		// If any file in this pass hit a transient read/stat fault, hold back
+		// only files that would create a brand-new film or show title, bounded
+		// to maxTransientHoldAttempts retries so a permanently unreadable
+		// sibling never blocks discovery forever.
+		holdNewTitles := transientErr && h.attempts < maxTransientHoldAttempts
 
 		// If the file's folder or show holds a moved/renamed file, defer new
 		// title creation so rename + new import never creates a duplicate title.
@@ -1044,7 +1046,7 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 			continue
 		}
 
-		owner := known.resolveNewTargeted(file, missingOnDisk)
+		owner := known.resolveNewTargeted(file, missingOnDisk, holdNewTitles)
 		if owner == nil {
 			continue
 		}
@@ -1188,7 +1190,7 @@ func (known *catalogue) canReplaceInPlace(r *row, file *foundFile) bool {
 	return true
 }
 
-func (known *catalogue) resolveNewTargeted(file *foundFile, missingOnDisk map[string]bool) *title {
+func (known *catalogue) resolveNewTargeted(file *foundFile, missingOnDisk map[string]bool, holdNewTitles bool) *title {
 	read := file.read
 	if read.Kind == kindFilm && (len(read.ConflictTMDB) > 0 || len(read.ConflictIMDb) > 0) {
 		logDeferred(file.Location, file.Key, "conflicting identifiers between folder and file")
@@ -1241,12 +1243,12 @@ func (known *catalogue) resolveNewTargeted(file *foundFile, missingOnDisk map[st
 	}
 
 	if read.Kind == kindFilm {
-		return known.resolveNewFilmTargeted(file)
+		return known.resolveNewFilmTargeted(file, holdNewTitles)
 	}
-	return known.resolveNewEpisodeTargeted(file)
+	return known.resolveNewEpisodeTargeted(file, holdNewTitles)
 }
 
-func (known *catalogue) resolveNewFilmTargeted(file *foundFile) *title {
+func (known *catalogue) resolveNewFilmTargeted(file *foundFile, holdNewTitles bool) *title {
 	read := file.read
 	readKey := read.key()
 
@@ -1293,6 +1295,11 @@ func (known *catalogue) resolveNewFilmTargeted(file *foundFile) *title {
 		}
 	}
 
+	if holdNewTitles {
+		logDeferred(file.Location, file.Key, "another file in this folder hit a transient read error")
+		return nil
+	}
+
 	var linkedTo string
 	if read.Label != "" {
 		for _, base := range known.index.find(nameKey(kindFilm, read.Name, read.Year, "")) {
@@ -1308,7 +1315,7 @@ func (known *catalogue) resolveNewFilmTargeted(file *foundFile) *title {
 	})
 }
 
-func (known *catalogue) resolveNewEpisodeTargeted(file *foundFile) *title {
+func (known *catalogue) resolveNewEpisodeTargeted(file *foundFile, holdNewTitles bool) *title {
 	read := file.read
 
 	show := known.showForFolder(file.Location, file.Key, read.Show)
@@ -1349,6 +1356,10 @@ func (known *catalogue) resolveNewEpisodeTargeted(file *foundFile) *title {
 		if len(fitting) == 1 {
 			show = fitting[0]
 		} else {
+			if holdNewTitles {
+				logDeferred(file.Location, file.Key, "another file in this folder hit a transient read error")
+				return nil
+			}
 			show = known.newTitle(titleData{
 				Kind: kindShow, Name: read.Show.Name, Year: read.Show.Year,
 				NameKey: showKey(read.Show.Name, read.Show.Year),

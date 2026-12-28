@@ -175,6 +175,28 @@ func TestTargetedStaleHintWorkerAbortsWithoutWriting(t *testing.T) {
 	}
 }
 
+// Verifies idle workers with an empty scan_hints queue do not call Disagree.
+func TestTargetedIdleQueueSkipsDisagreeCheck(t *testing.T) {
+	d := servertest.NewDatabase(t)
+	pool := openWhiteboxPool(t, d)
+	disagreeCalls := 0
+	scanner := &Scanner{
+		Pool:   pool,
+		Worker: "worker-idle",
+		Out:    io.Discard,
+		Disagree: func(context.Context, pgx.Tx) (bool, error) {
+			disagreeCalls++
+			return true, nil
+		},
+	}
+	if _, _, err := scanner.runHints(context.Background()); err != nil {
+		t.Fatalf("runHints failed: %v", err)
+	}
+	if disagreeCalls != 0 {
+		t.Fatalf("idle queue called Disagree %d times, want 0", disagreeCalls)
+	}
+}
+
 type byteReadCloser struct {
 	data []byte
 	pos  int

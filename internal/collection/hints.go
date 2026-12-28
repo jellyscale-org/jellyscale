@@ -193,8 +193,8 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 		// Preserve needs_stability with OR so a sibling close event never clears
 		// stability checking for a still-copying file before its first
 		// observation. Keep observed so per-file pending checks also survive,
-		// and reset settle_after to excluded.settle_after without clamping into
-		// the past via first_seen_at + 30s.
+		// cap settle_after at first_seen_at + maxHintSettle on close events,
+		// and do not reset attempts when the hint is in error backoff.
 		_, err := tx.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind, needs_stability, first_seen_at, last_seen_at, settle_after)
 			SELECT loc, fld, knd, stab, clock_timestamp(), clock_timestamp(), clock_timestamp() + make_interval(secs => $5)
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::bool[]) AS incoming(loc, fld, knd, stab)
@@ -204,13 +204,14 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 					ELSE scan_hints.needs_stability OR excluded.needs_stability
 				END,
 				attempts = CASE
-					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability THEN 0
+					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability AND scan_hints.observed IS NOT NULL THEN 0
 					ELSE scan_hints.attempts
 				END,
 				last_seen_at = GREATEST(scan_hints.last_seen_at, excluded.last_seen_at),
 				settle_after = CASE
 					WHEN scan_hints.kind = 'reconcile' THEN LEAST(scan_hints.settle_after, excluded.settle_after)
-					WHEN scan_hints.needs_stability AND NOT excluded.needs_stability THEN excluded.settle_after
+					WHEN scan_hints.needs_stability AND NOT excluded.needs_stability AND scan_hints.observed IS NOT NULL THEN
+						LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $6))
 					WHEN scan_hints.attempts > 0 THEN GREATEST(scan_hints.settle_after, excluded.settle_after)
 					ELSE LEAST(GREATEST(scan_hints.settle_after, excluded.settle_after), scan_hints.first_seen_at + make_interval(secs => $6))
 				END`,

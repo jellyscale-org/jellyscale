@@ -358,8 +358,18 @@ drained:
 	}
 	settleNow(t, pool, "films", "Films/Amber Compass (2022)")
 
+	// Wait for both ReadNotify and hint deletion before cancelling the scanner
+	// so cancellation cannot race ahead of Notify(ReadNotify).
+	readNotified := false
 	runScannerUntil(t, scanner, func() bool {
-		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints") == 0
+		if !readNotified {
+			select {
+			case <-readCh:
+				readNotified = true
+			default:
+			}
+		}
+		return readNotified && servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_hints") == 0
 	})
 
 	// No duplicate title; same item_id, unchecked copy, updated identity, history kept.
@@ -392,13 +402,6 @@ drained:
 	}
 	if positionMS != 420000 {
 		t.Fatalf("watch history position_ms = %d, want 420000", positionMS)
-	}
-	// Verify Reader wakeup arrived on jellyscale_collection.
-	select {
-	case <-readCh:
-	case <-time.After(3 * time.Second):
-		// Polling covers missed notifications, but here the hub was active.
-		t.Fatal("expected ReadNotify on jellyscale_collection after replacement")
 	}
 	cancel()
 	<-hubDone
@@ -1462,5 +1465,95 @@ func TestTargetedTransientReadErrorBlocksNewTitlesAndSiblingSeasonFailsClosed(t 
 	})
 	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM items WHERE kind = 'show'"); n != 1 {
 		t.Fatalf("transient sibling-season list error failed open and created duplicate show: got %d shows, want 1", n)
+	}
+
+	// 3. A permanently unreadable sibling beside a new episode of an existing
+	// show must NOT block adding that new episode.
+	cs.listHook = nil
+	cs.statHook = func(key string) (store.Object, error, bool) {
+		if key == "Shows/Stone Gate/Season 01/Stone Gate S01E02.mkv" {
+			return store.Object{}, store.ErrRefused, true
+		}
+		return store.Object{}, nil, false
+	}
+	deploy.put("films", "Shows/Stone Gate/Season 01/Stone Gate S01E02.mkv", nonBlankBytes(65, 4096))
+	deploy.put("films", "Shows/Stone Gate/Season 01/Stone Gate S01E03.mkv", nonBlankBytes(66, 4096))
+	if err := collection.AddHint(context.Background(), pool, collection.Hint{
+		Location: "films", Folder: "Shows/Stone Gate/Season 01",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settleNow(t, pool, "films", "Shows/Stone Gate/Season 01")
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE store_key = 'Shows/Stone Gate/Season 01/Stone Gate S01E03.mkv'") == 1
+	})
+}
+
+func TestTargetedAddHintsBatchORAndPacedLargeBatchDrains(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.migrate()
+	scanner, pool, _ := openCountingScanner(t, deploy, time.Hour)
+
+	// AddHints batch with both create and close for one folder must OR needs_stability.
+	if err := collection.AddHints(context.Background(), pool, []collection.Hint{
+		{Location: "films", Folder: "Films/BatchOR", NeedsStability: false},
+		{Location: "films", Folder: "Films/BatchOR", NeedsStability: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stab bool
+	if err := pool.QueryRow(context.Background(), "SELECT needs_stability FROM scan_hints WHERE location = 'films' AND folder = 'Films/BatchOR'").Scan(&stab); err != nil {
+		t.Fatal(err)
+	}
+	if !stab {
+		t.Fatal("AddHints batch did not OR needs_stability")
+	}
+
+	// Close events after a create must not push settle_after past first_seen_at + 30s.
+	var firstSeen time.Time
+	if err := pool.QueryRow(context.Background(), "SELECT first_seen_at FROM scan_hints WHERE location = 'films' AND folder = 'Films/BatchOR'").Scan(&firstSeen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(),
+		"UPDATE scan_hints SET first_seen_at = clock_timestamp() - interval '35 seconds', observed = '{}'::jsonb WHERE location = 'films' AND folder = 'Films/BatchOR'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := collection.AddHint(context.Background(), pool, collection.Hint{
+		Location: "films", Folder: "Films/BatchOR", NeedsStability: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var agedFirst, cappedSettle time.Time
+	if err := pool.QueryRow(context.Background(), "SELECT first_seen_at, settle_after FROM scan_hints WHERE location = 'films' AND folder = 'Films/BatchOR'").Scan(&agedFirst, &cappedSettle); err != nil {
+		t.Fatal(err)
+	}
+	if cappedSettle.After(agedFirst.Add(30*time.Second + time.Millisecond)) {
+		t.Fatalf("close event escaped maxHintSettle cap: settle_after=%v > first_seen_at+30s=%v", cappedSettle, agedFirst.Add(30*time.Second))
+	}
+
+	// >100 due folder hints while catch-up scan is paced must still drain cleanly.
+	if _, err := pool.Exec(context.Background(), "DELETE FROM scan_hints"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO scans (trigger, state, started_at, ended_at, cause, changed)
+		 VALUES ('scheduled', 'stopped', clock_timestamp() - interval '2 seconds', clock_timestamp() - interval '1 second', 'failed', false)`); err != nil {
+		t.Fatal(err)
+	}
+	deploy.put("films", "Films/Paced_000/Paced_000 (2024).mkv", nonBlankBytes(71, 4096))
+	var batch []collection.Hint
+	for i := range 105 {
+		batch = append(batch, collection.Hint{Location: "films", Folder: fmt.Sprintf("Films/Paced_%03d", i)})
+	}
+	if err := collection.AddHints(context.Background(), pool, batch); err != nil {
+		t.Fatal(err)
+	}
+	settleAllNow(t, pool)
+	runScannerUntil(t, scanner, func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM media_sources WHERE store_key = 'Films/Paced_000/Paced_000 (2024).mkv'") == 1
+	})
+	if n := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scans"); n != 1 {
+		t.Fatalf("paced large batch queued extra full scan: got %d scan rows, want 1", n)
 	}
 }
