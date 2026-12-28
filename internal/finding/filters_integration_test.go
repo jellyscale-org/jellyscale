@@ -640,76 +640,168 @@ func TestShowLibraryFiltersFacetsAndLetters(t *testing.T) {
 	}
 }
 
-func TestNonASCIIGenreFiltersAndFacetsOnCLocalePostgres(t *testing.T) {
-	db := servertest.NewDatabase(t)
-	servertest.DropDatabase(t, db.Name)
-	servertest.RunSQL(t, "postgres", "CREATE DATABASE "+servertest.Quote(db.Name)+" OWNER "+servertest.Quote(db.User)+
-		" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'")
-	host, port := servertest.PostgresAddress(t)
-	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable", db.User, db.Password, host, port, db.Name)
-	ctx := context.Background()
-	pool, err := dbtest.OpenDSN(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open C-locale pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-
-	// Confirm the database's default lower() leaves Cyrillic capitals unchanged so
-	// this test would fail without pg_unicode_fast folding.
-	var unchanged bool
-	if err := pool.QueryRow(ctx, `SELECT lower('Драма') = 'Драма'`).Scan(&unchanged); err != nil {
-		t.Fatal(err)
-	}
-	if !unchanged {
-		t.Fatal("database lower() folded Cyrillic under C locale, so this test could not catch the bug")
-	}
-
-	insertFilm := func(name string, ord int64, genre string) {
+func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
+	openDB := func(t *testing.T, cLocale bool) string {
 		t.Helper()
-		var id string
-		if err := pool.QueryRow(ctx,
-			`INSERT INTO items (id, kind, name, year, sort_name, sort_group, name_key, added_order, created)
-			VALUES (gen_random_uuid(), 'film', $1, 2021, $2, 'A', $1, $3, $3) RETURNING id::text`,
-			name, name, ord).Scan(&id); err != nil {
-			t.Fatal(err)
+		db := servertest.NewDatabase(t)
+		if cLocale {
+			servertest.DropDatabase(t, db.Name)
+			servertest.RunSQL(t, "postgres", "CREATE DATABASE "+servertest.Quote(db.Name)+" OWNER "+servertest.Quote(db.User)+
+				" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'")
 		}
-		facts, _ := json.Marshal(map[string]any{"genres": []string{genre}})
-		if _, err := pool.Exec(ctx,
-			`INSERT INTO title_enrichment (item_id, provider, facts) VALUES ($1::uuid, 'tmdb', $2::jsonb)`,
-			id, string(facts)); err != nil {
-			t.Fatal(err)
-		}
+		host, port := servertest.PostgresAddress(t)
+		return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable", db.User, db.Password, host, port, db.Name)
 	}
-	insertFilm("alpha", 1, "Драма")
-	insertFilm("beta", 2, "драма")
 
-	facets, err := finding.ListFacets(ctx, pool, finding.Viewer{}, finding.Films)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(facets.Genres, []string{"Драма"}) {
-		t.Fatalf("facets.Genres = %v, want single deduplicated [Драма]", facets.Genres)
-	}
-	for _, queryGenre := range []string{"Драма", "драма"} {
-		page, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
-			Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
+	for _, tc := range []struct {
+		name    string
+		cLocale bool
+	}{
+		{name: "C locale UTF8", cLocale: true},
+		{name: "default UTF8", cLocale: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool, err := dbtest.OpenDSN(ctx, openDB(t, tc.cLocale))
+			if err != nil {
+				t.Fatalf("open pool: %v", err)
+			}
+			t.Cleanup(pool.Close)
+
+			if tc.cLocale {
+				// Confirm the database's default lower() leaves Cyrillic capitals unchanged so
+				// this test would fail without pg_unicode_fast folding.
+				var unchanged bool
+				if err := pool.QueryRow(ctx, `SELECT lower('Драма') = 'Драма'`).Scan(&unchanged); err != nil {
+					t.Fatal(err)
+				}
+				if !unchanged {
+					t.Fatal("database lower() folded Cyrillic under C locale, so this test could not catch the bug")
+				}
+			}
+
+			insertFilm := func(name string, ord int64, genre string) {
+				t.Helper()
+				var id string
+				if err := pool.QueryRow(ctx,
+					`INSERT INTO items (id, kind, name, year, sort_name, sort_group, name_key, added_order, created)
+					VALUES (gen_random_uuid(), 'film', $1, 2021, $2, $3, $1, $4, $4) RETURNING id::text`,
+					name, name, strings.ToUpper(name[:1]), ord).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				facts, _ := json.Marshal(map[string]any{"genres": []string{genre}})
+				if _, err := pool.Exec(ctx,
+					`INSERT INTO title_enrichment (item_id, provider, facts) VALUES ($1::uuid, 'tmdb', $2::jsonb)`,
+					id, string(facts)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insertFilm("alpha", 1, "Драма")
+			insertFilm("beta", 2, "драма")
+			insertFilm("gamma", 3, "İstanbul")
+			insertFilm("delta", 4, "i\u0307stanbul")
+			insertFilm("epsilon", 5, "ΟΔΟΣ")
+			insertFilm("zeta", 6, "οδος")
+
+			facets, err := finding.ListFacets(ctx, pool, finding.Viewer{}, finding.Films)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Under UTF-8 byte order (COLLATE "C"), ASCII 'i' (0x69) precedes 'İ'
+			// (0xC4 0xB0), while Greek 'Ο' (0xCE 0x9F) and Cyrillic 'Д' (0xD0 0x94)
+			// precede their lowercase forms.
+			wantFacets := []string{"i\u0307stanbul", "ΟΔΟΣ", "Драма"}
+			if !slices.Equal(facets.Genres, wantFacets) {
+				t.Fatalf("facets.Genres = %v, want deduplicated %v", facets.Genres, wantFacets)
+			}
+
+			// Every canonical facet returned by the filters route and its alternate
+			// case form must match the same pair of films, return the same letter
+			// jumps, and share a cursor filter hash.
+			groups := []struct {
+				facet       string
+				alt         string
+				wantNames   []string
+				wantLetters []string
+				nonMatch    string
+			}{
+				{facet: "Драма", alt: "драма", wantNames: []string{"alpha", "beta"}, wantLetters: []string{"A", "B"}},
+				{facet: "i\u0307stanbul", alt: "İstanbul", wantNames: []string{"delta", "gamma"}, wantLetters: []string{"D", "G"}, nonMatch: "istanbul"},
+				{facet: "ΟΔΟΣ", alt: "οδος", wantNames: []string{"epsilon", "zeta"}, wantLetters: []string{"E", "Z"}, nonMatch: "οδοσ"},
+			}
+			for _, g := range groups {
+				var firstPageCursor string
+				for i, queryGenre := range []string{g.facet, g.alt} {
+					page, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+						Sort: "name", Order: "asc", Limit: 1, Filters: finding.Filters{Genres: []string{queryGenre}},
+					})
+					if err != nil {
+						t.Fatalf("List(genre=%q, limit=1): %v", queryGenre, err)
+					}
+					if i == 0 {
+						firstPageCursor = page.Next
+					}
+					if firstPageCursor == "" {
+						t.Fatalf("List(genre=%q, limit=1) returned empty cursor", queryGenre)
+					}
+					fullPage, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+						Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
+					})
+					if err != nil {
+						t.Fatalf("List(genre=%q): %v", queryGenre, err)
+					}
+					var got []string
+					for _, entry := range fullPage.Entries {
+						got = append(got, entry.Name)
+					}
+					if !slices.Equal(got, g.wantNames) {
+						t.Errorf("List(genre=%q) = %v, want %v", queryGenre, got, g.wantNames)
+					}
+					// Cursor from facet spelling must remain valid for the equivalent spelling.
+					secondPage, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+						Sort: "name", Order: "asc", From: firstPageCursor, Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
+					})
+					if err != nil {
+						t.Fatalf("List(genre=%q, from=cursor): %v", queryGenre, err)
+					}
+					if len(secondPage.Entries) != 1 || secondPage.Entries[0].Name != g.wantNames[1] {
+						t.Errorf("List(genre=%q, from=cursor) = %+v, want [%s]", queryGenre, secondPage.Entries, g.wantNames[1])
+					}
+					letters, err := finding.Letters(ctx, pool, finding.Viewer{}, finding.Films, "asc", finding.Filters{Genres: []string{queryGenre}})
+					if err != nil {
+						t.Fatalf("Letters(genre=%q): %v", queryGenre, err)
+					}
+					var gotLetters []string
+					for _, l := range letters {
+						gotLetters = append(gotLetters, l.Letter)
+					}
+					if !slices.Equal(gotLetters, g.wantLetters) {
+						t.Errorf("Letters(genre=%q) = %v, want %v", queryGenre, gotLetters, g.wantLetters)
+					}
+					if len(letters) == 2 {
+						jumped, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+							Sort: "name", Order: "asc", From: letters[1].From, Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
+						})
+						if err != nil {
+							t.Fatalf("List jump(genre=%q): %v", queryGenre, err)
+						}
+						if len(jumped.Entries) != 1 || jumped.Entries[0].Name != g.wantNames[1] {
+							t.Errorf("List jump(genre=%q) = %+v, want [%s]", queryGenre, jumped.Entries, g.wantNames[1])
+						}
+					}
+				}
+				if g.nonMatch != "" {
+					miss, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+						Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{Genres: []string{g.nonMatch}},
+					})
+					if err != nil {
+						t.Fatalf("List(genre=%q): %v", g.nonMatch, err)
+					}
+					if len(miss.Entries) != 0 {
+						t.Errorf("List(genre=%q) matched %+v, want none", g.nonMatch, miss.Entries)
+					}
+				}
+			}
 		})
-		if err != nil {
-			t.Fatalf("List(genre=%q): %v", queryGenre, err)
-		}
-		var got []string
-		for _, entry := range page.Entries {
-			got = append(got, entry.Name)
-		}
-		if !slices.Equal(got, []string{"alpha", "beta"}) {
-			t.Errorf("List(genre=%q) = %v, want [alpha beta]", queryGenre, got)
-		}
-		letters, err := finding.Letters(ctx, pool, finding.Viewer{}, finding.Films, "asc", finding.Filters{Genres: []string{queryGenre}})
-		if err != nil {
-			t.Fatalf("Letters(genre=%q): %v", queryGenre, err)
-		}
-		if len(letters) != 1 || letters[0].Letter != "A" {
-			t.Errorf("Letters(genre=%q) = %+v, want [A]", queryGenre, letters)
-		}
 	}
 }
