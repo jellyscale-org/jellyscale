@@ -108,7 +108,12 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 		}
 		ids = append(ids, id)
 		times = append(times, firstSeen)
-		if lossAt, ok := known.pendingLossKept[id]; ok && len(known.presentRows(known.rowsOf[id])) == 0 {
+		lossAt, ok := known.pendingLossKept[id]
+		if !ok {
+			// A wait recorded by another rule keeps the date already stamped.
+			lossAt, ok = known.pendingLossSince[id]
+		}
+		if ok && len(known.presentRows(known.rowsOf[id])) == 0 {
 			t := lossAt
 			lossTimes = append(lossTimes, &t)
 		} else {

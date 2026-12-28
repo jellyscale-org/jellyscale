@@ -1166,7 +1166,7 @@ func TestLossStartDateNotStampedWithPresentFileAndClearedOnReturn(t *testing.T) 
 				deploy.disk("films")
 				const origKey = "Alpha Harbor (2001) {tmdb-111}.mkv"
 				const awayKey = "Beta Harbor (2002) {tmdb-222}.mkv"
-				const backKey = "Alpha Harbor (2001) {tmdb-111} Restored.mkv"
+				const backKey = "Delta Shore (1999) {tmdb-111}.mkv"
 				const siblingKey = "Alpha Harbor (2001) - 720p.mkv"
 				deploy.put("films", origKey, content("back-loss-1", 2048))
 				deploy.migrate()
@@ -1218,4 +1218,61 @@ func TestLossStartDateNotStampedWithPresentFileAndClearedOnReturn(t *testing.T) 
 			})
 		}
 	})
+}
+
+func TestDeferredReplacementJoinsWhenSetAsideFileDeletedWithinGrace(t *testing.T) {
+	for _, settleBy := range []string{"scheduled", "request"} {
+		t.Run(settleBy, func(t *testing.T) {
+			deploy := newRig(t)
+			deploy.disk("films")
+			const oldKey = "Alpha Harbor (2001)/Alpha Harbor (2001) {tmdb-111}.mkv"
+			const movedKey = "Beta Harbor (2002) {tmdb-222}.mkv"
+			const newKey = "Alpha Harbor (2001).mkv"
+			deploy.put("films", oldKey, content("del-old", 2048))
+			deploy.migrate()
+			worker := deploy.worker()
+			deploy.awaitFinished(worker, 1)
+			worker.Kill()
+
+			var origID string
+			for _, r := range deploy.titles() {
+				if r.Kind == "film" && r.Name == "Alpha Harbor" {
+					origID = r.ID
+				}
+			}
+			now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+			scanner := openTestPool(t, deploy)
+			scanner.Grace = 60 * time.Minute
+			scanner.Now = func() time.Time { return now }
+
+			deploy.rename("films", oldKey, movedKey)
+			deploy.put("films", newKey, content("del-new", 3072))
+			runOneScheduled(t, deploy, scanner)
+
+			// Delete the set-aside file 10m into the grace window; loss_started_at must carry over.
+			deploy.remove("films", movedKey)
+			now = now.Add(10 * time.Minute)
+			runOneScheduled(t, deploy, scanner)
+			if stamped := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_pending_changes WHERE loss_started_at IS NOT NULL"); stamped != 1 {
+				t.Fatalf("loss_started_at was cleared when set-aside file was deleted (count=%d)", stamped)
+			}
+
+			if settleBy == "scheduled" {
+				now = now.Add(51 * time.Minute)
+				runOneScheduled(t, deploy, scanner)
+			} else {
+				runOneWithTrigger(t, deploy, scanner, "request")
+			}
+
+			var listedAlphas []titleRow
+			for _, r := range listed(deploy.titles()) {
+				if r.Kind == "film" && r.Name == "Alpha Harbor" {
+					listedAlphas = append(listedAlphas, r)
+				}
+			}
+			if len(listedAlphas) != 1 || listedAlphas[0].ID != origID {
+				t.Fatalf("after %s settle: expected sole Alpha Harbor %s, got %v", settleBy, origID, listedAlphas)
+			}
+		})
+	}
 }
