@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,6 +47,12 @@ type held struct {
 	playedAt   *time.Time
 }
 
+// hiddenEntry records when a person removed a title from Continue watching.
+type hiddenEntry struct {
+	titleID  string
+	hiddenAt time.Time
+}
+
 // partWay is stopped part-way since the title was last watched to its end.
 func (place held) partWay() bool {
 	return place.positionMs > 0 && (place.playedAt == nil || !place.playedAt.After(place.movedAt))
@@ -54,6 +61,47 @@ func (place held) partWay() bool {
 // finish is a place that a watch to the end set.
 func (place held) finish() bool {
 	return place.positionMs == 0 && place.playedAt != nil && place.playedAt.Equal(place.movedAt)
+}
+
+// Hide removes a film, show, or special episode from the person's Continue
+// watching without changing their saved place. A regular episode resolves to
+// its show so removing either a part-way episode or a next-episode entry hides
+// the whole show; a special stays separate. Unknown ids and seasons change
+// nothing.
+func Hide(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string) error {
+	titleID = strings.ToLower(titleID)
+	titles, err := collection.PlacedTitles(ctx, pool, []string{titleID})
+	if err != nil {
+		return err
+	}
+	target := hideTarget(titles, titleID)
+	if target == "" {
+		return nil
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO continue_watching_hidden (profile_id, title_id, hidden_at)
+		VALUES ($1::uuid, $2::uuid, clock_timestamp())
+		ON CONFLICT (profile_id, title_id) DO UPDATE SET
+			hidden_at = GREATEST(continue_watching_hidden.hidden_at, EXCLUDED.hidden_at)`,
+		profileID, target)
+	return err
+}
+
+func hideTarget(titles map[string]collection.Placed, titleID string) string {
+	placed, known := titles[strings.ToLower(titleID)]
+	if !known {
+		return ""
+	}
+	switch placed.Kind {
+	case "film", "show":
+		return placed.Kept
+	case "episode":
+		if placed.Season == 0 {
+			return placed.Kept
+		}
+		return placed.ShowID
+	default:
+		return ""
+	}
 }
 
 // ContinueWatching is one page of what the person can carry on with: each film
@@ -72,16 +120,27 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, profileID, from s
 	if err != nil {
 		return ContinuingPage{}, err
 	}
-	ids := make([]string, len(places))
-	for index, place := range places {
-		ids[index] = place.titleID
+	if len(places) == 0 {
+		return ContinuingPage{}, nil
+	}
+	hidden, err := hiddenOf(ctx, pool, profileID)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
+	ids := make([]string, 0, len(places)+len(hidden))
+	for _, place := range places {
+		ids = append(ids, place.titleID)
+	}
+	for _, hide := range hidden {
+		ids = append(ids, hide.titleID)
 	}
 	titles, err := collection.PlacedTitles(ctx, pool, ids)
 	if err != nil {
 		return ContinuingPage{}, err
 	}
-	entries := alone(places, titles)
-	shown, err := shows(ctx, pool, places, titles)
+	hiddenAt := resolvedHidden(hidden, titles)
+	entries := alone(places, titles, hiddenAt)
+	shown, err := shows(ctx, pool, places, titles, hiddenAt)
 	if err != nil {
 		return ContinuingPage{}, err
 	}
@@ -105,10 +164,42 @@ func placesOf(ctx context.Context, pool *pgxpool.Pool, profileID string) ([]held
 	})
 }
 
+func hiddenOf(ctx context.Context, pool *pgxpool.Pool, profileID string) ([]hiddenEntry, error) {
+	rows, err := pool.Query(ctx, `SELECT title_id::text, hidden_at FROM continue_watching_hidden
+		WHERE profile_id = $1::uuid`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (hiddenEntry, error) {
+		var entry hiddenEntry
+		err := row.Scan(&entry.titleID, &entry.hiddenAt)
+		return entry, err
+	})
+}
+
+// resolvedHidden maps each removal to the title it resolves to after joins,
+// keeping the latest hidden_at when joined titles each have one.
+func resolvedHidden(rows []hiddenEntry, titles map[string]collection.Placed) map[string]time.Time {
+	if len(rows) == 0 {
+		return nil
+	}
+	resolved := make(map[string]time.Time, len(rows))
+	for _, row := range rows {
+		kept := row.titleID
+		if title, known := titles[row.titleID]; known {
+			kept = title.Kept
+		}
+		if before, seen := resolved[kept]; !seen || row.hiddenAt.After(before) {
+			resolved[kept] = row.hiddenAt
+		}
+	}
+	return resolved
+}
+
 // alone are the films and specials listed on their own. Places under titles
 // joined into one count as that title's: the newest, its own on a tie, as Play
 // reads them.
-func alone(places []held, titles map[string]collection.Placed) []Continuing {
+func alone(places []held, titles map[string]collection.Placed, hiddenAt map[string]time.Time) []Continuing {
 	newest := map[string]held{}
 	for _, place := range places {
 		title, known := titles[place.titleID]
@@ -126,6 +217,9 @@ func alone(places []held, titles map[string]collection.Placed) []Continuing {
 		if !place.partWay() {
 			continue
 		}
+		if hidden, ok := hiddenAt[kept]; ok && !place.movedAt.After(hidden) {
+			continue
+		}
 		entries = append(entries, Continuing{TitleID: kept, PositionMs: place.positionMs, At: place.movedAt, key: kept})
 	}
 	return entries
@@ -134,7 +228,7 @@ func alone(places []held, titles map[string]collection.Placed) []Continuing {
 // shows are each listed show at its regular episode whose place moved last:
 // that episode when it is listed and stopped part-way, else the next one. A
 // show with no next episode is caught up and not listed.
-func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[string]collection.Placed) ([]Continuing, error) {
+func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[string]collection.Placed, hiddenAt map[string]time.Time) ([]Continuing, error) {
 	last := map[string]held{}
 	byTitle := map[string]held{}
 	for _, place := range places {
@@ -157,6 +251,9 @@ func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[st
 	var entries []Continuing
 	var after []string
 	for showID, place := range last {
+		if hidden, ok := hiddenAt[showID]; ok && !place.movedAt.After(hidden) {
+			continue
+		}
 		if place.partWay() && titles[place.titleID].Listed {
 			entries = append(entries, Continuing{TitleID: place.titleID, PositionMs: place.positionMs, At: place.movedAt, key: showID})
 			continue

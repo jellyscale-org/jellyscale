@@ -127,6 +127,7 @@ Generated documentation of the published contract: every reason, action and oper
 | listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | removeCollectionItem | DELETE | /api/{version}/collections/{collectionId}/items/{titleId} | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| removeFromContinueWatching | DELETE | /api/{version}/continue-watching/{titleId} | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | removeProfile | DELETE | /api/{version}/profiles/{profileId} | signed-in-device | not-allowed, last-person, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | renameCollection | PUT | /api/{version}/collections/{collectionId}/name | signed-in-device | invalid-request, collection-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |

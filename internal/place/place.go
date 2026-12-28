@@ -57,10 +57,13 @@ func Record(ctx context.Context, tx pgx.Tx, move Move) error {
 	return err
 }
 
-// ForgetIn deletes every place a person kept, as the operator's purge of a
-// removed person does inside its own transaction.
+// ForgetIn deletes every place and Continue watching removal a person kept, as
+// the operator's purge of a removed person does inside its own transaction.
 func ForgetIn(ctx context.Context, tx pgx.Tx, profileID string) error {
-	_, err := tx.Exec(ctx, `DELETE FROM places WHERE profile_id = $1::uuid`, profileID)
+	if _, err := tx.Exec(ctx, `DELETE FROM places WHERE profile_id = $1::uuid`, profileID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM continue_watching_hidden WHERE profile_id = $1::uuid`, profileID)
 	return err
 }
 
