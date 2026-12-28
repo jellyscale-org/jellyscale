@@ -93,6 +93,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 
 	affectsShow := showID != "" && (kind == "show" || seasonNum > 0)
 	var before showEntry
+	var beforeState func(string) State
 	if affectsShow {
 		// Serialize concurrent marks on the same (profile, show) so each
 		// Continue watching transition reads the previous committed decision.
@@ -100,7 +101,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 			profileID, showID); err != nil {
 			return err
 		}
-		before, err = currentShowEntry(ctx, tx, profileID, showID)
+		before, beforeState, err = currentShowEntry(ctx, tx, profileID, showID)
 		if err != nil {
 			return err
 		}
@@ -124,7 +125,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 	}
 
 	if affectsShow {
-		if err := applyShowTransition(ctx, tx, profileID, showID, kind, watched, covered, before, markedAt); err != nil {
+		if err := applyShowTransition(ctx, tx, profileID, showID, kind, watched, covered, before, beforeState, markedAt); err != nil {
 			return err
 		}
 	}
@@ -171,7 +172,7 @@ func markTargets(ctx context.Context, tx pgx.Tx, kept, kind string) ([]string, e
 }
 
 func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind string,
-	watched bool, covered map[string]bool, before showEntry, markedAt time.Time) error {
+	watched bool, covered map[string]bool, before showEntry, beforeState func(string) State, markedAt time.Time) error {
 	at := before.at
 	if at.IsZero() {
 		at = markedAt
@@ -191,10 +192,10 @@ func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind
 		return writeOverride(nil, nil)
 	}
 	if !before.hasEntry {
-		// Keep the override consistent with the show's post-mark watched state:
-		// catching up replaces any prior stay-off override so a new episode
-		// returns to Continue watching, while unmarking or partial marks clear
-		// any stale caught-up anchor without adding a Continue watching entry.
+		// Record a caught-up anchor once every regular episode is watched (also
+		// lifting any prior stay-off override). Write stay-off only when this
+		// request unmarks the stored caught-up anchor itself; partial marks and
+		// unrelated unmarks must not overwrite or hide a show's kept place.
 		allWatched, lastRegularID, err := showWatchedSummary(ctx, tx, profileID, showID)
 		if err != nil {
 			return err
@@ -202,7 +203,10 @@ func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind
 		if allWatched && lastRegularID != "" {
 			return writeOverride(nil, &lastRegularID)
 		}
-		return writeOverride(nil, nil)
+		if !watched && before.caughtUpAfterID != "" && covered[before.caughtUpAfterID] {
+			return writeOverride(nil, nil)
+		}
+		return nil
 	}
 	if watched {
 		if !covered[before.episodeID] {
@@ -235,13 +239,14 @@ func applyShowTransition(ctx context.Context, tx pgx.Tx, profileID, showID, kind
 		return writeOverride(&ep, nil)
 	}
 	if before.fromOverride {
-		// Only recompute when the unmark covers the episode this entry follows;
-		// unmarking an unrelated episode leaves the Continue watching entry as is.
+		// Only recompute when the unmark covers the episode this entry follows
+		// and that episode was watched before this request; unmarking an
+		// unrelated or never-watched episode leaves the entry as is.
 		prevID, err := previousRegularEpisode(ctx, tx, before.episodeID)
 		if err != nil {
 			return err
 		}
-		if prevID == "" || !covered[prevID] {
+		if prevID == "" || !covered[prevID] || beforeState == nil || !beforeState(prevID).Watched {
 			return nil
 		}
 		lastWatchedID, _, err := lastWatchedAndNext(ctx, tx, profileID, showID)

@@ -62,13 +62,14 @@ type hiddenEntry struct {
 // showEntry describes a show's current Continue watching entry for transition
 // decisions inside Mark.
 type showEntry struct {
-	hasEntry       bool
-	episodeID      string
-	positionMs     int64
-	at             time.Time
-	partWay        bool
-	fromOverride   bool
-	lastFinishedID string
+	hasEntry        bool
+	episodeID       string
+	positionMs      int64
+	at              time.Time
+	partWay         bool
+	fromOverride    bool
+	lastFinishedID  string
+	caughtUpAfterID string
 }
 
 // partWay is stopped part-way since the title was last watched to its end.
@@ -218,28 +219,28 @@ func ShowContinueEpisode(ctx context.Context, pool *pgxpool.Pool, profileID, sho
 	return fallbackShowEpisode(ctx, pool, keptShow, effState)
 }
 
-func currentShowEntry(ctx context.Context, tx pgx.Tx, profileID, showID string) (showEntry, error) {
+func currentShowEntry(ctx context.Context, tx pgx.Tx, profileID, showID string) (showEntry, func(string) State, error) {
 	places, err := placesOf(ctx, tx, profileID)
 	if err != nil || len(places) == 0 {
-		return showEntry{}, err
+		return showEntry{}, nil, err
 	}
 	marks, err := marksOf(ctx, tx, profileID)
 	if err != nil {
-		return showEntry{}, err
+		return showEntry{}, nil, err
 	}
 	overrides, err := overridesOf(ctx, tx, profileID)
 	if err != nil {
-		return showEntry{}, err
+		return showEntry{}, nil, err
 	}
 	hidden, err := hiddenOf(ctx, tx, profileID)
 	if err != nil {
-		return showEntry{}, err
+		return showEntry{}, nil, err
 	}
 	ids := collectIDs(places, marks, overrides, hidden)
 	ids = append(ids, showID)
 	titles, err := queryPlacedTitles(ctx, tx, ids)
 	if err != nil {
-		return showEntry{}, err
+		return showEntry{}, nil, err
 	}
 	keptShow := showID
 	if placed, ok := titles[showID]; ok {
@@ -248,11 +249,18 @@ func currentShowEntry(ctx context.Context, tx pgx.Tx, profileID, showID string) 
 	markByKept := resolvedMarks(marks, titles)
 	ovByShow := resolvedOverrides(overrides, titles)
 	hiddenAt := resolvedHidden(hidden, titles)
-	entries, _, meta, err := resolveShowsWithMeta(ctx, tx, places, titles, markByKept, ovByShow, hiddenAt, keptShow)
-	if err != nil || len(entries) == 0 {
-		return showEntry{}, err
+	entries, effState, meta, err := resolveShowsWithMeta(ctx, tx, places, titles, markByKept, ovByShow, hiddenAt, keptShow)
+	if err != nil {
+		return showEntry{}, nil, err
 	}
-	return meta[entries[0].key], nil
+	entry := showEntry{}
+	if len(entries) > 0 {
+		entry = meta[entries[0].key]
+	}
+	if ov, ok := ovByShow[keptShow]; ok {
+		entry.caughtUpAfterID = ov.caughtUpAfter
+	}
+	return entry, effState, nil
 }
 
 // fallbackShowEpisode finds the first unwatched regular episode after the last

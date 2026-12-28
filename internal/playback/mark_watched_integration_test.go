@@ -631,17 +631,21 @@ func TestMarkWatchedEdgeTransitions(t *testing.T) {
 	if err := os.Remove(threePath); err != nil {
 		t.Fatal(err)
 	}
-	// Add new episodes for caught-up and unmarked-after-caught-up shows before scanning once.
+	// Add new episodes for caught-up and unmarked-after-caught-up shows, placing
+	// Marsh Point in a second scan so arrival order is strictly deterministic.
 	for _, path := range []string{
 		filepath.Join(deploy.films, showCaughtUp, "Season 01", "Dune Sound S01E03 - Three.mkv"),
 		filepath.Join(deploy.films, showUnmarkAll, "Season 01", "Hearth Run S01E03 - Three.mkv"),
 		filepath.Join(deploy.films, showUnmarkCaughtMk, "Season 01", "Kestrel Bay S01E03 - Three.mkv"),
 		filepath.Join(deploy.films, showUnmarkCaughtPl, "Season 01", "Lantern Sound S01E03 - Three.mkv"),
-		filepath.Join(deploy.films, showRemarkCaught, "Season 01", "Marsh Point S01E03 - Three.mkv"),
 	} {
 		if err := os.WriteFile(path, clipData, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	deploy.scan()
+	if err := os.WriteFile(filepath.Join(deploy.films, showRemarkCaught, "Season 01", "Marsh Point S01E03 - Three.mkv"), clipData, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	deploy.scan()
 	deploy.wantContinuing("after scan for new episodes and lost file", mine,
@@ -889,4 +893,89 @@ func TestMarkWatchedMultiHopJoinedTitles(t *testing.T) {
 			t.Errorf("%s after mark unwatched = %+v, want watched=false positionMs=0", name, d)
 		}
 	}
+}
+
+func TestMarkWatchedCaughtUpAndUnwatchedGuards(t *testing.T) {
+	const (
+		showUnmarkEarlier = "Opal Reach (2018)/"
+		showRemarkAlready = "Pine Cove (2019)/"
+		showRemovedPart   = "Quartz Bay (2020)/"
+		showUnmarkNever   = "Reed Point (2021)/"
+		showWholeRemark   = "Shell Sound (2022)/"
+	)
+	clipData := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=320x180:rate=24:duration=6",
+		"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-disposition:a:0", "default")
+	deploy := started(t, map[string][]byte{
+		showUnmarkEarlier + "Season 01/Opal Reach S01E01 - One.mkv":  clipData,
+		showUnmarkEarlier + "Season 01/Opal Reach S01E02 - Two.mkv":  clipData,
+		showRemarkAlready + "Season 01/Pine Cove S01E01 - One.mkv":   clipData,
+		showRemarkAlready + "Season 01/Pine Cove S01E02 - Two.mkv":   clipData,
+		showRemarkAlready + "Season 01/Pine Cove S01E03 - Three.mkv": clipData,
+		showRemovedPart + "Season 01/Quartz Bay S01E01 - One.mkv":    clipData,
+		showRemovedPart + "Season 01/Quartz Bay S01E02 - Two.mkv":    clipData,
+		showRemovedPart + "Season 01/Quartz Bay S01E03 - Three.mkv":  clipData,
+		showRemovedPart + "Season 01/Quartz Bay S01E04 - Four.mkv":   clipData,
+		showUnmarkNever + "Season 01/Reed Point S01E01 - One.mkv":    clipData,
+		showUnmarkNever + "Season 01/Reed Point S01E02 - Two.mkv":    clipData,
+		showUnmarkNever + "Season 01/Reed Point S01E03 - Three.mkv":  clipData,
+		showWholeRemark + "Season 01/Shell Sound S01E01 - One.mkv":   clipData,
+		showWholeRemark + "Season 01/Shell Sound S01E02 - Two.mkv":   clipData,
+	})
+	mine := deploy.credential
+
+	// Finish One and Two, unmark earlier One, then Three arrives -> Three is still offered.
+	earlierEps := deploy.episodeIDs("Opal Reach")
+	deploy.stopAt(mine, earlierEps["One"], -1)
+	deploy.stopAt(mine, earlierEps["Two"], -1)
+	deploy.mustMarkWatched(mine, earlierEps["One"], false)
+
+	// Finish One and Three, mark already-watched One watched, then Four arrives -> Four is still offered.
+	alreadyEps := deploy.episodeIDs("Pine Cove")
+	deploy.stopAt(mine, alreadyEps["One"], -1)
+	deploy.stopAt(mine, alreadyEps["Three"], -1)
+	deploy.mustMarkWatched(mine, alreadyEps["One"], true)
+
+	// Finish One, stop Two part-way, remove from CW, mark Four watched -> continueEpisode stays Two@2000.
+	removedID := deploy.showIDOf("Quartz Bay")
+	removedEps := deploy.episodeIDs("Quartz Bay")
+	deploy.stopAt(mine, removedEps["One"], -1)
+	deploy.stopAt(mine, removedEps["Two"], 2000)
+	deploy.removeContinuing(mine, removedID)
+	deploy.mustMarkWatched(mine, removedEps["Four"], true)
+	if sd := deploy.showDetails(mine, removedID); sd.ContinueEpisode == nil ||
+		sd.ContinueEpisode.Episode.ID != removedEps["Two"] || sd.ContinueEpisode.PositionMs != 2000 {
+		t.Errorf("removed show continueEpisode after marking Four watched = %+v, want Two@2000", sd.ContinueEpisode)
+	}
+
+	// Whole-show unmark followed by whole-show re-mark watched returns once a new episode arrives.
+	wholeID := deploy.showIDOf("Shell Sound")
+	wholeEps := deploy.episodeIDs("Shell Sound")
+	deploy.stopAt(mine, wholeEps["One"], -1)
+	deploy.stopAt(mine, wholeEps["Two"], -1)
+	deploy.mustMarkWatched(mine, wholeID, false)
+	deploy.mustMarkWatched(mine, wholeID, true)
+
+	// Finish Two (One never watched), unmark Two (moves to Two@0), unmark never-watched One -> stays Two@0.
+	neverEps := deploy.episodeIDs("Reed Point")
+	deploy.stopAt(mine, neverEps["Two"], -1)
+	deploy.mustMarkWatched(mine, neverEps["Two"], false)
+	deploy.wantContinuing("after unmarking finished Two", mine, "Reed Point: Two@0")
+	deploy.mustMarkWatched(mine, neverEps["One"], false)
+	deploy.wantContinuing("after unmarking never-watched One", mine, "Reed Point: Two@0")
+
+	// Add new episodes in separate scans so Continue watching order is deterministic.
+	if err := os.WriteFile(filepath.Join(deploy.films, showUnmarkEarlier, "Season 01", "Opal Reach S01E03 - Three.mkv"), clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+	if err := os.WriteFile(filepath.Join(deploy.films, showRemarkAlready, "Season 01", "Pine Cove S01E04 - Four.mkv"), clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+	if err := os.WriteFile(filepath.Join(deploy.films, showWholeRemark, "Season 01", "Shell Sound S01E03 - Three.mkv"), clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+	deploy.wantContinuing("new episodes after non-anchor marks and whole-show re-mark", mine,
+		"Shell Sound: Three@0", "Pine Cove: Four@0", "Opal Reach: Three@0", "Reed Point: Two@0")
 }
