@@ -26,11 +26,15 @@ func TestNoCursorGivenIsLongerThanTheOneTaken(t *testing.T) {
 			order, tier = searchOrder(strings.Repeat("n", MaxQueryRunes)), lastTier // No other cursor has a tier.
 		}
 		longest.at.Tier, want.Tier = tier, tier
-		cursor, err := longest.cursor(sort, order)
+		filter := ""
+		if sort != searchSort {
+			filter = "0123456789abcdef"
+		}
+		cursor, err := longest.cursor(sort, order, filter)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := decode(cursor, sort, order)
+		got, err := decode(cursor, sort, order, filter)
 		if err != nil || !slices.Equal(got.keys(sort, directions["desc"]), want.keys(sort, directions["desc"])) {
 			t.Errorf("by %s, a cursor of %d characters is not taken back: %v", sort, len(cursor), err)
 		}
@@ -51,7 +55,7 @@ func TestACursorThatCannotReachTheDatabaseIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := decode(cursor, "name", "asc"); err != ErrInvalid {
+		if _, err := decode(cursor, "name", "asc", ""); err != ErrInvalid {
 			t.Errorf("%s: %v, want it refused", label, err)
 		}
 	}

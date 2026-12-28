@@ -336,6 +336,79 @@ func States(ctx context.Context, pool *pgxpool.Pool, profileID string, titleIDs 
 	return out, err
 }
 
+// WatchedTitleIDs returns the canonical IDs of all titles effectively watched
+// by the profile (finished by playing or marked watched, and not since marked
+// unwatched), resolving joined titles identically to States.
+func WatchedTitleIDs(ctx context.Context, pool *pgxpool.Pool, profileID string) ([]string, error) {
+	if profileID == "" {
+		return nil, nil
+	}
+	rows, err := pool.Query(ctx, `WITH RECURSIVE touched AS (
+			SELECT title_id FROM places WHERE profile_id = $1::uuid
+			UNION
+			SELECT title_id FROM place_watched_marks WHERE profile_id = $1::uuid
+		), up AS (
+			SELECT t.title_id AS orig, i.id, i.merged_into
+			FROM touched t
+			JOIN items i ON i.id = t.title_id
+			UNION
+			SELECT up.orig, i.id, i.merged_into
+			FROM items i JOIN up ON i.id = up.merged_into
+		), mapped AS (
+			SELECT t.title_id AS orig, COALESCE(u.id, t.title_id) AS kept_id
+			FROM touched t
+			LEFT JOIN up u ON u.orig = t.title_id AND u.merged_into IS NULL
+		), best_place AS (
+			SELECT DISTINCT ON (m.kept_id) m.kept_id, p.position_ms, p.moved_at
+			FROM mapped m JOIN places p ON p.profile_id = $1::uuid AND p.title_id = m.orig
+			ORDER BY m.kept_id, p.moved_at DESC, (p.title_id = m.kept_id) DESC
+		), max_played AS (
+			SELECT m.kept_id, max(p.played_at) AS played_at
+			FROM mapped m JOIN places p ON p.profile_id = $1::uuid AND p.title_id = m.orig
+			WHERE p.played_at IS NOT NULL
+			GROUP BY m.kept_id
+		), best_mark AS (
+			SELECT DISTINCT ON (m.kept_id) m.kept_id, w.watched, w.marked_at
+			FROM mapped m JOIN place_watched_marks w ON w.profile_id = $1::uuid AND w.title_id = m.orig
+			ORDER BY m.kept_id, w.marked_at DESC, (w.title_id = m.kept_id) DESC
+		), ids AS (
+			SELECT DISTINCT kept_id FROM mapped
+		)
+		SELECT ids.kept_id::text, bp.position_ms, bp.moved_at, mp.played_at, bm.watched, bm.marked_at
+		FROM ids
+		LEFT JOIN best_place bp ON bp.kept_id = ids.kept_id
+		LEFT JOIN max_played mp ON mp.kept_id = ids.kept_id
+		LEFT JOIN best_mark bm ON bm.kept_id = ids.kept_id`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		id       string
+		pos      *int64
+		movedAt  *time.Time
+		playedAt *time.Time
+		watched  *bool
+		markedAt *time.Time
+		out      []string
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &pos, &movedAt, &playedAt, &watched, &markedAt}, func() error {
+		var play *held
+		if pos != nil && movedAt != nil {
+			play = &held{positionMs: *pos, movedAt: *movedAt}
+		}
+		var mark *markEntry
+		if watched != nil && markedAt != nil {
+			mark = &markEntry{watched: *watched, markedAt: *markedAt}
+		}
+		if effectiveState(play, playedAt, mark).Watched {
+			out = append(out, id)
+		}
+		pos, movedAt, playedAt, watched, markedAt = nil, nil, nil, nil, nil
+		return nil
+	})
+	return out, err
+}
+
 // effectiveState combines a title's newest play row, latest finish timestamp,
 // and newest manual mark. A mark wins over any play move at or before markedAt;
 // a play move strictly after markedAt supersedes a mark's position, while a

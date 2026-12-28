@@ -65,7 +65,7 @@ func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from strin
 	order := searchOrder(term)
 	var at position
 	if from != "" {
-		if at, err = decode(from, searchSort, order); err != nil {
+		if at, err = decode(from, searchSort, order, ""); err != nil {
 			return FoundPage{}, err
 		}
 	}
@@ -111,7 +111,7 @@ func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from strin
 	page := FoundPage{Entries: []Found{}}
 	for index, each := range found {
 		if index == limit {
-			page.Next, err = each.cursor(searchSort, order)
+			page.Next, err = each.cursor(searchSort, order, "")
 			return page, err
 		}
 		each.entry.Poster = each.poster.Digest()

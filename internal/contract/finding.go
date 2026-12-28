@@ -16,6 +16,8 @@ func init() {
 	registerIn("finding.json", "listShows", listing("listShows", finding.Shows, "shows", showAnswer))
 	registerIn("finding.json", "listFilmLetters", letterIndex("listFilmLetters", finding.Films))
 	registerIn("finding.json", "listShowLetters", letterIndex("listShowLetters", finding.Shows))
+	registerIn("finding.json", "listFilmFilters", filterFacets("listFilmFilters", finding.Films))
+	registerIn("finding.json", "listShowFilters", filterFacets("listShowFilters", finding.Shows))
 	registerIn("finding.json", "getTitle", (*Server).getTitle)
 }
 
@@ -110,16 +112,21 @@ func listing(operation string, kind finding.Kind, field string, shape func(findi
 
 func letterIndex(operation string, kind finding.Kind) handler {
 	return func(server *Server, writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-		query, ok := onceEach(request.URL.RawQuery, "order")
-		if !ok {
+		values, err := parseDeclaredQuery(request.URL.RawQuery, "order", "genre", "watched", "audioLanguage", "subtitleLanguage")
+		if err != nil || len(values["order"]) > 1 || len(values["watched"]) > 1 {
 			server.refuse(writer, "invalid-request", "")
 			return
 		}
 		order := "asc"
-		if given, sent := query["order"]; sent {
+		if given, sent := values["order"]; sent {
 			order = given[0]
 		}
-		letters, err := finding.Letters(request.Context(), server.deps.DB, findingViewer(request), kind, order)
+		filters, ok := filtersOf(values)
+		if !ok {
+			server.refuse(writer, "invalid-request", "")
+			return
+		}
+		letters, err := finding.Letters(request.Context(), server.deps.DB, findingViewer(request), kind, order, filters)
 		if err != nil {
 			server.refuseFinding(writer, operation, err)
 			return
@@ -129,6 +136,21 @@ func letterIndex(operation string, kind finding.Kind) handler {
 			answer[index] = map[string]string{"letter": letter.Letter, "from": letter.From}
 		}
 		writeJSON(writer, http.StatusOK, map[string]any{"letters": answer})
+	}
+}
+
+func filterFacets(operation string, kind finding.Kind) handler {
+	return func(server *Server, writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+		facets, err := finding.ListFacets(request.Context(), server.deps.DB, findingViewer(request), kind)
+		if err != nil {
+			server.refuseFinding(writer, operation, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{
+			"genres":            facets.Genres,
+			"audioLanguages":    facets.AudioLanguages,
+			"subtitleLanguages": facets.SubtitleLanguages,
+		})
 	}
 }
 
@@ -169,9 +191,14 @@ func onceEach(rawQuery string, declared ...string) (url.Values, bool) {
 
 // listQuery reads a list's parameters. finding checks the values it knows.
 func listQuery(rawQuery string) (finding.Query, bool) {
-	values, ok := onceEach(rawQuery, "sort", "order", "from", "limit")
-	if !ok {
+	values, err := parseDeclaredQuery(rawQuery, "sort", "order", "from", "limit", "genre", "watched", "audioLanguage", "subtitleLanguage")
+	if err != nil {
 		return finding.Query{}, false
+	}
+	for _, single := range []string{"sort", "order", "from", "limit", "watched"} {
+		if len(values[single]) > 1 {
+			return finding.Query{}, false
+		}
 	}
 	query := finding.Query{Sort: "name", Order: "asc"}
 	if given, sent := values["sort"]; sent {
@@ -180,8 +207,35 @@ func listQuery(rawQuery string) (finding.Query, bool) {
 	if given, sent := values["order"]; sent {
 		query.Order = given[0]
 	}
+	var ok bool
 	query.From, query.Limit, ok = pageOf(values)
+	if !ok {
+		return finding.Query{}, false
+	}
+	query.Filters, ok = filtersOf(values)
 	return query, ok
+}
+
+// filtersOf reads the optional filter parameters shared by lists and letter jumps.
+func filtersOf(values url.Values) (finding.Filters, bool) {
+	filters := finding.Filters{
+		Genres:            values["genre"],
+		AudioLanguages:    values["audioLanguage"],
+		SubtitleLanguages: values["subtitleLanguage"],
+	}
+	if given, sent := values["watched"]; sent {
+		var watched bool
+		switch given[0] {
+		case "true":
+			watched = true
+		case "false":
+			watched = false
+		default:
+			return finding.Filters{}, false
+		}
+		filters.Watched = &watched
+	}
+	return filters, true
 }
 
 // pageOf reads where a page starts and how many entries it may hold.
