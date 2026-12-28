@@ -39,10 +39,10 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			return err
 		}
 		var chosenByHand bool
-		var manualName, localName, localizedTitle *string
+		var manualName, localName, localizedTitle, searchName *string
 		var manualYear *int
-		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name, facts->>'title'
-			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear, &localName, &localizedTitle)
+		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name, facts->>'title', search_name
+			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear, &localName, &localizedTitle, &searchName)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -62,17 +62,19 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 				displayName = curName
 				displayYear = curYear
 			}
-		} else if localName != nil {
-			if nameOrYearChanged {
+		} else if !changed.chosenByHand && localName != nil {
+			localized := ""
+			if localizedTitle != nil {
+				localized = strings.TrimSpace(*localizedTitle)
+			}
+			// Only preserve/self-heal rows that are genuinely provider-localized
+			// (matching search_name), never resurrecting a stale manual facts
+			// title over a concurrent ResetMatch.
+			if nameOrYearChanged || localized == "" || searchName == nil || Fold(localized) != *searchName {
 				clearLocalization = true
-			} else if localizedTitle != nil && strings.TrimSpace(*localizedTitle) != "" {
-				// Preserve or self-heal the provider-localized display title
-				// when an older scanner overwrote items.name or unrelated scan
-				// fields changed.
-				displayName = strings.TrimSpace(*localizedTitle)
-				displayYear = curYear
 			} else {
-				clearLocalization = true
+				displayName = localized
+				displayYear = curYear
 			}
 		}
 		sortName, sortGroup := sortFacts(displayName)

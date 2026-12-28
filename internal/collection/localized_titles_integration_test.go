@@ -454,6 +454,28 @@ func TestDedicatedFilmFolderWithoutTMDBAndRescanSelfHeal(t *testing.T) {
 		t.Fatalf("rolling-upgrade self-heal failed: name=%q sort=%q group=%q local=%v", flatName, flatSort, flatGroup, localName)
 	}
 
+	// Targeted folder inspection also self-heals an old-scanner overwrite on a
+	// provider-localized title (chosen_by_hand = false).
+	if _, err := pool.Exec(ctx, `UPDATE items SET name = 'Tear de Sal', sort_name = 'tear de sal', sort_group = 'T' WHERE id = $1::uuid`, flatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddHint(ctx, pool, Hint{Location: "films", Folder: "movies", Kind: HintFolder}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE scan_hints SET settle_after = clock_timestamp() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	if didWork, _, err := scanner.runHints(ctx); err != nil || !didWork {
+		t.Fatalf("targeted runHints = (didWork=%v, err=%v), want (true, nil)", didWork, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT i.name, i.sort_name, i.sort_group, e.local_name FROM items i
+		JOIN title_enrichment e ON e.item_id = i.id WHERE i.id = $1::uuid`, flatID).Scan(&flatName, &flatSort, &flatGroup, &localName); err != nil {
+		t.Fatal(err)
+	}
+	if flatName != "Saltwater Loom" || flatSort != "saltwater loom" || flatGroup != "S" || localName == nil || *localName != "Tear de Sal" {
+		t.Fatalf("targeted self-heal failed: name=%q sort=%q group=%q local=%v", flatName, flatSort, flatGroup, localName)
+	}
+
 	// Renaming the file on disk clears the stale localized title and displays the new local name.
 	renamedRel := filepath.Join("movies", "Tear.Novo.2023.1080p.mkv")
 	if err := os.Rename(filepath.Join(filmsDir, flatRel), filepath.Join(filmsDir, renamedRel)); err != nil {

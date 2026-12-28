@@ -1134,7 +1134,7 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 	}
 
 	for _, t := range known.ordered {
-		if t.stored != nil {
+		if t.stored != nil && !t.displayDirty {
 			continue
 		}
 		if err := writeTitle(ctx, tx, t); err != nil {
@@ -1142,6 +1142,7 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 		}
 		stored := t.titleData
 		t.stored = &stored
+		t.displayDirty = false
 		wrote = true
 	}
 
