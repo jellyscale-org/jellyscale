@@ -458,11 +458,16 @@ func (m *Manager) runWhileLeader(ctx context.Context, loc Location, st *locState
 			m.log().Info("local watching unsupported for location", "location", loc.Name, "reason", watchErr.Error(), "fallback", m.fallbackPhrase())
 			return leaderUnsupported
 		}
-		if errors.Is(watchErr, ErrOverflow) {
-			// Rebuild the watch tree in place (even with scheduled scans off)
+		if errors.Is(watchErr, ErrOverflow) || errors.Is(watchErr, ErrMountChanged) {
+			// Rebuild the watch tree immediately (even with scheduled scans off)
 			// and queue catch-up reconciliation only after the rebuild walk ends.
 			st.retries.Add(1)
-			catchUpReason = "inotify queue overflow"
+			if errors.Is(watchErr, ErrOverflow) {
+				catchUpReason = "inotify queue overflow"
+			} else {
+				catchUpReason = "mount changed"
+				m.log().Warn("watched mount changed; rebuilding watch tree", "location", loc.Name, "error", watchErr, "fallback", m.fallbackPhrase())
+			}
 			if !lastOverflow.IsZero() && time.Since(lastOverflow) < overflowCooldown {
 				if !waitOrDone(ctx, lost, overflowPause) {
 					return leaderLost

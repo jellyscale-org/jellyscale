@@ -122,6 +122,7 @@ func runWorker(args []string) {
 					Folder:         h.Folder,
 					Kind:           collection.HintFolder,
 					NeedsStability: h.NeedsStability,
+					OpenFiles:      h.OpenFiles,
 				}
 			}
 			return collection.AddHints(emitCtx, pool, converted)

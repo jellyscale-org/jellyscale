@@ -111,7 +111,7 @@ func startWatchRig(t *testing.T, interval time.Duration, withReader bool, precre
 		Locks:          locks,
 		ScheduledScans: interval > 0,
 		LockPoll:       100 * time.Millisecond,
-		FlushWindow:    100 * time.Millisecond,
+		FlushWindow:    watch.DefaultFlushWindow,
 		Emit: func(emitCtx context.Context, hints []watch.Hint) error {
 			rig.mu.Lock()
 			rig.emitted = append(rig.emitted, hints...)
@@ -123,6 +123,7 @@ func startWatchRig(t *testing.T, interval time.Duration, withReader bool, precre
 					Folder:         h.Folder,
 					Kind:           collection.HintFolder,
 					NeedsStability: h.NeedsStability,
+					OpenFiles:      h.OpenFiles,
 				}
 			}
 			return collection.AddHints(emitCtx, pool, converted)
@@ -370,7 +371,45 @@ func TestEndToEndImportPatternsAndLatencies(t *testing.T) {
 		return false
 	})
 
-	// 4. New folder created and filled immediately.
+	// 4. Move-in of a pre-existing populated folder from outside watched root.
+	moveInDir := filepath.Join(rig.staging, "Slate Canyon (2024)")
+	if err := os.MkdirAll(moveInDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moveInDir, "Slate Canyon (2024).mkv"), nonBlankBytes(22, 8192), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moveInKey := "Films/Slate Canyon (2024)/Slate Canyon (2024).mkv"
+	moveInDst := filepath.Join(rig.root, "Films", "Slate Canyon (2024)")
+	if err := os.MkdirAll(filepath.Dir(moveInDst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moveInStart := time.Now()
+	if err := os.Rename(moveInDir, moveInDst); err != nil {
+		// Cross-device fallback: write as hidden staging dir inside root and rename.
+		hiddenStage := filepath.Join(rig.root, ".stage-slate-canyon")
+		if err := os.MkdirAll(hiddenStage, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hiddenStage, "Slate Canyon (2024).mkv"), nonBlankBytes(22, 8192), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		moveInStart = time.Now()
+		if err := os.Rename(hiddenStage, moveInDst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var moveInDisc time.Duration
+	waitForCondition(t, 20*time.Second, "move-in folder discovered with finished_state=targeted", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, moveInKey)
+		if present && fin == "targeted" {
+			moveInDisc = time.Since(moveInStart)
+			return true
+		}
+		return false
+	})
+
+	// 5. New folder created and filled immediately.
 	newFolderKey := "Films/Quartz Harbor (2025)/Quartz Harbor (2025).mkv"
 	newFolderStart := time.Now()
 	writeOrStageRename(t, rig.staging, filepath.Join(rig.root, newFolderKey), nonBlankBytes(23, 8192))
@@ -384,17 +423,180 @@ func TestEndToEndImportPatternsAndLatencies(t *testing.T) {
 		return false
 	})
 
-	all := []time.Duration{renameDisc, copyDisc, linkDisc, newFolderDisc}
-	t.Logf("measured latencies: atomic_rename=(discovery=%s visibility=%s readiness=%s) copy=%s hard_link=%s new_folder=%s p50=%s p95=%s",
+	all := []time.Duration{renameDisc, copyDisc, linkDisc, moveInDisc, newFolderDisc}
+	t.Logf("production-timing latencies (500ms flush, 1.5s settle): atomic_rename=(discovery=%s visibility=%s readiness=%s) copy=%s hard_link=%s move_in=%s new_folder=%s p50=%s p95=%s max=%s",
 		renameDisc.Round(time.Millisecond),
 		renameVis.Round(time.Millisecond),
 		renameReady.Round(time.Millisecond),
 		copyDisc.Round(time.Millisecond),
 		linkDisc.Round(time.Millisecond),
+		moveInDisc.Round(time.Millisecond),
 		newFolderDisc.Round(time.Millisecond),
 		percentile(all, 0.50),
 		percentile(all, 0.95),
+		percentile(all, 1.00),
 	)
+}
+
+func TestEndToEndOpenVideoWithClosingSiblings(t *testing.T) {
+	dirA := "Shows/Harbor Mist (2024)/Season 01"
+	rig := startWatchRig(t, 15*time.Minute, false, dirA)
+	ctx := context.Background()
+
+	// (a) Open 1-link video + sibling subtitle closes -> video NOT listed until closed.
+	openEp1Key := dirA + "/Harbor Mist - S01E01.mkv"
+	ep1, err := os.Create(filepath.Join(rig.root, openEp1Key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ep1.Write(nonBlankBytes(61, 4096)); err != nil {
+		_ = ep1.Close()
+		t.Fatal(err)
+	}
+	// Write & close sibling subtitle.
+	subPath := filepath.Join(rig.root, dirA, "Harbor Mist - S01E01.en.srt")
+	if err := os.WriteFile(subPath, []byte("1\n00:00:01,000 --> 00:00:02,000\nHi\n"), 0o644); err != nil {
+		_ = ep1.Close()
+		t.Fatal(err)
+	}
+	// (b) Write & close a second video in the same folder -> only the closed video commits.
+	closedEp2Key := dirA + "/Harbor Mist - S01E02.mkv"
+	if err := os.WriteFile(filepath.Join(rig.root, closedEp2Key), nonBlankBytes(62, 4096), 0o644); err != nil {
+		_ = ep1.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "closed sibling video E02 discovered", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, closedEp2Key)
+		return present && fin == "targeted"
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, openEp1Key); present {
+		_ = ep1.Close()
+		t.Fatal("open growing video E01 was listed when sibling subtitle/video closed")
+	}
+	// Append more bytes and close E01 -> now discovered cleanly.
+	if _, err := ep1.Write(nonBlankBytes(63, 4096)); err != nil {
+		_ = ep1.Close()
+		t.Fatal(err)
+	}
+	if err := ep1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "open video E01 discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, openEp1Key)
+		return present && fin == "targeted"
+	})
+
+	// (c) Brand-new folder created, open growing video + closed subtitle -> video NOT listed until closed.
+	newDir := "Films/Glass Meridian (2025)"
+	newDirAbs := filepath.Join(rig.root, newDir)
+	if err := os.MkdirAll(newDirAbs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	openFilmKey := newDir + "/Glass Meridian (2025).mkv"
+	filmFile, err := os.Create(filepath.Join(rig.root, openFilmKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filmFile.Write(nonBlankBytes(64, 4096)); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newDirAbs, "Glass Meridian (2025).en.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\nLine\n"), 0o644); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	// Use a canary in dirA to ensure the watcher flushed past the new folder's subtitle close.
+	canaryKey := dirA + "/Harbor Mist - S01E03.mkv"
+	if err := os.WriteFile(filepath.Join(rig.root, canaryKey), nonBlankBytes(65, 4096), 0o644); err != nil {
+		_ = filmFile.Close()
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "canary E03 discovered", func() bool {
+		present, _ := sourcePresent(ctx, rig.pool, canaryKey)
+		return present
+	})
+	if present, _ := sourcePresent(ctx, rig.pool, openFilmKey); present {
+		_ = filmFile.Close()
+		t.Fatal("open growing video in new folder was listed when sibling subtitle closed")
+	}
+	if err := filmFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 15*time.Second, "open video in new folder discovered after close", func() bool {
+		present, fin := sourcePresent(ctx, rig.pool, openFilmKey)
+		return present && fin == "targeted"
+	})
+}
+
+type unreadableLostFoundStore struct {
+	store.Store
+}
+
+func (unreadableLostFoundStore) Check(context.Context) string { return "" }
+
+func (u unreadableLostFoundStore) List(ctx context.Context, folder string) ([]store.Object, []store.Skipped, error) {
+	objs, skipped, err := u.Store.List(ctx, folder)
+	if folder == "" {
+		skipped = append(skipped, store.Skipped{Key: "lost+found", Kind: "unreadable"})
+	}
+	return objs, skipped, err
+}
+
+func TestEndToEndReconcileClearsWithUnreadableLostAndFound(t *testing.T) {
+	testDB := servertest.NewDatabase(t)
+	host, port := servertest.PostgresAddress(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := db.Open(ctx, db.Settings{
+		Host: host, Port: port, Name: testDB.Name, User: testDB.User, Password: testDB.Password, TLS: "disable",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	root := t.TempDir()
+	diskStore := store.NewPosix(root)
+	diskStore.Name = "films"
+	wrapped := unreadableLostFoundStore{Store: diskStore}
+
+	// Enqueue a reconcile hint and run Scanner against an answering location
+	// that reports lost+found as unreadable.
+	if err := collection.AddHint(ctx, pool, collection.Hint{Location: "films", Kind: collection.HintReconcile}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE scan_hints SET settle_after = clock_timestamp()"); err != nil {
+		t.Fatal(err)
+	}
+
+	scCtx, scCancel := context.WithCancel(ctx)
+	scDone := make(chan struct{})
+	scanner := &collection.Scanner{
+		Pool:      pool,
+		Locations: []collection.Location{{Name: "films", Files: wrapped}},
+		Worker:    "scanner-1",
+		Disagree:  func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+		Out:       io.Discard,
+		Interval:  15 * time.Minute,
+	}
+	go func() { defer close(scDone); scanner.Run(scCtx) }()
+	t.Cleanup(func() {
+		scCancel()
+		<-scDone
+	})
+
+	waitForCondition(t, 15*time.Second, "catch-up scan finishes", func() bool {
+		var n int
+		_ = pool.QueryRow(ctx, "SELECT count(*) FROM scans WHERE trigger = 'scheduled' AND state = 'finished'").Scan(&n)
+		return n == 1
+	})
+	var remaining int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM scan_hints WHERE location = 'films' AND kind = 'reconcile'").Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("reconcile hint stayed behind after answering scan with unreadable lost+found: count=%d", remaining)
+	}
 }
 
 func TestEndToEndIncompleteCopyNotListedUntilComplete(t *testing.T) {

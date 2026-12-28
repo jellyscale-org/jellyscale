@@ -27,6 +27,7 @@ const watchMask uint32 = unix.IN_CLOSE_WRITE |
 	unix.IN_MOVED_TO |
 	unix.IN_MOVED_FROM |
 	unix.IN_CREATE |
+	unix.IN_DELETE |
 	unix.IN_DONT_FOLLOW |
 	unix.IN_ONLYDIR |
 	unix.IN_DELETE_SELF |
@@ -195,7 +196,7 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		rootDev:      rootDev,
 		wdToRel:      make(map[int32]string),
 		relToWD:      make(map[string]int32),
-		mountDevs:    make(map[string]uint64),
+		dirDevs:      make(map[string]uint64),
 		hooks:        hooks,
 		batch:        newBatcher(w.Location, hooks.OnOverflow),
 	}
@@ -325,9 +326,9 @@ type inotifyState struct {
 	hooks        Hooks
 	batch        *batcher
 
-	wdToRel   map[int32]string
-	relToWD   map[string]int32
-	mountDevs map[string]uint64
+	wdToRel map[int32]string
+	relToWD map[string]int32
+	dirDevs map[string]uint64
 
 	partialReason string
 	lastHealth    string
@@ -366,20 +367,32 @@ func (s *inotifyState) markPartial(reason string) {
 	s.reportStatus()
 }
 
-// checkMounts detects mounts or remounts at the watched root or tracked nested
-// mountpoints so the manager tears down stale watches and rebuilds cleanly.
+// checkMounts detects mounts or remounts at the watched root or any watched
+// directory so late mounts over existing folders trigger an immediate rebuild.
 func (s *inotifyState) checkMounts() error {
-	dev, ok := statDev(s.resolvedRoot)
-	if !ok || dev != s.rootDev {
+	rootDev, ok := statDev(s.resolvedRoot)
+	if !ok {
 		s.teardown()
-		return ErrRemounted
+		return ErrUnmounted
 	}
-	for rel, oldDev := range s.mountDevs {
+	if rootDev != s.rootDev {
+		s.teardown()
+		return ErrMountChanged
+	}
+	for rel, oldDev := range s.dirDevs {
+		if rel == "" {
+			continue
+		}
 		curDev, ok := statDev(s.absPath(rel))
-		if !ok || curDev != oldDev {
+		if !ok {
+			// Directory may have been deleted right before checkMounts;
+			// inotify delivers IN_IGNORED to drop it cleanly.
+			continue
+		}
+		if curDev != oldDev {
 			s.markPartial("nested mount changed")
 			s.teardown()
-			return ErrRemounted
+			return ErrMountChanged
 		}
 	}
 	return nil
@@ -393,7 +406,7 @@ func (s *inotifyState) teardown() {
 	}
 	clear(s.wdToRel)
 	clear(s.relToWD)
-	clear(s.mountDevs)
+	clear(s.dirDevs)
 	s.lastCount = 0
 }
 
@@ -410,9 +423,10 @@ func (s *inotifyState) removeSubtree(prefix string) {
 		if s.relToWD[rel] == wd {
 			delete(s.relToWD, rel)
 		}
-		delete(s.mountDevs, rel)
+		delete(s.dirDevs, rel)
 		_ = s.sys.rmWatch(s.fd, int(wd))
 	}
+	s.batch.removeOpenSubtree(prefix)
 	s.reportStatus()
 }
 
@@ -439,17 +453,16 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 		return nil
 	}
-	if rel != "" {
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && uint64(st.Dev) != s.rootDev {
-			if s.w.AutoMode {
-				cap := s.w.probe(abs)
-				if !cap.Watchable {
-					s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
-					s.markPartial("nested non-watchable mount skipped")
-					return nil
-				}
+	var dirDev uint64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		dirDev = uint64(st.Dev)
+		if rel != "" && dirDev != s.rootDev && s.w.AutoMode {
+			cap := s.w.probe(abs)
+			if !cap.Watchable {
+				s.w.log().Warn("skipping nested non-watchable mount", "location", s.w.Location, "folder", rel, "reason", cap.Reason)
+				s.markPartial("nested non-watchable mount skipped")
+				return nil
 			}
-			s.mountDevs[rel] = uint64(st.Dev)
 		}
 	}
 
@@ -487,6 +500,7 @@ func (s *inotifyState) watchDir(rel string, emitExisting bool, emitStable bool) 
 	}
 	s.wdToRel[wd] = rel
 	s.relToWD[rel] = wd
+	s.dirDevs[rel] = dirDev
 
 	// Scan AFTER addWatch succeeds so files arriving during or after the scan
 	// are always observed either by ReadDir or by an inotify event.
@@ -558,8 +572,9 @@ func (s *inotifyState) handleEvent(ev rawEvent) error {
 			delete(s.wdToRel, ev.wd)
 			if s.relToWD[rel] == ev.wd {
 				delete(s.relToWD, rel)
+				delete(s.dirDevs, rel)
+				s.batch.removeOpenSubtree(rel)
 			}
-			delete(s.mountDevs, rel)
 			s.reportStatus()
 		}
 		return nil
@@ -577,7 +592,7 @@ func (s *inotifyState) handleEvent(ev rawEvent) error {
 		}
 		s.markPartial("nested mount was unmounted")
 		s.teardown()
-		return ErrUnmounted
+		return ErrMountChanged
 	}
 	if ev.mask&(unix.IN_DELETE_SELF|unix.IN_MOVE_SELF) != 0 {
 		if dirRel == "" {
@@ -629,17 +644,20 @@ func (s *inotifyState) handleEvent(ev rawEvent) error {
 	case ev.mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0:
 		s.batch.addFileReady(folder, ev.name)
 	case ev.mask&unix.IN_CREATE != 0:
-		// Ordinary new files (nlink == 1) wait for IN_CLOSE_WRITE so open or
-		// stalled copies are never hinted mid-write. Hard links (nlink >= 2)
-		// never emit IN_CLOSE_WRITE and enter with needs_stability = true.
+		// Ordinary new files (nlink == 1) are tracked as open and wait for
+		// IN_CLOSE_WRITE so neither their own event nor a sibling close can
+		// list them mid-write. Hard links (nlink >= 2) never emit
+		// IN_CLOSE_WRITE and enter with needs_stability = true.
 		info, err := os.Lstat(s.absPath(joinRel(dirRel, ev.name)))
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink >= 2 {
 			s.batch.addFileCreate(folder, ev.name)
+		} else {
+			s.batch.addOpenFile(folder, ev.name)
 		}
-	case ev.mask&unix.IN_MOVED_FROM != 0:
+	case ev.mask&(unix.IN_MOVED_FROM|unix.IN_DELETE) != 0:
 		s.batch.removeFilePending(folder, ev.name)
 	}
 	return nil

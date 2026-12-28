@@ -141,7 +141,7 @@ func TestBatcherCoalescing(t *testing.T) {
 	// Restore preserves hints after a transient emit failure.
 	b.restore(got)
 	restored := b.drain()
-	if !slices.Equal(restored, got) {
+	if len(restored) != len(got) || restored[0].Location != got[0].Location || restored[0].Folder != got[0].Folder || restored[0].NeedsStability != got[0].NeedsStability {
 		t.Fatalf("restore = %+v, want %+v", restored, got)
 	}
 
@@ -457,6 +457,75 @@ func TestManagerStopCancelsWatcher(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("watcher was not stopped on cancel")
 	}
+	<-done
+}
+
+func TestManagerOpenFilesPreservedAcrossSiblingClose(t *testing.T) {
+	b := newBatcher("films", nil)
+	b.addOpenFile("Show/S01", "ep01.mkv")
+	b.addFileReady("Show/S01", "ep01.en.srt")
+	got := b.drain()
+	if len(got) != 1 || got[0].NeedsStability || !slices.Equal(got[0].OpenFiles, []string{"ep01.mkv"}) {
+		t.Fatalf("sibling close drain = %+v, want OpenFiles=[ep01.mkv] NeedsStability=false", got)
+	}
+	// Closing the open file clears OpenFiles to a non-nil empty slice.
+	b.addFileReady("Show/S01", "ep01.mkv")
+	got = b.drain()
+	if len(got) != 1 || got[0].OpenFiles == nil || len(got[0].OpenFiles) != 0 {
+		t.Fatalf("file close drain = %+v, want non-nil empty OpenFiles", got)
+	}
+	// Removing a subtree clears tracked open files under it.
+	b.addOpenFile("Show/S02", "ep02.mkv")
+	b.removeOpenSubtree("Show")
+	b.addFileReady("Show/S02", "other.en.srt")
+	got = b.drain()
+	if len(got) != 1 || len(got[0].OpenFiles) != 0 {
+		t.Fatalf("after removeOpenSubtree drain = %+v, want empty OpenFiles", got)
+	}
+}
+
+func TestManagerMountChangedRebuildsPromptlyWithoutRetryInterval(t *testing.T) {
+	var attempts atomic.Int32
+	rebuilt := make(chan struct{}, 1)
+	reconciled := make(chan string, 2)
+	m := &Manager{
+		Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+		ScheduledScans: true,
+		// Huge RetryInterval proves ErrMountChanged rebuilds immediately.
+		RetryInterval: 10 * time.Minute,
+		ProbeFS:       func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		OnReconcile: func(_ context.Context, _, reason string) error {
+			reconciled <- reason
+			return nil
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			n := attempts.Add(1)
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthHealthy, "", 2)
+				if n == 1 {
+					return ErrMountChanged
+				}
+				rebuilt <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-rebuilt:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ErrMountChanged waited for RetryInterval instead of rebuilding immediately")
+	}
+	waitUntil(t, func() bool {
+		return gatherMetricValue(t, m, "jellyscale_watch_retries_total", map[string]string{"location": "films"}) == 1
+	}, "retry metric incremented on mount change")
+	cancel()
 	<-done
 }
 

@@ -55,12 +55,12 @@ const (
 
 // Sentinel errors returned by Watcher implementations.
 var (
-	ErrWatchLimit  = errors.New("inotify watch limit exhausted (ENOSPC)")
-	ErrOverflow    = errors.New("inotify event queue overflowed")
-	ErrUnsupported = errors.New("local filesystem watching is not supported on this platform")
-	ErrUnmounted   = errors.New("watched root was unmounted")
-	ErrRemounted   = errors.New("watched mount device changed")
-	ErrRootGone    = errors.New("watched root was moved or deleted")
+	ErrWatchLimit   = errors.New("inotify watch limit exhausted (ENOSPC)")
+	ErrOverflow     = errors.New("inotify event queue overflowed")
+	ErrMountChanged = errors.New("watched mount device changed or nested mount unmounted")
+	ErrUnsupported  = errors.New("local filesystem watching is not supported on this platform")
+	ErrUnmounted    = errors.New("watched root was unmounted")
+	ErrRootGone     = errors.New("watched root was moved or deleted")
 )
 
 // Hint is an untrusted discovery hint emitted by a watcher for a location.
@@ -68,6 +68,7 @@ type Hint struct {
 	Location       string
 	Folder         string
 	NeedsStability bool
+	OpenFiles      []string // Non-nil authoritative list of open 1-link basenames in Folder.
 }
 
 // Capability describes the statfs(2) local-watching heuristic for a path.
@@ -173,6 +174,7 @@ type batcher struct {
 	mu            sync.Mutex
 	dirty         map[string]bool // true when explicit stability=true was requested for the folder itself
 	pendingCreate map[string]map[string]struct{}
+	openFiles     map[string]map[string]struct{} // open 1-link basenames per folder until close/delete/move
 }
 
 func newBatcher(location string, onOverflow func()) *batcher {
@@ -181,6 +183,7 @@ func newBatcher(location string, onOverflow func()) *batcher {
 		onOverflow:    onOverflow,
 		dirty:         make(map[string]bool),
 		pendingCreate: make(map[string]map[string]struct{}),
+		openFiles:     make(map[string]map[string]struct{}),
 	}
 }
 
@@ -188,9 +191,38 @@ func (b *batcher) checkCapLocked() bool {
 	if len(b.dirty) >= maxBatchFolders {
 		clear(b.dirty)
 		clear(b.pendingCreate)
+		clear(b.openFiles)
 		return true
 	}
 	return false
+}
+
+func (b *batcher) addOpenFile(folder, name string) {
+	b.mu.Lock()
+	if b.openFiles[folder] == nil {
+		b.openFiles[folder] = make(map[string]struct{})
+	}
+	b.openFiles[folder][name] = struct{}{}
+	b.mu.Unlock()
+}
+
+func (b *batcher) removeOpenFileLocked(folder, name string) {
+	if set := b.openFiles[folder]; set != nil {
+		delete(set, name)
+		if len(set) == 0 {
+			delete(b.openFiles, folder)
+		}
+	}
+}
+
+func (b *batcher) removeOpenSubtree(prefix string) {
+	b.mu.Lock()
+	for folder := range b.openFiles {
+		if folder == prefix || (prefix != "" && strings.HasPrefix(folder, prefix+"/")) {
+			delete(b.openFiles, folder)
+		}
+	}
+	b.mu.Unlock()
 }
 
 func (b *batcher) addDir(folder string, needsStability bool) {
@@ -241,6 +273,7 @@ func (b *batcher) addFileReady(folder, name string) {
 				delete(b.pendingCreate, folder)
 			}
 		}
+		b.removeOpenFileLocked(folder, name)
 	}
 	b.mu.Unlock()
 	if overflow && b.onOverflow != nil {
@@ -256,6 +289,7 @@ func (b *batcher) removeFilePending(folder, name string) {
 			delete(b.pendingCreate, folder)
 		}
 	}
+	b.removeOpenFileLocked(folder, name)
 	b.mu.Unlock()
 }
 
@@ -268,10 +302,16 @@ func (b *batcher) drain() []Hint {
 	hints := make([]Hint, 0, len(b.dirty))
 	for folder, forceStable := range b.dirty {
 		needsStability := forceStable || len(b.pendingCreate[folder]) > 0
+		openList := make([]string, 0, len(b.openFiles[folder]))
+		for name := range b.openFiles[folder] {
+			openList = append(openList, name)
+		}
+		slices.Sort(openList)
 		hints = append(hints, Hint{
 			Location:       b.location,
 			Folder:         folder,
 			NeedsStability: needsStability,
+			OpenFiles:      openList,
 		})
 	}
 	clear(b.dirty)

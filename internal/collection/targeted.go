@@ -401,7 +401,14 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 			continue
 		}
 		prev, hadPrev := h.observed[obj.Key]
-		if hadPrev && !prev.Pending && prev.Size == obj.Size && prev.ETag == obj.ETag {
+		if hadPrev && prev.Open && now.Sub(prev.SeenAt) < openFileExpiry {
+			// Actively open 1-link write reported by the watcher: skip without
+			// polling until IN_CLOSE_WRITE removes the open marker and emits a
+			// fresh hint, while closed siblings in the same folder commit now.
+			unstableKeys[obj.Key] = true
+			continue
+		}
+		if hadPrev && !prev.Pending && !prev.Open && prev.Size == obj.Size && prev.ETag == obj.ETag {
 			passed[obj.Key] = prev
 			continue
 		}

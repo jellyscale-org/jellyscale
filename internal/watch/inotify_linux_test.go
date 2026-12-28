@@ -99,6 +99,8 @@ func TestInotifyOverflowTearsDownAndReturnsErrOverflow(t *testing.T) {
 		fd:      99,
 		wdToRel: map[int32]string{1: ""},
 		relToWD: map[string]int32{"": 1},
+		dirDevs: map[string]uint64{"": 1},
+		batch:   newBatcher("films", nil),
 		hooks:   Hooks{OnOverflow: func() { count.Add(1) }},
 	}
 	err := state.handleEvent(rawEvent{wd: -1, mask: unix.IN_Q_OVERFLOW})
@@ -119,7 +121,8 @@ func TestInotifyIgnoredReportsDecrementedWatchCount(t *testing.T) {
 	state := &inotifyState{
 		wdToRel:   map[int32]string{1: "", 2: "Show"},
 		relToWD:   map[string]int32{"": 1, "Show": 2},
-		mountDevs: map[string]uint64{},
+		dirDevs:   map[string]uint64{"": 1, "Show": 1},
+		batch:     newBatcher("films", nil),
 		lastCount: 2,
 		hooks: Hooks{
 			OnStatus: func(_, _ string, count int) {
@@ -132,6 +135,37 @@ func TestInotifyIgnoredReportsDecrementedWatchCount(t *testing.T) {
 	}
 	if got := lastCount.Load(); got != 1 {
 		t.Fatalf("watch count after IN_IGNORED = %d, want 1", got)
+	}
+}
+
+func TestInotifyNestedUnmountReturnsErrMountChanged(t *testing.T) {
+	sys := &faultInotifySys{}
+	_, _ = sys.init()
+	sys.watched[1] = "/root"
+	sys.watched[2] = "/root/nested"
+	var lastHealth string
+	state := &inotifyState{
+		sys:     sys,
+		fd:      99,
+		wdToRel: map[int32]string{1: "", 2: "nested"},
+		relToWD: map[string]int32{"": 1, "nested": 2},
+		dirDevs: map[string]uint64{"": 1, "nested": 2},
+		batch:   newBatcher("films", nil),
+		hooks: Hooks{
+			OnStatus: func(health, _ string, _ int) {
+				lastHealth = health
+			},
+		},
+	}
+	err := state.handleEvent(rawEvent{wd: 2, mask: unix.IN_UNMOUNT})
+	if !errors.Is(err, ErrMountChanged) {
+		t.Fatalf("handleEvent(nested IN_UNMOUNT) = %v, want ErrMountChanged", err)
+	}
+	if lastHealth != HealthPartial {
+		t.Fatalf("health after nested unmount = %q, want %q", lastHealth, HealthPartial)
+	}
+	if len(state.wdToRel) != 0 {
+		t.Fatalf("nested unmount did not tear down watches: %v", state.wdToRel)
 	}
 }
 
