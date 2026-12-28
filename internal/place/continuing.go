@@ -249,18 +249,11 @@ func currentShowEntry(ctx context.Context, tx pgx.Tx, profileID, showID string) 
 	markByKept := resolvedMarks(marks, titles)
 	ovByShow := resolvedOverrides(overrides, titles)
 	hiddenAt := resolvedHidden(hidden, titles)
-	entries, effState, meta, err := resolveShowsWithMeta(ctx, tx, places, titles, markByKept, ovByShow, hiddenAt, keptShow)
+	_, effState, meta, err := resolveShowsWithMeta(ctx, tx, places, titles, markByKept, ovByShow, hiddenAt, keptShow)
 	if err != nil {
 		return showEntry{}, nil, err
 	}
-	entry := showEntry{}
-	if len(entries) > 0 {
-		entry = meta[entries[0].key]
-	}
-	if ov, ok := ovByShow[keptShow]; ok {
-		entry.caughtUpAfterID = ov.caughtUpAfter
-	}
-	return entry, effState, nil
+	return meta[keptShow], effState, nil
 }
 
 // fallbackShowEpisode finds the first unwatched regular episode after the last
@@ -812,7 +805,19 @@ func resolveShowsWithMeta(ctx context.Context, q querier, places []held, titles 
 	skipWatchedShow := map[string]string{}
 	skipWatchedAt := map[string]time.Time{}
 
+	for showID, ov := range overrides {
+		if onlyShow != "" && showID != onlyShow {
+			continue
+		}
+		if _, hasPlace := rawLastAt[showID]; !hasPlace && ov.episodeID == "" {
+			meta[showID] = showEntry{caughtUpAfterID: ov.caughtUpAfter}
+		}
+	}
+
 	for showID, rawAt := range rawLastAt {
+		if ov, ok := overrides[showID]; ok && !rawAt.After(ov.markedAt) && ov.episodeID == "" {
+			meta[showID] = showEntry{caughtUpAfterID: ov.caughtUpAfter}
+		}
 		if hidden, ok := hiddenAt[showID]; ok && !rawAt.After(hidden) {
 			continue
 		}

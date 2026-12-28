@@ -979,3 +979,68 @@ func TestMarkWatchedCaughtUpAndUnwatchedGuards(t *testing.T) {
 	deploy.wantContinuing("new episodes after non-anchor marks and whole-show re-mark", mine,
 		"Shell Sound: Three@0", "Pine Cove: Four@0", "Opal Reach: Three@0", "Reed Point: Two@0")
 }
+
+func TestMarkWatchedSupersededCaughtUpAnchor(t *testing.T) {
+	const (
+		showSuperseded = "Tidewater Bend (2023)/"
+		showMarkOnly   = "Upland Cove (2024)/"
+	)
+	clipData := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=red:size=320x180:rate=24:duration=6",
+		"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-disposition:a:0", "default")
+	deploy := started(t, map[string][]byte{
+		showSuperseded + "Season 01/Tidewater Bend S01E01 - One.mkv": clipData,
+		showSuperseded + "Season 01/Tidewater Bend S01E02 - Two.mkv": clipData,
+		showMarkOnly + "Season 01/Upland Cove S01E01 - One.mkv":      clipData,
+		showMarkOnly + "Season 01/Upland Cove S01E02 - Two.mkv":      clipData,
+	})
+	mine := deploy.credential
+	seasonOneOf := func(name string) string {
+		sd := deploy.showDetails(mine, deploy.showIDOf(name))
+		return sd.Seasons[0].ID
+	}
+
+	// Mark season 1 watched (stores caught-up anchor at S01E02).
+	deploy.mustMarkWatched(mine, seasonOneOf("Tidewater Bend"), true)
+
+	// Mark Upland Cove season 1 watched with zero plays for it.
+	markOnlyID := deploy.showIDOf("Upland Cove")
+	deploy.mustMarkWatched(mine, seasonOneOf("Upland Cove"), true)
+
+	// Season 2 episodes 1 and 2 arrive for Tidewater Bend; play both to the end,
+	// superseding the season 1 caught-up override.
+	for _, name := range []string{
+		"Tidewater Bend S02E01 - First.mkv",
+		"Tidewater Bend S02E02 - Second.mkv",
+	} {
+		path := filepath.Join(deploy.films, showSuperseded, "Season 02", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, clipData, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy.rescan()
+	supersededEps := deploy.episodeIDs("Tidewater Bend")
+	deploy.stopAt(mine, supersededEps["First"], -1)
+	deploy.stopAt(mine, supersededEps["Second"], -1)
+
+	// Unmark season 1 of both shows: Tidewater Bend's anchor was superseded by
+	// playing season 2, while Upland Cove was never played at all.
+	deploy.mustMarkWatched(mine, seasonOneOf("Tidewater Bend"), false)
+	deploy.mustMarkWatched(mine, seasonOneOf("Upland Cove"), false)
+
+	// Add Tidewater Bend S02E03 and Upland Cove S01E03, then scan.
+	if err := os.WriteFile(filepath.Join(deploy.films, showSuperseded, "Season 02", "Tidewater Bend S02E03 - Third.mkv"), clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deploy.films, showMarkOnly, "Season 01", "Upland Cove S01E03 - Three.mkv"), clipData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+
+	deploy.wantContinuing("superseded anchor stays active while mark-only stays off", mine, "Tidewater Bend: Third@0")
+	if sd := deploy.showDetails(mine, markOnlyID); sd.ContinueEpisode != nil {
+		t.Errorf("mark-only show continueEpisode after unmarking season 1 = %+v, want nil", sd.ContinueEpisode)
+	}
+}
