@@ -1102,3 +1102,120 @@ func TestMidRenameReplacementNotJoinedIntoDeferredTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestLossStartDateNotStampedWithPresentFileAndClearedOnReturn(t *testing.T) {
+	t.Run("copy under another ID with side-by-side namesake", func(t *testing.T) {
+		for _, settleBy := range []string{"scheduled", "request"} {
+			t.Run(settleBy, func(t *testing.T) {
+				deploy := newRig(t)
+				deploy.disk("films")
+				const origKey = "Alpha Harbor (2001) {tmdb-111}.mkv"
+				const copyKey = "Beta Harbor (2002) {tmdb-222}.mkv"
+				const siblingKey = "Alpha Harbor (2001) - 720p.mkv"
+				deploy.put("films", origKey, content("copy-loss-1", 2048))
+				deploy.migrate()
+				worker := deploy.worker()
+				deploy.awaitFinished(worker, 1)
+				worker.Kill()
+
+				var origID string
+				for _, r := range deploy.titles() {
+					if r.Kind == "film" && r.Name == "Alpha Harbor" {
+						origID = r.ID
+					}
+				}
+				now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+				scanner := openTestPool(t, deploy)
+				scanner.Grace = 60 * time.Minute
+				scanner.Now = func() time.Time { return now }
+
+				// Copy same bytes under another ID while original stays present: must NOT stamp loss_started_at.
+				deploy.copyKey("films", origKey, "films", copyKey)
+				runOneScheduled(t, deploy, scanner)
+				if stamped := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_pending_changes WHERE loss_started_at IS NOT NULL"); stamped != 0 {
+					t.Fatalf("loss_started_at was stamped while original file was still present (count=%d)", stamped)
+				}
+
+				// Add side-by-side namesake while original is present, then remove original and copy.
+				now = now.Add(20 * time.Minute)
+				deploy.put("films", siblingKey, content("copy-loss-2", 3072))
+				runOneScheduled(t, deploy, scanner)
+				deploy.remove("films", origKey)
+				deploy.remove("films", copyKey)
+
+				if settleBy == "scheduled" {
+					now = now.Add(41 * time.Minute)
+					runOneScheduled(t, deploy, scanner)
+				} else {
+					runOneWithTrigger(t, deploy, scanner, "request")
+				}
+
+				for _, r := range deploy.titles() {
+					if r.Kind == "film" && r.ID != origID && r.MergedInto == origID {
+						t.Fatalf("side-by-side namesake %s was wrongly merged into %s (%s settle)", r.ID, origID, settleBy)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("move away and back then remove within grace", func(t *testing.T) {
+		for _, settleBy := range []string{"scheduled", "request"} {
+			t.Run(settleBy, func(t *testing.T) {
+				deploy := newRig(t)
+				deploy.disk("films")
+				const origKey = "Alpha Harbor (2001) {tmdb-111}.mkv"
+				const awayKey = "Beta Harbor (2002) {tmdb-222}.mkv"
+				const backKey = "Alpha Harbor (2001) {tmdb-111} Restored.mkv"
+				const siblingKey = "Alpha Harbor (2001) - 720p.mkv"
+				deploy.put("films", origKey, content("back-loss-1", 2048))
+				deploy.migrate()
+				worker := deploy.worker()
+				deploy.awaitFinished(worker, 1)
+				worker.Kill()
+
+				var origID string
+				for _, r := range deploy.titles() {
+					if r.Kind == "film" && r.Name == "Alpha Harbor" {
+						origID = r.ID
+					}
+				}
+				now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+				scanner := openTestPool(t, deploy)
+				scanner.Grace = 60 * time.Minute
+				scanner.Now = func() time.Time { return now }
+
+				// Move away under another ID (stamps loss_started_at).
+				deploy.rename("films", origKey, awayKey)
+				runOneScheduled(t, deploy, scanner)
+
+				// Move back 5 minutes later under a new name: must clear loss_started_at.
+				now = now.Add(5 * time.Minute)
+				deploy.rename("films", awayKey, backKey)
+				runOneScheduled(t, deploy, scanner)
+				if stamped := servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM scan_pending_changes WHERE loss_started_at IS NOT NULL"); stamped != 0 {
+					t.Fatalf("loss_started_at was not cleared when file returned (count=%d)", stamped)
+				}
+
+				// Add side-by-side namesake, then remove the restored file.
+				now = now.Add(15 * time.Minute)
+				deploy.put("films", siblingKey, content("back-loss-2", 3072))
+				runOneScheduled(t, deploy, scanner)
+				deploy.remove("films", backKey)
+
+				if settleBy == "scheduled" {
+					now = now.Add(41 * time.Minute)
+					runOneScheduled(t, deploy, scanner)
+				} else {
+					runOneWithTrigger(t, deploy, scanner, "request")
+				}
+
+				for _, r := range deploy.titles() {
+					if r.Kind == "film" && r.ID != origID && r.MergedInto == origID {
+						t.Fatalf("side-by-side namesake %s was wrongly merged into %s after file returned (%s settle)", r.ID, origID, settleBy)
+					}
+				}
+			})
+		}
+	})
+}

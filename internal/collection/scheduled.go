@@ -108,7 +108,7 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 		}
 		ids = append(ids, id)
 		times = append(times, firstSeen)
-		if lossAt, ok := known.pendingLossKept[id]; ok {
+		if lossAt, ok := known.pendingLossKept[id]; ok && len(known.presentRows(known.rowsOf[id])) == 0 {
 			t := lossAt
 			lossTimes = append(lossTimes, &t)
 		} else {
@@ -126,11 +126,7 @@ func (known *catalogue) savePending(ctx context.Context, tx pgx.Tx) error {
 		SELECT id, seen, loss_seen FROM unnest($1::uuid[], $2::timestamptz[], $3::timestamptz[]) AS next(id, seen, loss_seen)
 		ON CONFLICT (item_id) DO UPDATE SET
 			first_seen_at = LEAST(scan_pending_changes.first_seen_at, excluded.first_seen_at),
-			loss_started_at = CASE
-				WHEN scan_pending_changes.loss_started_at IS NULL THEN excluded.loss_started_at
-				WHEN excluded.loss_started_at IS NULL THEN scan_pending_changes.loss_started_at
-				ELSE LEAST(scan_pending_changes.loss_started_at, excluded.loss_started_at)
-			END`,
+			loss_started_at = excluded.loss_started_at`,
 		ids, times, lossTimes)
 	return err
 }
@@ -221,11 +217,16 @@ func (known *catalogue) deferDoubtful() {
 				firstSeen = known.started
 			}
 			known.pendingKept[holder.ID] = firstSeen
-			lossAt, hadLoss := known.pendingLossSince[holder.ID]
-			if !hadLoss {
-				lossAt = known.started
+			if len(known.presentRows(known.rowsOf[holder.ID])) == 0 {
+				lossAt, hadLoss := known.pendingLossSince[holder.ID]
+				if !hadLoss {
+					lossAt = known.started
+				}
+				known.pendingLossKept[holder.ID] = lossAt
+			} else {
+				delete(known.pendingLossKept, holder.ID)
+				delete(known.pendingLossSince, holder.ID)
 			}
-			known.pendingLossKept[holder.ID] = lossAt
 			if known.started.Sub(firstSeen) < known.grace {
 				anyHeld = true
 				if earliest.IsZero() || firstSeen.Before(earliest) {
