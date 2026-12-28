@@ -91,7 +91,7 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	show := deploy.details(id)
 	seasons := objects(t, show, "seasons")
 	delete(show, "seasons")
-	same(t, "the show", show, `{"kind":"show","id":"`+id+`","name":"Cobble Court","year":2014,"poster":null,"widePicture":null}`)
+	same(t, "the show", show, `{"kind":"show","id":"`+id+`","name":"Cobble Court","year":2014,"poster":null,"widePicture":null,"continueEpisode":null}`)
 
 	var order []string
 	byNumber := map[string]map[string]any{}
@@ -140,7 +140,7 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 				delete(episode, own)
 			}
 			same(t, "an episode of season "+number, episode, fmt.Sprintf(
-				`{"showName":"Cobble Court","seasonNumber":%s,"seasonSpecials":%v,"seasonName":null,"ready":%v}`,
+				`{"showName":"Cobble Court","seasonNumber":%s,"seasonSpecials":%v,"seasonName":null,"ready":%v,"watched":false}`,
 				number, number == "0", ready))
 		}
 	}
@@ -163,8 +163,8 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	}
 	delete(winch, "versions")
 	same(t, "the episode", winch, `{"kind":"episode","id":"`+winchID+`","number":1,"lastNumber":null,"name":"Winch",`+
-		`"seasonNumber":1,"seasonSpecials":false,"seasonName":null,"showName":"Cobble Court","ready":true,`+
-		`"showId":"`+id+`","seasonId":"`+first+`"}`)
+		`"seasonNumber":1,"seasonSpecials":false,"seasonName":null,"showName":"Cobble Court","ready":true,"watched":false,`+
+		`"showId":"`+id+`","seasonId":"`+first+`","positionMs":0}`)
 
 	if got := deploy.details(joined); got["id"] != id {
 		t.Errorf("the joined show's id answers %v, want %s", got["id"], id)

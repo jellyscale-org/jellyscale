@@ -3,6 +3,7 @@ package finding
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -57,9 +58,14 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 	if err != nil {
 		return ContinuingPage{}, err
 	}
+	states, err := place.States(ctx, pool, viewer.ProfileID, ids)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
 	page := ContinuingPage{Entries: []Continuing{}, Next: found.Next}
 	for _, entry := range found.Entries {
-		shaped := titles[entry.TitleID].shaped(ready[entry.TitleID])
+		watched := states[strings.ToLower(entry.TitleID)].Watched
+		shaped := titles[entry.TitleID].shaped(ready[entry.TitleID], watched)
 		shaped.PositionMs = entry.PositionMs
 		if length, known := lengths[entry.TitleID]; known {
 			// Play holds a place past this version's end to its end.
@@ -76,6 +82,17 @@ func RemoveFromContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer 
 	return place.Hide(ctx, pool, viewer.ProfileID, titleID)
 }
 
+// SetTitleWatched marks a film, episode (regular or special), season (its
+// listed episodes), or show (its listed regular episodes, never specials) as
+// watched or unwatched for the viewer.
+func SetTitleWatched(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string, watched bool) error {
+	err := place.Mark(ctx, pool, viewer.ProfileID, titleID, watched)
+	if errors.Is(err, place.ErrNotFound) {
+		return ErrNotFound
+	}
+	return err
+}
+
 // continuingTitle is a film, or an episode with its season and show.
 type continuingTitle struct {
 	entry            Entry
@@ -89,17 +106,18 @@ type continuingTitle struct {
 	wide             collection.WidePicture // As poster is.
 }
 
-func (title continuingTitle) shaped(ready bool) Continuing {
+func (title continuingTitle) shaped(ready, watched bool) Continuing {
 	if !title.episode {
 		film := title.entry
 		film.Poster, film.Wide = title.poster.Digest(), title.wide
+		film.Watched = &watched
 		return Continuing{Film: &film}
 	}
 	return Continuing{
 		Show: &Entry{ID: title.showID, Name: title.showName, Year: title.showYear, Poster: title.poster.Digest(), Wide: title.wide},
 		Episode: &Episode{ID: title.entry.ID, Number: title.number, LastNumber: lastNumber(title.number, title.last),
 			Name: nameOf(title.entry.Name), SeasonNumber: title.season, SeasonName: nameOf(title.seasonName),
-			ShowName: title.showName, Ready: ready},
+			ShowName: title.showName, Ready: ready, Watched: &watched},
 	}
 }
 

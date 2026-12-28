@@ -1,0 +1,514 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"jellyscale/internal/place"
+	"jellyscale/internal/testenv/servertest"
+)
+
+func (deploy *rig) markWatched(credential, titleID string, watched bool) answer {
+	deploy.t.Helper()
+	return deploy.send(http.MethodPut, "/api/v1/titles/"+titleID+"/watched", credential, map[string]any{"watched": watched})
+}
+
+func (deploy *rig) mustMarkWatched(credential, titleID string, watched bool) {
+	deploy.t.Helper()
+	got := deploy.markWatched(credential, titleID, watched)
+	if got.status != http.StatusNoContent {
+		deploy.t.Fatalf("markWatched(%s, %v): status %d, want 204: %s", titleID, watched, got.status, got.body)
+	}
+	if cc := got.header.Get("Cache-Control"); cc != "no-store" {
+		deploy.t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	if vary := got.header.Get("Vary"); vary != "Authorization, Cookie, Jellyscale-Page-Key" {
+		deploy.t.Errorf("Vary = %q, want Authorization, Cookie, Jellyscale-Page-Key", vary)
+	}
+}
+
+type filmStateAnswer struct {
+	ID         string `json:"id"`
+	Watched    *bool  `json:"watched"`
+	PositionMs int64  `json:"positionMs"`
+}
+
+func (deploy *rig) filmDetails(credential, titleID string) filmStateAnswer {
+	deploy.t.Helper()
+	var out filmStateAnswer
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/titles/"+titleID, credential, nil), http.StatusOK, &out)
+	return out
+}
+
+func (deploy *rig) filmListWatched(credential, filmID string) bool {
+	deploy.t.Helper()
+	var page struct {
+		Films []struct {
+			ID      string `json:"id"`
+			Watched *bool  `json:"watched"`
+		} `json:"films"`
+	}
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/films?limit=200", credential, nil), http.StatusOK, &page)
+	for _, f := range page.Films {
+		if f.ID == filmID {
+			if f.Watched == nil {
+				deploy.t.Fatalf("listFilms omitted watched for %s", filmID)
+			}
+			return *f.Watched
+		}
+	}
+	deploy.t.Fatalf("film %s not found in listFilms", filmID)
+	return false
+}
+
+type episodeStateAnswer struct {
+	ID         string  `json:"id"`
+	Name       *string `json:"name"`
+	Watched    *bool   `json:"watched"`
+	PositionMs int64   `json:"positionMs"`
+}
+
+func (deploy *rig) episodeDetails(credential, titleID string) episodeStateAnswer {
+	deploy.t.Helper()
+	var out episodeStateAnswer
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/titles/"+titleID, credential, nil), http.StatusOK, &out)
+	return out
+}
+
+type showStateAnswer struct {
+	ID      string `json:"id"`
+	Seasons []struct {
+		ID       string `json:"id"`
+		Number   int    `json:"number"`
+		Episodes []struct {
+			ID      string  `json:"id"`
+			Name    *string `json:"name"`
+			Watched *bool   `json:"watched"`
+		} `json:"episodes"`
+	} `json:"seasons"`
+	ContinueEpisode *struct {
+		Episode struct {
+			ID      string  `json:"id"`
+			Name    *string `json:"name"`
+			Watched *bool   `json:"watched"`
+		} `json:"episode"`
+		PositionMs int64  `json:"positionMs"`
+		LengthMs   *int64 `json:"lengthMs"`
+	} `json:"continueEpisode"`
+}
+
+func (deploy *rig) showDetails(credential, showID string) showStateAnswer {
+	deploy.t.Helper()
+	var out showStateAnswer
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/titles/"+showID, credential, nil), http.StatusOK, &out)
+	return out
+}
+
+func (deploy *rig) wantEpisodeWatched(what, credential, showID string, want map[string]bool) {
+	deploy.t.Helper()
+	details := deploy.showDetails(credential, showID)
+	got := map[string]bool{}
+	for _, s := range details.Seasons {
+		for _, ep := range s.Episodes {
+			if ep.Name == nil {
+				continue
+			}
+			if ep.Watched == nil {
+				deploy.t.Fatalf("%s: episode %s missing watched field", what, *ep.Name)
+			}
+			got[*ep.Name] = *ep.Watched
+		}
+	}
+	for name, wantVal := range want {
+		if got[name] != wantVal {
+			deploy.t.Errorf("%s: episode %s watched = %v, want %v", what, name, got[name], wantVal)
+		}
+	}
+}
+
+func TestMarkWatchedFilmAcrossDevicesProfilesAndUpperCaseUUID(t *testing.T) {
+	deploy := started(t, filmsNamed(t,
+		"Amber Wharf (2008).mkv",
+		"Brine Cove (2011).mkv",
+	))
+	deviceOne, deviceTwo := deploy.credential, deploy.signIn()
+	otherPerson := deploy.signInSecondPerson()
+	amberID := deploy.filmID("Amber Wharf")
+	brineID := deploy.filmID("Brine Cove")
+
+	// Pre-existing finish via playing reads watched: true, positionMs: 0.
+	deploy.stopAt(deviceOne, brineID, -1)
+	if d := deploy.filmDetails(deviceOne, brineID); d.Watched == nil || !*d.Watched || d.PositionMs != 0 {
+		t.Fatalf("finished film details = %+v, want watched=true positionMs=0", d)
+	}
+	if !deploy.filmListWatched(deviceOne, brineID) {
+		t.Errorf("listFilms reports finished film unwatched")
+	}
+
+	// Part-way film: watched=false, positionMs=2500.
+	deploy.stopAt(deviceOne, amberID, 2500)
+	deploy.stopAt(otherPerson, amberID, 3000)
+	if d := deploy.filmDetails(deviceTwo, amberID); d.Watched == nil || *d.Watched || d.PositionMs != 2500 {
+		t.Fatalf("part-way film details = %+v, want watched=false positionMs=2500", d)
+	}
+	if deploy.filmListWatched(deviceTwo, amberID) {
+		t.Errorf("listFilms reports part-way film watched")
+	}
+
+	// Mark watched with an upper-case UUID; clears position and removes from Continue watching.
+	deploy.mustMarkWatched(deviceOne, strings.ToUpper(amberID), true)
+	deploy.mustMarkWatched(deviceOne, amberID, true) // idempotent
+
+	for label, cred := range map[string]string{"device one": deviceOne, "device two": deviceTwo} {
+		d := deploy.filmDetails(cred, amberID)
+		if d.Watched == nil || !*d.Watched || d.PositionMs != 0 {
+			t.Errorf("%s after mark watched: %+v, want watched=true positionMs=0", label, d)
+		}
+		if !deploy.filmListWatched(cred, amberID) {
+			t.Errorf("%s listFilms after mark watched: got false, want true", label)
+		}
+	}
+	deploy.wantContinuing("after mark watched", deviceOne)
+	deploy.wantContinuing("other person unaffected", otherPerson, "Amber Wharf@3000")
+
+	// Mark unwatched clears both watched and position, and never adds to Continue watching.
+	deploy.mustMarkWatched(deviceOne, strings.ToUpper(amberID), false)
+	deploy.mustMarkWatched(deviceOne, amberID, false) // idempotent
+	if d := deploy.filmDetails(deviceTwo, amberID); d.Watched == nil || *d.Watched || d.PositionMs != 0 {
+		t.Errorf("after mark unwatched: %+v, want watched=false positionMs=0", d)
+	}
+	if deploy.filmListWatched(deviceTwo, amberID) {
+		t.Errorf("listFilms after mark unwatched: got true, want false")
+	}
+	deploy.wantContinuing("after mark unwatched", deviceOne)
+
+	// Mark an unplayed film watched: never adds to Continue watching.
+	deploy.mustMarkWatched(deviceOne, amberID, true)
+	deploy.wantContinuing("unplayed film marked watched", deviceOne)
+
+	// Refusals: unknown UUID -> title-not-found, malformed UUID -> invalid-request.
+	wantRefused(t, "unknown uuid", deploy.markWatched(deviceOne, "11111111-2222-4333-8444-555555555555", true),
+		http.StatusNotFound, "title-not-found", "reload")
+	wantRefused(t, "malformed uuid", deploy.markWatched(deviceOne, "not-a-uuid", true),
+		http.StatusBadRequest, "invalid-request", "update-app")
+}
+
+func TestGetTitleKeepsPlaceAndShowContinueEpisodeWhenRemovedFromContinueWatching(t *testing.T) {
+	const showA = "North Pier (2019)/"
+	const showB = "Kestrel Point (2020)/"
+	deploy := started(t, filmsNamed(t,
+		"Slate Creek (2004).mkv",
+		showA+"Season 01/North Pier S01E01 - One.mkv",
+		showA+"Season 01/North Pier S01E02 - Two.mkv",
+		showB+"Season 01/Kestrel Point S01E01 - First.mkv",
+		showB+"Season 01/Kestrel Point S01E02 - Second.mkv",
+	))
+	mine := deploy.credential
+	filmID := deploy.filmID("Slate Creek")
+	showAID := deploy.showIDOf("North Pier")
+	epsA := deploy.episodeIDs("North Pier")
+	showBID := deploy.showIDOf("Kestrel Point")
+	epsB := deploy.episodeIDs("Kestrel Point")
+
+	// Part-way film removed from Continue watching keeps its place on getTitle.
+	deploy.stopAt(mine, filmID, 2500)
+	deploy.removeContinuing(mine, filmID)
+	deploy.wantContinuing("film removed", mine)
+	if d := deploy.filmDetails(mine, filmID); d.PositionMs != 2500 || d.Watched == nil || *d.Watched {
+		t.Errorf("removed film getTitle = %+v, want positionMs=2500 watched=false", d)
+	}
+
+	// Part-way episode removed from Continue watching keeps place on both episode and show getTitle.
+	deploy.stopAt(mine, epsA["One"], 2000)
+	deploy.removeContinuing(mine, showAID)
+	if ep := deploy.episodeDetails(mine, epsA["One"]); ep.PositionMs != 2000 || ep.Watched == nil || *ep.Watched {
+		t.Errorf("removed episode getTitle = %+v, want positionMs=2000 watched=false", ep)
+	}
+	shA := deploy.showDetails(mine, showAID)
+	if shA.ContinueEpisode == nil || shA.ContinueEpisode.Episode.ID != epsA["One"] ||
+		shA.ContinueEpisode.PositionMs != 2000 || shA.ContinueEpisode.LengthMs == nil {
+		t.Errorf("removed part-way show continueEpisode = %+v, want One@2000 with lengthMs", shA.ContinueEpisode)
+	}
+
+	// Finished episode 1, show removed from Continue watching: show getTitle still points to episode 2.
+	deploy.stopAt(mine, epsB["First"], -1)
+	deploy.removeContinuing(mine, showBID)
+	deploy.wantContinuing("all removed", mine)
+	if ep := deploy.episodeDetails(mine, epsB["First"]); ep.PositionMs != 0 || ep.Watched == nil || !*ep.Watched {
+		t.Errorf("finished episode getTitle = %+v, want positionMs=0 watched=true", ep)
+	}
+	shB := deploy.showDetails(mine, showBID)
+	if shB.ContinueEpisode == nil || shB.ContinueEpisode.Episode.ID != epsB["Second"] ||
+		shB.ContinueEpisode.PositionMs != 0 || shB.ContinueEpisode.LengthMs == nil {
+		t.Errorf("removed next-episode show continueEpisode = %+v, want Second@0 with lengthMs", shB.ContinueEpisode)
+	}
+}
+
+func TestMarkWatchedShowSeasonAndSpecialRules(t *testing.T) {
+	const show = "Cedar Crossing (2017)/"
+	deploy := started(t, filmsNamed(t,
+		show+"Season 01/Cedar Crossing S01E01 - One.mkv",
+		show+"Season 01/Cedar Crossing S01E02 - Two.mkv",
+		show+"Season 02/Cedar Crossing S02E01 - Three.mkv",
+		show+"Specials/Cedar Crossing S00E01 - Spec.mkv",
+	))
+	mine := deploy.credential
+	showID := deploy.showIDOf("Cedar Crossing")
+	eps := deploy.episodeIDs("Cedar Crossing")
+	details := deploy.showDetails(mine, showID)
+	seasonIDs := map[int]string{}
+	for _, s := range details.Seasons {
+		seasonIDs[s.Number] = s.ID
+	}
+
+	// Whole show watched: marks regular episodes only, never specials, never adds to CW.
+	deploy.mustMarkWatched(mine, showID, true)
+	deploy.wantEpisodeWatched("whole show watched", mine, showID, map[string]bool{
+		"One": true, "Two": true, "Three": true, "Spec": false,
+	})
+	deploy.wantContinuing("show marked watched never adds", mine)
+	if sd := deploy.showDetails(mine, showID); sd.ContinueEpisode != nil {
+		t.Errorf("show marked watched continueEpisode = %+v, want nil", sd.ContinueEpisode)
+	}
+
+	// Part-way special is unaffected by whole-show unmark.
+	deploy.stopAt(mine, eps["Spec"], 1800)
+	deploy.mustMarkWatched(mine, showID, false)
+	deploy.wantEpisodeWatched("whole show unwatched", mine, showID, map[string]bool{
+		"One": false, "Two": false, "Three": false, "Spec": false,
+	})
+	deploy.wantContinuing("special survives show unmark", mine, "Cedar Crossing: Spec@1800")
+
+	// Marking Season 1 marks only Season 1's episodes.
+	deploy.mustMarkWatched(mine, seasonIDs[1], true)
+	deploy.wantEpisodeWatched("season 1 watched", mine, showID, map[string]bool{
+		"One": true, "Two": true, "Three": false, "Spec": false,
+	})
+
+	// Marking Season 0 explicitly marks the special and clears its part-way position.
+	deploy.mustMarkWatched(mine, seasonIDs[0], true)
+	deploy.wantEpisodeWatched("specials season watched", mine, showID, map[string]bool{
+		"One": true, "Two": true, "Three": false, "Spec": true,
+	})
+	deploy.wantContinuing("special cleared", mine)
+	if sp := deploy.episodeDetails(mine, eps["Spec"]); sp.PositionMs != 0 || sp.Watched == nil || !*sp.Watched {
+		t.Errorf("special details = %+v, want watched=true positionMs=0", sp)
+	}
+}
+
+func TestMarkWatchedContinueWatchingTransitions(t *testing.T) {
+	const showA = "Larkspur Bay (2018)/"
+	const showB = "Ochre Sound (2019)/"
+	const showC = "Gale Harbor (2020)/"
+	deploy := started(t, filmsNamed(t,
+		showA+"Season 01/Larkspur Bay S01E01 - First.mkv",
+		showA+"Season 01/Larkspur Bay S01E02 - Second.mkv",
+		showA+"Season 01/Larkspur Bay S01E03 - Third.mkv",
+		showA+"Season 01/Larkspur Bay S01E04 - Fourth.mkv",
+		showB+"Season 01/Ochre Sound S01E01 - Alpha.mkv",
+		showB+"Season 01/Ochre Sound S01E02 - Beta.mkv",
+		showB+"Season 01/Ochre Sound S01E03 - Gamma.mkv",
+		showB+"Season 01/Ochre Sound S01E04 - Delta.mkv",
+		showC+"Season 01/Gale Harbor S01E01 - One.mkv",
+		showC+"Season 01/Gale Harbor S01E02 - Two.mkv",
+		showC+"Season 01/Gale Harbor S01E03 - Three.mkv",
+	))
+	mine := deploy.credential
+	showAID := deploy.showIDOf("Larkspur Bay")
+	epsA := deploy.episodeIDs("Larkspur Bay")
+	showBID := deploy.showIDOf("Ochre Sound")
+	epsB := deploy.episodeIDs("Ochre Sound")
+	epsC := deploy.episodeIDs("Gale Harbor")
+	showCID := deploy.showIDOf("Gale Harbor")
+
+	// Show A: finish First -> CW is Second. Mark Third watched -> CW stays Second.
+	deploy.stopAt(mine, epsA["First"], -1)
+	deploy.wantContinuing("after finishing First", mine, "Larkspur Bay: Second@0")
+	deploy.mustMarkWatched(mine, epsA["Third"], true)
+	deploy.wantContinuing("marking non-named Third keeps Second", mine, "Larkspur Bay: Second@0")
+
+	// Playing keeps deriving next episode as before: finishing Second offers already-marked Third.
+	deploy.stopAt(mine, epsA["Second"], -1)
+	deploy.wantContinuing("finishing Second still offers marked Third", mine, "Larkspur Bay: Third@0")
+
+	// Unmarking non-last finished episode (First) leaves CW at Third.
+	deploy.mustMarkWatched(mine, epsA["First"], false)
+	deploy.wantContinuing("unmarking non-last First keeps Third", mine, "Larkspur Bay: Third@0")
+
+	// Unmarking the last finished episode (Second) moves CW back to Second unstarted.
+	deploy.mustMarkWatched(mine, epsA["Second"], false)
+	deploy.wantContinuing("unmarking last finished Second moves back to Second", mine, "Larkspur Bay: Second@0")
+
+	// Marking Second watched (now covered) advances to first later unwatched regular episode (Fourth, skipping Third).
+	deploy.mustMarkWatched(mine, epsA["Second"], true)
+	deploy.wantContinuing("marking covered Second skips watched Third to Fourth", mine, "Larkspur Bay: Fourth@0")
+
+	// Marking Fourth watched with no later unwatched episode removes the show from CW.
+	deploy.mustMarkWatched(mine, epsA["Fourth"], true)
+	deploy.wantContinuing("all watched removes show A", mine)
+	if sd := deploy.showDetails(mine, showAID); sd.ContinueEpisode != nil {
+		t.Errorf("show A continueEpisode = %+v, want nil", sd.ContinueEpisode)
+	}
+
+	// Show B: mark Gamma watched, finish Alpha (CW=Beta), mark Beta watched -> skips Gamma to Delta.
+	deploy.mustMarkWatched(mine, epsB["Gamma"], true)
+	deploy.stopAt(mine, epsB["Alpha"], -1)
+	deploy.wantContinuing("show B after Alpha", mine, "Ochre Sound: Beta@0")
+	deploy.mustMarkWatched(mine, epsB["Beta"], true)
+	deploy.wantContinuing("show B skips Gamma to Delta", mine, "Ochre Sound: Delta@0")
+
+	// Unmarking whole show B removes it from CW and clears continueEpisode.
+	deploy.mustMarkWatched(mine, showBID, false)
+	deploy.wantContinuing("show B unmarked whole show", mine)
+	if sd := deploy.showDetails(mine, showBID); sd.ContinueEpisode != nil {
+		t.Errorf("show B continueEpisode after whole-show unmark = %+v, want nil", sd.ContinueEpisode)
+	}
+
+	// Show C: finish One, start Two part-way -> CW is Two@2000. Mark Two watched -> advances to Three@0.
+	deploy.stopAt(mine, epsC["One"], -1)
+	deploy.stopAt(mine, epsC["Two"], 2000)
+	deploy.wantContinuing("show C part-way Two", mine, "Gale Harbor: Two@2000")
+	deploy.mustMarkWatched(mine, epsC["Two"], true)
+	deploy.wantContinuing("show C marking part-way Two watched advances to Three", mine, "Gale Harbor: Three@0")
+
+	// Stop Three part-way, then unmark Three -> leaves CW.
+	deploy.stopAt(mine, epsC["Three"], 2000)
+	deploy.wantContinuing("show C part-way Three", mine, "Gale Harbor: Three@2000")
+	deploy.mustMarkWatched(mine, epsC["Three"], false)
+	deploy.wantContinuing("unmarking part-way Three removes show C", mine)
+	if ep := deploy.episodeDetails(mine, epsC["Three"]); ep.PositionMs != 0 || ep.Watched == nil || *ep.Watched {
+		t.Errorf("Three after unmark = %+v, want positionMs=0 watched=false", ep)
+	}
+	if sd := deploy.showDetails(mine, showCID); sd.ContinueEpisode != nil {
+		t.Errorf("show C continueEpisode after unmarking part-way Three = %+v, want nil", sd.ContinueEpisode)
+	}
+}
+
+func TestLateEndedReportCannotOverwriteMarkWhileOpenPlaybackCan(t *testing.T) {
+	deploy := started(t, filmsNamed(t,
+		"Harbor End (2004).mkv",
+		"Salt Point (2006).mkv",
+		"Tide Line (2009).mkv",
+	))
+	mine := deploy.credential
+	harborID := deploy.filmID("Harbor End")
+	saltID := deploy.filmID("Salt Point")
+	tideID := deploy.filmID("Tide Line")
+
+	// 1. Ended playback + late report cannot overwrite a watched mark.
+	var ended startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": harborID, "startMs": 0, "device": phone()}), http.StatusCreated, &ended)
+	deploy.reached(mine, ended.ID, ended.FileStartMs+2000)
+	deploy.end(mine, ended.ID)
+	deploy.mustMarkWatched(mine, harborID, true)
+	// Send late part-way report after playback ended.
+	if got := deploy.report(mine, ended.ID, ended.FileStartMs+4000); got.status != http.StatusGone {
+		t.Fatalf("late report status = %d, want 410: %s", got.status, got.body)
+	}
+	if d := deploy.filmDetails(mine, harborID); d.Watched == nil || !*d.Watched || d.PositionMs != 0 {
+		t.Errorf("after late part-way report on ended playback: %+v, want watched=true positionMs=0", d)
+	}
+	deploy.wantContinuing("after late report on watched film", mine)
+
+	// 2. Ended playback + late near-end finish report cannot overwrite an unwatched mark,
+	// both over HTTP and directly inside place.Record carrying the ended playback's moved_at.
+	var endedFinish startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": saltID, "startMs": 0, "device": phone()}), http.StatusCreated, &endedFinish)
+	deploy.reached(mine, endedFinish.ID, endedFinish.FileStartMs+1500)
+	deploy.end(mine, endedFinish.ID)
+	var profileID string
+	var oldMovedAt time.Time
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(t.Context())
+	if err := conn.QueryRow(t.Context(), `SELECT profile_id::text, moved_at FROM playbacks WHERE id = $1::uuid`, endedFinish.ID).Scan(&profileID, &oldMovedAt); err != nil {
+		t.Fatal(err)
+	}
+	deploy.mustMarkWatched(mine, saltID, false)
+	if got := deploy.report(mine, endedFinish.ID, endedFinish.FileStartMs+endedFinish.LengthMs); got.status != http.StatusGone {
+		t.Fatalf("late finish report status = %d, want 410: %s", got.status, got.body)
+	}
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := place.Record(t.Context(), tx, place.Move{
+		ProfileID:  profileID,
+		TitleID:    strings.ToUpper(saltID),
+		PositionMs: endedFinish.LengthMs,
+		LengthMs:   endedFinish.LengthMs,
+		At:         oldMovedAt,
+	}); err != nil {
+		tx.Rollback(t.Context()) //nolint:errcheck
+		t.Fatalf("place.Record late finish: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if d := deploy.filmDetails(mine, saltID); d.Watched == nil || *d.Watched || d.PositionMs != 0 {
+		t.Errorf("after late finish report on ended playback: %+v, want watched=false positionMs=0", d)
+	}
+
+	// 3. Still-open playback that keeps playing counts as watching and overwrites the mark.
+	var open startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": tideID, "startMs": 0, "device": phone()}), http.StatusCreated, &open)
+	deploy.reached(mine, open.ID, open.FileStartMs+1500)
+	deploy.mustMarkWatched(mine, tideID, true)
+	// Keep playing on the open playback.
+	deploy.reached(mine, open.ID, open.FileStartMs+4000)
+	if d := deploy.filmDetails(mine, tideID); d.PositionMs != 4000 || d.Watched == nil || *d.Watched {
+		t.Errorf("after open playback kept playing over watched mark: %+v, want positionMs=4000 watched=false", d)
+	}
+	deploy.wantContinuing("open playback back in CW", mine, "Tide Line@4000")
+
+	// Mark unwatched while open, then finish playing on the open playback -> watched=true.
+	deploy.mustMarkWatched(mine, tideID, false)
+	deploy.reached(mine, open.ID, open.FileStartMs+open.LengthMs)
+	deploy.end(mine, open.ID)
+	if d := deploy.filmDetails(mine, tideID); d.PositionMs != 0 || d.Watched == nil || !*d.Watched {
+		t.Errorf("after open playback finished over unwatched mark: %+v, want positionMs=0 watched=true", d)
+	}
+}
+
+func TestMarkWatchedMultiHopJoinedTitles(t *testing.T) {
+	deploy := started(t, filmsNamed(t,
+		"Old Cut (2001).mkv",
+		"Mid Cut (2001).mkv",
+		"Kept Cut (2001).mkv",
+	))
+	mine := deploy.credential
+	oldID := deploy.filmID("Old Cut")
+	midID := deploy.filmID("Mid Cut")
+	keptID := deploy.filmID("Kept Cut")
+
+	deploy.stopAt(mine, oldID, 2500)
+	// Build a two-hop join chain: old -> mid -> kept.
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(t.Context())
+	if _, err := conn.Exec(t.Context(), `UPDATE items SET merged_into = $2::uuid WHERE id = $1::uuid`, oldID, midID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(t.Context(), `UPDATE items SET merged_into = $2::uuid WHERE id = $1::uuid`, midID, keptID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Marking any node in the chain marks all of them as one title.
+	deploy.mustMarkWatched(mine, midID, true)
+	for name, id := range map[string]string{"old": oldID, "mid": midID, "kept": keptID} {
+		if d := deploy.filmDetails(mine, id); d.Watched == nil || !*d.Watched || d.PositionMs != 0 {
+			t.Errorf("%s after mark watched = %+v, want watched=true positionMs=0", name, d)
+		}
+	}
+	deploy.wantContinuing("joined title marked watched", mine)
+
+	// Unmarking via the oldest node clears the whole chain.
+	deploy.mustMarkWatched(mine, oldID, false)
+	for name, id := range map[string]string{"old": oldID, "mid": midID, "kept": keptID} {
+		if d := deploy.filmDetails(mine, id); d.Watched == nil || *d.Watched || d.PositionMs != 0 {
+			t.Errorf("%s after mark unwatched = %+v, want watched=false positionMs=0", name, d)
+		}
+	}
+}

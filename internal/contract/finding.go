@@ -21,12 +21,13 @@ func init() {
 
 // film and show are list entries.
 type film struct {
-	ID     string  `json:"id"`
-	Name   string  `json:"name"`
-	Label  *string `json:"label"`
-	Year   *int    `json:"year"`
-	Poster *string `json:"poster"`
-	Wide   *wide   `json:"widePicture"`
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Label   *string `json:"label"`
+	Year    *int    `json:"year"`
+	Poster  *string `json:"poster"`
+	Wide    *wide   `json:"widePicture"`
+	Watched *bool   `json:"watched,omitempty"`
 }
 
 type show struct {
@@ -42,7 +43,7 @@ func filmAnswer(entry finding.Entry) any { return filmOf(entry) }
 func showAnswer(entry finding.Entry) any { return showOf(entry) }
 
 func filmOf(entry finding.Entry) film {
-	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry), Wide: wideOf(entry)}
+	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry), Wide: wideOf(entry), Watched: entry.Watched}
 }
 
 func showOf(entry finding.Entry) show {

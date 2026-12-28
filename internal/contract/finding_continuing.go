@@ -9,6 +9,7 @@ import (
 func init() {
 	registerIn("finding.json", "listContinueWatching", (*Server).listContinueWatching)
 	registerIn("finding.json", "removeFromContinueWatching", (*Server).removeFromContinueWatching)
+	registerIn("finding.json", "setTitleWatched", (*Server).setTitleWatched)
 }
 
 // continuingAnswer is an entry of Continue watching: film, or show and episode.
@@ -50,6 +51,28 @@ func (server *Server) removeFromContinueWatching(writer http.ResponseWriter, req
 	}
 	if err := finding.RemoveFromContinueWatching(request.Context(), server.deps.DB, findingViewer(request), params["titleId"]); err != nil {
 		server.refuseFinding(writer, "removeFromContinueWatching", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (server *Server) setTitleWatched(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if !uuidShape.MatchString(params["titleId"]) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	var body *struct {
+		Watched *bool `json:"watched"`
+	}
+	if !server.readBody(writer, request, "setTitleWatched", bodyLimit, &body) {
+		return
+	}
+	if body == nil || body.Watched == nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if err := finding.SetTitleWatched(request.Context(), server.deps.DB, findingViewer(request), params["titleId"], *body.Watched); err != nil {
+		server.refuseFinding(writer, "setTitleWatched", err)
 		return
 	}
 	writer.WriteHeader(http.StatusNoContent)

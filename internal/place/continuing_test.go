@@ -75,12 +75,114 @@ func TestAloneRespectsHiddenAt(t *testing.T) {
 		"film-revived": t2,
 		"show-1":       t3,
 	}
-	entries := alone(places, titles, hiddenAt)
+	entries := alone(places, titles, nil, hiddenAt)
 	got := map[string]int64{}
 	for _, entry := range entries {
 		got[entry.TitleID] = entry.PositionMs
 	}
 	if len(got) != 2 || got["film-revived"] != 2000 || got["special"] != 1500 {
 		t.Fatalf("alone() = %v, want only film-revived=2000 and special=1500", got)
+	}
+}
+
+func TestResolvedMarksKeepsNewestAcrossJoins(t *testing.T) {
+	t1 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	titles := map[string]collection.Placed{
+		"film-kept":  {Kept: "film-kept", Kind: "film"},
+		"film-alias": {Kept: "film-kept", Kind: "film"},
+	}
+	got := resolvedMarks([]markEntry{
+		{titleID: "film-alias", watched: true, markedAt: t1},
+		{titleID: "film-kept", watched: false, markedAt: t2},
+	}, titles)
+	if m := got["film-kept"]; m.watched || !m.markedAt.Equal(t2) {
+		t.Errorf("resolvedMarks[film-kept] = %+v, want watched=false at %v", m, t2)
+	}
+	// Tie favors the kept title's own row.
+	got = resolvedMarks([]markEntry{
+		{titleID: "film-alias", watched: true, markedAt: t2},
+		{titleID: "film-kept", watched: false, markedAt: t2},
+	}, titles)
+	if m := got["film-kept"]; m.watched || !m.markedAt.Equal(t2) {
+		t.Errorf("resolvedMarks tie = %+v, want kept row watched=false", m)
+	}
+	// Latest unmarkedAt is preserved across joined rows when later re-marked watched.
+	got = resolvedMarks([]markEntry{
+		{titleID: "film-alias", watched: false, markedAt: t1, unmarkedAt: &t1},
+		{titleID: "film-kept", watched: true, markedAt: t2},
+	}, titles)
+	if m := got["film-kept"]; !m.watched || !m.markedAt.Equal(t2) || m.unmarkedAt == nil || !m.unmarkedAt.Equal(t1) {
+		t.Errorf("resolvedMarks unmarkedAt = %+v, want watched=true markedAt=%v unmarkedAt=%v", m, t2, t1)
+	}
+}
+
+func TestAloneRespectsWatchedMarks(t *testing.T) {
+	t1 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	t3 := t2.Add(time.Minute)
+	titles := map[string]collection.Placed{
+		"marked-watched":   {Kept: "marked-watched", Kind: "film", Listed: true},
+		"marked-unwatched": {Kept: "marked-unwatched", Kind: "film", Listed: true},
+		"restarted":        {Kept: "restarted", Kind: "film", Listed: true},
+		"equal-time":       {Kept: "equal-time", Kind: "film", Listed: true},
+	}
+	places := []held{
+		{titleID: "marked-watched", positionMs: 1000, movedAt: t1},
+		{titleID: "marked-unwatched", positionMs: 1000, movedAt: t1},
+		{titleID: "restarted", positionMs: 2500, movedAt: t3},
+		{titleID: "equal-time", positionMs: 1500, movedAt: t2},
+	}
+	marks := map[string]markEntry{
+		"marked-watched":   {titleID: "marked-watched", watched: true, markedAt: t2},
+		"marked-unwatched": {titleID: "marked-unwatched", watched: false, markedAt: t2},
+		"restarted":        {titleID: "restarted", watched: false, markedAt: t2},
+		"equal-time":       {titleID: "equal-time", watched: true, markedAt: t2},
+	}
+	entries := alone(places, titles, marks, nil)
+	if len(entries) != 1 || entries[0].TitleID != "restarted" || entries[0].PositionMs != 2500 {
+		t.Fatalf("alone() = %+v, want only restarted@2500", entries)
+	}
+}
+
+func TestEffectiveState(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+	t2 := t1.Add(time.Minute)
+	t3 := t2.Add(time.Minute)
+	ptrTime := func(v time.Time) *time.Time { return &v }
+	ptrHeld := func(pos int64, moved time.Time, played *time.Time) *held {
+		return &held{positionMs: pos, movedAt: moved, playedAt: played}
+	}
+	ptrMark := func(watched bool, at time.Time) *markEntry {
+		return &markEntry{watched: watched, markedAt: at}
+	}
+
+	cases := []struct {
+		name      string
+		play      *held
+		maxPlayed *time.Time
+		mark      *markEntry
+		want      State
+	}{
+		{"nothing", nil, nil, nil, State{}},
+		{"part-way play", ptrHeld(5000, t1, nil), nil, nil, State{PositionMs: 5000, Watched: false}},
+		{"finished play", ptrHeld(0, t1, ptrTime(t1)), ptrTime(t1), nil, State{PositionMs: 0, Watched: true}},
+		{"rewatch part-way", ptrHeld(3000, t2, ptrTime(t1)), ptrTime(t1), nil, State{PositionMs: 3000, Watched: true}},
+		{"mark watched clears part-way", ptrHeld(5000, t1, nil), nil, ptrMark(true, t2), State{PositionMs: 0, Watched: true}},
+		{"mark unwatched clears finish", ptrHeld(0, t1, ptrTime(t1)), ptrTime(t1), ptrMark(false, t2), State{PositionMs: 0, Watched: false}},
+		{"mark unwatched clears part-way", ptrHeld(5000, t1, nil), nil, ptrMark(false, t2), State{PositionMs: 0, Watched: false}},
+		{"late report ignored on mark tie", ptrHeld(5000, t2, nil), nil, ptrMark(true, t2), State{PositionMs: 0, Watched: true}},
+		{"open playback overrides watched mark", ptrHeld(4000, t2, nil), nil, ptrMark(true, t1), State{PositionMs: 4000, Watched: false}},
+		{"open playback overrides unwatched mark part-way", ptrHeld(4000, t2, ptrTime(t0)), ptrTime(t0), ptrMark(false, t1), State{PositionMs: 4000, Watched: false}},
+		{"new finish overrides unwatched mark", ptrHeld(0, t3, ptrTime(t3)), ptrTime(t3), ptrMark(false, t1), State{PositionMs: 0, Watched: true}},
+		{"rewatch after watched mark keeps prior finish", ptrHeld(3000, t2, ptrTime(t0)), ptrTime(t0), ptrMark(true, t1), State{PositionMs: 3000, Watched: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := effectiveState(tc.play, tc.maxPlayed, tc.mark); got != tc.want {
+				t.Errorf("effectiveState = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

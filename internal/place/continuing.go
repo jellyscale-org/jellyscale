@@ -123,13 +123,20 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, profileID, from s
 	if len(places) == 0 {
 		return ContinuingPage{}, nil
 	}
+	marks, err := marksOf(ctx, pool, profileID)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
 	hidden, err := hiddenOf(ctx, pool, profileID)
 	if err != nil {
 		return ContinuingPage{}, err
 	}
-	ids := make([]string, 0, len(places)+len(hidden))
+	ids := make([]string, 0, len(places)+len(marks)+len(hidden))
 	for _, place := range places {
 		ids = append(ids, place.titleID)
+	}
+	for _, mark := range marks {
+		ids = append(ids, mark.titleID)
 	}
 	for _, hide := range hidden {
 		ids = append(ids, hide.titleID)
@@ -138,9 +145,10 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, profileID, from s
 	if err != nil {
 		return ContinuingPage{}, err
 	}
+	markByKept := resolvedMarks(marks, titles)
 	hiddenAt := resolvedHidden(hidden, titles)
-	entries := alone(places, titles, hiddenAt)
-	shown, err := shows(ctx, pool, places, titles, hiddenAt)
+	entries := alone(places, titles, markByKept, hiddenAt)
+	shown, err := shows(ctx, pool, places, titles, markByKept, hiddenAt, "")
 	if err != nil {
 		return ContinuingPage{}, err
 	}
@@ -149,6 +157,48 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, profileID, from s
 		return cmp.Or(other.At.Compare(one.At), cmp.Compare(one.key, other.key))
 	})
 	return cut(entries, start, limit)
+}
+
+// ShowContinueEpisode returns the regular episode a person can carry on with
+// for one listed show (stopped part-way or next after the last finished regular
+// episode), ignoring Continue watching removals so a title page still knows
+// where the person was. Returns nil when there is no carry-on episode.
+func ShowContinueEpisode(ctx context.Context, pool *pgxpool.Pool, profileID, showID string) (*Continuing, error) {
+	showID = strings.ToLower(showID)
+	places, err := placesOf(ctx, pool, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if len(places) == 0 {
+		return nil, nil
+	}
+	marks, err := marksOf(ctx, pool, profileID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(places)+len(marks)+1)
+	ids = append(ids, showID)
+	for _, place := range places {
+		ids = append(ids, place.titleID)
+	}
+	for _, mark := range marks {
+		ids = append(ids, mark.titleID)
+	}
+	titles, err := collection.PlacedTitles(ctx, pool, ids)
+	if err != nil {
+		return nil, err
+	}
+	keptShow := showID
+	if placed, ok := titles[showID]; ok {
+		keptShow = placed.Kept
+	}
+	markByKept := resolvedMarks(marks, titles)
+	shown, err := shows(ctx, pool, places, titles, markByKept, nil, keptShow)
+	if err != nil || len(shown) == 0 {
+		return nil, err
+	}
+	entry := shown[0]
+	return &entry, nil
 }
 
 func placesOf(ctx context.Context, pool *pgxpool.Pool, profileID string) ([]held, error) {
@@ -196,10 +246,43 @@ func resolvedHidden(rows []hiddenEntry, titles map[string]collection.Placed) map
 	return resolved
 }
 
+// resolvedMarks maps each manual mark to the title it resolves to after joins,
+// keeping the newest marked_at (and the kept title's own row on a tie) while
+// preserving the latest unmarked_at across the joined chain.
+func resolvedMarks(rows []markEntry, titles map[string]collection.Placed) map[string]markEntry {
+	if len(rows) == 0 {
+		return nil
+	}
+	resolved := make(map[string]markEntry, len(rows))
+	for _, row := range rows {
+		kept := row.titleID
+		if title, known := titles[row.titleID]; known {
+			kept = title.Kept
+		}
+		before, seen := resolved[kept]
+		if !seen {
+			resolved[kept] = row
+			continue
+		}
+		unmarked := before.unmarkedAt
+		if row.unmarkedAt != nil && (unmarked == nil || row.unmarkedAt.After(*unmarked)) {
+			unmarked = row.unmarkedAt
+		}
+		if row.markedAt.After(before.markedAt) || row.markedAt.Equal(before.markedAt) && row.titleID == kept {
+			row.unmarkedAt = unmarked
+			resolved[kept] = row
+		} else {
+			before.unmarkedAt = unmarked
+			resolved[kept] = before
+		}
+	}
+	return resolved
+}
+
 // alone are the films and specials listed on their own. Places under titles
 // joined into one count as that title's: the newest, its own on a tie, as Play
-// reads them.
-func alone(places []held, titles map[string]collection.Placed, hiddenAt map[string]time.Time) []Continuing {
+// reads them. A manual mark at or after the move clears the entry.
+func alone(places []held, titles map[string]collection.Placed, marks map[string]markEntry, hiddenAt map[string]time.Time) []Continuing {
 	newest := map[string]held{}
 	for _, place := range places {
 		title, known := titles[place.titleID]
@@ -217,6 +300,9 @@ func alone(places []held, titles map[string]collection.Placed, hiddenAt map[stri
 		if !place.partWay() {
 			continue
 		}
+		if mark, ok := marks[kept]; ok && !place.movedAt.After(mark.markedAt) {
+			continue
+		}
 		if hidden, ok := hiddenAt[kept]; ok && !place.movedAt.After(hidden) {
 			continue
 		}
@@ -228,18 +314,35 @@ func alone(places []held, titles map[string]collection.Placed, hiddenAt map[stri
 // shows are each listed show at its regular episode whose place moved last:
 // that episode when it is listed and stopped part-way, else the next one. A
 // show with no next episode is caught up and not listed.
-func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[string]collection.Placed, hiddenAt map[string]time.Time) ([]Continuing, error) {
+func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[string]collection.Placed,
+	marks map[string]markEntry, hiddenAt map[string]time.Time, onlyShow string) ([]Continuing, error) {
 	last := map[string]held{}
-	byTitle := map[string]held{}
+	latestPlace := map[string]held{}
+	maxPlayed := map[string]time.Time{}
 	for _, place := range places {
-		byTitle[place.titleID] = place
+		title, known := titles[place.titleID]
+		kept := place.titleID
+		if known {
+			kept = title.Kept
+		}
+		if before, seen := latestPlace[kept]; !seen || place.movedAt.After(before.movedAt) ||
+			place.movedAt.Equal(before.movedAt) && place.titleID == kept {
+			latestPlace[kept] = place
+		}
+		if place.playedAt != nil {
+			if before, seen := maxPlayed[kept]; !seen || place.playedAt.After(before) {
+				maxPlayed[kept] = *place.playedAt
+			}
+		}
 		// A watched title taken back to its start still counts as finished, as
 		// of when it was finished.
 		if place.positionMs == 0 && place.playedAt != nil {
 			place.movedAt = *place.playedAt
 		}
-		title, known := titles[place.titleID]
 		if !known || title.Kind != "episode" || title.Season == 0 || !title.ShowListed || !place.partWay() && !place.finish() {
+			continue
+		}
+		if onlyShow != "" && title.ShowID != onlyShow {
 			continue
 		}
 		before, seen := last[title.ShowID]
@@ -248,35 +351,159 @@ func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[st
 			last[title.ShowID] = place
 		}
 	}
+
+	effState := func(kept string) State {
+		var play *held
+		if p, ok := latestPlace[kept]; ok {
+			cp := p
+			play = &cp
+		}
+		var played *time.Time
+		if t, ok := maxPlayed[kept]; ok {
+			cp := t
+			played = &cp
+		}
+		var mark *markEntry
+		if m, ok := marks[kept]; ok {
+			cp := m
+			mark = &cp
+		}
+		return effectiveState(play, played, mark)
+	}
+
+	type advanceReq struct {
+		afterID string
+		showID  string
+		at      time.Time
+	}
 	var entries []Continuing
-	var after []string
+	var after []advanceReq
+	var advancePast []advanceReq
+
 	for showID, place := range last {
 		if hidden, ok := hiddenAt[showID]; ok && !place.movedAt.After(hidden) {
 			continue
 		}
-		if place.partWay() && titles[place.titleID].Listed {
-			entries = append(entries, Continuing{TitleID: place.titleID, PositionMs: place.positionMs, At: place.movedAt, key: showID})
+		if sm, ok := marks[showID]; ok && !sm.watched && !place.movedAt.After(sm.markedAt) {
 			continue
 		}
-		after = append(after, place.titleID)
+		kept := titles[place.titleID].Kept
+		mark, hasMark := marks[kept]
+		if place.partWay() {
+			if hasMark && !place.movedAt.After(mark.markedAt) {
+				if mark.watched {
+					advancePast = append(advancePast, advanceReq{afterID: kept, showID: showID, at: place.movedAt})
+				}
+				continue
+			}
+			if titles[place.titleID].Listed {
+				entries = append(entries, Continuing{TitleID: kept, PositionMs: place.positionMs, At: place.movedAt, key: showID})
+				continue
+			}
+			after = append(after, advanceReq{afterID: kept, showID: showID, at: place.movedAt})
+			continue
+		}
+		// Finish: unmarking the last finished episode moves the entry back to
+		// that episode, unstarted; subsequently marking that moved-back episode
+		// watched covers it and advances to the first later unwatched regular
+		// episode.
+		if hasMark && mark.unmarkedAt != nil && !place.movedAt.After(*mark.unmarkedAt) {
+			if !mark.watched {
+				if titles[place.titleID].Listed {
+					entries = append(entries, Continuing{TitleID: kept, PositionMs: 0, At: place.movedAt, key: showID})
+					continue
+				}
+			} else {
+				advancePast = append(advancePast, advanceReq{afterID: kept, showID: showID, at: place.movedAt})
+				continue
+			}
+		}
+		after = append(after, advanceReq{afterID: kept, showID: showID, at: place.movedAt})
 	}
-	nexts, err := collection.NextEpisodes(ctx, pool, after)
+
+	if len(after) > 0 {
+		afterIDs := make([]string, len(after))
+		for i, req := range after {
+			afterIDs[i] = req.afterID
+		}
+		nexts, err := collection.NextEpisodes(ctx, pool, afterIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, req := range after {
+			next, found := nexts[req.afterID]
+			if !found {
+				continue
+			}
+			// A watched mark recorded at or after the finish that offered this
+			// next episode covers it and advances past it; an older mark leaves
+			// what playing derives unchanged.
+			if nm, ok := marks[next.ID]; ok && nm.watched && !req.at.After(nm.markedAt) {
+				advancePast = append(advancePast, advanceReq{afterID: next.ID, showID: req.showID, at: req.at})
+				continue
+			}
+			at := req.at
+			if next.FirstListed.After(at) {
+				at = next.FirstListed
+			}
+			entries = append(entries, Continuing{TitleID: next.ID, PositionMs: effState(next.ID).PositionMs, At: at, key: req.showID})
+		}
+	}
+
+	if len(advancePast) > 0 {
+		ids := make([]string, len(advancePast))
+		for i, req := range advancePast {
+			ids[i] = req.afterID
+		}
+		later, err := laterRegularEpisodes(ctx, pool, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, req := range advancePast {
+			for _, cand := range later[req.afterID] {
+				state := effState(cand.ID)
+				if state.Watched {
+					continue
+				}
+				at := req.at
+				if cand.FirstListed.After(at) {
+					at = cand.FirstListed
+				}
+				entries = append(entries, Continuing{TitleID: cand.ID, PositionMs: state.PositionMs, At: at, key: req.showID})
+				break
+			}
+		}
+	}
+	return entries, nil
+}
+
+// laterRegularEpisodes returns, for each episode ID, all listed regular
+// episodes after it in its show's order.
+func laterRegularEpisodes(ctx context.Context, pool *pgxpool.Pool, episodeIDs []string) (map[string][]collection.NextEpisode, error) {
+	rows, err := pool.Query(ctx, `SELECT a.id::text, e.id::text,
+			(SELECT min(m.added_at) FROM media_sources m WHERE m.item_id = e.id) AS first_listed
+		FROM items a
+		JOIN items s ON s.id = a.parent_id
+		JOIN items r ON r.parent_id = s.parent_id AND r.kind = 'season' AND r.season > 0
+			AND r.hidden_since IS NULL AND r.merged_into IS NULL
+		JOIN items e ON e.parent_id = r.id AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
+		WHERE a.id = ANY($1::uuid[]) AND a.kind = 'episode'
+			AND (r.season > s.season OR r.season = s.season AND CASE
+				WHEN a.episode IS NOT NULL THEN e.episode IS NULL OR e.episode > COALESCE(a.episode_last, a.episode)
+				ELSE e.episode IS NULL AND (e.name COLLATE "C", e.id) > (a.name COLLATE "C", a.id) END)
+		ORDER BY a.id, r.season, e.episode, e.episode_last, e.name COLLATE "C", e.id`, episodeIDs)
 	if err != nil {
 		return nil, err
 	}
-	for _, episodeID := range after {
-		next, found := nexts[episodeID]
-		if !found {
-			continue
-		}
-		showID := titles[episodeID].ShowID
-		at := last[showID].movedAt
-		if next.FirstListed.After(at) {
-			at = next.FirstListed
-		}
-		entries = append(entries, Continuing{TitleID: next.ID, PositionMs: byTitle[next.ID].positionMs, At: at, key: showID})
-	}
-	return entries, nil
+	found := map[string][]collection.NextEpisode{}
+	var after string
+	var next collection.NextEpisode
+	_, err = pgx.ForEachRow(rows, []any{&after, &next.ID, &next.FirstListed}, func() error {
+		found[after] = append(found[after], next)
+		next = collection.NextEpisode{}
+		return nil
+	})
+	return found, err
 }
 
 // laterInShow says that one episode comes after the other in their show's order.
