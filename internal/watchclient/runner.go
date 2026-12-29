@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,8 @@ const (
 
 	overflowCooldown = 2 * time.Second
 	overflowPause    = time.Second
+	recentHintWindow = 2 * time.Minute
+	openFileExpiry   = 10 * time.Minute
 )
 
 var (
@@ -163,7 +166,9 @@ func NewRunner(cfg RunnerConfig) *Runner {
 			location:     m.Location,
 			path:         m.Path,
 			maxBacklog:   cfg.MaxBacklog,
-			backlog:      make(map[string]bool),
+			backlog:      make(map[string]backlogEntry),
+			openQueue:    make(map[string][]string),
+			recentHints:  make(map[string]time.Time),
 			health:       watch.HealthDegraded,
 			reason:       "starting",
 			wakeCh:       make(chan struct{}, 1),
@@ -300,18 +305,28 @@ func (r *Runner) Run(ctx context.Context) {
 	wg.Wait()
 }
 
+type backlogEntry struct {
+	needsStability bool
+	openFiles      []string            // nil preserves existing open markers; non-nil is authoritative.
+	descendantOpen map[string][]string // optional descendant open-file snapshots.
+	heldSince      time.Time           // when first held back for a server without open-files support.
+}
+
 type locationRunner struct {
 	location   string
 	path       string
 	maxBacklog int
 
 	mu           sync.Mutex
-	backlog      map[string]bool
+	backlog      map[string]backlogEntry
+	openQueue    map[string][]string
+	recentHints  map[string]time.Time
 	health       string
 	reason       string
 	watchCount   int
 	heartDirty   bool
 	catchUp      string
+	catchUpGen   uint64
 	dropCounters map[string]*atomic.Int64
 
 	hintsSent    atomic.Int64
@@ -357,26 +372,238 @@ func (lr *locationRunner) setStatus(health, reason string, watchCount int) {
 	}
 }
 
+func (lr *locationRunner) setCatchUpOverflowLocked() {
+	lr.catchUpGen++
+	lr.catchUp = "hint backlog overflow"
+}
+
 func (lr *locationRunner) queueCatchUp(reason string) {
 	sanitized := sanitizeReason(reason)
 	lr.mu.Lock()
-	if lr.catchUp == "" {
-		lr.catchUp = sanitized
-	}
+	lr.catchUpGen++
+	lr.catchUp = sanitized
 	lr.mu.Unlock()
 	lr.wake()
 }
 
-func (lr *locationRunner) enqueue(hints []watch.Hint) (overflowed bool, invalid int, dropped int) {
+func cloneStrings(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func cloneDescMap(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string][]string, len(src))
+	for k, v := range src {
+		dst[k] = cloneStrings(v)
+	}
+	return dst
+}
+
+func hasDescendantOpen(desc map[string][]string) bool {
+	for _, files := range desc {
+		if len(files) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func validOpenBasename(name string) bool {
+	if name == "" || len(name) > MaxOpenFileNameBytes {
+		return false
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == 0xfffd {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeOpenPayload(openFiles []string, desc map[string][]string) ([]string, map[string][]string, bool) {
+	if openFiles != nil {
+		if len(openFiles) > MaxOpenFilesPerHint {
+			return nil, nil, true
+		}
+		for _, n := range openFiles {
+			if !validOpenBasename(n) {
+				return nil, nil, true
+			}
+		}
+	}
+	if len(desc) > MaxDescendantFoldersPerHint {
+		return nil, nil, true
+	}
+	totalDesc := 0
+	for sub, files := range desc {
+		if !ValidateFolderPath(sub) || len(files) > MaxOpenFilesPerHint {
+			return nil, nil, true
+		}
+		for _, n := range files {
+			if !validOpenBasename(n) {
+				return nil, nil, true
+			}
+		}
+		totalDesc += len(files)
+		if totalDesc > MaxOpenFilesPerHint {
+			return nil, nil, true
+		}
+	}
+	return cloneStrings(openFiles), cloneDescMap(desc), false
+}
+
+func (lr *locationRunner) pruneRecentLocked(now time.Time) {
+	for folder, seen := range lr.recentHints {
+		if now.Sub(seen) > recentHintWindow {
+			delete(lr.recentHints, folder)
+		}
+	}
+}
+
+func (lr *locationRunner) recordRecentLocked(folder string, now time.Time) {
+	lr.pruneRecentLocked(now)
+	if _, exists := lr.recentHints[folder]; !exists && len(lr.recentHints) >= lr.maxBacklog {
+		var oldestFolder string
+		var oldestTime time.Time
+		for f, t := range lr.recentHints {
+			if oldestTime.IsZero() || t.Before(oldestTime) {
+				oldestFolder = f
+				oldestTime = t
+			}
+		}
+		if oldestTime.IsZero() {
+			return
+		}
+		delete(lr.recentHints, oldestFolder)
+	}
+	lr.recentHints[folder] = now
+}
+
+func (lr *locationRunner) isRecentlyHintedLocked(folder string, now time.Time) bool {
+	lr.pruneRecentLocked(now)
+	if _, ok := lr.recentHints[folder]; ok {
+		return true
+	}
+	if _, ok := lr.recentHints[""]; ok {
+		return true
+	}
+	cur := folder
+	for {
+		idx := strings.LastIndexByte(cur, '/')
+		if idx < 0 {
+			return false
+		}
+		cur = cur[:idx]
+		if _, ok := lr.recentHints[cur]; ok {
+			return true
+		}
+	}
+}
+
+func (lr *locationRunner) enqueueOpenFiles(updates []watch.Hint, now time.Time) (overflowed bool, dropped int) {
+	lr.mu.Lock()
+	wake := false
+	for _, u := range updates {
+		if !ValidateFolderPath(u.Folder) {
+			continue
+		}
+		openCopy, _, fallback := sanitizeOpenPayload(u.OpenFiles, nil)
+		if fallback {
+			// Exceeded wire open-file bounds: promote to stability check.
+			if entry, inBacklog := lr.backlog[u.Folder]; inBacklog {
+				entry.needsStability = true
+				entry.openFiles = nil
+				lr.backlog[u.Folder] = entry
+				wake = true
+				continue
+			}
+			if lr.isRecentlyHintedLocked(u.Folder, now) {
+				if len(lr.backlog) >= lr.maxBacklog {
+					dropped++
+					overflowed = true
+					continue
+				}
+				lr.backlog[u.Folder] = backlogEntry{needsStability: true}
+				wake = true
+			}
+			continue
+		}
+		if openCopy == nil {
+			openCopy = []string{}
+		}
+		if entry, inBacklog := lr.backlog[u.Folder]; inBacklog {
+			entry.openFiles = openCopy
+			if len(openCopy) > 0 && entry.heldSince.IsZero() {
+				entry.heldSince = now
+			} else if len(openCopy) == 0 && !hasDescendantOpen(entry.descendantOpen) {
+				entry.heldSince = time.Time{}
+			}
+			lr.backlog[u.Folder] = entry
+			wake = true
+			continue
+		}
+		if !lr.isRecentlyHintedLocked(u.Folder, now) {
+			continue
+		}
+		if _, exists := lr.openQueue[u.Folder]; !exists && len(lr.openQueue) >= lr.maxBacklog {
+			dropped++
+			overflowed = true
+			continue
+		}
+		lr.openQueue[u.Folder] = openCopy
+		wake = true
+	}
+	lr.countDropLocked("backlog_overflow", dropped)
+	if overflowed {
+		lr.setCatchUpOverflowLocked()
+	}
+	lr.mu.Unlock()
+	if wake || overflowed {
+		lr.wake()
+	}
+	return overflowed, dropped
+}
+
+func (lr *locationRunner) enqueue(hints []watch.Hint, now time.Time) (overflowed bool, invalid int, dropped int) {
 	lr.mu.Lock()
 	for _, h := range hints {
 		if !ValidateFolderPath(h.Folder) {
 			invalid++
 			continue
 		}
-		needsStability := h.NeedsStability || len(h.OpenFiles) > 0 || len(h.DescendantOpen) > 0
+		openFiles, descOpen, fallback := sanitizeOpenPayload(h.OpenFiles, h.DescendantOpen)
+		needsStability := h.NeedsStability || fallback
 		if prev, exists := lr.backlog[h.Folder]; exists {
-			lr.backlog[h.Folder] = prev || needsStability
+			prev.needsStability = prev.needsStability || needsStability
+			if openFiles != nil {
+				prev.openFiles = openFiles
+			} else if fallback {
+				prev.openFiles = nil
+			}
+			if descOpen != nil {
+				prev.descendantOpen = descOpen
+			} else if h.OpenFiles != nil && len(h.DescendantOpen) == 0 {
+				prev.descendantOpen = nil
+			}
+			if len(prev.openFiles) > 0 || hasDescendantOpen(prev.descendantOpen) {
+				if prev.heldSince.IsZero() {
+					prev.heldSince = now
+				}
+			} else {
+				prev.heldSince = time.Time{}
+			}
+			lr.backlog[h.Folder] = prev
+			delete(lr.openQueue, h.Folder)
 			continue
 		}
 		if len(lr.backlog) >= lr.maxBacklog {
@@ -384,23 +611,60 @@ func (lr *locationRunner) enqueue(hints []watch.Hint) (overflowed bool, invalid 
 			overflowed = true
 			continue
 		}
-		lr.backlog[h.Folder] = needsStability
+		entry := backlogEntry{
+			needsStability: needsStability,
+			openFiles:      openFiles,
+			descendantOpen: descOpen,
+		}
+		if len(openFiles) > 0 || hasDescendantOpen(descOpen) {
+			entry.heldSince = now
+		}
+		lr.backlog[h.Folder] = entry
+		delete(lr.openQueue, h.Folder)
 	}
 	lr.countDropLocked("invalid_path", invalid)
 	lr.countDropLocked("backlog_overflow", dropped)
-	if overflowed && lr.catchUp == "" {
-		lr.catchUp = "hint backlog overflow"
+	if overflowed {
+		lr.setCatchUpOverflowLocked()
 	}
 	lr.mu.Unlock()
 	lr.wake()
 	return overflowed, invalid, dropped
 }
 
-func (lr *locationRunner) restore(batch []WireHint) (overflowed bool, dropped int) {
+func (lr *locationRunner) restore(batch []WireHint, now time.Time) (overflowed bool, dropped int) {
 	lr.mu.Lock()
 	for _, h := range batch {
+		if h.OpenOnly {
+			if h.OpenFiles == nil {
+				continue
+			}
+			if _, exists := lr.openQueue[h.Folder]; exists {
+				continue
+			}
+			if len(lr.openQueue) >= lr.maxBacklog {
+				dropped++
+				overflowed = true
+				continue
+			}
+			lr.openQueue[h.Folder] = cloneStrings(*h.OpenFiles)
+			continue
+		}
+		var openFiles []string
+		if h.OpenFiles != nil {
+			openFiles = cloneStrings(*h.OpenFiles)
+		}
+		descOpen := cloneDescMap(h.DescendantOpen)
 		if prev, exists := lr.backlog[h.Folder]; exists {
-			lr.backlog[h.Folder] = prev || h.NeedsStability
+			prev.needsStability = prev.needsStability || h.NeedsStability
+			// Keep newer open-file state if one arrived while the batch was in flight.
+			if prev.openFiles == nil && openFiles != nil {
+				prev.openFiles = openFiles
+			}
+			if prev.descendantOpen == nil && descOpen != nil {
+				prev.descendantOpen = descOpen
+			}
+			lr.backlog[h.Folder] = prev
 			continue
 		}
 		if len(lr.backlog) >= lr.maxBacklog {
@@ -408,36 +672,137 @@ func (lr *locationRunner) restore(batch []WireHint) (overflowed bool, dropped in
 			overflowed = true
 			continue
 		}
-		lr.backlog[h.Folder] = h.NeedsStability
+		entry := backlogEntry{
+			needsStability: h.NeedsStability,
+			openFiles:      openFiles,
+			descendantOpen: descOpen,
+		}
+		if len(openFiles) > 0 || hasDescendantOpen(descOpen) {
+			entry.heldSince = now
+		}
+		lr.backlog[h.Folder] = entry
 	}
 	lr.countDropLocked("backlog_overflow", dropped)
-	if overflowed && lr.catchUp == "" {
-		lr.catchUp = "hint backlog overflow"
+	if overflowed {
+		lr.setCatchUpOverflowLocked()
 	}
 	lr.mu.Unlock()
 	return overflowed, dropped
 }
 
-func (lr *locationRunner) takeBatch(limit int) []WireHint {
+func (lr *locationRunner) takeOpenBatch(limit, maxBytes int, supportsOpenFiles bool, now time.Time) []WireHint {
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+	if len(lr.openQueue) == 0 {
+		return nil
+	}
+	folders := make([]string, 0, len(lr.openQueue))
+	for f := range lr.openQueue {
+		folders = append(folders, f)
+	}
+	slices.Sort(folders)
+
+	totalBytes := hintsHeaderSize(lr.location)
+	var batch []WireHint
+	for _, f := range folders {
+		if len(batch) >= limit {
+			break
+		}
+		files := lr.openQueue[f]
+		var candidate WireHint
+		if supportsOpenFiles {
+			filesCopy := cloneStrings(files)
+			candidate = WireHint{
+				Folder:    f,
+				OpenOnly:  true,
+				OpenFiles: &filesCopy,
+			}
+		} else {
+			if len(files) == 0 {
+				delete(lr.openQueue, f)
+				continue
+			}
+			// Legacy server without open-files support: fall back to stability check.
+			candidate = WireHint{
+				Folder:         f,
+				NeedsStability: true,
+			}
+		}
+		size := wireHintJSONSize(candidate)
+		if len(batch) > 0 {
+			size++
+		}
+		if len(batch) > 0 && totalBytes+size > maxBytes {
+			break
+		}
+		totalBytes += size
+		batch = append(batch, candidate)
+		delete(lr.openQueue, f)
+		if !supportsOpenFiles {
+			lr.recordRecentLocked(f, now)
+		}
+	}
+	return batch
+}
+
+func (lr *locationRunner) takeBatch(limit, maxBytes int, supportsOpenFiles bool, now time.Time) (batch []WireHint, nextHoldExpiry time.Time) {
 	lr.mu.Lock()
 	defer lr.mu.Unlock()
 	if len(lr.backlog) == 0 {
-		return nil
+		return nil, time.Time{}
 	}
 	folders := make([]string, 0, len(lr.backlog))
 	for f := range lr.backlog {
 		folders = append(folders, f)
 	}
 	slices.Sort(folders)
-	if len(folders) > limit {
-		folders = folders[:limit]
-	}
-	batch := make([]WireHint, len(folders))
-	for i, f := range folders {
-		batch[i] = WireHint{Folder: f, NeedsStability: lr.backlog[f]}
+
+	totalBytes := hintsHeaderSize(lr.location)
+	for _, f := range folders {
+		if len(batch) >= limit {
+			break
+		}
+		entry := lr.backlog[f]
+		hasOpen := len(entry.openFiles) > 0 || hasDescendantOpen(entry.descendantOpen)
+		if !supportsOpenFiles && hasOpen {
+			if entry.heldSince.IsZero() {
+				entry.heldSince = now
+				lr.backlog[f] = entry
+			}
+			expiry := entry.heldSince.Add(openFileExpiry)
+			if now.Before(expiry) {
+				if nextHoldExpiry.IsZero() || expiry.Before(nextHoldExpiry) {
+					nextHoldExpiry = expiry
+				}
+				continue
+			}
+		}
+		candidate := WireHint{
+			Folder:         f,
+			NeedsStability: entry.needsStability || (!supportsOpenFiles && hasOpen),
+		}
+		if supportsOpenFiles {
+			if entry.openFiles != nil {
+				of := cloneStrings(entry.openFiles)
+				candidate.OpenFiles = &of
+			}
+			if len(entry.descendantOpen) > 0 {
+				candidate.DescendantOpen = cloneDescMap(entry.descendantOpen)
+			}
+		}
+		size := wireHintJSONSize(candidate)
+		if len(batch) > 0 {
+			size++
+		}
+		if len(batch) > 0 && totalBytes+size > maxBytes {
+			break
+		}
+		totalBytes += size
+		batch = append(batch, candidate)
 		delete(lr.backlog, f)
+		lr.recordRecentLocked(f, now)
 	}
-	return batch
+	return batch, nextHoldExpiry
 }
 
 func (lr *locationRunner) dropRejected(n int) {
@@ -487,9 +852,23 @@ func (r *Runner) supervise(ctx context.Context, lr *locationRunner) {
 				lr.overflows.Add(1)
 				r.log.Warn("inotify event queue overflowed; rebuilding watch tree", "location", lr.location)
 			},
+			OnBatchOverflow: func() {
+				lr.overflows.Add(1)
+				r.rlog.logf(slog.LevelWarn, lr.location+":batch_overflow", "watcher batch limit reached; dropped pending hints and requested catch-up",
+					"location", lr.location)
+				lr.queueCatchUp("watcher batch overflow")
+			},
+			OnOpenFiles: func(_ context.Context, updates []watch.Hint) error {
+				overflowed, dropped := lr.enqueueOpenFiles(updates, r.now())
+				if overflowed {
+					r.rlog.logf(slog.LevelWarn, lr.location+":backlog_overflow", "hint backlog full; dropped excess hints and requested catch-up",
+						"location", lr.location, "dropped", dropped, "max_backlog", r.cfg.MaxBacklog)
+				}
+				return nil
+			},
 		}
 		emit := func(_ context.Context, hints []watch.Hint) error {
-			overflowed, invalid, dropped := lr.enqueue(hints)
+			overflowed, invalid, dropped := lr.enqueue(hints, r.now())
 			if invalid > 0 {
 				r.rlog.logf(slog.LevelWarn, lr.location+":invalid_path", "skipped folder hints with invalid path",
 					"location", lr.location, "count", invalid)
@@ -555,17 +934,27 @@ func (r *Runner) supervise(ctx context.Context, lr *locationRunner) {
 	}
 }
 
+func (r *Runner) restoreAndWarn(lr *locationRunner, batch []WireHint) {
+	if overflowed, dropped := lr.restore(batch, r.now()); overflowed {
+		r.rlog.logf(slog.LevelWarn, lr.location+":backlog_overflow", "hint backlog full; dropped excess hints and requested catch-up",
+			"location", lr.location, "dropped", dropped, "max_backlog", r.cfg.MaxBacklog)
+	}
+}
+
 func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 	var (
-		hintRetryAt   time.Time
-		hintFailures  int
-		catchRetryAt  time.Time
-		catchFailures int
-		heartRetryAt  time.Time
-		heartFailures int
-		lastHeartSent time.Time
-		timer         *time.Timer
-		timerCh       <-chan time.Time
+		hintRetryAt    time.Time
+		hintFailures   int
+		hintMaxItems   = MaxHintsPerRequest
+		hintMaxBytes   = MaxHintsBodyBytes
+		catchRetryAt   time.Time
+		catchFailures  int
+		heartRetryAt   time.Time
+		heartFailures  int
+		lastHeartSent  time.Time
+		nextHoldExpiry time.Time
+		timer          *time.Timer
+		timerCh        <-chan time.Time
 	)
 	stopTimer := func() {
 		if timer != nil {
@@ -586,6 +975,7 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 		// 1. Deliver pending catch-up request when not backing off.
 		lr.mu.Lock()
 		pendingCatchUp := lr.catchUp
+		pendingGen := lr.catchUpGen
 		lr.mu.Unlock()
 		if pendingCatchUp != "" && !now.Before(catchRetryAt) {
 			resp, err := r.cfg.Client.SendCatchUp(ctx, lr.location, pendingCatchUp)
@@ -595,7 +985,7 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 			if err == nil {
 				r.countRequest("catch-up", "accepted")
 				lr.mu.Lock()
-				if lr.catchUp == pendingCatchUp {
+				if lr.catchUpGen == pendingGen {
 					lr.catchUp = ""
 				}
 				lr.mu.Unlock()
@@ -614,7 +1004,7 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 				var apiErr *APIError
 				if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusRequestEntityTooLarge || apiErr.StatusCode == http.StatusUnsupportedMediaType) {
 					lr.mu.Lock()
-					if lr.catchUp == pendingCatchUp {
+					if lr.catchUpGen == pendingGen {
 						lr.catchUp = ""
 					}
 					lr.mu.Unlock()
@@ -627,10 +1017,20 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 			}
 		}
 
-		// 2. Deliver batched folder hints when not backing off.
+		// 2. Deliver open-file updates first (so newly opened writers in
+		// recently hinted folders suppress inspection before settle elapses),
+		// then batched folder hints, bounded by both item count and JSON bytes.
 		now = r.now()
+		nextHoldExpiry = time.Time{}
 		if !now.Before(hintRetryAt) {
-			batch := lr.takeBatch(MaxHintsPerRequest)
+			supportsOpen := r.cfg.Client.SupportsOpenFiles()
+			isOpenBatch := false
+			batch := lr.takeOpenBatch(hintMaxItems, hintMaxBytes, supportsOpen, now)
+			if len(batch) > 0 {
+				isOpenBatch = true
+			} else {
+				batch, nextHoldExpiry = lr.takeBatch(hintMaxItems, hintMaxBytes, supportsOpen, now)
+			}
 			if len(batch) > 0 {
 				accepted, err := r.cfg.Client.SendHints(ctx, lr.location, batch)
 				if ctx.Err() != nil {
@@ -638,20 +1038,21 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 				}
 				if err == nil {
 					r.countRequest("hints", "accepted")
-					if accepted <= 0 {
-						accepted = len(batch)
+					if !isOpenBatch {
+						if accepted <= 0 {
+							accepted = len(batch)
+						}
+						lr.hintsSent.Add(int64(accepted))
 					}
-					lr.hintsSent.Add(int64(accepted))
 					hintFailures = 0
 					hintRetryAt = time.Time{}
+					hintMaxItems = MaxHintsPerRequest
 				} else if IsRetryable(err) {
 					r.countRequest("hints", "retryable_error")
-					lr.hintsRetried.Add(int64(len(batch)))
-					overflowed, dropped := lr.restore(batch)
-					if overflowed {
-						r.rlog.logf(slog.LevelWarn, lr.location+":backlog_overflow", "hint backlog full; dropped excess hints and requested catch-up",
-							"location", lr.location, "dropped", dropped, "max_backlog", r.cfg.MaxBacklog)
+					if !isOpenBatch {
+						lr.hintsRetried.Add(int64(len(batch)))
 					}
+					r.restoreAndWarn(lr, batch)
 					hintFailures++
 					delay := r.retryDelay(err, hintFailures)
 					hintRetryAt = r.now().Add(delay)
@@ -661,26 +1062,53 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 					r.countRequest("hints", "refused")
 					r.logRefusal(lr.location, "hints", err)
 					var apiErr *APIError
-					if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusRequestEntityTooLarge || apiErr.StatusCode == http.StatusUnsupportedMediaType) {
-						if apiErr.Index != nil && *apiErr.Index >= 0 && *apiErr.Index < len(batch) && len(batch) > 1 {
-							idx := *apiErr.Index
-							lr.dropRejected(1)
-							rest := make([]WireHint, 0, len(batch)-1)
-							rest = append(rest, batch[:idx]...)
-							rest = append(rest, batch[idx+1:]...)
-							lr.restore(rest)
-							hintFailures = 0
+					switch {
+					case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusRequestEntityTooLarge:
+						if len(batch) > 1 {
+							hintMaxItems = max(1, len(batch)/2)
+							if apiErr.Reason != "too-many-hints" {
+								curBytes := HintsPayloadSize(lr.location, batch)
+								if curBytes > 1 && curBytes-1 < hintMaxBytes {
+									hintMaxBytes = curBytes - 1
+								}
+							}
+							r.restoreAndWarn(lr, batch)
 							hintRetryAt = time.Time{}
+							nextHoldExpiry = time.Time{}
 						} else {
-							lr.dropRejected(len(batch))
+							if !isOpenBatch {
+								lr.dropRejected(1)
+							}
+							lr.queueCatchUp("hint rejected as too large")
+							hintMaxItems = MaxHintsPerRequest
 							hintFailures = 0
 							hintRetryAt = time.Time{}
 						}
-					} else {
+					case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnsupportedMediaType):
+						if apiErr.Index != nil && *apiErr.Index >= 0 && *apiErr.Index < len(batch) && len(batch) > 1 {
+							idx := *apiErr.Index
+							if !isOpenBatch {
+								lr.dropRejected(1)
+							}
+							rest := make([]WireHint, 0, len(batch)-1)
+							rest = append(rest, batch[:idx]...)
+							rest = append(rest, batch[idx+1:]...)
+							r.restoreAndWarn(lr, rest)
+							hintFailures = 0
+							hintRetryAt = time.Time{}
+							nextHoldExpiry = time.Time{}
+						} else {
+							if !isOpenBatch {
+								lr.dropRejected(len(batch))
+							}
+							hintFailures = 0
+							hintRetryAt = time.Time{}
+						}
+					default:
 						// Auth (401/403), unknown location/disabled (404), or
 						// version mismatch (409): keep bounded backlog and back
 						// off to RetryMax so token rotation heals without a flood.
-						lr.restore(batch)
+						r.restoreAndWarn(lr, batch)
 						hintRetryAt = r.now().Add(r.cfg.RetryMax)
 					}
 				}
@@ -741,7 +1169,7 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 		}
 		lr.mu.Lock()
 		hasCatchUp := lr.catchUp != ""
-		hasBacklog := len(lr.backlog) > 0
+		hasBacklog := len(lr.backlog) > 0 || len(lr.openQueue) > 0
 		dirtyHeart := lr.heartDirty
 		lr.mu.Unlock()
 		if hasCatchUp && catchRetryAt.After(now) {
@@ -749,6 +1177,9 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 		}
 		if hasBacklog && hintRetryAt.After(now) {
 			consider(hintRetryAt)
+		}
+		if !nextHoldExpiry.IsZero() && nextHoldExpiry.After(now) {
+			consider(nextHoldExpiry)
 		}
 		if dirtyHeart && heartRetryAt.After(now) {
 			consider(heartRetryAt)
@@ -774,7 +1205,7 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 
 		// If work became immediately runnable after an earlier pass cleared a
 		// batch or changed state, loop right away instead of waiting.
-		if r.hasRunnableWork(lr, now, catchRetryAt, hintRetryAt, heartRetryAt, lastHeartSent) {
+		if r.hasRunnableWork(lr, now, catchRetryAt, hintRetryAt, heartRetryAt, lastHeartSent, nextHoldExpiry) {
 			continue
 		}
 
@@ -787,14 +1218,19 @@ func (r *Runner) deliver(ctx context.Context, lr *locationRunner) {
 	}
 }
 
-func (r *Runner) hasRunnableWork(lr *locationRunner, now, catchRetryAt, hintRetryAt, heartRetryAt, lastHeartSent time.Time) bool {
+func (r *Runner) hasRunnableWork(lr *locationRunner, now, catchRetryAt, hintRetryAt, heartRetryAt, lastHeartSent, nextHoldExpiry time.Time) bool {
 	lr.mu.Lock()
 	defer lr.mu.Unlock()
 	if lr.catchUp != "" && !now.Before(catchRetryAt) {
 		return true
 	}
-	if len(lr.backlog) > 0 && !now.Before(hintRetryAt) {
-		return true
+	if !now.Before(hintRetryAt) {
+		if len(lr.openQueue) > 0 {
+			return true
+		}
+		if len(lr.backlog) > 0 && nextHoldExpiry.IsZero() {
+			return true
+		}
 	}
 	heartDue := lr.heartDirty || (!lastHeartSent.IsZero() && now.Sub(lastHeartSent) >= r.cfg.HeartbeatInterval)
 	return heartDue && !now.Before(heartRetryAt)

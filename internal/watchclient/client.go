@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -30,11 +31,30 @@ const (
 	// VersionHeader carries the explicit discovery hint protocol version.
 	VersionHeader = "Jellyscale-Discovery-Version"
 
+	// CapabilitiesHeader advertises optional backward-compatible server features.
+	CapabilitiesHeader = "Jellyscale-Discovery-Capabilities"
+
+	// CapabilityOpenFiles indicates server support for optional openFiles,
+	// descendantOpen, and openOnly fields on POST .../hints.
+	CapabilityOpenFiles = "open-files"
+
 	// ProtocolVersion is the discovery hint protocol version spoken by this client.
 	ProtocolVersion = 1
 
 	// MaxHintsPerRequest bounds hints per POST .../hints request.
 	MaxHintsPerRequest = 100
+
+	// MaxHintsBodyBytes bounds serialized JSON bytes per POST .../hints request.
+	MaxHintsBodyBytes = 64 << 10
+
+	// MaxOpenFilesPerHint bounds open-file basenames carried on one hint entry.
+	MaxOpenFilesPerHint = 100
+
+	// MaxDescendantFoldersPerHint bounds descendantOpen entries per hint.
+	MaxDescendantFoldersPerHint = 50
+
+	// MaxOpenFileNameBytes bounds one open-file basename.
+	MaxOpenFileNameBytes = 255
 
 	// MaxReasonBytes bounds optional catch-up and heartbeat reason strings.
 	MaxReasonBytes = 256
@@ -57,8 +77,37 @@ const (
 
 // WireHint is one folder entry sent to POST /api/operator/v1/discovery/hints.
 type WireHint struct {
-	Folder         string `json:"folder"`
-	NeedsStability bool   `json:"needsStability"`
+	Folder         string              `json:"folder"`
+	NeedsStability bool                `json:"needsStability"`
+	OpenOnly       bool                `json:"openOnly,omitempty"`
+	OpenFiles      *[]string           `json:"openFiles,omitempty"`
+	DescendantOpen map[string][]string `json:"descendantOpen,omitempty"`
+}
+
+// HintsPayloadSize returns the exact serialized JSON size of a POST .../hints
+// request body containing hints for location.
+func HintsPayloadSize(location string, hints []WireHint) int {
+	raw, err := json.Marshal(hintsPayload{Location: location, Hints: hints})
+	if err != nil {
+		return MaxHintsBodyBytes + 1
+	}
+	return len(raw)
+}
+
+func wireHintJSONSize(h WireHint) int {
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return MaxHintsBodyBytes + 1
+	}
+	return len(raw)
+}
+
+func hintsHeaderSize(location string) int {
+	raw, err := json.Marshal(hintsPayload{Location: location, Hints: []WireHint{}})
+	if err != nil {
+		return 64
+	}
+	return len(raw)
 }
 
 // CatchUpResponse summarizes how api handled POST /api/operator/v1/discovery/catch-up.
@@ -141,7 +190,7 @@ func ParseServerURL(raw string, allowInsecureHTTP bool) (*url.URL, error) {
 	default:
 		return nil, errors.New("server URL must start with https:// (or http:// with --allow-insecure-http)")
 	}
-	if u.Host == "" {
+	if u.Host == "" || u.Hostname() == "" {
 		return nil, errors.New("server URL must include a host")
 	}
 	if u.User != nil {
@@ -167,11 +216,18 @@ type ClientConfig struct {
 
 // Client sends authenticated requests to /api/operator/v1/discovery/*.
 type Client struct {
-	baseURL *url.URL
-	token   string
-	http    *http.Client
-	timeout time.Duration
-	now     func() time.Time
+	baseURL           *url.URL
+	token             string
+	http              *http.Client
+	timeout           time.Duration
+	now               func() time.Time
+	supportsOpenFiles atomic.Bool
+}
+
+// SupportsOpenFiles reports whether the server advertised open-file marker
+// support via Jellyscale-Discovery-Capabilities.
+func (c *Client) SupportsOpenFiles() bool {
+	return c.supportsOpenFiles.Load()
 }
 
 // NewClient constructs a Client after validating URL scheme policy and token presence.
@@ -255,6 +311,11 @@ type heartbeatPayload struct {
 	WatchCount int    `json:"watchCount"`
 }
 
+type heartbeatResponse struct {
+	Status          string `json:"status"`
+	ProtocolVersion int    `json:"protocolVersion"`
+}
+
 type errorEnvelope struct {
 	Reason           string `json:"reason"`
 	Action           string `json:"action"`
@@ -294,12 +355,19 @@ func (c *Client) SendHeartbeat(ctx context.Context, location, health, reason str
 	if watchCount > MaxWatchCount {
 		watchCount = MaxWatchCount
 	}
-	return c.postJSON(ctx, "heartbeat", heartbeatPayload{
+	var out heartbeatResponse
+	if err := c.postJSON(ctx, "heartbeat", heartbeatPayload{
 		Location:   location,
 		Health:     health,
 		Reason:     sanitizeReason(reason),
 		WatchCount: watchCount,
-	}, nil)
+	}, &out); err != nil {
+		return err
+	}
+	if out.Status == "" {
+		return errors.New("discovery heartbeat returned unexpected response body")
+	}
+	return nil
 }
 
 func (c *Client) postJSON(ctx context.Context, endpoint string, payload any, out any) error {
@@ -325,10 +393,14 @@ func (c *Client) postJSON(ctx context.Context, endpoint string, payload any, out
 		return fmt.Errorf("discovery %s unreachable: %w", endpoint, err)
 	}
 	defer resp.Body.Close()
+	c.recordCapabilities(resp.Header)
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if out != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if out != nil {
+			if len(bytes.TrimSpace(raw)) == 0 {
+				return fmt.Errorf("discovery %s returned empty JSON body", endpoint)
+			}
 			if err := json.Unmarshal(raw, out); err != nil {
 				return fmt.Errorf("discovery %s returned malformed JSON", endpoint)
 			}
@@ -354,6 +426,19 @@ func (c *Client) postJSON(ctx context.Context, endpoint string, payload any, out
 		Index:            env.Index,
 		RetryAfter:       retryAfter,
 		Retryable:        retryable,
+	}
+}
+
+func (c *Client) recordCapabilities(h http.Header) {
+	raw := h.Get(CapabilitiesHeader)
+	if raw == "" {
+		return
+	}
+	for _, item := range strings.Split(raw, ",") {
+		if strings.TrimSpace(item) == CapabilityOpenFiles {
+			c.supportsOpenFiles.Store(true)
+			return
+		}
 	}
 }
 

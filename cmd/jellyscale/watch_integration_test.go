@@ -258,3 +258,152 @@ func TestWatchEndToEndSettleCopyRestartAndStatus(t *testing.T) {
 		t.Errorf("restarted watch exited %d on SIGTERM, want 0:\n%s", code, restarted.Out().String())
 	}
 }
+
+func TestWatchOpenWriterProtectionSiblingCloseAndSettleWindow(t *testing.T) {
+	database := servertest.NewDatabase(t)
+	token := "fedcba9876543210fedcba9876543210fedcba9876543210"
+	dbEnv := servertest.Env(database.Password)
+	apiEnv := append(servertest.Env(database.Password),
+		"JELLYSCALE_IDENTITY_CLIENT_SECRET=test-client-secret",
+		"JELLYSCALE_IDENTITY_SEAL_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"JELLYSCALE_DISCOVERY_HINT_TOKEN="+token,
+	)
+	watchEnv := []string{"JELLYSCALE_DISCOVERY_HINT_TOKEN=" + token}
+
+	servertest.StartServing(t, database)
+
+	madeDir := t.TempDir()
+	filmsDir := t.TempDir()
+	lines := append(servertest.Settings(t, database, "127.0.0.1:0"),
+		"made.location = made",
+		"location.made.kind = disk", "location.made.path = "+madeDir,
+		"location.films.kind = disk", "location.films.path = "+filmsDir,
+		"location.films.watch = off",
+		"scan.interval = off",
+	)
+	cfgPath := servertest.ConfigFile(t, lines)
+
+	api := servertest.Start(t, apiEnv, "api", "--config", cfgPath)
+	apiBase := "http://" + api.Await(t, "api listening", servertest.ListenedLine)[1]
+	api.Await(t, "api ready", regexp.MustCompile(`(?m)^Ready: jellyscale api`))
+
+	worker := servertest.Start(t, dbEnv, "worker", "--config", cfgPath)
+	worker.Await(t, "worker start scan", regexp.MustCompile(`(?m)^Scan \S+ finished: `))
+
+	// Use production default flush window (500ms).
+	watcher := servertest.Start(t, watchEnv,
+		"watch",
+		"--server", apiBase,
+		"--allow-insecure-http",
+		"--map", "films="+filmsDir,
+		"--heartbeat-interval", "1s",
+	)
+	watcher.Await(t, "watcher started", regexp.MustCompile(`(?m)^Watching 1 location\(s\)`))
+
+	folderA := filepath.Join(filmsDir, "Harbor Copy (2024)")
+	folderB := filepath.Join(filmsDir, "Settle Window (2024)")
+	for _, dir := range []string{folderA, folderB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	servertest.WaitUntil(t, "watcher adds both film folders", func() bool {
+		out, code := servertest.Run(t, dbEnv, "scan", "status", "--config", cfgPath)
+		return code == 0 && strings.Contains(out, "3 directories watched")
+	})
+
+	// 2A: Video opened & stalled FIRST, then sibling SRT closes in the same folder.
+	fileA, err := os.OpenFile(filepath.Join(folderA, "Harbor Copy (2024).mkv"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fileA.Write([]byte("partial-open-a")); err != nil {
+		_ = fileA.Close()
+		t.Fatal(err)
+	}
+	if err := fileA.Sync(); err != nil {
+		_ = fileA.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folderA, "Harbor Copy (2024).en.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nHello\n"), 0o644); err != nil {
+		_ = fileA.Close()
+		t.Fatal(err)
+	}
+
+	// 2B: Sibling SRT closes FIRST and lands in scan_hints; video is opened
+	// AFTER the hint row exists, inside the 1.5s DefaultHintSettle window.
+	if err := os.WriteFile(filepath.Join(folderB, "Settle Window (2024).en.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nHello\n"), 0o644); err != nil {
+		_ = fileA.Close()
+		t.Fatal(err)
+	}
+	servertest.WaitUntil(t, "sibling hint for 2B exists in scan_hints before video opens", func() bool {
+		return servertest.CountRows(t, database.Name, "SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = 'Settle Window (2024)'") == 1
+	})
+	fileB, err := os.OpenFile(filepath.Join(folderB, "Settle Window (2024).mkv"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		_ = fileA.Close()
+		t.Fatal(err)
+	}
+	if _, err := fileB.Write([]byte("partial-open-b")); err != nil {
+		_ = fileA.Close()
+		_ = fileB.Close()
+		t.Fatal(err)
+	}
+	if err := fileB.Sync(); err != nil {
+		_ = fileA.Close()
+		_ = fileB.Close()
+		t.Fatal(err)
+	}
+
+	// Wait until BOTH sibling hints have been processed by the worker (the hint
+	// rows are either deleted or hold active open markers after DefaultHintSettle)
+	// AND a separate completed control film appears in items.
+	controlDir := filepath.Join(filmsDir, "Beacon Film (2024)")
+	if err := os.MkdirAll(controlDir, 0o755); err != nil {
+		_ = fileA.Close()
+		_ = fileB.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(controlDir, "Beacon Film (2024).mkv"), []byte("complete-beacon"), 0o644); err != nil {
+		_ = fileA.Close()
+		_ = fileB.Close()
+		t.Fatal(err)
+	}
+	servertest.WaitUntil(t, "control film discovered and both sibling hints settled", func() bool {
+		beaconReady := servertest.CountRows(t, database.Name, "SELECT count(*) FROM items WHERE kind = 'film' AND name = 'Beacon Film'") == 1
+		aObserved := servertest.CountRows(t, database.Name, "SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = 'Harbor Copy (2024)' AND jsonb_path_exists(COALESCE(observed, '{}'::jsonb), '$.*.open ? (@ == true)')") == 1
+		bObserved := servertest.CountRows(t, database.Name, "SELECT count(*) FROM scan_hints WHERE location = 'films' AND folder = 'Settle Window (2024)' AND jsonb_path_exists(COALESCE(observed, '{}'::jsonb), '$.*.open ? (@ == true)')") == 1
+		return beaconReady && aObserved && bObserved
+	})
+
+	// Wait past DefaultHintSettle + stability check to confirm neither open video is committed.
+	settleTimer := time.NewTimer(2500 * time.Millisecond)
+	<-settleTimer.C
+	if n := servertest.CountRows(t, database.Name, "SELECT count(*) FROM items WHERE kind = 'film' AND name = 'Harbor Copy'"); n != 0 {
+		_ = fileA.Close()
+		_ = fileB.Close()
+		t.Fatalf("2A: still-open film appeared in items after sibling close (rows=%d)", n)
+	}
+	if n := servertest.CountRows(t, database.Name, "SELECT count(*) FROM items WHERE kind = 'film' AND name = 'Settle Window'"); n != 0 {
+		_ = fileA.Close()
+		_ = fileB.Close()
+		t.Fatalf("2B: still-open film opened during settle window appeared in items (rows=%d)", n)
+	}
+
+	// Close both writers and verify both films appear promptly.
+	if err := fileA.Close(); err != nil {
+		_ = fileB.Close()
+		t.Fatal(err)
+	}
+	if err := fileB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	servertest.WaitUntil(t, "both films appear after writers close", func() bool {
+		return servertest.CountRows(t, database.Name, "SELECT count(*) FROM items WHERE kind = 'film' AND name IN ('Harbor Copy', 'Settle Window')") == 2
+	})
+
+	watcher.Terminate()
+	if code := watcher.ExitCode(t); code != 0 {
+		t.Errorf("watch exited %d on SIGTERM, want 0:\n%s", code, watcher.Out().String())
+	}
+}

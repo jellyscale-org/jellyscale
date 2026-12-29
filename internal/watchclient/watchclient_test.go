@@ -45,6 +45,7 @@ func TestParseServerURLAndNewClientSecurity(t *testing.T) {
 		"",
 		"ftp://jellyscale.example.org",
 		"https://",
+		"https://:8420",
 		"https://user:pass@jellyscale.example.org",
 		"https://jellyscale.example.org?token=abc",
 		"https://jellyscale.example.org#frag",
@@ -93,6 +94,25 @@ func TestParseServerURLAndNewClientSecurity(t *testing.T) {
 	}
 	if got := redirectHits.Load(); got != 0 {
 		t.Fatalf("redirect target received %d requests; Authorization may have leaked", got)
+	}
+
+	// Verify 200 OK non-JSON HTML proxy pages and empty bodies fail heartbeat validation.
+	for _, body := range []string{"<html>ok</html>", "", "{}"} {
+		badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(body))
+		}))
+		badURL, _ := url.Parse(badSrv.URL)
+		badClient, err := NewClient(ClientConfig{BaseURL: badURL, Token: testToken, AllowInsecureHTTP: true})
+		if err != nil {
+			badSrv.Close()
+			t.Fatal(err)
+		}
+		if err := badClient.SendHeartbeat(context.Background(), "films", "healthy", "", 1); err == nil {
+			badSrv.Close()
+			t.Fatalf("SendHeartbeat accepted invalid 200 body %q", body)
+		}
+		badSrv.Close()
 	}
 }
 
@@ -269,6 +289,7 @@ func TestRunnerBacklogRetryOverflowAndIndependentCatchUpBackoff(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(CapabilitiesHeader, CapabilityOpenFiles)
 		switch r.URL.Path {
 		case Prefix + "catch-up":
 			var body struct {
@@ -407,8 +428,8 @@ func TestRunnerBacklogRetryOverflowAndIndependentCatchUpBackoff(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if hintsReceived[0].Folder != "FolderA" || !hintsReceived[0].NeedsStability {
-		t.Errorf("FolderA = %+v, want NeedsStability=true from OpenFiles", hintsReceived[0])
+	if hintsReceived[0].Folder != "FolderA" || hintsReceived[0].OpenFiles == nil || len(*hintsReceived[0].OpenFiles) != 1 || (*hintsReceived[0].OpenFiles)[0] != "part.mkv" {
+		t.Errorf("FolderA = %+v, want preserved OpenFiles=[part.mkv] when later hint has nil OpenFiles", hintsReceived[0])
 	}
 	if hintsReceived[1].Folder != "FolderB" || hintsReceived[1].NeedsStability {
 		t.Errorf("FolderB = %+v, want NeedsStability=false", hintsReceived[1])
@@ -704,4 +725,262 @@ func TestRunnerENOSPCAndOverflowAndUnsupported(t *testing.T) {
 			t.Errorf("lastHealth = %v, want unsupported", lastHealth.Load())
 		}
 	})
+}
+
+func TestRunner413SplitsAndSingleOversizedDropsWithCatchUp(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		accepted       []string
+		catchUpReasons []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(CapabilitiesHeader, CapabilityOpenFiles)
+		if r.URL.Path == Prefix+"catch-up" {
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			catchUpReasons = append(catchUpReasons, body.Reason)
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"queued"}`))
+			return
+		}
+		if r.URL.Path == Prefix+"heartbeat" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"recorded"}`))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if len(raw) > 120 {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"reason":"body-too-large"}`))
+			return
+		}
+		var body struct {
+			Hints []WireHint `json:"hints"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		for _, h := range body.Hints {
+			accepted = append(accepted, h.Folder)
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(body.Hints)})
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	client, _ := NewClient(ClientConfig{BaseURL: u, Token: testToken, AllowInsecureHTTP: true})
+	emitCh := make(chan func(context.Context, []watch.Hint) error, 1)
+	runner := NewRunner(RunnerConfig{
+		Client:            client,
+		Mappings:          []Mapping{{Location: "films", Path: "/media/films"}},
+		HeartbeatInterval: time.Hour,
+		ProbeFS:           func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} },
+		NewWatcher: func(location, root string, autoMode bool, flushWindow time.Duration, log *slog.Logger) watch.Watcher {
+			return fakeWatcher{run: func(ctx context.Context, emit func(context.Context, []watch.Hint) error, hooks watch.Hooks) error {
+				hooks.OnStatus(watch.HealthHealthy, "", 1)
+				emitCh <- emit
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	})
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(runner)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+	emit := <-emitCh
+	oversized := strings.Repeat("x", 150)
+	_ = emit(ctx, []watch.Hint{
+		{Folder: "A-" + strings.Repeat("a", 20)},
+		{Folder: "B-" + strings.Repeat("b", 20)},
+		{Folder: oversized},
+	})
+	waitForCondition(t, "small hints accepted and oversized dropped with catch-up", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		dropped, ok := metricValue(t, reg, "jellyscale_remote_watch_hints_dropped_total", map[string]string{"location": "films", "reason": "rejected"})
+		return len(accepted) == 2 && ok && dropped == 1 && len(catchUpReasons) >= 2
+	})
+	cancel()
+	<-done
+}
+
+func TestRunnerCatchUpGenerationAndBatchOverflow(t *testing.T) {
+	firstEntered := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var (
+		mu      sync.Mutex
+		reasons []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(CapabilitiesHeader, CapabilityOpenFiles)
+		if r.URL.Path == Prefix+"catch-up" {
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			reasons = append(reasons, body.Reason)
+			n := len(reasons)
+			mu.Unlock()
+			if n == 1 {
+				select {
+				case firstEntered <- struct{}{}:
+				default:
+				}
+				<-releaseFirst
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"queued"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"recorded"}`))
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	client, _ := NewClient(ClientConfig{BaseURL: u, Token: testToken, AllowInsecureHTTP: true})
+	hooksCh := make(chan watch.Hooks, 1)
+	runner := NewRunner(RunnerConfig{
+		Client:            client,
+		Mappings:          []Mapping{{Location: "films", Path: "/media/films"}},
+		HeartbeatInterval: time.Hour,
+		ProbeFS:           func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} },
+		NewWatcher: func(location, root string, autoMode bool, flushWindow time.Duration, log *slog.Logger) watch.Watcher {
+			return fakeWatcher{run: func(ctx context.Context, emit func(context.Context, []watch.Hint) error, hooks watch.Hooks) error {
+				hooks.OnStatus(watch.HealthHealthy, "", 3)
+				hooksCh <- hooks
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	})
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(runner)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+
+	hooks := <-hooksCh
+	<-firstEntered
+	// Fire batch overflow while the initial SendCatchUp is still in flight.
+	hooks.OnBatchOverflow()
+	close(releaseFirst)
+
+	waitForCondition(t, "second catch-up sent after in-flight batch overflow", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(reasons) == 2
+	})
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if reasons[0] != "watcher started" || reasons[1] != "watcher batch overflow" {
+		t.Errorf("catch-up reasons = %v, want [watcher started, watcher batch overflow]", reasons)
+	}
+	if ov, ok := metricValue(t, reg, "jellyscale_remote_watch_overflows_total", map[string]string{"location": "films"}); !ok || ov != 1 {
+		t.Errorf("overflows_total = %v (present=%v), want 1", ov, ok)
+	}
+}
+
+func TestRunnerLegacyServerHoldsOpenFilesWithoutWireExtension(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		received []WireHint
+		rawSeen  []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Intentionally omit CapabilitiesHeader to simulate an older api.
+		if r.URL.Path == Prefix+"hints" {
+			raw, _ := io.ReadAll(r.Body)
+			var body struct {
+				Hints []WireHint `json:"hints"`
+			}
+			_ = json.Unmarshal(raw, &body)
+			mu.Lock()
+			rawSeen = append(rawSeen, string(raw))
+			received = append(received, body.Hints...)
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(body.Hints)})
+			return
+		}
+		if r.URL.Path == Prefix+"catch-up" {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"queued"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"recorded"}`))
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	client, _ := NewClient(ClientConfig{BaseURL: u, Token: testToken, AllowInsecureHTTP: true})
+	emitCh := make(chan func(context.Context, []watch.Hint) error, 1)
+	runner := NewRunner(RunnerConfig{
+		Client:            client,
+		Mappings:          []Mapping{{Location: "films", Path: "/media/films"}},
+		HeartbeatInterval: time.Hour,
+		ProbeFS:           func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} },
+		NewWatcher: func(location, root string, autoMode bool, flushWindow time.Duration, log *slog.Logger) watch.Watcher {
+			return fakeWatcher{run: func(ctx context.Context, emit func(context.Context, []watch.Hint) error, hooks watch.Hooks) error {
+				hooks.OnStatus(watch.HealthHealthy, "", 1)
+				emitCh <- emit
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+	emit := <-emitCh
+
+	// Open file keeps OpenFolder held while CleanFolder proceeds without openFiles JSON.
+	_ = emit(ctx, []watch.Hint{
+		{Folder: "OpenFolder", OpenFiles: []string{"copy.mkv"}},
+		{Folder: "CleanFolder"},
+	})
+	waitForCondition(t, "clean folder delivered while open folder held", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(received) == 1 && received[0].Folder == "CleanFolder"
+	})
+	if strings.Contains(rawSeen[0], "openFiles") || strings.Contains(rawSeen[0], "openOnly") {
+		t.Fatalf("legacy server received unsupported open-file field: %s", rawSeen[0])
+	}
+
+	// Closing copy.mkv releases OpenFolder.
+	_ = emit(ctx, []watch.Hint{{Folder: "OpenFolder", OpenFiles: []string{}}})
+	waitForCondition(t, "open folder released after close", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(received) == 2 && received[1].Folder == "OpenFolder"
+	})
+	cancel()
+	<-done
 }
