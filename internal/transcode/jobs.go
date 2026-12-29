@@ -1171,6 +1171,11 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			if !errors.Is(err, store.ErrNotFound) {
 				return nil, err
 			}
+			if spec.Prepared {
+				if nextGen, reset := j.ConfirmAndResetLostPrepared(ctx, hash, generation, n); reset {
+					generation = nextGen
+				}
+			}
 			look = false
 		}
 		if job == 0 {

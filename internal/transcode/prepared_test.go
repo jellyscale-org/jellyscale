@@ -10,6 +10,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 // copyOf is a checked copy of a version whose picture is the one given, with one stereo AAC track.
@@ -240,6 +241,47 @@ func TestAPrepareJobsFFmpegRunsAtTheLowestPriority(t *testing.T) {
 	}
 	if filepath.Base(cmd.Path) != "nice" {
 		t.Errorf("runs %s, want nice", cmd.Path)
+	}
+}
+
+func TestMissingPreparedKey(t *testing.T) {
+	hash := "0123456789abcdef0123456789abcdef"
+	full := func(gen, segments int) *specUse {
+		u := &specUse{hash: hash, generation: gen}
+		u.objects = append(u.objects, storedPiece{Object: store.Object{Key: pieceKey(hash, gen, -1), Size: 100}, generation: gen})
+		for i := range segments {
+			u.objects = append(u.objects, storedPiece{Object: store.Object{Key: pieceKey(hash, gen, i), Size: 200}, generation: gen})
+		}
+		return u
+	}
+
+	if got := missingPreparedKey(full(0, 3), hash, 0, 3); got != "" {
+		t.Errorf("complete gen 0: missing %q, want empty", got)
+	}
+	if got := missingPreparedKey(full(2, 3), hash, 2, 3); got != "" {
+		t.Errorf("complete gen 2: missing %q, want empty", got)
+	}
+	if got := missingPreparedKey(nil, hash, 0, 3); got != pieceKey(hash, 0, -1) {
+		t.Errorf("nil specUse: missing %q, want init key", got)
+	}
+	noInit := full(0, 3)
+	noInit.objects = noInit.objects[1:]
+	if got := missingPreparedKey(noInit, hash, 0, 3); got != pieceKey(hash, 0, -1) {
+		t.Errorf("missing init: got %q, want %q", got, pieceKey(hash, 0, -1))
+	}
+	noMid := full(1, 3)
+	noMid.objects = append(noMid.objects[:2], noMid.objects[3:]...)
+	if got := missingPreparedKey(noMid, hash, 1, 3); got != pieceKey(hash, 1, 1) {
+		t.Errorf("missing segment 1: got %q, want %q", got, pieceKey(hash, 1, 1))
+	}
+	zeroByte := full(0, 3)
+	zeroByte.objects[3].Size = 0
+	if got := missingPreparedKey(zeroByte, hash, 0, 3); got != pieceKey(hash, 0, 2) {
+		t.Errorf("zero-byte segment 2: got %q, want %q", got, pieceKey(hash, 0, 2))
+	}
+	wrongGen := full(0, 3)
+	if got := missingPreparedKey(wrongGen, hash, 1, 3); got != pieceKey(hash, 1, -1) {
+		t.Errorf("wrong generation: got %q, want %q", got, pieceKey(hash, 1, -1))
 	}
 }
 

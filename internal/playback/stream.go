@@ -192,6 +192,28 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 		if err != nil {
 			return nil, err
 		}
+		if stream.Spec.Prepared {
+			stored, sErr := service.Making.Stored(ctx, stream.Hash, generation, n)
+			if sErr == nil {
+				if stream.Reencoded && !stream.Spec.AudioOnly {
+					service.keepAhead(ctx, stream, generation, viewer, n)
+				}
+				return stored, nil
+			}
+			if !errors.Is(sErr, store.ErrNotFound) {
+				return nil, sErr
+			}
+			if nextGen, reset := service.Making.ConfirmAndResetLostPrepared(ctx, stream.Hash, generation, n); reset {
+				generation = nextGen
+			}
+			if service.Pool != nil {
+				if whole, wErr := transcode.PreparedWhole(ctx, service.Pool, stream.Hash); wErr == nil && !whole {
+					if liveSeg, ok, lErr := service.preparedLiveFallback(ctx, stream, viewer, n, start); ok {
+						return liveSeg, lErr
+					}
+				}
+			}
+		}
 		found, err := service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
 		if err == nil && stream.Reencoded && !stream.Spec.AudioOnly {
 			service.keepAhead(ctx, stream, generation, viewer, n)
@@ -224,6 +246,45 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 		return nil, err
 	}
 	return service.withInit(ctx, encoded, fallback.Hash, generation, n)
+}
+
+// preparedLiveFallback serves the live equivalent (Prepared = false) under its
+// own hash when a prepared rendition's stored segments are missing and no
+// worker can hold the slower prepared preset as a viewer job. It never writes
+// live-preset bytes under the prepared hash, and prepends the live stream's
+// init segment so players switching mid-stream decode cleanly.
+func (service *Service) preparedLiveFallback(ctx context.Context, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, bool, error) {
+	live := stream.Spec
+	live.Prepared = false
+	adm, err := service.Making.LookAt(ctx, stream.Spec, start, viewer.UserID, viewer.DeviceID)
+	if err != nil {
+		return nil, false, nil
+	}
+	slow := adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal
+	memShort := !adm.Joining && adm.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(stream.Spec, live)
+	if !slow && !memShort {
+		return nil, false, nil
+	}
+	liveHash := live.Hash()
+	first, liveGen, err := service.Making.WatchFirst(ctx, viewer, liveHash, n)
+	if err != nil {
+		return nil, true, err
+	}
+	if first {
+		slog.Info("a prepared rendition's segments are missing and no worker holds its viewer job; serving the live conversion",
+			"prepared_spec", stream.Hash, "live_spec", liveHash, "playback", viewer.PlaySessionID, "reason", adm.Reason)
+	}
+	encoded, err := service.Making.PlanSegment(ctx, live, liveHash, liveGen, stream.OutputVersion, viewer, n, start)
+	if err != nil {
+		return nil, true, err
+	}
+	if stream.Reencoded && !stream.Spec.AudioOnly {
+		liveStream := stream
+		liveStream.Spec, liveStream.Hash = live, liveHash
+		service.keepAhead(ctx, liveStream, liveGen, viewer, n)
+	}
+	seg, err := service.withInit(ctx, encoded, liveHash, liveGen, n)
+	return seg, true, err
 }
 
 // keepAheadWait bounds a keep-ahead, which has no request to bound it.

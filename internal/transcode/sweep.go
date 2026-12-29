@@ -140,6 +140,9 @@ type specUse struct {
 	// unreadable says some of the spec's folder could not be listed: what is in
 	// it is not known, so nothing of the spec is removed or forgotten.
 	unreadable bool
+	// incomplete says the listing skipped some entry under the spec's folder
+	// (unreadable, link, or bad-key), so a missing object check must skip it.
+	incomplete bool
 	// prepared says the spec is a prepared rendition's, which the budget removes first.
 	prepared bool
 }
@@ -173,16 +176,25 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 		}
 		return specs[hash]
 	}
+	incompleteRoot := false
 	for _, entry := range skipped {
-		if entry.Kind != "unreadable" {
+		if entry.Kind == "folder-marker" {
 			continue
 		}
 		parts := strings.Split(entry.Key, "/")
 		if len(parts) < 2 {
-			w.logSweepFailure(ctx, "segments", errors.New("the segments folder of the transcode store can't be read"))
-			return
+			if entry.Kind == "unreadable" {
+				w.logSweepFailure(ctx, "segments", errors.New("the segments folder of the transcode store can't be read"))
+				return
+			}
+			incompleteRoot = true
+			continue
 		}
-		specOf(parts[1]).unreadable = true
+		spec := specOf(parts[1])
+		if entry.Kind == "unreadable" {
+			spec.unreadable = true
+		}
+		spec.incomplete = true
 	}
 	var total int64
 	for _, object := range objects {
@@ -195,7 +207,7 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 		spec.objects = append(spec.objects, storedPiece{Object: object, generation: generation})
 		spec.size += object.Size
 	}
-	if err := w.sweepSpecs(ctx, specs, &total); err != nil {
+	if err := w.sweepSpecs(ctx, specs, &total, incompleteRoot); err != nil {
 		w.logSweepFailure(ctx, "segments", err)
 	}
 	// What is held now, whatever stopped the sweep: the listing less what it removed.
@@ -214,7 +226,7 @@ func (w *Worker) logSweepFailure(ctx context.Context, what string, err error) {
 // sweepSpecs removes the specs unused for Retention, then enough of the least
 // recently used ones to bring total to Budget, and takes what it removed off
 // total.
-func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, total *int64) error {
+func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, total *int64, incompleteRoot bool) error {
 	rows, err := w.Pool.Query(ctx, `SELECT spec_hash, bool_or(watched), min(idle) FROM (
 			SELECT spec_hash, NOT stopped AND last_seen_at >= now() - make_interval(secs => $1) AS watched,
 				extract(epoch FROM now() - last_seen_at)::float8 AS idle FROM transcode_viewers
@@ -277,6 +289,15 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		if done {
 			w.Log.Info("deleted the segments of an unused spec", "spec", hash, "segments", objects)
 			delete(specs, hash)
+		}
+	}
+
+	// Reconcile ready prepared renditions whose stored objects are missing from
+	// this complete listing, so they stop reading as ready and the preparer
+	// makes them again without manual database edits.
+	if !incompleteRoot {
+		if err := w.sweepLostPrepared(ctx, specs, total); err != nil {
+			return err
 		}
 	}
 
@@ -420,6 +441,85 @@ func evictPrepared(ctx context.Context, tx pgx.Tx, hash string) error {
 	_, err := tx.Exec(ctx, `UPDATE prepared_renditions SET made = 0, ready_at = NULL, evicted_at = now()
 		WHERE spec_hash = $1 AND evicted_at IS NULL`, hash)
 	return err
+}
+
+// sweepLostPrepared resets any ready, non-expired prepared rendition whose
+// current-generation init or segment objects are absent or empty in specs (as
+// returned by a complete store listing), and deletes any leftover objects of
+// that generation so the preparer can rebuild it cleanly.
+func (w *Worker) sweepLostPrepared(ctx context.Context, specs map[string]*specUse, total *int64) error {
+	rows, err := w.Pool.Query(ctx, `SELECT p.spec_hash, p.generation, p.segments
+		FROM prepared_renditions p
+		WHERE p.ready_at IS NOT NULL
+			AND p.evicted_at IS NULL
+			AND p.kept_at > '-infinity'
+			AND p.generation = `+currentGeneration("p.spec_hash"))
+	if err != nil {
+		return err
+	}
+	type readyRow struct {
+		Hash       string
+		Generation int
+		Segments   int
+	}
+	ready, err := pgx.CollectRows(rows, pgx.RowToStructByPos[readyRow])
+	if err != nil {
+		return err
+	}
+	for _, row := range ready {
+		spec := specs[row.Hash]
+		if spec != nil && (spec.unreadable || spec.incomplete) {
+			continue
+		}
+		missing := missingPreparedKey(spec, row.Hash, row.Generation, row.Segments)
+		if missing == "" {
+			continue
+		}
+		hasObjects := spec != nil && spec.holds(row.Generation)
+		nextGen, reset, err := resetLostPrepared(ctx, w.Pool, row.Hash, row.Generation, hasObjects)
+		if err != nil {
+			return err
+		}
+		if !reset {
+			continue
+		}
+		w.Log.Warn("a ready prepared rendition is missing stored segments; clearing it so it can be made again",
+			"spec", row.Hash, "generation", row.Generation, "next_generation", nextGen,
+			"segments", row.Segments, "missing_key", missing)
+		if hasObjects {
+			freed, err := w.deleteGenerations(ctx, spec, row.Generation)
+			*total -= freed
+			if err != nil {
+				return err
+			}
+			if len(spec.objects) == 0 {
+				delete(specs, row.Hash)
+			}
+		}
+	}
+	return nil
+}
+
+// missingPreparedKey returns the first required key (init.mp4 or segment 0..segments-1)
+// missing or empty in generation from spec's listed objects, or "" when complete.
+func missingPreparedKey(spec *specUse, hash string, generation, segments int) string {
+	present := map[string]bool{}
+	if spec != nil {
+		for _, object := range spec.objects {
+			if object.generation == generation && object.Size > 0 {
+				present[object.Key] = true
+			}
+		}
+	}
+	if key := pieceKey(hash, generation, -1); !present[key] {
+		return key
+	}
+	for n := range segments {
+		if key := pieceKey(hash, generation, n); !present[key] {
+			return key
+		}
+	}
+	return ""
 }
 
 // deleteGenerations deletes the spec's objects of generation upTo and those before, which no request reads and no

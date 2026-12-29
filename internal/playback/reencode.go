@@ -581,6 +581,12 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if err != nil {
 		return option, err
 	}
+	if whole && service.Making != nil {
+		whole, err = service.Making.CheckPrepared(ctx, rendition.Hash())
+		if err != nil {
+			return option, err
+		}
+	}
 	if whole {
 		*made = rendition
 		option.whole = true

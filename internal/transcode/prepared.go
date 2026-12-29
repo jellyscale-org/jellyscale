@@ -16,6 +16,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 // A prepared rendition is a 1080p SDR or up-to-4K 10-bit HDR re-encode made ahead of any viewer for a films location
@@ -215,6 +216,146 @@ func PreparedWhole(ctx context.Context, q interface {
 	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
 		AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+`)`, hash).Scan(&whole)
 	return whole, err
+}
+
+// resetLostPrepared moves a ready prepared rendition whose stored objects in
+// expectedGen are confirmed missing out of ready and onto the next generation,
+// clearing finished-job coverage so the preparer makes it again without
+// manual database edits. It keeps kept_at intact and leaves evicted_at NULL so
+// both bulk (1080p) and demand-driven (4k-hdr) renditions are picked up on the
+// next prepare pass. It returns false without modifying anything if the
+// generation already moved on, the row is no longer ready or is a gone file
+// version (kept_at = '-infinity'), or a job for the spec is live.
+func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, expectedGen int, hasObjects bool) (newGen int, reset bool, err error) {
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
+			return err
+		}
+		var gen int
+		if err := tx.QueryRow(ctx, "SELECT "+currentGeneration("$1"), hash).Scan(&gen); err != nil {
+			return err
+		}
+		if gen != expectedGen {
+			return nil
+		}
+		var eligible bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions
+				WHERE spec_hash = $1 AND generation = $2 AND ready_at IS NOT NULL
+					AND evicted_at IS NULL AND kept_at > '-infinity')
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs
+				WHERE spec_hash = $1 AND state IN ('queued', 'running'))`,
+			hash, expectedGen).Scan(&eligible); err != nil || !eligible {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+			ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1,
+				slow_workers = '{}', slow_cause = '', slow_at = NULL
+			RETURNING generation`, hash).Scan(&newGen); err != nil {
+			return err
+		}
+		if hasObjects {
+			if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions (spec_hash, generation) VALUES ($1, $2) ON CONFLICT DO NOTHING", hash, expectedGen); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
+			WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, hash); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE prepared_renditions
+			SET generation = $2, made = 0, ready_at = NULL, evicted_at = NULL, attempts = 0, error = NULL
+			WHERE spec_hash = $1 AND generation = $3 AND evicted_at IS NULL AND kept_at > '-infinity'`,
+			hash, newGen, expectedGen); err != nil {
+			return err
+		}
+		reset = true
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return newGen, reset, nil
+}
+
+// CheckPrepared verifies that a ready prepared rendition's init and first
+// segment still exist in the made store. Only confirmed store.ErrNotFound (or
+// a zero-byte object) clears the stale ready row and returns false so Play
+// falls back to live/on-demand playback and the preparer can remake it. Any
+// transient store error leaves the healthy ready row untouched and returns true.
+func (j *Jobs) CheckPrepared(ctx context.Context, hash string) (bool, error) {
+	if j == nil || j.Segments == nil {
+		return true, nil
+	}
+	var gen int
+	err := j.Pool.QueryRow(ctx, `SELECT generation FROM prepared_renditions
+		WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND kept_at > '-infinity'
+			AND generation = `+currentGeneration("$1"), hash).Scan(&gen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, n := range []int{-1, 0} {
+		key := pieceKey(hash, gen, n)
+		obj, err := j.Segments.Stat(ctx, key)
+		if err == nil && obj.Size > 0 {
+			continue
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			j.log().Warn("checking a ready prepared rendition in the store failed; leaving it as ready",
+				"spec", hash, "generation", gen, "key", key, "error", err)
+			return true, nil
+		}
+		if nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, gen, true); resetErr != nil {
+			j.log().Warn("clearing a ready prepared rendition with missing segments failed",
+				"spec", hash, "generation", gen, "missing_key", key, "error", resetErr)
+		} else if reset {
+			j.log().Warn("a ready prepared rendition is missing stored segments; clearing it so it can be made again",
+				"spec", hash, "generation", gen, "next_generation", nextGen, "missing_key", key)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// ConfirmAndResetLostPrepared checks, when a segment request hits
+// store.ErrNotFound for a prepared spec, whether the spec is still marked ready
+// in generation and Stat confirms the object is truly missing (not a transient
+// read error). When confirmed, it clears the ready row and returns the new
+// generation.
+func (j *Jobs) ConfirmAndResetLostPrepared(ctx context.Context, hash string, generation, n int) (int, bool) {
+	if j == nil || j.Segments == nil {
+		return 0, false
+	}
+	var ready bool
+	err := j.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions
+		WHERE spec_hash = $1 AND generation = $2 AND ready_at IS NOT NULL
+			AND evicted_at IS NULL AND kept_at > '-infinity'
+			AND generation = `+currentGeneration("$1")+`)`, hash, generation).Scan(&ready)
+	if err != nil || !ready {
+		return 0, false
+	}
+	key := pieceKey(hash, generation, n)
+	obj, err := j.Segments.Stat(ctx, key)
+	if err == nil && obj.Size > 0 {
+		return 0, false
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return 0, false
+	}
+	nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, generation, true)
+	if resetErr != nil {
+		j.log().Warn("clearing a ready prepared rendition with a missing segment failed",
+			"spec", hash, "generation", generation, "missing_key", key, "error", resetErr)
+		return 0, false
+	}
+	if reset {
+		j.log().Warn("a ready prepared rendition is missing a stored segment; clearing it so it can be made again",
+			"spec", hash, "generation", generation, "next_generation", nextGen, "missing_key", key)
+		return nextGen, true
+	}
+	return 0, false
 }
 
 // preparedCeiling is the conservative size a rendition may occupy: its declared bitrate over its whole length.
