@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -62,5 +64,22 @@ func TestDrainWorkerBoundsStuckGoroutineAndTimeout(t *testing.T) {
 	}
 	if !cleanupCalled {
 		t.Fatal("cleanup was not called after stop timeout")
+	}
+}
+
+func TestReadyMarkerOwnership(t *testing.T) {
+	path := filepath.Join(t.TempDir(), workerReadyFile)
+	if err := writeReadyMarker(path, "worker-a"); err != nil {
+		t.Fatalf("writeReadyMarker(worker-a): %v", err)
+	}
+	// Another worker removing the marker must leave worker-a's file intact.
+	removeReadyMarker(path, "worker-b")
+	if data, err := os.ReadFile(path); err != nil || string(data) != "worker-a\n" {
+		t.Fatalf("marker after non-owner remove = %q, %v; want worker-a", string(data), err)
+	}
+	// Owner removes its own marker cleanly.
+	removeReadyMarker(path, "worker-a")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("marker still exists after owner remove: %v", err)
 	}
 }

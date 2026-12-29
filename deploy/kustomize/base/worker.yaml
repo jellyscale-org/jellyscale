@@ -1,6 +1,7 @@
-# The worker role: scans and reads the films, writes made files. Serves no port,
-# so it has no probe. Each overlay adds where films are kept and where made files go;
-# stream.yaml gets the same, at the same paths.
+# The worker role: scans and reads the films, writes made files. Serves no HTTP
+# port; its readinessProbe checks the readiness marker written after capacity
+# probing and node registration. Each overlay adds where films are kept and
+# where made files go; stream.yaml gets the same, at the same paths.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

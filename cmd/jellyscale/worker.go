@@ -72,8 +72,6 @@ func runWorker(args []string) {
 		stopSignals()
 	}()
 	readyPath := filepath.Join(os.TempDir(), workerReadyFile)
-	_ = os.Remove(readyPath)
-	defer os.Remove(readyPath)
 	pool, err := db.Open(acceptCtx, databaseSettings(cfg, password))
 	if err != nil {
 		if acceptCtx.Err() != nil {
@@ -89,6 +87,7 @@ func runWorker(args []string) {
 		return
 	}
 	node := transcode.WorkerNode{ID: uuid.NewString(), Made: cfg.MadeFingerprint(), Films: cfg.FilmsFingerprint()}
+	defer removeReadyMarker(readyPath, node.ID)
 	err = node.Register(acceptCtx, pool)
 	if err != nil {
 		if acceptCtx.Err() != nil {
@@ -294,7 +293,7 @@ func runWorker(args []string) {
 	select {
 	case <-worker.Registered():
 		if acceptCtx.Err() == nil {
-			if err := writeReadyMarker(readyPath); err != nil {
+			if err := writeReadyMarker(readyPath, node.ID); err != nil {
 				slog.Warn("writing worker readiness marker failed", "path", readyPath, "error", err)
 			}
 			fmt.Println("Ready: jellyscale worker.")
@@ -302,7 +301,7 @@ func runWorker(args []string) {
 	case <-acceptCtx.Done():
 	}
 	<-acceptCtx.Done()
-	_ = os.Remove(readyPath)
+	removeReadyMarker(readyPath, node.ID)
 	stopSignals()
 	slog.Info("stopping: draining worker", "timeout", workerDrainTimeout.String())
 	drainWorker(worker, stopLiveness, workerDrainTimeout, workerStopBound, removeBound, []namedDone{
@@ -322,16 +321,42 @@ func runWorker(args []string) {
 	})
 }
 
-func writeReadyMarker(path string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte("ready\n"), 0o644); err != nil {
+func writeReadyMarker(path, owner string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), workerReadyFile+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(owner + "\n"); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	return nil
+}
+
+func removeReadyMarker(path, owner string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if string(data) != owner+"\n" {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 func cleanupWorker(stopMetrics func(context.Context), node *transcode.WorkerNode, pool *pgxpool.Pool, watchLocks *db.SessionLocks) {
