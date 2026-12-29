@@ -82,23 +82,40 @@ func (segment Segment) Close() {
 // Segment is one segment of a stream ("init" or its number), made as the plan
 // says. A wait past the hold is WaitAgain; what ends the playback is Ended,
 // with the playback ended why.
+func countSegmentRefusalErr(err error) {
+	switch {
+	case errors.Is(err, WaitAgain):
+		transcode.CountSegmentRefusal("unavailable")
+	case errors.Is(err, Ended):
+		transcode.CountSegmentRefusal("playback_ended")
+	case errors.Is(err, StreamMoved):
+		transcode.CountSegmentRefusal("stream_moved")
+	case errors.Is(err, NotOffered):
+		transcode.CountSegmentRefusal("not_offered")
+	}
+}
+
 func (service *Service) Segment(ctx context.Context, link Link, name, segment string) (*Segment, error) {
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
+		transcode.CountSegmentRefusal("not_offered")
 		return nil, NotOffered
 	}
 	// A retired rendition stream (after an in-session stream move) answers
 	// stream-moved (409) for every request (media segment, init segment, and
 	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
 	if !isActiveOrAudioStream(link.Plan, name, stream) {
+		transcode.CountSegmentRefusal("stream_moved")
 		return nil, StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
+		countSegmentRefusalErr(err)
 		return nil, err
 	}
 	n, ok := segmentNumber(segment, cut.layout.Count())
 	if !ok {
+		transcode.CountSegmentRefusal("not_offered")
 		return nil, NotOffered
 	}
 	start := cut.layout.At(link.PositionMs*ticksPerMs - cut.firstKeyframe)
@@ -136,6 +153,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 					}
 					stored.Close()
 					cancel()
+					transcode.CountSegmentRefusal("unavailable")
 					return nil, WaitAgain
 				} else if errors.Is(sErr, store.ErrNotFound) {
 					if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
@@ -171,8 +189,10 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if err == nil {
 		found.Close()
 		if retired, _ := service.streamRetired(ctx, link.PlaybackID, name); retired {
+			transcode.CountSegmentRefusal("stream_moved")
 			return nil, StreamMoved
 		}
+		transcode.CountSegmentRefusal("unavailable")
 		return nil, WaitAgain
 	}
 	if ctx.Err() != nil {
@@ -427,6 +447,19 @@ func (service *Service) isActiveAudioStream(ctx context.Context, link Link, stre
 // on a non-active alternate audio rendition fails only that stream so video and
 // the active audio track continue undisturbed.
 func (service *Service) segmentFailed(ctx context.Context, link Link, streamName string, stream PlanStream, ask segmentAsk, err error) error {
+	// Transcode already counts these four reasons in jellyscale_segment_requests_refused_total.
+	alreadyCounted := errors.Is(err, transcode.ErrStopped) ||
+		errors.Is(err, transcode.ErrNoWorker) ||
+		errors.Is(err, transcode.ErrOtherVersion) ||
+		errors.Is(err, transcode.ErrBusy)
+	ret := service.handleSegmentFailed(ctx, link, streamName, stream, ask, err)
+	if !alreadyCounted {
+		countSegmentRefusalErr(ret)
+	}
+	return ret
+}
+
+func (service *Service) handleSegmentFailed(ctx context.Context, link Link, streamName string, stream PlanStream, ask segmentAsk, err error) error {
 	if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
 		return StreamMoved
 	}

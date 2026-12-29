@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/playback"
+	"jellyscale/internal/transcode"
 )
 
 func init() {
@@ -75,37 +76,46 @@ func (server *Server) sendPlaybackSegment(writer http.ResponseWriter, request *h
 // openStream is the converted playback a link opens, or false once the
 // request is answered.
 func (server *Server) openStream(writer http.ResponseWriter, request *http.Request, operation string, params map[string]string) (playback.Link, bool) {
-	link, ok := server.openPlaybackMedia(writer, request, operation, params["link"])
+	link, reason, ok := server.openPlaybackMediaReason(writer, request, operation, params["link"])
 	if ok && link.Plan.Delivery != "hls" {
+		reason = "not_offered"
 		server.refuse(writer, "not-offered", "")
-		return link, false
+		ok = false
+	}
+	if !ok && operation == "getPlaybackSegment" && reason != "" {
+		transcode.CountSegmentRefusal(reason)
 	}
 	return link, ok
 }
 
 func (server *Server) openPlaybackMedia(writer http.ResponseWriter, request *http.Request, operation, secret string) (playback.Link, bool) {
+	link, _, ok := server.openPlaybackMediaReason(writer, request, operation, secret)
+	return link, ok
+}
+
+func (server *Server) openPlaybackMediaReason(writer http.ResponseWriter, request *http.Request, operation, secret string) (playback.Link, string, bool) {
 	link, err := server.links.open(request.Context(), server.deps.Playback, secret)
 	switch {
 	case errors.Is(err, playback.Ended):
 		server.refuse(writer, string(playback.Ended), "")
-		return link, false
+		return link, "playback_ended", false
 	case errors.Is(err, errGaveUp):
 		LogFailure(operation, "a request ended while it waited for a link lookup")
-		return link, false
+		return link, "", false
 	case errors.Is(err, errTooBusy):
 		LogFailure(operation, "the bound on link lookups was reached")
 		server.refuse(writer, "too-busy", "")
-		return link, false
+		return link, "too_busy", false
 	case errors.Is(err, playback.WaitAgain):
 		server.askAgain(writer)
-		return link, false
+		return link, "unavailable", false
 	case err != nil:
 		LogFailure(operation, "a link could not be checked")
 		server.refuse(writer, "unavailable", "")
-		return link, false
+		return link, "unavailable", false
 	}
 	markConnPhase(request.Context(), phaseVerified)
-	return link, true
+	return link, "", true
 }
 
 // refuseStream answers what a converted playback's request could not have.
@@ -122,7 +132,10 @@ func (server *Server) refuseStream(writer http.ResponseWriter, operation string,
 	case errors.Is(err, context.Canceled):
 		// Nobody is left to answer.
 	default:
-		server.refuseError(writer, operation, err)
+		name := server.refuseError(writer, operation, err)
+		if operation == "getPlaybackSegment" {
+			transcode.CountSegmentRefusal(strings.ReplaceAll(name, "-", "_"))
+		}
 	}
 }
 

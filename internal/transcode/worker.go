@@ -1996,8 +1996,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	if w.isDraining() || setupCtx.Err() != nil {
 		return errDraining
 	}
-	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
+	decode := gpuDecode{}
+	if !fragments {
+		decode = gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
+	}
 	w.setLiveCost(job, decode)
+	countJobHardwareRun(jobMetricKindFromClaimed(job), decode, job.Spec.Copy)
 	err = run(job.Start, decode)
 	if decode.on() && err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
 		if w.isDraining() {
@@ -2005,6 +2009,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 		if read.failure() == nil {
 			err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
+				countJobHardwareRun(jobMetricKindFromClaimed(job), gpuDecode{}, job.Spec.Copy)
 				return run(job.Start, gpuDecode{})
 			})
 		}

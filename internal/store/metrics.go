@@ -19,6 +19,10 @@ var (
 		Name: "jellyscale_store_bytes_total",
 		Help: "Bytes read by get and written by put on a store location.",
 	}, []string{"location", "operation"})
+	storeFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_store_failures_total",
+		Help: "Failed store calls by location, operation (get, put, stat, list, delete) and published cause: bad_key, unreachable, timeout, refused, interrupted, changed, canceled (the caller's deadline passed) or failed. Calls a caller canceled are not included.",
+	}, []string{"location", "operation", "cause"})
 	storeUploadFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_store_upload_failures_total",
 		Help: "Failed Put calls by store location and published cause: bad_key, unreachable, timeout, refused, interrupted, changed, canceled (the caller's deadline passed) or failed. A Put its caller canceled is not one.",
@@ -31,7 +35,7 @@ var (
 
 // Collectors returns the store traffic counters for /metrics.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{storeRequests, storeBytes, storeUploadFailures, storeRetries}
+	return []prometheus.Collector{storeRequests, storeBytes, storeFailures, storeUploadFailures, storeRetries}
 }
 
 func countRetry(location string) { storeRetries.WithLabelValues(location).Inc() }
@@ -48,8 +52,12 @@ func countRequest(location, operation string, err error) {
 		result = "failed"
 	}
 	storeRequests.WithLabelValues(location, operation, result).Inc()
-	if operation == "put" && result == "failed" {
-		storeUploadFailures.WithLabelValues(location, storeCause(err)).Inc()
+	if result == "failed" {
+		cause := storeCause(err)
+		storeFailures.WithLabelValues(location, operation, cause).Inc()
+		if operation == "put" {
+			storeUploadFailures.WithLabelValues(location, cause).Inc()
+		}
 	}
 }
 

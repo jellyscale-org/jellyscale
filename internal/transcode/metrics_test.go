@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"jellyscale/internal/metrics"
+	playback "jellyscale/internal/spec"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -342,4 +344,128 @@ func TestWorkerBudgetMetrics(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("missing budget metrics: %v", want)
 	}
+}
+
+func TestSegmentRefusalReasonsArePreInitializedAndBounded(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	body := recorder.Body.String()
+	for _, reason := range []string{
+		"stopped", "no_worker", "other_version", "busy",
+		"unavailable", "playback_ended", "stream_moved", "not_offered",
+		"too_busy", "request_timed_out", "failed", "other",
+	} {
+		want := fmt.Sprintf(`jellyscale_segment_requests_refused_total{reason="%s"} `, reason)
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing pre-initialized %s", want)
+		}
+	}
+
+	dynamic := "secret-path-/films/invented-reel"
+	other := segmentRefused.WithLabelValues("other")
+	before := counterValue(t, other)
+	CountSegmentRefusal(dynamic)
+	if got := counterValue(t, other) - before; got != 1 {
+		t.Errorf("unknown segment refusal reason added %v to other, want 1", got)
+	}
+	recorder = httptest.NewRecorder()
+	metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	if strings.Contains(recorder.Body.String(), dynamic) {
+		t.Errorf("/metrics leaked dynamic refusal reason %q", dynamic)
+	}
+}
+
+func TestJobHardwareMetricsArePreInitializedAndTrackFallback(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	body := recorder.Body.String()
+	for _, want := range []string{
+		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="cpu",kind="reencode"} `,
+		`jellyscale_transcode_jobs_hardware_total{decode="vaapi",encode="cpu",kind="reencode"} `,
+		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="copy",kind="copy"} `,
+		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="cpu",kind="audio"} `,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing pre-initialized %s", want)
+		}
+	}
+
+	// Copy and audio jobs never report VAAPI decode even if GPUDecode were populated.
+	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeHEVC: true}}}
+	copyJob := claimed{ID: 1, Spec: metricTestSpec(true, false, DecodeHEVC)}
+	audioJob := claimed{ID: 2, Kind: jobKindAudio, Spec: metricTestSpec(false, true, DecodeHEVC)}
+	gpuJob := claimed{ID: 3, Spec: metricTestSpec(false, false, DecodeHEVC)}
+	w.track(copyJob)
+	w.track(audioJob)
+	w.track(gpuJob)
+	t.Cleanup(func() {
+		w.untrack(1)
+		w.untrack(2)
+		w.untrack(3)
+	})
+
+	running := collectHardwareGauge(t, w)
+	if running[hardwareKey{"copy", "cpu", "copy"}] != 1 {
+		t.Errorf("copy running = %v, want 1", running[hardwareKey{"copy", "cpu", "copy"}])
+	}
+	if running[hardwareKey{"audio", "cpu", "cpu"}] != 1 {
+		t.Errorf("audio running = %v, want 1", running[hardwareKey{"audio", "cpu", "cpu"}])
+	}
+	if running[hardwareKey{"reencode", "vaapi", "cpu"}] != 1 {
+		t.Errorf("gpu reencode running = %v, want 1", running[hardwareKey{"reencode", "vaapi", "cpu"}])
+	}
+	if running[hardwareKey{"reencode", "cpu", "cpu"}] != 0 {
+		t.Errorf("cpu reencode running = %v, want 0", running[hardwareKey{"reencode", "cpu", "cpu"}])
+	}
+
+	// Fallback to CPU switches the running gauge immediately.
+	w.setLiveCost(gpuJob, gpuDecode{})
+	running = collectHardwareGauge(t, w)
+	if running[hardwareKey{"reencode", "vaapi", "cpu"}] != 0 {
+		t.Errorf("gpu reencode running after fallback = %v, want 0", running[hardwareKey{"reencode", "vaapi", "cpu"}])
+	}
+	if running[hardwareKey{"reencode", "cpu", "cpu"}] != 1 {
+		t.Errorf("cpu reencode running after fallback = %v, want 1", running[hardwareKey{"reencode", "cpu", "cpu"}])
+	}
+
+	// Hardware run counter tracks both GPU attempt and CPU fallback attempt.
+	vaapiBefore := counterValue(t, jobsHardware.WithLabelValues("reencode", "vaapi", "cpu"))
+	cpuBefore := counterValue(t, jobsHardware.WithLabelValues("reencode", "cpu", "cpu"))
+	decode := gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC}
+	countJobHardwareRun("reencode", decode, false)
+	err := w.retryGPUOnCPU(context.Background(), gpuJob, decode, ffmpegExit{err: errors.New("exit 1"), said: "Failed to initialise VAAPI connection"}, slog.New(slog.DiscardHandler), func() error {
+		countJobHardwareRun("reencode", gpuDecode{}, false)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("retryGPUOnCPU failed: %v", err)
+	}
+	if got := counterValue(t, jobsHardware.WithLabelValues("reencode", "vaapi", "cpu")) - vaapiBefore; got != 1 {
+		t.Errorf("vaapi hardware runs rose by %v, want 1", got)
+	}
+	if got := counterValue(t, jobsHardware.WithLabelValues("reencode", "cpu", "cpu")) - cpuBefore; got != 1 {
+		t.Errorf("cpu hardware runs rose by %v, want 1", got)
+	}
+}
+
+func collectHardwareGauge(t *testing.T, w *Worker) map[hardwareKey]float64 {
+	t.Helper()
+	w.liveMu.Lock()
+	byHardware := make(map[hardwareKey]float64, len(jobHardwareSeries))
+	for _, series := range jobHardwareSeries {
+		byHardware[series] = 0
+	}
+	for _, job := range w.live {
+		dec := job.decode
+		if dec == "" {
+			dec = "cpu"
+		}
+		byHardware[hardwareKey{jobMetricKind(job), dec, encodeLabel(job.copied)}]++
+	}
+	w.liveMu.Unlock()
+	return byHardware
+}
+
+func metricTestSpec(copied, audio bool, gpu DecodeProfile) playback.Spec {
+	return playback.Spec{Copy: copied, AudioOnly: audio, GPUDecode: gpu}
 }

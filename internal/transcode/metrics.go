@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -20,6 +21,10 @@ import (
 var (
 	jobsStarted = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_jobs_started_total", Help: "Transcode jobs a worker began."})
+	jobsHardware = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_transcode_jobs_hardware_total",
+		Help: "Transcode job runs started, by kind (reencode, copy, audio), decode (vaapi or cpu), and encode (cpu or copy). A job that falls back from GPU decode to CPU counts once under each decode mode.",
+	}, []string{"kind", "decode", "encode"})
 	jobsEnded = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_jobs_ended_total",
 		Help: "Transcode jobs that ended, by result (done, failed, interrupted or helper_left_behind) and published cause."}, []string{"result", "cause"})
@@ -36,7 +41,9 @@ var (
 	segmentStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_segment_stalls_total", Help: "Segment requests that took longer than 5 seconds, whatever their outcome."}, []string{"kind"})
 	segmentRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "jellyscale_segment_requests_refused_total", Help: "Requests refused: stopped (a playlist or segment of an ended session), no_worker, other_version (workers run, none of the job's output version) or busy (a segment that needed a job)."}, []string{"reason"})
+		Name: "jellyscale_segment_requests_refused_total",
+		Help: "Segment requests refused, by bounded reason: stopped (a playlist or segment of an ended session), no_worker, other_version (workers run, none of the job's output version), busy (a segment that needed a job), unavailable (wait expired or store/database unavailable), playback_ended, stream_moved, not_offered, too_busy (link lookup bound reached), request_timed_out, failed, or other.",
+	}, []string{"reason"})
 	copyFallbacks = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_copy_fallbacks_total",
 		Help: "Streams sent with their picture as it is that went on as an encode of the same codec, their film's keyframe index having proved wrong; one per stream."})
@@ -70,9 +77,81 @@ const resultHelperLeft = "helper_left_behind"
 // stall; jellyfin-web gives up on a request at 10 seconds.
 var stallAfter = 5 * time.Second
 
+type hardwareKey struct{ kind, decode, encode string }
+
+var (
+	segmentRefusalReasons = []string{
+		"stopped",
+		"no_worker",
+		"other_version",
+		"busy",
+		"unavailable",
+		"playback_ended",
+		"stream_moved",
+		"not_offered",
+		"too_busy",
+		"request_timed_out",
+		"failed",
+		"other",
+	}
+	jobHardwareSeries = []hardwareKey{
+		{"reencode", "cpu", "cpu"},
+		{"reencode", "vaapi", "cpu"},
+		{"copy", "cpu", "copy"},
+		{"audio", "cpu", "cpu"},
+	}
+)
+
+func init() {
+	// Pre-initialize bounded low-cardinality series so Prometheus increase()/rate()
+	// sees 0 -> 1 on the first event after a pod rollout.
+	for _, reason := range segmentRefusalReasons {
+		segmentRefused.WithLabelValues(reason)
+	}
+	for _, series := range jobHardwareSeries {
+		jobsHardware.WithLabelValues(series.kind, series.decode, series.encode)
+	}
+}
+
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
+	return []prometheus.Collector{jobsStarted, jobsHardware, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
+}
+
+// CountSegmentRefusal counts a segment request refused with reason. Any reason
+// outside the bounded vocabulary is counted as "other".
+func CountSegmentRefusal(reason string) {
+	if !slices.Contains(segmentRefusalReasons, reason) {
+		reason = "other"
+	}
+	segmentRefused.WithLabelValues(reason).Inc()
+}
+
+func decodeLabel(decode gpuDecode) string {
+	if decode.on() {
+		return "vaapi"
+	}
+	return "cpu"
+}
+
+func encodeLabel(copied bool) string {
+	if copied {
+		return "copy"
+	}
+	return "cpu"
+}
+
+func jobMetricKindFromClaimed(job claimed) string {
+	if job.Kind == jobKindAudio || job.Spec.AudioOnly {
+		return "audio"
+	}
+	return kindOf(job.Spec.Copy)
+}
+
+func countJobHardwareRun(kind string, decode gpuDecode, copied bool) {
+	dec := decodeLabel(decode)
+	enc := encodeLabel(copied)
+	jobsHardware.WithLabelValues(kind, dec, enc).Inc()
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
@@ -150,6 +229,7 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 type liveJob struct {
 	copied      bool
 	audio       bool   // An independent audio-only job: bounded separately and never teaches video capacity.
+	decode      string // "vaapi" or "cpu".
 	prepare     bool   // A lowest-class prepare job: its speed is not an admission guard.
 	fallback    bool   // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
 	provisional bool   // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
@@ -181,12 +261,13 @@ func (w *Worker) liveCost(job claimed, decode gpuDecode) float64 {
 	return cost
 }
 
-// setLiveCost updates an already tracked job's core price for decode.
+// setLiveCost updates an already tracked job's core price and decode mode.
 func (w *Worker) setLiveCost(job claimed, decode gpuDecode) {
 	cost := w.liveCost(job, decode)
 	w.liveMu.Lock()
 	if live, ok := w.live[job.ID]; ok {
 		live.cost = cost
+		live.decode = decodeLabel(decode)
 		w.live[job.ID] = live
 	}
 	w.liveMu.Unlock()
@@ -195,7 +276,11 @@ func (w *Worker) setLiveCost(job claimed, decode gpuDecode) {
 // track notes that the worker runs the job, from the moment it claims it
 // until untrack, and returns where ffmpeg's progress goes.
 func (w *Worker) track(job claimed) *progress {
-	cost := w.liveCost(job, gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start))
+	decode := gpuDecode{}
+	if !job.Spec.Copy && job.Spec.Recode == "" && !job.Spec.AudioOnly {
+		decode = gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
+	}
+	cost := w.liveCost(job, decode)
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	if w.live == nil {
@@ -203,7 +288,7 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, decode: decodeLabel(decode), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
@@ -239,23 +324,24 @@ func (w *Worker) untrack(id int64) {
 }
 
 var (
-	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio).", []string{"kind"}, nil)
-	speedDesc        = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
-	pausedDesc       = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
-	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's overall capacity, in the reference machine's cores the jobs' prices are in (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less. Admission fits a classed job against the smaller of its class rating and this overall figure.", nil, nil)
-	classCoresDesc   = prometheus.NewDesc("jellyscale_transcode_class_cores", "This worker's capacity rating for each kind of job (transcode_nodes.class_cores), in reference cores, starting from its calibrated start and learned from its jobs; admission fits a job of that class against the smaller of this and jellyscale_transcode_cores.", []string{"class"}, nil)
-	assumedDesc      = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is an assumed start (its whole CPU quota or CPU set, or half its processors without one, each CPU at the speed its start-up probe found) and nothing has moved it, 0 when it is declared, held by worker.cores or learned.", nil, nil)
-	sourceDesc       = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: declared (the pod's CPU request in millicores from the Downward API, capped at the CPUs the process may use and times the speed its start-up probe found), assumed (half its processors, or a CPU quota or set, times that speed), ceiling (worker.cores holds it below them, or Worker.Slots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
-	quotaDesc        = prometheus.NewDesc("jellyscale_transcode_capacity_quota_cores", "The CPUs that bound this worker, which an assumed start counts whole times its probed speed: its CPU quota (cgroup v2 cpu.max) or its CPU set when that is smaller than the machine's CPUs, whichever is less; 0 when neither bounds it, and an assumed start is then half its processors times that speed. The start line's bound says which.", nil, nil)
-	unreadableDesc   = prometheus.NewDesc("jellyscale_transcode_capacity_unreadable", "1 when this worker cannot read the kernel's scheduler figures and so learns nothing: its capacity stays what it started as.", nil, nil)
-	belowDearestDesc = prometheus.NewDesc("jellyscale_transcode_capacity_below_dearest_row", "1 when this worker's capacity is below the dearest row of the price table (4.0 cores), 0 when not.", nil, nil)
-	unhelpedDesc     = prometheus.NewDesc("jellyscale_transcode_unhelped_jobs_total", "Re-encodes of this worker that ran under 1.2 times real time and got no helper, counted once for each job and reason: lone_worker, helpers_off, no_room (no worker has the helper's cost free) or not_chunked (an HEVC or AV1 fallback, which is not cut into chunks); own_extraction counts a re-encode under real time beside the worker's own extraction, whether or not it got a helper. The capacity label is the source of the worker's capacity: declared, assumed, ceiling or learned.", []string{"reason", "capacity"}, nil)
-	busyDesc         = prometheus.NewDesc("jellyscale_transcode_cores_busy", "Cores the jobs this worker runs cost, paused jobs included (docs/transcoding.md has the costs).", nil, nil)
-	queueCoresDesc   = prometheus.NewDesc("jellyscale_transcode_queue_cores", "Cores the queued jobs cost, in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on.", nil, nil)
-	storeBytesDesc   = prometheus.NewDesc("jellyscale_transcode_store_bytes", "Bytes the transcode store held when a worker's sweep last listed it, in the whole cluster: every worker reports the same number, so take one, not a sum. Absent until a sweep has listed it; a listing that fails leaves the last number.", nil, nil)
-	queueDesc        = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
-	gpuProfileDesc   = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker can currently use (h264, hevc, hevc10); none for a worker that found no usable render device. A profile temporarily disabled after a GPU decode fault is omitted until its cooldown expires.", []string{"profile"}, nil)
-	drainingDesc     = prometheus.NewDesc("jellyscale_worker_draining", "1 while this worker is draining after SIGTERM or SIGINT and accepting no new work, 0 otherwise.", nil, nil)
+	jobsRunningDesc         = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio).", []string{"kind"}, nil)
+	jobsRunningHardwareDesc = prometheus.NewDesc("jellyscale_transcode_jobs_running_by_hardware", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio), decode (vaapi or cpu), and encode (cpu or copy).", []string{"kind", "decode", "encode"}, nil)
+	speedDesc               = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
+	pausedDesc              = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
+	coresDesc               = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's overall capacity, in the reference machine's cores the jobs' prices are in (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less. Admission fits a classed job against the smaller of its class rating and this overall figure.", nil, nil)
+	classCoresDesc          = prometheus.NewDesc("jellyscale_transcode_class_cores", "This worker's capacity rating for each kind of job (transcode_nodes.class_cores), in reference cores, starting from its calibrated start and learned from its jobs; admission fits a job of that class against the smaller of this and jellyscale_transcode_cores.", []string{"class"}, nil)
+	assumedDesc             = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is an assumed start (its whole CPU quota or CPU set, or half its processors without one, each CPU at the speed its start-up probe found) and nothing has moved it, 0 when it is declared, held by worker.cores or learned.", nil, nil)
+	sourceDesc              = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: declared (the pod's CPU request in millicores from the Downward API, capped at the CPUs the process may use and times the speed its start-up probe found), assumed (half its processors, or a CPU quota or set, times that speed), ceiling (worker.cores holds it below them, or Worker.Slots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
+	quotaDesc               = prometheus.NewDesc("jellyscale_transcode_capacity_quota_cores", "The CPUs that bound this worker, which an assumed start counts whole times its probed speed: its CPU quota (cgroup v2 cpu.max) or its CPU set when that is smaller than the machine's CPUs, whichever is less; 0 when neither bounds it, and an assumed start is then half its processors times that speed. The start line's bound says which.", nil, nil)
+	unreadableDesc          = prometheus.NewDesc("jellyscale_transcode_capacity_unreadable", "1 when this worker cannot read the kernel's scheduler figures and so learns nothing: its capacity stays what it started as.", nil, nil)
+	belowDearestDesc        = prometheus.NewDesc("jellyscale_transcode_capacity_below_dearest_row", "1 when this worker's capacity is below the dearest row of the price table (4.0 cores), 0 when not.", nil, nil)
+	unhelpedDesc            = prometheus.NewDesc("jellyscale_transcode_unhelped_jobs_total", "Re-encodes of this worker that ran under 1.2 times real time and got no helper, counted once for each job and reason: lone_worker, helpers_off, no_room (no worker has the helper's cost free) or not_chunked (an HEVC or AV1 fallback, which is not cut into chunks); own_extraction counts a re-encode under real time beside the worker's own extraction, whether or not it got a helper. The capacity label is the source of the worker's capacity: declared, assumed, ceiling or learned.", []string{"reason", "capacity"}, nil)
+	busyDesc                = prometheus.NewDesc("jellyscale_transcode_cores_busy", "Cores the jobs this worker runs cost, paused jobs included (docs/transcoding.md has the costs).", nil, nil)
+	queueCoresDesc          = prometheus.NewDesc("jellyscale_transcode_queue_cores", "Cores the queued jobs cost, in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on.", nil, nil)
+	storeBytesDesc          = prometheus.NewDesc("jellyscale_transcode_store_bytes", "Bytes the transcode store held when a worker's sweep last listed it, in the whole cluster: every worker reports the same number, so take one, not a sum. Absent until a sweep has listed it; a listing that fails leaves the last number.", nil, nil)
+	queueDesc               = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
+	gpuProfileDesc          = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker can currently use (h264, hevc, hevc10); none for a worker that found no usable render device. A profile temporarily disabled after a GPU decode fault is omitted until its cooldown expires.", []string{"profile"}, nil)
+	drainingDesc            = prometheus.NewDesc("jellyscale_worker_draining", "1 while this worker is draining after SIGTERM or SIGINT and accepting no new work, 0 otherwise.", nil, nil)
 	// Budgets and what this worker's running jobs hold of them, in bytes.
 	memoryBudgetDesc       = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes, after subtracting the reserve its slotted jobs keep; 0 holds nothing.", nil, nil)
 	memoryBusyDesc         = prometheus.NewDesc("jellyscale_transcode_memory_busy_bytes", "Bytes of this worker's memory budget the jobs it runs hold. The same figure admission counts.", nil, nil)
@@ -305,9 +391,18 @@ func (w *Worker) collectCapacity(ch chan<- prometheus.Metric) {
 func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 	w.liveMu.Lock()
 	byKind := map[string]int{"reencode": 0, "copy": 0, "audio": 0}
+	byHardware := make(map[hardwareKey]int, len(jobHardwareSeries))
+	for _, series := range jobHardwareSeries {
+		byHardware[series] = 0
+	}
 	for id, job := range w.live {
 		kind := jobMetricKind(job)
 		byKind[kind]++
+		dec := job.decode
+		if dec == "" {
+			dec = "cpu"
+		}
+		byHardware[hardwareKey{kind, dec, encodeLabel(job.copied)}]++
 		name := strconv.FormatInt(id, 10)
 		if speed, ok := job.progress.speed(); ok {
 			ch <- prometheus.MustNewConstMetric(speedDesc, prometheus.GaugeValue, speed, name, kind)
@@ -318,6 +413,9 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 	busy, _, _, memory, scratch, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
+	}
+	for _, series := range jobHardwareSeries {
+		ch <- prometheus.MustNewConstMetric(jobsRunningHardwareDesc, prometheus.GaugeValue, float64(byHardware[series]), series.kind, series.decode, series.encode)
 	}
 	w.collectCapacity(ch)
 	w.collectBudgets(ch, memory, scratch)
