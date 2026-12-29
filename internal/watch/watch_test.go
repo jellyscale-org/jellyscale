@@ -534,3 +534,404 @@ func TestErrorSentinelCheck(t *testing.T) {
 		t.Fatal("ErrWatchLimit sentinel check failed")
 	}
 }
+
+func TestManagerDiscoveryModeMetricAndPrivacy(t *testing.T) {
+	m := &Manager{
+		Locations: []Location{
+			{Name: "local", Kind: "disk", Path: "/srv/secret/Cobalt Lantern (2024)/film.mkv", Watch: ModeAuto},
+			{Name: "archive", Kind: "disk", Path: "/srv/nfs/Harbor Glass (2023)", Watch: ModeAuto},
+			{Name: "manual", Kind: "disk", Path: "/srv/manual", Watch: ModeOff},
+		},
+		ScheduledScans: false,
+		ProbeFS: func(p string) Capability {
+			if strings.Contains(p, "nfs") {
+				return Capability{Watchable: false, FSType: "nfs", Reason: "nfs mount detected via statfs"}
+			}
+			return Capability{Watchable: true, FSType: "ext4"}
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthPartial, "unreadable subdirectory skipped: /srv/secret/Cobalt Lantern (2024)", 5)
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+
+	waitUntil(t, func() bool {
+		return gatherMetricValue(t, m, "jellyscale_watch_discovery_mode", map[string]string{"location": "local", "mode": EffectiveInotify}) == 1 &&
+			gatherMetricValue(t, m, "jellyscale_watch_discovery_mode", map[string]string{"location": "archive", "mode": EffectiveNone}) == 1 &&
+			gatherMetricValue(t, m, "jellyscale_watch_discovery_mode", map[string]string{"location": "manual", "mode": EffectiveNone}) == 1
+	}, "discovery mode metrics emitted")
+
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(m)
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("pedantic gather failed: %v", err)
+	}
+	forbidden := []string{"Cobalt", "Lantern", "Harbor", "Glass", "/srv/", ".mkv"}
+	for _, fam := range fams {
+		for _, metric := range fam.GetMetric() {
+			for _, lp := range metric.GetLabel() {
+				for _, bad := range forbidden {
+					if strings.Contains(lp.GetValue(), bad) {
+						t.Fatalf("metric %s label %s=%q leaked %q", fam.GetName(), lp.GetName(), lp.GetValue(), bad)
+					}
+				}
+			}
+		}
+	}
+
+	cancel()
+	<-done
+}
+
+func TestManagerMissedEventsOnlyWhenScheduledOffAndRealLoss(t *testing.T) {
+	t.Run("scheduled_off_records_overflow_and_degraded_not_initial_start", func(t *testing.T) {
+		var mu sync.Mutex
+		var missed []string
+		var attempts atomic.Int32
+		ready := make(chan struct{}, 2)
+
+		m := &Manager{
+			Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+			ScheduledScans: false,
+			RetryInterval:  20 * time.Millisecond,
+			ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+			OnMissedEvents: func(_ context.Context, loc, reason string) error {
+				mu.Lock()
+				missed = append(missed, loc+":"+reason)
+				mu.Unlock()
+				return nil
+			},
+			NewWatcher: func(Location, bool) Watcher {
+				n := attempts.Add(1)
+				return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+					switch n {
+					case 1:
+						hooks.OnStatus(HealthHealthy, "", 2)
+						return ErrOverflow
+					case 2:
+						hooks.OnStatus(HealthHealthy, "", 2)
+						return ErrWatchLimit
+					default:
+						hooks.OnStatus(HealthHealthy, "", 2)
+						ready <- struct{}{}
+						<-ctx.Done()
+						return ctx.Err()
+					}
+				}}
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			m.Run(ctx)
+		}()
+
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			t.Fatal("watcher did not recover")
+		}
+		waitUntil(t, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(missed) >= 3
+		}, "missed events recorded for overflow, ENOSPC, and restart")
+
+		mu.Lock()
+		got := slices.Clone(missed)
+		mu.Unlock()
+		if slices.Contains(got, "films:leadership acquired") {
+			t.Fatalf("clean initial start falsely recorded missed events: %v", got)
+		}
+		if !slices.Contains(got, "films:inotify queue overflow") {
+			t.Fatalf("overflow missed event not recorded: %v", got)
+		}
+		if !slices.Contains(got, "films:inotify watch limit exhausted (ENOSPC)") {
+			t.Fatalf("ENOSPC missed event not recorded: %v", got)
+		}
+		if !slices.Contains(got, "films:watcher restarted after failure") {
+			t.Fatalf("restart missed event not recorded: %v", got)
+		}
+		statuses := m.Statuses()
+		if len(statuses) != 1 || !statuses[0].MissedEvents {
+			t.Fatalf("status MissedEvents = false, want true: %+v", statuses)
+		}
+		cancel()
+		<-done
+	})
+
+	t.Run("scheduled_off_probe_failure_records_missed_events", func(t *testing.T) {
+		var mu sync.Mutex
+		var missed []string
+		var probes atomic.Int32
+		started := make(chan struct{}, 1)
+
+		m := &Manager{
+			Locations:      []Location{{Name: "films", Kind: "disk", Path: "/missing", Watch: ModeAuto}},
+			ScheduledScans: false,
+			RetryInterval:  20 * time.Millisecond,
+			ProbeFS: func(string) Capability {
+				if probes.Add(1) == 1 {
+					return Capability{Watchable: false, Retryable: true, FSType: "unknown", Reason: "statfs failed: no such file or directory"}
+				}
+				return Capability{Watchable: true, FSType: "ext4"}
+			},
+			OnMissedEvents: func(_ context.Context, loc, reason string) error {
+				mu.Lock()
+				missed = append(missed, loc+":"+reason)
+				mu.Unlock()
+				return nil
+			},
+			NewWatcher: func(Location, bool) Watcher {
+				return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+					hooks.OnStatus(HealthHealthy, "", 1)
+					started <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			m.Run(ctx)
+		}()
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("watcher did not start after retry")
+		}
+		mu.Lock()
+		got := slices.Clone(missed)
+		mu.Unlock()
+		if len(got) == 0 || !strings.Contains(got[0], "statfs failed") {
+			t.Fatalf("expected probe failure missed event, got %v", got)
+		}
+		cancel()
+		<-done
+	})
+
+	t.Run("scheduled_on_does_not_record_missed_events", func(t *testing.T) {
+		var calls atomic.Int32
+		var attempts atomic.Int32
+		ready := make(chan struct{}, 1)
+
+		m := &Manager{
+			Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+			ScheduledScans: true,
+			RetryInterval:  20 * time.Millisecond,
+			ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+			OnMissedEvents: func(context.Context, string, string) error {
+				calls.Add(1)
+				return nil
+			},
+			NewWatcher: func(Location, bool) Watcher {
+				n := attempts.Add(1)
+				return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+					hooks.OnStatus(HealthHealthy, "", 2)
+					if n == 1 {
+						return ErrOverflow
+					}
+					ready <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			m.Run(ctx)
+		}()
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			t.Fatal("watcher did not recover")
+		}
+		cancel()
+		<-done
+		if calls.Load() != 0 {
+			t.Fatalf("OnMissedEvents called %d times with scheduled scans on, want 0", calls.Load())
+		}
+	})
+}
+
+func TestManagerOnStatusMarksActiveLocationStandbyOnStop(t *testing.T) {
+	var mu sync.Mutex
+	history := map[string][]Status{}
+	m := &Manager{
+		Owner: "worker-1",
+		Locations: []Location{
+			{Name: "local", Kind: "disk", Path: "/local", Watch: ModeAuto},
+			{Name: "remote", Kind: "s3"},
+		},
+		ScheduledScans: true,
+		ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		OnStatus: func(_ context.Context, s Status) error {
+			mu.Lock()
+			history[s.Location] = append(history[s.Location], s)
+			mu.Unlock()
+			return nil
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthHealthy, "", 3)
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		local := history["local"]
+		return len(local) > 0 && local[len(local)-1].Health == HealthHealthy &&
+			len(history["remote"]) > 0 && history["remote"][len(history["remote"])-1].Health == HealthUnsupported
+	}, "initial healthy and unsupported statuses persisted")
+
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	local := history["local"]
+	if last := local[len(local)-1]; last.Health != HealthStandby || last.Reason != "worker stopped" {
+		t.Fatalf("local final status = %+v, want standby (worker stopped)", last)
+	}
+	if local[0].Owner != "worker-1" {
+		t.Fatalf("status Owner = %q, want worker-1", local[0].Owner)
+	}
+	remote := history["remote"]
+	if last := remote[len(remote)-1]; last.Health != HealthUnsupported {
+		t.Fatalf("remote final status = %+v, want unsupported", last)
+	}
+}
+
+func TestManagerPartialWithScheduledOffRecordsMissedEvents(t *testing.T) {
+	var mu sync.Mutex
+	var missed []string
+	triggerRuntime := make(chan struct{}, 1)
+	m := &Manager{
+		Owner:          "worker-1",
+		Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+		ScheduledScans: false,
+		ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		OnMissedEvents: func(_ context.Context, loc, reason string) error {
+			mu.Lock()
+			missed = append(missed, loc+":"+reason)
+			mu.Unlock()
+			return nil
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(ctx context.Context, _ func(context.Context, []Hint) error, hooks Hooks) error {
+				hooks.OnStatus(HealthPartial, "unreadable subdirectory skipped", 2)
+				select {
+				case <-triggerRuntime:
+					hooks.OnStatus(HealthHealthy, "", 3)
+					hooks.OnStatus(HealthPartial, "nested non-watchable mount skipped", 3)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(missed) == 1 && strings.Contains(missed[0], "unreadable subdirectory skipped")
+	}, "initial partial recorded missed events")
+
+	triggerRuntime <- struct{}{}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(missed) == 2 && strings.Contains(missed[1], "nested non-watchable mount skipped")
+	}, "runtime partial recorded missed events")
+	if !m.Statuses()[0].MissedEvents {
+		t.Fatalf("status MissedEvents = false, want true: %+v", m.Statuses())
+	}
+	cancel()
+	<-done
+}
+
+func TestManagerDegradedTransitionsToStandbyOnCleanStop(t *testing.T) {
+	var mu sync.Mutex
+	var history []Status
+	degraded := make(chan struct{}, 1)
+	m := &Manager{
+		Owner:          "worker-1",
+		Locations:      []Location{{Name: "films", Kind: "disk", Path: "/films", Watch: ModeAuto}},
+		ScheduledScans: true,
+		RetryInterval:  time.Minute,
+		ProbeFS:        func(string) Capability { return Capability{Watchable: true, FSType: "ext4"} },
+		OnStatus: func(_ context.Context, s Status) error {
+			mu.Lock()
+			history = append(history, s)
+			if s.Health == HealthDegraded {
+				select {
+				case degraded <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+			return nil
+		},
+		NewWatcher: func(Location, bool) Watcher {
+			return fakeWatcher{run: func(context.Context, func(context.Context, []Hint) error, Hooks) error {
+				return ErrWatchLimit
+			}}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-degraded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manager did not persist degraded status")
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if last := history[len(history)-1]; last.Health != HealthStandby || last.Reason != "worker stopped" {
+		t.Fatalf("degraded final status on clean stop = %+v, want standby (worker stopped)", last)
+	}
+}

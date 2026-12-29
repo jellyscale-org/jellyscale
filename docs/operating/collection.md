@@ -10,6 +10,7 @@ The `worker` role finds your films. A scan runs when a worker starts, on a repea
 jellyscale worker --config <file>
 jellyscale scan request --config <file> [--gone <location>]...
 jellyscale scan report --config <file>
+jellyscale scan status --config <file>
 ```
 
 The report shows the latest meaningful scan: what it hid, held, left out, couldn't read, deferred, and wasn't sure of, each by file. Later quiet scheduled scans that change nothing and emit no new notices do not bury that report; instead the report appends one line naming the latest quiet scheduled scan and when it finished.
@@ -27,7 +28,32 @@ On Linux, workers also watch locally watchable disk locations automatically by d
 - **Reliability and coordination:** one worker watches each location at a time using a single shared Postgres advisory-lock session per worker (at most one extra Postgres connection regardless of how many locations are watched). If that session drops, the worker stops watching within seconds. On queue overflow (`IN_Q_OVERFLOW`), the worker rebuilds the watch tree cleanly (even with scheduled scans off). On queue overflow (after rebuild), watcher or worker restart, or leadership takeover, watching queues a catch-up scan **when scheduled scans are on**; that catch-up scan behaves identically to a scheduled scan (it keeps the 60-minute grace wait, confirms nothing gone, and does not reset the loss baseline) and is rate-limited to at most once per minute so it runs promptly without waiting a full `scan.interval`.
 - **Mass-loss baseline:** files added by watching or targeted folder inspection are marked `targeted` until a full scan finishes over them. They do not count toward a location's >50% missing-file hold baseline until that full scan finishes, so rapid watched additions never dilute a real mass loss; if a targeted addition is routinely deleted before the next full scan, it is hidden normally rather than falsely held.
 - **Watch limits (`ENOSPC`):** if the node exhausts `fs.inotify.max_user_watches`, the worker tears down all partial watches for that location (never leaving it half-watched), logs `sysctl fs.inotify.max_user_watches` guidance, falls back to scheduled scans when enabled, and retries every 10 minutes.
-- **With scheduled scans off:** turning `scan.interval = off` stops only scheduled scans — it **no longer stops additions** on watched locations unless `location.<name>.watch = off` is also set. With scheduled scans off, watching queues **no** full scan (start and requested scans are unchanged): missed events (overflow, restart, takeover) and fallen-back locations get no additions until you run `jellyscale scan request` or start a worker.
+- **With scheduled scans off:** turning `scan.interval = off` stops only scheduled scans — it **no longer stops additions** on watched locations unless `location.<name>.watch = off` is also set. With scheduled scans off, watching queues **no** full scan (start and requested scans are unchanged): missed events (overflow, restart, takeover, degraded fallback) and fallen-back locations get no additions until you run `jellyscale scan request` or start a worker.
+
+### Discovery status
+
+Run `jellyscale scan status --config <file>` to see how each declared films location is discovering new files right now, its watcher health, any fallback or partial reason, whether events may have been missed with no scheduled scan to recover them, and when the last successful full reconciliation finished.
+
+Effective discovery modes:
+
+- **`watching (inotify)`** (`inotify`): a worker is actively watching the location with Linux `inotify`.
+- **`scheduled only`** (`scheduled-only`): no watcher is active on the location; scheduled full scans discover new files.
+- **`none until a requested scan`** (`none`): neither watching nor scheduled scans are active; run `jellyscale scan request --config <file>` (or start a worker) to discover new files.
+
+Watcher health states:
+
+| State | Meaning | What to do |
+|---|---|---|
+| `healthy` | The whole location tree is being watched with no skipped folders or nested mounts of another filesystem type. | Nothing. |
+| `partial` | Watching is active, but part of the location could not be covered: an unreadable subdirectory was skipped, a nested non-watchable mount was skipped, or a nested mount of another filesystem type was found inside the location. | Check the reported reason. Fix permissions on unreadable folders, or declare nested mounts as separate locations (or set `watch = off` if watching them is not wanted). Skipped folders and mounts are rechecked periodically. Scheduled scans cover missed folders when enabled; when scheduled scans are off, run `jellyscale scan request --config <file>` after fixing the cause. |
+| `degraded` | Watching stopped or could not start because of a retryable problem (for example `ENOSPC` watch-limit exhaustion, an unreadable/missing/unmounted root, or a watcher error). The worker tore down any partial watches and retries every 10 minutes. | Check the reported reason. For `ENOSPC`, raise `fs.inotify.max_user_watches` on the host node or set `location.<name>.watch = off`. If scheduled scans are off, run `jellyscale scan request --config <file>` after fixing the cause. |
+| `unsupported` | The location cannot be watched locally under `watch = auto` (for example `nfs`, `cifs`/`smb`, `smb2`, `9p`, `ceph`, `fuse`, an unknown filesystem type, or `kind = s3`). | Normal for remote or object storage. Keep scheduled scans enabled so new files are found automatically. For a single-host `fuse`/`mergerfs` mount where writes go through the mount, you may opt in with `location.<name>.watch = on`. |
+| `disabled` | `location.<name>.watch = off` is set in configuration. | Nothing if intended. Remove `watch = off` (or set `auto`) to enable watching. |
+| `standby` | No worker currently holds this location's watch lock (another worker is watching it, the worker is stopping, or no worker has reported yet). | Normal on standby worker metrics. If `jellyscale scan status` stays on `standby`, confirm a worker is running and can reach Postgres. |
+
+Active leaders refresh their persisted status every 30 seconds; if a worker stops unexpectedly without clearing its row, `jellyscale scan status` marks the row `stale` after 2 minutes.
+
+When events may have been missed (queue overflow, mount change, watcher restart after failure, leadership takeover, partial watch coverage, or degraded fallback) and scheduled scans are off, `jellyscale scan status` prints a `Missed events:` warning and `jellyscale_watch_missed_events_needs_scan{location}` is `1`. Run `jellyscale scan request --config <file>` to reconcile the location and clear the warning; targeted watching alone never clears it or updates `Last full reconciliation`.
 
 ### Listing cost of scheduled scans
 

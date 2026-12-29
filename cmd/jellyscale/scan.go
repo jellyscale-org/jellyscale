@@ -80,3 +80,35 @@ func runScanReport(args []string) {
 		refuse("Not started: the report could not be read. Check Postgres, then ask again.")
 	}
 }
+
+// runScanStatus prints how each declared films location currently discovers
+// new files, its watcher health, any fallback or partial reason, whether events
+// may have been missed without a scheduled scan, and its last successful full
+// reconciliation.
+func runScanStatus(args []string) {
+	defer reportCrash()
+	clearPostgresEnv()
+
+	cfg := readConfig(configFlag(args))
+	password := databasePassword()
+	ctx := context.Background()
+	pool, err := db.OpenMigrated(ctx, databaseSettings(cfg, password))
+	if err != nil {
+		refuse(err.Error())
+	}
+	defer pool.Close()
+
+	_, scanEnabled := cfg.EffectiveScanInterval()
+	films := cfg.Films()
+	locations := make([]collection.DiscoveryLocation, 0, len(films))
+	for _, loc := range films {
+		locations = append(locations, collection.DiscoveryLocation{
+			Name:  loc.Name,
+			Kind:  loc.Kind,
+			Watch: loc.EffectiveWatch(),
+		})
+	}
+	if err := collection.PrintDiscoveryStatus(ctx, pool, locations, scanEnabled, os.Stdout); err != nil {
+		refuse("Not started: discovery status could not be read. Check Postgres, then ask again.")
+	}
+}

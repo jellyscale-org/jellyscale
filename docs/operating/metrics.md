@@ -107,8 +107,11 @@ The worker's own gauges, `worker` only (read at scrape time; busy figures follow
 | `jellyscale_transcode_queue_cores` | Cores the queued jobs cost in the whole cluster: every worker reports the same number, so take one, not a sum. The signal [the optional autoscaler](scaling-and-gpu.md#add-workers-as-viewing-grows-optional) scales workers on. |
 | `jellyscale_metadata_enrichment_state{state}` | TMDB enrichment state shared through Postgres: `disabled` without `JELLYSCALE_TMDB_API_KEY`, `enabled` while working, or `unavailable` while the provider is refused, rate-limited, failing or timed out. The key is never a label. |
 | `jellyscale_watch_state{location,state}` | Local filesystem watcher health per films location on this worker: 1 for the active state (`healthy`, `degraded`, `partial`, `unsupported`, `disabled`, or `standby`), 0 for others. |
+| `jellyscale_watch_discovery_mode{location,mode}` | Effective discovery mode per films location on this worker: 1 for the active mode (`inotify`, `scheduled-only`, or `none`), 0 for others. |
 | `jellyscale_watch_directories{location}` | Number of active `inotify` directory watches held by this worker for a location. |
 | `jellyscale_watch_overflows_total{location}` | Total `inotify` queue overflow (`IN_Q_OVERFLOW`) events observed for a location on this worker. |
 | `jellyscale_watch_retries_total{location}` | Total times this worker retried watching a location after `ENOSPC`, unmount, or watcher failure. |
+| `jellyscale_watch_missed_events_needs_scan{location}` | Whether filesystem events may have been missed for a location with no scheduled scan to recover them (`1` yes, `0` no). Read from Postgres at scrape time, so every worker reports the same value: take one, not a sum. |
+| `jellyscale_watch_last_reconciliation_timestamp_seconds{location}` | Unix timestamp of the last successful full reconciliation for a location. Absent until a full scan finishes for that location. Read from Postgres at scrape time, so every worker reports the same value: take one, not a sum. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
 | `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |

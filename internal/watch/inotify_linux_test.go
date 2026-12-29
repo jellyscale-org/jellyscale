@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -27,7 +28,11 @@ type faultInotifySys struct {
 
 func (f *faultInotifySys) init() (int, error) {
 	f.watched = make(map[int]string)
-	return 99, nil
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		return 0, err
+	}
+	return fd, nil
 }
 
 func (f *faultInotifySys) addWatch(_ int, path string, _ uint32) (int, error) {
@@ -50,11 +55,11 @@ func (f *faultInotifySys) rmWatch(_ int, wd int) error {
 	return nil
 }
 
-func (f *faultInotifySys) close(int) error {
+func (f *faultInotifySys) close(fd int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = true
-	return nil
+	return unix.Close(fd)
 }
 
 func TestInotifyENOSPCTearsDownAllPartialWatches(t *testing.T) {
@@ -91,9 +96,7 @@ func TestInotifyENOSPCTearsDownAllPartialWatches(t *testing.T) {
 
 func TestInotifyOverflowTearsDownAndReturnsErrOverflow(t *testing.T) {
 	var count atomic.Int64
-	sys := &faultInotifySys{}
-	_, _ = sys.init()
-	sys.watched[1] = "/root"
+	sys := &faultInotifySys{watched: map[int]string{1: "/root"}}
 	state := &inotifyState{
 		sys:     sys,
 		fd:      99,
@@ -139,10 +142,7 @@ func TestInotifyIgnoredReportsDecrementedWatchCount(t *testing.T) {
 }
 
 func TestInotifyNestedUnmountReturnsErrMountChanged(t *testing.T) {
-	sys := &faultInotifySys{}
-	_, _ = sys.init()
-	sys.watched[1] = "/root"
-	sys.watched[2] = "/root/nested"
+	sys := &faultInotifySys{watched: map[int]string{1: "/root", 2: "/root/nested"}}
 	var lastHealth string
 	state := &inotifyState{
 		sys:     sys,
@@ -485,4 +485,522 @@ func TestInotifyRealFilesystemEvents(t *testing.T) {
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run() ended with unexpected error: %v", err)
 	}
+}
+
+type permDenyInotifySys struct {
+	faultInotifySys
+	denySuffix string
+	allow      atomic.Bool
+}
+
+func (p *permDenyInotifySys) addWatch(fd int, path string, mask uint32) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.allow.Load() && filepath.Base(path) == p.denySuffix {
+		return 0, syscall.EACCES
+	}
+	wd, err := unix.InotifyAddWatch(fd, path, mask)
+	if err != nil {
+		return 0, err
+	}
+	p.watched[wd] = path
+	return wd, nil
+}
+
+func (p *permDenyInotifySys) rmWatch(fd int, wd int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.removed = append(p.removed, wd)
+	delete(p.watched, wd)
+	_, err := unix.InotifyRmWatch(fd, uint32(wd))
+	return err
+}
+
+func TestInotifyUnreadableSubdirRecoversToHealthy(t *testing.T) {
+	root := t.TempDir()
+	restricted := filepath.Join(root, "Restricted")
+	if err := os.MkdirAll(restricted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sys := &permDenyInotifySys{denySuffix: "Restricted"}
+	var mu sync.Mutex
+	var gotHealth, gotReason string
+	var gotHints []Hint
+	w := &InotifyWatcher{
+		Location:           "films",
+		Root:               root,
+		AutoMode:           true,
+		FlushWindow:        20 * time.Millisecond,
+		MountCheckInterval: 30 * time.Millisecond,
+		ProbeFS:            func(string) Capability { return Capability{Watchable: true, FSType: "ext4", Magic: 0xef53} },
+		sys:                sys,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- w.Run(ctx, func(_ context.Context, hints []Hint) error {
+			mu.Lock()
+			gotHints = append(gotHints, hints...)
+			mu.Unlock()
+			return nil
+		}, Hooks{
+			OnStatus: func(health, reason string, _ int) {
+				mu.Lock()
+				gotHealth, gotReason = health, reason
+				mu.Unlock()
+			},
+		})
+	}()
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return gotHealth == HealthPartial && gotReason == "unreadable subdirectory skipped"
+	}, "initial partial status for unreadable subdirectory")
+
+	// Restore access and add a file inside the recovered folder.
+	sys.allow.Store(true)
+	if err := os.WriteFile(filepath.Join(restricted, "recovered.mkv"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if gotHealth != HealthHealthy || gotReason != "" {
+			return false
+		}
+		for _, h := range gotHints {
+			if h.Folder == "Restricted" {
+				return true
+			}
+		}
+		return false
+	}, "unreadable subdirectory recovered to healthy and emitted hint")
+	cancel()
+	<-done
+}
+
+func TestInotifySkippedNestedMountRecoversAndRemounts(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "NestedMount")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedNested := filepath.Join(resolvedRoot, "NestedMount")
+
+	var nestedDev atomic.Uint64
+	nestedDev.Store(2)
+	var nestedNFS atomic.Bool
+	nestedNFS.Store(true)
+
+	newWatcher := func(sys *faultInotifySys) *InotifyWatcher {
+		return &InotifyWatcher{
+			Location:           "films",
+			Root:               root,
+			AutoMode:           true,
+			MountCheckInterval: 30 * time.Millisecond,
+			ProbeFS: func(p string) Capability {
+				if p == resolvedNested && nestedNFS.Load() {
+					return Capability{Watchable: false, FSType: "nfs", Magic: 0x6969, Reason: "nfs mount detected via statfs"}
+				}
+				return Capability{Watchable: true, FSType: "ext4", Magic: 0xef53}
+			},
+			statDev: func(p string) (uint64, bool) {
+				if p == resolvedNested {
+					return nestedDev.Load(), true
+				}
+				return 1, true
+			},
+			sys: sys,
+		}
+	}
+
+	// Phase 1: nested NFS mount -> partial, then unmount -> ErrMountChanged.
+	sys1 := &faultInotifySys{}
+	var mu sync.Mutex
+	var h1, r1 string
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- newWatcher(sys1).Run(context.Background(), func(context.Context, []Hint) error { return nil }, Hooks{
+			OnStatus: func(health, reason string, _ int) {
+				mu.Lock()
+				h1, r1 = health, reason
+				mu.Unlock()
+			},
+		})
+	}()
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return h1 == HealthPartial && r1 == "nested non-watchable mount skipped"
+	}, "nested NFS mount reported partial")
+	nestedDev.Store(1)
+	nestedNFS.Store(false)
+	select {
+	case err := <-done1:
+		if !errors.Is(err, ErrMountChanged) {
+			t.Fatalf("after unmount: Run() = %v, want ErrMountChanged", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not detect unmount of skipped nested mount")
+	}
+
+	// Phase 2: rebuild sees healthy, then remount NFS -> ErrMountChanged.
+	sys2 := &faultInotifySys{}
+	var h2 string
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- newWatcher(sys2).Run(context.Background(), func(context.Context, []Hint) error { return nil }, Hooks{
+			OnStatus: func(health, _ string, _ int) {
+				mu.Lock()
+				h2 = health
+				mu.Unlock()
+			},
+		})
+	}()
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return h2 == HealthHealthy
+	}, "unmounted nested folder rebuilt as healthy")
+	nestedDev.Store(3)
+	nestedNFS.Store(true)
+	select {
+	case err := <-done2:
+		if !errors.Is(err, ErrMountChanged) {
+			t.Fatalf("after remount: Run() = %v, want ErrMountChanged", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not detect remount over previously healthy folder")
+	}
+
+	// Phase 3: rebuild reports partial again.
+	sys3 := &faultInotifySys{}
+	var h3, r3 string
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	done3 := make(chan error, 1)
+	go func() {
+		done3 <- newWatcher(sys3).Run(ctx3, func(context.Context, []Hint) error { return nil }, Hooks{
+			OnStatus: func(health, reason string, _ int) {
+				mu.Lock()
+				h3, r3 = health, reason
+				mu.Unlock()
+			},
+		})
+	}()
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return h3 == HealthPartial && r3 == "nested non-watchable mount skipped"
+	}, "remounted NFS folder reported partial again")
+	cancel3()
+	<-done3
+}
+
+func TestInotifyUnreadableRootReturnsErrorNotPartial(t *testing.T) {
+	root := t.TempDir()
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys := &permDenyInotifySys{denySuffix: filepath.Base(resolvedRoot)}
+	var gotHealth string
+	w := &InotifyWatcher{
+		Location: "films",
+		Root:     root,
+		AutoMode: true,
+		ProbeFS:  func(string) Capability { return Capability{Watchable: true, FSType: "ext4", Magic: 0xef53} },
+		sys:      sys,
+	}
+	err = w.Run(context.Background(), func(context.Context, []Hint) error { return nil }, Hooks{
+		OnStatus: func(health, _ string, _ int) {
+			gotHealth = health
+		},
+	})
+	if err == nil || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("Run() error = %v, want EACCES", err)
+	}
+	if gotHealth == HealthPartial {
+		t.Fatalf("unreadable root was reported as partial")
+	}
+}
+
+func TestInotifyPartialUnreadableSubdir(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Restricted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "Readable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sys := &permDenyInotifySys{denySuffix: "Restricted"}
+	var gotHealth, gotReason string
+	var mu sync.Mutex
+	reported := make(chan struct{}, 1)
+	w := &InotifyWatcher{
+		Location: "films",
+		Root:     root,
+		AutoMode: true,
+		ProbeFS:  func(string) Capability { return Capability{Watchable: true, FSType: "ext4", Magic: 0xef53} },
+		sys:      sys,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- w.Run(ctx, func(context.Context, []Hint) error { return nil }, Hooks{
+			OnStatus: func(health, reason string, _ int) {
+				mu.Lock()
+				gotHealth, gotReason = health, reason
+				mu.Unlock()
+				select {
+				case reported <- struct{}{}:
+				default:
+				}
+			},
+		})
+	}()
+	select {
+	case <-reported:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not report status")
+	}
+	mu.Lock()
+	h, r := gotHealth, gotReason
+	mu.Unlock()
+	if h != HealthPartial {
+		t.Fatalf("health = %q (reason %q), want %q", h, r, HealthPartial)
+	}
+	if r != "unreadable subdirectory skipped" {
+		t.Fatalf("reason = %q, want %q", r, "unreadable subdirectory skipped")
+	}
+	cancel()
+	<-done
+}
+
+func TestInotifyPartialNestedDifferentFSMount(t *testing.T) {
+	cases := []struct {
+		name       string
+		autoMode   bool
+		rootCap    Capability
+		subCap     Capability
+		wantHealth string
+		wantSub    string
+		wantSubDir bool // true if nested dir should still be watched
+	}{
+		{
+			name:       "nested_non_watchable_nfs",
+			autoMode:   true,
+			rootCap:    Capability{Watchable: true, FSType: "ext4", Magic: 0xef53},
+			subCap:     Capability{Watchable: false, FSType: "nfs", Magic: 0x6969, Reason: "nfs mount detected via statfs"},
+			wantHealth: HealthPartial,
+			wantSub:    "nested non-watchable mount skipped",
+			wantSubDir: false,
+		},
+		{
+			name:       "nested_watchable_different_fs",
+			autoMode:   true,
+			rootCap:    Capability{Watchable: true, FSType: "ext4", Magic: 0xef53},
+			subCap:     Capability{Watchable: true, FSType: "tmpfs", Magic: 0x1021994},
+			wantHealth: HealthPartial,
+			wantSub:    "nested tmpfs mount inside ext4 location",
+			wantSubDir: true,
+		},
+		{
+			name:       "nested_same_fs_btrfs_subvolume",
+			autoMode:   true,
+			rootCap:    Capability{Watchable: true, FSType: "btrfs", Magic: 0x9123683e},
+			subCap:     Capability{Watchable: true, FSType: "btrfs", Magic: 0x9123683e},
+			wantHealth: HealthHealthy,
+			wantSubDir: true,
+		},
+		{
+			name:       "optin_mergerfs_same_fs_stays_healthy",
+			autoMode:   false,
+			rootCap:    Capability{Watchable: false, FSType: "fuse", Magic: 0x65735546, Reason: "fuse mount detected via statfs"},
+			subCap:     Capability{Watchable: false, FSType: "fuse", Magic: 0x65735546, Reason: "fuse mount detected via statfs"},
+			wantHealth: HealthHealthy,
+			wantSubDir: true,
+		},
+		{
+			name:       "optin_nfs_nested_marks_partial",
+			autoMode:   false,
+			rootCap:    Capability{Watchable: true, FSType: "ext4", Magic: 0xef53},
+			subCap:     Capability{Watchable: false, FSType: "nfs", Magic: 0x6969, Reason: "nfs mount detected via statfs"},
+			wantHealth: HealthPartial,
+			wantSub:    "nested non-watchable mount skipped",
+			wantSubDir: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			nested := filepath.Join(root, "NestedMount")
+			if err := os.MkdirAll(nested, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			resolvedRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolvedNested := filepath.Join(resolvedRoot, "NestedMount")
+			sys := &faultInotifySys{}
+			var mu sync.Mutex
+			var gotHealth, gotReason string
+			reported := make(chan struct{}, 1)
+			w := &InotifyWatcher{
+				Location: "films",
+				Root:     root,
+				AutoMode: tc.autoMode,
+				ProbeFS: func(p string) Capability {
+					if p == resolvedNested {
+						return tc.subCap
+					}
+					return tc.rootCap
+				},
+				statDev: func(p string) (uint64, bool) {
+					if p == resolvedNested {
+						return 2, true
+					}
+					return 1, true
+				},
+				sys: sys,
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- w.Run(ctx, func(context.Context, []Hint) error { return nil }, Hooks{
+					OnStatus: func(health, reason string, _ int) {
+						mu.Lock()
+						gotHealth, gotReason = health, reason
+						mu.Unlock()
+						select {
+						case reported <- struct{}{}:
+						default:
+						}
+					},
+				})
+			}()
+			select {
+			case <-reported:
+			case <-time.After(5 * time.Second):
+				t.Fatal("watcher did not report status")
+			}
+			mu.Lock()
+			h, r := gotHealth, gotReason
+			mu.Unlock()
+			if h != tc.wantHealth {
+				t.Fatalf("health = %q (reason %q), want %q", h, r, tc.wantHealth)
+			}
+			if tc.wantSub != "" && r != tc.wantSub {
+				t.Fatalf("reason = %q, want %q", r, tc.wantSub)
+			}
+			sys.mu.Lock()
+			watchedNested := false
+			for _, p := range sys.watched {
+				if p == resolvedNested {
+					watchedNested = true
+				}
+			}
+			sys.mu.Unlock()
+			if watchedNested != tc.wantSubDir {
+				t.Fatalf("watchedNested = %v, want %v", watchedNested, tc.wantSubDir)
+			}
+			cancel()
+			<-done
+		})
+	}
+}
+
+func TestInotifyPartialReasonsCombinedAndDeduplicated(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"RestrictedA", "RestrictedB", "NestedNFS"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedNested := filepath.Join(resolvedRoot, "NestedNFS")
+	sys := &multiDenyInotifySys{denyNames: map[string]bool{"RestrictedA": true, "RestrictedB": true}}
+	var mu sync.Mutex
+	var gotHealth, gotReason string
+	reported := make(chan struct{}, 2)
+	w := &InotifyWatcher{
+		Location: "films",
+		Root:     root,
+		AutoMode: true,
+		ProbeFS: func(p string) Capability {
+			if p == resolvedNested {
+				return Capability{Watchable: false, FSType: "nfs", Magic: 0x6969, Reason: "nfs mount detected via statfs"}
+			}
+			return Capability{Watchable: true, FSType: "ext4", Magic: 0xef53}
+		},
+		statDev: func(p string) (uint64, bool) {
+			if p == resolvedNested {
+				return 2, true
+			}
+			return 1, true
+		},
+		sys: sys,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- w.Run(ctx, func(context.Context, []Hint) error { return nil }, Hooks{
+			OnStatus: func(health, reason string, _ int) {
+				mu.Lock()
+				gotHealth, gotReason = health, reason
+				mu.Unlock()
+				select {
+				case reported <- struct{}{}:
+				default:
+				}
+			},
+		})
+	}()
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return gotHealth == HealthPartial &&
+			strings.Contains(gotReason, "unreadable subdirectory skipped") &&
+			strings.Contains(gotReason, "nested non-watchable mount skipped")
+	}, "combined partial reasons reported")
+	mu.Lock()
+	r := gotReason
+	mu.Unlock()
+	if strings.Count(r, "unreadable subdirectory skipped") != 1 {
+		t.Fatalf("duplicate unreadable reason in %q", r)
+	}
+	if strings.Contains(r, "RestrictedA") || strings.Contains(r, "NestedNFS") {
+		t.Fatalf("reason should not leak directory paths: %q", r)
+	}
+	cancel()
+	<-done
+}
+
+type multiDenyInotifySys struct {
+	faultInotifySys
+	denyNames map[string]bool
+}
+
+func (p *multiDenyInotifySys) addWatch(_ int, path string, _ uint32) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.denyNames[filepath.Base(path)] {
+		return 0, syscall.EACCES
+	}
+	p.added++
+	wd := p.added
+	p.watched[wd] = path
+	return wd, nil
 }

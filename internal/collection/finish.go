@@ -139,6 +139,9 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if err := clearHandledHints(ctx, tx, held.scan, known.found); err != nil {
 			return err
 		}
+		if err := recordLocationReconciledTx(ctx, tx, held.scan, answered); err != nil {
+			return err
+		}
 		// Keep the last reportsKept finished/stopped scans overall, the last
 		// reportsKept changed ones (so quiet scheduled scans never prune prior
 		// meaningful reports), and scan rows referenced by held or awaited files
