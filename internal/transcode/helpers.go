@@ -107,13 +107,23 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 // helper and no worker had room for it, and at/limit are the viewer segment and
 // lead boundary used.
 func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout playback.Layout) (noRoom bool, at, limit int, err error) {
-	at, served, _, err := w.furthest(ctx, job, next)
-	if err != nil || !served {
+	return w.startHelperFrom(ctx, job, next, next/w.chunkSize()+1, layout)
+}
+
+// startHelperFrom is startHelper starting its scan at chunk firstChunk. A
+// running job skips its own chunk (next/size + 1); a post-chunk handoff after
+// the job row is done scans from next/size so an unowned partial chunk left by
+// a drained or cancelled partner is filled immediately.
+func (w *Worker) startHelperFrom(ctx context.Context, job claimed, next, firstChunk int, layout playback.Layout) (noRoom bool, at, limit int, err error) {
+	at, served, free, err := w.furthest(ctx, job, next)
+	// A non-helper job whose viewer has only fetched init.mp4 (segment = -1)
+	// reports served=false, free=true with at=job.Start; honor free so eager
+	// startup queues the first helper on real Reserve + init.mp4 flows.
+	if err != nil || (!served && (job.Helper || !free)) {
 		return false, 0, 0, err
 	}
 	limit = min(limitFor(layout, at, w.lead()), layout.Count())
 	size := w.chunkSize()
-	firstChunk := next/size + 1
 	if firstChunk*size >= limit {
 		return false, at, limit, nil
 	}

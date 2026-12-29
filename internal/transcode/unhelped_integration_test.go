@@ -290,6 +290,120 @@ func TestSharedPairEagerHelperAndImmediateHandoff(t *testing.T) {
 	}
 }
 
+// On a real HLS startup (Reserve + WatchFirst(-1) + place(-1, 0)),
+// transcode_viewers.segment remains -1 when chunk 0 starts. The primary worker
+// must still honor free=true in startHelper and eagerly queue chunk 1 on its
+// partner without waiting for a media segment request or heartbeat.
+func TestSharedPairEagerHelperOnReserveAndInitStartup(t *testing.T) {
+	slow(t)
+	r := newRig(t, nil)
+	spec := r.costSpec(t, "hdr4k")
+	const pairCores = 3.06
+	var wa, wb *Worker
+	opts := func(into **Worker) func(*Worker) {
+		return func(w *Worker) {
+			*into = w
+			w.Cores = pairCores
+			w.ChunkSegments = 4
+			w.Lead = 60 * time.Second
+			w.Heartbeat = 30 * time.Second
+			w.Lease = 90 * time.Second
+			w.HelpBelow = 0.01 // Speed-based askForHelp never triggers.
+		}
+	}
+	r.worker(t, opts(&wa))
+	r.worker(t, opts(&wb))
+	j := r.jobs(t)
+	viewer := Viewer{PlaySessionID: psid(0), UserID: r.user, DeviceID: "dev", Item: spec.Item}
+	adm, err := j.Reserve(t.Context(), Reservation{
+		Spec:     spec,
+		Start:    0,
+		Segments: 225,
+		Viewer:   viewer,
+		UserID:   r.user,
+		DeviceID: "dev",
+	}, nil)
+	if err != nil || adm.Reason != "" || adm.How != AdmittedShared {
+		t.Fatalf("Reserve: adm=%+v err=%v, want admitted shared", adm, err)
+	}
+	if _, _, err := j.WatchFirst(t.Context(), viewer, spec.Hash(), -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := j.place(t.Context(), spec, spec.Hash(), playback.OutputVersion, viewer.PlaySessionID, -1, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	var seg int
+	if err := r.pool.QueryRow(t.Context(), "SELECT segment FROM transcode_viewers WHERE spec_hash = $1 AND play_session_id = $2", spec.Hash(), viewer.PlaySessionID).Scan(&seg); err != nil {
+		t.Fatal(err)
+	}
+	if seg != -1 {
+		t.Fatalf("transcode_viewers.segment = %d, want -1 after Reserve + init.mp4 flow", seg)
+	}
+
+	within(t, time.Now().Add(30*time.Second), "eager first helper running with viewer segment = -1", func() bool {
+		for _, h := range r.helpersOf(t, spec.Hash()) {
+			if h.State == "running" && h.Start == 4 {
+				return true
+			}
+		}
+		return false
+	})
+
+	for _, w := range []*Worker{wa, wb} {
+		for key, count := range w.unhelpedCounts() {
+			if key.reason == "no_room" && count > 0 {
+				t.Errorf("worker %s reported %d false no_room warnings", w.ID, count)
+			}
+		}
+	}
+}
+
+// Post-chunk handoff scans from next/size so an unowned partial chunk left by a
+// drained or cancelled partner is filled immediately, while an active chunk is
+// still skipped via takenChunks.
+func TestStartHelperFromFillsUnownedPartialChunk(t *testing.T) {
+	r := newRig(t, nil)
+	r.addNode(t, "a", 3.06, playback.OutputVersion)
+	r.addNode(t, "b", 3.06, playback.OutputVersion)
+	spec, parent := r.running(t, "hdr4k", "a")
+	r.watchedBy(t, spec, "dev")
+	r.exec(t, "UPDATE transcode_viewers SET segment = 0 WHERE spec_hash = $1", spec.Hash())
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done', next_segment = 4, ended_at = now() WHERE id = $1", parent)
+	// Partner cancelled mid-chunk after storing segment 4.
+	cancelled := r.addJob(t, spec, "cancelled", "b", true, 0)
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 4, next_segment = 5, ended_at = now() WHERE id = $1", cancelled)
+	if err := r.segments.Put(t.Context(), pieceKey(spec.Hash(), 0, 4), bytes.NewReader([]byte("seg4"))); err != nil {
+		t.Fatal(err)
+	}
+	w := &Worker{ID: "a", Pool: r.pool, Segments: r.segments, Cores: 3.06, ChunkSegments: 4, Lead: 60 * time.Second}
+	layout := playback.EncodedLayout(900_000_000)
+	job := claimed{ID: parent, Hash: spec.Hash(), Spec: spec}
+	if _, _, _, err := w.startHelperFrom(t.Context(), job, 4, 4/4, layout); err != nil {
+		t.Fatal(err)
+	}
+	var start int
+	if err := r.pool.QueryRow(t.Context(), "SELECT start_segment FROM transcode_jobs WHERE spec_hash = $1 AND helper AND state = 'queued'", spec.Hash()).Scan(&start); err != nil {
+		t.Fatalf("expected queued helper to fill partial chunk 1: %v", err)
+	}
+	if start != 5 {
+		t.Fatalf("partial-chunk helper start_segment = %d, want 5", start)
+	}
+
+	// Now mark chunk 1 active on b: scanning from next/size skips chunk 1 and queues chunk 2 (start=8).
+	r.exec(t, "DELETE FROM transcode_jobs WHERE spec_hash = $1 AND helper AND state = 'queued'", spec.Hash())
+	active := r.addJob(t, spec, "running", "b", true, 0)
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 4, next_segment = 5 WHERE id = $1", active)
+	if _, _, _, err := w.startHelperFrom(t.Context(), job, 4, 4/4, layout); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.pool.QueryRow(t.Context(), "SELECT start_segment FROM transcode_jobs WHERE spec_hash = $1 AND helper AND state = 'queued'", spec.Hash()).Scan(&start); err != nil {
+		t.Fatalf("expected queued helper for chunk 2: %v", err)
+	}
+	if start != 8 {
+		t.Fatalf("next-chunk helper start_segment = %d, want 8", start)
+	}
+}
+
 // A from-start Play admitted shared on two GPU workers rehearsed above the
 // restart share threshold (0.62 -> 0.68x at restart price) gets its helper
 // queued; workers below it (0.59 -> 0.648x) are refused at Play up front.

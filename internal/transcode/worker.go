@@ -1147,14 +1147,6 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	if err != nil {
 		log.Error("recording the end of a transcode job failed", "error", err)
 	}
-	// On a shared pair's chunk finish, queue the next chunk right after
-	// releasing this job row so the partner or this worker claims it immediately
-	// without waiting for a heartbeat tick.
-	if err == nil && state == "done" && tag.RowsAffected() > 0 && job.handoff.ready && !w.NoHelpers && !w.isDraining() && jobCtx.Err() == nil {
-		if _, _, _, hErr := w.startHelper(finish, job, job.handoff.next, job.handoff.layout); hErr != nil && finish.Err() == nil {
-			log.Warn("starting the next shared helper chunk failed", "next", job.handoff.next, "error", hErr)
-		}
-	}
 	// An on-demand prepared job promotes only after its successful completion is recorded: failed, cancelled or
 	// still-running work never makes a rendition selectable, while the union of completed runs may finish it.
 	if err == nil && state == "done" && tag.RowsAffected() > 0 && job.Spec.Prepared && !job.Prepare {
@@ -1178,6 +1170,18 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		w.preparationFailed(finish, job, reason, log)
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
+	// On a shared pair's chunk finish, release local tracking and queue the next
+	// chunk on its own bounded context so slow store checks or lock contention
+	// never starve promotePrepared/Notify(segmentHint), and this worker's own
+	// jobHint wakeup sees its cores free immediately.
+	if err == nil && state == "done" && tag.RowsAffected() > 0 && job.handoff.ready && !w.NoHelpers && !w.isDraining() && jobCtx.Err() == nil {
+		w.untrack(job.ID)
+		handoffCtx, cancelHandoff := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelHandoff()
+		if _, _, _, hErr := w.startHelperFrom(handoffCtx, job, job.handoff.next, job.handoff.next/w.chunkSize(), job.handoff.layout); hErr != nil && handoffCtx.Err() == nil {
+			log.Warn("starting the next shared helper chunk failed", "next", job.handoff.next, "error", hErr)
+		}
+	}
 }
 
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,
@@ -1481,6 +1485,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 
 	// run is the job's ffmpeg, from segment begin, with the decode chosen for it.
 	run := func(begin int, decode gpuDecode) (err error) {
+		if job.handoff != nil {
+			*job.handoff = chunkHandoff{}
+		}
 		var cmd *exec.Cmd
 		var gather *gatherer
 		if fragments {
