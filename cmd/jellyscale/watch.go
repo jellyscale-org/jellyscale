@@ -124,8 +124,10 @@ func runWatch(args []string) {
 		Log:               slog.Default(),
 	})
 
+	var stopMetrics func(context.Context)
 	if *metricsListen != "" {
-		if _, err := metrics.Serve(ctx, *metricsListen, slog.Default(), runner); err != nil {
+		var err error
+		if _, stopMetrics, err = metrics.Serve(context.Background(), *metricsListen, slog.Default(), runner); err != nil {
 			refuse(fmt.Sprintf("Not started: cannot listen on %s: %s.", *metricsListen, config.PlainReason(err)))
 		}
 	}
@@ -136,5 +138,10 @@ func runWatch(args []string) {
 	}
 
 	runner.Run(ctx)
+	if stopMetrics != nil {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), removeBound)
+		defer cancelCleanup()
+		stopMetrics(cleanupCtx)
+	}
 	slog.Info("remote watcher stopped cleanly")
 }
