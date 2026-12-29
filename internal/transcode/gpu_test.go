@@ -139,14 +139,25 @@ func TestGPUDiscoveryUsesAnotherNodeWhenTheFirstHasNoProfile(t *testing.T) {
 }
 
 func TestGPUDiscoveryDeadline(t *testing.T) {
-	dir, log := stubGPU(t, []string{"renderD128"})
-	setGPUConfig(t, log, map[string]string{"GPU_SHIM_HANG": "1"})
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	dir, callLog := stubGPU(t, []string{"renderD128"})
+	setGPUConfig(t, callLog, map[string]string{"GPU_SHIM_HANG": "1"})
 	done := make(chan *GPUDecode, 1)
-	go func() { done <- DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 100 * time.Millisecond}) }()
+	go func() {
+		done <- DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 100 * time.Millisecond, Log: log})
+	}()
 	select {
 	case got := <-done:
 		if got.Device != "" {
 			t.Fatalf("a timed-out probe advertised %+v", got)
+		}
+		out := buf.String()
+		if !strings.Contains(out, "GPU render device probe timed out; using the CPU path") {
+			t.Fatalf("expected timeout warning, got: %s", out)
+		}
+		if strings.Contains(out, "no usable GPU decode profile found") {
+			t.Fatalf("timed-out probe misreported as no usable profile: %s", out)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("discovery did not return at its deadline")
@@ -554,8 +565,10 @@ func TestGPUDiscoveryDistinguishesMissingDeviceAndPermissionDenied(t *testing.T)
 			if !strings.Contains(strings.ToLower(out), "permission denied") {
 				t.Fatalf("expected permission-denied diagnostic, got: %s", out)
 			}
-			if !strings.Contains(out, "device/render group permissions") {
-				t.Fatalf("expected actionable permissions hint, got: %s", out)
+			for _, want := range []string{"supplementalGroups", "render group", "device plugin", "using the CPU path"} {
+				if !strings.Contains(out, want) {
+					t.Fatalf("expected %q in permission-denied diagnostic, got: %s", want, out)
+				}
 			}
 		})
 	}
@@ -604,8 +617,35 @@ func TestGPUDiscoveryDistinguishesMissingDeviceAndPermissionDenied(t *testing.T)
 		if got.Device != want || !slices.Equal(got.ProfileNames(), []string{"h264"}) {
 			t.Fatalf("got device %q profiles %v, want %q [h264]", got.Device, got.ProfileNames(), want)
 		}
-		if !strings.Contains(strings.ToLower(buf.String()), "permission denied") {
-			t.Fatalf("expected permission-denied warning for %s, got: %s", deniedNode, buf.String())
+		out := buf.String()
+		if !strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected permission-denied warning for %s, got: %s", deniedNode, out)
+		}
+		if strings.Contains(out, "using the CPU path") {
+			t.Fatalf("fallback to usable second node falsely logged CPU path: %s", out)
+		}
+	})
+
+	t.Run("multiple denied nodes log each device with CPU path and no extra summary", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		dir, _ := stubGPU(t, []string{"renderD128", "renderD129"})
+		got := DiscoverGPU(context.Background(), GPUProbe{
+			Dir:  dir,
+			Log:  log,
+			Open: func(string) error { return syscall.EACCES },
+		})
+		if got.Device != "" {
+			t.Fatalf("expected no device, got %+v", got)
+		}
+		out := strings.TrimSpace(buf.String())
+		if lines := strings.Count(out, "\n") + 1; out == "" || lines != 2 {
+			t.Fatalf("expected 2 lines (one per denied node), got %d: %s", lines, out)
+		}
+		for _, want := range []string{"renderD128", "renderD129", "supplementalGroups", "using the CPU path"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected %q in denied-nodes output, got: %s", want, out)
+			}
 		}
 	})
 }

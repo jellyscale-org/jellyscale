@@ -111,16 +111,13 @@ func runWorker(args []string) {
 		refuse(fmt.Sprintf("Not started: a working folder could not be made: %s.", err))
 	}
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
-	// A bounded start-up probe: a worker with no usable render device logs one
-	// specific line explaining why and runs the CPU path.
-	gpu := transcode.DiscoverGPU(acceptCtx, transcode.GPUProbe{Log: slog.Default()})
+	// A bounded start-up probe: logs either the usable device and profiles or
+	// one specific line explaining why the worker is using the CPU path.
+	gpu := discoverWorkerGPU(acceptCtx, transcode.GPUProbe{Log: slog.Default()})
 	if acceptCtx.Err() != nil {
 		stopSignals()
 		cleanupWorker(nil, &node, pool, nil)
 		return
-	}
-	if gpu.Device != "" {
-		slog.Info("GPU decode discovered", "device", gpu.Device, "profiles", gpu.ProfileNames())
 	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
@@ -317,6 +314,21 @@ func runWorker(args []string) {
 		waitBounded(cleanupCtx, "closing watch locks", watchLocks.Close)
 		waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
 	})
+}
+
+func discoverWorkerGPU(ctx context.Context, probe transcode.GPUProbe) *transcode.GPUDecode {
+	gpu := transcode.DiscoverGPU(ctx, probe)
+	if ctx.Err() != nil {
+		return gpu
+	}
+	if gpu.Device != "" {
+		log := probe.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Info("GPU decode discovered", "device", gpu.Device, "profiles", gpu.ProfileNames())
+	}
+	return gpu
 }
 
 func writeReadyMarker(path, owner string) error {

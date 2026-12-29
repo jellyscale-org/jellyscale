@@ -1,0 +1,27 @@
+# Generic Linux /dev/dri hostPath mount (no vendor device plugin required).
+# Requires a namespace policy that allows hostPath volumes. Replace 109 with
+# your node's render group GID (`getent group render` on the node), or remove
+# supplementalGroups if /dev/dri/renderD* is already writable by UID 1000.
+# Default type DirectoryOrCreate lets pods start and fall back to CPU on nodes
+# without /dev/dri; switch to Directory to require /dev/dri on every node.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyscale-worker
+spec:
+  template:
+    spec:
+      securityContext:
+        supplementalGroups:
+          - 109
+      containers:
+        - name: jellyscale
+          volumeMounts:
+            # Render nodes must be opened read-write (O_RDWR) for VAAPI decode.
+            - name: dri
+              mountPath: /dev/dri
+      volumes:
+        - name: dri
+          hostPath:
+            path: /dev/dri
+            type: DirectoryOrCreate

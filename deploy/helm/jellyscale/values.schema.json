@@ -159,8 +159,23 @@
           "type": "object",
           "properties": {
             "enabled": { "type": "boolean" },
-            "resourceName": { "type": "string", "minLength": 1 },
-            "count": { "type": "integer", "minimum": 1 }
+            "resourceName": { "type": "string" },
+            "count": { "type": "integer", "minimum": 1 },
+            "hostPath": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "path": { "type": "string", "minLength": 1, "pattern": "^/" },
+                "type": {
+                  "type": "string",
+                  "enum": ["DirectoryOrCreate", "Directory"]
+                }
+              }
+            },
+            "supplementalGroups": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1 }
+            }
           }
         }
       }

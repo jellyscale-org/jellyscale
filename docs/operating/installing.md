@@ -63,11 +63,16 @@ Deploy jellyscale with the published OCI Helm chart (`oci://ghcr.io/jellyscale-o
      #     endpoint: https://s3.example.org
      #     bucket: made
      #     region: us-east-1
-   # Optional GPU decode (see scaling-and-gpu.md):
+   # Optional GPU decode (no vendor device plugin required; see scaling-and-gpu.md):
    # worker:
    #   gpu:
    #     enabled: true
-   #     resourceName: gpu.intel.com/i915
+   #     hostPath:
+   #       enabled: true
+   #     supplementalGroups: [109] # node's `render` group GID
+   #   # Or use a device plugin instead of hostPath:
+   #   #   enabled: true
+   #   #   resourceName: gpu.intel.com/i915
    # Optional KEDA autoscaling (see scaling-and-gpu.md):
    # autoscaling:
    #   enabled: true
