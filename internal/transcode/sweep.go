@@ -164,6 +164,11 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 	}
 	defer lock.Release()
 
+	var listBegan time.Time
+	if err := w.Pool.QueryRow(ctx, "SELECT now()").Scan(&listBegan); err != nil {
+		w.logSweepFailure(ctx, "segments", err)
+		return
+	}
 	objects, skipped, err := w.Segments.List(ctx, "segments")
 	if err != nil {
 		w.logSweepFailure(ctx, "segments", fmt.Errorf("listing the transcode store: %w", err))
@@ -207,7 +212,7 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 		spec.objects = append(spec.objects, storedPiece{Object: object, generation: generation})
 		spec.size += object.Size
 	}
-	if err := w.sweepSpecs(ctx, specs, &total, incompleteRoot); err != nil {
+	if err := w.sweepSpecs(ctx, specs, &total, incompleteRoot, listBegan); err != nil {
 		w.logSweepFailure(ctx, "segments", err)
 	}
 	// What is held now, whatever stopped the sweep: the listing less what it removed.
@@ -226,7 +231,7 @@ func (w *Worker) logSweepFailure(ctx context.Context, what string, err error) {
 // sweepSpecs removes the specs unused for Retention, then enough of the least
 // recently used ones to bring total to Budget, and takes what it removed off
 // total.
-func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, total *int64, incompleteRoot bool) error {
+func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, total *int64, incompleteRoot bool, listBegan time.Time) error {
 	rows, err := w.Pool.Query(ctx, `SELECT spec_hash, bool_or(watched), min(idle) FROM (
 			SELECT spec_hash, NOT stopped AND last_seen_at >= now() - make_interval(secs => $1) AS watched,
 				extract(epoch FROM now() - last_seen_at)::float8 AS idle FROM transcode_viewers
@@ -296,7 +301,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	// this complete listing, so they stop reading as ready and the preparer
 	// makes them again without manual database edits.
 	if !incompleteRoot {
-		if err := w.sweepLostPrepared(ctx, specs, total); err != nil {
+		if err := w.sweepLostPrepared(ctx, specs, total, listBegan); err != nil {
 			return err
 		}
 	}
@@ -443,49 +448,68 @@ func evictPrepared(ctx context.Context, tx pgx.Tx, hash string) error {
 	return err
 }
 
-// sweepLostPrepared resets any ready, non-expired prepared rendition whose
-// current-generation init or segment objects are absent or empty in specs (as
-// returned by a complete store listing), and deletes any leftover objects of
-// that generation so the preparer can rebuild it cleanly.
-func (w *Worker) sweepLostPrepared(ctx context.Context, specs map[string]*specUse, total *int64) error {
-	rows, err := w.Pool.Query(ctx, `SELECT p.spec_hash, p.generation, p.segments
+// sweepLostPrepared resets any ready (completed before listBegan) or partial
+// in_progress (made > 0, no live job) non-expired prepared rendition whose
+// current-generation init or segment objects are absent or empty in specs AND
+// confirmed missing by Stat, deleting any leftover objects of that generation
+// so the preparer rebuilds it cleanly from segment 0.
+func (w *Worker) sweepLostPrepared(ctx context.Context, specs map[string]*specUse, total *int64, listBegan time.Time) error {
+	rows, err := w.Pool.Query(ctx, `SELECT p.spec_hash, p.generation, p.segments, p.made, p.ready_at IS NOT NULL
 		FROM prepared_renditions p
-		WHERE p.ready_at IS NOT NULL
-			AND p.evicted_at IS NULL
+		WHERE p.evicted_at IS NULL
 			AND p.kept_at > '-infinity'
-			AND p.generation = `+currentGeneration("p.spec_hash"))
+			AND p.generation = `+currentGeneration("p.spec_hash")+`
+			AND ((p.ready_at IS NOT NULL AND p.ready_at < $1)
+				OR (p.ready_at IS NULL AND p.made > 0))
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = p.spec_hash AND j.state IN ('queued', 'running'))`,
+		listBegan)
 	if err != nil {
 		return err
 	}
-	type readyRow struct {
+	type candidateRow struct {
 		Hash       string
 		Generation int
 		Segments   int
+		Made       int
+		Ready      bool
 	}
-	ready, err := pgx.CollectRows(rows, pgx.RowToStructByPos[readyRow])
+	candidates, err := pgx.CollectRows(rows, pgx.RowToStructByPos[candidateRow])
 	if err != nil {
 		return err
 	}
-	for _, row := range ready {
+	for _, row := range candidates {
 		spec := specs[row.Hash]
 		if spec != nil && (spec.unreadable || spec.incomplete) {
 			continue
 		}
-		missing := missingPreparedKey(spec, row.Hash, row.Generation, row.Segments)
+		needed := row.Segments
+		if !row.Ready {
+			needed = min(row.Made, row.Segments)
+		}
+		missing := missingPreparedKey(spec, row.Hash, row.Generation, needed)
 		if missing == "" {
 			continue
 		}
+		obj, statErr := w.Segments.Stat(ctx, missing)
+		if statErr == nil && obj.Size > 0 {
+			continue
+		}
+		if statErr != nil && !errors.Is(statErr, store.ErrNotFound) {
+			w.Log.Warn("confirming a missing prepared rendition object failed; leaving it untouched",
+				"spec", row.Hash, "generation", row.Generation, "key", missing, "error", statErr)
+			continue
+		}
 		hasObjects := spec != nil && spec.holds(row.Generation)
-		nextGen, reset, err := resetLostPrepared(ctx, w.Pool, row.Hash, row.Generation, hasObjects)
+		nextGen, reset, err := resetLostPrepared(ctx, w.Pool, row.Hash, row.Generation, hasObjects, listBegan, true)
 		if err != nil {
 			return err
 		}
 		if !reset {
 			continue
 		}
-		w.Log.Warn("a ready prepared rendition is missing stored segments; clearing it so it can be made again",
+		w.Log.Warn("a prepared rendition is missing stored segments; clearing it so it can be made again",
 			"spec", row.Hash, "generation", row.Generation, "next_generation", nextGen,
-			"segments", row.Segments, "missing_key", missing)
+			"ready", row.Ready, "made", row.Made, "segments", row.Segments, "missing_key", missing)
 		if hasObjects {
 			freed, err := w.deleteGenerations(ctx, spec, row.Generation)
 			*total -= freed

@@ -7,13 +7,20 @@ import (
 	"jellyscale/internal/collection"
 )
 
+type dryRunKey struct{}
+
+func isDryRun(ctx context.Context) bool {
+	dry, _ := ctx.Value(dryRunKey{}).(bool)
+	return dry
+}
+
 // Simulate is Play's decision for a request, with nothing recorded, reserved or
 // made, so the capacity it reports is a look at this moment. The account's limit
 // of live playbacks, which only a viewer has, is not looked at.
 func (service *Service) Simulate(ctx context.Context, request Request) (Explanation, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	ctx = explaining(ctx)
+	ctx = explaining(context.WithValue(ctx, dryRunKey{}, true))
 	request.dry = true
 	// With no viewer there is no place to resume from.
 	if request.StartMs == nil {

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -39,6 +41,32 @@ func (f failingStore) Stat(ctx context.Context, key string) (store.Object, error
 		return store.Object{}, f.statErr
 	}
 	return f.Store.Stat(ctx, key)
+}
+
+type hookStore struct {
+	store.Store
+	mu       sync.Mutex
+	onList   func()
+	statFunc func(ctx context.Context, key string) (store.Object, error)
+}
+
+func (h *hookStore) List(ctx context.Context, folder string) ([]store.Object, []store.Skipped, error) {
+	objs, skipped, err := h.Store.List(ctx, folder)
+	h.mu.Lock()
+	fn := h.onList
+	h.onList = nil
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return objs, skipped, err
+}
+
+func (h *hookStore) Stat(ctx context.Context, key string) (store.Object, error) {
+	if h.statFunc != nil {
+		return h.statFunc(ctx, key)
+	}
+	return h.Store.Stat(ctx, key)
 }
 
 func putPreparedPieces(t *testing.T, s store.Store, hash string, gen, segments int) {
@@ -352,7 +380,160 @@ func TestCheckPreparedAndSegmentAccessReconcileMissingObject(t *testing.T) {
 	r.exec(t, `UPDATE prepared_renditions SET generation = 2, made = segments, ready_at = now(), evicted_at = NULL WHERE spec_hash = $1`, hash)
 	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, generation)
 		VALUES ($1, '{}', 'owner', 0, 0, 'queued', $2, 1.0, 2)`, hash, playback.OutputVersion)
-	if nextGen, reset, err := resetLostPrepared(ctx, r.pool, hash, 2, true); err != nil || reset || nextGen != 0 {
+	if nextGen, reset, err := resetLostPrepared(ctx, r.pool, hash, 2, true, time.Time{}, false); err != nil || reset || nextGen != 0 {
 		t.Fatalf("resetLostPrepared with live job = (%d, %v, %v), want (0, false, nil)", nextGen, reset, err)
+	}
+}
+
+func TestSweepListVsWriteRaceDoesNotEvictFreshlyCompletedPreparedRendition(t *testing.T) {
+	ctx := context.Background()
+	base := store.NewPosix(t.TempDir())
+	r := newRig(t, base)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	loc := r.location(t)
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{loc})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("CopiesIn: %v (len %d)", err, len(copies))
+	}
+	c := copies[0]
+	made, ok := PreparedSpec(c.VersionID, c.Copy, 90_000*10_000, true)
+	if !ok {
+		t.Fatal("PreparedSpec returned false")
+	}
+	hash := made.Hash()
+	segments := playback.EncodedLayout(90_000 * 10_000).Count()
+
+	// Seed an in_progress row before List begins. Inside List (after it snapshots
+	// the empty store), complete the rendition on disk and in Postgres with ready_at = now().
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
+		VALUES ($1, $2, 0, $3, 0, now())`, hash, made.Source, segments)
+	hs := &hookStore{
+		Store: base,
+		onList: func() {
+			putPreparedPieces(t, base, hash, 0, segments)
+			r.exec(t, `UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1`, hash)
+		},
+	}
+	w := r.sweeper(hs, 1<<40, r.log)
+	if err := w.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if whole, err := PreparedWhole(ctx, r.pool, hash); err != nil || !whole {
+		t.Fatalf("freshly completed rendition was evicted: PreparedWhole = (%v, %v)", whole, err)
+	}
+	if n := r.count(t, `SELECT generation FROM prepared_renditions WHERE spec_hash = $1`, hash); n != 0 {
+		t.Fatalf("generation moved to %d, want 0", n)
+	}
+	if left := keysUnder(t, base, "segments"); len(left) != segments+1 {
+		t.Fatalf("expected all %d objects intact, got %d (%v)", segments+1, len(left), left)
+	}
+
+	// Even with a backdated ready_at (older than listBegan), a stale empty List must
+	// not evict a rendition when Stat confirms the object exists or fails transiently.
+	r.exec(t, `UPDATE prepared_renditions SET ready_at = now() - interval '1 hour' WHERE spec_hash = $1`, hash)
+	staleList := &hookStore{
+		Store: failingStore{Store: store.NewPosix(t.TempDir())},
+		statFunc: func(ctx context.Context, key string) (store.Object, error) {
+			return base.Stat(ctx, key)
+		},
+	}
+	wStale := r.sweeper(staleList, 1<<40, r.log)
+	if err := wStale.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if whole, err := PreparedWhole(ctx, r.pool, hash); err != nil || !whole {
+		t.Fatalf("rendition with Stat-confirmed object was evicted: PreparedWhole = (%v, %v)", whole, err)
+	}
+
+	staleStatErr := &hookStore{
+		Store: failingStore{Store: store.NewPosix(t.TempDir())},
+		statFunc: func(ctx context.Context, key string) (store.Object, error) {
+			return store.Object{}, store.ErrTimeout
+		},
+	}
+	wErr := r.sweeper(staleStatErr, 1<<40, r.log)
+	if err := wErr.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if whole, err := PreparedWhole(ctx, r.pool, hash); err != nil || !whole {
+		t.Fatalf("rendition with Stat timeout was evicted: PreparedWhole = (%v, %v)", whole, err)
+	}
+}
+
+func TestSweepReconcilesPartialInProgressPreparedRendition(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewPosix(t.TempDir())
+	r := newRig(t, s)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	loc := r.location(t)
+	w := r.sweeper(s, 1<<40, r.log)
+	w.Prepare = []string{loc}
+
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{loc})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("CopiesIn: %v (len %d)", err, len(copies))
+	}
+	c := copies[0]
+	made, ok := PreparedSpec(c.VersionID, c.Copy, 90_000*10_000, true)
+	if !ok {
+		t.Fatal("PreparedSpec returned false")
+	}
+	hash := made.Hash()
+	segments := playback.EncodedLayout(90_000 * 10_000).Count()
+
+	// Seed an interrupted partial row (made = 2, ready_at IS NULL, no live job) whose segments were wiped.
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
+		VALUES ($1, $2, 0, $3, 2, now())`, hash, made.Source, segments)
+
+	if err := w.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions
+		WHERE spec_hash = $1 AND generation = 1 AND made = 0 AND ready_at IS NULL AND evicted_at IS NULL AND attempts = 0`, hash); n != 1 {
+		t.Fatalf("expected partial row reset to generation 1 made=0, got %d", n)
+	}
+
+	// Next prepare pass queues it from segment 0 in generation 1.
+	r.pass(t, w)
+	var jobGen, start int
+	if err := r.pool.QueryRow(ctx, `SELECT generation, start_segment FROM transcode_jobs
+		WHERE prepare AND state = 'queued' AND spec_hash = $1`, hash).Scan(&jobGen, &start); err != nil {
+		t.Fatalf("expected partial lost rendition re-queued: %v", err)
+	}
+	if jobGen != 1 || start != 0 {
+		t.Fatalf("re-queued job generation=%d start=%d, want 1, 0", jobGen, start)
+	}
+}
+
+func TestCheckPreparedHangingStatFailsOpenWithinTimeout(t *testing.T) {
+	base := store.NewPosix(t.TempDir())
+	r := newRig(t, base)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	prep := r.preparer(r.location(t))
+	made := r.seedReadyPreparedOnStore(t, base, prep)
+	hash := made.Hash()
+
+	hang := &hookStore{
+		Store: base,
+		statFunc: func(ctx context.Context, key string) (store.Object, error) {
+			<-ctx.Done()
+			return store.Object{}, ctx.Err()
+		},
+	}
+	j := &Jobs{Pool: r.pool, Segments: hang, Log: r.log}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ok, err := j.CheckPrepared(ctx, hash)
+	if err != nil || !ok {
+		t.Fatalf("CheckPrepared under hanging Stat = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("hanging Stat exhausted outer Play context: %v", ctx.Err())
+	}
+	if whole, err := PreparedWhole(context.Background(), r.pool, hash); err != nil || !whole {
+		t.Fatalf("healthy rendition cleared on hanging Stat: (%v, %v)", whole, err)
 	}
 }

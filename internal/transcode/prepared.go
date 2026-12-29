@@ -32,6 +32,9 @@ const (
 	preparedAttempts = 3
 	// preparedAudioBitrate is the stereo AAC a re-encode converts sound to (playback's convertedAudioBitrate).
 	preparedAudioBitrate = 192_000
+	// preparedStatTimeout bounds Play's store existence checks well below databaseWait
+	// so a stalled store fails open without exhausting the request's DB context.
+	preparedStatTimeout = time.Second
 )
 
 // PreparedSpec is the rendition a version's copy is prepared as for its default sound: its picture fitted into
@@ -218,15 +221,23 @@ func PreparedWhole(ctx context.Context, q interface {
 	return whole, err
 }
 
-// resetLostPrepared moves a ready prepared rendition whose stored objects in
+// resetLostPrepared moves a ready (or, when allowPartial is set, an
+// in_progress row with made > 0) prepared rendition whose stored objects in
 // expectedGen are confirmed missing out of ready and onto the next generation,
 // clearing finished-job coverage so the preparer makes it again without
 // manual database edits. It keeps kept_at intact and leaves evicted_at NULL so
 // both bulk (1080p) and demand-driven (4k-hdr) renditions are picked up on the
-// next prepare pass. It returns false without modifying anything if the
-// generation already moved on, the row is no longer ready or is a gone file
-// version (kept_at = '-infinity'), or a job for the spec is live.
-func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, expectedGen int, hasObjects bool) (newGen int, reset bool, err error) {
+// next prepare pass. When listBegan is non-zero, a ready row with
+// ready_at >= listBegan is never touched (it completed after the listing began).
+// It returns false without modifying anything if the generation already moved
+// on, the row is no longer eligible or is a gone file version
+// (kept_at = '-infinity'), or a job for the spec is live.
+func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, expectedGen int, hasObjects bool, listBegan time.Time, allowPartial bool) (newGen int, reset bool, err error) {
+	var began *time.Time
+	if !listBegan.IsZero() {
+		t := listBegan
+		began = &t
+	}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
 			return err
@@ -240,11 +251,13 @@ func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, exp
 		}
 		var eligible bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions
-				WHERE spec_hash = $1 AND generation = $2 AND ready_at IS NOT NULL
-					AND evicted_at IS NULL AND kept_at > '-infinity')
+				WHERE spec_hash = $1 AND generation = $2
+					AND evicted_at IS NULL AND kept_at > '-infinity'
+					AND ((ready_at IS NOT NULL AND ($3::timestamptz IS NULL OR ready_at < $3))
+						OR ($4 AND ready_at IS NULL AND made > 0)))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs
 				WHERE spec_hash = $1 AND state IN ('queued', 'running'))`,
-			hash, expectedGen).Scan(&eligible); err != nil || !eligible {
+			hash, expectedGen, began, allowPartial).Scan(&eligible); err != nil || !eligible {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
@@ -277,14 +290,16 @@ func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, exp
 	return newGen, reset, nil
 }
 
-// CheckPrepared verifies that a ready prepared rendition's init and first
-// segment still exist in the made store. Only confirmed store.ErrNotFound (or
-// a zero-byte object) clears the stale ready row and returns false so Play
-// falls back to live/on-demand playback and the preparer can remake it. Any
-// transient store error leaves the healthy ready row untouched and returns true.
+// CheckPrepared checks in a single query whether a prepared rendition is ready
+// in its current generation, and when Segments is wired verifies its init and
+// first segment concurrently under a tight timeout. Only confirmed
+// store.ErrNotFound (or a zero-byte object) clears the stale ready row and
+// returns false so Play falls back to live/on-demand playback and the preparer
+// can remake it. Any transient store error or timeout fails open, leaving the
+// healthy ready row untouched and returning true.
 func (j *Jobs) CheckPrepared(ctx context.Context, hash string) (bool, error) {
-	if j == nil || j.Segments == nil {
-		return true, nil
+	if j == nil || j.Pool == nil {
+		return false, nil
 	}
 	var gen int
 	err := j.Pool.QueryRow(ctx, `SELECT generation FROM prepared_renditions
@@ -296,27 +311,53 @@ func (j *Jobs) CheckPrepared(ctx context.Context, hash string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if j.Segments == nil {
+		return true, nil
+	}
+	statCtx, cancel := context.WithTimeout(ctx, preparedStatTimeout)
+	defer cancel()
+	type statResult struct {
+		key     string
+		missing bool
+		err     error
+	}
+	results := make(chan statResult, 2)
 	for _, n := range []int{-1, 0} {
 		key := pieceKey(hash, gen, n)
-		obj, err := j.Segments.Stat(ctx, key)
-		if err == nil && obj.Size > 0 {
-			continue
-		}
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			j.log().Warn("checking a ready prepared rendition in the store failed; leaving it as ready",
-				"spec", hash, "generation", gen, "key", key, "error", err)
-			return true, nil
-		}
-		if nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, gen, true); resetErr != nil {
-			j.log().Warn("clearing a ready prepared rendition with missing segments failed",
-				"spec", hash, "generation", gen, "missing_key", key, "error", resetErr)
-		} else if reset {
-			j.log().Warn("a ready prepared rendition is missing stored segments; clearing it so it can be made again",
-				"spec", hash, "generation", gen, "next_generation", nextGen, "missing_key", key)
-		}
-		return false, nil
+		go func() {
+			obj, statErr := j.Segments.Stat(statCtx, key)
+			if statErr == nil && obj.Size == 0 {
+				results <- statResult{key: key, missing: true}
+				return
+			}
+			results <- statResult{key: key, missing: errors.Is(statErr, store.ErrNotFound), err: statErr}
+		}()
 	}
-	return true, nil
+	var missingKey, transientKey string
+	var transientErr error
+	for range 2 {
+		res := <-results
+		if res.missing && missingKey == "" {
+			missingKey = res.key
+		} else if res.err != nil && !res.missing && transientErr == nil {
+			transientErr, transientKey = res.err, res.key
+		}
+	}
+	if missingKey == "" {
+		if transientErr != nil {
+			j.log().Warn("checking a ready prepared rendition in the store failed; leaving it as ready",
+				"spec", hash, "generation", gen, "key", transientKey, "error", transientErr)
+		}
+		return true, nil
+	}
+	if nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, gen, true, time.Time{}, false); resetErr != nil {
+		j.log().Warn("clearing a ready prepared rendition with missing segments failed",
+			"spec", hash, "generation", gen, "missing_key", missingKey, "error", resetErr)
+	} else if reset {
+		j.log().Warn("a ready prepared rendition is missing stored segments; clearing it so it can be made again",
+			"spec", hash, "generation", gen, "next_generation", nextGen, "missing_key", missingKey)
+	}
+	return false, nil
 }
 
 // ConfirmAndResetLostPrepared checks, when a segment request hits
@@ -344,7 +385,7 @@ func (j *Jobs) ConfirmAndResetLostPrepared(ctx context.Context, hash string, gen
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return 0, false
 	}
-	nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, generation, true)
+	nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, generation, true, time.Time{}, false)
 	if resetErr != nil {
 		j.log().Warn("clearing a ready prepared rendition with a missing segment failed",
 			"spec", hash, "generation", generation, "missing_key", key, "error", resetErr)
