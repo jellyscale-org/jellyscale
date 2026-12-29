@@ -3,7 +3,7 @@
 #   shard.sh args    <i/n|rest|rest<i>/<n>> [<k>/<m>|alone]   the arguments for `go test`, one per line
 #   shard.sh list    <i/n|rest|rest<i>/<n>> [<k>/<m>|alone]   one line "<package> <test>" for each test the shard runs, sorted
 #   shard.sh count   <i/n|rest|rest<i>/<n>> [<k>/<m>|alone]   how many tests that is
-#   shard.sh seconds rest                                     estimated seconds of the tests in rest, rounded up
+#   shard.sh stats   rest                                     "<count> <seconds>" for rest (seconds rounded up)
 #   shard.sh dealt                                            the packages the shards i/n deal out
 #   shard.sh total [<package>...]                             how many tests the packages (all of them by default) hold
 # A job can run its shard as m processes at once (INTEGRATION_PROCS, test/integration.sh):
@@ -32,7 +32,7 @@ cd "$(dirname "$0")/.."
 dealt=(internal/transcode)
 mode=${1:-} shard=${2:-} part=${3:-}
 [[ $mode != dealt ]] || { printf './%s\n' "${dealt[@]}"; exit 0; }
-[[ $mode == total ]] || { [[ $mode == seconds && $shard == rest ]]; } || { [[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard =~ ^(rest)?[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]]; } || {
+[[ $mode == total ]] || { [[ $mode == stats && $shard == rest ]]; } || { [[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard =~ ^(rest)?[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]]; } || {
   sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
@@ -56,8 +56,9 @@ if [[ $mode == total ]]; then
 fi
 
 # Reads "<package> <test>" lines and either deals them across n shards (longest first,
-# each to the shard with the least total) as "<shard> <package> <test>", or when n is
-# "sum", prints their total estimated weight rounded up to a whole second.
+# each to the shard with the least total, with a 0.01s dealing floor and fewest-tests
+# tie-break so zero-weight tests never pile into one bucket) as "<shard> <package> <test>",
+# or when n is "stats", prints "<count> <seconds>" using raw weights rounded up.
 deal() {
   local times=${SHARD_TIMES:-test/shard-times.txt}
   awk -v n="$1" -v times="$times" '
@@ -69,7 +70,7 @@ deal() {
     }
     { name[NR] = $0; w[NR] = ($0 in t) ? t[$0] : median; sum += w[NR] }
     END {
-      if (n == "sum") { s = int(sum); print (sum > s ? s + 1 : s); exit }
+      if (n == "stats") { s = int(sum); print NR, (sum > s ? s + 1 : s); exit }
       # Order by weight, heaviest first, then by name; the name makes ties deterministic.
       for (k = 1; k <= NR; k++) order[k] = k
       for (a = 2; a <= NR; a++) {
@@ -79,8 +80,12 @@ deal() {
       }
       for (k = 1; k <= NR; k++) {
         best = 0
-        for (s = 1; s < n; s++) if (total[s] < total[best]) best = s
-        total[best] += w[order[k]]
+        for (s = 1; s < n; s++) {
+          if (total[s] < total[best] || (total[s] == total[best] && count[s] < count[best])) best = s
+        }
+        dw = w[order[k]] > 0 ? w[order[k]] : 0.01
+        total[best] += dw
+        count[best]++
         print best, name[order[k]]
       }
     }'
@@ -93,8 +98,8 @@ if [[ $shard == rest* ]]; then
   # shellcheck disable=SC2086
   mine=$(names $packages)
   names_rest=$mine
-  if [[ $mode == seconds ]]; then
-    if [[ -z $mine ]]; then echo 0; else deal sum <<<"$mine"; fi
+  if [[ $mode == stats ]]; then
+    if [[ -z $mine ]]; then echo "0 0"; else deal stats <<<"$mine"; fi
     exit 0
   fi
   if [[ $shard != rest ]]; then

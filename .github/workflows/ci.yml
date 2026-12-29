@@ -154,9 +154,9 @@ jobs:
               matrix="${matrix:+$matrix,}{\"name\":\"rest${r}of4\",\"shard\":\"rest$r/4\",\"procs\":4,\"packages\":\"\"}"
             done
           elif [ -n "$rest" ]; then
-            rest_count=$(SHARD_PACKAGES=$rest bash test/shard.sh count rest)
+            rest_stats=$(SHARD_PACKAGES=$rest bash test/shard.sh stats rest)
+            read -r rest_count rest_secs <<<"$rest_stats"
             if (( rest_count > 0 )); then
-              rest_secs=$(SHARD_PACKAGES=$rest bash test/shard.sh seconds rest)
               # Target ~2800s of test time per 4-process shard (~15m wall); cap at 4 shards and never empty.
               n=$(( (rest_secs + 2799) / 2800 ))
               (( n >= 1 )) || n=1
