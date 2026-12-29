@@ -44,6 +44,9 @@ func (server *Server) sendPlaybackSubtitle(writer http.ResponseWriter, request *
 	case errors.Is(err, playback.TrackUnavailable):
 		server.refuse(writer, string(playback.TrackUnavailable), "")
 		return
+	case errors.Is(err, playback.SubtitlePending):
+		server.askAgainWith(writer, false)
+		return
 	case err != nil:
 		server.refuseStream(writer, operation, err, nil)
 		return
