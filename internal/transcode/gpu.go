@@ -582,14 +582,14 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 	}
 	if ctx.Err() == nil {
 		switch {
-		case probed == 0 && len(denied) > 0 && openFailed == 0:
+		case probed == 0 && len(denied) > 0 && openFailed == 0 && bounded.Err() == nil:
 			logDenied(true)
+		case bounded.Err() != nil:
+			logDenied(false)
+			log.Warn("GPU render device probe timed out; using the CPU path", "dir", dir, "probed_devices", probed)
 		case probed == 0 && openFailed > 0:
 			logDenied(false)
 			log.Warn("no usable GPU render device could be opened; using the CPU path", "dir", dir, "failed_devices", openFailed)
-		case probed == 0 && bounded.Err() != nil:
-			logDenied(false)
-			log.Warn("GPU render device probe timed out; using the CPU path", "dir", dir)
 		case probed == 0:
 			logDenied(false)
 			log.Info("no GPU render device found; using the CPU path", "dir", dir)

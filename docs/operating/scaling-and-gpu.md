@@ -6,7 +6,7 @@ Optional configuration for the Helm chart (`deploy/helm/jellyscale/`) and Kustom
 
 The default install requests no GPU and requires no vendor CRDs or device plugins. Each worker probes `/dev/dri/renderD*` at start and uses GPU **decode only** for the profiles that pass a real decode test ([workers.md](../engine/workers.md)); encoding and tone-mapping stay on the CPU. With no usable device or matching driver, the worker logs one line and falls back to the CPU path automatically. A job decoded on the GPU is priced at the measured saving so admission counts what that worker really holds; a worker without a usable GPU keeps the CPU price.
 
-The server image includes `intel-media-va-driver` on `linux/amd64` only. Any Linux node with a readable `/dev/dri/renderD*` device and matching driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
+The server image includes `intel-media-va-driver` on `linux/amd64` only. Any Linux node with a `/dev/dri/renderD*` device accessible read-write by UID `1000` (render nodes are opened `O_RDWR`, so do not mount `/dev/dri` read-only) and matching driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
 
 ### Generic Kubernetes (`hostPath` `/dev/dri`, no device plugin)
 
@@ -67,7 +67,7 @@ components:
   - ../../components/gpu
 ```
 
-Device-plugin setup, driver images, and node preparation for managed Kubernetes (EKS, GKE, AKS) are not tested by this project; confirm `/dev/dri/renderD*` is present and readable by UID `1000` inside the worker pod before relying on GPU pricing.
+Device-plugin setup, driver images, and node preparation for managed Kubernetes (EKS, GKE, AKS) are not tested by this project; confirm `/dev/dri/renderD*` is present and accessible read-write by UID `1000` inside the worker pod before relying on GPU pricing.
 
 ### Verify startup logs and metrics
 
@@ -83,7 +83,7 @@ Each worker logs one clear outcome:
 - **Missing device:** `no GPU render device directory found; using the CPU path` or `no GPU render device found; using the CPU path`.
 - **Permission denied:** `GPU render device permission denied; check supplementalGroups, render group permissions, or device plugin; using the CPU path`.
 
-Confirm advertised profiles via Prometheus metric `jellyscale_worker_gpu_decode_profile{profile}` (`1` for each usable profile; `0` when absent or cooling down after a fault).
+Confirm advertised profiles via Prometheus metric `jellyscale_worker_gpu_decode_profile{profile}` (`1` for each usable profile; omitted when absent or cooling down after a fault).
 
 
 ## Add workers as viewing grows (optional)

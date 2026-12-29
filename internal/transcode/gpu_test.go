@@ -139,14 +139,25 @@ func TestGPUDiscoveryUsesAnotherNodeWhenTheFirstHasNoProfile(t *testing.T) {
 }
 
 func TestGPUDiscoveryDeadline(t *testing.T) {
-	dir, log := stubGPU(t, []string{"renderD128"})
-	setGPUConfig(t, log, map[string]string{"GPU_SHIM_HANG": "1"})
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	dir, callLog := stubGPU(t, []string{"renderD128"})
+	setGPUConfig(t, callLog, map[string]string{"GPU_SHIM_HANG": "1"})
 	done := make(chan *GPUDecode, 1)
-	go func() { done <- DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 100 * time.Millisecond}) }()
+	go func() {
+		done <- DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 100 * time.Millisecond, Log: log})
+	}()
 	select {
 	case got := <-done:
 		if got.Device != "" {
 			t.Fatalf("a timed-out probe advertised %+v", got)
+		}
+		out := buf.String()
+		if !strings.Contains(out, "GPU render device probe timed out; using the CPU path") {
+			t.Fatalf("expected timeout warning, got: %s", out)
+		}
+		if strings.Contains(out, "no usable GPU decode profile found") {
+			t.Fatalf("timed-out probe misreported as no usable profile: %s", out)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("discovery did not return at its deadline")

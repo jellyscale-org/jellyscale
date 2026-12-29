@@ -4,11 +4,12 @@
 {{- $requests := deepCopy (.Values.worker.resources.requests | default dict) -}}
 {{- $limits := deepCopy (.Values.worker.resources.limits | default dict) -}}
 {{- if and .Values.worker.gpu.enabled (not .Values.worker.gpu.hostPath.enabled) -}}
-  {{- if not .Values.worker.gpu.resourceName -}}
+  {{- $gpuResourceName := trim .Values.worker.gpu.resourceName -}}
+  {{- if not $gpuResourceName -}}
     {{- fail "worker.gpu.resourceName is required when worker.gpu.enabled is true and worker.gpu.hostPath.enabled is false" -}}
   {{- end -}}
-  {{- $_ := set $requests .Values.worker.gpu.resourceName .Values.worker.gpu.count -}}
-  {{- $_ := set $limits .Values.worker.gpu.resourceName .Values.worker.gpu.count -}}
+  {{- $_ := set $requests $gpuResourceName .Values.worker.gpu.count -}}
+  {{- $_ := set $limits $gpuResourceName .Values.worker.gpu.count -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
