@@ -159,9 +159,13 @@ func (server *Server) refuseStream(writer http.ResponseWriter, operation string,
 
 // askAgain answers a wait that will pass: the player asks again in a second.
 func (server *Server) askAgain(writer http.ResponseWriter) {
+	server.askAgainWith(writer, true)
+}
+
+func (server *Server) askAgainWith(writer http.ResponseWriter, count bool) {
 	writer.Header().Set("Retry-After", "1")
 	writer.Header().Set("Cache-Control", "private, no-store")
-	server.refuse(writer, "unavailable", "")
+	server.writeReason(writer, "unavailable", "", count)
 }
 
 func streamHeaders(header http.Header, contentType string) {

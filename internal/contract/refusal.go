@@ -28,6 +28,10 @@ func writeJSON(writer http.ResponseWriter, status int, value any) {
 // refuse takes a reason's status and action from the published fragments. An
 // operation may name another action from the published list instead.
 func (server *Server) refuse(writer http.ResponseWriter, name, action string) {
+	server.writeReason(writer, name, action, true)
+}
+
+func (server *Server) writeReason(writer http.ResponseWriter, name, action string, count bool) {
 	item, ok := server.reasons[name]
 	if !ok {
 		server.logFailure(cmp.Or(server.role, "api"), "an unexpected error at "+Location())
@@ -38,5 +42,7 @@ func (server *Server) refuse(writer http.ResponseWriter, name, action string) {
 		action = item.Action
 	}
 	writeRefusal(writer, item.Status, name, action)
-	server.logRefusal(name)
+	if count {
+		server.logRefusal(name)
+	}
 }

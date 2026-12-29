@@ -42,7 +42,7 @@ func (jobs *Jobs) OpenDerivedWebVTT(waiting, sending context.Context, titleID, c
 		return nil, err
 	}
 	job := subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index}
-	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
+	if err := awaitSubtitleJob(waiting, jobs.Pool, jobs.Hub, job, true); err != nil {
 		return nil, err
 	}
 	body, _, err = jobs.Segments.Open(sending, key, 0, "")
