@@ -374,3 +374,115 @@ func TestRequestResultsSetACallersCancellationApartFromFailures(t *testing.T) {
 		})
 	}
 }
+
+// Failed calls across all store operations (get, put, stat, list, delete) are
+// counted by bounded location, operation and cause, without leaking paths or raw
+// error text. Successes, non-put not_found and caller cancellations are excluded.
+func TestStoreFailuresAreCountedAcrossAllOperations(t *testing.T) {
+	loc := "metrics-all-failures-" + t.Name()
+	rawSecret := "/private/films/invented-feature.mkv"
+	ops := []string{"get", "put", "stat", "list", "delete"}
+	causes := []struct {
+		name  string
+		err   error
+		cause string
+	}{
+		{"bad key", errors.Join(ErrBadKey, errors.New(rawSecret)), "bad_key"},
+		{"unreachable", errors.Join(ErrUnreachable, errors.New(rawSecret)), "unreachable"},
+		{"timeout", errors.Join(ErrTimeout, context.DeadlineExceeded), "timeout"},
+		{"refused", errors.Join(ErrRefused, errors.New(rawSecret)), "refused"},
+		{"interrupted", errors.Join(ErrInterrupted, io.ErrUnexpectedEOF), "interrupted"},
+		{"changed", errors.Join(ErrChanged, errors.New(rawSecret)), "changed"},
+		{"deadline", context.DeadlineExceeded, "canceled"},
+		{"failed", errors.New(rawSecret), "failed"},
+	}
+	for _, op := range ops {
+		for _, c := range causes {
+			t.Run(op+"/"+c.name, func(t *testing.T) {
+				before := counterValue(t, storeFailures.WithLabelValues(loc, op, c.cause))
+				countRequest(loc, op, c.err)
+				if got := counterValue(t, storeFailures.WithLabelValues(loc, op, c.cause)) - before; got != 1 {
+					t.Errorf("store failures %s/%s rose by %v, want 1", op, c.cause, got)
+				}
+			})
+		}
+		// Success, non-put not_found and caller cancel never increment storeFailures.
+		beforeTotal := allStoreFailures(t, loc, op)
+		countRequest(loc, op, nil)
+		countRequest(loc, op, context.Canceled)
+		if op != "put" {
+			countRequest(loc, op, ErrNotFound)
+		}
+		if got := allStoreFailures(t, loc, op) - beforeTotal; got != 0 {
+			t.Errorf("store failures for %s rose by %v on non-failure results, want 0", op, got)
+		}
+	}
+
+	// Put ErrNotFound counts as failed in both storeFailures and storeUploadFailures.
+	beforePutFail := counterValue(t, storeFailures.WithLabelValues(loc, "put", "failed"))
+	beforeUploadFail := counterValue(t, storeUploadFailures.WithLabelValues(loc, "failed"))
+	countRequest(loc, "put", ErrNotFound)
+	if got := counterValue(t, storeFailures.WithLabelValues(loc, "put", "failed")) - beforePutFail; got != 1 {
+		t.Errorf("put ErrNotFound added %v to storeFailures, want 1", got)
+	}
+	if got := counterValue(t, storeUploadFailures.WithLabelValues(loc, "failed")) - beforeUploadFail; got != 1 {
+		t.Errorf("put ErrNotFound added %v to storeUploadFailures, want 1", got)
+	}
+
+	// Real Posix bad-key failures across stat, get, put, delete, list.
+	posixLoc := "metrics-posix-failures-" + t.Name()
+	st := NewPosix(t.TempDir())
+	st.Name = posixLoc
+	ctx := context.Background()
+	for _, tc := range []struct {
+		op   string
+		call func() error
+	}{
+		{"stat", func() error { _, err := st.Stat(ctx, "../outside"); return err }},
+		{"get", func() error { _, _, err := st.Open(ctx, "../outside", 0, ""); return err }},
+		{"put", func() error { return st.Put(ctx, "../outside", strings.NewReader("x")) }},
+		{"delete", func() error { return st.Delete(ctx, "../outside") }},
+		{"list", func() error { _, _, err := st.List(ctx, "../outside"); return err }},
+	} {
+		before := counterValue(t, storeFailures.WithLabelValues(posixLoc, tc.op, "bad_key"))
+		if err := tc.call(); !errors.Is(err, ErrBadKey) {
+			t.Fatalf("posix %s bad key returned %v, want ErrBadKey", tc.op, err)
+		}
+		if got := counterValue(t, storeFailures.WithLabelValues(posixLoc, tc.op, "bad_key")) - before; got != 1 {
+			t.Errorf("posix %s bad_key failure rose by %v, want 1", tc.op, got)
+		}
+	}
+
+	// Ensure /metrics contains jellyscale_store_failures_total and never leaks raw paths.
+	reg := prometheus.NewRegistry()
+	for _, c := range Collectors() {
+		if err := reg.Register(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range families {
+		if f.GetName() == "jellyscale_store_failures_total" {
+			found = true
+		}
+		if strings.Contains(f.String(), rawSecret) {
+			t.Errorf("metric family %s leaked raw error path %q", f.GetName(), rawSecret)
+		}
+	}
+	if !found {
+		t.Error("jellyscale_store_failures_total not exposed by Collectors()")
+	}
+}
+
+func allStoreFailures(t *testing.T, loc, op string) float64 {
+	t.Helper()
+	var total float64
+	for _, cause := range []string{"bad_key", "unreachable", "timeout", "refused", "interrupted", "changed", "canceled", "failed"} {
+		total += counterValue(t, storeFailures.WithLabelValues(loc, op, cause))
+	}
+	return total
+}

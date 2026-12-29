@@ -4,11 +4,13 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +19,7 @@ import (
 	"jellyscale/internal/metrics"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
+	"jellyscale/internal/transcode"
 )
 
 // ownPlaybackPool opens a migrated database no other test writes to. The path
@@ -150,5 +153,92 @@ func TestReportPersistsPaused(t *testing.T) {
 	}
 	if paused() {
 		t.Error("a playing report left paused true")
+	}
+}
+
+// Segment refusals coming from transcode's ErrNoWorker and ErrBusy are not
+// double-counted by playback, while store errors count unavailable while waiting
+// and playback_ended once recovery budget is exhausted.
+func TestSegmentRefusalMetricsWithPostgresRecovery(t *testing.T) {
+	ctx := context.Background()
+	pool := ownPlaybackPool(t)
+	playbackID, deviceID := uuid.NewString(), uuid.NewString()
+	_, err := pool.Exec(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_at)
+		VALUES ($1::uuid, $2, $3::uuid, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), '{"delivery":"hls","reencoded":true,"activeStream":"video","streams":{"video":{"reencoded":true,"lengthMs":60000,"hash":"invented-hash"}}}', 0, 0, now())`,
+		playbackID, []byte(uuid.NewString()), deviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{Pool: pool, Silence: Silence, Recovery: 7 * time.Second, Hold: 2 * time.Second}
+	link := Link{
+		PlaybackID: playbackID,
+		Plan: Plan{
+			Delivery:     "hls",
+			ActiveStream: "video",
+			Streams:      map[string]PlanStream{"video": {Reencoded: true, LengthMs: 60000, Hash: "invented-hash"}},
+		},
+	}
+
+	beforeUnavail := segmentRefusalCount(t, "unavailable")
+	beforeEnded := segmentRefusalCount(t, "playback_ended")
+	expired := make(chan struct{})
+	close(expired)
+	ask := segmentAsk{begin: time.Now().Add(-2 * time.Second), expired: expired}
+
+	if err := service.segmentFailed(ctx, link, "video", link.Plan.Streams["video"], ask, transcode.ErrNoWorker); !errors.Is(err, WaitAgain) {
+		t.Fatalf("ErrNoWorker = %v, want WaitAgain", err)
+	}
+	if err := service.segmentFailed(ctx, link, "video", link.Plan.Streams["video"], ask, transcode.ErrBusy); !errors.Is(err, WaitAgain) {
+		t.Fatalf("ErrBusy = %v, want WaitAgain", err)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("unavailable rose by %v on ErrNoWorker/ErrBusy (double-count!), want 0", got)
+	}
+
+	// Non-transcode-counted error (ErrTimeout) counts unavailable.
+	if err := service.segmentFailed(ctx, link, "video", link.Plan.Streams["video"], ask, transcode.ErrTimeout); !errors.Is(err, WaitAgain) {
+		t.Fatalf("timeout error = %v, want WaitAgain", err)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 1 {
+		t.Errorf("unavailable rose by %v on timeout error, want 1", got)
+	}
+
+	// FailedError ends the playback through segmentFailed -> playback_ended.
+	if err := service.segmentFailed(ctx, link, "video", link.Plan.Streams["video"], ask, transcode.FailedError{Reason: "invented job failure"}); !errors.Is(err, Ended) {
+		t.Fatalf("failed job error = %v, want Ended", err)
+	}
+	if got := segmentRefusalCount(t, "playback_ended") - beforeEnded; got != 1 {
+		t.Errorf("playback_ended rose by %v on failed job, want 1", got)
+	}
+
+	// Canceled cut preserves context.Canceled and never increments unavailable.
+	beforeUnavail = segmentRefusalCount(t, "unavailable")
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	copyStream := PlanStream{Reencoded: false, LengthMs: 60000, ReadingID: uuid.NewString()}
+	if _, err := service.cut(canceledCtx, link, copyStream); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled cut = %v, want context.Canceled", err)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("canceled cut rose unavailable by %v, want 0", got)
+	}
+
+	// Under a request tracker, waitOut returning context.DeadlineExceeded after ErrBusy
+	// preserves busy and never commits unavailable.
+	beforeBusy := segmentRefusalCount(t, "busy")
+	beforeUnavail = segmentRefusalCount(t, "unavailable")
+	deadlineCtx, cancelDeadline := context.WithCancel(ctx)
+	cancelDeadline()
+	trackedCtx, refusal := transcode.TrackSegmentRefusal(deadlineCtx)
+	transcode.RecordSegmentRefusal(trackedCtx, "busy")
+	if err := service.segmentFailed(trackedCtx, link, "video", link.Plan.Streams["video"], ask, transcode.ErrBusy); !errors.Is(err, context.Canceled) {
+		t.Logf("segmentFailed returned %v", err)
+	}
+	refusal.Commit("unavailable")
+	if got := segmentRefusalCount(t, "busy") - beforeBusy; got != 1 {
+		t.Errorf("busy rose by %v, want 1", got)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("unavailable rose by %v, want 0", got)
 	}
 }

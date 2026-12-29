@@ -1,6 +1,8 @@
 package playback
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http/httptest"
 	"regexp"
@@ -12,6 +14,7 @@ import (
 
 	"jellyscale/internal/metrics"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 func counterValue(t *testing.T, c prometheus.Counter) float64 {
@@ -81,7 +84,7 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 		noRoleConverts, workersBusy, capacityJoining, rehearsalUnconfirmed, tooSlow, storeSlow, lastFailed, noWorker,
 		noWorkerTook, jobFailed, storeKeptFailing, indexChanged, fellBehindMachines, fellBehindStore,
 		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, capRenditionNotMet, capOriginalUnmeasured, capOriginalCounting,
-		renditionUnavailable, lockWaitExpired,
+		renditionUnavailable, renditionLockedUnsustainable, lockWaitExpired,
 		requestWaitRanOut, timedOutStarting,
 		admissionCause(spec.NoWorkerWithFreeMemory), admissionCause(spec.NoWorkerWithFreeScratch),
 		admissionCause(spec.NoWorkerHasTheMemory), admissionCause(spec.NoWorkerHasTheScratch),
@@ -136,5 +139,92 @@ func TestDroppedTraceRecordsAreCounted(t *testing.T) {
 	}
 	if got := counterValue(t, traceRecords.WithLabelValues("dropped")) - before; got != 1 {
 		t.Errorf("a dropped record added %v, want 1", got)
+	}
+}
+
+func segmentRefusalCount(t *testing.T, reason string) float64 {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	for _, c := range transcode.StreamCollectors() {
+		if err := reg.Register(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() != "jellyscale_segment_requests_refused_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, lbl := range m.GetLabel() {
+				if lbl.GetName() == "reason" && lbl.GetValue() == reason {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	t.Fatalf("missing jellyscale_segment_requests_refused_total{reason=%q}", reason)
+	return 0
+}
+
+func TestSegmentRefusalsCountEveryBoundedReasonWithoutDoubleCounting(t *testing.T) {
+	service := &Service{}
+	link := Link{
+		PlaybackID: "10000000-0000-4000-8000-000000000010",
+		Plan: Plan{
+			Delivery: "hls",
+			Streams: map[string]PlanStream{
+				"video": {Reencoded: true, LengthMs: 60000},
+				"old":   {Reencoded: true, LengthMs: 60000},
+			},
+			ActiveStream: "video",
+		},
+	}
+
+	// Unknown stream -> not_offered.
+	beforeNotOffered := segmentRefusalCount(t, "not_offered")
+	if _, err := service.Segment(context.Background(), link, "missing", "0"); !errors.Is(err, NotOffered) {
+		t.Fatalf("missing stream err = %v, want NotOffered", err)
+	}
+	if got := segmentRefusalCount(t, "not_offered") - beforeNotOffered; got != 1 {
+		t.Errorf("not_offered rose by %v, want 1", got)
+	}
+
+	// Bad segment number -> not_offered.
+	if _, err := service.Segment(context.Background(), link, "video", "bad"); !errors.Is(err, NotOffered) {
+		t.Fatalf("bad segment err = %v, want NotOffered", err)
+	}
+	if got := segmentRefusalCount(t, "not_offered") - beforeNotOffered; got != 2 {
+		t.Errorf("not_offered rose by %v after bad segment, want 2", got)
+	}
+
+	// Retired stream -> stream_moved.
+	beforeMoved := segmentRefusalCount(t, "stream_moved")
+	if _, err := service.Segment(context.Background(), link, "old", "0"); !errors.Is(err, StreamMoved) {
+		t.Fatalf("retired stream err = %v, want StreamMoved", err)
+	}
+	if got := segmentRefusalCount(t, "stream_moved") - beforeMoved; got != 1 {
+		t.Errorf("stream_moved rose by %v, want 1", got)
+	}
+
+	// Transcode errors not already counted in transcode count in playback.
+	beforeUnavail := segmentRefusalCount(t, "unavailable")
+	if err := service.segmentFailed(context.Background(), link, "video", link.Plan.Streams["video"], segmentAsk{}, transcode.ErrTimeout); !errors.Is(err, WaitAgain) {
+		t.Fatalf("timeout err = %v, want WaitAgain", err)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 1 {
+		t.Errorf("unavailable rose by %v on timeout, want 1", got)
+	}
+
+	// ErrStopped is already counted by transcode and must NOT be double-counted as playback_ended.
+	beforeEnded := segmentRefusalCount(t, "playback_ended")
+	if err := service.segmentFailed(context.Background(), link, "video", link.Plan.Streams["video"], segmentAsk{}, transcode.ErrStopped); !errors.Is(err, Ended) {
+		t.Fatalf("stopped err = %v, want Ended", err)
+	}
+	if got := segmentRefusalCount(t, "playback_ended") - beforeEnded; got != 0 {
+		t.Errorf("playback_ended rose by %v on ErrStopped (double-count!), want 0", got)
 	}
 }

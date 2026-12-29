@@ -48,7 +48,7 @@ func (server *Server) sendPlaybackSubtitle(writer http.ResponseWriter, request *
 		server.askAgainWith(writer, false)
 		return
 	case err != nil:
-		server.refuseStream(writer, operation, err)
+		server.refuseStream(writer, operation, err, nil)
 		return
 	}
 	streamHeaders(writer.Header(), "text/vtt")

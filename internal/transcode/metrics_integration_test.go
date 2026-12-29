@@ -63,6 +63,8 @@ func TestAWorkerReportsItsJobWhileItRuns(t *testing.T) {
 		worker.Slots = 2
 	})
 	startedBefore := counterValue(t, jobsStarted)
+	cpuRunsBefore := counterValue(t, jobsHardware.WithLabelValues("reencode", "cpu", "cpu"))
+	vaapiRunsBefore := counterValue(t, jobsHardware.WithLabelValues("reencode", "vaapi", "cpu"))
 	interruptedBefore := endedWithResult(t, "interrupted")
 	doneBefore := endedWithResult(t, "done")
 	j := r.jobs(t)
@@ -85,11 +87,16 @@ func TestAWorkerReportsItsJobWhileItRuns(t *testing.T) {
 		t.Errorf("speed %q for a running job", speedLine.FindStringSubmatch(text)[1])
 	}
 	for series, want := range map[string]float64{
-		`jellyscale_transcode_cores`:                         2,
-		`jellyscale_transcode_cores_busy`:                    r.spec.Cost(),
-		`jellyscale_transcode_jobs_running{kind="reencode"}`: 1,
-		`jellyscale_transcode_jobs_running{kind="copy"}`:     0,
-		`jellyscale_transcode_queue_depth`:                   0,
+		`jellyscale_transcode_cores`:                                                                 2,
+		`jellyscale_transcode_cores_busy`:                                                            r.spec.Cost(),
+		`jellyscale_transcode_jobs_running{kind="reencode"}`:                                         1,
+		`jellyscale_transcode_jobs_running{kind="copy"}`:                                             0,
+		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="cpu",kind="reencode"}`:   1,
+		`jellyscale_transcode_jobs_running_by_hardware{decode="vaapi",encode="cpu",kind="reencode"}`: 0,
+		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="copy",kind="copy"}`:      0,
+		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="cpu",kind="audio"}`:      0,
+		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="copy",kind="audio"}`:     0,
+		`jellyscale_transcode_queue_depth`:                                                           0,
 	} {
 		if got := value(text, series); got != want {
 			t.Errorf("%s = %v, want %v", series, got, want)
@@ -97,6 +104,12 @@ func TestAWorkerReportsItsJobWhileItRuns(t *testing.T) {
 	}
 	if got := counterValue(t, jobsStarted); got != startedBefore+1 {
 		t.Errorf("jobs started %v, was %v", got, startedBefore)
+	}
+	if got := counterValue(t, jobsHardware.WithLabelValues("reencode", "cpu", "cpu")); got != cpuRunsBefore+1 {
+		t.Errorf("cpu hardware runs %v, was %v", got, cpuRunsBefore)
+	}
+	if got := counterValue(t, jobsHardware.WithLabelValues("reencode", "vaapi", "cpu")); got != vaapiRunsBefore {
+		t.Errorf("vaapi hardware runs %v, was %v", got, vaapiRunsBefore)
 	}
 
 	// At its lead the job stops, for as long as it takes; its speed is the
