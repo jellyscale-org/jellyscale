@@ -76,3 +76,34 @@ func TestLocationWatchChangesNoFingerprint(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoveryHintTokenSecretOnly(t *testing.T) {
+	_, err := readWith(t, append(twoLocations, "discovery.hintToken = supersecretvalue")...)
+	if err == nil || !strings.Contains(err.Error(), "discovery.hintToken") || !strings.Contains(err.Error(), "JELLYSCALE_DISCOVERY_HINT_TOKEN") {
+		t.Fatalf("discovery.hintToken in file: got %v, want secret-in-env refusal", err)
+	}
+	if strings.Contains(err.Error(), "supersecretvalue") {
+		t.Fatalf("error echoed secret value: %v", err)
+	}
+
+	t.Setenv("JELLYSCALE_DISCOVERY_HINT_TOKEN", "")
+	if tok, err := DiscoveryHintToken(); err != nil || tok != "" {
+		t.Fatalf("empty token = (%q, %v), want disabled", tok, err)
+	}
+
+	t.Setenv("JELLYSCALE_DISCOVERY_HINT_TOKEN", "too-short")
+	if _, err := DiscoveryHintToken(); err == nil || strings.Contains(err.Error(), "too-short") {
+		t.Fatalf("short token: got %v, want length refusal without echoing", err)
+	}
+
+	t.Setenv("JELLYSCALE_DISCOVERY_HINT_TOKEN", "has whitespace 0123456789abcdef0123456789abcdef")
+	if _, err := DiscoveryHintToken(); err == nil || strings.Contains(err.Error(), "has whitespace") {
+		t.Fatalf("whitespace token: got %v, want whitespace refusal without echoing", err)
+	}
+
+	valid := "0123456789abcdef0123456789abcdef"
+	t.Setenv("JELLYSCALE_DISCOVERY_HINT_TOKEN", valid)
+	if tok, err := DiscoveryHintToken(); err != nil || tok != valid {
+		t.Fatalf("valid token = (%q, %v), want %q", tok, err, valid)
+	}
+}

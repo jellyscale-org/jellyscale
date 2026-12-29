@@ -455,3 +455,73 @@ func TestWatchStatusCollectorFiltersPrunesAndSurfacesErrors(t *testing.T) {
 		t.Fatal("Gather() on closed pool returned nil error, want scrape error")
 	}
 }
+
+func TestRemoteWatchStatusDisplayAndStaleDetection(t *testing.T) {
+	ctx := context.Background()
+	pool := openWhiteboxPool(t, servertest.NewDatabase(t))
+
+	// Active remote watcher with no local worker row (scheduled scans off).
+	if err := SaveRemoteWatchStatus(ctx, pool, "remote_ok", "healthy", "", 24); err != nil {
+		t.Fatal(err)
+	}
+	// Stale remote watcher (quiet beyond DefaultWatchStatusStaleAfter).
+	if err := SaveRemoteWatchStatus(ctx, pool, "remote_quiet", "healthy", "", 15); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collection_watch_status
+		SET remote_updated_at = clock_timestamp() - interval '5 minutes'
+		WHERE location = 'remote_quiet'`); err != nil {
+		t.Fatal(err)
+	}
+	// Local worker row coexisting with a degraded remote watcher.
+	if err := SaveWatchStatus(ctx, pool, "worker-1", WatchStatus{
+		Location:       "hybrid",
+		ConfiguredMode: "auto",
+		EffectiveMode:  "scheduled-only",
+		Health:         "unsupported",
+		Reason:         "nfs mount",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRemoteWatchStatus(ctx, pool, "hybrid", "degraded", "ENOSPC on remote host", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Saving local worker status must NOT clobber remote status fields.
+	if err := SaveWatchStatus(ctx, pool, "worker-1", WatchStatus{
+		Location:       "hybrid",
+		ConfiguredMode: "auto",
+		EffectiveMode:  "scheduled-only",
+		Health:         "unsupported",
+		Reason:         "nfs mount refreshed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	locs := []DiscoveryLocation{
+		{Name: "remote_ok", Kind: "disk", Watch: "auto"},
+		{Name: "remote_quiet", Kind: "disk", Watch: "auto"},
+		{Name: "hybrid", Kind: "disk", Watch: "auto"},
+	}
+	if err := printDiscoveryStatus(ctx, pool, locs, false, time.Now(), DefaultWatchStatusStaleAfter, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"Remote watcher: healthy (24 directories watched, last heard ",
+		"Remote watcher: healthy (15 directories watched, last heard ",
+		"Remote freshness: stale (quiet since ",
+		"Action: remote watcher has gone quiet; check the remote host",
+		"Remote watcher: degraded (last heard ",
+		"Remote reason: ENOSPC on remote host",
+		"Reason: nfs mount refreshed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "no automatic discovery") {
+		t.Errorf("should not report 'no automatic discovery' when remote watcher is healthy or degraded/stale:\n%s", text)
+	}
+}

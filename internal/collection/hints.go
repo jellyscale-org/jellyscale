@@ -31,9 +31,10 @@ const (
 	// maxHintSettle bounds coalescing at first_seen_at + 30s so continuous
 	// incoming events cannot starve a folder indefinitely.
 	maxHintSettle = 30 * time.Second
-	// maxHintFolderBytes keeps scan_hints primary-key rows well below
+	// MaxHintFolderBytes keeps scan_hints primary-key rows well below
 	// Postgres's btree index entry limit (~2704 bytes).
-	maxHintFolderBytes = 2000
+	MaxHintFolderBytes = 2000
+	maxHintFolderBytes = MaxHintFolderBytes
 	// defaultMaxTargetedBatch is the largest dirty-folder batch drained in one
 	// pass before promoting to a scheduled catch-up scan (when scheduled scans
 	// are enabled).
@@ -47,6 +48,13 @@ var defaultStabilityBackoffs = []time.Duration{
 	30 * time.Second,
 }
 
+var defaultExternalRetryBackoffs = []time.Duration{
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	20 * time.Second,
+}
+
 // Hint is an untrusted, lossy signal that a folder in a location may have
 // changed. Workers always inspect authoritative storage before writing.
 type Hint struct {
@@ -54,6 +62,7 @@ type Hint struct {
 	Folder         string
 	Kind           string              // HintFolder (default when empty) or HintReconcile.
 	NeedsStability bool                // True for create-only events whose file may still be writing.
+	External       bool                // True for hints from a remote watcher (enables bounded visibility retries).
 	OpenFiles      []string            // Non-nil authoritative list of open 1-link basenames directly in Folder; nil preserves existing open flags.
 	DescendantOpen map[string][]string // Optional map of descendant raw folder -> open 1-link basenames (used when Folder lists recursively).
 }
@@ -76,6 +85,7 @@ type hintRow struct {
 	folder         string
 	kind           string
 	needsStability bool
+	external       bool
 	attempts       int
 	observed       map[string]observedFile
 	firstSeenAt    time.Time
@@ -308,12 +318,14 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 		if prev, exists := merged[key]; exists {
 			if kind == HintFolder {
 				prev.NeedsStability = prev.NeedsStability || h.NeedsStability
+				prev.External = prev.External || h.External
 			}
 			merged[key] = prev
 			continue
 		}
 		if kind == HintReconcile {
 			h.NeedsStability = false
+			h.External = false
 		}
 		h.Folder = folder
 		h.Kind = kind
@@ -331,26 +343,32 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 	folders := make([]string, len(keys))
 	kinds := make([]string, len(keys))
 	stabilities := make([]bool, len(keys))
+	externals := make([]bool, len(keys))
 	for i, key := range keys {
 		h := merged[key]
 		locations[i] = h.Location
 		folders[i] = h.Folder
 		kinds[i] = h.Kind
 		stabilities[i] = h.NeedsStability
+		externals[i] = h.External
 	}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		// Preserve needs_stability with OR so a sibling close event never clears
-		// stability checking for a still-copying file before its first
-		// observation. Keep observed so per-file pending checks also survive,
-		// cap settle_after at first_seen_at + maxHintSettle on close events,
-		// and do not reset attempts when the hint is in error backoff.
-		_, err := tx.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind, needs_stability, first_seen_at, last_seen_at, settle_after)
-			SELECT loc, fld, knd, stab, clock_timestamp(), clock_timestamp(), clock_timestamp() + make_interval(secs => $5)
-			FROM unnest($1::text[], $2::text[], $3::text[], $4::bool[]) AS incoming(loc, fld, knd, stab)
+		// Preserve needs_stability and external with OR so a sibling close
+		// event never clears stability checking or remote retry eligibility.
+		// Keep observed so per-file pending checks also survive, cap
+		// settle_after at first_seen_at + maxHintSettle on close events, and
+		// do not reset attempts when the hint is in error backoff.
+		_, err := tx.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind, needs_stability, external, first_seen_at, last_seen_at, settle_after)
+			SELECT loc, fld, knd, stab, ext, clock_timestamp(), clock_timestamp(), clock_timestamp() + make_interval(secs => $6)
+			FROM unnest($1::text[], $2::text[], $3::text[], $4::bool[], $5::bool[]) AS incoming(loc, fld, knd, stab, ext)
 			ON CONFLICT (location, folder, kind) DO UPDATE SET
 				needs_stability = CASE
 					WHEN scan_hints.kind = 'reconcile' THEN false
 					ELSE scan_hints.needs_stability OR excluded.needs_stability
+				END,
+				external = CASE
+					WHEN scan_hints.kind = 'reconcile' THEN false
+					ELSE scan_hints.external OR excluded.external
 				END,
 				attempts = CASE
 					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability AND jsonb_path_exists(scan_hints.observed, '$.*.pending ? (@ == true)') THEN 0
@@ -360,11 +378,11 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 				settle_after = CASE
 					WHEN scan_hints.kind = 'reconcile' THEN LEAST(scan_hints.settle_after, excluded.settle_after)
 					WHEN scan_hints.needs_stability AND NOT excluded.needs_stability AND jsonb_path_exists(scan_hints.observed, '$.*.pending ? (@ == true)') THEN
-						LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $6))
-					WHEN scan_hints.attempts > 0 THEN GREATEST(scan_hints.settle_after, LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $6)))
-					ELSE LEAST(GREATEST(scan_hints.settle_after, excluded.settle_after), scan_hints.first_seen_at + make_interval(secs => $6))
+						LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $7))
+					WHEN scan_hints.attempts > 0 THEN GREATEST(scan_hints.settle_after, LEAST(excluded.settle_after, scan_hints.first_seen_at + make_interval(secs => $7)))
+					ELSE LEAST(GREATEST(scan_hints.settle_after, excluded.settle_after), scan_hints.first_seen_at + make_interval(secs => $7))
 				END`,
-			locations, folders, kinds, stabilities, settleDelay.Seconds(), maxHintSettle.Seconds())
+			locations, folders, kinds, stabilities, externals, settleDelay.Seconds(), maxHintSettle.Seconds())
 		if err != nil {
 			return err
 		}
@@ -566,7 +584,7 @@ func claimDueHints(ctx context.Context, pool *pgxpool.Pool, worker string, limit
 		SET worker = $2, lease_expires_at = clock_timestamp() + make_interval(secs => $3)
 		FROM picked
 		WHERE s.location = picked.location AND s.folder = picked.folder AND s.kind = picked.kind
-		RETURNING s.location, s.folder, s.kind, s.needs_stability, s.attempts, s.observed, s.first_seen_at, s.last_seen_at`,
+		RETURNING s.location, s.folder, s.kind, s.needs_stability, s.external, s.attempts, s.observed, s.first_seen_at, s.last_seen_at`,
 		limit, worker, leaseTime.Seconds())
 	if err != nil {
 		return nil, err
@@ -575,7 +593,7 @@ func claimDueHints(ctx context.Context, pool *pgxpool.Pool, worker string, limit
 	for rows.Next() {
 		var h hintRow
 		var raw []byte
-		if err := rows.Scan(&h.location, &h.folder, &h.kind, &h.needsStability, &h.attempts, &raw, &h.firstSeenAt, &h.lastSeenAt); err != nil {
+		if err := rows.Scan(&h.location, &h.folder, &h.kind, &h.needsStability, &h.external, &h.attempts, &raw, &h.firstSeenAt, &h.lastSeenAt); err != nil {
 			return nil, err
 		}
 		if len(raw) > 0 {

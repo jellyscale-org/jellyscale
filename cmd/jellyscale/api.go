@@ -20,6 +20,7 @@ import (
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
+	"jellyscale/internal/remotehint"
 	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
 )
@@ -41,7 +42,8 @@ func runAPI(args []string) {
 	}
 	password, passwordErr := config.Password()
 	clientSecret, sealKey, secretsErr := config.IdentitySecrets()
-	if err := errors.Join(passwordErr, secretsErr); err != nil {
+	discoveryToken, discoveryErr := config.DiscoveryHintToken()
+	if err := errors.Join(passwordErr, secretsErr, discoveryErr); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
@@ -113,8 +115,22 @@ func runAPI(args []string) {
 		SealKey:      sealKey,
 		Log:          slog.Default(),
 	}
+	scanInterval, scanEnabled := cfg.EffectiveScanInterval()
+	filmNames := make([]string, 0, len(cfg.Films()))
+	for _, loc := range cfg.Films() {
+		filmNames = append(filmNames, loc.Name)
+	}
+	discoveryHints := remotehint.New(remotehint.Config{
+		Pool:           pool,
+		Token:          discoveryToken,
+		Locations:      filmNames,
+		ScanInterval:   scanInterval,
+		ScheduledScans: scanEnabled,
+		Log:            slog.Default(),
+	})
+	dependencies.OperatorDiscovery = discoveryHints
 
-	serveMetrics(context.Background(), cfg, pool, transcode.Collectors()...)
+	serveMetrics(context.Background(), cfg, pool, append(transcode.Collectors(), discoveryHints)...)
 
 	fillSortFacts(context.Background(), pool)
 	fillTrackLanguages(context.Background(), pool)

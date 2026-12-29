@@ -3,12 +3,15 @@
 package main_test
 
 import (
+	"bytes"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"jellyscale/internal/remotehint"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -78,5 +81,72 @@ func TestScanStatusCommandAndWorkerWatchMetrics(t *testing.T) {
 	)
 	if strings.Contains(body, "Lantern") || strings.Contains(body, watchedDir) || strings.Contains(body, disabledDir) {
 		t.Errorf("/metrics leaked title or file path")
+	}
+}
+
+func TestAPIRemoteDiscoveryHintsAndMetrics(t *testing.T) {
+	database := servertest.NewDatabase(t)
+	token := "0123456789abcdef0123456789abcdef0123456789abcdef"
+	env := append(servertest.Env(database.Password),
+		"JELLYSCALE_IDENTITY_CLIENT_SECRET=test-client-secret",
+		"JELLYSCALE_IDENTITY_SEAL_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"JELLYSCALE_DISCOVERY_HINT_TOKEN="+token,
+	)
+	servertest.StartServing(t, database)
+
+	lines := append(servertest.Settings(t, database, "127.0.0.1:0"),
+		"made.location = made",
+		"location.made.kind = disk", "location.made.path = "+t.TempDir(),
+		"location.films.kind = disk", "location.films.path = "+t.TempDir(),
+		"metricsListen = 127.0.0.1:0",
+	)
+	cfgPath := servertest.ConfigFile(t, lines)
+	api := servertest.Start(t, env, "api", "--config", cfgPath)
+	base := "http://" + api.Await(t, "the listening line", servertest.ListenedLine)[1]
+	api.Await(t, "api ready", regexp.MustCompile(`(?m)^Ready: jellyscale api`))
+
+	post := func(endpoint, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+remotehint.Prefix+endpoint, bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(remotehint.VersionHeader, "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+
+	if resp := post("heartbeat", `{"location":"films","health":"healthy","watchCount":19}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat status = %d, want 200", resp.StatusCode)
+	}
+	if resp := post("hints", `{"location":"films","hints":[{"folder":"Films/Remote Film (2025)"}]}`); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("hints status = %d, want 202", resp.StatusCode)
+	}
+	if contract := servertest.Get(t, base, "/api/v1/contract"); contract.Status != http.StatusOK || bytes.Contains(contract.Body, []byte("/operator/v1/discovery")) {
+		t.Fatalf("viewer contract unexpectedly changed or unavailable: status=%d", contract.Status)
+	}
+
+	out, code := servertest.Run(t, env, "scan", "status", "--config", cfgPath)
+	if code != 0 {
+		t.Fatalf("scan status exited %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "Remote watcher: healthy (19 directories watched, last heard ") {
+		t.Fatalf("scan status missing remote watcher line:\n%s", out)
+	}
+
+	metricsBody := scrapeMetrics(t, api)
+	wantMetrics(t, metricsBody,
+		`jellyscale_discovery_hint_requests_total{endpoint="heartbeat",result="accepted"} 1`,
+		`jellyscale_discovery_hint_requests_total{endpoint="hints",result="accepted"} 1`,
+		`jellyscale_discovery_hints_accepted_total{location="films"} 1`,
+	)
+	if strings.Contains(metricsBody, token) || strings.Contains(metricsBody, "Remote Film") {
+		t.Fatalf("api /metrics leaked token or folder path")
 	}
 }

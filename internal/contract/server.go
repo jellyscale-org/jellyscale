@@ -60,6 +60,9 @@ type Dependencies struct {
 	// Match reads a title's stored match state, fetches ordered provider
 	// suggestions, and serves signed suggestion posters for api.
 	Match *collection.MatchService
+	// OperatorDiscovery serves the opt-in remote watcher hint namespace
+	// outside the viewer client contract on api.
+	OperatorDiscovery http.Handler
 	// LinkLookupWait is how long a link not yet accepted by this replica waits
 	// for a lookup slot before answering too-busy (default 10s).
 	LinkLookupWait time.Duration

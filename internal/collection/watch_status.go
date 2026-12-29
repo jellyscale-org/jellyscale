@@ -34,17 +34,43 @@ var (
 
 // WatchStatus is the persisted discovery status for one films location.
 type WatchStatus struct {
-	Location           string
-	ConfiguredMode     string
-	EffectiveMode      string
-	Health             string
-	Reason             string
-	WatchCount         int
-	IsLeader           bool
-	MissedEventsAt     *time.Time
-	MissedEventsReason string
-	LastReconciledAt   *time.Time
-	UpdatedAt          time.Time
+	Location            string
+	ConfiguredMode      string
+	EffectiveMode       string
+	Health              string
+	Reason              string
+	WatchCount          int
+	IsLeader            bool
+	MissedEventsAt      *time.Time
+	MissedEventsReason  string
+	LastReconciledAt    *time.Time
+	UpdatedAt           time.Time
+	RemoteHealth        string
+	RemoteReason        string
+	RemoteWatchCount    int
+	RemoteUpdatedAt     *time.Time
+	RemoteLastCatchUpAt *time.Time
+}
+
+// DefaultRemoteCatchUpCooldown is the minimum interval between accepted remote
+// catch-up requests for the same location across all api replicas.
+const DefaultRemoteCatchUpCooldown = time.Minute
+
+// CatchUpRateLimitedError reports that a location's durable catch-up cooldown
+// has not yet elapsed.
+type CatchUpRateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+func (e *CatchUpRateLimitedError) Error() string {
+	return "remote catch-up request rate-limited for this location"
+}
+
+// CatchUpOutcome describes how RequestRemoteCatchUp handled a catch-up ask.
+type CatchUpOutcome struct {
+	Status       string // "queued", "coalesced", or "missed-events-recorded"
+	ScanQueued   bool
+	MissedEvents bool
 }
 
 // DiscoveryLocation describes one declared films location from configuration
@@ -146,11 +172,138 @@ func recordLocationReconciledTx(ctx context.Context, tx pgx.Tx, scanID int64, an
 	return err
 }
 
+// SaveRemoteWatchStatus upserts a remote watcher's heartbeat for one films
+// location without touching local worker status, missed-event markers, or last
+// reconciliation timestamps.
+func SaveRemoteWatchStatus(ctx context.Context, pool *pgxpool.Pool, location, health, reason string, watchCount int) error {
+	if pool == nil || location == "" {
+		return nil
+	}
+	_, err := pool.Exec(ctx, `INSERT INTO collection_watch_status (
+			location, configured_mode, effective_mode, health,
+			remote_health, remote_reason, remote_watch_count, remote_updated_at, updated_at
+		) VALUES ($1, '', 'none', 'standby', $2, $3, $4, clock_timestamp(), clock_timestamp())
+		ON CONFLICT (location) DO UPDATE SET
+			remote_health = excluded.remote_health,
+			remote_reason = excluded.remote_reason,
+			remote_watch_count = excluded.remote_watch_count,
+			remote_updated_at = clock_timestamp()`,
+		location, health, reason, watchCount)
+	return err
+}
+
+// RequestRemoteCatchUp handles a catch-up request from a remote watcher with a
+// durable per-location cooldown shared across api replicas. When scheduled
+// scans are enabled, repeats coalesce into at most one waiting scan (or a
+// reconcile hint when a scan is running or recently finished). When scheduled
+// scans are disabled, it queues no scan and records missed-events status.
+func RequestRemoteCatchUp(ctx context.Context, pool *pgxpool.Pool, location, reason string, scanInterval time.Duration, scheduledScans bool, cooldown time.Duration) (CatchUpOutcome, error) {
+	if cooldown <= 0 {
+		cooldown = DefaultRemoteCatchUpCooldown
+	}
+	if reason == "" {
+		reason = "remote watcher requested catch-up"
+	}
+	var outcome CatchUpOutcome
+	var notifyPayload string
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", scheduledScanLock); err != nil {
+			return err
+		}
+		var reserved time.Time
+		err := tx.QueryRow(ctx, `INSERT INTO collection_watch_status (
+				location, configured_mode, effective_mode, health, remote_last_catch_up_at, updated_at
+			) VALUES ($1, '', 'none', 'standby', clock_timestamp(), clock_timestamp())
+			ON CONFLICT (location) DO UPDATE SET
+				remote_last_catch_up_at = clock_timestamp()
+			WHERE collection_watch_status.remote_last_catch_up_at IS NULL
+				OR collection_watch_status.remote_last_catch_up_at <= clock_timestamp() - make_interval(secs => $2)
+			RETURNING remote_last_catch_up_at`,
+			location, cooldown.Seconds()).Scan(&reserved)
+		if err == pgx.ErrNoRows {
+			var now time.Time
+			var last time.Time
+			if qErr := tx.QueryRow(ctx, `SELECT clock_timestamp(), remote_last_catch_up_at
+				FROM collection_watch_status WHERE location = $1`, location).Scan(&now, &last); qErr != nil {
+				return qErr
+			}
+			wait := cooldown - now.Sub(last)
+			if wait < time.Second {
+				wait = time.Second
+			}
+			return &CatchUpRateLimitedError{RetryAfter: wait}
+		}
+		if err != nil {
+			return err
+		}
+		if !scheduledScans {
+			if _, err := tx.Exec(ctx, `UPDATE collection_watch_status
+				SET missed_events_at = clock_timestamp(),
+					missed_events_reason = $2,
+					updated_at = clock_timestamp()
+				WHERE location = $1`, location, reason); err != nil {
+				return err
+			}
+			outcome = CatchUpOutcome{Status: "missed-events-recorded", MissedEvents: true}
+			return nil
+		}
+		var active bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scans WHERE state IN ('waiting', 'running'))").Scan(&active); err != nil {
+			return err
+		}
+		pace := reconcileMinInterval
+		if scanInterval > 0 && scanInterval < pace {
+			pace = scanInterval
+		}
+		var tooSoon bool
+		if !active {
+			var now time.Time
+			var last *time.Time
+			if err := tx.QueryRow(ctx, `SELECT clock_timestamp(),
+				(SELECT max(COALESCE(ended_at, started_at, requested_at)) FROM scans WHERE state IN ('finished', 'stopped'))`).
+				Scan(&now, &last); err != nil {
+				return err
+			}
+			tooSoon = last != nil && now.Sub(*last) < pace
+		}
+		if !active && !tooSoon {
+			tag, err := tx.Exec(ctx, `INSERT INTO scans (trigger) VALUES ($1)
+				ON CONFLICT (state) WHERE state = 'waiting' DO NOTHING`, onSchedule)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() > 0 {
+				outcome = CatchUpOutcome{Status: "queued", ScanQueued: true}
+				notifyPayload = ScanNotify
+				return nil
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind, needs_stability, external, first_seen_at, last_seen_at, settle_after)
+			VALUES ($1, '', 'reconcile', false, false, clock_timestamp(), clock_timestamp(), clock_timestamp())
+			ON CONFLICT (location, folder, kind) DO UPDATE SET
+				last_seen_at = GREATEST(scan_hints.last_seen_at, excluded.last_seen_at),
+				settle_after = LEAST(scan_hints.settle_after, excluded.settle_after)`, location); err != nil {
+			return err
+		}
+		outcome = CatchUpOutcome{Status: "coalesced", ScanQueued: false}
+		notifyPayload = HintNotify
+		return nil
+	})
+	if err != nil {
+		return CatchUpOutcome{}, err
+	}
+	if notifyPayload != "" {
+		Notify(ctx, pool, notifyPayload)
+	}
+	return outcome, nil
+}
+
 // ListWatchStatus returns all persisted per-location discovery status rows
 // ordered by location name.
 func ListWatchStatus(ctx context.Context, pool *pgxpool.Pool) ([]WatchStatus, error) {
 	rows, err := pool.Query(ctx, `SELECT location, configured_mode, effective_mode, health, reason, watch_count,
-			is_leader, missed_events_at, missed_events_reason, last_reconciled_at, updated_at
+			is_leader, missed_events_at, missed_events_reason, last_reconciled_at, updated_at,
+			COALESCE(remote_health, ''), remote_reason, remote_watch_count, remote_updated_at, remote_last_catch_up_at
 		FROM collection_watch_status
 		ORDER BY location`)
 	if err != nil {
@@ -163,6 +316,7 @@ func ListWatchStatus(ctx context.Context, pool *pgxpool.Pool) ([]WatchStatus, er
 		if err := rows.Scan(
 			&s.Location, &s.ConfiguredMode, &s.EffectiveMode, &s.Health, &s.Reason, &s.WatchCount,
 			&s.IsLeader, &s.MissedEventsAt, &s.MissedEventsReason, &s.LastReconciledAt, &s.UpdatedAt,
+			&s.RemoteHealth, &s.RemoteReason, &s.RemoteWatchCount, &s.RemoteUpdatedAt, &s.RemoteLastCatchUpAt,
 		); err != nil {
 			return nil, err
 		}
@@ -257,7 +411,8 @@ func printDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []D
 	var buf bytes.Buffer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT location, configured_mode, effective_mode, health, reason, watch_count,
-				is_leader, missed_events_at, missed_events_reason, last_reconciled_at, updated_at
+				is_leader, missed_events_at, missed_events_reason, last_reconciled_at, updated_at,
+				COALESCE(remote_health, ''), remote_reason, remote_watch_count, remote_updated_at, remote_last_catch_up_at
 			FROM collection_watch_status
 			ORDER BY location`)
 		if err != nil {
@@ -269,6 +424,7 @@ func printDiscoveryStatus(ctx context.Context, pool *pgxpool.Pool, locations []D
 			if err := rows.Scan(
 				&s.Location, &s.ConfiguredMode, &s.EffectiveMode, &s.Health, &s.Reason, &s.WatchCount,
 				&s.IsLeader, &s.MissedEventsAt, &s.MissedEventsReason, &s.LastReconciledAt, &s.UpdatedAt,
+				&s.RemoteHealth, &s.RemoteReason, &s.RemoteWatchCount, &s.RemoteUpdatedAt, &s.RemoteLastCatchUpAt,
 			); err != nil {
 				rows.Close()
 				return err
@@ -347,6 +503,23 @@ func formatDiscoveryLocation(out io.Writer, loc DiscoveryLocation, s WatchStatus
 	if hasWorkerRow && staleAfter > 0 && (s.Health == "healthy" || s.Health == "partial" || s.Health == "degraded") && !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > staleAfter {
 		fmt.Fprintf(out, "  Status freshness: stale (last reported %s; worker may have stopped unexpectedly)\n", s.UpdatedAt.UTC().Format(time.RFC3339))
 	}
+	hasRemote := s.RemoteUpdatedAt != nil && s.RemoteHealth != ""
+	remoteStale := hasRemote && staleAfter > 0 && now.Sub(*s.RemoteUpdatedAt) > staleAfter
+	hasFreshRemote := hasRemote && !remoteStale && (s.RemoteHealth == "healthy" || s.RemoteHealth == "partial")
+	if hasRemote {
+		lastHeard := s.RemoteUpdatedAt.UTC().Format(time.RFC3339)
+		if (s.RemoteHealth == "healthy" || s.RemoteHealth == "partial") && s.RemoteWatchCount > 0 {
+			fmt.Fprintf(out, "  Remote watcher: %s (%d directories watched, last heard %s)\n", s.RemoteHealth, s.RemoteWatchCount, lastHeard)
+		} else {
+			fmt.Fprintf(out, "  Remote watcher: %s (last heard %s)\n", s.RemoteHealth, lastHeard)
+		}
+		if s.RemoteReason != "" {
+			fmt.Fprintf(out, "  Remote reason: %s\n", s.RemoteReason)
+		}
+		if remoteStale {
+			fmt.Fprintf(out, "  Remote freshness: stale (quiet since %s; remote watcher may have stopped)\n", lastHeard)
+		}
+	}
 	if s.MissedEventsAt != nil {
 		when := s.MissedEventsAt.UTC().Format(time.RFC3339)
 		why := s.MissedEventsReason
@@ -376,7 +549,11 @@ func formatDiscoveryLocation(out io.Writer, loc DiscoveryLocation, s WatchStatus
 		} else {
 			fmt.Fprintln(out, "  Action: fix the skipped subdirectory or nested mount so watching covers the whole location; scheduled scans are off, so run jellyscale scan request --config <file> to pick up changes there.")
 		}
-	case s.EffectiveMode == "none" && s.MissedEventsAt == nil:
+	case remoteStale && !scheduledScans && s.MissedEventsAt == nil:
+		fmt.Fprintln(out, "  Action: remote watcher has gone quiet; check the remote host or run jellyscale scan request --config <file> to discover missed files.")
+	case hasRemote && !remoteStale && s.RemoteHealth == "degraded" && !scheduledScans && s.MissedEventsAt == nil:
+		fmt.Fprintln(out, "  Action: check the remote watcher reason above; scheduled scans are off, so run jellyscale scan request --config <file> once resolved.")
+	case s.EffectiveMode == "none" && s.MissedEventsAt == nil && !hasFreshRemote:
 		fmt.Fprintln(out, "  Action: no automatic discovery; run jellyscale scan request --config <file> to discover new files.")
 	}
 	if s.LastReconciledAt != nil {

@@ -10,10 +10,26 @@ import (
 	"strings"
 )
 
+// OperatorDiscoveryPrefix is the internal operator-only namespace on api for
+// remote watcher hints, catch-up requests, and heartbeats. It is intentionally
+// excluded from the published viewer client contract.
+const OperatorDiscoveryPrefix = "/api/operator/v1/discovery/"
+
 // ServeHTTP routes only paths and methods the joined contract declares. A
 // caller the contract does not name is never served without a sign-in.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	markConnPhase(request.Context(), phaseUnverified)
+	if server.deps != nil && server.deps.OperatorDiscovery != nil && strings.HasPrefix(request.URL.Path, OperatorDiscoveryPrefix) {
+		writer.Header().Set("Cache-Control", "no-store")
+		if !server.ready.Load() {
+			server.refuse(writer, "unavailable", "")
+			return
+		}
+		server.guard("operatorDiscovery", writer, func(answer http.ResponseWriter) {
+			server.deps.OperatorDiscovery.ServeHTTP(answer, request)
+		})
+		return
+	}
 	cleaned := path.Clean(request.URL.Path)
 	matched, params, ok := server.matchRoute(request.Method, cleaned)
 	if ok && uncachedOperation(matched.operation) {

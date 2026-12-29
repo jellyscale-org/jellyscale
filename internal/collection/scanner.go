@@ -49,6 +49,11 @@ type Scanner struct {
 	// are still changing or failing transiently. Empty uses
 	// defaultStabilityBackoffs (5s, 10s, 30s).
 	StabilityBackoffs []time.Duration
+	// ExternalRetryBackoffs controls bounded backoff retries when an external
+	// (remote watcher) hint inspects a folder that is not yet visible or has no
+	// visible changes yet due to SMB/NFS directory or attribute caching. Empty
+	// uses defaultExternalRetryBackoffs (2s, 5s, 10s, 20s).
+	ExternalRetryBackoffs []time.Duration
 	// MaxTargetedBatch caps how many dirty folders are drained in one pass and
 	// sets the threshold above which scheduled scans promote to a catch-up scan.
 	// Zero uses defaultMaxTargetedBatch (100).
