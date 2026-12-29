@@ -63,6 +63,15 @@ func hlsStreamMoveDevice(codecs ...map[string]any) map[string]any {
 
 func seedWholePrepared(t *testing.T, deploy *rig, hash string, s spec.Spec, segments int) {
 	t.Helper()
+	dir := filepath.Join(deploy.madePath(), "segments", hash)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"init.mp4", "0.mp4"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("prepared"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT DO NOTHING`, hash)
 	deploy.sql(`INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 		VALUES ($1, $2, 0, $3, $3, now(), now())

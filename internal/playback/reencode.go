@@ -577,7 +577,13 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 		return option, nil
 	}
 	option.preparedHash = rendition.Hash()
-	whole, err := transcode.PreparedWhole(ctx, service.Pool, rendition.Hash())
+	var whole bool
+	var err error
+	if isDryRun(ctx) || service.Making == nil || service.Making.Segments == nil {
+		whole, err = transcode.PreparedWhole(ctx, service.Pool, rendition.Hash())
+	} else {
+		whole, err = service.Making.CheckPrepared(ctx, rendition.Hash())
+	}
 	if err != nil {
 		return option, err
 	}

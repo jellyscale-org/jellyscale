@@ -132,6 +132,7 @@ func runAPI(args []string) {
 		}
 		made = opened
 		madeLocation = cfg.Made
+		playbacks.Making.Segments = made
 		break
 	}
 	dependencies.Match = &collection.MatchService{

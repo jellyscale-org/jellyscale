@@ -145,13 +145,13 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 			}
 		}
 	}
-	found, err := service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+	found, activeStream, err := service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
 	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.isSeparateAudio() && stream.Spec.AudioOnly; attempts++ {
 		stopped, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name)
 		if stopErr != nil || !stopped {
 			break
 		}
-		found, err = service.made(reading, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+		found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
 	}
 	var failed transcode.FailedError
 	if errors.As(err, &failed) && !cut.fellBack && stream.Fallback != nil {
@@ -160,7 +160,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 			if !link.FallbackRecorded {
 				service.recordFallback(ctx, link, stream)
 			}
-			found, err = service.made(reading, stream, true, viewer, n, start)
+			found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, true, viewer, n, start)
 		}
 	}
 	if err == nil && held.Stop() {
@@ -178,7 +178,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return nil, service.segmentFailed(ctx, link, name, stream, ask, err)
+	return nil, service.segmentFailed(ctx, link, name, activeStream, ask, err)
 }
 
 // made is segment n of the stream (-1 its init). Once its index proved wrong,
@@ -186,22 +186,59 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 // not; each media segment leads with its own init, which a player takes as a
 // new one, so either follows the other.
 func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, error) {
+	seg, _, err := service.madeStream(ctx, ctx, "", "", stream, fellBack, viewer, n, start)
+	return seg, err
+}
+
+// madeStream is made, returning the stream actually served (which differs when
+// a lost prepared rendition pins itself to its live equivalent).
+func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, error) {
 	// The segment asked for is what bounds how far ahead its job runs.
 	if !fellBack {
 		_, generation, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
 		if err != nil {
-			return nil, err
+			return nil, stream, err
+		}
+		switchedGen := false
+		if stream.Spec.Prepared {
+			stored, sErr := service.Making.Stored(ctx, stream.Hash, generation, n)
+			if sErr == nil {
+				if stream.Reencoded && !stream.Spec.AudioOnly {
+					service.keepAhead(ctx, stream, generation, viewer, n)
+				}
+				return stored, stream, nil
+			}
+			if !errors.Is(sErr, store.ErrNotFound) {
+				return nil, stream, sErr
+			}
+			if nextGen, reset := service.Making.ConfirmAndResetLostPrepared(ctx, stream.Hash, generation, n); reset {
+				generation = nextGen
+				switchedGen = true
+			}
+			if service.Pool != nil {
+				if whole, wErr := transcode.PreparedWhole(ctx, service.Pool, stream.Hash); wErr == nil && !whole {
+					if liveSeg, liveStream, ok, lErr := service.preparedLiveFallback(dbCtx, ctx, playbackID, streamName, stream, viewer, n, start); ok {
+						return liveSeg, liveStream, lErr
+					}
+				}
+			}
 		}
 		found, err := service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
-		if err == nil && stream.Reencoded && !stream.Spec.AudioOnly {
+		if err != nil {
+			return nil, stream, err
+		}
+		if stream.Reencoded && !stream.Spec.AudioOnly {
 			service.keepAhead(ctx, stream, generation, viewer, n)
 		}
-		return found, err
+		if stream.PreparedFallback || switchedGen {
+			found, err = service.withInit(ctx, found, stream.Hash, generation, n)
+		}
+		return found, stream, err
 	}
 	fallback := stream.Fallback
 	first, generation, err := service.Making.WatchFirst(ctx, viewer, fallback.Hash, n)
 	if err != nil {
-		return nil, err
+		return nil, stream, err
 	}
 	if first {
 		transcode.CountFallback()
@@ -210,20 +247,87 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 	// The copy's pieces are watched too, as they are sent: no removal takes them meanwhile.
 	_, copied, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
 	if err != nil {
-		return nil, err
+		return nil, stream, err
 	}
 	stored, err := service.Making.Stored(ctx, stream.Hash, copied, n)
 	if err == nil {
-		return service.withInit(ctx, stored, stream.Hash, copied, n)
+		seg, err := service.withInit(ctx, stored, stream.Hash, copied, n)
+		return seg, stream, err
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return nil, err
+		return nil, stream, err
 	}
 	encoded, err := service.Making.PlanSegment(ctx, fallback.Spec, fallback.Hash, generation, stream.OutputVersion, viewer, n, start)
 	if err != nil {
-		return nil, err
+		return nil, stream, err
 	}
-	return service.withInit(ctx, encoded, fallback.Hash, generation, n)
+	seg, err := service.withInit(ctx, encoded, fallback.Hash, generation, n)
+	return seg, stream, err
+}
+
+// preparedLiveFallback pins and serves the live equivalent (Prepared = false)
+// under its own hash when a prepared rendition's stored segments are missing
+// and no worker can hold the slower prepared preset as a viewer job. Pinning
+// plan.streams[streamName] keeps fallBehind, whyFailed, and future segment
+// requests on the live hash (never mixing raw prepared fragments after a live
+// init). It never writes live-preset bytes under the prepared hash, and
+// prepends the live stream's init segment so decoders switch cleanly.
+func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, bool, error) {
+	live := stream.Spec
+	live.Prepared = false
+	adm, err := service.Making.LookAt(ctx, stream.Spec, start, viewer.UserID, viewer.DeviceID)
+	if err != nil {
+		return nil, stream, false, nil
+	}
+	slow := adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal
+	memShort := !adm.Joining && adm.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(stream.Spec, live)
+	if !slow && !memShort {
+		return nil, stream, false, nil
+	}
+	liveHash := live.Hash()
+	liveStream := stream
+	liveStream.Spec, liveStream.Hash, liveStream.PreparedFallback = live, liveHash, true
+	service.pinPreparedLiveFallback(dbCtx, playbackID, streamName, liveStream)
+	first, liveGen, err := service.Making.WatchFirst(ctx, viewer, liveHash, n)
+	if err != nil {
+		return nil, liveStream, true, err
+	}
+	if first {
+		slog.Info("a prepared rendition's segments are missing and no worker holds its viewer job; serving the live conversion",
+			"prepared_spec", stream.Hash, "live_spec", liveHash, "playback", viewer.PlaySessionID, "reason", adm.Reason)
+	}
+	encoded, err := service.Making.PlanSegment(ctx, live, liveHash, liveGen, stream.OutputVersion, viewer, n, start)
+	if err != nil {
+		return nil, liveStream, true, err
+	}
+	if stream.Reencoded && !stream.Spec.AudioOnly {
+		service.keepAhead(ctx, liveStream, liveGen, viewer, n)
+	}
+	seg, err := service.withInit(ctx, encoded, liveHash, liveGen, n)
+	return seg, liveStream, true, err
+}
+
+// pinPreparedLiveFallback atomically replaces plan.streams[streamName] with
+// liveStream while it is still pinned to a prepared spec so subsequent segment
+// requests, fallBehind, and whyFailed all follow the active live hash.
+func (service *Service) pinPreparedLiveFallback(ctx context.Context, playbackID, streamName string, liveStream PlanStream) {
+	if service.Pool == nil || playbackID == "" || streamName == "" {
+		return
+	}
+	raw, err := json.Marshal(liveStream)
+	if err != nil {
+		slog.Warn("encoding live fallback plan stream failed", "playback", playbackID, "stream", streamName, "error", err)
+		return
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	if _, err := service.Pool.Exec(dbCtx, `UPDATE playbacks
+		SET plan = jsonb_set(plan, ARRAY['streams', $2], $3::jsonb)
+		WHERE id = $1::uuid AND ended_at IS NULL
+			AND COALESCE((plan->'streams'->$2->'spec'->>'Prepared')::boolean, false)`,
+		playbackID, streamName, raw); err != nil {
+		slog.Warn("pinning prepared playback to live fallback failed", "playback", playbackID, "stream", streamName, "live_spec", liveStream.Hash, "error", err)
+	}
 }
 
 // keepAheadWait bounds a keep-ahead, which has no request to bound it.

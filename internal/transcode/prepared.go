@@ -16,6 +16,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 // A prepared rendition is a 1080p SDR or up-to-4K 10-bit HDR re-encode made ahead of any viewer for a films location
@@ -31,6 +32,9 @@ const (
 	preparedAttempts = 3
 	// preparedAudioBitrate is the stereo AAC a re-encode converts sound to (playback's convertedAudioBitrate).
 	preparedAudioBitrate = 192_000
+	// preparedStatTimeout bounds Play's store existence checks well below databaseWait
+	// so a stalled store fails open without exhausting the request's DB context.
+	preparedStatTimeout = time.Second
 )
 
 // PreparedSpec is the rendition a version's copy is prepared as for its default sound: its picture fitted into
@@ -215,6 +219,184 @@ func PreparedWhole(ctx context.Context, q interface {
 	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
 		AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+`)`, hash).Scan(&whole)
 	return whole, err
+}
+
+// resetLostPrepared moves a ready (or, when allowPartial is set, an
+// in_progress row with made > 0) prepared rendition whose stored objects in
+// expectedGen are confirmed missing out of ready and onto the next generation,
+// clearing finished-job coverage so the preparer makes it again without
+// manual database edits. It keeps kept_at intact and leaves evicted_at NULL so
+// both bulk (1080p) and demand-driven (4k-hdr) renditions are picked up on the
+// next prepare pass. When listBegan is non-zero, a ready row with
+// ready_at >= listBegan is never touched (it completed after the listing began).
+// It returns false without modifying anything if the generation already moved
+// on, the row is no longer eligible or is a gone file version
+// (kept_at = '-infinity'), or a job for the spec is live.
+func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, expectedGen int, hasObjects bool, listBegan time.Time, allowPartial bool) (newGen int, reset bool, err error) {
+	var began *time.Time
+	if !listBegan.IsZero() {
+		t := listBegan
+		began = &t
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
+			return err
+		}
+		var gen int
+		if err := tx.QueryRow(ctx, "SELECT "+currentGeneration("$1"), hash).Scan(&gen); err != nil {
+			return err
+		}
+		if gen != expectedGen {
+			return nil
+		}
+		var eligible bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions
+				WHERE spec_hash = $1 AND generation = $2
+					AND evicted_at IS NULL AND kept_at > '-infinity'
+					AND ((ready_at IS NOT NULL AND ($3::timestamptz IS NULL OR ready_at < $3))
+						OR ($4 AND ready_at IS NULL AND made > 0)))
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs
+				WHERE spec_hash = $1 AND state IN ('queued', 'running'))`,
+			hash, expectedGen, began, allowPartial).Scan(&eligible); err != nil || !eligible {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+			ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1,
+				slow_workers = '{}', slow_cause = '', slow_at = NULL
+			RETURNING generation`, hash).Scan(&newGen); err != nil {
+			return err
+		}
+		if hasObjects {
+			if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions (spec_hash, generation) VALUES ($1, $2) ON CONFLICT DO NOTHING", hash, expectedGen); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
+			WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, hash); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE prepared_renditions
+			SET generation = $2, made = 0, ready_at = NULL, evicted_at = NULL, attempts = 0, error = NULL
+			WHERE spec_hash = $1 AND generation = $3 AND evicted_at IS NULL AND kept_at > '-infinity'`,
+			hash, newGen, expectedGen); err != nil {
+			return err
+		}
+		reset = true
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return newGen, reset, nil
+}
+
+// CheckPrepared checks in a single query whether a prepared rendition is ready
+// in its current generation, and when Segments is wired verifies its init and
+// first segment concurrently under a tight timeout. Only confirmed
+// store.ErrNotFound (or a zero-byte object) clears the stale ready row and
+// returns false so Play falls back to live/on-demand playback and the preparer
+// can remake it. Any transient store error or timeout fails open, leaving the
+// healthy ready row untouched and returning true.
+func (j *Jobs) CheckPrepared(ctx context.Context, hash string) (bool, error) {
+	if j == nil || j.Pool == nil {
+		return false, nil
+	}
+	var gen int
+	err := j.Pool.QueryRow(ctx, `SELECT generation FROM prepared_renditions
+		WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND kept_at > '-infinity'
+			AND generation = `+currentGeneration("$1"), hash).Scan(&gen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if j.Segments == nil {
+		return true, nil
+	}
+	statCtx, cancel := context.WithTimeout(ctx, preparedStatTimeout)
+	defer cancel()
+	type statResult struct {
+		key     string
+		missing bool
+		err     error
+	}
+	results := make(chan statResult, 2)
+	for _, n := range []int{-1, 0} {
+		key := pieceKey(hash, gen, n)
+		go func() {
+			obj, statErr := j.Segments.Stat(statCtx, key)
+			if statErr == nil && obj.Size == 0 {
+				results <- statResult{key: key, missing: true}
+				return
+			}
+			results <- statResult{key: key, missing: errors.Is(statErr, store.ErrNotFound), err: statErr}
+		}()
+	}
+	var missingKey, transientKey string
+	var transientErr error
+	for range 2 {
+		res := <-results
+		if res.missing && missingKey == "" {
+			missingKey = res.key
+		} else if res.err != nil && !res.missing && transientErr == nil {
+			transientErr, transientKey = res.err, res.key
+		}
+	}
+	if missingKey == "" {
+		if transientErr != nil {
+			j.log().Warn("checking a ready prepared rendition in the store failed; leaving it as ready",
+				"spec", hash, "generation", gen, "key", transientKey, "error", transientErr)
+		}
+		return true, nil
+	}
+	if nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, gen, true, time.Time{}, false); resetErr != nil {
+		j.log().Warn("clearing a ready prepared rendition with missing segments failed",
+			"spec", hash, "generation", gen, "missing_key", missingKey, "error", resetErr)
+	} else if reset {
+		j.log().Warn("a ready prepared rendition is missing stored segments; clearing it so it can be made again",
+			"spec", hash, "generation", gen, "next_generation", nextGen, "missing_key", missingKey)
+	}
+	return false, nil
+}
+
+// ConfirmAndResetLostPrepared checks, when a segment request hits
+// store.ErrNotFound for a prepared spec, whether the spec is still marked ready
+// in generation and Stat confirms the object is truly missing (not a transient
+// read error). When confirmed, it clears the ready row and returns the new
+// generation.
+func (j *Jobs) ConfirmAndResetLostPrepared(ctx context.Context, hash string, generation, n int) (int, bool) {
+	if j == nil || j.Segments == nil {
+		return 0, false
+	}
+	var ready bool
+	err := j.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions
+		WHERE spec_hash = $1 AND generation = $2 AND ready_at IS NOT NULL
+			AND evicted_at IS NULL AND kept_at > '-infinity'
+			AND generation = `+currentGeneration("$1")+`)`, hash, generation).Scan(&ready)
+	if err != nil || !ready {
+		return 0, false
+	}
+	key := pieceKey(hash, generation, n)
+	obj, err := j.Segments.Stat(ctx, key)
+	if err == nil && obj.Size > 0 {
+		return 0, false
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return 0, false
+	}
+	nextGen, reset, resetErr := resetLostPrepared(ctx, j.Pool, hash, generation, true, time.Time{}, false)
+	if resetErr != nil {
+		j.log().Warn("clearing a ready prepared rendition with a missing segment failed",
+			"spec", hash, "generation", generation, "missing_key", key, "error", resetErr)
+		return 0, false
+	}
+	if reset {
+		j.log().Warn("a ready prepared rendition is missing a stored segment; clearing it so it can be made again",
+			"spec", hash, "generation", generation, "next_generation", nextGen, "missing_key", key)
+		return nextGen, true
+	}
+	return 0, false
 }
 
 // preparedCeiling is the conservative size a rendition may occupy: its declared bitrate over its whole length.
