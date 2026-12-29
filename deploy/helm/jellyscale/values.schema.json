@@ -92,6 +92,18 @@
           "maximum": 65535
         },
         "annotations": { "type": "boolean" },
+        "podMonitor": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "labels": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "interval": { "type": "string" },
+            "scrapeTimeout": { "type": "string" }
+          }
+        },
         "networkPolicy": {
           "type": "object",
           "properties": {

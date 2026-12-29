@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: jellyscale
+  labels:
+    app.kubernetes.io/name: jellyscale
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jellyscale
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - api
+          - stream
+          - worker
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
