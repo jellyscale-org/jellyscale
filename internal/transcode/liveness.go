@@ -533,6 +533,7 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 			if err == nil {
 				seen = time.Now()
 				next(evRegistered)
+				w.markRegistered()
 				if live == nil { // The lock ended before the row was in.
 					next(evLockEnded)
 				}

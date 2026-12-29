@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,10 +72,16 @@ func TestWorkerGracefulShutdownRemovesRowAndStopsMetrics(t *testing.T) {
 	api, _ := servertest.StartServing(t, db)
 	api.Kill()
 
-	process := servertest.Start(t, servertest.Env(db.Password), "worker", "--config", servertest.ConfigFile(t, workerSettings(t, db)))
+	tmpDir := t.TempDir()
+	readyFile := filepath.Join(tmpDir, "jellyscale-worker-ready")
+	env := append(servertest.Env(db.Password), "TMPDIR="+tmpDir)
+	process := servertest.Start(t, env, "worker", "--config", servertest.ConfigFile(t, workerSettings(t, db)))
 	metricsAddr := process.Await(t, "the metrics listening line", metricsLine)[1]
 	process.Await(t, "the ready line", servertest.Text("Ready: jellyscale worker."))
 
+	if _, err := os.Stat(readyFile); err != nil {
+		t.Fatalf("readiness marker %s missing once worker reported ready: %v", readyFile, err)
+	}
 	if res := servertest.Get(t, "http://"+metricsAddr, "/metrics"); res.Status != http.StatusOK || !strings.Contains(string(res.Body), "jellyscale_worker_draining 0") {
 		t.Fatalf("GET /metrics while ready: status=%d body missing jellyscale_worker_draining 0", res.Status)
 	}
@@ -81,6 +89,9 @@ func TestWorkerGracefulShutdownRemovesRowAndStopsMetrics(t *testing.T) {
 	process.Terminate()
 	if code := process.ExitCode(t); code != 0 {
 		t.Fatalf("worker exited %d on SIGTERM, want 0:\n%s", code, process.Out().String())
+	}
+	if _, err := os.Stat(readyFile); !os.IsNotExist(err) {
+		t.Fatalf("readiness marker %s still exists after worker exited: %v", readyFile, err)
 	}
 	assertMetricsStopped(t, metricsAddr)
 

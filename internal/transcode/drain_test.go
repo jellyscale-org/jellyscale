@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestBeginDrainCancelsPrepareAndWaitsForLiveJob(t *testing.T) {
+func TestBeginDrainCancelsPrepareAndWaitsForAllJobs(t *testing.T) {
 	w := &Worker{ID: "w1", MemoryBudget: 1 << 30, ScratchBudget: 1 << 30}
 	w.setID()
 
@@ -41,26 +41,57 @@ func TestBeginDrainCancelsPrepareAndWaitsForLiveJob(t *testing.T) {
 		t.Fatalf("live job was cancelled immediately on BeginDrain: %v", context.Cause(liveCtx))
 	}
 
-	// WaitDrain must stay blocked while the live job is still tracked.
+	// WaitDrain must stay blocked while any job is still tracked.
 	waitDone := make(chan struct{})
 	go func() {
 		w.WaitDrain(context.Background())
 		close(waitDone)
 	}()
-	// Prepare job exits first; WaitDrain must still wait for the live job.
-	w.untrack(1)
-	select {
-	case <-waitDone:
-		t.Fatal("WaitDrain returned while live job 2 was still running")
-	case <-time.After(30 * time.Millisecond):
-	}
-
-	// Untracking the live job unblocks WaitDrain immediately.
+	// Live job exits first; WaitDrain still waits for cancelled prepare job teardown.
 	w.untrack(2)
 	select {
 	case <-waitDone:
+		t.Fatal("WaitDrain returned while prepare job 1 was still tearing down")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Untracking the last job unblocks WaitDrain immediately.
+	w.untrack(1)
+	select {
+	case <-waitDone:
 	case <-time.After(2 * time.Second):
-		t.Fatal("WaitDrain did not return after last live job ended")
+		t.Fatal("WaitDrain did not return after last job ended")
+	}
+}
+
+func TestWithDrainCancel(t *testing.T) {
+	// Cancels immediately when BeginDrain fires during setup.
+	w1 := &Worker{ID: "w1"}
+	setupCtx, stopSetup := w1.withDrainCancel(context.Background())
+	defer stopSetup()
+	if err := w1.BeginDrain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-setupCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("setupCtx did not cancel on BeginDrain")
+	}
+	if !errors.Is(context.Cause(setupCtx), errDraining) {
+		t.Fatalf("setupCtx cause = %v, want errDraining", context.Cause(setupCtx))
+	}
+
+	// Does not cancel after stopSetup returns.
+	w2 := &Worker{ID: "w2"}
+	setupCtx2, stopSetup2 := w2.withDrainCancel(context.Background())
+	stopSetup2()
+	if err := w2.BeginDrain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-setupCtx2.Done():
+		t.Fatal("setupCtx2 cancelled after stopSetup returned")
+	case <-time.After(30 * time.Millisecond):
 	}
 }
 

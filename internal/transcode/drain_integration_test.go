@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -404,5 +405,99 @@ func TestWorkerDrainHandsOffLiveViewerPlayback(t *testing.T) {
 		if err != nil || info.Size == 0 {
 			t.Fatalf("segment %d missing or empty after handoff: info=%+v err=%v", n, info, err)
 		}
+	}
+}
+
+// When BeginDrain runs while a live burn-in viewer job is still awaiting
+// subtitle extraction before ffmpeg launches, the job cancels promptly with
+// state='cancelled' instead of failing with ErrNoSubtitleWorker and poisoning
+// failureMemory.
+func TestWorkerDrainCancelsLiveSubtitleSetupWithoutFailing(t *testing.T) {
+	r := newRig(t, nil)
+	r.useBurnFilm(t)
+	ctx := context.Background()
+
+	index := 2
+	r.spec.Subtitle = &index
+	r.hash = r.spec.Hash()
+	j := r.jobs(t)
+	viewer := Viewer{PlaySessionID: "burn-viewer", DeviceID: "dev-1", UserID: "00000000-0000-0000-0000-000000000001"}
+	if _, _, err := j.WatchFirst(ctx, viewer, r.hash, 0); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(r.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jobID int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost)
+		VALUES ($1, $2, 'burn-viewer', 0, 0, $3, 1) RETURNING id`, r.hash, raw, playback.OutputVersion).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+
+	acceptCtx, cancelAccept := context.WithCancel(ctx)
+	liveCtx, stopLive := context.WithCancel(ctx)
+	defer stopLive()
+	var media storetest.Cache
+	w := &Worker{
+		ID:            "burn-drain",
+		Pool:          r.pool,
+		Sources:       &library.Sources{Pool: r.pool, Made: r.sources.Made},
+		Segments:      r.segments,
+		SegmentsURI:   r.storeURI,
+		Scratch:       t.TempDir(),
+		Kernel:        &fakeKernel{cpus: 64},
+		Log:           slog.Default(),
+		Media:         media.Open,
+		Slots:         4,
+		Idle:          time.Minute,
+		Lead:          time.Hour,
+		MemoryBudget:  64 << 30,
+		ScratchBudget: 1 << 40,
+		Lease:         10 * time.Second,
+		Heartbeat:     200 * time.Millisecond,
+		NoSweep:       true,
+	}
+	w.Hub = &Hub{Pool: r.pool, Log: slog.Default()}
+	go w.Hub.Run(liveCtx)
+	go w.Present(liveCtx, "worker", r.storeURI, 200*time.Millisecond)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		w.Run(acceptCtx)
+	}()
+	t.Cleanup(func() {
+		cancelAccept()
+		stopLive()
+		<-runDone
+	})
+
+	// Wait until the live job has claimed and queued its subtitle extraction
+	// (no RunSubtitles is running, so it stays parked in extractSubtitle).
+	waitFor(t, "live job awaiting subtitle extraction", 15*time.Second, func() bool {
+		var jobState string
+		var subs int
+		_ = r.pool.QueryRow(ctx, `SELECT state FROM transcode_jobs WHERE id = $1`, jobID).Scan(&jobState)
+		_ = r.pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE state = 'queued'`).Scan(&subs)
+		return jobState == "running" && subs > 0
+	})
+
+	cancelAccept()
+	if err := w.BeginDrain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	drainCtx, cancelDrain := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelDrain()
+	w.WaitDrain(drainCtx)
+	if drainCtx.Err() != nil {
+		t.Fatal("live job stuck in subtitle setup did not cancel promptly on BeginDrain")
+	}
+
+	var state, reason string
+	if err := r.pool.QueryRow(ctx, `SELECT state, COALESCE(error, '') FROM transcode_jobs WHERE id = $1`, jobID).Scan(&state, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if state != "cancelled" || !strings.Contains(reason, "worker is draining") {
+		t.Fatalf("job state = %q (error=%q), want cancelled with draining reason", state, reason)
 	}
 }

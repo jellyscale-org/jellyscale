@@ -33,6 +33,7 @@ const (
 	// inside terminationGracePeriodSeconds (60s).
 	workerDrainTimeout = 30 * time.Second
 	workerStopBound    = 10 * time.Second
+	workerReadyFile    = "jellyscale-worker-ready"
 )
 
 type namedDone struct {
@@ -64,6 +65,15 @@ func runWorker(args []string) {
 
 	acceptCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stopSignals()
+	// Restore default signal handling immediately on the first signal so a second
+	// SIGTERM/SIGINT exits immediately even during startup probes or cleanup.
+	go func() {
+		<-acceptCtx.Done()
+		stopSignals()
+	}()
+	readyPath := filepath.Join(os.TempDir(), workerReadyFile)
+	_ = os.Remove(readyPath)
+	defer os.Remove(readyPath)
 	pool, err := db.Open(acceptCtx, databaseSettings(cfg, password))
 	if err != nil {
 		if acceptCtx.Err() != nil {
@@ -118,6 +128,7 @@ func runWorker(args []string) {
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
 		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
+		InitContext: acceptCtx,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -205,6 +216,11 @@ func runWorker(args []string) {
 		},
 	}
 	watchCollector := collection.WatchStatusCollector{Pool: pool, Locations: declaredNames, Log: slog.Default()}
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(nil, &node, pool, watchLocks)
+		return
+	}
 	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher, watchCollector)...)
 
 	queued, err := collection.RequestAtStart(acceptCtx, pool)
@@ -217,6 +233,11 @@ func runWorker(args []string) {
 		refuse("Not started: the scan at start could not be queued. Check Postgres, then start again.")
 	}
 	fmt.Println(queued)
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(stopMetrics, &node, pool, watchLocks)
+		return
+	}
 	// Probes the worker's CPUs (2 to 4 s, at most 10), so it is ready only once it knows what it holds.
 	worker.SayCapacity()
 	if acceptCtx.Err() != nil {
@@ -224,7 +245,6 @@ func runWorker(args []string) {
 		cleanupWorker(stopMetrics, &node, pool, watchLocks)
 		return
 	}
-	fmt.Println("Ready: jellyscale worker.")
 
 	disagree := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return transcode.FilmsDisagree(ctx, tx, node.Films)
@@ -269,7 +289,20 @@ func runWorker(args []string) {
 		defer close(scanning)
 		scanner.Run(acceptCtx)
 	}()
+	// Publish readiness only after SayCapacity completes and Present registers
+	// this worker's locked transcode_nodes row with published capacity.
+	select {
+	case <-worker.Registered():
+		if acceptCtx.Err() == nil {
+			if err := writeReadyMarker(readyPath); err != nil {
+				slog.Warn("writing worker readiness marker failed", "path", readyPath, "error", err)
+			}
+			fmt.Println("Ready: jellyscale worker.")
+		}
+	case <-acceptCtx.Done():
+	}
 	<-acceptCtx.Done()
+	_ = os.Remove(readyPath)
 	stopSignals()
 	slog.Info("stopping: draining worker", "timeout", workerDrainTimeout.String())
 	drainWorker(worker, stopLiveness, workerDrainTimeout, workerStopBound, removeBound, []namedDone{
@@ -287,6 +320,18 @@ func runWorker(args []string) {
 		waitBounded(cleanupCtx, "closing watch locks", watchLocks.Close)
 		waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
 	})
+}
+
+func writeReadyMarker(path string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte("ready\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func cleanupWorker(stopMetrics func(context.Context), node *transcode.WorkerNode, pool *pgxpool.Pool, watchLocks *db.SessionLocks) {

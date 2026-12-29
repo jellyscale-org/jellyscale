@@ -139,6 +139,9 @@ type Worker struct {
 	// KeeperConfig connects the lease keeper (lease_keeper.go), apart from the
 	// liveness lock's connection. It defaults to the pool's own.
 	KeeperConfig *pgx.ConnConfig
+	// InitContext bounds start-up CPU probing and rehearsal (initCapacity).
+	// Zero defaults to context.Background().
+	InitContext context.Context
 
 	// live is what the worker runs now, for /metrics and the capacity sampler; endedAt is when a job last ended.
 	liveMu  sync.Mutex
@@ -199,6 +202,65 @@ type Worker struct {
 	runActive       bool
 	liveEmpty       chan struct{}
 	liveEmptyClosed bool
+
+	// regOnce/regCloseOnce manage regCh, closed once Present has inserted the
+	// worker's transcode_nodes row.
+	regOnce      sync.Once
+	regCloseOnce sync.Once
+	regCh        chan struct{}
+}
+
+func (w *Worker) initRegisteredCh() chan struct{} {
+	w.regOnce.Do(func() {
+		w.regCh = make(chan struct{})
+	})
+	return w.regCh
+}
+
+// Registered returns a channel that closes once Present has registered this
+// worker's row in transcode_nodes with its lock and published capacity.
+func (w *Worker) Registered() <-chan struct{} {
+	return w.initRegisteredCh()
+}
+
+func (w *Worker) markRegistered() {
+	ch := w.initRegisteredCh()
+	w.regCloseOnce.Do(func() { close(ch) })
+}
+
+// withDrainCancel returns a context derived from ctx that cancels with
+// errDraining as soon as BeginDrain runs. Once the returned stop function
+// returns, BeginDrain can no longer cancel the setup context.
+func (w *Worker) withDrainCancel(ctx context.Context) (context.Context, func()) {
+	setupCtx, cancel := context.WithCancelCause(ctx)
+	if w.isDraining() {
+		cancel(errDraining)
+		return setupCtx, func() {}
+	}
+	var mu sync.Mutex
+	stopped := false
+	done := make(chan struct{})
+	drainCh := w.drainChan()
+	go func() {
+		select {
+		case <-drainCh:
+			mu.Lock()
+			if !stopped {
+				cancel(errDraining)
+			}
+			mu.Unlock()
+		case <-setupCtx.Done():
+		case <-done:
+		}
+	}()
+	return setupCtx, func() {
+		mu.Lock()
+		if !stopped {
+			stopped = true
+			close(done)
+		}
+		mu.Unlock()
+	}
 }
 
 // errDraining marks a job stopped because the worker is draining after SIGTERM
@@ -221,17 +283,8 @@ func (w *Worker) isDraining() bool {
 	return w.draining.Load()
 }
 
-func (w *Worker) hasLiveJobsLocked() bool {
-	for _, job := range w.live {
-		if !job.prepare {
-			return true
-		}
-	}
-	return false
-}
-
 func (w *Worker) checkLiveEmptyLocked() {
-	if !w.draining.Load() || w.runActive || w.hasLiveJobsLocked() || w.liveEmptyClosed {
+	if !w.draining.Load() || w.runActive || len(w.live) > 0 || w.liveEmptyClosed {
 		return
 	}
 	if w.liveEmpty == nil {
@@ -1186,10 +1239,20 @@ var errWaiting = errors.New("waiting for Postgres")
 // the job is over for a good reason: the file ended, it caught up with stored
 // segments, or it was stopped because nobody needs it. No ffmpeg outlives it.
 func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
+	if w.isDraining() {
+		return errDraining
+	}
 	if job.Kind == jobKindAudio || job.Spec.AudioOnly {
 		return w.encodeAudio(ctx, job, log)
 	}
-	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
+	setupCtx, stopSetup := w.withDrainCancel(ctx)
+	defer stopSetup()
+	defer func() {
+		if errors.Is(context.Cause(setupCtx), errDraining) {
+			ended = errDraining
+		}
+	}()
+	source, found, err := w.Sources.Source(setupCtx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)
 	}
@@ -1209,9 +1272,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	fragments := job.Spec.Copy || job.Spec.Recode != ""
 	switch {
 	case job.Spec.Copy:
-		film.Keyframes, film.VideoEnd, err = w.Sources.Keyframes(ctx, source.ID)
+		film.Keyframes, film.VideoEnd, err = w.Sources.Keyframes(setupCtx, source.ID)
 	case job.Spec.Recode != "":
-		film.Keyframes, film.VideoEnd, err = w.Sources.DroppedKeyframes(ctx, source.ID)
+		film.Keyframes, film.VideoEnd, err = w.Sources.DroppedKeyframes(setupCtx, source.ID)
 	}
 	if err != nil {
 		return fromPool(err)
@@ -1237,7 +1300,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
 		ended = filesOwn(ended, read.failure(), w.Scratch)
 	}()
-	input, closeInput, err := store.InputWatched(ctx, films, source.Key, source.Size, source.ETag, read.fail, read)
+	input, closeInput, err := store.InputWatched(setupCtx, films, source.Key, source.Size, source.ETag, read.fail, read)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
@@ -1261,7 +1324,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if assets, err = w.Media(source.AssetStoreURI); err != nil {
 			return err
 		}
-		if ass, err = w.extractSubtitle(ctx, job, log, source, assets); err != nil {
+		if ass, err = w.extractSubtitle(setupCtx, job, log, source, assets); err != nil {
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 	}
@@ -1274,7 +1337,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	// ffmpeg reads it as a second input.
 	if image != nil && image.Fingerprint != "" {
 		local := *image
-		if local.File, err = fetchImageFile(ctx, films, source.StoreURI, dir, local); err != nil {
+		if local.File, err = fetchImageFile(setupCtx, films, source.StoreURI, dir, local); err != nil {
 			var beside *library.BesideReadError
 			if errors.As(err, &beside) {
 				beside.Source = source.ID
@@ -1282,7 +1345,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 		image = &local
-		if err := w.checkImageFile(ctx, job, source, local, log); err != nil {
+		if err := w.checkImageFile(setupCtx, job, source, local, log); err != nil {
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 	}
@@ -1294,7 +1357,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		// worker) may pass, so it fails this job, to be asked for again. A film
 		// whose fonts can never be taken out is not a failure: the fonts job
 		// records it as having none (subtitles.FillFonts), and the burn goes on.
-		if err := w.putFonts(ctx, job, log, source, assets, filepath.Join(dir, "fonts")); err != nil {
+		if err := w.putFonts(setupCtx, job, log, source, assets, filepath.Join(dir, "fonts")); err != nil {
 			return fmt.Errorf("fonts of the film: %w", err)
 		}
 	}
@@ -1314,7 +1377,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		limit = prepareLimit(job.Start)
 	case job.Helper:
 		// Ahead of its viewers, a helper is bounded by the furthest of them.
-		switch at, served, free, err := w.furthest(ctx, job, job.Start); {
+		switch at, served, free, err := w.furthest(setupCtx, job, job.Start); {
 		case err == nil && free:
 			limit = layout.Count()
 		case err == nil && served:
@@ -1338,7 +1401,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	var feed *trackRead
 	stored := false
 	if image != nil && image.Fingerprint == "" && job.Start > 0 {
-		track, found, err := w.findStoredTrack(ctx, source, image.Index)
+		track, found, err := w.findStoredTrack(setupCtx, source, image.Index)
 		if err != nil {
 			return err
 		}
@@ -1355,7 +1418,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	// mid-film reads the packet of the cue showing at its cut (a few small reads
 	// of the film, under the job's lease), and opens early enough to see it.
 	if image != nil && image.Fingerprint == "" && !stored {
-		cues, err := w.Sources.ImageCues(ctx, source.ID)
+		cues, err := w.Sources.ImageCues(setupCtx, source.ID)
 		if err != nil {
 			return fromPool(err)
 		}
@@ -1713,7 +1776,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					stop("the next chunk is another job's")
 					return nil
 				}
-				if paused || next >= layout.Count() || next > before {
+				if paused || next >= limit || next >= layout.Count() || next > before {
 					stop("draining handoff at segment boundary", "next", next)
 					if next >= layout.Count() {
 						return nil
@@ -1817,7 +1880,14 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					}
 					return errDraining
 				}
-				if !gate() {
+				if draining && paused {
+					stop("draining handoff while paused at segment boundary", "next", next)
+					if next >= layout.Count() {
+						return nil
+					}
+					return errDraining
+				}
+				if !draining && !gate() {
 					// What it made stays stored, and a viewer who comes back to
 					// the rest starts a job there.
 					// The row first (DOMAINS 25); the ffmpeg is paused here, so it waits.
@@ -1914,7 +1984,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
-	if w.isDraining() {
+	stopSetup()
+	if w.isDraining() || setupCtx.Err() != nil {
 		return errDraining
 	}
 	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)

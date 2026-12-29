@@ -54,6 +54,12 @@ spec:
                   containerName: jellyscale
                   resource: requests.cpu
                   divisor: 1m
+          # Written once SayCapacity completes and Present registers the locked
+          # transcode_nodes row, and removed immediately on SIGTERM.
+          readinessProbe:
+            exec:
+              command: [test, -f, /tmp/jellyscale-worker-ready]
+            periodSeconds: 2
           # Whole CPUs, request equal to limit, for CPU and memory alike: the pod is
           # Guaranteed, so a static CPU manager gives it CPUs of its own.
           resources:
