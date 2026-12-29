@@ -4,32 +4,86 @@ Optional configuration for the Helm chart (`deploy/helm/jellyscale/`) and Kustom
 
 ## GPU decode (optional)
 
-The reference install requests no GPU. Each worker probes the render devices it finds at start and decodes on the GPU only the profiles that pass a real decode test ([workers.md](../engine/workers.md)); with no usable device it logs one line and runs as before. A job the worker will GPU-decode is priced at the measured saving, so admission counts what that worker really holds; a worker with no GPU, or a job that restarts partway through a film, keeps the CPU price.
+The default install requests no GPU and requires no vendor CRDs or device plugins. Each worker probes `/dev/dri/renderD*` at start and uses GPU **decode only** for the profiles that pass a real decode test ([workers.md](../engine/workers.md)); encoding and tone-mapping stay on the CPU. With no usable device or matching driver, the worker logs one line and falls back to the CPU path automatically. A job decoded on the GPU is priced at the measured saving so admission counts what that worker really holds; a worker without a usable GPU keeps the CPU price.
 
-**Helm.** Enable GPU requests and set the resource name your cluster's device plugin advertises:
+The server image includes `intel-media-va-driver` on `linux/amd64` only. Any Linux node with a `/dev/dri/renderD*` device accessible read-write by UID `1000` (render nodes are opened `O_RDWR`, so do not mount `/dev/dri` read-only) and matching driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
+
+### Generic Kubernetes (`hostPath` `/dev/dri`, no device plugin)
+
+Find the node's `render` group GID (commonly `107` or `109`):
+
+```sh
+getent group render
+```
+
+Because `hostPath` volumes are disallowed under the `baseline` and `restricted` Pod Security Standards profiles, use a namespace policy that allows `hostPath` (or use a vendor device plugin below).
+
+**Helm.**
 
 ```yaml
 worker:
   gpu:
     enabled: true
-    resourceName: gpu.intel.com/i915 # Intel VAAPI (driver included in linux/amd64 image)
-    count: 1
+    hostPath:
+      enabled: true
+      path: /dev/dri
+      type: DirectoryOrCreate # or Directory to require /dev/dri on every node
+    supplementalGroups:
+      - 109 # replace with the node's render group GID
 ```
 
-Vendor examples: `gpu.intel.com/i915` (Intel VAAPI, included in the `linux/amd64` image), `amd.com/gpu` (requires image rebuilt with AMD VAAPI driver), `nvidia.com/gpu` (requires image rebuilt with NVIDIA driver).
+`DirectoryOrCreate` lets worker pods start and fall back to CPU on nodes without `/dev/dri`; `supplementalGroups` is applied only to worker pods (never `api` or `stream`).
 
-**Kustomize (homelab Intel, the tested example).** Install a device plugin that advertises your i915 render node, set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to that name (`gpu.intel.com/i915` is only an example; no part of jellyscale reads it), then add the component to your storage overlay's `kustomization.yaml`:
+**Kustomize.** Set the `supplementalGroups` GID in `deploy/kustomize/components/gpu-hostpath/worker-gpu-hostpath.yaml` and add the component to your storage overlay's `kustomization.yaml`:
+
+```yaml
+components:
+  - ../../components/gpu-hostpath
+```
+
+### Vendor device plugin (optional)
+
+Use a device plugin when you want Kubernetes scheduling for GPU nodes or `restricted` Pod Security Standards (no `hostPath` volume). Jellyscale never reads the resource name; it probes `/dev/dri/renderD*` inside the container.
+
+- **Intel VAAPI:** `gpu.intel.com/i915` (driver included in the `linux/amd64` image).
+- **AMD VAAPI:** `amd.com/gpu` (requires rebuilding the image with the AMD VAAPI driver).
+- **NVIDIA:** `nvidia.com/gpu` (requires rebuilding the image with the NVIDIA driver).
+
+**Helm.**
+
+```yaml
+worker:
+  gpu:
+    enabled: true
+    resourceName: gpu.intel.com/i915
+    count: 1
+    # supplementalGroups: [109] # only if your plugin does not grant UID 1000 group access
+```
+
+**Kustomize.** Set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` and add the component to your storage overlay's `kustomization.yaml`:
 
 ```yaml
 components:
   - ../../components/gpu
 ```
 
-The component adds a device request and limit to the worker container and leaves its CPU, memory and scratch settings alone. This is the path the reference manifests and the free VAAPI driver were tested on.
+Device-plugin setup, driver images, and node preparation for managed Kubernetes (EKS, GKE, AKS) are not tested by this project; confirm `/dev/dri/renderD*` is present and accessible read-write by UID `1000` inside the worker pod before relying on GPU pricing.
 
-**Other clusters and vendors.** The component is only an example patch: any device plugin works as long as the worker pod gets a VAAPI render node (a `/dev/dri/renderD*` device) readable by UID 1000, the user every role runs as, and the image carries the matching free VAAPI driver. A different vendor needs its own driver added to the image, which means rebuilding it — the reference `Dockerfile` installs `intel-media-va-driver` on amd64 only. Without both a readable node and its driver, the worker logs one line at start and takes the CPU path. Nothing here assumes a node label, a particular device-plugin resource name, a fixed render-node number, k3s, or an Intel GPU. Jellyscale advertises the profiles it actually found in the worker's row and in `jellyscale_worker_gpu_decode_profile{profile}`; check those to see what a worker can decode.
+### Verify startup logs and metrics
 
-The portable parts — device discovery, CPU fallback, pricing and admission — are the same on every Kubernetes. The device-plugin setup, driver image and node preparation for EKS and GKE are **not tested** by this project; the homelab i915 component above is the only tested overlay. Treat managed Kubernetes as your own setup: confirm the render node is present and readable in the worker container before relying on a GPU price.
+Check worker logs immediately after rollout:
+
+```sh
+kubectl -n jellyscale logs -l app.kubernetes.io/component=worker --prefix | grep -i gpu
+```
+
+Each worker logs one clear outcome:
+
+- **Usable:** `GPU decode discovered` with `device` (for example `/dev/dri/renderD128`) and usable `profiles` (`h264`, `hevc`, `hevc10`).
+- **Missing device:** `no GPU render device directory found; using the CPU path` or `no GPU render device found; using the CPU path`.
+- **Permission denied:** `GPU render device permission denied; check supplementalGroups, render group permissions, or device plugin; using the CPU path`.
+
+Confirm advertised profiles via Prometheus metric `jellyscale_worker_gpu_decode_profile{profile}` (`1` for each usable profile; omitted when absent or cooling down after a fault).
 
 
 ## Add workers as viewing grows (optional)

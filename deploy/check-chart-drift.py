@@ -70,6 +70,21 @@ SCENARIOS = [
         },
     },
     {
+        "name": "filesystem-gpu-hostpath",
+        "overlay": "overlays/filesystem",
+        "components": ["components/gpu-hostpath"],
+        "values": {
+            "storage": {"mode": "filesystem"},
+            "worker": {
+                "gpu": {
+                    "enabled": True,
+                    "hostPath": {"enabled": True},
+                    "supplementalGroups": [109],
+                }
+            },
+        },
+    },
+    {
         "name": "filesystem-autoscaling",
         "overlay": "overlays/filesystem",
         "components": ["components/autoscaling"],

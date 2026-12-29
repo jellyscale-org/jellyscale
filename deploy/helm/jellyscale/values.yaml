@@ -221,16 +221,35 @@ worker:
       cpu: 4
       memory: 4Gi
   scratchSizeLimit: 4Gi
-  # Optional GPU device request/limit. Workers probe /dev/dri/renderD* at start
-  # and fall back to CPU if no usable device or matching driver is present.
-  # Common device-plugin resourceName examples:
-  #   Intel VAAPI: gpu.intel.com/i915 (driver included in linux/amd64 image)
-  #   AMD VAAPI:   amd.com/gpu        (requires image rebuilt with AMD VAAPI driver)
-  #   NVIDIA:      nvidia.com/gpu     (requires image rebuilt with NVIDIA driver)
+  # Optional GPU decode access. Workers probe /dev/dri/renderD* at start and
+  # fall back to CPU automatically if no usable device or matching driver is
+  # present. Leave enabled: false for the portable CPU-only default.
+  #
+  # Two ways to grant decode access:
+  #   1. Generic Linux hostPath (no vendor device plugin required): set
+  #      hostPath.enabled: true and supplementalGroups to the node's render
+  #      group GID (`getent group render`, commonly 107 or 109). Requires a
+  #      namespace policy that allows hostPath volumes.
+  #   2. Vendor device plugin (works under restricted Pod Security Standards):
+  #      leave hostPath.enabled: false and set resourceName:
+  #        Intel VAAPI: gpu.intel.com/i915 (driver included in linux/amd64 image)
+  #        AMD VAAPI:   amd.com/gpu        (requires image rebuilt with AMD VAAPI driver)
+  #        NVIDIA:      nvidia.com/gpu     (requires image rebuilt with NVIDIA driver)
   gpu:
     enabled: false
+    # Vendor device-plugin resource request/limit (ignored when hostPath.enabled is true).
     resourceName: gpu.intel.com/i915
     count: 1
+    # Generic Linux /dev/dri hostPath mount. Default type DirectoryOrCreate lets
+    # pods start and fall back to CPU on nodes without /dev/dri; use Directory
+    # to require /dev/dri on every scheduled node.
+    hostPath:
+      enabled: false
+      path: /dev/dri
+      type: DirectoryOrCreate
+    # Optional supplemental group IDs added only to worker pods so UID 1000 can
+    # open /dev/dri/renderD* read-write (works with both hostPath and device plugins).
+    supplementalGroups: []
   podAnnotations: {}
   podLabels: {}
   nodeSelector: {}
