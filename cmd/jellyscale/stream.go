@@ -115,7 +115,8 @@ func runStream(args []string) {
 	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
 		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(), Hold: playback.Hold}
 	dependencies.Playback = playbacks
-	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
+	streamCollectors := append(append(store.Collectors(), transcode.Collectors()...), transcode.StreamCollectors()...)
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, streamCollectors...)
 
 	if sigCtx.Err() != nil {
 		stopSignals()

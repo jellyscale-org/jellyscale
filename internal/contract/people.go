@@ -125,12 +125,12 @@ func (server *Server) logPeopleFailure(operation string, err error) {
 	}
 }
 
-func (server *Server) refuseError(writer http.ResponseWriter, operation string, err error) {
+func (server *Server) refuseError(writer http.ResponseWriter, operation string, err error) string {
 	name := server.reasonFor(operation, err)
 	if name == "failed" {
 		// Logged as a failure above, and not counted again as a refusal.
 		writeRefusal(writer, http.StatusInternalServerError, "failed", "retry")
-		return
+		return name
 	}
 	server.logPeopleFailure(operation, err)
 	var failure people.Failure
@@ -138,6 +138,7 @@ func (server *Server) refuseError(writer http.ResponseWriter, operation string, 
 		writer.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(failure.RetryAfter.Seconds())))))
 	}
 	server.refuse(writer, name, "")
+	return name
 }
 
 // returnTo sends the browser back to the app, with the state the app sent.

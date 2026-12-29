@@ -338,7 +338,7 @@ func (j *Jobs) WatchFirst(ctx context.Context, v Viewer, hash string, segment in
 		})
 	})
 	if err == nil && stopped {
-		return false, 0, refusedAsStopped()
+		return false, 0, refusedAsStopped(ctx)
 	}
 	return first, generation, err
 }
@@ -1133,7 +1133,7 @@ func (j *Jobs) PlanSegment(ctx context.Context, spec playback.Spec, hash string,
 	began := time.Now()
 	var source string
 	seg, err := j.segment(ctx, spec, hash, generation, version, viewer, n, startAt, &source)
-	observeSegment(began, spec.Copy, source, err)
+	observeSegment(ctx, began, spec.Copy, source, err)
 	return seg, err
 }
 
@@ -1501,7 +1501,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			return err
 		}
 		if stopped {
-			return refusedAsStopped()
+			return refusedAsStopped(ctx)
 		}
 		// Whatever brought this request here, a wait, the end of its job or a slow store, the viewer may have asked
 		// elsewhere since, and a request it has left behind must replace no job of the viewer's and join none. The
