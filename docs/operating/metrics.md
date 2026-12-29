@@ -4,6 +4,34 @@ Set `metricsListen` (a host and port, as `listen`) and every role serves Prometh
 
 **The listener has no authentication.** Port 9091 is unauthenticated and must never be published through an Ingress, a Service of type LoadBalancer or NodePort, or a tunnel; bind it only to a trusted operator network, and nothing in it carries a title or a file path. A scrape asks Postgres for the cluster-wide gauges (the active-playback gauge and queue figures, each query bounded by a 2-second timeout), so anyone who can reach the listener can trigger those queries. The reference install sets `metricsListen = 0.0.0.0:9091` and, in the same overlays, declares the `metrics` container port on each role and annotates each pod `prometheus.io/scrape: "true"`, `prometheus.io/path: /metrics`, `prometheus.io/port: "9091"`, for a Prometheus that scrapes pods by those annotations; no Service or Ingress in it exposes the port. Off the reference install, set the key and declare the port and annotations the same way where you want a scrape.
 
+## Prometheus Operator scraping (opt-in)
+
+Prometheus Operator installs such as `kube-prometheus-stack` ignore pod scrape annotations. Both the Helm chart and Kustomize offer an opt-in `PodMonitor` that scrapes the private `metrics` container port directly on `api`, `stream`, and `worker` pods without exposing port 9091 on any Service or Ingress.
+
+With Helm (requires `monitoring.coreos.com/v1` CRDs):
+
+```sh
+helm upgrade jellyscale deploy/helm/jellyscale --reuse-values \
+  --set metrics.podMonitor.enabled=true
+```
+
+If your Prometheus Operator filters `PodMonitor` objects by label (for example `release: kube-prometheus-stack`), add it with `--set metrics.podMonitor.labels.release=kube-prometheus-stack`.
+
+With Kustomize, add the optional component to your overlay's `kustomization.yaml`:
+
+```yaml
+components:
+  - ../../components/prometheus-operator
+```
+
+If your Prometheus Operator filters `PodMonitor` objects by label (for example `release: kube-prometheus-stack`), patch the matching label onto `PodMonitor/jellyscale` in your overlay.
+
+Leaving the option unset keeps default Helm and Kustomize renders unchanged.
+
+## Grafana dashboard
+
+Import [deploy/grafana/jellyscale-dashboard.json](../../deploy/grafana/jellyscale-dashboard.json) in Grafana (**Dashboards → New → Import → Upload dashboard JSON file**), and pick your Prometheus datasource from the dashboard's **Datasource** dropdown if you have more than one. The dashboard uses a portable `${datasource}` variable and an optional `namespace` filter (default `All`), deduplicates cluster-wide gauges per namespace with `max`, and covers viewing, worker capacity and queue, conversion jobs, media storage, library and discovery, and database metrics. Only Jellyscale's own metrics are included (no cluster-specific datasources, namespaces, log panels, or Postgres operator panels).
+
 Limiting who may scrape is opt-in: the reference install applies no NetworkPolicy. [An example NetworkPolicy](../../deploy/networkpolicy-metrics.yaml) allows only port 9091 from a namespace selected by `kubernetes.io/metadata.name: monitoring` — change that value to your monitoring namespace's name — applied only by you, with `kubectl -n jellyscale apply -f deploy/networkpolicy-metrics.yaml`, together with a second policy in the same file that keeps the client port 8420 open from anywhere on `api` and `stream`, as it is without any policy, so applying the file changes nothing except who may reach 9091. Change 9091 in it to match your `metricsListen` port and 8420 to match your `listen` port where those differ. It needs a CNI that enforces NetworkPolicy; one that does not silently allows everything.
 
 To read one pod without a Prometheus server, forward the pod's port (not the Deployment's, which would land on an arbitrary pod):
@@ -123,6 +151,7 @@ The worker's own gauges, `worker` only (read at scrape time; busy figures follow
 | `jellyscale_watch_last_reconciliation_timestamp_seconds{location}` | Unix timestamp of the last successful full reconciliation for a location. Absent until a full scan finishes for that location. Read from Postgres at scrape time, so every worker reports the same value: take one, not a sum. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
 | `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |
+| `jellyscale_worker_gpu_decode_profile{profile}` | 1 for each VAAPI decode profile this worker can currently use (`h264`, `hevc`, `hevc10`); absent without a usable render device or while temporarily disabled in cooldown after a GPU decode fault. |
 | `jellyscale_worker_draining` | 1 while this worker is draining after `SIGTERM` or `SIGINT` and accepting no new work, 0 otherwise. |
 
 Remote watcher hint endpoint counters, `api` only (each replica counts the requests it handles, from its start; no label carries a title, folder path, reason text, or credential):

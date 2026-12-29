@@ -104,6 +104,15 @@ SCENARIOS = [
             "worker": {"podDisruptionBudget": {"enabled": True}},
         },
     },
+    {
+        "name": "filesystem-prometheus-operator",
+        "overlay": "overlays/filesystem",
+        "components": ["components/prometheus-operator"],
+        "values": {
+            "storage": {"mode": "filesystem"},
+            "metrics": {"podMonitor": {"enabled": True}},
+        },
+    },
 ]
 
 
@@ -225,6 +234,9 @@ def normalize_doc(doc: dict[str, Any]) -> dict[str, Any]:
         strip_instance_label(doc.get("spec", {}).get("selector"))
 
     if kind == "PodDisruptionBudget":
+        strip_instance_label(doc.get("spec", {}).get("selector", {}).get("matchLabels"))
+
+    if kind == "PodMonitor":
         strip_instance_label(doc.get("spec", {}).get("selector", {}).get("matchLabels"))
 
     if kind == "NetworkPolicy":

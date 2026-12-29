@@ -214,7 +214,8 @@ jobs:
           helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.hostPath.enabled=true --set 'worker.gpu.supplementalGroups={109}'
           helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.hostPath.enabled=true --set worker.gpu.resourceName="" --set worker.gpu.hostPath.type=Directory
           helm lint deploy/helm/jellyscale --set autoscaling.enabled=true
-          helm lint deploy/helm/jellyscale --set storage.mode=s3 --set worker.gpu.enabled=true --set autoscaling.enabled=true --set metrics.networkPolicy.enabled=true
+          helm lint deploy/helm/jellyscale --set metrics.podMonitor.enabled=true --set metrics.podMonitor.labels.release=prom
+          helm lint deploy/helm/jellyscale --set storage.mode=s3 --set worker.gpu.enabled=true --set autoscaling.enabled=true --set metrics.networkPolicy.enabled=true --set metrics.podMonitor.enabled=true
           helm lint deploy/helm/jellyscale --set database.cnpg.enabled=false --set database.host=postgres.example.svc --set database.existingSecret=postgres-secret
       - name: Render edge cases and verify invariants
         run: |
@@ -278,6 +279,13 @@ jobs:
 
           # Default install is CPU-only with no GPU resources, hostPath, or supplementalGroups.
           default_docs = render("jellyscale", "jellyscale", {})
+          assert not any(d["kind"] == "PodMonitor" for d in default_docs), "PodMonitor must be disabled by default"
+          assert all(p.get("name") != "metrics" and p.get("port") != 9091 for d in default_docs if d["kind"] == "Service" for p in d["spec"].get("ports", []))
+          pm_docs = render("jellyscale", "jellyscale", {"metrics": {"podMonitor": {"enabled": True, "labels": {"release": "prom"}, "interval": "30s"}}})
+          pms = [d for d in pm_docs if d["kind"] == "PodMonitor"]
+          assert len(pms) == 1 and pms[0]["metadata"]["labels"]["release"] == "prom", pms
+          assert pms[0]["spec"]["podMetricsEndpoints"] == [{"port": "metrics", "path": "/metrics", "interval": "30s"}], pms
+          assert all(p.get("name") != "metrics" and p.get("port") != 9091 for d in pm_docs if d["kind"] == "Service" for p in d["spec"].get("ports", []))
           default_worker = [d for d in default_docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "jellyscale-worker"][0]
           dw_spec = default_worker["spec"]["template"]["spec"]
           assert "supplementalGroups" not in dw_spec.get("securityContext", {})
@@ -335,7 +343,7 @@ jobs:
           cache: false
           install_args: go go:golang.org/x/vuln/cmd/govulncheck
       - name: gofmt
-        run: test -z "$(gofmt -l cmd internal spikes)"
+        run: test -z "$(gofmt -l cmd internal spikes deploy)"
       - run: go vet ./...
       # Known vulnerabilities in reachable code of the module, its dependencies and the Go release.
       - run: govulncheck ./...
