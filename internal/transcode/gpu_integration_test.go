@@ -4,10 +4,13 @@ package transcode
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -377,5 +380,60 @@ func TestRigAGPUJobThatStandsStillAtTheSameSegmentOnItsCPURetryGetsNoFreshJob(t 
 	}
 	if ended := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault IS NULL AND NOT again"); ended != 1 {
 		t.Errorf("%d jobs ended as nobody's fault with no fresh job, want the one that stood still twice", ended)
+	}
+}
+
+func TestGPUProbeSamplesDecodeWithFFmpeg(t *testing.T) {
+	ffmpeg := testenv.FFmpeg(t)
+	dir := t.TempDir()
+	want := map[DecodeProfile]struct{ codec, profile, pixFmt string }{
+		DecodeH264:   {"h264", "High", "yuv420p"},
+		DecodeHEVC:   {"hevc", "Main", "yuv420p"},
+		DecodeHEVC10: {"hevc", "Main 10", "yuv420p10le"},
+	}
+	for _, shape := range decodeProfiles {
+		t.Run(string(shape.name), func(t *testing.T) {
+			raw, err := base64.StdEncoding.DecodeString(shape.sample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, string(shape.name)+"."+shape.format)
+			if err := os.WriteFile(file, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.CommandContext(t.Context(), "ffprobe", "-v", "error", "-select_streams", "v:0",
+				"-show_entries", "stream=codec_name,profile,pix_fmt,width,height",
+				"-of", "json", "-f", shape.format, file).Output()
+			if err != nil {
+				t.Fatalf("ffprobe failed: %v", err)
+			}
+			var parsed struct {
+				Streams []struct {
+					CodecName string `json:"codec_name"`
+					Profile   string `json:"profile"`
+					PixFmt    string `json:"pix_fmt"`
+					Width     int    `json:"width"`
+					Height    int    `json:"height"`
+				} `json:"streams"`
+			}
+			if err := json.Unmarshal(out, &parsed); err != nil {
+				t.Fatalf("unmarshal ffprobe output %q: %v", string(out), err)
+			}
+			if len(parsed.Streams) != 1 {
+				t.Fatalf("got %d streams, want 1: %s", len(parsed.Streams), out)
+			}
+			st := parsed.Streams[0]
+			exp := want[shape.name]
+			if st.CodecName != exp.codec || st.Profile != exp.profile || st.PixFmt != exp.pixFmt {
+				t.Fatalf("got %+v, want %+v", st, exp)
+			}
+			if st.Width < 256 || st.Height < 256 {
+				t.Fatalf("probe sample %s is %dx%d, want at least 256x256", shape.name, st.Width, st.Height)
+			}
+			if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-v", "error",
+				"-f", shape.format, "-i", file, "-frames:v", "1", "-f", "null", "-").CombinedOutput(); err != nil {
+				t.Fatalf("ffmpeg decode failed: %v: %s", err, out)
+			}
+		})
 	}
 }
