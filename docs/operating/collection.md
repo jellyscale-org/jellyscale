@@ -68,6 +68,74 @@ When your media lives on a network mount (SMB/NFS) where workers cannot use loca
   - `POST /api/operator/v1/discovery/heartbeat`: reports remote watcher health (`healthy`, `degraded`, `partial`, or `unsupported`), optional bounded `reason` (max 256 bytes, no control characters), and `watchCount` (max 4 KiB body). Stored separately from local worker status in `collection_watch_status` and never clears missed-event markers or updates `Last full reconciliation`.
 - **Visibility:** `jellyscale scan status` shows `Remote watcher:`, any `Remote reason:`, and `Remote freshness: stale` when a remote watcher has not sent a heartbeat for more than 2 minutes. Per-replica request, accepted-hint, and refusal counters are served on `api`'s `/metrics` listener ([Metrics](metrics.md)); refusal logs are rate-limited per reason and never echo folder paths, titles, or credentials.
 
+#### Running `jellyscale watch` on the storage host
+
+The existing `ghcr.io/jellyscale-org/jellyscale` container image (`amd64` and `arm64`) includes `jellyscale watch`. Run it on the NAS or storage host where the media filesystem is local, with a **read-only** bind mount, **no database access**, and only `JELLYSCALE_DISCOVERY_HINT_TOKEN` in the environment. It never reads or sends media file contents, refuses plain `http://` unless `--allow-insecure-http` is explicitly passed, refuses HTTP redirects so bearer tokens cannot leak, and stops cleanly on `SIGTERM`/`SIGINT` (exit `0`).
+
+`docker run`:
+
+```sh
+docker run -d --name jellyscale-watch --restart unless-stopped \
+  -e JELLYSCALE_DISCOVERY_HINT_TOKEN \
+  -v /volume1/media/films:/media/films:ro \
+  -v /volume1/media/shows:/media/shows:ro \
+  ghcr.io/jellyscale-org/jellyscale:<appVersion> \
+  watch \
+  --server https://jellyscale.example.org \
+  --map films=/media/films \
+  --map shows=/media/shows
+```
+
+`docker compose`:
+
+```yaml
+services:
+  jellyscale-watch:
+    image: ghcr.io/jellyscale-org/jellyscale:<appVersion>
+    restart: unless-stopped
+    read_only: true
+    environment:
+      JELLYSCALE_DISCOVERY_HINT_TOKEN: ${JELLYSCALE_DISCOVERY_HINT_TOKEN}
+    volumes:
+      - /volume1/media/films:/media/films:ro
+      - /volume1/media/shows:/media/shows:ro
+    command:
+      - watch
+      - --server
+      - https://jellyscale.example.org
+      - --map
+      - films=/media/films
+      - --map
+      - shows=/media/shows
+      # Optional unauthenticated Prometheus listener on a trusted network:
+      # - --metrics-listen
+      # - 0.0.0.0:9091
+```
+
+Key flags:
+
+- `--server <url>` (required): Jellyscale `api` base URL (`https://` required by default; `--allow-insecure-http` explicitly opts in to plain `http://` on a trusted private link).
+- `--map <location>=<absolute-path>` (repeatable, required): maps a declared Jellyscale films location name to the absolute directory path inside the container.
+- `--metrics-listen <addr>` (optional): serves Prometheus `/metrics` with bounded watcher metrics ([Metrics](metrics.md)); zero titles, paths, or credentials appear in labels.
+- `--heartbeat-interval <duration>` (default `30s`), `--max-backlog <count>` (default `2000` distinct folders per location), `--flush-window <duration>` (default `500ms`), `--watch-retry-interval <duration>` (default `10m`).
+
+`JELLYSCALE_DISCOVERY_HINT_TOKEN` is read only from the environment (never a CLI flag).
+
+Behavior and reliability:
+
+- **Copy/settle protection:** reuses Linux `inotify` with open-writer tracking, so files still being written do not emit a hint until closed (`IN_CLOSE_WRITE`) or moved into place (`IN_MOVED_TO`). Sibling closes while another file in the same folder is open mark the hint `needsStability = true`. Partial suffixes (`.part`, `.partial~`, `.tmp`, `.!qB`, `.crdownload`) and dotfiles are ignored.
+- **Retry backlog and catch-up:** when `api` is unreachable or returns `429`/`5xx`, hints stay in a bounded deduplicated folder backlog and retry with exponential backoff (respecting `Retry-After`). If the backlog overflows, excess folder hints are dropped and a catch-up scan is requested. Catch-up scans are also requested after watcher startup/restart, `IN_Q_OVERFLOW`, and mount changes.
+- **Watch limits (`ENOSPC`):** hitting `fs.inotify.max_user_watches` tears down every partial watch cleanly (nothing left half-watched), logs `sysctl -w fs.inotify.max_user_watches=524288` guidance (persist under `/etc/sysctl.d/`), reports `degraded` heartbeats, and retries after `--watch-retry-interval`.
+- **Non-retryable refusals:** `401`/`403` (auth), `404` (`unknown-location` or `disabled`), `409` (protocol version mismatch), and `400`/`413`/`415` (rejected folders) are logged clearly without echoing credentials. Rejected `400` folder entries are dropped individually when `api` reports `index` so healthy folders keep flowing.
+- **Watch count and memory cost (estimated):** Linux `inotify` uses **1 kernel watch per directory** (files do not consume watches). Combined kernel `inotify_inode_mark` plus Go map/tracking overhead is **estimated** at roughly **0.5–1 KiB per watched directory** (for example, ~5–10 MiB for 10,000 directories and ~50–100 MiB for 100,000 directories); actual kernel slab usage varies by kernel version and filesystem. Raise `fs.inotify.max_user_watches` above your total directory count across all containers on the host.
+
+SMB and NFS mount cache settings on Jellyscale workers:
+
+When `jellyscale watch` notifies `api`, workers still read the new file over your SMB or NFS mount. Client-side mount caching on the worker node can delay visibility even after a hint arrives:
+
+- **NFS:** Linux NFS caches file attributes and directory entries by default (`actimeo`, or separately `acregmin`/`acregmax` and `acdirmin`/`acdirmax`, plus `lookupcache`). Typical defaults hold directory caches up to 30–60 seconds (`acdirmin=30,acdirmax=60` on many Linux kernels). **Default NFS attribute and directory caching is not promised to deliver 5-second discovery** — if the worker's cached directory listing misses the new file beyond Jellyscale's bounded external-hint retries (~37 seconds across 4 retries), discovery waits for the next full scan. Lowering `acdirmax`/`actimeo` (or setting `lookupcache=none` for directory lookups) shortens discovery delay at the cost of additional `GETATTR`/`READDIR` traffic to the NAS.
+- **SMB / CIFS:** Linux `cifs` defaults to a shorter metadata cache (`actimeo=1` second on modern kernels), though raising `actimeo` or mounting with `cache=loose` holds stale directory entries longer and delays discovery. Use default `cache=strict` and a short `actimeo` if fast arrival visibility matters.
+
 ### Listing cost of scheduled scans
 
 Each scan lists every declared films location once. An unchanged file is never opened or read: its size and modification time (disk) or ETag (S3) match the stored record.

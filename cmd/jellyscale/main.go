@@ -32,6 +32,8 @@ func main() {
 		runPeople(os.Args[2:])
 	case len(os.Args) >= 3 && os.Args[1] == "location" && os.Args[2] == "check":
 		runLocationCheck(os.Args[3:])
+	case len(os.Args) >= 2 && os.Args[1] == "watch":
+		runWatch(os.Args[2:])
 	default:
 		fmt.Println("Not started: name the role as the first word: api, worker or stream.")
 		os.Exit(1)
