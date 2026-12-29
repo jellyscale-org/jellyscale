@@ -196,6 +196,21 @@ stream:
 
 worker:
   replicas: 2
+  # Zero-downtime replacement starts a surge worker before draining an old one.
+  # On single-node or tight-capacity clusters that cannot fit a surge worker,
+  # set rollingUpdate.maxSurge: 0 and rollingUpdate.maxUnavailable: 1.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  # Leaves headroom for the 30 s active-job drain, 10 s stop bound, and 5 s cleanup.
+  terminationGracePeriodSeconds: 60
+  # PodDisruptionBudget is rendered only when enabled is true and replicas > 1
+  # (or autoscaling.minReplicaCount > 1 when autoscaling is enabled).
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   # Equal whole-CPU/memory requests and limits make the pod Guaranteed for static
   # CPU manager isolation.
   resources:

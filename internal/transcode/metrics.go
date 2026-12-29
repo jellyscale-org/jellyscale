@@ -159,6 +159,7 @@ type liveJob struct {
 	// memory and scratch are what the job holds of the worker's budgets.
 	memory, scratch int64
 	progress        *progress
+	cancel          context.CancelCauseFunc
 }
 
 // track notes that the worker runs the job, from the moment it claims it
@@ -218,6 +219,7 @@ func (w *Worker) untrack(id int64) {
 	w.liveMu.Lock()
 	delete(w.live, id)
 	w.endedAt = time.Now()
+	w.checkLiveEmptyLocked()
 	w.liveMu.Unlock()
 }
 
@@ -238,6 +240,7 @@ var (
 	storeBytesDesc   = prometheus.NewDesc("jellyscale_transcode_store_bytes", "Bytes the transcode store held when a worker's sweep last listed it, in the whole cluster: every worker reports the same number, so take one, not a sum. Absent until a sweep has listed it; a listing that fails leaves the last number.", nil, nil)
 	queueDesc        = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
 	gpuProfileDesc   = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker found usable at start (h264, hevc, hevc10); none for a worker that found no usable render device. A profile that fails a job is no longer reported.", []string{"profile"}, nil)
+	drainingDesc     = prometheus.NewDesc("jellyscale_worker_draining", "1 while this worker is draining after SIGTERM or SIGINT and accepting no new work, 0 otherwise.", nil, nil)
 	// Budgets and what this worker's running jobs hold of them, in bytes.
 	memoryBudgetDesc       = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes, after subtracting the reserve its slotted jobs keep; 0 holds nothing.", nil, nil)
 	memoryBusyDesc         = prometheus.NewDesc("jellyscale_transcode_memory_busy_bytes", "Bytes of this worker's memory budget the jobs it runs hold. The same figure admission counts.", nil, nil)
@@ -309,6 +312,11 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 	ch <- prometheus.MustNewConstMetric(busyDesc, prometheus.GaugeValue, float64(busy))
+	drainingVal := 0.0
+	if w.isDraining() {
+		drainingVal = 1
+	}
+	ch <- prometheus.MustNewConstMetric(drainingDesc, prometheus.GaugeValue, drainingVal)
 
 	// Queue depth is cluster state in Postgres, so it is asked for here and not
 	// kept: a count kept by each process would be wrong. Jobs older than the

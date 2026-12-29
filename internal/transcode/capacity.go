@@ -456,7 +456,7 @@ func readNodes(ctx context.Context, q interface {
 		version = playback.OutputVersion
 	}
 	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers, memory_budget, scratch_budget, gpu_decode_profiles, class_cores FROM transcode_nodes WHERE output_version = $1
-		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (`+c.Filter+`) ORDER BY id`,
+		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (NOT draining OR id = $3) AND (`+c.Filter+`) ORDER BY id`,
 		version, liveTiming("counted").Seconds(), c.Self)
 	if err != nil {
 		return nil, err
