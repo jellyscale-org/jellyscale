@@ -1,0 +1,10 @@
+# Optional: mount host /dev/dri directly on worker pods with no vendor device
+# plugin required. Add this component to your storage overlay and replace the
+# example supplementalGroups GID in worker-gpu-hostpath.yaml with your node's
+# render group GID (`getent group render`).
+# The reference install asks for no GPU: workers discover usable decode profiles
+# at start and take the CPU path when they find no usable device.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - path: worker-gpu-hostpath.yaml

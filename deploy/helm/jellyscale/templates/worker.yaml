@@ -3,9 +3,13 @@
 {{- $dbCASecret := include "jellyscale.databaseCASecret" . -}}
 {{- $requests := deepCopy (.Values.worker.resources.requests | default dict) -}}
 {{- $limits := deepCopy (.Values.worker.resources.limits | default dict) -}}
-{{- if .Values.worker.gpu.enabled -}}
-  {{- $_ := set $requests .Values.worker.gpu.resourceName .Values.worker.gpu.count -}}
-  {{- $_ := set $limits .Values.worker.gpu.resourceName .Values.worker.gpu.count -}}
+{{- if and .Values.worker.gpu.enabled (not .Values.worker.gpu.hostPath.enabled) -}}
+  {{- $gpuResourceName := trim .Values.worker.gpu.resourceName -}}
+  {{- if not $gpuResourceName -}}
+    {{- fail "worker.gpu.resourceName is required when worker.gpu.enabled is true and worker.gpu.hostPath.enabled is false" -}}
+  {{- end -}}
+  {{- $_ := set $requests $gpuResourceName .Values.worker.gpu.count -}}
+  {{- $_ := set $limits $gpuResourceName .Values.worker.gpu.count -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -54,6 +58,10 @@ spec:
       {{- end }}
       securityContext:
         {{- include "jellyscale.podSecurityContext" . | nindent 8 }}
+        {{- if and .Values.worker.gpu.enabled .Values.worker.gpu.supplementalGroups }}
+        supplementalGroups:
+          {{- toYaml .Values.worker.gpu.supplementalGroups | nindent 10 }}
+        {{- end }}
       containers:
         - name: jellyscale
           image: {{ include "jellyscale.image" . }}
@@ -118,6 +126,11 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
+            {{- if and .Values.worker.gpu.enabled .Values.worker.gpu.hostPath.enabled }}
+            # Render nodes must be opened read-write (O_RDWR) for VAAPI decode.
+            - name: dri
+              mountPath: /dev/dri
+            {{- end }}
             {{- include "jellyscale.storageVolumeMounts" . | nindent 12 }}
       volumes:
         - name: config
@@ -135,6 +148,12 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.worker.scratchSizeLimit }}
+        {{- if and .Values.worker.gpu.enabled .Values.worker.gpu.hostPath.enabled }}
+        - name: dri
+          hostPath:
+            path: {{ .Values.worker.gpu.hostPath.path | quote }}
+            type: {{ .Values.worker.gpu.hostPath.type | quote }}
+        {{- end }}
         {{- include "jellyscale.storageVolumes" . | nindent 8 }}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:
