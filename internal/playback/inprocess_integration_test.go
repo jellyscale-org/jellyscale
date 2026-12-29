@@ -73,6 +73,7 @@ type rigOptions struct {
 	writeTimeout time.Duration
 	sendProgress time.Duration
 	maxConns     int
+	countWindow  time.Duration
 	workerCores  float64
 	workerMemory int64
 	maxProcs     int
@@ -90,7 +91,7 @@ func (o rigOptions) hasAPI() bool {
 }
 
 func (o rigOptions) hasStream() bool {
-	return o.silence > 0 || o.segmentHold > 0 || o.recovery > 0 || o.queueTimeout > 0 || o.writeTimeout > 0 || o.sendProgress > 0 || o.maxConns > 0
+	return o.silence > 0 || o.segmentHold > 0 || o.recovery > 0 || o.queueTimeout > 0 || o.writeTimeout > 0 || o.sendProgress > 0 || o.maxConns > 0 || o.countWindow > 0
 }
 
 func (o rigOptions) hasWorker() bool {
@@ -373,6 +374,7 @@ func (deploy *rig) startStreamInProcess() string {
 		Posters:       contract.NewPosterLimits(contract.PosterSends, contract.PosterWait),
 		Playback:      svc,
 		Log:           log,
+		CountWindow:   deploy.opts.countWindow,
 	})
 	if err != nil {
 		cancel()

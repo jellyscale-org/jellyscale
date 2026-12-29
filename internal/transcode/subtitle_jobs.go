@@ -140,7 +140,7 @@ func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, 
 		return body, err
 	}
 	job := subtitleJob{Key: subtitles.PassKey(source), Kind: "track", Item: titleID, Source: source.ID, Index: index}
-	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
+	if err := awaitSubtitleJob(waiting, jobs.Pool, jobs.Hub, job, true); err != nil {
 		return nil, err
 	}
 	body, _, err = jobs.Segments.Open(sending, subtitles.WebVTTKey(source, index), 0, "")
@@ -163,7 +163,7 @@ func (jobs *Jobs) openBesideWebVTT(waiting, sending context.Context, titleID str
 		return nil, fmt.Errorf("%w: ffmpeg could not extract it", ErrUnreadable)
 	}
 	job := subtitleJob{Key: subtitles.Key(source, index), Kind: "track", Item: titleID, Source: source.ID, Index: index}
-	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
+	if err := awaitSubtitleJob(waiting, jobs.Pool, jobs.Hub, job, true); err != nil {
 		return nil, err
 	}
 	body, err = jobs.openStoredWebVTT(waiting, sending, source, index)
@@ -344,28 +344,41 @@ func enqueueJob(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, memory
 
 // awaitJob queues job unless one is live and waits for it to be done.
 func awaitJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob) error {
-	ctx, cancel := context.WithTimeout(ctx, subtitleWaitLimit)
+	return awaitSubtitleJob(ctx, pool, hub, job, false)
+}
+
+// awaitSubtitleJob is awaitJob with pendingOK allowing a caller whose own wait
+// deadline expired while a live worker is actively running the job (or busy
+// extracting another viewer's subtitle job) to receive ErrNotYetRead instead
+// of context.DeadlineExceeded.
+func awaitSubtitleJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob, pendingOK bool) error {
+	waitCtx, cancel := context.WithTimeout(ctx, subtitleWaitLimit)
 	defer cancel()
 	wake, unsubscribe := hub.Subscribe(subtitleHint)
 	defer unsubscribe()
-	enqueue := func() error { return enqueueJob(ctx, pool, job, failureMemory) }
+	enqueue := func() error { return enqueueJob(waitCtx, pool, job, failureMemory) }
 	if err := enqueue(); err != nil {
 		return err
 	}
-	Notify(ctx, pool, subtitleHint)
+	Notify(waitCtx, pool, subtitleHint)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	var stuckSince time.Time
+	var stuckSince, lastActive time.Time
 	for {
-		turnFrom(ctx) // Each round is a query that may hang; the wait itself is no stall.
+		turnFrom(waitCtx) // Each round is a query that may hang; the wait itself is no stall.
 		var state, reason string
 		var permanent, alive, unclaimed, extracting bool
 		// A running job whose lease has lapsed is as good as queued.
-		err := pool.QueryRow(ctx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
+		err := pool.QueryRow(waitCtx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
 				COALESCE(j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()), false),
 				EXISTS (SELECT 1 FROM subtitle_jobs WHERE state = 'running' AND lease_expires_at > now() AND kind NOT IN ('chapters', 'images'))
 			FROM (SELECT 1) one LEFT JOIN subtitle_jobs j ON j.key = $2`, liveTiming("counted").Seconds(), job.Key).Scan(&state, &reason, &permanent, &alive, &unclaimed, &extracting)
 		if err != nil {
+			// A round that raced the end of the caller's hold right after a healthy check
+			// still means the job is progressing; a stalled DB query leaves lastActive old.
+			if pendingOK && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) && !lastActive.IsZero() && time.Since(lastActive) < 2*time.Second {
+				return ErrNotYetRead
+			}
 			return fromPool(err)
 		}
 		switch state {
@@ -381,6 +394,12 @@ func awaitJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob
 			}
 			return fmt.Errorf("%w: %s", ErrUnreadable, reason)
 		}
+		active := alive && ((state == "running" && !unclaimed) || (state == "queued" && extracting))
+		if active {
+			lastActive = time.Now()
+		} else {
+			lastActive = time.Time{}
+		}
 		switch {
 		case alive && (!unclaimed || extracting):
 			stuckSince = time.Time{}
@@ -392,8 +411,11 @@ func awaitJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob
 		select {
 		case <-wake:
 		case <-ticker.C:
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-waitCtx.Done():
+			if pendingOK && active && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return ErrNotYetRead
+			}
+			return waitCtx.Err()
 		}
 	}
 }
