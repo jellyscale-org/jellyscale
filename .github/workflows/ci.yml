@@ -145,16 +145,33 @@ jobs:
               matrix="${matrix:+$matrix,}{\"name\":\"${i}of12\",\"shard\":\"$i/12\",\"procs\":1}"
             done
           fi
-          # rest is every package but the engine's, dealt into two shards by time when a whole
-          # run needs all of it; a pull request's scope stays one shard of its own packages.
+          # rest is every package but the engine's, dealt into four shards by measured time on a
+          # whole run. A scoped pull request splits its packages into 1 to 4 shards based on
+          # estimated test seconds so wide PRs run in parallel while tiny PRs stay on one runner.
           if [ "$rest" = all ]; then
-            for r in 0 1; do
-              shards="${shards:+$shards }rest$r"
-              matrix="${matrix:+$matrix,}{\"name\":\"rest$r\",\"shard\":\"rest$r\",\"procs\":4,\"packages\":\"\"}"
+            for r in $(seq 0 3); do
+              shards="${shards:+$shards }rest$r/4"
+              matrix="${matrix:+$matrix,}{\"name\":\"rest${r}of4\",\"shard\":\"rest$r/4\",\"procs\":4,\"packages\":\"\"}"
             done
           elif [ -n "$rest" ]; then
-            shards="${shards:+$shards }rest"
-            matrix="${matrix:+$matrix,}{\"name\":\"rest\",\"shard\":\"rest\",\"procs\":4,\"packages\":\"$rest\"}"
+            rest_stats=$(SHARD_PACKAGES=$rest bash test/shard.sh stats rest)
+            read -r rest_count rest_secs <<<"$rest_stats"
+            if (( rest_count > 0 )); then
+              # Target ~2800s of test time per 4-process shard (~15m wall); cap at 4 shards and never empty.
+              n=$(( (rest_secs + 2799) / 2800 ))
+              (( n >= 1 )) || n=1
+              (( n <= 4 )) || n=4
+              (( n <= rest_count )) || n=$rest_count
+              if (( n == 1 )); then
+                shards="${shards:+$shards }rest"
+                matrix="${matrix:+$matrix,}{\"name\":\"rest\",\"shard\":\"rest\",\"procs\":4,\"packages\":\"$rest\"}"
+              else
+                for r in $(seq 0 $((n - 1))); do
+                  shards="${shards:+$shards }rest$r/$n"
+                  matrix="${matrix:+$matrix,}{\"name\":\"rest${r}of${n}\",\"shard\":\"rest$r/$n\",\"procs\":4,\"packages\":\"$rest\"}"
+                done
+              fi
+            fi
           fi
           if [ "$code" = true ] && [ -z "$shards" ]; then
             code=false why="the change reaches no package with integration tests"
@@ -432,8 +449,9 @@ jobs:
   # Everything the integration tier needs is in Dockerfile (target: test), so
   # a test that can't run fails, and test/report.sh fails the job if any test is skipped.
   # internal/transcode holds most of the time and is dealt out in twelve by test; the other
-  # two shards, rest0 and rest1, are every other package, dealt by the same times (test/shard.sh),
-  # so fourteen run. A job runs its shard as `procs` go test
+  # shards (rest0/4..rest3/4 on a full run, or rest / rest<i>/<n> on a scoped pull request)
+  # are every other package, dealt by the same times (test/shard.sh), so sixteen run on a
+  # full run. A job runs its shard as `procs` go test
   # processes at once, each with a Postgres of its own (INTEGRATION_PROCS, test/integration.sh).
   integration-shard:
     name: integration shard (${{ matrix.name }})
@@ -563,7 +581,7 @@ jobs:
             echo "the engine's twelve shards did not run: ${ENGINE_WHY#skip: }" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$REST" != all ]; then
-            echo "a pull request: the shard rest ran only the packages the change reaches: ${REST:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "a pull request: the rest shards ran only the packages the change reaches: ${REST:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           echo "shards=$EXPECTED" >> "$GITHUB_OUTPUT"
           echo run=true >> "$GITHUB_OUTPUT"
@@ -587,7 +605,7 @@ jobs:
           # Advisory engine shards are not added up: rest's shards, which block, are checked alone.
           rest_shards=$(tr ' ' '\n' <<<"$EXPECTED" | grep '^rest' || true)
           [[ -n $rest_shards ]] || { echo "only engine shards ran, and the red ones are advisory"; exit 0; }
-          find shards -name 'shard-integration-*of*.txt' -delete
+          find shards -name 'shard-integration-[0-9]*of*.txt' -delete
           # shellcheck disable=SC2086
           bash test/check-shards.sh integration shards "$REST_TOTAL" $rest_shards
       # How long each shard took and how far apart they are: the slowest sets the
