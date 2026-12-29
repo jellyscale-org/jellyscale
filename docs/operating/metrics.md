@@ -115,6 +115,7 @@ The worker's own gauges, `worker` only (read at scrape time; busy figures follow
 | `jellyscale_watch_last_reconciliation_timestamp_seconds{location}` | Unix timestamp of the last successful full reconciliation for a location. Absent until a full scan finishes for that location. Read from Postgres at scrape time, so every worker reports the same value: take one, not a sum. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
 | `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |
+| `jellyscale_worker_draining` | 1 while this worker is draining after `SIGTERM` or `SIGINT` and accepting no new work, 0 otherwise. |
 
 Remote watcher hint endpoint counters, `api` only (each replica counts the requests it handles, from its start; no label carries a title, folder path, reason text, or credential):
 

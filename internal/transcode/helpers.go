@@ -72,7 +72,7 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 	version := job.outputVersion()
 	var others int
 	err = w.Pool.QueryRow(ctx, `SELECT count(*) FROM transcode_nodes WHERE output_version = $1 AND id <> $2 AND (slots > 0 OR cores > 0)
-		AND seen_at > now() - make_interval(secs => $3)`, version, w.ID, liveTiming("counted").Seconds()).Scan(&others)
+		AND NOT draining AND seen_at > now() - make_interval(secs => $3)`, version, w.ID, liveTiming("counted").Seconds()).Scan(&others)
 	if err != nil {
 		return "", err
 	}

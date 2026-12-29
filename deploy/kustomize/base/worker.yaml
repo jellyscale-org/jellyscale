@@ -1,15 +1,22 @@
-# The worker role: scans and reads the films, writes made files. Serves no port,
-# so it has no probe. Each overlay adds where films are kept and where made files go;
-# stream.yaml gets the same, at the same paths.
+# The worker role: scans and reads the films, writes made files. Serves no HTTP
+# port; its readinessProbe checks the readiness marker written after capacity
+# probing and node registration. Each overlay adds where films are kept and
+# where made files go; stream.yaml gets the same, at the same paths.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: jellyscale-worker
 spec:
   replicas: 2
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md). On
+  # single-node or tight-capacity clusters that cannot fit a surge worker,
+  # switch to maxSurge: 0, maxUnavailable: 1.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: worker
@@ -18,6 +25,8 @@ spec:
       labels:
         app.kubernetes.io/component: worker
     spec:
+      # Leaves headroom for the 30 s active-job drain, 10 s stop bound, and 5 s cleanup.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -46,6 +55,12 @@ spec:
                   containerName: jellyscale
                   resource: requests.cpu
                   divisor: 1m
+          # Written once SayCapacity completes and Present registers the locked
+          # transcode_nodes row, and removed immediately on SIGTERM.
+          readinessProbe:
+            exec:
+              command: [test, -f, /tmp/jellyscale-worker-ready]
+            periodSeconds: 2
           # Whole CPUs, request equal to limit, for CPU and memory alike: the pod is
           # Guaranteed, so a static CPU manager gives it CPUs of its own.
           resources:

@@ -86,6 +86,7 @@ SCENARIOS = [
             "storage": {"mode": "filesystem"},
             "api": {"replicas": 2, "podDisruptionBudget": {"enabled": True}},
             "stream": {"replicas": 2, "podDisruptionBudget": {"enabled": True}},
+            "worker": {"podDisruptionBudget": {"enabled": True}},
         },
     },
 ]

@@ -84,7 +84,11 @@ func (w *Worker) initCapacity() {
 	// counts it at the reference speed it may not have.
 	if _, source := w.start(); (source == sourceAssumed || source == sourceDeclared) && w.Segments != nil {
 		w.capacity.probes, w.capacity.probedAt = true, time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		initCtx := w.InitContext
+		if initCtx == nil {
+			initCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(initCtx, probeTimeout)
 		w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr = w.kernel().Probe(ctx)
 		cancel()
 		if w.capacity.probeErr != nil {
@@ -94,7 +98,9 @@ func (w *Worker) initCapacity() {
 			w.capacity.speed = speedAt(w.capacity.probed, w.capacity.probeHow)
 		}
 		w.capacity.probeConfirmed = w.capacity.probeErr == nil && w.capacity.speed >= 1
-		w.rehearse(context.Background())
+		if initCtx.Err() == nil {
+			w.rehearse(initCtx)
+		}
 		w.capacity.rehearsalConfirmed = !w.rehearsalRestricts()
 	}
 	start, source := w.start()

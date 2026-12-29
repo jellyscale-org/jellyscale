@@ -292,7 +292,17 @@ func (w *Worker) resolveAudioLayout(ctx context.Context, sourceID string, spec p
 // encodeAudio produces an independent audio-only rendition aligned to the
 // video's deterministic start and shared Layout boundaries.
 func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
-	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
+	if w.isDraining() {
+		return errDraining
+	}
+	setupCtx, stopSetup := w.withDrainCancel(ctx)
+	defer stopSetup()
+	defer func() {
+		if errors.Is(context.Cause(setupCtx), errDraining) {
+			ended = errDraining
+		}
+	}()
+	source, found, err := w.Sources.Source(setupCtx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)
 	}
@@ -300,7 +310,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 		return errors.New("the source file has changed or is gone")
 	}
 	film := playback.Source{RunTimeTicks: source.RunTimeTicks, Streams: source.Streams}
-	layout, err := w.resolveAudioLayout(ctx, source.ID, job.Spec, film)
+	layout, err := w.resolveAudioLayout(setupCtx, source.ID, job.Spec, film)
 	if err != nil {
 		return err
 	}
@@ -319,7 +329,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
 	}()
-	input, closeInput, err := store.InputWatched(ctx, films, source.Key, source.Size, source.ETag, read.fail, read)
+	input, closeInput, err := store.InputWatched(setupCtx, films, source.Key, source.Size, source.ETag, read.fail, read)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
@@ -328,7 +338,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	var videoStart float64
 	if job.Spec.AudioOriginTicks != nil {
 		videoStart = float64(*job.Spec.AudioOriginTicks) / ticksPerSecond
-	} else if videoStart, _, err = filmStart(ctx, input, confined...); err != nil {
+	} else if videoStart, _, err = filmStart(setupCtx, input, confined...); err != nil {
 		return err
 	}
 	scratch, err := w.workFolder()
@@ -341,6 +351,10 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	}
 	defer os.RemoveAll(dir)
 
+	stopSetup()
+	if w.isDraining() || setupCtx.Err() != nil {
+		return errDraining
+	}
 	cmd, err := AudioCommand(ctx, input, job.Spec, layout, videoStart, job.Start)
 	if err != nil {
 		return err
@@ -486,9 +500,38 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
+	drainCh := w.drainChan()
+	draining := false
+	drainTarget := -1
 	for {
 		job.lease.turn()
 		select {
+		case <-drainCh:
+			draining = true
+			drainCh = nil
+			before := next
+			caughtUp, uploadErr := upload(false)
+			if errors.Is(uploadErr, errWaiting) {
+				stop("worker is draining while waiting for Postgres")
+				return errDraining
+			}
+			if uploadErr != nil {
+				stop("audio upload failed during drain", "error", uploadErr)
+				return uploadErr
+			}
+			if caughtUp {
+				stop("caught up with stored audio segments")
+				return nil
+			}
+			if paused || next >= limit || next >= layout.Count() || next > before {
+				stop("draining audio handoff at segment boundary", "next", next)
+				if next >= layout.Count() {
+					return nil
+				}
+				return errDraining
+			}
+			drainTarget = min(next+1, layout.Count())
+			log.Info("draining live audio transcode job: finishing current segment before handoff", "next", next, "target", drainTarget)
 		case res := <-done:
 			finished = true
 			if res.ffmpegErr == nil {
@@ -546,6 +589,10 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			}
 			caughtUp, err := upload(false)
 			if errors.Is(err, errWaiting) {
+				if draining {
+					stop("worker is draining while waiting for Postgres")
+					return errDraining
+				}
 				if !waiting {
 					log.Warn("a finished audio segment is kept until it can be recorded", "error", err)
 				}
@@ -570,7 +617,21 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 				stop("caught up with stored audio segments")
 				return nil
 			}
-			if !gate() {
+			if draining && next >= drainTarget {
+				stop("draining audio handoff at segment boundary", "next", next)
+				if next >= layout.Count() {
+					return nil
+				}
+				return errDraining
+			}
+			if draining && paused {
+				stop("draining audio handoff while paused at segment boundary", "next", next)
+				if next >= layout.Count() {
+					return nil
+				}
+				return errDraining
+			}
+			if !draining && !gate() {
 				w.cancelUnwanted(ctx, job)
 				stop("its viewers have left it behind")
 				return nil

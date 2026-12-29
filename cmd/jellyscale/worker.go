@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/config"
@@ -24,7 +25,21 @@ import (
 	"jellyscale/internal/watch"
 )
 
-const removeBound = 5 * time.Second
+const (
+	removeBound = 5 * time.Second
+	// workerDrainTimeout bounds how long active live viewer jobs get to finish
+	// and upload their current in-progress segment before cancellation. With
+	// workerStopBound (10s) and removeBound (5s), worst-case shutdown fits
+	// inside terminationGracePeriodSeconds (60s).
+	workerDrainTimeout = 30 * time.Second
+	workerStopBound    = 10 * time.Second
+	workerReadyFile    = "jellyscale-worker-ready"
+)
+
+type namedDone struct {
+	name string
+	done <-chan struct{}
+}
 
 // runWorker starts the worker role, which scans the films locations and makes
 // what playbacks convert.
@@ -48,20 +63,47 @@ func runWorker(args []string) {
 		films = append(films, collection.Location{Name: location.Name, Files: opened[location.Name]})
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	pool, err := db.Open(ctx, databaseSettings(cfg, password))
+	acceptCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stopSignals()
+	// Restore default signal handling immediately on the first signal so a second
+	// SIGTERM/SIGINT exits immediately even during startup probes or cleanup.
+	go func() {
+		<-acceptCtx.Done()
+		stopSignals()
+	}()
+	readyPath := filepath.Join(os.TempDir(), workerReadyFile)
+	pool, err := db.Open(acceptCtx, databaseSettings(cfg, password))
 	if err != nil {
+		if acceptCtx.Err() != nil {
+			stopSignals()
+			return
+		}
 		refuse(err.Error())
 	}
-	fillTrackLanguages(ctx, pool)
+	fillTrackLanguages(acceptCtx, pool)
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(nil, nil, pool, nil)
+		return
+	}
 	node := transcode.WorkerNode{ID: uuid.NewString(), Made: cfg.MadeFingerprint(), Films: cfg.FilmsFingerprint()}
-	err = node.Register(ctx, pool)
-	if errors.Is(err, transcode.ErrOtherMadeLocation) {
-		refuse(err.Error())
-	}
+	defer removeReadyMarker(readyPath, node.ID)
+	err = node.Register(acceptCtx, pool)
 	if err != nil {
+		if acceptCtx.Err() != nil {
+			stopSignals()
+			cleanupWorker(nil, nil, pool, nil)
+			return
+		}
+		if errors.Is(err, transcode.ErrOtherMadeLocation) {
+			refuse(err.Error())
+		}
 		refuse("Not started: the worker could not be recorded in the database. Check Postgres, then start again.")
+	}
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(nil, &node, pool, nil)
+		return
 	}
 	// Shared by the workers of a host, so that one reclaims the folder of another that was killed.
 	scratch := filepath.Join(os.TempDir(), "jellyscale-scratch")
@@ -71,7 +113,12 @@ func runWorker(args []string) {
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	// A bounded start-up probe: a worker with no usable render device logs one
 	// line and runs the CPU path exactly as before.
-	gpu := transcode.DiscoverGPU(ctx, transcode.GPUProbe{})
+	gpu := transcode.DiscoverGPU(acceptCtx, transcode.GPUProbe{})
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(nil, &node, pool, nil)
+		return
+	}
 	if gpu.Device == "" {
 		slog.Info("no usable GPU decode device found; using the CPU path")
 	} else {
@@ -80,6 +127,7 @@ func runWorker(args []string) {
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
 		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
+		InitContext: acceptCtx,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -109,13 +157,12 @@ func runWorker(args []string) {
 		})
 		declaredNames = append(declaredNames, location.Name)
 	}
-	if disagree, derr := transcode.FilmsDisagree(ctx, pool, node.Films); derr == nil && !disagree {
-		if err := collection.PruneWatchStatus(ctx, pool, declaredNames); err != nil {
+	if disagree, derr := transcode.FilmsDisagree(acceptCtx, pool, node.Films); derr == nil && !disagree {
+		if err := collection.PruneWatchStatus(acceptCtx, pool, declaredNames); err != nil && acceptCtx.Err() == nil {
 			slog.Warn("pruning stale watch status rows failed", "error", err)
 		}
 	}
 	watchLocks := db.NewSessionLocks(pool)
-	defer watchLocks.Close()
 	watcher := &watch.Manager{
 		Owner:          node.ID,
 		Locations:      watchLocations,
@@ -168,16 +215,35 @@ func runWorker(args []string) {
 		},
 	}
 	watchCollector := collection.WatchStatusCollector{Pool: pool, Locations: declaredNames, Log: slog.Default()}
-	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher, watchCollector)...)
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(nil, &node, pool, watchLocks)
+		return
+	}
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher, watchCollector)...)
 
-	queued, err := collection.RequestAtStart(ctx, pool)
+	queued, err := collection.RequestAtStart(acceptCtx, pool)
 	if err != nil {
+		if acceptCtx.Err() != nil {
+			stopSignals()
+			cleanupWorker(stopMetrics, &node, pool, watchLocks)
+			return
+		}
 		refuse("Not started: the scan at start could not be queued. Check Postgres, then start again.")
 	}
 	fmt.Println(queued)
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(stopMetrics, &node, pool, watchLocks)
+		return
+	}
 	// Probes the worker's CPUs (2 to 4 s, at most 10), so it is ready only once it knows what it holds.
 	worker.SayCapacity()
-	fmt.Println("Ready: jellyscale worker.")
+	if acceptCtx.Err() != nil {
+		stopSignals()
+		cleanupWorker(stopMetrics, &node, pool, watchLocks)
+		return
+	}
 
 	disagree := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return transcode.FilmsDisagree(ctx, tx, node.Films)
@@ -187,65 +253,178 @@ func runWorker(args []string) {
 	} else {
 		slog.Info("scheduled scans disabled")
 	}
+	livenessCtx, stopLiveness := context.WithCancel(context.Background())
+	defer stopLiveness()
 	collectionHub := &collection.Hub{Pool: pool, Log: slog.Default()}
 	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree, Interval: scanInterval, Hub: collectionHub}
 	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID, Disagree: disagree, Hub: collectionHub}
 	watching := make(chan struct{})
 	go func() {
 		defer close(watching)
-		watcher.Run(ctx)
+		watcher.Run(acceptCtx)
 	}()
 	listening := make(chan struct{})
 	go func() {
 		defer close(listening)
-		collectionHub.Run(ctx)
+		collectionHub.Run(acceptCtx)
 	}()
 	reading := make(chan struct{})
 	go func() {
 		defer close(reading)
-		readers.Run(ctx)
+		readers.Run(acceptCtx)
 	}()
 	making := make(chan struct{})
 	go func() {
 		defer close(making)
-		runMaking(ctx, node, hub, worker)
+		runMaking(acceptCtx, livenessCtx, node, hub, worker)
 	}()
 	enriching := make(chan struct{})
 	go func() {
 		defer close(enriching)
-		enricher.Run(ctx)
+		enricher.Run(acceptCtx)
 	}()
-	scanner.Run(ctx)
-	<-watching
-	<-listening
-	<-reading
-	<-making
-	<-enriching
+	scanning := make(chan struct{})
+	go func() {
+		defer close(scanning)
+		scanner.Run(acceptCtx)
+	}()
+	// Publish readiness only after SayCapacity completes and Present registers
+	// this worker's locked transcode_nodes row with published capacity.
+	select {
+	case <-worker.Registered():
+		if acceptCtx.Err() == nil {
+			if err := writeReadyMarker(readyPath, node.ID); err != nil {
+				slog.Warn("writing worker readiness marker failed", "path", readyPath, "error", err)
+			}
+			fmt.Println("Ready: jellyscale worker.")
+		}
+	case <-acceptCtx.Done():
+	}
+	<-acceptCtx.Done()
+	removeReadyMarker(readyPath, node.ID)
+	stopSignals()
+	slog.Info("stopping: draining worker", "timeout", workerDrainTimeout.String())
+	drainWorker(worker, stopLiveness, workerDrainTimeout, workerStopBound, removeBound, []namedDone{
+		{name: "making", done: making},
+		{name: "watching", done: watching},
+		{name: "listening", done: listening},
+		{name: "reading", done: reading},
+		{name: "enriching", done: enriching},
+		{name: "scanning", done: scanning},
+	}, func(cleanupCtx context.Context) {
+		stopMetrics(cleanupCtx)
+		if err := node.Remove(cleanupCtx, pool); err != nil {
+			slog.Warn("the stopping worker stays recorded until it is found silent")
+		}
+		waitBounded(cleanupCtx, "closing watch locks", watchLocks.Close)
+		waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
+	})
+}
 
-	leaving, cancel := context.WithTimeout(context.Background(), removeBound)
+func writeReadyMarker(path, owner string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), workerReadyFile+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(owner + "\n"); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func removeReadyMarker(path, owner string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if string(data) != owner+"\n" {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+func cleanupWorker(stopMetrics func(context.Context), node *transcode.WorkerNode, pool *pgxpool.Pool, watchLocks *db.SessionLocks) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), removeBound)
 	defer cancel()
-	if err := node.Remove(leaving, pool); err != nil {
-		slog.Warn("the stopping worker stays recorded until it is found silent")
+	if stopMetrics != nil {
+		stopMetrics(cleanupCtx)
+	}
+	if node != nil && pool != nil {
+		if err := node.Remove(cleanupCtx, pool); err != nil {
+			slog.Warn("the stopping worker stays recorded until it is found silent")
+		}
+	}
+	if watchLocks != nil {
+		waitBounded(cleanupCtx, "closing watch locks", watchLocks.Close)
+	}
+	if pool != nil {
+		waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
 	}
 }
 
-// runMaking makes what playbacks convert until ctx ends: it keeps the worker's
-// place among the workers, and claims and runs jobs while it holds it.
-func runMaking(ctx context.Context, node transcode.WorkerNode, hub *transcode.Hub, worker *transcode.Worker) {
+// drainWorker marks the worker draining inside drainTimeout, cancels prepare
+// jobs immediately, lets active live viewer jobs finish their current
+// segment(s) within drainTimeout while liveness stays active, then stops
+// liveness, waits bounded for worker goroutines, and runs cleanup under
+// cleanupTimeout.
+func drainWorker(worker *transcode.Worker, stopLiveness context.CancelFunc, drainTimeout, stopTimeout, cleanupTimeout time.Duration, waits []namedDone, cleanup func(context.Context)) {
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainTimeout)
+	defer cancelDrain()
+	markCtx, cancelMark := context.WithTimeout(drainCtx, cleanupTimeout)
+	if err := worker.BeginDrain(markCtx); err != nil {
+		slog.Warn("marking worker draining failed; continuing local drain", "error", err)
+	}
+	cancelMark()
+	worker.WaitDrain(drainCtx)
+	stopLiveness()
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancelStop()
+	for _, w := range waits {
+		select {
+		case <-w.done:
+		case <-stopCtx.Done():
+			slog.Warn("stopping: timed out waiting for worker loop", "step", w.name)
+		}
+	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancelCleanup()
+	cleanup(cleanupCtx)
+}
+
+// runMaking makes what playbacks convert until acceptCtx ends: it keeps the
+// worker's place among the workers until livenessCtx ends, and stops claiming
+// new work as soon as acceptCtx ends.
+func runMaking(acceptCtx, livenessCtx context.Context, node transcode.WorkerNode, hub *transcode.Hub, worker *transcode.Worker) {
 	var running sync.WaitGroup
 	running.Add(3)
 	go func() {
 		defer running.Done()
-		hub.Run(ctx)
+		hub.Run(livenessCtx)
 	}()
 	go func() {
 		defer running.Done()
-		worker.Present(ctx, "worker", node.Made, transcode.LivenessHeartbeat())
+		worker.Present(livenessCtx, "worker", node.Made, transcode.LivenessHeartbeat())
 	}()
 	go func() {
 		defer running.Done()
-		worker.RunSubtitles(ctx)
+		worker.RunSubtitles(acceptCtx)
 	}()
-	worker.Run(ctx)
+	worker.Run(acceptCtx)
 	running.Wait()
 }

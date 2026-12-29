@@ -102,10 +102,12 @@ Sign in with a client (such as Octave Web), open Films and Shows, and confirm an
 
 The `api` and `stream` Deployments use `strategy: RollingUpdate` (`maxUnavailable: 0, maxSurge: 1`), `readinessProbe` on `GET /readyz`, and `terminationGracePeriodSeconds: 40`. On `SIGTERM` or `SIGINT`, each pod flips `/readyz` to `503` immediately, keeps the HTTP listener open for 5 s while endpoint updates propagate, drains in-flight requests for up to 20 s, shuts down background loops (`stream` deletes its `transcode_nodes` row within 5 s) and the metrics listener, flushes queued failure traces, closes Postgres, and exits `0`.
 
-The default single replica for `api` and `stream` handles rolling restarts without downtime, but a voluntary node drain still leaves a brief gap unless you run at least 2 replicas. Optional `PodDisruptionBudget` resources (`minAvailable: 1`) are therefore disabled by default and gated on `replicas > 1` so a 1-replica deployment never blocks node drains:
+The `worker` Deployment uses `strategy: RollingUpdate` (`maxUnavailable: 0, maxSurge: 1`) and `terminationGracePeriodSeconds: 60`. On `SIGTERM` or `SIGINT`, the worker stops taking new jobs, subtitle extractions, scans, reads, and enrichment immediately, yields watch leadership, marks `transcode_nodes.draining = true` (so admission and autoscaling stop counting it as available capacity while its heartbeat stays alive), sets `jellyscale_worker_draining` to `1`, cancels background `prepare` jobs promptly, lets active live viewer jobs finish and upload their current in-progress segment(s) within 30 s before handing off to a peer or replacement via the made store, then stops liveness (10 s stop bound), removes its row and closes Postgres within 5 s, and exits `0`. A second `SIGTERM`/`SIGINT` exits immediately. On single-node or tight-capacity clusters that cannot fit a surge worker during rolling updates, set `worker.strategy.rollingUpdate.maxSurge: 0` and `worker.strategy.rollingUpdate.maxUnavailable: 1`.
 
-- **Helm:** set `api.replicas: 2`, `api.podDisruptionBudget.enabled: true`, `stream.replicas: 2`, and `stream.podDisruptionBudget.enabled: true`.
-- **Kustomize:** add `components/pdb` to your overlay's `components:` list (scales `api` and `stream` to `2` replicas and adds both `PodDisruptionBudget` objects).
+The default single replica for `api` and `stream` handles rolling restarts without downtime, but a voluntary node drain still leaves a brief gap unless you run at least 2 replicas. Optional `PodDisruptionBudget` resources (`minAvailable: 1`) are therefore disabled by default and gated on `replicas > 1` (or `autoscaling.minReplicaCount > 1` for autoscaled workers) so a 1-replica deployment never blocks node drains:
+
+- **Helm:** set `api.replicas: 2`, `api.podDisruptionBudget.enabled: true`, `stream.replicas: 2`, `stream.podDisruptionBudget.enabled: true`, and `worker.podDisruptionBudget.enabled: true`.
+- **Kustomize:** add `components/pdb` to your overlay's `components:` list (scales `api` and `stream` to `2` replicas and adds `PodDisruptionBudget` objects for `api`, `stream`, and `worker`).
 
 ## Upgrade
 
