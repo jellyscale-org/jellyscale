@@ -486,11 +486,25 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	return converted, nil
 }
 
+// streamCannotCarrySound says the sound was converted because the HLS/fMP4
+// stream format cannot carry it as it is, even though the device declared
+// support for that format.
+const streamCannotCarrySound = "stream-cannot-carry-sound"
+
+// cannotCarryInStream reports whether the HLS/fMP4 engine has no playlist
+// codec string for codec regardless of profile (such as TrueHD, DTS, ALAC, or
+// PCM). AAC depends on profile and is excluded so omitting AAC from
+// device.hls.audio still counts as undeclared.
+func cannotCarryInStream(codec string) bool {
+	return codec != "" && codec != "aac" && spec.AudioCodecString(spec.Stream{Codec: codec}) == ""
+}
+
 // soundWhy is the sound part of a conversion's why: first, that the app reported the sound as one that did not
-// start, the cause of the rest; then a converted default whose own sound the player cannot have, and fewer channels
-// than the film carried. silent is the live conversion's: the app reported the track it sends or the one it passed
-// over. A prepared rendition is not said to have "unplayed" sound merely for being converted: its stereo AAC is what the
-// selected device asked for.
+// start, the cause of the rest; then why the sound was converted (sound-not-played when the device does not declare
+// it or reported it in cannotPlay, or stream-cannot-carry-sound when the device declared it and HLS/fMP4 cannot carry
+// it as it is); and fewer channels than the film carried. silent is the live conversion's: the app reported the track
+// it sends or the one it passed over. A prepared rendition is not said to have unplayed or stream-blocked sound
+// merely for being converted: its stereo AAC is what the selected device asked for.
 func soundWhy(why []string, silent bool, sound collection.Track, audioCopy string, sent SoundSent, capWidth int, prepared bool, device Device, version collection.Version) []string {
 	if prepared {
 		// A prepared rendition carries the selected track whatever a live conversion would have sent in its place,
@@ -501,8 +515,12 @@ func soundWhy(why []string, silent bool, sound collection.Track, audioCopy strin
 		why = append(why, soundDidNotStart)
 	}
 	if audioCopy == "" {
-		if (capWidth == 0 && !prepared) || device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
+		supported := device.playsOverHLS(sound) || (device.playsAudio(sound) && cannotCarryInStream(sound.Codec))
+		switch {
+		case device.cannot(version.ID, sound.ID) || !supported:
 			why = append(why, "sound-not-played")
+		case capWidth == 0 && !prepared:
+			why = append(why, streamCannotCarrySound)
 		}
 	}
 	if sent.Channels < sound.Channels {

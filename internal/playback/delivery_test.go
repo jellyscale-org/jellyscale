@@ -434,6 +434,14 @@ func TestFallbackDetailsPlacesPictureReasonsBeforeSoundReasons(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("why=%v, want %v", got, want)
 	}
+
+	streamPlanned := planned
+	streamPlanned.Why = []string{"container-not-played", "stream-cannot-carry-sound", "fewer-channels"}
+	streamGot := fallbackDetails(copyFallbackStream(source, "h264", spec.PQ, "", "aac", 2), &streamPlanned).how.Why
+	streamWant := []string{"container-not-played", "fallback-re-encoded", "fewer-lines", "standard-range", "stream-cannot-carry-sound", "fewer-channels"}
+	if !reflect.DeepEqual(streamGot, streamWant) {
+		t.Errorf("stream why=%v, want %v", streamGot, streamWant)
+	}
 }
 
 func TestPlaybackDeliverySelectedSubtitleTrackJSONAndPlan(t *testing.T) {
