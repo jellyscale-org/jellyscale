@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -58,6 +63,14 @@ func runStream(args []string) {
 	for name, files := range opened {
 		stores[name] = files
 	}
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stopSignals()
+	bgCtx, cancelBG := context.WithCancel(context.Background())
+	defer cancelBG()
+
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+
 	limits := contract.ServerLimits{WriteTimeout: contract.DefaultWriteTimeout,
 		MaxConns: contract.DefaultMaxConns, Role: "stream"}
 
@@ -74,29 +87,62 @@ func runStream(args []string) {
 	}
 	fmt.Printf("Listening on %s.\n", listener.Addr())
 	httpServer, connPool := contract.NewHTTPServer(server, limits)
+	httpServer.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	httpServer.ErrorLog = log.New(serverErrors{}, "", 0)
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(connPool.Wrap(listener)) }()
 
-	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
+	pool, err := db.Open(sigCtx, databaseSettings(cfg, password))
 	if err != nil {
+		if sigCtx.Err() != nil {
+			stopSignals()
+			drainAndStop(server, httpServer, cancelRequests, serveErrors, func(context.Context) {})
+			return
+		}
 		refuse(err.Error())
 	}
 	dependencies.DB = pool
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
-	go hub.Run(context.Background())
+	var bg sync.WaitGroup
+	bg.Go(func() { hub.Run(bgCtx) })
 	// Seen among the roles that send segments, so that a made location that
 	// differs from the workers' refuses conversions plainly.
 	replica := "stream-" + uuid.NewString()
-	go transcode.Register(context.Background(), pool, slog.Default(), replica, "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
+	bg.Go(func() {
+		transcode.Register(bgCtx, pool, slog.Default(), replica, "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
+	})
 	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Replica: replica, Hub: hub, Log: slog.Default(), StoreFailing: playback.StoreFailing}
-	dependencies.Playback = &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
+	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
 		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(), Hold: playback.Hold}
-	serveMetrics(context.Background(), cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
+	dependencies.Playback = playbacks
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
 
+	if sigCtx.Err() != nil {
+		stopSignals()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
+			stopMetrics(cleanupCtx)
+			cancelBG()
+			waitBounded(cleanupCtx, "background tasks", bg.Wait)
+			playbacks.Close(cleanupCtx)
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
+		})
+		return
+	}
 	server.Ready()
 	fmt.Println("Ready: jellyscale stream.")
-	if err := <-serveErrors; err != nil {
-		refuse(fmt.Sprintf("Not started: an unexpected error at %s while listening on %s. Report it with its location.", contract.Location(), cfg.Listen))
+	select {
+	case err := <-serveErrors:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			refuse(fmt.Sprintf("Not started: an unexpected error at %s while listening on %s. Report it with its location.", contract.Location(), cfg.Listen))
+		}
+	case <-sigCtx.Done():
+		stopSignals()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
+			stopMetrics(cleanupCtx)
+			cancelBG()
+			waitBounded(cleanupCtx, "background tasks", bg.Wait)
+			playbacks.Close(cleanupCtx)
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
+		})
 	}
 }

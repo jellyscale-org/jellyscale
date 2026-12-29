@@ -117,3 +117,30 @@ func TestOperatorDiscoveryStartupHasNoRace(t *testing.T) {
 		wg.Wait()
 	}
 }
+
+// /readyz reports 503 before Ready, 200 once ready, and 503 immediately after
+// NotReady while existing routes continue serving during drain.
+func TestReadyzFlipsTo503OnNotReadyWhileDraining(t *testing.T) {
+	server, err := New(&Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, wantStatus int) {
+		t.Helper()
+		result := httptest.NewRecorder()
+		server.ServeHTTP(result, httptest.NewRequest(http.MethodGet, path, nil))
+		if result.Code != wantStatus {
+			t.Errorf("GET %s: status %d, want %d (body %q)", path, result.Code, wantStatus, result.Body.String())
+		}
+		if path == "/readyz" && !strings.Contains(result.Header().Get("Cache-Control"), "no-store") {
+			t.Errorf("GET /readyz: Cache-Control %q, want no-store", result.Header().Get("Cache-Control"))
+		}
+	}
+	check("/readyz", http.StatusServiceUnavailable)
+	server.Ready()
+	check("/readyz", http.StatusOK)
+	check("/api/v1/contract", http.StatusOK)
+	server.NotReady()
+	check("/readyz", http.StatusServiceUnavailable)
+	check("/api/v1/contract", http.StatusOK)
+}

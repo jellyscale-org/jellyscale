@@ -15,6 +15,9 @@ import (
 // before it is ready: lists and letters leave out or misplace a title without.
 func fillSortFacts(ctx context.Context, pool *pgxpool.Pool) {
 	if err := collection.FillSortFacts(ctx, pool); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		refuse(fmt.Sprintf("Not started: %s while filling the sort order of titles. Check the database, then start again.",
 			db.Cause(err, contract.Location())))
 	}

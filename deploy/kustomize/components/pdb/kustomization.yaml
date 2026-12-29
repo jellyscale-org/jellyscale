@@ -1,0 +1,28 @@
+# Optional: add PodDisruptionBudgets for api and stream and scale both roles
+# to 2 replicas so node drains keep at least one pod serving. Do not apply a
+# minAvailable: 1 budget to a 1-replica deployment, or node drains will block.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - pdb.yaml
+
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: jellyscale-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: jellyscale-stream
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2

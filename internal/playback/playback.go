@@ -106,6 +106,9 @@ type Service struct {
 	// first failure this process records. failUnsaved counts every record that
 	// may not have been saved: a full queue, a failed insert, or a commit whose
 	// outcome is unknown. It is reset whenever a summary line is written.
+	failMu      sync.Mutex
+	failClosed  bool
+	failDone    chan struct{}
 	failOnce    sync.Once
 	failCh      chan failureRecord
 	failUnsaved atomic.Uint64

@@ -63,7 +63,7 @@ func (service *Service) CheckSignIns(ctx context.Context) {
 	ticker := time.NewTicker(service.checkInterval())
 	defer ticker.Stop()
 	for {
-		if err := service.pass(ctx); err != nil {
+		if err := service.pass(ctx); err != nil && ctx.Err() == nil {
 			service.report("Could not check the sign-ins", err)
 		}
 		select {
@@ -107,7 +107,7 @@ func (service *Service) pass(ctx context.Context) error {
 		slots <- struct{}{}
 		running.Go(func() {
 			defer func() { <-slots }()
-			if err := service.checkAccount(ctx, accountID); err != nil {
+			if err := service.checkAccount(ctx, accountID); err != nil && ctx.Err() == nil {
 				service.report("Could not check a sign-in", err)
 			}
 		})

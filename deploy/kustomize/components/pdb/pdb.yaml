@@ -1,0 +1,25 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: jellyscale-api
+  labels:
+    app.kubernetes.io/name: jellyscale
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jellyscale
+      app.kubernetes.io/component: api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: jellyscale-stream
+  labels:
+    app.kubernetes.io/name: jellyscale
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jellyscale
+      app.kubernetes.io/component: stream
