@@ -162,13 +162,40 @@ type liveJob struct {
 	cancel          context.CancelCauseFunc
 }
 
+// liveCost is the core price a job holds while it runs with decode.
+func (w *Worker) liveCost(job claimed, decode gpuDecode) float64 {
+	cost := job.Spec.Cost()
+	// A job this worker will decode on the GPU holds the smaller price: the
+	// learner and the busy gauge must read the same cost admission counted.
+	if decode.on() {
+		cost = job.Spec.GPUCost(decode.profile)
+		if job.Start != 0 {
+			cost = job.Spec.RestartGPUCost(decode.profile)
+		}
+	}
+	if job.Prepare {
+		if registeredCores, _ := w.registered(); registeredCores > 0 {
+			cost = min(cost, registeredCores)
+		}
+	}
+	return cost
+}
+
+// setLiveCost updates an already tracked job's core price for decode.
+func (w *Worker) setLiveCost(job claimed, decode gpuDecode) {
+	cost := w.liveCost(job, decode)
+	w.liveMu.Lock()
+	if live, ok := w.live[job.ID]; ok {
+		live.cost = cost
+		w.live[job.ID] = live
+	}
+	w.liveMu.Unlock()
+}
+
 // track notes that the worker runs the job, from the moment it claims it
 // until untrack, and returns where ffmpeg's progress goes.
 func (w *Worker) track(job claimed) *progress {
-	var registeredCores float64
-	if job.Prepare {
-		registeredCores, _ = w.registered()
-	}
+	cost := w.liveCost(job, gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start))
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	if w.live == nil {
@@ -176,18 +203,6 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
-	cost := job.Spec.Cost()
-	// A job this worker will decode on the GPU holds the smaller price: the
-	// learner and the busy gauge must read the same cost admission counted.
-	if decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start); decode.on() {
-		cost = job.Spec.GPUCost(decode.profile)
-		if job.Start != 0 {
-			cost = job.Spec.RestartGPUCost(decode.profile)
-		}
-	}
-	if job.Prepare && registeredCores > 0 {
-		cost = min(cost, registeredCores)
-	}
 	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	return p

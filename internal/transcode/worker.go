@@ -1989,9 +1989,15 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		return errDraining
 	}
 	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
+	w.setLiveCost(job, decode)
 	err = run(job.Start, decode)
-	if !w.isDraining() && w.retryCPU(ctx, job, decode, err, log) {
-		err = run(job.Start, gpuDecode{})
+	if decode.on() && err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
+		if w.isDraining() {
+			return errDraining
+		}
+		if w.retryCPU(ctx, job, decode, err, log) {
+			err = run(job.Start, gpuDecode{})
+		}
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {
 		// ffmpeg says only that its input was invalid or ended; a read the store failed for good, which

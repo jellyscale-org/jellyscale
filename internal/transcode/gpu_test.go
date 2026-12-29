@@ -1,13 +1,19 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,7 +157,7 @@ func TestGPUFailureDisablesTheProfile(t *testing.T) {
 		t.Fatal("the first failure did not disable the profile")
 	}
 	if gpu.disable(DecodeH264) {
-		t.Fatal("a second failure reported another retry")
+		t.Fatal("a second disable reported that it disabled the profile again")
 	}
 	if d := gpu.decodeFor(DecodeH264); d.on() {
 		t.Fatalf("a disabled profile was still used: %+v", d)
@@ -187,13 +193,77 @@ func TestWorkerRetriesEveryGPUFailureOnCPU(t *testing.T) {
 				t.Fatal("a failed GPU job was not retried on the CPU")
 			}
 			// The retry's decode is the CPU path, and so is every later job's.
-			if next := w.GPU.decodeFor(DecodeH264); next.on() {
+			next := w.GPU.decodeFor(DecodeH264)
+			if next.on() {
 				t.Fatalf("the retry would decode on the GPU again: %+v", next)
 			}
-			if w.retryCPU(context.Background(), job, decode, failed, quiet) {
-				t.Fatal("a second failure retried again")
+			if w.retryCPU(context.Background(), job, next, failed, quiet) {
+				t.Fatal("a second failure on the CPU retry retried again")
 			}
 		})
+	}
+}
+
+// Two concurrent jobs that both started with the same GPU decode profile must
+// each get a CPU retry and switch back to the CPU price, even though only the
+// first failure disables the profile for future jobs.
+func TestConcurrentGPUFailuresEachRetryOnCPU(t *testing.T) {
+	specA := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, AudioBitrate: 96_000}
+	specB := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, AudioBitrate: 128_000}
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w := &Worker{
+		GPU: gpu,
+		live: map[int64]liveJob{
+			1: {cost: specA.GPUCost(DecodeH264)},
+			2: {cost: specB.GPUCost(DecodeH264)},
+		},
+	}
+
+	jobs := []struct {
+		job  claimed
+		want float64
+	}{
+		{claimed{ID: 1, Spec: specA}, specA.Cost()},
+		{claimed{ID: 2, Spec: specB}, specB.Cost()},
+	}
+	var ready, done sync.WaitGroup
+	ready.Add(len(jobs))
+	release := make(chan struct{})
+	results := make([]bool, len(jobs))
+	logs := make([]bytes.Buffer, len(jobs))
+	for i, tc := range jobs {
+		done.Add(1)
+		go func(i int, job claimed) {
+			defer done.Done()
+			log := slog.New(slog.NewTextHandler(&logs[i], &slog.HandlerOptions{Level: slog.LevelWarn}))
+			decode := w.GPU.decodeFor(DecodeH264)
+			if !decode.on() {
+				t.Errorf("job %d was not given a GPU decode to fail", job.ID)
+				ready.Done()
+				return
+			}
+			ready.Done()
+			<-release
+			results[i] = w.retryCPU(context.Background(), job, decode, ffmpegExit{err: errors.New("exit status 1"), said: "device error"}, log)
+		}(i, tc.job)
+	}
+	ready.Wait()
+	close(release)
+	done.Wait()
+
+	for i, tc := range jobs {
+		if !results[i] {
+			t.Errorf("concurrent GPU job %d was not retried on the CPU", tc.job.ID)
+		}
+		if got := w.live[tc.job.ID].cost; got != tc.want {
+			t.Errorf("job %d holds %v cores after retry, want the CPU price %v", tc.job.ID, got, tc.want)
+		}
+		if !strings.Contains(logs[i].String(), "GPU decode failed; retrying this job on the CPU") {
+			t.Errorf("job %d did not log its CPU retry: %s", tc.job.ID, logs[i].String())
+		}
+	}
+	if next := w.GPU.decodeFor(DecodeH264); next.on() {
+		t.Fatalf("the profile stayed enabled for later jobs: %+v", next)
 	}
 }
 
@@ -214,6 +284,44 @@ func TestRetriedGPUJobIsPricedOnTheCPU(t *testing.T) {
 	}
 }
 
+// A job tracked while its GPU profile was enabled switches back to CPU cost if
+// another job disables the profile before encode resolves decode, and prepare
+// jobs keep their registered-core cap on both setLiveCost and retryCPU.
+func TestLiveCostUpdatesWhenProfileDisabledBeforeEncode(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	spec := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, GPUDecode: DecodeH264}
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w := &Worker{GPU: gpu}
+	job := claimed{ID: 11, Spec: spec}
+	w.track(job)
+	if got := w.live[job.ID].cost; got != spec.GPUCost(DecodeH264) {
+		t.Fatalf("tracked cost = %v, want GPU cost %v", got, spec.GPUCost(DecodeH264))
+	}
+	gpu.disable(DecodeH264)
+	w.setLiveCost(job, gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start))
+	if got := w.live[job.ID].cost; got != spec.Cost() {
+		t.Fatalf("cost after disable before encode = %v, want CPU cost %v", got, spec.Cost())
+	}
+
+	prepGPU := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	pw := &Worker{GPU: prepGPU, Segments: resettingStore{}, Kernel: &fakeKernel{cpus: 1}, Cores: 1}
+	wantCap, _ := pw.registered()
+	if wantCap <= 0 || wantCap >= spec.GPUCost(DecodeH264) {
+		t.Fatalf("registered cores = %v, want between 0 and GPU cost %v", wantCap, spec.GPUCost(DecodeH264))
+	}
+	prepJob := claimed{ID: 12, Spec: spec, Prepare: true}
+	pw.track(prepJob)
+	if got := pw.live[prepJob.ID].cost; got != wantCap {
+		t.Fatalf("tracked prepare cost = %v, want capped %v", got, wantCap)
+	}
+	if !pw.retryCPU(context.Background(), prepJob, prepGPU.decodeFor(DecodeH264), errors.New("GPU failed"), quiet) {
+		t.Fatal("failed GPU prepare job was not retried on CPU")
+	}
+	if got := pw.live[prepJob.ID].cost; got != wantCap {
+		t.Fatalf("retried prepare cost = %v, want capped %v", got, wantCap)
+	}
+}
+
 func TestWorkerDoesNotRetryAStoppedOrPreemptedJob(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	failed := ffmpegExit{err: errors.New("exit status 1"), said: "no VAAPI device"}
@@ -230,8 +338,17 @@ func TestWorkerDoesNotRetryAStoppedOrPreemptedJob(t *testing.T) {
 	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errHelperLeft, quiet) {
 		t.Fatal("a preempted helper was retried")
 	}
+	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errInterrupted, quiet) {
+		t.Fatal("an interrupted job was retried")
+	}
+	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errDraining, quiet) {
+		t.Fatal("a draining job was retried")
+	}
 	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), nil, quiet) {
 		t.Fatal("a job that did not fail was retried")
+	}
+	if !w.GPU.decodeFor(DecodeH264).on() {
+		t.Fatal("a non-retried failure disabled a healthy GPU profile")
 	}
 }
 
@@ -320,5 +437,495 @@ func TestGPUDecodeArguments(t *testing.T) {
 	}
 	if (gpuDecode{}).on() || (gpuDecode{}).input() != nil {
 		t.Fatal("the zero value is not the CPU path")
+	}
+}
+
+// bitReader reads MSB-first bits and unsigned Exp-Golomb values from an RBSP.
+type bitReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *bitReader) bit() (uint, error) {
+	if r.pos >= len(r.data)*8 {
+		return 0, errors.New("unexpected end of bitstream")
+	}
+	b := (r.data[r.pos/8] >> (7 - uint(r.pos%8))) & 1
+	r.pos++
+	return uint(b), nil
+}
+
+func (r *bitReader) bits(n int) (uint, error) {
+	var v uint
+	for range n {
+		b, err := r.bit()
+		if err != nil {
+			return 0, err
+		}
+		v = (v << 1) | b
+	}
+	return v, nil
+}
+
+func (r *bitReader) ue() (uint, error) {
+	zeros := 0
+	for {
+		b, err := r.bit()
+		if err != nil {
+			return 0, err
+		}
+		if b == 1 {
+			break
+		}
+		zeros++
+		if zeros > 31 {
+			return 0, errors.New("invalid Exp-Golomb code")
+		}
+	}
+	if zeros == 0 {
+		return 0, nil
+	}
+	rest, err := r.bits(zeros)
+	if err != nil {
+		return 0, err
+	}
+	return (1<<uint(zeros) - 1) + rest, nil
+}
+
+func (r *bitReader) se() (int, error) {
+	v, err := r.ue()
+	if err != nil {
+		return 0, err
+	}
+	if v%2 == 1 {
+		return int((v + 1) / 2), nil
+	}
+	return -int(v / 2), nil
+}
+
+func annexBNALs(raw []byte) [][]byte {
+	var starts []int
+	var lens []int
+	for i := 0; i < len(raw)-2; i++ {
+		if raw[i] == 0 && raw[i+1] == 0 && raw[i+2] == 1 {
+			if i > 0 && raw[i-1] == 0 {
+				starts = append(starts, i-1)
+				lens = append(lens, 4)
+			} else {
+				starts = append(starts, i)
+				lens = append(lens, 3)
+			}
+		}
+	}
+	nals := make([][]byte, 0, len(starts))
+	for i, s := range starts {
+		end := len(raw)
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		nals = append(nals, raw[s+lens[i]:end])
+	}
+	return nals
+}
+
+func stripEPB(nal []byte) []byte {
+	out := make([]byte, 0, len(nal))
+	zeros := 0
+	for _, b := range nal {
+		if zeros == 2 && b == 3 {
+			zeros = 0
+			continue
+		}
+		out = append(out, b)
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	return out
+}
+
+func parseH264SPSSize(rbsp []byte) (int, int, error) {
+	r := bitReader{data: rbsp}
+	profileIDC, err := r.bits(8)
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, err := r.bits(16); err != nil { // constraint flags + level_idc
+		return 0, 0, err
+	}
+	if _, err := r.ue(); err != nil { // seq_parameter_set_id
+		return 0, 0, err
+	}
+	chromaFormatIDC := uint(1)
+	separateColourPlane := uint(0)
+	switch profileIDC {
+	case 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135:
+		if chromaFormatIDC, err = r.ue(); err != nil {
+			return 0, 0, err
+		}
+		if chromaFormatIDC == 3 {
+			if separateColourPlane, err = r.bit(); err != nil {
+				return 0, 0, err
+			}
+		}
+		if _, err := r.ue(); err != nil { // bit_depth_luma_minus8
+			return 0, 0, err
+		}
+		if _, err := r.ue(); err != nil { // bit_depth_chroma_minus8
+			return 0, 0, err
+		}
+		if _, err := r.bit(); err != nil { // qpprime_y_zero_transform_bypass_flag
+			return 0, 0, err
+		}
+		scalingPresent, err := r.bit()
+		if err != nil {
+			return 0, 0, err
+		}
+		if scalingPresent == 1 {
+			return 0, 0, errors.New("H.264 scaling list in probe sample unsupported by test parser")
+		}
+	}
+	if _, err := r.ue(); err != nil { // log2_max_frame_num_minus4
+		return 0, 0, err
+	}
+	picOrderCntType, err := r.ue()
+	if err != nil {
+		return 0, 0, err
+	}
+	if picOrderCntType == 0 {
+		if _, err := r.ue(); err != nil {
+			return 0, 0, err
+		}
+	} else if picOrderCntType == 1 {
+		if _, err := r.bit(); err != nil {
+			return 0, 0, err
+		}
+		if _, err := r.se(); err != nil {
+			return 0, 0, err
+		}
+		if _, err := r.se(); err != nil {
+			return 0, 0, err
+		}
+		n, err := r.ue()
+		if err != nil {
+			return 0, 0, err
+		}
+		for range n {
+			if _, err := r.se(); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if _, err := r.ue(); err != nil { // max_num_ref_frames
+		return 0, 0, err
+	}
+	if _, err := r.bit(); err != nil { // gaps_in_frame_num_value_allowed_flag
+		return 0, 0, err
+	}
+	picWidthInMbsMinus1, err := r.ue()
+	if err != nil {
+		return 0, 0, err
+	}
+	picHeightInMapUnitsMinus1, err := r.ue()
+	if err != nil {
+		return 0, 0, err
+	}
+	frameMbsOnly, err := r.bit()
+	if err != nil {
+		return 0, 0, err
+	}
+	if frameMbsOnly == 0 {
+		if _, err := r.bit(); err != nil {
+			return 0, 0, err
+		}
+	}
+	if _, err := r.bit(); err != nil { // direct_8x8_inference_flag
+		return 0, 0, err
+	}
+	cropFlag, err := r.bit()
+	if err != nil {
+		return 0, 0, err
+	}
+	var cropL, cropR, cropT, cropB uint
+	if cropFlag == 1 {
+		for _, dst := range []*uint{&cropL, &cropR, &cropT, &cropB} {
+			if *dst, err = r.ue(); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	w := int((picWidthInMbsMinus1 + 1) * 16)
+	h := int((2 - frameMbsOnly) * (picHeightInMapUnitsMinus1 + 1) * 16)
+	subW, subH := 1, 1
+	if separateColourPlane == 0 {
+		switch chromaFormatIDC {
+		case 1:
+			subW, subH = 2, 2
+		case 2:
+			subW, subH = 2, 1
+		}
+	}
+	w -= int(cropL+cropR) * subW
+	h -= int(cropT+cropB) * subH * int(2-frameMbsOnly)
+	return w, h, nil
+}
+
+func parseHEVCSPSSize(rbsp []byte) (int, int, error) {
+	r := bitReader{data: rbsp}
+	if _, err := r.bits(4); err != nil { // sps_video_parameter_set_id
+		return 0, 0, err
+	}
+	maxSubLayersMinus1, err := r.bits(3)
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, err := r.bit(); err != nil { // sps_temporal_id_nesting_flag
+		return 0, 0, err
+	}
+	// profile_tier_level(1, maxSubLayersMinus1)
+	if _, err := r.bits(96); err != nil { // general_profile_space..general_level_idc
+		return 0, 0, err
+	}
+	subLayerProfile := make([]uint, maxSubLayersMinus1)
+	subLayerLevel := make([]uint, maxSubLayersMinus1)
+	for i := range maxSubLayersMinus1 {
+		if subLayerProfile[i], err = r.bit(); err != nil {
+			return 0, 0, err
+		}
+		if subLayerLevel[i], err = r.bit(); err != nil {
+			return 0, 0, err
+		}
+	}
+	if maxSubLayersMinus1 > 0 {
+		if _, err := r.bits(2 * int(8-maxSubLayersMinus1)); err != nil {
+			return 0, 0, err
+		}
+	}
+	for i := range maxSubLayersMinus1 {
+		if subLayerProfile[i] == 1 {
+			if _, err := r.bits(88); err != nil {
+				return 0, 0, err
+			}
+		}
+		if subLayerLevel[i] == 1 {
+			if _, err := r.bits(8); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if _, err := r.ue(); err != nil { // sps_seq_parameter_set_id
+		return 0, 0, err
+	}
+	chromaFormatIDC, err := r.ue()
+	if err != nil {
+		return 0, 0, err
+	}
+	if chromaFormatIDC == 3 {
+		if _, err := r.bit(); err != nil { // separate_colour_plane_flag
+			return 0, 0, err
+		}
+	}
+	width, err := r.ue()
+	if err != nil {
+		return 0, 0, err
+	}
+	height, err := r.ue()
+	if err != nil {
+		return 0, 0, err
+	}
+	cropFlag, err := r.bit()
+	if err != nil {
+		return 0, 0, err
+	}
+	var cropL, cropR, cropT, cropB uint
+	if cropFlag == 1 {
+		for _, dst := range []*uint{&cropL, &cropR, &cropT, &cropB} {
+			if *dst, err = r.ue(); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	subW, subH := 1, 1
+	switch chromaFormatIDC {
+	case 1:
+		subW, subH = 2, 2
+	case 2:
+		subW, subH = 2, 1
+	}
+	return int(width) - int(cropL+cropR)*subW, int(height) - int(cropT+cropB)*subH, nil
+}
+
+func probeFrameSize(format string, raw []byte) (int, int, error) {
+	for _, nal := range annexBNALs(raw) {
+		switch format {
+		case "h264":
+			if len(nal) >= 2 && nal[0]&0x1f == 7 {
+				return parseH264SPSSize(stripEPB(nal[1:]))
+			}
+		case "hevc":
+			if len(nal) >= 3 && (nal[0]>>1)&0x3f == 33 {
+				return parseHEVCSPSSize(stripEPB(nal[2:]))
+			}
+		default:
+			return 0, 0, fmt.Errorf("unsupported format %q", format)
+		}
+	}
+	return 0, 0, fmt.Errorf("no %s SPS found", format)
+}
+
+func TestGPUProbeSamplesMeetMinimumDimensions(t *testing.T) {
+	const minWidth, minHeight = 256, 256
+	if len(decodeProfiles) == 0 {
+		t.Fatal("decodeProfiles is empty")
+	}
+	for _, shape := range decodeProfiles {
+		t.Run(string(shape.name), func(t *testing.T) {
+			raw, err := base64.StdEncoding.DecodeString(shape.sample)
+			if err != nil {
+				t.Fatalf("decode base64 sample: %v", err)
+			}
+			w, h, err := probeFrameSize(shape.format, raw)
+			if err != nil {
+				t.Fatalf("parse probe frame size: %v", err)
+			}
+			if w < minWidth || h < minHeight {
+				t.Fatalf("probe sample %s is %dx%d, want at least %dx%d", shape.name, w, h, minWidth, minHeight)
+			}
+			if w%16 != 0 || h%16 != 0 {
+				t.Fatalf("probe sample %s dimensions %dx%d are not macroblock-aligned", shape.name, w, h)
+			}
+		})
+	}
+}
+
+func TestGPUProbeSampleParserReadsUndersizedFrames(t *testing.T) {
+	cases := []struct {
+		name, format, sample string
+	}{
+		{"h264 32x32", "h264", "AAAAAWdkAAqs2UlsBEAAAAMAQAAADIPEiWWAAAAAAWjr48siwAAAAWWIhAAr//72c3wlcljS6Hz5"},
+		{"hevc 32x32", "hevc", "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQEBYAAAAwCQAAADAAADAB6gQghZZWa5MrwFoCAAAAMAIAAAAwMhAAAAAUQBwXPQiQAAASgBrx2A7iOPwmA="},
+		{"hevc10 32x32", "hevc", "AAAAAUABDAH//wIgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQECIAAAAwCQAAADAAADAB6gQghNllZrkyvAWgIAAAMAAgAAAwAyEAAAAAFEAcFz0IkAAAEoAa8dgO4jj8Jg"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := base64.StdEncoding.DecodeString(tc.sample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, h, err := probeFrameSize(tc.format, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w != 32 || h != 32 {
+				t.Fatalf("parsed %dx%d, want 32x32", w, h)
+			}
+		})
+	}
+}
+
+// TestGPUSimulatedDecoderHelper stands in for ffmpeg in
+// TestGPUDiscoverySimulatedMinFrameSizeDecoder. It parses the probe file that
+// DiscoverGPU wrote and rejects frames below 144x144 (or profiles named in
+// GPU_SIM_FAIL_PROFILES), so no external ffmpeg binary is required.
+func TestGPUSimulatedDecoderHelper(t *testing.T) {
+	if os.Getenv("GPU_SIM_DECODER") != "1" {
+		return
+	}
+	sep := slices.Index(os.Args, "--")
+	if sep < 0 {
+		os.Exit(2)
+	}
+	args := os.Args[sep+1:]
+	var format, input, vf string
+	for i := 0; i < len(args)-1; i++ {
+		switch args[i] {
+		case "-f":
+			if format == "" {
+				format = args[i+1]
+			}
+		case "-i":
+			input = args[i+1]
+		case "-vf":
+			vf = args[i+1]
+		}
+	}
+	profile := format
+	if strings.Contains(vf, "format=p010le") {
+		profile = string(DecodeHEVC10)
+	}
+	if fail := os.Getenv("GPU_SIM_FAIL_PROFILES"); fail != "" {
+		if slices.Contains(strings.Split(fail, ","), profile) {
+			os.Exit(1)
+		}
+	}
+	raw, err := os.ReadFile(input)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read probe sample: %v\n", err)
+		os.Exit(1)
+	}
+	w, h, err := probeFrameSize(format, raw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "parse probe sample: %v\n", err)
+		os.Exit(1)
+	}
+	if w < 144 || h < 144 {
+		fmt.Fprintf(os.Stderr, "Hardware does not support image size %dx%d (minimum 144x144)\n", w, h)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func simDecoderCommand(failProfiles string) func(context.Context, string, ...string) *exec.Cmd {
+	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		cmdArgs := append([]string{"-test.run=^TestGPUSimulatedDecoderHelper$", "--"}, args...)
+		cmd := exec.CommandContext(ctx, os.Args[0], cmdArgs...)
+		cmd.Env = append(os.Environ(), "GPU_SIM_DECODER=1", "GPU_SIM_FAIL_PROFILES="+failProfiles)
+		return cmd
+	}
+}
+
+func TestGPUDiscoverySimulatedMinFrameSizeDecoder(t *testing.T) {
+	dir := t.TempDir()
+	node := filepath.Join(dir, "renderD128")
+	if err := os.WriteFile(node, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 30 * time.Second, Command: simDecoderCommand("")})
+	if got.Device != node {
+		t.Fatalf("device %q, want %q", got.Device, node)
+	}
+	wantAll := []string{"h264", "hevc", "hevc10"}
+	if names := got.ProfileNames(); !slices.Equal(names, wantAll) {
+		t.Fatalf("profiles %v, want %v", names, wantAll)
+	}
+
+	// A profile that genuinely fails decoding is still rejected while healthy
+	// profiles remain enabled.
+	partial := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 30 * time.Second, Command: simDecoderCommand("hevc10")})
+	if partial.Device != node {
+		t.Fatalf("device %q, want %q", partial.Device, node)
+	}
+	if names := partial.ProfileNames(); !slices.Equal(names, []string{"h264", "hevc"}) {
+		t.Fatalf("profiles %v, want [h264 hevc]", names)
+	}
+
+	// When every profile fails decoding, no device is advertised.
+	none := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 30 * time.Second, Command: simDecoderCommand("h264,hevc,hevc10")})
+	if none.Device != "" || len(none.ProfileNames()) != 0 {
+		t.Fatalf("expected no usable device when all profiles fail, got %+v", none)
+	}
+
+	// Prove the simulated decoder rejects an undersized 32x32 probe frame.
+	undersized := decodeProfile{
+		name:     DecodeH264,
+		format:   "h264",
+		sample:   "AAAAAWdkAAqs2UlsBEAAAAMAQAAADIPEiWWAAAAAAWjr48siwAAAAWWIhAAr//72c3wlcljS6Hz5",
+		download: "hwdownload,format=nv12,format=yuv420p",
+	}
+	if probeDecode(context.Background(), simDecoderCommand(""), node, undersized, t.TempDir()) {
+		t.Fatal("simulated 144x144 minimum decoder accepted a 32x32 sample")
 	}
 }
