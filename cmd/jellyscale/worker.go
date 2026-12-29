@@ -112,16 +112,14 @@ func runWorker(args []string) {
 	}
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	// A bounded start-up probe: a worker with no usable render device logs one
-	// line and runs the CPU path exactly as before.
-	gpu := transcode.DiscoverGPU(acceptCtx, transcode.GPUProbe{})
+	// specific line explaining why and runs the CPU path.
+	gpu := transcode.DiscoverGPU(acceptCtx, transcode.GPUProbe{Log: slog.Default()})
 	if acceptCtx.Err() != nil {
 		stopSignals()
 		cleanupWorker(nil, &node, pool, nil)
 		return
 	}
-	if gpu.Device == "" {
-		slog.Info("no usable GPU decode device found; using the CPU path")
-	} else {
+	if gpu.Device != "" {
 		slog.Info("GPU decode discovered", "device", gpu.Device, "profiles", gpu.ProfileNames())
 	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
