@@ -240,7 +240,7 @@ func TestObserveSegmentSplitsByOutcome(t *testing.T) {
 			source = "none"
 		}
 		before := histogramCount(t, segmentWait, source, tc.kind, tc.outcome)
-		observeSegment(time.Now(), tc.copied, tc.source, tc.err)
+		observeSegment(context.Background(), time.Now(), tc.copied, tc.source, tc.err)
 		if got := histogramCount(t, segmentWait, source, tc.kind, tc.outcome); got != before+1 {
 			t.Errorf("%v from %q: %d observations, was %d", tc.err, tc.source, got, before)
 		}
@@ -253,11 +253,11 @@ func TestSlowSegmentRequestsAreStalls(t *testing.T) {
 	stalls := segmentStalls.WithLabelValues("copy")
 	refused := segmentRefused.WithLabelValues("no_worker")
 	before, refusedBefore := counterValue(t, stalls), counterValue(t, refused)
-	observeSegment(time.Now(), true, "store", nil)
+	observeSegment(context.Background(), time.Now(), true, "store", nil)
 	if counterValue(t, stalls) != before {
 		t.Fatal("a quick request counted as a stall")
 	}
-	observeSegment(time.Now().Add(-time.Second), true, "waited", ErrNoWorker)
+	observeSegment(context.Background(), time.Now().Add(-time.Second), true, "waited", ErrNoWorker)
 	if got := counterValue(t, stalls); got != before+1 {
 		t.Fatalf("stalls %v, was %v", got, before)
 	}
@@ -294,11 +294,11 @@ func TestAFallbackIsCountedOnTheMetricsPage(t *testing.T) {
 func TestObserveSegmentDoesNotCountAStoppedRefusal(t *testing.T) {
 	stopped := segmentRefused.WithLabelValues("stopped")
 	before := counterValue(t, stopped)
-	observeSegment(time.Now(), false, "waited", ErrStopped)
+	observeSegment(context.Background(), time.Now(), false, "waited", ErrStopped)
 	if got := counterValue(t, stopped); got != before {
 		t.Fatalf("observeSegment counted a stopped refusal (%v, was %v); Watch and ensure do", got, before)
 	}
-	if err := refusedAsStopped(); !errors.Is(err, ErrStopped) || counterValue(t, stopped) != before+1 {
+	if err := refusedAsStopped(context.Background()); !errors.Is(err, ErrStopped) || counterValue(t, stopped) != before+1 {
 		t.Fatalf("refusedAsStopped: %v, count %v, was %v", err, counterValue(t, stopped), before)
 	}
 }
@@ -347,18 +347,33 @@ func TestWorkerBudgetMetrics(t *testing.T) {
 }
 
 func TestSegmentRefusalReasonsArePreInitializedAndBounded(t *testing.T) {
+	// Shared Collectors() must not export role-scoped metrics.
+	shared := httptest.NewRecorder()
+	metrics.Handler(Collectors()...).ServeHTTP(shared, httptest.NewRequest("GET", "/metrics", nil))
+	for _, forbidden := range []string{
+		"jellyscale_segment_requests_refused_total",
+		"jellyscale_transcode_jobs_hardware_total",
+	} {
+		if strings.Contains(shared.Body.String(), forbidden) {
+			t.Errorf("shared Collectors() unexpectedly exported %s", forbidden)
+		}
+	}
+
 	recorder := httptest.NewRecorder()
-	metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	metrics.Handler(StreamCollectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
 	body := recorder.Body.String()
 	for _, reason := range []string{
 		"stopped", "no_worker", "other_version", "busy",
 		"unavailable", "playback_ended", "stream_moved", "not_offered",
-		"too_busy", "request_timed_out", "failed", "other",
+		"too_busy", "failed", "other",
 	} {
 		want := fmt.Sprintf(`jellyscale_segment_requests_refused_total{reason="%s"} `, reason)
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics missing pre-initialized %s", want)
 		}
+	}
+	if strings.Contains(body, `reason="request_timed_out"`) {
+		t.Errorf("/metrics unexpectedly exported dead reason request_timed_out")
 	}
 
 	dynamic := "secret-path-/films/invented-reel"
@@ -369,21 +384,65 @@ func TestSegmentRefusalReasonsArePreInitializedAndBounded(t *testing.T) {
 		t.Errorf("unknown segment refusal reason added %v to other, want 1", got)
 	}
 	recorder = httptest.NewRecorder()
-	metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	metrics.Handler(StreamCollectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
 	if strings.Contains(recorder.Body.String(), dynamic) {
 		t.Errorf("/metrics leaked dynamic refusal reason %q", dynamic)
 	}
 }
 
+func TestSegmentRefusalTrackerPreventsDoubleCountAndRetryNoise(t *testing.T) {
+	busy := segmentRefused.WithLabelValues("busy")
+	noWorker := segmentRefused.WithLabelValues("no_worker")
+	unavail := segmentRefused.WithLabelValues("unavailable")
+	busyBefore := counterValue(t, busy)
+	noWorkerBefore := counterValue(t, noWorker)
+	unavailBefore := counterValue(t, unavail)
+
+	// Retry that succeeds after ErrBusy must increment zero times.
+	ctx, r := TrackSegmentRefusal(context.Background())
+	observeSegment(ctx, time.Now(), false, "waited", ErrBusy)
+	ResetSegmentRefusal(ctx)
+	observeSegment(ctx, time.Now(), false, "store", nil)
+	if counterValue(t, busy) != busyBefore {
+		t.Errorf("busy incremented on successful retry")
+	}
+
+	// Retry that fails with ErrNoWorker commits only no_worker once (not busy, not unavailable).
+	ctx, r = TrackSegmentRefusal(context.Background())
+	observeSegment(ctx, time.Now(), false, "waited", ErrBusy)
+	ResetSegmentRefusal(ctx)
+	observeSegment(ctx, time.Now(), false, "waited", ErrNoWorker)
+	RecordSegmentRefusal(ctx, "unavailable") // Must not overwrite more-specific no_worker.
+	// Background keep-ahead detaching the tracker cannot overwrite the foreground refusal.
+	stopped := segmentRefused.WithLabelValues("stopped")
+	stoppedBefore := counterValue(t, stopped)
+	bgCtx := WithoutSegmentRefusal(ctx)
+	refusedAsStopped(bgCtx)
+	if got := counterValue(t, stopped) - stoppedBefore; got != 1 {
+		t.Errorf("detached bgCtx stopped rose by %v, want 1", got)
+	}
+	r.Commit("unavailable")
+	if got := counterValue(t, busy) - busyBefore; got != 0 {
+		t.Errorf("busy rose by %v, want 0", got)
+	}
+	if got := counterValue(t, noWorker) - noWorkerBefore; got != 1 {
+		t.Errorf("no_worker rose by %v, want 1", got)
+	}
+	if got := counterValue(t, unavail) - unavailBefore; got != 0 {
+		t.Errorf("unavailable rose by %v, want 0", got)
+	}
+}
+
 func TestJobHardwareMetricsArePreInitializedAndTrackFallback(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	metrics.Handler(WorkerCollectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
 	body := recorder.Body.String()
 	for _, want := range []string{
 		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="cpu",kind="reencode"} `,
 		`jellyscale_transcode_jobs_hardware_total{decode="vaapi",encode="cpu",kind="reencode"} `,
 		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="copy",kind="copy"} `,
 		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="cpu",kind="audio"} `,
+		`jellyscale_transcode_jobs_hardware_total{decode="cpu",encode="copy",kind="audio"} `,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics missing pre-initialized %s", want)
@@ -391,25 +450,34 @@ func TestJobHardwareMetricsArePreInitializedAndTrackFallback(t *testing.T) {
 	}
 
 	// Copy and audio jobs never report VAAPI decode even if GPUDecode were populated.
+	// Audio-copy jobs report encode="copy".
 	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeHEVC: true}}}
 	copyJob := claimed{ID: 1, Spec: metricTestSpec(true, false, DecodeHEVC)}
-	audioJob := claimed{ID: 2, Kind: jobKindAudio, Spec: metricTestSpec(false, true, DecodeHEVC)}
-	gpuJob := claimed{ID: 3, Spec: metricTestSpec(false, false, DecodeHEVC)}
+	audioEncodeJob := claimed{ID: 2, Kind: jobKindAudio, Spec: metricTestSpec(false, true, DecodeHEVC)}
+	audioCopySpec := metricTestSpec(false, true, DecodeHEVC)
+	audioCopySpec.AudioCopy = "aac"
+	audioCopyJob := claimed{ID: 3, Kind: jobKindAudio, Spec: audioCopySpec}
+	gpuJob := claimed{ID: 4, Spec: metricTestSpec(false, false, DecodeHEVC)}
 	w.track(copyJob)
-	w.track(audioJob)
+	w.track(audioEncodeJob)
+	w.track(audioCopyJob)
 	w.track(gpuJob)
 	t.Cleanup(func() {
 		w.untrack(1)
 		w.untrack(2)
 		w.untrack(3)
+		w.untrack(4)
 	})
 
-	running := collectHardwareGauge(t, w)
+	running := collectWorkerRunningHardware(t, w)
 	if running[hardwareKey{"copy", "cpu", "copy"}] != 1 {
 		t.Errorf("copy running = %v, want 1", running[hardwareKey{"copy", "cpu", "copy"}])
 	}
 	if running[hardwareKey{"audio", "cpu", "cpu"}] != 1 {
-		t.Errorf("audio running = %v, want 1", running[hardwareKey{"audio", "cpu", "cpu"}])
+		t.Errorf("audio encode running = %v, want 1", running[hardwareKey{"audio", "cpu", "cpu"}])
+	}
+	if running[hardwareKey{"audio", "cpu", "copy"}] != 1 {
+		t.Errorf("audio copy running = %v, want 1", running[hardwareKey{"audio", "cpu", "copy"}])
 	}
 	if running[hardwareKey{"reencode", "vaapi", "cpu"}] != 1 {
 		t.Errorf("gpu reencode running = %v, want 1", running[hardwareKey{"reencode", "vaapi", "cpu"}])
@@ -418,52 +486,63 @@ func TestJobHardwareMetricsArePreInitializedAndTrackFallback(t *testing.T) {
 		t.Errorf("cpu reencode running = %v, want 0", running[hardwareKey{"reencode", "cpu", "cpu"}])
 	}
 
-	// Fallback to CPU switches the running gauge immediately.
-	w.setLiveCost(gpuJob, gpuDecode{})
-	running = collectHardwareGauge(t, w)
-	if running[hardwareKey{"reencode", "vaapi", "cpu"}] != 0 {
-		t.Errorf("gpu reencode running after fallback = %v, want 0", running[hardwareKey{"reencode", "vaapi", "cpu"}])
-	}
-	if running[hardwareKey{"reencode", "cpu", "cpu"}] != 1 {
-		t.Errorf("cpu reencode running after fallback = %v, want 1", running[hardwareKey{"reencode", "cpu", "cpu"}])
-	}
-
-	// Hardware run counter tracks both GPU attempt and CPU fallback attempt.
-	vaapiBefore := counterValue(t, jobsHardware.WithLabelValues("reencode", "vaapi", "cpu"))
-	cpuBefore := counterValue(t, jobsHardware.WithLabelValues("reencode", "cpu", "cpu"))
+	// Fallback through retryGPUOnCPU switches Worker.Collect immediately from vaapi to cpu.
 	decode := gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC}
-	countJobHardwareRun("reencode", decode, false)
+	var runningDuringFallback map[hardwareKey]float64
 	err := w.retryGPUOnCPU(context.Background(), gpuJob, decode, ffmpegExit{err: errors.New("exit 1"), said: "Failed to initialise VAAPI connection"}, slog.New(slog.DiscardHandler), func() error {
-		countJobHardwareRun("reencode", gpuDecode{}, false)
+		runningDuringFallback = collectWorkerRunningHardware(t, w)
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("retryGPUOnCPU failed: %v", err)
 	}
-	if got := counterValue(t, jobsHardware.WithLabelValues("reencode", "vaapi", "cpu")) - vaapiBefore; got != 1 {
-		t.Errorf("vaapi hardware runs rose by %v, want 1", got)
+	if runningDuringFallback[hardwareKey{"reencode", "vaapi", "cpu"}] != 0 {
+		t.Errorf("gpu reencode running during CPU retry = %v, want 0", runningDuringFallback[hardwareKey{"reencode", "vaapi", "cpu"}])
 	}
-	if got := counterValue(t, jobsHardware.WithLabelValues("reencode", "cpu", "cpu")) - cpuBefore; got != 1 {
-		t.Errorf("cpu hardware runs rose by %v, want 1", got)
+	if runningDuringFallback[hardwareKey{"reencode", "cpu", "cpu"}] != 1 {
+		t.Errorf("cpu reencode running during CPU retry = %v, want 1", runningDuringFallback[hardwareKey{"reencode", "cpu", "cpu"}])
+	}
+	if !jobCopied(audioCopySpec) {
+		t.Errorf("jobCopied(audioCopySpec) = false, want true")
+	}
+	if jobCopied(metricTestSpec(false, true, "")) {
+		t.Errorf("jobCopied(audioEncodeSpec) = true, want false")
 	}
 }
 
-func collectHardwareGauge(t *testing.T, w *Worker) map[hardwareKey]float64 {
+// collectWorkerRunningHardware calls the real Worker.Collect (with Pool == nil)
+// and reads jellyscale_transcode_jobs_running_by_hardware.
+func collectWorkerRunningHardware(t *testing.T, w *Worker) map[hardwareKey]float64 {
 	t.Helper()
-	w.liveMu.Lock()
-	byHardware := make(map[hardwareKey]float64, len(jobHardwareSeries))
-	for _, series := range jobHardwareSeries {
-		byHardware[series] = 0
-	}
-	for _, job := range w.live {
-		dec := job.decode
-		if dec == "" {
-			dec = "cpu"
+	ch := make(chan prometheus.Metric, 64)
+	w.Collect(ch)
+	close(ch)
+	out := map[hardwareKey]float64{}
+	for m := range ch {
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatal(err)
 		}
-		byHardware[hardwareKey{jobMetricKind(job), dec, encodeLabel(job.copied)}]++
+		if !strings.Contains(m.Desc().String(), `"jellyscale_transcode_jobs_running_by_hardware"`) {
+			continue
+		}
+		var key hardwareKey
+		for _, lbl := range d.GetLabel() {
+			switch lbl.GetName() {
+			case "kind":
+				key.kind = lbl.GetValue()
+			case "decode":
+				key.decode = lbl.GetValue()
+			case "encode":
+				key.encode = lbl.GetValue()
+			}
+		}
+		out[key] = d.GetGauge().GetValue()
 	}
-	w.liveMu.Unlock()
-	return byHardware
+	if len(out) != len(jobHardwareSeries) {
+		t.Fatalf("got %d hardware running series, want %d: %v", len(out), len(jobHardwareSeries), out)
+	}
+	return out
 }
 
 func metricTestSpec(copied, audio bool, gpu DecodeProfile) playback.Spec {

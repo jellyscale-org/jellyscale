@@ -215,7 +215,8 @@ func runWorker(args []string) {
 		cleanupWorker(nil, &node, pool, watchLocks)
 		return
 	}
-	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher, watcher, watchCollector)...)
+	workerCollectors := append(append(append(append(store.Collectors(), transcode.Collectors()...), transcode.WorkerCollectors()...), worker), enricher, watcher, watchCollector)
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, workerCollectors...)
 
 	queued, err := collection.RequestAtStart(acceptCtx, pool)
 	if err != nil {

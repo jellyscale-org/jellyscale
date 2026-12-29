@@ -1481,6 +1481,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if err := mediatool.Start(cmd); err != nil {
 			return err
 		}
+		countJobHardwareRun(jobMetricKindFromClaimed(job), decode, jobCopied(job.Spec))
 		job.progress.setPID(cmd.Process.Pid)
 		// A stored track that can't be read ends the run, whatever ffmpeg made meanwhile.
 		var trackFailed <-chan struct{}
@@ -2001,7 +2002,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		decode = gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
 	}
 	w.setLiveCost(job, decode)
-	countJobHardwareRun(jobMetricKindFromClaimed(job), decode, job.Spec.Copy)
 	err = run(job.Start, decode)
 	if decode.on() && err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
 		if w.isDraining() {
@@ -2009,7 +2009,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 		if read.failure() == nil {
 			err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
-				countJobHardwareRun(jobMetricKindFromClaimed(job), gpuDecode{}, job.Spec.Copy)
 				return run(job.Start, gpuDecode{})
 			})
 		}

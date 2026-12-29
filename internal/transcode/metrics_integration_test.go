@@ -95,6 +95,7 @@ func TestAWorkerReportsItsJobWhileItRuns(t *testing.T) {
 		`jellyscale_transcode_jobs_running_by_hardware{decode="vaapi",encode="cpu",kind="reencode"}`: 0,
 		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="copy",kind="copy"}`:      0,
 		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="cpu",kind="audio"}`:      0,
+		`jellyscale_transcode_jobs_running_by_hardware{decode="cpu",encode="copy",kind="audio"}`:     0,
 		`jellyscale_transcode_queue_depth`:                                                           0,
 	} {
 		if got := value(text, series); got != want {

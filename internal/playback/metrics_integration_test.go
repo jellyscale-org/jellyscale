@@ -210,4 +210,35 @@ func TestSegmentRefusalMetricsWithPostgresRecovery(t *testing.T) {
 	if got := segmentRefusalCount(t, "playback_ended") - beforeEnded; got != 1 {
 		t.Errorf("playback_ended rose by %v on failed job, want 1", got)
 	}
+
+	// Canceled cut preserves context.Canceled and never increments unavailable.
+	beforeUnavail = segmentRefusalCount(t, "unavailable")
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	copyStream := PlanStream{Reencoded: false, LengthMs: 60000, ReadingID: uuid.NewString()}
+	if _, err := service.cut(canceledCtx, link, copyStream); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled cut = %v, want context.Canceled", err)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("canceled cut rose unavailable by %v, want 0", got)
+	}
+
+	// Under a request tracker, waitOut returning context.DeadlineExceeded after ErrBusy
+	// preserves busy and never commits unavailable.
+	beforeBusy := segmentRefusalCount(t, "busy")
+	beforeUnavail = segmentRefusalCount(t, "unavailable")
+	deadlineCtx, cancelDeadline := context.WithCancel(ctx)
+	cancelDeadline()
+	trackedCtx, refusal := transcode.TrackSegmentRefusal(deadlineCtx)
+	transcode.RecordSegmentRefusal(trackedCtx, "busy")
+	if err := service.segmentFailed(trackedCtx, link, "video", link.Plan.Streams["video"], ask, transcode.ErrBusy); !errors.Is(err, context.Canceled) {
+		t.Logf("segmentFailed returned %v", err)
+	}
+	refusal.Commit("unavailable")
+	if got := segmentRefusalCount(t, "busy") - beforeBusy; got != 1 {
+		t.Errorf("busy rose by %v, want 1", got)
+	}
+	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("unavailable rose by %v, want 0", got)
+	}
 }

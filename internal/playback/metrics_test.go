@@ -145,7 +145,7 @@ func TestDroppedTraceRecordsAreCounted(t *testing.T) {
 func segmentRefusalCount(t *testing.T, reason string) float64 {
 	t.Helper()
 	reg := prometheus.NewRegistry()
-	for _, c := range transcode.Collectors() {
+	for _, c := range transcode.StreamCollectors() {
 		if err := reg.Register(c); err != nil {
 			t.Fatal(err)
 		}

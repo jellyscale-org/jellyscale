@@ -45,7 +45,7 @@ func (server *Server) sendPlaybackSubtitle(writer http.ResponseWriter, request *
 		server.refuse(writer, string(playback.TrackUnavailable), "")
 		return
 	case err != nil:
-		server.refuseStream(writer, operation, err)
+		server.refuseStream(writer, operation, err, nil)
 		return
 	}
 	streamHeaders(writer.Header(), "text/vtt")

@@ -191,7 +191,7 @@ func TestAPanicAfterAFlushedChunkBreaksTheConnection(t *testing.T) {
 func contractSegmentRefusalCount(t *testing.T, reason string) float64 {
 	t.Helper()
 	reg := prometheus.NewRegistry()
-	for _, c := range transcode.Collectors() {
+	for _, c := range transcode.StreamCollectors() {
 		if err := reg.Register(c); err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +225,8 @@ func TestStreamRefuseSegmentCountsBoundedReasons(t *testing.T) {
 	// Default error on getPlaybackSegment counts as failed (500).
 	beforeFailed := contractSegmentRefusalCount(t, "failed")
 	rec := httptest.NewRecorder()
-	server.refuseStream(rec, "getPlaybackSegment", errors.New("boom /private/path"))
+	_, refusal := transcode.TrackSegmentRefusal(context.Background())
+	server.refuseStream(rec, "getPlaybackSegment", errors.New("boom /private/path"), refusal)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
@@ -236,25 +237,59 @@ func TestStreamRefuseSegmentCountsBoundedReasons(t *testing.T) {
 	// Default error on getPlaybackStreamPlaylist must NOT count as a segment refusal.
 	beforeFailed = contractSegmentRefusalCount(t, "failed")
 	rec = httptest.NewRecorder()
-	server.refuseStream(rec, "getPlaybackStreamPlaylist", errors.New("boom"))
+	server.refuseStream(rec, "getPlaybackStreamPlaylist", errors.New("boom"), nil)
 	if got := contractSegmentRefusalCount(t, "failed") - beforeFailed; got != 0 {
 		t.Errorf("playlist refusal incremented segment refusal metric by %v, want 0", got)
 	}
 
-	// Deadline exceeded on getPlaybackSegment maps to unavailable via reasonFor.
+	// Deadline exceeded on getPlaybackSegment maps to unavailable via reasonFor when untracked.
 	beforeUnavail := contractSegmentRefusalCount(t, "unavailable")
 	rec = httptest.NewRecorder()
-	server.refuseStream(rec, "getPlaybackSegment", context.DeadlineExceeded)
+	_, refusal = transcode.TrackSegmentRefusal(context.Background())
+	server.refuseStream(rec, "getPlaybackSegment", context.DeadlineExceeded, refusal)
 	if got := contractSegmentRefusalCount(t, "unavailable") - beforeUnavail; got != 1 {
 		t.Errorf("DeadlineExceeded on getPlaybackSegment rose unavailable by %v, want 1", got)
 	}
 
-	// Canceled request is never counted as refused.
+	// Deadline exceeded after transcode already recorded busy commits busy once (not unavailable).
+	beforeBusy := contractSegmentRefusalCount(t, "busy")
 	beforeUnavail = contractSegmentRefusalCount(t, "unavailable")
+	ctx, busyRefusal := transcode.TrackSegmentRefusal(context.Background())
+	transcode.RecordSegmentRefusal(ctx, "busy")
 	rec = httptest.NewRecorder()
-	server.refuseStream(rec, "getPlaybackSegment", context.Canceled)
+	server.refuseStream(rec, "getPlaybackSegment", context.DeadlineExceeded, busyRefusal)
+	if got := contractSegmentRefusalCount(t, "busy") - beforeBusy; got != 1 {
+		t.Errorf("busy rose by %v on DeadlineExceeded after busy, want 1", got)
+	}
+	if got := contractSegmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("unavailable rose by %v on DeadlineExceeded after busy, want 0", got)
+	}
+
+	// Canceled request is never counted as refused even if a prior error was tracked.
+	beforeUnavail = contractSegmentRefusalCount(t, "unavailable")
+	beforeBusy = contractSegmentRefusalCount(t, "busy")
+	ctx, cancelRefusal := transcode.TrackSegmentRefusal(context.Background())
+	transcode.RecordSegmentRefusal(ctx, "busy")
+	rec = httptest.NewRecorder()
+	server.refuseStream(rec, "getPlaybackSegment", context.Canceled, cancelRefusal)
 	if got := contractSegmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
 		t.Errorf("canceled request incremented unavailable by %v, want 0", got)
+	}
+	if got := contractSegmentRefusalCount(t, "busy") - beforeBusy; got != 0 {
+		t.Errorf("canceled request incremented busy by %v, want 0", got)
+	}
+
+	// Canceled OpenLink in openStream neither logs nor counts unavailable.
+	beforeUnavail = contractSegmentRefusalCount(t, "unavailable")
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/stream/v1/playbacks/secret/video/0.m4s", nil).WithContext(canceledCtx)
+	if _, ok := server.openStream(rec, req, "getPlaybackSegment", map[string]string{"link": "secret-link-token"}); ok {
+		t.Fatal("expected canceled openStream to return false")
+	}
+	if got := contractSegmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
+		t.Errorf("canceled openStream incremented unavailable by %v, want 0", got)
 	}
 
 	// Pre-lookup too_busy on openStream counts for getPlaybackSegment only.
@@ -262,7 +297,7 @@ func TestStreamRefuseSegmentCountsBoundedReasons(t *testing.T) {
 	server.links.lookups <- struct{}{} // Fill single slot so open() hits errTooBusy.
 	beforeTooBusy := contractSegmentRefusalCount(t, "too_busy")
 	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/stream/v1/playbacks/secret/video/0.m4s", nil)
+	req = httptest.NewRequest(http.MethodGet, "/api/stream/v1/playbacks/secret/video/0.m4s", nil)
 	if _, ok := server.openStream(rec, req, "getPlaybackSegment", map[string]string{"link": "secret-link-token"}); ok {
 		t.Fatal("expected openStream to refuse when lookup slots are full")
 	}
@@ -283,12 +318,18 @@ func TestStreamRefuseSegmentCountsBoundedReasons(t *testing.T) {
 		t.Errorf("playlist too_busy rose segment refusal metric by %v, want 0", got)
 	}
 
-	// Non-HLS WaitAgain / Ended via refuseStream do not double-count here (playback.Segment counts them).
+	// refuseStream commits stopped once when tracked, never double-counting playback_ended.
+	beforeStopped := contractSegmentRefusalCount(t, "stopped")
 	beforeEnded := contractSegmentRefusalCount(t, "playback_ended")
+	ctx, stoppedRefusal := transcode.TrackSegmentRefusal(context.Background())
+	transcode.RecordSegmentRefusal(ctx, "stopped")
 	rec = httptest.NewRecorder()
-	server.refuseStream(rec, "getPlaybackSegment", playback.Ended)
+	server.refuseStream(rec, "getPlaybackSegment", playback.Ended, stoppedRefusal)
 	if rec.Code != http.StatusGone {
 		t.Fatalf("ended status = %d, want 410", rec.Code)
+	}
+	if got := contractSegmentRefusalCount(t, "stopped") - beforeStopped; got != 1 {
+		t.Errorf("refuseStream stopped rose by %v, want 1", got)
 	}
 	if got := contractSegmentRefusalCount(t, "playback_ended") - beforeEnded; got != 0 {
 		t.Errorf("refuseStream double-counted playback_ended by %v, want 0", got)

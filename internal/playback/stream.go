@@ -82,40 +82,40 @@ func (segment Segment) Close() {
 // Segment is one segment of a stream ("init" or its number), made as the plan
 // says. A wait past the hold is WaitAgain; what ends the playback is Ended,
 // with the playback ended why.
-func countSegmentRefusalErr(err error) {
+func countSegmentRefusalErr(ctx context.Context, err error) {
 	switch {
 	case errors.Is(err, WaitAgain):
-		transcode.CountSegmentRefusal("unavailable")
+		transcode.RecordSegmentRefusal(ctx, "unavailable")
 	case errors.Is(err, Ended):
-		transcode.CountSegmentRefusal("playback_ended")
+		transcode.RecordSegmentRefusal(ctx, "playback_ended")
 	case errors.Is(err, StreamMoved):
-		transcode.CountSegmentRefusal("stream_moved")
+		transcode.RecordSegmentRefusal(ctx, "stream_moved")
 	case errors.Is(err, NotOffered):
-		transcode.CountSegmentRefusal("not_offered")
+		transcode.RecordSegmentRefusal(ctx, "not_offered")
 	}
 }
 
 func (service *Service) Segment(ctx context.Context, link Link, name, segment string) (*Segment, error) {
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
-		transcode.CountSegmentRefusal("not_offered")
+		transcode.RecordSegmentRefusal(ctx, "not_offered")
 		return nil, NotOffered
 	}
 	// A retired rendition stream (after an in-session stream move) answers
 	// stream-moved (409) for every request (media segment, init segment, and
 	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
 	if !isActiveOrAudioStream(link.Plan, name, stream) {
-		transcode.CountSegmentRefusal("stream_moved")
+		transcode.RecordSegmentRefusal(ctx, "stream_moved")
 		return nil, StreamMoved
 	}
 	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
-		countSegmentRefusalErr(err)
+		countSegmentRefusalErr(ctx, err)
 		return nil, err
 	}
 	n, ok := segmentNumber(segment, cut.layout.Count())
 	if !ok {
-		transcode.CountSegmentRefusal("not_offered")
+		transcode.RecordSegmentRefusal(ctx, "not_offered")
 		return nil, NotOffered
 	}
 	start := cut.layout.At(link.PositionMs*ticksPerMs - cut.firstKeyframe)
@@ -153,13 +153,17 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 					}
 					stored.Close()
 					cancel()
-					transcode.CountSegmentRefusal("unavailable")
+					transcode.RecordSegmentRefusal(ctx, "unavailable")
 					return nil, WaitAgain
 				} else if errors.Is(sErr, store.ErrNotFound) {
 					if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
 						slog.Warn("leaving unselected audio streams at audio bound failed", "playback", link.PlaybackID, "stream", name, "error", stopErr)
 					}
 				}
+			} else if errors.Is(wErr, transcode.ErrStopped) {
+				held.Stop()
+				cancel()
+				return nil, Ended
 			}
 		}
 	}
@@ -169,6 +173,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 		if stopErr != nil || !stopped {
 			break
 		}
+		transcode.ResetSegmentRefusal(ctx)
 		found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
 	}
 	var failed transcode.FailedError
@@ -178,6 +183,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 			if !link.FallbackRecorded {
 				service.recordFallback(ctx, link, stream)
 			}
+			transcode.ResetSegmentRefusal(ctx)
 			found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, true, viewer, n, start)
 		}
 	}
@@ -189,10 +195,10 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if err == nil {
 		found.Close()
 		if retired, _ := service.streamRetired(ctx, link.PlaybackID, name); retired {
-			transcode.CountSegmentRefusal("stream_moved")
+			transcode.RecordSegmentRefusal(ctx, "stream_moved")
 			return nil, StreamMoved
 		}
-		transcode.CountSegmentRefusal("unavailable")
+		transcode.RecordSegmentRefusal(ctx, "unavailable")
 		return nil, WaitAgain
 	}
 	if ctx.Err() != nil {
@@ -368,7 +374,7 @@ func (service *Service) keepAhead(ctx context.Context, stream PlanStream, genera
 	if _, running := service.keeping.LoadOrStore(key, struct{}{}); running {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepAheadWait)
+	ctx, cancel := context.WithTimeout(transcode.WithoutSegmentRefusal(context.WithoutCancel(ctx)), keepAheadWait)
 	go func() {
 		defer cancel()
 		defer service.keeping.Delete(key)
@@ -454,7 +460,7 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 		errors.Is(err, transcode.ErrBusy)
 	ret := service.handleSegmentFailed(ctx, link, streamName, stream, ask, err)
 	if !alreadyCounted {
-		countSegmentRefusalErr(ret)
+		countSegmentRefusalErr(ctx, ret)
 	}
 	return ret
 }
@@ -686,6 +692,9 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return streamCut{}, err
+		}
 		return streamCut{}, WaitAgain
 	}
 	if !known {

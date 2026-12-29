@@ -32,7 +32,7 @@ func (server *Server) sendPlaybackPlaylist(writer http.ResponseWriter, request *
 		playlist, err = server.deps.Playback.Playlist(link)
 	}
 	if err != nil {
-		server.refuseStream(writer, "getPlaybackStreamPlaylist", err)
+		server.refuseStream(writer, "getPlaybackStreamPlaylist", err, nil)
 		return
 	}
 	streamHeaders(writer.Header(), "application/vnd.apple.mpegurl")
@@ -54,9 +54,10 @@ func (server *Server) sendPlaybackSegment(writer http.ResponseWriter, request *h
 	if !ok {
 		return
 	}
-	segment, err := server.deps.Playback.Segment(request.Context(), link, params["stream"], params["segment"])
+	ctx, refusal := transcode.TrackSegmentRefusal(request.Context())
+	segment, err := server.deps.Playback.Segment(ctx, link, params["stream"], params["segment"])
 	if err != nil {
-		server.refuseStream(writer, "getPlaybackSegment", err)
+		server.refuseStream(writer, "getPlaybackSegment", err, refusal)
 		return
 	}
 	defer segment.Close()
@@ -109,6 +110,9 @@ func (server *Server) openPlaybackMediaReason(writer http.ResponseWriter, reques
 	case errors.Is(err, playback.WaitAgain):
 		server.askAgain(writer)
 		return link, "unavailable", false
+	case errors.Is(err, context.Canceled):
+		// Nobody is left to answer.
+		return link, "", false
 	case err != nil:
 		LogFailure(operation, "a link could not be checked")
 		server.refuse(writer, "unavailable", "")
@@ -119,22 +123,36 @@ func (server *Server) openPlaybackMediaReason(writer http.ResponseWriter, reques
 }
 
 // refuseStream answers what a converted playback's request could not have.
-func (server *Server) refuseStream(writer http.ResponseWriter, operation string, err error) {
+// refusal is non-nil only for getPlaybackSegment, committing one count per
+// refused HTTP response (and zero when the client canceled).
+func (server *Server) refuseStream(writer http.ResponseWriter, operation string, err error, refusal *transcode.SegmentRefusal) {
 	switch {
 	case errors.Is(err, playback.WaitAgain):
 		server.askAgain(writer)
+		if operation == "getPlaybackSegment" {
+			refusal.Commit("unavailable")
+		}
 	case errors.Is(err, playback.StreamMoved):
 		server.refuse(writer, string(playback.StreamMoved), "")
+		if operation == "getPlaybackSegment" {
+			refusal.Commit("stream_moved")
+		}
 	case errors.Is(err, playback.NotOffered):
 		server.refuse(writer, "not-offered", "")
+		if operation == "getPlaybackSegment" {
+			refusal.Commit("not_offered")
+		}
 	case errors.Is(err, playback.Ended):
 		server.refuse(writer, string(playback.Ended), "")
+		if operation == "getPlaybackSegment" {
+			refusal.Commit("playback_ended")
+		}
 	case errors.Is(err, context.Canceled):
 		// Nobody is left to answer.
 	default:
 		name := server.refuseError(writer, operation, err)
 		if operation == "getPlaybackSegment" {
-			transcode.CountSegmentRefusal(strings.ReplaceAll(name, "-", "_"))
+			refusal.Commit(strings.ReplaceAll(name, "-", "_"))
 		}
 	}
 }

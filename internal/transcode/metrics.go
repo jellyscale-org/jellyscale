@@ -42,7 +42,7 @@ var (
 		Name: "jellyscale_segment_stalls_total", Help: "Segment requests that took longer than 5 seconds, whatever their outcome."}, []string{"kind"})
 	segmentRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_segment_requests_refused_total",
-		Help: "Segment requests refused, by bounded reason: stopped (a playlist or segment of an ended session), no_worker, other_version (workers run, none of the job's output version), busy (a segment that needed a job), unavailable (wait expired or store/database unavailable), playback_ended, stream_moved, not_offered, too_busy (link lookup bound reached), request_timed_out, failed, or other.",
+		Help: "Segment requests refused on stream, by bounded reason: stopped (a playlist or segment of an ended session), no_worker, other_version (workers run, none of the job's output version), busy (a segment that needed a job), unavailable (wait expired or store/database unavailable), playback_ended, stream_moved, not_offered, too_busy (link lookup bound reached), failed, or other.",
 	}, []string{"reason"})
 	copyFallbacks = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_copy_fallbacks_total",
@@ -90,7 +90,6 @@ var (
 		"stream_moved",
 		"not_offered",
 		"too_busy",
-		"request_timed_out",
 		"failed",
 		"other",
 	}
@@ -99,32 +98,135 @@ var (
 		{"reencode", "vaapi", "cpu"},
 		{"copy", "cpu", "copy"},
 		{"audio", "cpu", "cpu"},
+		{"audio", "cpu", "copy"},
 	}
 )
 
-func init() {
-	// Pre-initialize bounded low-cardinality series so Prometheus increase()/rate()
-	// sees 0 -> 1 on the first event after a pod rollout.
+// Collectors are the shared event metrics registered on every role.
+func Collectors() []prometheus.Collector {
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
+}
+
+// StreamCollectors are the metrics served only on the stream role. It
+// pre-initializes all bounded segment refusal reasons at 0 so Prometheus
+// increase()/rate() sees 0 -> 1 on the first refusal after a rollout.
+func StreamCollectors() []prometheus.Collector {
 	for _, reason := range segmentRefusalReasons {
 		segmentRefused.WithLabelValues(reason)
 	}
+	return []prometheus.Collector{segmentRefused}
+}
+
+// WorkerCollectors are the metrics served only on the worker role. It
+// pre-initializes all bounded hardware job series at 0 so Prometheus
+// increase()/rate() sees 0 -> 1 on the first run after a rollout.
+func WorkerCollectors() []prometheus.Collector {
 	for _, series := range jobHardwareSeries {
 		jobsHardware.WithLabelValues(series.kind, series.decode, series.encode)
 	}
+	return []prometheus.Collector{jobsHardware}
 }
 
-// Collectors are the event metrics of this package.
-func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsHardware, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
+type segmentRefusalKey struct{}
+
+// SegmentRefusal tracks the single bounded refusal reason for one HTTP
+// getPlaybackSegment request so internal retries and outer wrappers never
+// double-count or count requests that eventually succeed or cancel.
+type SegmentRefusal struct {
+	mu     sync.Mutex
+	reason string
+}
+
+// TrackSegmentRefusal attaches a SegmentRefusal tracker to ctx.
+func TrackSegmentRefusal(ctx context.Context) (context.Context, *SegmentRefusal) {
+	refusal := &SegmentRefusal{}
+	return context.WithValue(ctx, segmentRefusalKey{}, refusal), refusal
+}
+
+// WithoutSegmentRefusal detaches any SegmentRefusal tracker from ctx so
+// background work (such as keep-ahead) cannot overwrite the foreground request.
+func WithoutSegmentRefusal(ctx context.Context) context.Context {
+	if segmentRefusalOf(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, segmentRefusalKey{}, (*SegmentRefusal)(nil))
+}
+
+func segmentRefusalOf(ctx context.Context) *SegmentRefusal {
+	if ctx == nil {
+		return nil
+	}
+	refusal, _ := ctx.Value(segmentRefusalKey{}).(*SegmentRefusal)
+	return refusal
+}
+
+func normalizeSegmentRefusal(reason string) string {
+	if !slices.Contains(segmentRefusalReasons, reason) {
+		return "other"
+	}
+	return reason
+}
+
+func (r *SegmentRefusal) set(reason string) {
+	reason = normalizeSegmentRefusal(reason)
+	r.mu.Lock()
+	r.reason = reason
+	r.mu.Unlock()
+}
+
+func (r *SegmentRefusal) setIfEmpty(reason string) {
+	reason = normalizeSegmentRefusal(reason)
+	r.mu.Lock()
+	if r.reason == "" {
+		r.reason = reason
+	}
+	r.mu.Unlock()
+}
+
+func (r *SegmentRefusal) reset() {
+	r.mu.Lock()
+	r.reason = ""
+	r.mu.Unlock()
+}
+
+// Commit increments jellyscale_segment_requests_refused_total once using the
+// tracked reason, or fallback when nothing more specific was recorded.
+func (r *SegmentRefusal) Commit(fallback string) {
+	if r == nil {
+		CountSegmentRefusal(fallback)
+		return
+	}
+	r.mu.Lock()
+	reason := r.reason
+	r.reason = ""
+	r.mu.Unlock()
+	if reason == "" {
+		reason = fallback
+	}
+	CountSegmentRefusal(reason)
+}
+
+// ResetSegmentRefusal clears any tracked refusal reason before an internal retry.
+func ResetSegmentRefusal(ctx context.Context) {
+	if r := segmentRefusalOf(ctx); r != nil {
+		r.reset()
+	}
+}
+
+// RecordSegmentRefusal records a fallback refusal reason on ctx when tracked,
+// or increments the counter immediately when ctx has no tracker.
+func RecordSegmentRefusal(ctx context.Context, reason string) {
+	if r := segmentRefusalOf(ctx); r != nil {
+		r.setIfEmpty(reason)
+		return
+	}
+	CountSegmentRefusal(reason)
 }
 
 // CountSegmentRefusal counts a segment request refused with reason. Any reason
 // outside the bounded vocabulary is counted as "other".
 func CountSegmentRefusal(reason string) {
-	if !slices.Contains(segmentRefusalReasons, reason) {
-		reason = "other"
-	}
-	segmentRefused.WithLabelValues(reason).Inc()
+	segmentRefused.WithLabelValues(normalizeSegmentRefusal(reason)).Inc()
 }
 
 func decodeLabel(decode gpuDecode) string {
@@ -139,6 +241,10 @@ func encodeLabel(copied bool) string {
 		return "copy"
 	}
 	return "cpu"
+}
+
+func jobCopied(spec playback.Spec) bool {
+	return spec.Copy || (spec.AudioOnly && spec.AudioCopy != "")
 }
 
 func jobMetricKindFromClaimed(job claimed) string {
@@ -165,11 +271,16 @@ func countReaped(workers []string, jobs []int64) {
 	reaped.WithLabelValues("jobs").Add(float64(len(jobs)))
 }
 
-// refusedAsStopped is ErrStopped, counted. Watch and ensure return it, one or
-// the other once per request, and the api calls Watch before it reads a segment,
-// so counting here and not in observeSegment keeps each refusal to one.
-func refusedAsStopped() error {
-	segmentRefused.WithLabelValues("stopped").Inc()
+// refusedAsStopped is ErrStopped, recorded (or counted when untracked). Watch
+// and ensure return it, one or the other once per request, and the api calls
+// Watch before it reads a segment, so recording here and not in observeSegment
+// keeps each refusal to one.
+func refusedAsStopped(ctx context.Context) error {
+	if r := segmentRefusalOf(ctx); r != nil {
+		r.set("stopped")
+	} else {
+		segmentRefused.WithLabelValues("stopped").Inc()
+	}
 	return ErrStopped
 }
 
@@ -189,11 +300,18 @@ func jobMetricKind(job liveJob) string {
 
 // observeSegment records one segment request. source is "" if the request
 // ended before it looked at the store.
-func observeSegment(began time.Time, copied bool, source string, err error) {
+func observeSegment(ctx context.Context, began time.Time, copied bool, source string, err error) {
 	elapsed := time.Since(began)
 	kind := kindOf(copied)
 	outcome := "ok"
 	var failed FailedError
+	recordRefusal := func(reason string) {
+		if r := segmentRefusalOf(ctx); r != nil {
+			r.set(reason)
+		} else {
+			segmentRefused.WithLabelValues(reason).Inc()
+		}
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, ErrTimeout):
@@ -204,13 +322,13 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 		outcome = "refused" // Counted where it was refused: see refusedAsStopped.
 	case errors.Is(err, ErrNoWorker):
 		outcome = "refused"
-		segmentRefused.WithLabelValues("no_worker").Inc()
+		recordRefusal("no_worker")
 	case errors.Is(err, ErrOtherVersion):
 		outcome = "refused"
-		segmentRefused.WithLabelValues("other_version").Inc()
+		recordRefusal("other_version")
 	case errors.Is(err, ErrBusy):
 		outcome = "refused"
-		segmentRefused.WithLabelValues("busy").Inc()
+		recordRefusal("busy")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrSuperseded):
 		outcome = "canceled"
 	default:
@@ -229,6 +347,7 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 type liveJob struct {
 	copied      bool
 	audio       bool   // An independent audio-only job: bounded separately and never teaches video capacity.
+	audioCopy   bool   // Audio-only job that copies the audio stream without re-encoding.
 	decode      string // "vaapi" or "cpu".
 	prepare     bool   // A lowest-class prepare job: its speed is not an admission guard.
 	fallback    bool   // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
@@ -288,7 +407,7 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, decode: decodeLabel(decode), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
@@ -402,7 +521,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		if dec == "" {
 			dec = "cpu"
 		}
-		byHardware[hardwareKey{kind, dec, encodeLabel(job.copied)}]++
+		byHardware[hardwareKey{kind, dec, encodeLabel(job.copied || (job.audio && job.audioCopy))}]++
 		name := strconv.FormatInt(id, 10)
 		if speed, ok := job.progress.speed(); ok {
 			ch <- prometheus.MustNewConstMetric(speedDesc, prometheus.GaugeValue, speed, name, kind)
@@ -431,6 +550,9 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 	}
 	ch <- prometheus.MustNewConstMetric(drainingDesc, prometheus.GaugeValue, drainingVal)
 
+	if w.Pool == nil {
+		return
+	}
 	// Queue depth is cluster state in Postgres, so it is asked for here and not
 	// kept: a count kept by each process would be wrong. Jobs older than the
 	// queue timeout are not waited for any more and do not count.

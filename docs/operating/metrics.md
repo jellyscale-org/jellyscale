@@ -36,13 +36,11 @@ The transcode counters, every role (each process counts the events it handles, f
 | Metric | Meaning |
 |---|---|
 | `jellyscale_transcode_jobs_started_total` | Transcode jobs a worker began. |
-| `jellyscale_transcode_jobs_hardware_total{kind,decode,encode}` | Transcode job runs started, by `kind` (`reencode`, `copy`, `audio`), `decode` (`vaapi`, `cpu`), and `encode` (`cpu`, `copy`). A job that falls back from GPU decode to CPU counts once under each decode mode. Pre-initialized at `0` for `reencode`/`cpu`/`cpu`, `reencode`/`vaapi`/`cpu`, `copy`/`cpu`/`copy`, and `audio`/`cpu`/`cpu`. |
 | `jellyscale_transcode_jobs_ended_total{result,cause}` | Transcode jobs that ended, by `result` (`done`, `failed`, `interrupted` for cut short, or `helper_left_behind`) and bounded `cause`; see below. |
 | `jellyscale_transcode_reaped_total{what}` | Recovery after a worker's liveness lock was gone: workers forgotten (`workers`) and jobs cut short (`jobs`). |
 | `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions (a text derivation counts as one) and chapter-picture jobs running. |
 | `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled` (the client left, or the viewer asked for another segment than the request's), `error`. |
 | `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
-| `jellyscale_segment_requests_refused_total{reason}` | Segment requests refused, by bounded `reason`: `stopped`, `no_worker`, `other_version`, `busy` (counted by transcode), `unavailable`, `playback_ended`, `stream_moved`, `not_offered`, `too_busy`, `request_timed_out`, `failed`, or `other`. All twelve series are pre-initialized to `0` at startup so `increase()` and `rate()` see the first refusal after a rollout. |
 | `jellyscale_copy_fallbacks_total` | Streams sent with their picture as it is that went on as an encode of the same codec, one per stream. |
 | `jellyscale_conversion_stalls_total{counted}` | Re-encodes that made no segment for the stall limit while their worker lived, by `counted`: `true` when the stall is the film's own (three at one place refuse the film), `false` when it is not, and the viewer who waited gets one fresh job, unless a job of the spec stood still at the same place within five minutes. |
 | `jellyscale_conversion_early_starts_total` | Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer. |
@@ -84,12 +82,19 @@ Store traffic, `stream` and `worker` (each process counts the requests it handle
 | `jellyscale_store_failures_total{location,operation,cause}` | Failed calls across all store operations (`get`, `put`, `stat`, `list`, `delete`) by location and `cause`: `bad_key` (key rules refused the key), `unreachable` (the store could not be reached), `timeout` (the store timed out), `refused` (the store refused access), `interrupted` (the body or answer was cut short), `changed` (the object changed during the call), `canceled` (the caller's deadline passed) or `failed` (any other store failure). Calls a caller canceled are not included: they are counted `canceled` in `jellyscale_store_requests_total`. |
 | `jellyscale_store_upload_failures_total{location,cause}` | Failed `put` calls by location and `cause`: `bad_key` (key rules refused the key), `unreachable` (the store could not be reached), `timeout` (the store timed out), `refused` (the store refused access), `interrupted` (the body or answer was cut short), `changed` (the object changed during the upload), `canceled` (the caller's deadline passed) or `failed` (any other store failure). A `put` its caller canceled is not an upload failure: it is counted `canceled` in `jellyscale_store_requests_total`. |
 
+Stream segment refusal counter, `stream` only (each replica counts post-route `getPlaybackSegment` handler refusals, matching `jellyscale_play_refusals_total`'s boundary; pre-route refusals such as unknown addresses or readiness probes are not counted):
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_segment_requests_refused_total{reason}` | Post-route `getPlaybackSegment` requests refused (at most once per HTTP response; zero when a retry succeeds or the client cancels), by bounded `reason`: `stopped`, `no_worker`, `other_version`, `busy`, `unavailable`, `playback_ended`, `stream_moved`, `not_offered`, `too_busy`, `failed`, or `other`. All eleven series are pre-initialized to `0` at startup so `increase()` and `rate()` see the first refusal after a rollout. |
+
 The worker's own gauges, `worker` only (read at scrape time; busy figures follow the jobs the worker runs and reset when it restarts):
 
 | Metric | Meaning |
 |---|---|
 | `jellyscale_transcode_jobs_running{kind}` | Jobs this worker runs, paused ones included, by `reencode`, `copy` or `audio`. |
-| `jellyscale_transcode_jobs_running_by_hardware{kind,decode,encode}` | Jobs this worker runs, paused ones included, by `kind` (`reencode`, `copy`, `audio`), `decode` (`vaapi`, `cpu`), and `encode` (`cpu`, `copy`). Switches from `vaapi` to `cpu` immediately when a job falls back to CPU decode. |
+| `jellyscale_transcode_jobs_hardware_total{kind,decode,encode}` | Transcode job ffmpeg runs started on this worker, by `kind` (`reencode`, `copy`, `audio`), `decode` (`vaapi`, `cpu`), and `encode` (`cpu`, `copy`; audio-copy jobs report `audio`/`cpu`/`copy`). Counted only after ffmpeg starts; a job that falls back from GPU decode to CPU counts once under each decode mode. Pre-initialized at `0` for `reencode`/`cpu`/`cpu`, `reencode`/`vaapi`/`cpu`, `copy`/`cpu`/`copy`, `audio`/`cpu`/`cpu`, and `audio`/`cpu`/`copy`. |
+| `jellyscale_transcode_jobs_running_by_hardware{kind,decode,encode}` | Jobs this worker runs, paused ones included, by `kind` (`reencode`, `copy`, `audio`), `decode` (`vaapi`, `cpu`), and `encode` (`cpu`, `copy`; audio-copy jobs report `audio`/`cpu`/`copy`). Switches from `vaapi` to `cpu` immediately when a job falls back to CPU decode. |
 | `jellyscale_transcode_job_speed_ratio{job,kind}` | Seconds of film a running job encodes per second of its own running time, over its last 10 seconds; absent until the job has run a second, gone when it ends. |
 | `jellyscale_transcode_job_paused{job}` | 1 while a job's ffmpeg is paused at its lead limit. |
 | `jellyscale_transcode_cores` | This worker's overall capacity, in reference cores. Admission fits a classed job against the smaller of its class rating and this overall figure. |

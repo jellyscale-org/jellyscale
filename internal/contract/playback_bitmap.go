@@ -94,5 +94,5 @@ func (server *Server) refuseBitmap(writer http.ResponseWriter, operation string,
 			return
 		}
 	}
-	server.refuseStream(writer, operation, err)
+	server.refuseStream(writer, operation, err, nil)
 }

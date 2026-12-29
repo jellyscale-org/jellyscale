@@ -76,7 +76,7 @@ func TestStreamMoveContractAnd409Answer(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	server.refuseStream(recorder, "getPlaybackSegment", playback.StreamMoved)
+	server.refuseStream(recorder, "getPlaybackSegment", playback.StreamMoved, nil)
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("refuseStream(StreamMoved) status = %d, want 409", recorder.Code)
 	}
