@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/collection"
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv/servertest"
@@ -63,6 +64,14 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	}
 
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
+	// With made mounted on api, the very first Play must clear the stale ready row
+	// and plan Prepared=false before any segment request hits stream.
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 1 AND ready_at IS NULL AND evicted_at IS NULL`); n != 1 {
+		t.Fatalf("expected api Play to clear stale ready row to generation 1 before hitting stream, got %d", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, playing.ID); n != 0 {
+		t.Fatalf("expected first api Play to plan Prepared=false before hitting stream")
+	}
 	whole := deploy.whole(playing)
 	if got := probed(t, whole, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
 		t.Fatalf("pre-sweep playback picture is %q, want h264,1920,1080", got)
@@ -70,11 +79,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	if got := probed(t, whole, "v:0", "stream=color_transfer"); strings.Contains(got, "smpte2084") {
 		t.Fatalf("pre-sweep playback is still in PQ: %q", got)
 	}
-	// The stale ready row must have been cleared and moved to generation 1,
-	// and a follow-up Play must no longer offer it as prepared.
-	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 1 AND ready_at IS NULL AND evicted_at IS NULL`); n != 1 {
-		t.Fatalf("expected pre-sweep playback to clear ready row to generation 1, got %d", n)
-	}
+	// A follow-up Play must also not offer it as prepared.
 	followUp := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, followUp.ID); n != 0 {
 		t.Fatalf("follow-up Play still offered the lost rendition as prepared")
@@ -194,14 +199,30 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 		t.Fatal(err)
 	}
 
-	// 1. Simulate with api's Segments wired to a wiped store must never mutate DB state.
+	// 1. Simulate with api's Segments wired to a wiped store must enter prepared()
+	//    via isDryRun(), return the read-only prepared delivery, and never mutate DB state.
+	versions, err := collection.Versions(context.Background(), deploy.apiService.Pool, titleID)
+	if err != nil || len(versions) == 0 {
+		t.Fatalf("collection.Versions: %v (len %d)", err, len(versions))
+	}
 	origSeg := deploy.apiService.Making.Segments
 	deploy.apiService.Making.Segments = store.NewPosix(deploy.madePath())
-	if _, err := deploy.apiService.Simulate(context.Background(), playbacks.Request{TitleID: titleID, Device: dev}); err != nil {
+	exp, err := deploy.apiService.Simulate(context.Background(), playbacks.Request{
+		TitleID:  titleID,
+		Versions: versions,
+		Device:   dev,
+	})
+	if err != nil {
 		t.Fatalf("Simulate failed: %v", err)
+	}
+	if exp.Delivery == nil || exp.Delivery.Way != "prepared" {
+		t.Fatalf("Simulate delivery = %+v, want non-nil prepared delivery", exp.Delivery)
 	}
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 0 AND ready_at IS NOT NULL AND evicted_at IS NULL`); n != 1 {
 		t.Fatalf("Simulate mutated prepared_renditions: got %d ready gen-0 rows, want 1", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM spec_generations WHERE generation <> 0`); n != 0 {
+		t.Fatalf("Simulate mutated spec_generations: got %d non-zero rows, want 0", n)
 	}
 
 	// 2. Hanging Stat on api's CheckPrepared fails open within its sub-context timeout
