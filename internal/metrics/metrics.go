@@ -47,7 +47,9 @@ func Serve(ctx context.Context, addr string, log *slog.Logger, extra ...promethe
 	var stopOnce sync.Once
 	shutdown := func(drainCtx context.Context) {
 		stopOnce.Do(func() {
-			_ = server.Shutdown(drainCtx)
+			if err := server.Shutdown(drainCtx); err != nil {
+				_ = server.Close()
+			}
 		})
 		<-done
 	}
@@ -57,7 +59,9 @@ func Serve(ctx context.Context, addr string, log *slog.Logger, extra ...promethe
 			stopOnce.Do(func() {
 				drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				_ = server.Shutdown(drainCtx)
+				if err := server.Shutdown(drainCtx); err != nil {
+					_ = server.Close()
+				}
 			})
 		case <-done:
 		}

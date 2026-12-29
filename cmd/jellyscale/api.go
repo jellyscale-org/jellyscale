@@ -66,6 +66,9 @@ func runAPI(args []string) {
 	bgCtx, cancelBG := context.WithCancel(context.Background())
 	defer cancelBG()
 
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress}
 	server, err := contract.New(dependencies)
 	if err != nil {
@@ -81,6 +84,7 @@ func runAPI(args []string) {
 	fmt.Printf("Listening on %s.\n", listener.Addr())
 
 	httpServer, connPool := contract.NewHTTPServer(server, contract.ServerLimits{})
+	httpServer.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	httpServer.ErrorLog = log.New(serverErrors{}, "", 0)
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(connPool.Wrap(listener)) }()
@@ -89,7 +93,7 @@ func runAPI(args []string) {
 	if err != nil {
 		if sigCtx.Err() != nil {
 			stopSignals()
-			drainAndStop(server, httpServer, serveErrors, func(context.Context) {})
+			drainAndStop(server, httpServer, cancelRequests, serveErrors, func(context.Context) {})
 			return
 		}
 		fmt.Println(err)
@@ -154,17 +158,17 @@ func runAPI(args []string) {
 	})
 	dependencies.OperatorDiscovery = discoveryHints
 
-	stopMetrics := serveMetrics(bgCtx, cfg, pool, append(transcode.Collectors(), discoveryHints)...)
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(transcode.Collectors(), discoveryHints)...)
 
 	fillSortFacts(sigCtx, pool)
 	fillTrackLanguages(sigCtx, pool)
 	if sigCtx.Err() != nil {
 		stopSignals()
-		drainAndStop(server, httpServer, serveErrors, func(cleanupCtx context.Context) {
-			cancelBG()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
 			stopMetrics(cleanupCtx)
+			cancelBG()
 			playbacks.Close(cleanupCtx)
-			pool.Close()
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
 		})
 		return
 	}
@@ -181,28 +185,33 @@ func runAPI(args []string) {
 		}
 	case <-sigCtx.Done():
 		stopSignals()
-		drainAndStop(server, httpServer, serveErrors, func(cleanupCtx context.Context) {
-			cancelBG()
-			bg.Wait()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
 			stopMetrics(cleanupCtx)
+			cancelBG()
+			waitBounded(cleanupCtx, "background tasks", bg.Wait)
 			playbacks.Close(cleanupCtx)
-			pool.Close()
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
 		})
 	}
 }
 
 // drainAndStop flips readiness probes (/readyz) to 503 immediately, keeps the
 // listener open briefly for endpoint propagation if the server was ready,
-// drains in-flight HTTP requests within shutdownDrainTimeout, and then runs
-// cleanup under a bounded removeBound context.
-func drainAndStop(server *contract.Server, httpServer *http.Server, serveErrors <-chan error, cleanup func(context.Context)) {
+// drains in-flight HTTP requests within shutdownDrainTimeout (cancelling
+// request contexts and closing active connections if drain times out), and then
+// runs cleanup under a bounded removeBound context.
+func drainAndStop(server *contract.Server, httpServer *http.Server, cancelRequests context.CancelFunc, serveErrors <-chan error, cleanup func(context.Context)) {
+	drainAndStopWith(server, httpServer, cancelRequests, serveErrors, drainPropagationDelay, shutdownDrainTimeout, removeBound, cleanup)
+}
+
+func drainAndStopWith(server *contract.Server, httpServer *http.Server, cancelRequests context.CancelFunc, serveErrors <-chan error, delay, drainTimeout, cleanupTimeout time.Duration, cleanup func(context.Context)) {
 	wasReady := server.IsReady()
 	server.NotReady()
 	var serveErr error
 	var serveDone bool
-	if wasReady {
-		slog.Info("stopping: draining traffic", "delay", drainPropagationDelay.String(), "timeout", shutdownDrainTimeout.String())
-		timer := time.NewTimer(drainPropagationDelay)
+	if wasReady && delay > 0 {
+		slog.Info("stopping: draining traffic", "delay", delay.String(), "timeout", drainTimeout.String())
+		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
 		case err := <-serveErrors:
@@ -212,19 +221,34 @@ func drainAndStop(server *contract.Server, httpServer *http.Server, serveErrors 
 		}
 	}
 	if !serveDone {
-		drainCtx, cancelDrain := context.WithTimeout(context.Background(), shutdownDrainTimeout)
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainTimeout)
 		defer cancelDrain()
 		if err := httpServer.Shutdown(drainCtx); err != nil {
 			slog.Warn("stopping: HTTP server drain ended before all requests finished", "error", err)
+			cancelRequests()
+			_ = httpServer.Close()
 		}
 		serveErr = <-serveErrors
 	}
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		slog.Error("stopping: HTTP listener ended unexpectedly", "error", serveErr)
 	}
-	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), removeBound)
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancelCleanup()
 	cleanup(cleanupCtx)
+}
+
+func waitBounded(ctx context.Context, what string, fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		slog.Warn("stopping: timed out waiting for cleanup", "step", what)
+	}
 }
 
 // deleteOldPlaybacks deletes, every interval, the records of playbacks that

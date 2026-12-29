@@ -8,8 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,6 +161,7 @@ func TestAPIGracefulShutdownDrainsRequestAndStopsMetrics(t *testing.T) {
 
 	waitForLockedQuery(t, db.Name, "devices")
 	process.Terminate()
+	process.Await(t, "the draining log line", servertest.Text("stopping: draining traffic"))
 
 	if res := servertest.Get(t, base, "/readyz"); res.Status != http.StatusServiceUnavailable {
 		t.Errorf("GET /readyz after SIGTERM: status %d, want 503: %s", res.Status, res.Body)
@@ -249,6 +254,7 @@ func TestStreamGracefulShutdownDrainsRequestDeregistersAndStopsMetrics(t *testin
 
 	waitForLockedQuery(t, db.Name, "playbacks")
 	process.Terminate()
+	process.Await(t, "the draining log line", servertest.Text("stopping: draining traffic"))
 
 	if res := servertest.Get(t, base, "/readyz"); res.Status != http.StatusServiceUnavailable {
 		t.Errorf("GET /readyz after SIGTERM: status %d, want 503: %s", res.Status, res.Body)
@@ -272,4 +278,127 @@ func TestStreamGracefulShutdownDrainsRequestDeregistersAndStopsMetrics(t *testin
 		t.Fatalf("stream transcode_nodes rows after exit = %d, want 0", count)
 	}
 	assertMetricsStopped(t, metricsAddr)
+}
+
+// Sending SIGTERM while api is blocked inside fillSortFacts before Ready exits
+// 0 cleanly without logging a refusal line.
+func TestAPIEarlySIGTERMWhileFillingSortFactsExitsZero(t *testing.T) {
+	db := servertest.NewDatabase(t)
+	api, _ := servertest.StartServing(t, db)
+	api.Kill()
+
+	tx := lockTable(t, db.Name, "items")
+	process := servertest.Start(t, servertest.Env(db.Password), "api", "--config", servertest.ConfigFile(t, servertest.Settings(t, db, "127.0.0.1:0")))
+	process.Await(t, "the listening line", servertest.ListenedLine)
+	waitForLockedQuery(t, db.Name, "items")
+
+	process.Terminate()
+	if code := process.ExitCode(t); code != 0 {
+		t.Fatalf("api exited %d on early SIGTERM, want 0:\n%s", code, process.Out().String())
+	}
+	if out := process.Out().String(); strings.Contains(out, servertest.RefusedLine) || strings.Contains(out, servertest.ReadyLine) {
+		t.Fatalf("unexpected output on early SIGTERM:\n%s", out)
+	}
+	_ = tx.Rollback(context.Background())
+}
+
+// Sending SIGTERM when Postgres TCP is blackholed still exits 0 inside the
+// bounded cleanup window instead of hanging in pool.Close.
+func TestAPIGracefulShutdownWithBlackholedPostgresIsBounded(t *testing.T) {
+	db := servertest.NewDatabase(t)
+	pgHost, pgPort := servertest.PostgresAddress(t)
+	pgAddr := net.JoinHostPort(pgHost, strconv.Itoa(int(pgPort)))
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	stopProxy := make(chan struct{})
+	t.Cleanup(func() { close(stopProxy) })
+
+	var mu sync.Mutex
+	blackhole := false
+	var held []net.Conn
+	t.Cleanup(func() {
+		mu.Lock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	})
+	isBlackholed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return blackhole
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if isBlackholed() {
+				mu.Lock()
+				held = append(held, client)
+				mu.Unlock()
+				continue
+			}
+			backend, err := net.Dial("tcp", pgAddr)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			mu.Lock()
+			held = append(held, client, backend)
+			mu.Unlock()
+			copyUnlessBlackholed := func(dst, src net.Conn) {
+				buf := make([]byte, 32*1024)
+				for {
+					n, err := src.Read(buf)
+					if err != nil {
+						if err != io.EOF {
+							return
+						}
+						return
+					}
+					if isBlackholed() {
+						// Drop reads/writes silently without closing TCP so the
+						// peer sees a blackholed socket rather than RST/FIN.
+						<-stopProxy
+						return
+					}
+					if _, err := dst.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}
+			go copyUnlessBlackholed(backend, client)
+			go copyUnlessBlackholed(client, backend)
+		}
+	}()
+
+	proxyAddr := listener.Addr().(*net.TCPAddr)
+	lines := servertest.Settings(t, db, "127.0.0.1:0")
+	lines = servertest.WithSetting(t, lines, "database.host", proxyAddr.IP.String())
+	lines = servertest.WithSetting(t, lines, "database.port", fmt.Sprintf("%d", proxyAddr.Port))
+	process := servertest.Start(t, servertest.Env(db.Password), "api", "--config", servertest.ConfigFile(t, lines))
+	process.Await(t, "the ready line", servertest.Text(servertest.ReadyLine))
+
+	mu.Lock()
+	blackhole = true
+	mu.Unlock()
+
+	process.Terminate()
+	done := make(chan int, 1)
+	go func() { done <- process.ExitCode(t) }()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("api exited %d on SIGTERM with blackholed Postgres, want 0:\n%s", code, process.Out().String())
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatalf("api did not exit within 40s on SIGTERM with blackholed Postgres:\n%s", process.Out().String())
+	}
 }

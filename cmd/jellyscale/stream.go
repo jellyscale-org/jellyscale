@@ -68,6 +68,9 @@ func runStream(args []string) {
 	bgCtx, cancelBG := context.WithCancel(context.Background())
 	defer cancelBG()
 
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+
 	limits := contract.ServerLimits{WriteTimeout: contract.DefaultWriteTimeout,
 		MaxConns: contract.DefaultMaxConns, Role: "stream"}
 
@@ -84,6 +87,7 @@ func runStream(args []string) {
 	}
 	fmt.Printf("Listening on %s.\n", listener.Addr())
 	httpServer, connPool := contract.NewHTTPServer(server, limits)
+	httpServer.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	httpServer.ErrorLog = log.New(serverErrors{}, "", 0)
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(connPool.Wrap(listener)) }()
@@ -92,7 +96,7 @@ func runStream(args []string) {
 	if err != nil {
 		if sigCtx.Err() != nil {
 			stopSignals()
-			drainAndStop(server, httpServer, serveErrors, func(context.Context) {})
+			drainAndStop(server, httpServer, cancelRequests, serveErrors, func(context.Context) {})
 			return
 		}
 		refuse(err.Error())
@@ -111,8 +115,19 @@ func runStream(args []string) {
 	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
 		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(), Hold: playback.Hold}
 	dependencies.Playback = playbacks
-	stopMetrics := serveMetrics(bgCtx, cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
 
+	if sigCtx.Err() != nil {
+		stopSignals()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
+			stopMetrics(cleanupCtx)
+			cancelBG()
+			waitBounded(cleanupCtx, "background tasks", bg.Wait)
+			playbacks.Close(cleanupCtx)
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
+		})
+		return
+	}
 	server.Ready()
 	fmt.Println("Ready: jellyscale stream.")
 	select {
@@ -122,12 +137,12 @@ func runStream(args []string) {
 		}
 	case <-sigCtx.Done():
 		stopSignals()
-		drainAndStop(server, httpServer, serveErrors, func(cleanupCtx context.Context) {
-			cancelBG()
-			bg.Wait()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
 			stopMetrics(cleanupCtx)
+			cancelBG()
+			waitBounded(cleanupCtx, "background tasks", bg.Wait)
 			playbacks.Close(cleanupCtx)
-			pool.Close()
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
 		})
 	}
 }
