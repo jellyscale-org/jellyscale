@@ -414,6 +414,85 @@ func TestGPUCooldownAndAutomaticRecovery(t *testing.T) {
 	}
 }
 
+func TestRetryGPUOnCPUDoesNotReDisableAfterCooldownExpiry(t *testing.T) {
+	var clockMu sync.Mutex
+	current := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return current
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		current = current.Add(d)
+		clockMu.Unlock()
+	}
+
+	const cooldown = 5 * time.Minute
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	spec := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, GPUDecode: DecodeH264}
+	job := claimed{ID: 21, Spec: spec}
+
+	t.Run("immediate fault does not re-disable after cooldown expires during CPU retry", func(t *testing.T) {
+		gpu := &GPUDecode{
+			Device:   "/dev/dri/renderD128",
+			Profiles: map[DecodeProfile]bool{DecodeH264: true},
+			Cooldown: cooldown,
+			Now:      now,
+		}
+		w := &Worker{GPU: gpu}
+		initErr := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1"}
+		decode := gpu.decodeFor(DecodeH264)
+		got := w.retryGPUOnCPU(context.Background(), job, decode, initErr, quiet, func() error {
+			// Disabled during the CPU retry, then cooldown expires before the retry finishes.
+			if gpu.decodeFor(DecodeH264).on() {
+				t.Fatal("init fault did not disable h264 immediately")
+			}
+			advance(cooldown)
+			if !gpu.decodeFor(DecodeH264).on() {
+				t.Fatal("h264 did not recover when cooldown elapsed")
+			}
+			return nil
+		})
+		if got != nil {
+			t.Fatalf("retryGPUOnCPU returned %v, want nil", got)
+		}
+		if !gpu.decodeFor(DecodeH264).on() {
+			t.Fatal("completing a long CPU retry after cooldown expiry re-disabled recovered h264")
+		}
+	})
+
+	t.Run("deferred fault disables only when CPU retry succeeds", func(t *testing.T) {
+		gpu := &GPUDecode{
+			Device:   "/dev/dri/renderD128",
+			Profiles: map[DecodeProfile]bool{DecodeH264: true},
+			Cooldown: cooldown,
+			Now:      now,
+		}
+		w := &Worker{GPU: gpu}
+		decodeErr := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"}
+		decode := gpu.decodeFor(DecodeH264)
+		// Failing CPU retry keeps the profile enabled.
+		if err := w.retryGPUOnCPU(context.Background(), job, decode, decodeErr, quiet, func() error {
+			return errors.New("CPU decode also failed")
+		}); err == nil {
+			t.Fatal("expected CPU retry failure to propagate")
+		}
+		if !gpu.decodeFor(DecodeH264).on() {
+			t.Fatal("failed CPU retry disabled h264 for a deferred fault")
+		}
+		// Succeeding CPU retry confirms the film is decodable and disables the profile for cooldown.
+		if err := w.retryGPUOnCPU(context.Background(), job, decode, decodeErr, quiet, func() error {
+			return nil
+		}); err != nil {
+			t.Fatalf("retryGPUOnCPU returned %v, want nil", err)
+		}
+		if gpu.decodeFor(DecodeH264).on() {
+			t.Fatal("succeeding CPU retry did not disable h264 for a deferred fault")
+		}
+	})
+}
+
 func TestGPUDiscoveryDistinguishesMissingDeviceAndPermissionDenied(t *testing.T) {
 	t.Run("missing directory", func(t *testing.T) {
 		var buf bytes.Buffer

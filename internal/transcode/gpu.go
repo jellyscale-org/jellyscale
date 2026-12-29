@@ -310,6 +310,22 @@ func (w *Worker) retryCPU(ctx context.Context, job claimed, decode gpuDecode, er
 	return true
 }
 
+// retryGPUOnCPU runs runCPU when err is a genuine GPU decode fault. For
+// immediate-disable faults (init failures and GPU stalls), it never calls
+// disableGPUProfile again after runCPU succeeds so a long retry finishing past
+// cooldown expiry cannot re-disable a recovered profile.
+func (w *Worker) retryGPUOnCPU(ctx context.Context, job claimed, decode gpuDecode, err error, log *slog.Logger, runCPU func() error) error {
+	_, immediate := isGPUFaultCandidate(err)
+	if !w.retryCPU(ctx, job, decode, err, log) {
+		return err
+	}
+	retryErr := runCPU()
+	if retryErr == nil && !immediate {
+		w.disableGPUProfile(decode, log)
+	}
+	return retryErr
+}
+
 // GPUDecode is what a worker found at start. The zero value is the CPU path.
 // mu guards profile cooldowns: a genuine GPU decode fault disables a profile
 // for Cooldown (defaulting to defaultGPUCooldown) before it recovers.

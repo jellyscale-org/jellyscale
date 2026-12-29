@@ -2003,11 +2003,10 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if w.isDraining() {
 			return errDraining
 		}
-		if read.failure() == nil && w.retryCPU(ctx, job, decode, err, log) {
-			err = run(job.Start, gpuDecode{})
-			if err == nil {
-				w.disableGPUProfile(decode, log)
-			}
+		if read.failure() == nil {
+			err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
+				return run(job.Start, gpuDecode{})
+			})
 		}
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {
