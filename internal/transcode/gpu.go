@@ -37,8 +37,11 @@ const (
 )
 
 // decodeProfile is a profile's tiny sample and the frame format its decoded
-// surfaces are brought back to. The samples are synthetic 32x32 single frames,
+// surfaces are brought back to. The samples are synthetic 256x256 single frames,
 // not film content: start-up needs one decodable frame per profile, no more.
+// 256x256 clears known hardware decoder minimums across Intel VAAPI (32x32),
+// AMD VCN (64x64–128x128), NVIDIA NVDEC (144x144 HEVC, 128x128 VP9/AV1,
+// 48x16–48x48 H.264), and nvidia-vaapi-driver's 176-row surface minimum.
 type decodeProfile struct {
 	name     DecodeProfile
 	format   string // demuxer of the raw sample
@@ -47,9 +50,9 @@ type decodeProfile struct {
 }
 
 var decodeProfiles = []decodeProfile{
-	{DecodeH264, "h264", "AAAAAWdkAAqs2UlsBEAAAAMAQAAADIPEiWWAAAAAAWjr48siwAAAAWWIhAAr//72c3wlcljS6Hz5", "hwdownload,format=nv12,format=yuv420p"},
-	{DecodeHEVC, "hevc", "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQEBYAAAAwCQAAADAAADAB6gQghZZWa5MrwFoCAAAAMAIAAAAwMhAAAAAUQBwXPQiQAAASgBrx2A7iOPwmA=", "hwdownload,format=nv12,format=yuv420p"},
-	{DecodeHEVC10, "hevc", "AAAAAUABDAH//wIgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQECIAAAAwCQAAADAAADAB6gQghNllZrkyvAWgIAAAMAAgAAAwAyEAAAAAFEAcFz0IkAAAEoAa8dgO4jj8Jg", "hwdownload,format=p010le,format=yuv420p10le"},
+	{DecodeH264, "h264", "AAAAAWdkAAys2UEAhsBEAAADAAQAAAMACDxQplgAAAABaOvjyyLAAAABZYiEABX//vfJ78Cm69vetb+Tz0j8LLc+wio/blsTtO/xEbfZFkCEjyLnMQAAAwCGAIxBKs7e1DEJyoSB", "hwdownload,format=nv12,format=yuv420p"},
+	{DecodeHEVC, "hevc", "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAPLoCQAAAAAFCAQEBYAAAAwCQAAADAAADADygCAgEBZbqSTK8BaAgAAADACAAAAMAIQAAAAFEAcFytGJAAAABKAGvEyFig0DmaOP//RfPx/ZALViY7a74BDyl73K4BcAfJFyTAoQqQAtIhwAAAwAmoA==", "hwdownload,format=nv12,format=yuv420p"},
+	{DecodeHEVC10, "hevc", "AAAAAUABDAH//wIgAAADAJAAAAMAAAMAPLoCQAAAAAFCAQECIAAAAwCQAAADAAADADygCAgEBNlupJMrwFoCAAADAAIAAAMAAhAAAAABRAHBcrRiQAAAASgBrxMhYoNA5mjj//0Xz8f2QC1YmO2u+AQ8pe9yuAXAHyRckwKEKkALSIcAAAMAJqA=", "hwdownload,format=p010le,format=yuv420p10le"},
 }
 
 func profileShape(profile DecodeProfile) decodeProfile {
