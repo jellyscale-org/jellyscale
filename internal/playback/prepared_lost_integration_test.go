@@ -37,7 +37,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	// reconciliation and the live-conversion fallback without manual DB edits.
 	deploy := started(t, map[string][]byte{
 		"Amber Wharf (2006).mp4": uhd(t, "navy", 9, true),
-	}, withOptions(rigOptions{workerCores: 4, sweepEvery: 400 * time.Millisecond}), preparing)
+	}, withOptions(rigOptions{workerCores: 4, maxProcs: 8, sweepEvery: 400 * time.Millisecond}), preparing)
 	deploy.waitForPrepared(1)
 
 	titleID := deploy.filmID("Amber Wharf")
@@ -58,7 +58,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()
 	wipeMade()
-	preSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, sweepEvery: time.Hour})
+	preSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: time.Hour})
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 0 AND ready_at IS NOT NULL AND evicted_at IS NULL`); n != 1 {
 		t.Fatalf("expected stale ready row in generation 0 before pre-sweep Play, got %d", n)
 	}
@@ -94,7 +94,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	// to generation 2, confirm Play still streams cleanly, and confirm it rebuilds to ready.
 	preSweepWorker.Terminate()
 	deploy.waitForNoWorker()
-	rebuilder := deploy.anotherWorker(workerOptions{cores: 4, sweepEvery: 400 * time.Millisecond})
+	rebuilder := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: 400 * time.Millisecond})
 	servertest.WaitUntil(t, "lost rendition from Scenario A to be rebuilt to ready", func() bool {
 		return deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 1 AND ready_at IS NOT NULL AND evicted_at IS NULL`) == 1
 	})
@@ -106,7 +106,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	rebuilder.Terminate()
 	deploy.waitForNoWorker()
 	wipeMade()
-	postSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, sweepEvery: 400 * time.Millisecond})
+	postSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: 400 * time.Millisecond})
 
 	servertest.WaitUntil(t, "sweep to advance lost ready prepared rendition generation", func() bool {
 		return deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation > $1 AND evicted_at IS NULL`, genBefore) == 1
@@ -141,7 +141,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	if err := os.Remove(seg2); err != nil {
 		t.Fatal(err)
 	}
-	partialWorker := deploy.anotherWorker(workerOptions{cores: 4, sweepEvery: time.Hour})
+	partialWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: time.Hour})
 	partialPlay := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	wholePartial := deploy.whole(partialPlay)
 	if got := probed(t, wholePartial, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
@@ -155,7 +155,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	}
 	partialWorker.Terminate()
 	deploy.waitForNoWorker()
-	deploy.anotherWorker(workerOptions{cores: 4, sweepEvery: 400 * time.Millisecond})
+	deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: 400 * time.Millisecond})
 	servertest.WaitUntil(t, "partial-loss rendition to be rebuilt to ready", func() bool {
 		return deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation > $1 AND ready_at IS NOT NULL AND evicted_at IS NULL`, genBefore) == 1
 	})
@@ -175,6 +175,7 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 	}, withOptions(rigOptions{
 		silence:     playbacks.Silence,
 		workerCores: 4,
+		maxProcs:    8,
 		sweepEvery:  400 * time.Millisecond,
 	}), preparing)
 	deploy.waitForPrepared(1)
@@ -238,7 +239,7 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 	//    stream detects missing init.mp4, clears ready, and pins plan.streams.p
 	//    to the live fallback hash (preparedFallback = true, spec.Prepared = false).
 	deploy.apiService.Making.Segments = origSeg // nil in in-process api
-	preSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, sweepEvery: time.Hour})
+	preSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: time.Hour})
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	names := deploy.segmentNames(playing)
 	if got := deploy.segment(playing, names[0]); got.status != 200 {
