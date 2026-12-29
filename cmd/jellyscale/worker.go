@@ -95,7 +95,7 @@ func runWorker(args []string) {
 	}
 	enricher := &collection.Enricher{
 		Pool: pool, Made: opened[cfg.Made], MadeLocation: cfg.Made,
-		Key: config.TMDBKey(), Log: slog.Default(),
+		Key: config.TMDBKey(), Language: cfg.EffectiveMetadataLanguage(), Log: slog.Default(),
 	}
 	scanInterval, scanEnabled := cfg.EffectiveScanInterval()
 	watchLocations := make([]watch.Location, 0, len(cfg.Films()))

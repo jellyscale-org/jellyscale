@@ -216,18 +216,58 @@ func (found *listing) addTitles(location string, candidates []video) {
 			kept = append(kept, candidate)
 		}
 	}
-	perFolder := map[string]int{}
+	byFolder := map[string][]video{}
 	for _, candidate := range kept {
-		perFolder[folderOf(candidate.Key)]++
+		folder := folderOf(candidate.Key)
+		byFolder[folder] = append(byFolder[folder], candidate)
 	}
 	for _, candidate := range kept {
-		read, reason := readVideo(candidate, perFolder[folderOf(candidate.Key)] == 1, found.readBefore(location, candidate.Key))
+		folder := folderOf(candidate.Key)
+		dedicated := isDedicatedFilmFolder(folder, byFolder[folder])
+		read, reason := readVideo(candidate, dedicated, found.readBefore(location, candidate.Key))
 		if reason != "" {
 			found.notListed(location, candidate.Key, reason)
 			continue
 		}
 		found.files = append(found.files, &foundFile{video: candidate, Location: location, read: read})
 	}
+}
+
+// isDedicatedFilmFolder reports whether a folder holds a single film: either
+// one video, or multiple non-disc, non-episode versions sharing one common
+// film name and matching the folder's year.
+func isDedicatedFilmFolder(folder string, files []video) bool {
+	if len(files) <= 1 {
+		return len(files) == 1
+	}
+	if folder == "" {
+		return false
+	}
+	named := parseName(baseOf(folder))
+	if named.Name == "" || named.Year == 0 {
+		return false
+	}
+	var common string
+	for _, file := range files {
+		if file.Disc {
+			return false
+		}
+		stem := stemOf(file)
+		if _, ok := codeOf(stem, baseOf(folder)); ok {
+			return false
+		}
+		own := parseName(stem)
+		if own.Name == "" || own.Year != named.Year {
+			return false
+		}
+		folded := fold(own.Name)
+		if common == "" {
+			common = folded
+		} else if folded != common {
+			return false
+		}
+	}
+	return common != ""
 }
 
 // extrasAt are the places in a video's key where an extras folder is named. One

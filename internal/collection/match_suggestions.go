@@ -83,6 +83,7 @@ type MatchService struct {
 	Made            store.Store
 	MadeLocation    string
 	Key             string
+	Language        string
 	SealKey         []byte
 	APIBase         string
 	ImageBase       string
@@ -230,8 +231,13 @@ func (service *MatchService) prepare() {
 		}
 		// Never follow redirects from upstream API or image hosts.
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		language := strings.TrimSpace(service.Language)
+		if language == "" {
+			language = defaultMetadataLanguage
+		}
 		service.client = &tmdbClient{
 			key:          strings.TrimSpace(service.Key),
+			language:     language,
 			apiBase:      service.APIBase,
 			imageBase:    service.ImageBase,
 			backdropBase: service.BackdropBase,
@@ -252,6 +258,13 @@ func (service *MatchService) prepare() {
 		service.posterGate = make(chan struct{}, service.MaxPosterConns)
 		service.applyGate = make(chan struct{}, service.MaxApplyConns)
 	})
+}
+
+func (service *MatchService) effectiveLanguage() string {
+	if lang := strings.TrimSpace(service.Language); lang != "" {
+		return lang
+	}
+	return defaultMetadataLanguage
 }
 
 func providerDisplayName(provider string) string {
