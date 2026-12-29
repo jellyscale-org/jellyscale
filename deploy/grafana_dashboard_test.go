@@ -47,6 +47,26 @@ var clusterWideGauges = []string{
 	"jellyscale_watch_last_reconciliation_timestamp_seconds",
 }
 
+// targetLabels are added by Prometheus/Kubernetes scraping rather than
+// declared on the exported Go metric itself.
+var targetLabels = map[string]bool{
+	"__name__":     true,
+	"container":    true,
+	"endpoint":     true,
+	"exported_job": true,
+	"instance":     true,
+	"job":          true,
+	"namespace":    true,
+	"pod":          true,
+	"prometheus":   true,
+	"service":      true,
+}
+
+type metricInfo struct {
+	histogram bool
+	labels    map[string]bool
+}
+
 type dashboardJSON struct {
 	UID           string `json:"uid"`
 	Title         string `json:"title"`
@@ -77,6 +97,7 @@ type dashboardPanel struct {
 		Datasource *dashboardDatasource `json:"datasource"`
 		Expr       string               `json:"expr"`
 	} `json:"targets"`
+	Panels []dashboardPanel `json:"panels"`
 }
 
 type dashboardDatasource struct {
@@ -84,17 +105,25 @@ type dashboardDatasource struct {
 	UID  string `json:"uid"`
 }
 
-var metricRefRe = regexp.MustCompile(`\bjellyscale_[a-z0-9_]+\b`)
+var (
+	metricRefRe      = regexp.MustCompile(`\bjellyscale_[a-z0-9_]+\b`)
+	aggModifierRe    = regexp.MustCompile(`\b(?:by|without)\s*\(([^)]*)\)`)
+	labelMatcherRe   = regexp.MustCompile(`\{([^}]*)\}`)
+	singleMatcherRe  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|!=|=~|!~)`)
+	stringLiteralKey = regexp.MustCompile(`"([^"\\]|\\.)*"`)
+)
 
-// exportedMetrics extracts every jellyscale_* metric name and whether it is a
-// histogram by parsing Go source files under cmd and internal.
-func exportedMetrics(t *testing.T, repoRoot string) map[string]bool {
+// exportedMetrics parses Go source files under cmd and internal to collect
+// every exported jellyscale_* metric, whether it is a histogram, and its
+// declared label names.
+func exportedMetrics(t *testing.T, repoRoot string) map[string]*metricInfo {
 	t.Helper()
 	fset := token.NewFileSet()
-	found := map[string]bool{}
+	found := map[string]*metricInfo{}
 
 	for _, root := range []string{"cmd", "internal"} {
 		dir := filepath.Join(repoRoot, root)
+		filesByDir := map[string][]*ast.File{}
 		err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -106,42 +135,34 @@ func exportedMetrics(t *testing.T, repoRoot string) map[string]bool {
 			if err != nil {
 				return err
 			}
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				pkg, ok := sel.X.(*ast.Ident)
-				if !ok || pkg.Name != "prometheus" {
-					return true
-				}
-				switch sel.Sel.Name {
-				case "NewDesc":
-					if len(call.Args) == 0 {
-						return true
-					}
-					if name, ok := stringLiteral(call.Args[0]); ok && strings.HasPrefix(name, "jellyscale_") {
-						found[name] = false
-					}
-				case "NewCounter", "NewCounterVec", "NewGauge", "NewGaugeVec", "NewHistogram", "NewHistogramVec", "NewSummary", "NewSummaryVec":
-					if len(call.Args) == 0 {
-						return true
-					}
-					isHistogram := sel.Sel.Name == "NewHistogram" || sel.Sel.Name == "NewHistogramVec"
-					if name, ok := optsName(call.Args[0]); ok && strings.HasPrefix(name, "jellyscale_") {
-						found[name] = found[name] || isHistogram
-					}
-				}
-				return true
-			})
+			pkgDir := filepath.Dir(path)
+			filesByDir[pkgDir] = append(filesByDir[pkgDir], file)
 			return nil
 		})
 		if err != nil {
 			t.Fatalf("walk %s: %v", dir, err)
+		}
+
+		for _, files := range filesByDir {
+			consts := collectPackageStringConsts(files)
+			for _, file := range files {
+				ast.Inspect(file, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					pkg, ok := sel.X.(*ast.Ident)
+					if !ok || (pkg.Name != "prometheus" && pkg.Name != "promauto") {
+						return true
+					}
+					recordMetricCall(found, sel.Sel.Name, call.Args, consts)
+					return true
+				})
+			}
 		}
 	}
 	if len(found) == 0 {
@@ -150,44 +171,211 @@ func exportedMetrics(t *testing.T, repoRoot string) map[string]bool {
 	return found
 }
 
-func stringLiteral(expr ast.Expr) (string, bool) {
-	lit, ok := expr.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return "", false
+func collectPackageStringConsts(files []*ast.File) map[string]string {
+	consts := map[string]string{}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, name := range vs.Names {
+					if i < len(vs.Values) {
+						if val, ok := resolveStringExpr(vs.Values[i], consts); ok {
+							consts[name.Name] = val
+						}
+					}
+				}
+			}
+		}
 	}
-	val, err := strconv.Unquote(lit.Value)
-	if err != nil {
-		return "", false
-	}
-	return val, true
+	return consts
 }
 
-func optsName(expr ast.Expr) (string, bool) {
+func recordMetricCall(found map[string]*metricInfo, fn string, args []ast.Expr, consts map[string]string) {
+	if len(args) == 0 {
+		return
+	}
+	var name string
+	var ok bool
+	isHistogram := fn == "NewHistogram" || fn == "NewHistogramVec"
+	labels := map[string]bool{}
+
+	switch fn {
+	case "NewDesc":
+		name, ok = resolveStringExpr(args[0], consts)
+		if len(args) >= 3 {
+			for _, l := range stringSliceLiteral(args[2], consts) {
+				labels[l] = true
+			}
+		}
+		if len(args) >= 4 {
+			for _, l := range mapKeysLiteral(args[3], consts) {
+				labels[l] = true
+			}
+		}
+	case "NewCounter", "NewCounterVec", "NewGauge", "NewGaugeVec",
+		"NewHistogram", "NewHistogramVec", "NewSummary", "NewSummaryVec",
+		"NewCounterFunc", "NewGaugeFunc", "NewUntypedFunc":
+		name, ok = optsNameAndLabels(args[0], consts, labels)
+		if strings.HasSuffix(fn, "Vec") && len(args) >= 2 {
+			for _, l := range stringSliceLiteral(args[1], consts) {
+				labels[l] = true
+			}
+		}
+	default:
+		return
+	}
+
+	if !ok || !strings.HasPrefix(name, "jellyscale_") {
+		return
+	}
+	info, exists := found[name]
+	if !exists {
+		info = &metricInfo{labels: map[string]bool{}}
+		found[name] = info
+	}
+	info.histogram = info.histogram || isHistogram
+	for l := range labels {
+		info.labels[l] = true
+	}
+}
+
+func resolveStringExpr(expr ast.Expr, consts map[string]string) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		val, err := strconv.Unquote(e.Value)
+		return val, err == nil
+	case *ast.Ident:
+		val, ok := consts[e.Name]
+		return val, ok
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		left, lok := resolveStringExpr(e.X, consts)
+		right, rok := resolveStringExpr(e.Y, consts)
+		if lok && rok {
+			return left + right, true
+		}
+	case *ast.CallExpr:
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return "", false
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || pkg.Name != "prometheus" || sel.Sel.Name != "BuildFQName" || len(e.Args) != 3 {
+			return "", false
+		}
+		ns, ok1 := resolveStringExpr(e.Args[0], consts)
+		sub, ok2 := resolveStringExpr(e.Args[1], consts)
+		name, ok3 := resolveStringExpr(e.Args[2], consts)
+		if !ok1 || !ok2 || !ok3 {
+			return "", false
+		}
+		return buildFQName(ns, sub, name), true
+	}
+	return "", false
+}
+
+func buildFQName(ns, sub, name string) string {
+	if name == "" {
+		return ""
+	}
+	var parts []string
+	for _, p := range []string{ns, sub, name} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "_")
+}
+
+func optsNameAndLabels(expr ast.Expr, consts map[string]string, labels map[string]bool) (string, bool) {
 	comp, ok := expr.(*ast.CompositeLit)
 	if !ok {
 		return "", false
 	}
+	var ns, sub, name string
 	for _, elt := range comp.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
 			continue
 		}
 		key, ok := kv.Key.(*ast.Ident)
-		if !ok || key.Name != "Name" {
+		if !ok {
 			continue
 		}
-		return stringLiteral(kv.Value)
+		switch key.Name {
+		case "Namespace":
+			if v, ok := resolveStringExpr(kv.Value, consts); ok {
+				ns = v
+			}
+		case "Subsystem":
+			if v, ok := resolveStringExpr(kv.Value, consts); ok {
+				sub = v
+			}
+		case "Name":
+			if v, ok := resolveStringExpr(kv.Value, consts); ok {
+				name = v
+			}
+		case "ConstLabels":
+			for _, l := range mapKeysLiteral(kv.Value, consts) {
+				labels[l] = true
+			}
+		}
 	}
-	return "", false
+	fq := buildFQName(ns, sub, name)
+	return fq, fq != ""
 }
 
-func resolveMetricName(ref string, exported map[string]bool) (string, bool) {
+func stringSliceLiteral(expr ast.Expr, consts map[string]string) []string {
+	comp, ok := expr.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, elt := range comp.Elts {
+		if v, ok := resolveStringExpr(elt, consts); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func mapKeysLiteral(expr ast.Expr, consts map[string]string) []string {
+	comp, ok := expr.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, elt := range comp.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if v, ok := resolveStringExpr(kv.Key, consts); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func resolveMetricName(ref string, exported map[string]*metricInfo) (string, bool) {
 	if _, ok := exported[ref]; ok {
 		return ref, true
 	}
 	for _, suffix := range []string{"_bucket", "_sum", "_count"} {
 		if base, ok := strings.CutSuffix(ref, suffix); ok {
-			if isHist, exists := exported[base]; exists && isHist {
+			if info, exists := exported[base]; exists && info.histogram {
 				return base, true
 			}
 		}
@@ -237,6 +425,34 @@ func checkBalancedPromQL(expr string) string {
 	return ""
 }
 
+func stripStringLiterals(expr string) string {
+	return stringLiteralKey.ReplaceAllString(expr, `""`)
+}
+
+// checkDirectClusterSum flags any PromQL expression that sums a cluster-wide
+// gauge without first deduplicating replicas with max.
+func checkDirectClusterSum(expr string, metricName string) bool {
+	// Prefix form: sum(...) (<metric>...) or sum by/without (...) (<metric>...)
+	prefix := regexp.MustCompile(`\bsum\s*(?:(?:by|without)\s*\([^)]*\)\s*)?\(\s*` + regexp.QuoteMeta(metricName) + `\b`)
+	if prefix.MatchString(expr) {
+		return true
+	}
+	// Suffix form: sum(<metric>...) by/without (...)
+	suffix := regexp.MustCompile(`\bsum\s*\(\s*` + regexp.QuoteMeta(metricName) + `\b[^)]*\)\s*(?:by|without)\s*\(`)
+	return suffix.MatchString(expr)
+}
+
+func collectAllPanels(panels []dashboardPanel) []dashboardPanel {
+	var all []dashboardPanel
+	for _, p := range panels {
+		all = append(all, p)
+		if len(p.Panels) > 0 {
+			all = append(all, collectAllPanels(p.Panels)...)
+		}
+	}
+	return all
+}
+
 func TestGrafanaDashboard(t *testing.T) {
 	dashPath := filepath.Join("grafana", "jellyscale-dashboard.json")
 	raw, err := os.ReadFile(dashPath)
@@ -265,6 +481,9 @@ func TestGrafanaDashboard(t *testing.T) {
 	if !hasDatasourceVar {
 		t.Error("dashboard must define a portable Prometheus datasource template variable named \"datasource\"")
 	}
+	if strings.Contains(string(raw), `"__inputs"`) {
+		t.Error("dashboard must not include an unused __inputs block when using ${datasource} templating")
+	}
 	lowerRaw := strings.ToLower(string(raw))
 	for _, forbidden := range []string{
 		"victorialogs",
@@ -282,16 +501,11 @@ func TestGrafanaDashboard(t *testing.T) {
 		}
 	}
 
-	// Verify panel layout, datasource refs, and PromQL expressions.
 	seenIDs := map[int]bool{}
 	referenced := map[string]bool{}
 	exported := exportedMetrics(t, "..")
-	var directSumPatterns []*regexp.Regexp
-	for _, name := range clusterWideGauges {
-		directSumPatterns = append(directSumPatterns, regexp.MustCompile(`sum\s*(?:by\s*\([^)]*\)\s*)?\(\s*`+regexp.QuoteMeta(name)+`\b`))
-	}
 
-	for _, p := range dash.Panels {
+	for _, p := range collectAllPanels(dash.Panels) {
 		if p.ID <= 0 {
 			t.Errorf("panel %q has invalid id %d", p.Title, p.ID)
 		}
@@ -329,11 +543,14 @@ func TestGrafanaDashboard(t *testing.T) {
 			if problem := checkBalancedPromQL(expr); problem != "" {
 				t.Errorf("panel %q target %s has invalid PromQL (%s): %s", p.Title, target.RefID, problem, expr)
 			}
-			for _, re := range directSumPatterns {
-				if re.MatchString(expr) {
-					t.Errorf("panel %q target %s sums a cluster-wide gauge without deduplicating with max: %s", p.Title, target.RefID, expr)
+			for _, cw := range clusterWideGauges {
+				if checkDirectClusterSum(expr, cw) {
+					t.Errorf("panel %q target %s sums cluster-wide gauge %q without deduplicating with max: %s", p.Title, target.RefID, cw, expr)
 				}
 			}
+
+			allowedLabels := map[string]bool{}
+			hasHistogram := false
 			for _, ref := range metricRefRe.FindAllString(expr, -1) {
 				base, ok := resolveMetricName(ref, exported)
 				if !ok {
@@ -341,6 +558,39 @@ func TestGrafanaDashboard(t *testing.T) {
 					continue
 				}
 				referenced[base] = true
+				info := exported[base]
+				if info.histogram {
+					hasHistogram = true
+				}
+				for l := range info.labels {
+					allowedLabels[l] = true
+				}
+			}
+
+			// Validate PromQL aggregation labels and matcher labels against declared + target labels.
+			stripped := stripStringLiterals(expr)
+			checkLabel := func(label, where string) {
+				label = strings.TrimSpace(label)
+				if label == "" {
+					return
+				}
+				if label == "le" && hasHistogram {
+					return
+				}
+				if targetLabels[label] || allowedLabels[label] {
+					return
+				}
+				t.Errorf("panel %q target %s uses undeclared label %q in %s: %s", p.Title, target.RefID, label, where, expr)
+			}
+			for _, m := range aggModifierRe.FindAllStringSubmatch(stripped, -1) {
+				for _, part := range strings.Split(m[1], ",") {
+					checkLabel(part, "by/without")
+				}
+			}
+			for _, m := range labelMatcherRe.FindAllStringSubmatch(stripped, -1) {
+				for _, lm := range singleMatcherRe.FindAllStringSubmatch(m[1], -1) {
+					checkLabel(lm[1], "matcher")
+				}
 			}
 		}
 	}

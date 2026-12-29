@@ -343,7 +343,7 @@ jobs:
           cache: false
           install_args: go go:golang.org/x/vuln/cmd/govulncheck
       - name: gofmt
-        run: test -z "$(gofmt -l cmd internal spikes)"
+        run: test -z "$(gofmt -l cmd internal spikes deploy)"
       - run: go vet ./...
       # Known vulnerabilities in reachable code of the module, its dependencies and the Go release.
       - run: govulncheck ./...

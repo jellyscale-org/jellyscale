@@ -1,14 +1,4 @@
 {
-  "__inputs": [
-    {
-      "name": "DS_PROMETHEUS",
-      "label": "Prometheus",
-      "description": "Prometheus datasource scraping Jellyscale /metrics",
-      "type": "datasource",
-      "pluginId": "prometheus",
-      "pluginName": "Prometheus"
-    }
-  ],
   "uid": "jellyscale",
   "title": "Jellyscale",
   "description": "Portable operator dashboard for Jellyscale api, stream, and worker metrics.",
@@ -82,7 +72,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\"})) or vector(0)",
+          "expr": "sum(max by (namespace, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": ""
         }
       ],
@@ -104,7 +94,7 @@
         "graphMode": "none",
         "justifyMode": "auto"
       },
-      "description": "Live playbacks across the cluster (playing + paused, reported within the last 2 m)."
+      "description": "Live playbacks across the selected namespace(s) (playing + paused, reported within the last 2 m)."
     },
     {
       "id": 2,
@@ -318,7 +308,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(jellyscale_transcode_queue_depth{namespace=~\"$namespace\"}) or vector(0)",
+          "expr": "sum(max by (namespace) (jellyscale_transcode_queue_depth{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": ""
         }
       ],
@@ -360,7 +350,7 @@
         "graphMode": "none",
         "justifyMode": "auto"
       },
-      "description": "Transcode jobs waiting for a worker across the cluster."
+      "description": "Transcode jobs waiting for a worker, deduplicated per namespace."
     },
     {
       "id": 6,
@@ -568,7 +558,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\"})",
+          "expr": "sum by (state, delivery) (max by (namespace, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\"}))",
           "legendFormat": "{{state}} ({{delivery}})"
         }
       ],
@@ -592,7 +582,7 @@
           "sort": "desc"
         }
       },
-      "description": "Cluster-wide live playbacks by state (playing/paused) and delivery (file/converted/reencoded). No per-viewer or per-title labels are exported."
+      "description": "Cluster-wide live playbacks by state (playing/paused) and delivery (file/converted/reencoded), deduplicated per namespace. No per-viewer or per-title labels are exported."
     },
     {
       "id": 11,
@@ -615,7 +605,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, cause) (increase(jellyscale_play_refusals_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (reason, cause) (increase(jellyscale_play_refusals_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{reason}} ({{cause}})"
         }
       ],
@@ -709,7 +699,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (result) (increase(jellyscale_play_capped_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (result) (increase(jellyscale_play_capped_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{result}}"
         }
       ],
@@ -756,7 +746,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, cause) (increase(jellyscale_playback_ended_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (reason, cause) (increase(jellyscale_playback_ended_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{reason}} ({{cause}})"
         }
       ],
@@ -895,7 +885,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(jellyscale_segment_wait_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(jellyscale_segment_wait_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval]))) or on() vector(0)",
           "legendFormat": "p50 {{kind}}"
         },
         {
@@ -904,7 +894,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(jellyscale_segment_wait_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(jellyscale_segment_wait_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval]))) or on() vector(0)",
           "legendFormat": "p95 {{kind}}"
         }
       ],
@@ -952,7 +942,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, outcome) (rate(jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (source, outcome) (rate(jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{source}} ({{outcome}})"
         }
       ],
@@ -1000,7 +990,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.1, sum by (le) (rate(jellyscale_playback_report_film_ahead_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.1, sum by (le) (rate(jellyscale_playback_report_film_ahead_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval]))) or on() vector(0)",
           "legendFormat": "p10"
         },
         {
@@ -1009,7 +999,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(jellyscale_playback_report_film_ahead_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(jellyscale_playback_report_film_ahead_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval]))) or on() vector(0)",
           "legendFormat": "p50"
         }
       ],
@@ -1057,7 +1047,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, event) (rate(jellyscale_playback_recovery_spent_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, event) (rate(jellyscale_playback_recovery_spent_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval]))) or on() vector(0)",
           "legendFormat": "p50 {{event}}"
         },
         {
@@ -1066,7 +1056,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, event) (rate(jellyscale_playback_recovery_spent_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, event) (rate(jellyscale_playback_recovery_spent_seconds_bucket{namespace=~\"$namespace\"}[$__rate_interval]))) or on() vector(0)",
           "legendFormat": "p95 {{event}}"
         }
       ],
@@ -1183,7 +1173,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(jellyscale_transcode_queue_depth{namespace=~\"$namespace\"}) or vector(0)",
+          "expr": "sum(max by (namespace) (jellyscale_transcode_queue_depth{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": "jobs queued"
         },
         {
@@ -1192,7 +1182,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(jellyscale_transcode_queue_cores{namespace=~\"$namespace\"}) or vector(0)",
+          "expr": "sum(max by (namespace) (jellyscale_transcode_queue_cores{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": "cores queued"
         }
       ],
@@ -1216,7 +1206,7 @@
           "sort": "desc"
         }
       },
-      "description": "Cluster-wide queue depth and core demand (deduplicated across workers with max). Queued cores is the autoscaling signal."
+      "description": "Queue depth and core demand deduplicated per namespace with max. Queued cores is the autoscaling signal."
     },
     {
       "id": 23,
@@ -1899,7 +1889,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "jellyscale_transcode_job_speed_ratio{namespace=~\"$namespace\"}",
+          "expr": "jellyscale_transcode_job_speed_ratio{namespace=~\"$namespace\"} or on() vector(0)",
           "legendFormat": "{{pod}} job {{exported_job}} ({{kind}})"
         }
       ],
@@ -2025,7 +2015,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, operation) (rate(jellyscale_store_bytes_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location, operation) (rate(jellyscale_store_bytes_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{location}} {{operation}}"
         }
       ],
@@ -2073,7 +2063,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, operation, result) (rate(jellyscale_store_requests_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location, operation, result) (rate(jellyscale_store_requests_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{location}} {{operation}} ({{result}})"
         }
       ],
@@ -2121,7 +2111,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, operation, cause) (increase(jellyscale_store_failures_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location, operation, cause) (increase(jellyscale_store_failures_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{location}} {{operation}} ({{cause}})"
         }
       ],
@@ -2168,7 +2158,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location) (increase(jellyscale_store_retries_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location) (increase(jellyscale_store_retries_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "retry {{location}}"
         },
         {
@@ -2177,7 +2167,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, cause) (increase(jellyscale_store_upload_failures_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location, cause) (increase(jellyscale_store_upload_failures_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "upload fail {{location}} ({{cause}})"
         }
       ],
@@ -2224,7 +2214,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(jellyscale_transcode_store_bytes{namespace=~\"$namespace\"}) or vector(0)",
+          "expr": "sum(max by (namespace) (jellyscale_transcode_store_bytes{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": "made segments"
         },
         {
@@ -2233,7 +2223,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(jellyscale_transcode_store_budget_bytes{namespace=~\"$namespace\"}) or vector(0)",
+          "expr": "sum(max by (namespace) (jellyscale_transcode_store_budget_bytes{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": "store budget"
         }
       ],
@@ -2258,7 +2248,7 @@
           "sort": "desc"
         }
       },
-      "description": "Last swept transcode store size vs configured made-location budget (deduplicated across workers with max)."
+      "description": "Last swept transcode store size vs configured made-location budget, deduplicated per namespace with max."
     },
     {
       "id": 44,
@@ -2281,7 +2271,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, result) (increase(jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location, result) (increase(jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{location}} ({{result}})"
         }
       ],
@@ -2341,7 +2331,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (state) (jellyscale_prepared_renditions{namespace=~\"$namespace\"})",
+          "expr": "sum by (state) (max by (namespace, state) (jellyscale_prepared_renditions{namespace=~\"$namespace\"}))",
           "legendFormat": "{{state}}"
         }
       ],
@@ -2365,7 +2355,7 @@
           "sort": "desc"
         }
       },
-      "description": "Cluster-wide prepared renditions (ready, in_progress, failed, evicted), deduplicated across workers with max."
+      "description": "Cluster-wide prepared renditions (ready, in_progress, failed, evicted), deduplicated per namespace with max."
     },
     {
       "id": 47,
@@ -2388,7 +2378,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (increase(jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (increase(jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{outcome}}"
         }
       ],
@@ -2435,7 +2425,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (state) (jellyscale_metadata_enrichment_state{namespace=~\"$namespace\"} == 1)",
+          "expr": "max by (namespace, state) (jellyscale_metadata_enrichment_state{namespace=~\"$namespace\"} == 1)",
           "legendFormat": "",
           "instant": true,
           "format": "table"
@@ -2468,7 +2458,7 @@
           }
         ]
       },
-      "description": "Shared TMDB metadata enrichment state (enabled, disabled, or unavailable)."
+      "description": "Shared TMDB metadata enrichment state per namespace (enabled, disabled, or unavailable)."
     },
     {
       "id": 49,
@@ -2491,7 +2481,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod, kind) (jellyscale_extraction_jobs_running{namespace=~\"$namespace\"})",
+          "expr": "sum by (pod, kind) (jellyscale_extraction_jobs_running{namespace=~\"$namespace\"}) or on() vector(0)",
           "legendFormat": "{{pod}} {{kind}}"
         }
       ],
@@ -2538,7 +2528,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (path, result) (increase(jellyscale_text_derivations_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (path, result) (increase(jellyscale_text_derivations_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{path}} ({{result}})"
         }
       ],
@@ -2697,7 +2687,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (location) (jellyscale_watch_missed_events_needs_scan{namespace=~\"$namespace\"})",
+          "expr": "max by (namespace, location) (jellyscale_watch_missed_events_needs_scan{namespace=~\"$namespace\"})",
           "legendFormat": "",
           "instant": true,
           "format": "table"
@@ -2816,7 +2806,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(time() - max by (location) (jellyscale_watch_last_reconciliation_timestamp_seconds{namespace=~\"$namespace\"})) / 3600",
+          "expr": "((time() - max by (namespace, location) (jellyscale_watch_last_reconciliation_timestamp_seconds{namespace=~\"$namespace\"})) / 3600) or on() vector(0)",
           "legendFormat": "{{location}}"
         }
       ],
@@ -2920,7 +2910,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (endpoint, result) (increase(jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (endpoint, result) (increase(jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "request {{endpoint}} ({{result}})"
         },
         {
@@ -2929,7 +2919,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location) (increase(jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location) (increase(jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "hints accepted ({{location}})"
         }
       ],
@@ -2976,7 +2966,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (increase(jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (reason) (increase(jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{reason}}"
         }
       ],

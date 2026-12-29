@@ -24,11 +24,13 @@ components:
   - ../../components/prometheus-operator
 ```
 
+If your Prometheus Operator filters `PodMonitor` objects by label (for example `release: kube-prometheus-stack`), patch the matching label onto `PodMonitor/jellyscale` in your overlay.
+
 Leaving the option unset keeps default Helm and Kustomize renders unchanged.
 
 ## Grafana dashboard
 
-Import [deploy/grafana/jellyscale-dashboard.json](../../deploy/grafana/jellyscale-dashboard.json) in Grafana (**Dashboards → New → Import → Upload dashboard JSON file**) and select your Prometheus datasource when prompted. The dashboard uses a portable `${datasource}` variable and an optional `namespace` filter (default `All`), deduplicates cluster-wide gauges across replicas with `max`, and covers viewing, worker capacity and queue, conversion jobs, media storage, library and discovery, and database metrics. Only Jellyscale's own metrics are included (no cluster-specific datasources, namespaces, log panels, or Postgres operator panels).
+Import [deploy/grafana/jellyscale-dashboard.json](../../deploy/grafana/jellyscale-dashboard.json) in Grafana (**Dashboards → New → Import → Upload dashboard JSON file**), and pick your Prometheus datasource from the dashboard's **Datasource** dropdown if you have more than one. The dashboard uses a portable `${datasource}` variable and an optional `namespace` filter (default `All`), deduplicates cluster-wide gauges per namespace with `max`, and covers viewing, worker capacity and queue, conversion jobs, media storage, library and discovery, and database metrics. Only Jellyscale's own metrics are included (no cluster-specific datasources, namespaces, log panels, or Postgres operator panels).
 
 Limiting who may scrape is opt-in: the reference install applies no NetworkPolicy. [An example NetworkPolicy](../../deploy/networkpolicy-metrics.yaml) allows only port 9091 from a namespace selected by `kubernetes.io/metadata.name: monitoring` — change that value to your monitoring namespace's name — applied only by you, with `kubectl -n jellyscale apply -f deploy/networkpolicy-metrics.yaml`, together with a second policy in the same file that keeps the client port 8420 open from anywhere on `api` and `stream`, as it is without any policy, so applying the file changes nothing except who may reach 9091. Change 9091 in it to match your `metricsListen` port and 8420 to match your `listen` port where those differ. It needs a CNI that enforces NetworkPolicy; one that does not silently allows everything.
 
