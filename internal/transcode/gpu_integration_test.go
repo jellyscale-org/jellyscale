@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,6 +18,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest/storetest"
@@ -481,6 +485,33 @@ func TestRigGPUCooldownRecoversInWorkerRow(t *testing.T) {
 		}
 		return got
 	}
+	metricProfiles := func() []string {
+		t.Helper()
+		ch := make(chan prometheus.Metric, 64)
+		go func() {
+			defer close(ch)
+			w.Collect(ch)
+		}()
+		var got []string
+		for m := range ch {
+			if !strings.Contains(m.Desc().String(), "jellyscale_worker_gpu_decode_profile") {
+				continue
+			}
+			var pb dto.Metric
+			if err := m.Write(&pb); err != nil {
+				t.Fatal(err)
+			}
+			for _, label := range pb.GetLabel() {
+				if label.GetName() == "profile" && pb.GetGauge().GetValue() == 1 {
+					got = append(got, label.GetValue())
+				}
+			}
+		}
+		return got
+	}
+	if got := metricProfiles(); len(got) != 1 || got[0] != string(playback.DecodeH264) {
+		t.Fatalf("metric before fault = %v, want [h264]", got)
+	}
 	if !gpu.disable(DecodeH264) {
 		t.Fatal("genuine fault did not disable h264")
 	}
@@ -489,15 +520,24 @@ func TestRigGPUCooldownRecoversInWorkerRow(t *testing.T) {
 	if got := rowProfiles(); len(got) != 0 {
 		t.Fatalf("row during cooldown = %v, want empty", got)
 	}
+	if got := metricProfiles(); len(got) != 0 {
+		t.Fatalf("metric during cooldown = %v, want empty", got)
+	}
 	advance(cooldown - time.Second)
 	w.refreshRow(context.Background(), look, &seen)
 	if got := rowProfiles(); len(got) != 0 {
 		t.Fatalf("row just before cooldown expired = %v, want empty", got)
 	}
+	if got := metricProfiles(); len(got) != 0 {
+		t.Fatalf("metric just before cooldown expired = %v, want empty", got)
+	}
 	advance(time.Second)
 	w.refreshRow(context.Background(), look, &seen)
 	if got := rowProfiles(); len(got) != 1 || got[0] != string(playback.DecodeH264) {
 		t.Fatalf("row after cooldown expired = %v, want [h264]", got)
+	}
+	if got := metricProfiles(); len(got) != 1 || got[0] != string(playback.DecodeH264) {
+		t.Fatalf("metric after cooldown expired = %v, want [h264]", got)
 	}
 }
 
@@ -536,5 +576,136 @@ func TestRigStoreReadFailureDoesNotDisableGPU(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), "GPU decode failed; retrying this job on the CPU") {
 		t.Fatalf("store read failure triggered a CPU retry: %s", logged.String())
+	}
+}
+
+type hungReadStore struct {
+	store.Store
+	release <-chan struct{}
+}
+
+func (s *hungReadStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, obj, err := s.Store.Open(ctx, key, offset, version)
+	if err != nil {
+		return nil, store.Object{}, err
+	}
+	return &hungReadBody{ReadCloser: body, ctx: ctx, release: s.release}, obj, nil
+}
+
+type hungReadBody struct {
+	io.ReadCloser
+	ctx     context.Context
+	release <-chan struct{}
+}
+
+func (b *hungReadBody) Read([]byte) (int, error) {
+	select {
+	case <-b.release:
+		return 0, io.EOF
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	}
+}
+
+// A stall caused by a hung source read is not a GPU fault: the GPU profile
+// stays enabled and the worker does not waste a CPU retry.
+func TestRigGPUStallFromHungReadDoesNotDisableGPU(t *testing.T) {
+	r := newRig(t, nil)
+	highFilm(t, r)
+	mediaURI := "file://" + film(t)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	base, err := storetest.Open(mediaURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hung := &hungReadStore{Store: base, release: release}
+	var logged lockedBuffer
+	var gpu *GPUDecode
+	r.worker(t, func(w *Worker) {
+		w.Stall = time.Second
+		w.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		gpu = &GPUDecode{Device: "/dev/dri/renderD999", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+		w.GPU = gpu
+		w.Media = func(uri string) (store.Store, error) {
+			if uri == mediaURI {
+				return hung, nil
+			}
+			return storetest.Open(uri)
+		}
+	})
+	j := r.jobs(t)
+	fetchDone := make(chan struct{})
+	go func() {
+		defer close(fetchDone)
+		_, _ = r.fetch(t, j, psid(25), 0)
+	}()
+	waitFor(t, "stalled GPU job logged and failed", 15*time.Second, func() bool {
+		return strings.Contains(logged.String(), "a re-encode made no progress and was stopped") &&
+			r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed'", r.hash) >= 1
+	})
+	releaseOnce.Do(func() { close(release) })
+	<-fetchDone
+	if names := gpu.ProfileNames(); len(names) != 1 || names[0] != string(DecodeH264) {
+		t.Fatalf("hung source read stall disabled healthy GPU profile: %v (log: %s)", names, logged.String())
+	}
+	if strings.Contains(logged.String(), "GPU decode failed; retrying this job on the CPU") {
+		t.Fatalf("hung source read stall triggered a CPU retry: %s", logged.String())
+	}
+	if !strings.Contains(logged.String(), "input_waiting=true") {
+		t.Fatalf("expected input_waiting=true in stall log: %s", logged.String())
+	}
+}
+
+// A stall on a prepared-rendition job is not attributed to the GPU device: the
+// GPU profile stays enabled and no CPU retry runs.
+func TestRigGPUPrepareJobStallDoesNotDisableGPU(t *testing.T) {
+	r := newRig(t, nil)
+	highFilm(t, r)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	prepSpec := r.spec
+	prepSpec.Prepared = true
+	prepHash := prepSpec.Hash()
+	raw, err := json.Marshal(prepSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jobID int64
+	if err := r.pool.QueryRow(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, helper, prepare, cost)
+		VALUES ($1, $2, 'prepare', 0, 0, $3, true, true, 1) RETURNING id`, prepHash, raw, playback.OutputVersion).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(context.Background(), `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, attempts)
+		VALUES ($1, $2, 1, 3, 0, 0)`, prepHash, prepSpec.Source); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged lockedBuffer
+	var gpu *GPUDecode
+	r.worker(t, func(w *Worker) {
+		w.Stall = time.Second
+		w.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		gpu = &GPUDecode{Device: "/dev/dri/renderD999", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+		w.GPU = gpu
+	})
+	waitFor(t, "prepare job stalled and ended", 15*time.Second, func() bool {
+		var state string
+		if err := r.pool.QueryRow(context.Background(), "SELECT state FROM transcode_jobs WHERE id = $1", jobID).Scan(&state); err != nil {
+			return false
+		}
+		return (state == "failed" || state == "cancelled") &&
+			strings.Contains(logged.String(), "a re-encode made no progress and was stopped")
+	})
+	if names := gpu.ProfileNames(); len(names) != 1 || names[0] != string(DecodeH264) {
+		t.Fatalf("prepare job stall disabled healthy GPU profile: %v (log: %s)", names, logged.String())
+	}
+	if strings.Contains(logged.String(), "GPU decode failed; retrying this job on the CPU") {
+		t.Fatalf("prepare job stall triggered a CPU retry: %s", logged.String())
 	}
 }

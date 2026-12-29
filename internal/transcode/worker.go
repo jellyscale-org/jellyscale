@@ -1943,11 +1943,14 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					// not retried; the machine's is once, as any fault of the
 					// worker's, and not again at the place it stood still before.
 					now := time.Now()
-					counted, waiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
+					stallLimit := orDefault(w.Stall, 30*time.Second)
+					counted, inputWaiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
 					if job.Spec.Level > 0 && !job.Prepare {
 						// Only a re-encode made for a device is counted against a
 						// film at a place on the version's clock.
-						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, decode, orDefault(w.Stall, 30*time.Second), now)
+						counted, inputWaiting, forHow, slowest = w.stallEvidence(job, next, read, decode, stallLimit, now)
+					} else if read != nil {
+						inputWaiting, forHow, slowest = read.inputWaiting(stallLimit, now)
 					}
 					kind := "a copy"
 					switch {
@@ -1960,14 +1963,19 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					stalledAt = next
 					log.Warn(kind+" made no progress and was stopped",
 						"seconds", since.Round(time.Second), "segment", next, "worker", w.ID,
-						"last_progress_s", job.progress.filmSeconds(), "input_waiting", waiting,
+						"last_progress_s", job.progress.filmSeconds(), "input_waiting", inputWaiting,
 						"input_waiting_s", forHow.Round(time.Millisecond), "slowest_read_s", slowest.Round(time.Millisecond),
 						"counted", counted, "repeated", repeated)
 					if !job.Prepare {
 						w.noteStall(ctx, job, next, counted, log)
 					}
 					stop("ffmpeg has stalled")
-					return &stallFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String()), counted: counted, repeated: repeated}
+					return &stallFault{
+						err:      fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String()),
+						counted:  counted,
+						repeated: repeated,
+						nonGPU:   inputWaiting || slowest >= stallLimit || waiting || job.Prepare || job.Spec.Prepared,
+					}
 				}
 			case <-ctx.Done():
 				if cause := context.Cause(ctx); errors.Is(cause, errInterrupted) {
@@ -1997,6 +2005,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 		if read.failure() == nil && w.retryCPU(ctx, job, decode, err, log) {
 			err = run(job.Start, gpuDecode{})
+			if err == nil {
+				w.disableGPUProfile(decode, log)
+			}
 		}
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {

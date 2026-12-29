@@ -51,11 +51,14 @@ func (w *Worker) noteMade(job claimed, segment int) {
 // it is then remembered against the film's place, and no fresh job is made for
 // the request that waited. repeated says a job of the spec already failed for
 // the worker's fault at this place (see stalledBefore), which ends the stall as
-// the film's does. Any other stall is the worker's fault (see whose).
+// the film's does. nonGPU marks a stall caused by input/store waits, Postgres
+// waiting, or a prepare job so it never disables a GPU decode profile. Any
+// other stall is the worker's fault (see whose).
 type stallFault struct {
 	err      error
 	counted  bool
 	repeated bool
+	nonGPU   bool
 }
 
 func (e *stallFault) Error() string { return e.err.Error() }

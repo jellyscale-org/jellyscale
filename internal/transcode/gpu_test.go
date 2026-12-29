@@ -174,79 +174,113 @@ func TestGPUFailureDisablesTheProfile(t *testing.T) {
 
 func TestWorkerRetriesGenuineGPUFaultsOnCPU(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	failures := map[string]error{
-		"vaapi init":          ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1 (unknown libva error)."},
-		"libva error":         ffmpegExit{err: errors.New("exit status 1"), said: "libva error: /usr/lib/dri/iHD_drv_video.so init failed"},
-		"hwaccel setup":       ffmpegExit{err: errors.New("exit status 1"), said: "Failed setup for format vaapi: hwaccel initialisation returned error."},
-		"hwdownload failure":  ffmpegExit{err: errors.New("exit status 1"), said: "Impossible to convert between the formats supported by the filter 'Parsed_hwdownload_0'"},
-		"render node missing": ffmpegExit{err: errors.New("exit status 1"), said: "/dev/dri/renderD128: No such file or directory"},
-		"device decode error": ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"},
-		"surface creation":    ffmpegExit{err: errors.New("exit status 1"), said: "vaCreateSurfaces failed: -1"},
-		"a GPU stall":         &stallFault{err: errors.New("no segment in 30s")},
+	failures := []struct {
+		name      string
+		err       error
+		immediate bool
+	}{
+		{"vaapi init", ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1 (unknown libva error)."}, true},
+		{"libva error", ffmpegExit{err: errors.New("exit status 1"), said: "libva error: /usr/lib/dri/iHD_drv_video.so init failed"}, true},
+		{"hwaccel setup", ffmpegExit{err: errors.New("exit status 1"), said: "Failed setup for format vaapi: hwaccel initialisation returned error."}, true},
+		{"render node missing", ffmpegExit{err: errors.New("exit status 1"), said: "/dev/dri/renderD128: No such file or directory"}, true},
+		{"surface creation", ffmpegExit{err: errors.New("exit status 1"), said: "vaCreateSurfaces failed: -1"}, true},
+		{"a GPU stall", &stallFault{err: errors.New("no segment in 30s")}, true},
+		{"hwdownload failure", ffmpegExit{err: errors.New("exit status 1"), said: "Impossible to convert between the formats supported by the filter 'Parsed_hwdownload_0'"}, false},
+		{"device decode error", ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"}, false},
 	}
-	for name, failed := range failures {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range failures {
+		t.Run(tc.name, func(t *testing.T) {
 			w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
 			decode := w.GPU.decodeFor(DecodeH264)
 			if !decode.on() {
 				t.Fatal("the job was not given a GPU decode to fail")
 			}
 			job := claimed{ID: 7, Spec: playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Height: 1080}}
-			if !w.retryCPU(context.Background(), job, decode, failed, quiet) {
+			if !w.retryCPU(context.Background(), job, decode, tc.err, quiet) {
 				t.Fatal("a genuine GPU failure was not retried on the CPU")
 			}
 			next := w.GPU.decodeFor(DecodeH264)
-			if next.on() {
-				t.Fatalf("the profile stayed enabled during cooldown: %+v", next)
+			if tc.immediate {
+				if next.on() {
+					t.Fatalf("init/stall fault kept profile enabled during cooldown: %+v", next)
+				}
+				if w.retryCPU(context.Background(), job, next, tc.err, quiet) {
+					t.Fatal("a second failure on the CPU retry retried again")
+				}
+				return
 			}
-			if w.retryCPU(context.Background(), job, next, failed, quiet) {
-				t.Fatal("a second failure on the CPU retry retried again")
+			// Non-init runtime decode errors wait for the CPU retry to succeed before disabling.
+			if !next.on() {
+				t.Fatalf("non-init decode fault disabled profile before CPU retry succeeded: %+v", next)
+			}
+			w.disableGPUProfile(decode, quiet)
+			if after := w.GPU.decodeFor(DecodeH264); after.on() {
+				t.Fatalf("profile remained enabled after confirmed CPU retry: %+v", after)
 			}
 		})
 	}
 }
 
 func TestWorkerDoesNotDisableGPUForNonGPUFailures(t *testing.T) {
-	// A fake exit error matching invalidData (183) without running a subprocess.
+	// Real exit errors matching invalidData (183) and decodeMaxErrors (69).
 	invalidDataExit := exec.Command("sh", "-c", "exit 183").Run()
 	if exitStatus(invalidDataExit) != invalidData {
 		t.Fatalf("setup exit status = %d, want %d", exitStatus(invalidDataExit), invalidData)
 	}
+	maxErrorsExit := exec.Command("sh", "-c", "exit 69").Run()
+	if exitStatus(maxErrorsExit) != decodeMaxErrors {
+		t.Fatalf("setup exit status = %d, want %d", exitStatus(maxErrorsExit), decodeMaxErrors)
+	}
+	const corruptVAAPIStderr = "libva info: VA-API version 1.22.0\n" +
+		"[h264 @ 0x1] Failed to end picture decode issue: 1\n" +
+		"[h264 @ 0x1] hardware accelerator failed to decode picture\n" +
+		"[vist#0:0/h264] Error submitting packet to decoder: Invalid data found when processing input\n" +
+		"[Parsed_hwdownload_0 @ 0x2] Failed to configure vaapi output\n" +
+		"Decode error rate 1 exceeds maximum 0.666667\n"
 	failures := map[string]error{
-		"store timeout":             fromStore("films", store.ErrTimeout),
-		"store unreachable":         store.ErrUnreachable,
-		"store refused":             store.ErrRefused,
-		"store interrupted":         store.ErrInterrupted,
-		"store changed":             store.ErrChanged,
-		"store failed":              store.ErrFailed,
-		"store not found":           store.ErrNotFound,
-		"store bad key":             store.ErrBadKey,
-		"upload error":              &uploadError{err: store.ErrFailed},
-		"store error naming vaapi":  fromStore("films", fmt.Errorf("%w: vaapi mentioned", store.ErrTimeout)),
-		"pool error":                &poolError{err: errors.New("connection lost")},
-		"an early input end":        errEndedEarly,
-		"wrong keyframe index":      errWrongIndex,
-		"io EOF":                    io.EOF,
-		"unexpected EOF":            io.ErrUnexpectedEOF,
-		"files own error":           &filesOwnError{err: errors.New("corrupt input")},
-		"invalid data exit status":  ffmpegExit{err: invalidDataExit, said: "vaapi mentioned"},
-		"disallowed format":         ffmpegExit{err: errors.New("exit status 1"), said: notAFilm},
-		"corrupt input stderr":      ffmpegExit{err: errors.New("exit status 1"), said: "Invalid data found when processing input"},
-		"HTTP error stderr":         ffmpegExit{err: errors.New("exit status 1"), said: "Server returned 500 Internal Server Error"},
-		"EOF stderr":                ffmpegExit{err: errors.New("exit status 1"), said: "End of file"},
-		"empty stderr":              ffmpegExit{err: errors.New("exit status 1"), said: ""},
-		"no segment was made":       errors.New("ffmpeg ended without a segment"),
-		"other non-GPU failure":     errors.New("the film changed"),
-		"worker scratch fault":      &workerFault{err: errors.New("scratch disk full")},
-		"missing ffmpeg binary":     &exec.Error{Name: "ffmpeg", Err: exec.ErrNotFound},
-		"context canceled":          context.Canceled,
-		"context deadline exceeded": context.DeadlineExceeded,
-		"interrupted":               errInterrupted,
-		"draining":                  errDraining,
-		"helper left":               errHelperLeft,
-		"lock lost":                 errLockLost,
-		"waiting for postgres":      errWaiting,
-		"no viewer":                 errNoViewer,
+		"store timeout":                 fromStore("films", store.ErrTimeout),
+		"store unreachable":             store.ErrUnreachable,
+		"store refused":                 store.ErrRefused,
+		"store interrupted":             store.ErrInterrupted,
+		"store changed":                 store.ErrChanged,
+		"store failed":                  store.ErrFailed,
+		"store not found":               store.ErrNotFound,
+		"store bad key":                 store.ErrBadKey,
+		"upload error":                  &uploadError{err: store.ErrFailed},
+		"store error naming vaapi":      fromStore("films", fmt.Errorf("%w: vaapi mentioned", store.ErrTimeout)),
+		"pool error":                    &poolError{err: errors.New("connection lost")},
+		"an early input end":            errEndedEarly,
+		"wrong keyframe index":          errWrongIndex,
+		"io EOF":                        io.EOF,
+		"unexpected EOF":                io.ErrUnexpectedEOF,
+		"files own error":               &filesOwnError{err: errors.New("corrupt input")},
+		"invalid data exit status":      ffmpegExit{err: invalidDataExit, said: "vaapi mentioned"},
+		"corrupt H264 VAAPI exit 69":    ffmpegExit{err: maxErrorsExit, said: corruptVAAPIStderr},
+		"exit 69 without init fault":    ffmpegExit{err: maxErrorsExit, said: "hardware accelerator failed to decode picture"},
+		"corrupt error rate with vaapi": ffmpegExit{err: errors.New("exit status 1"), said: "vaapi: Decode error rate 1 exceeds maximum 0.666667"},
+		"benign libva info line":        ffmpegExit{err: errors.New("exit status 1"), said: "libva info: VA-API version 1.22.0\nServer returned 500 Internal Server Error"},
+		"disk full with vaapi":          ffmpegExit{err: errors.New("exit status 1"), said: "libva info: VA-API version 1.22.0\nvaapi: No space left on device"},
+		"read-only fs with vaapi":       ffmpegExit{err: errors.New("exit status 1"), said: "vaapi: Read-only file system"},
+		"disk quota with vaapi":         ffmpegExit{err: errors.New("exit status 1"), said: "vaapi: Disk quota exceeded"},
+		"too many files with vaapi":     ffmpegExit{err: errors.New("exit status 1"), said: "vaapi: Too many open files"},
+		"non-GPU stall":                 &stallFault{err: errors.New("no segment in 30s"), nonGPU: true},
+		"disallowed format":             ffmpegExit{err: errors.New("exit status 1"), said: notAFilm},
+		"corrupt input stderr":          ffmpegExit{err: errors.New("exit status 1"), said: "Invalid data found when processing input"},
+		"HTTP error stderr":             ffmpegExit{err: errors.New("exit status 1"), said: "Server returned 500 Internal Server Error"},
+		"EOF stderr":                    ffmpegExit{err: errors.New("exit status 1"), said: "End of file"},
+		"empty stderr":                  ffmpegExit{err: errors.New("exit status 1"), said: ""},
+		"no segment was made":           errors.New("ffmpeg ended without a segment"),
+		"other non-GPU failure":         errors.New("the film changed"),
+		"worker scratch fault":          &workerFault{err: errors.New("scratch disk full")},
+		"missing ffmpeg binary":         &exec.Error{Name: "ffmpeg", Err: exec.ErrNotFound},
+		"context canceled":              context.Canceled,
+		"context deadline exceeded":     context.DeadlineExceeded,
+		"interrupted":                   errInterrupted,
+		"draining":                      errDraining,
+		"helper left":                   errHelperLeft,
+		"lock lost":                     errLockLost,
+		"waiting for postgres":          errWaiting,
+		"no viewer":                     errNoViewer,
 	}
 	for name, failed := range failures {
 		t.Run(name, func(t *testing.T) {
@@ -435,6 +469,9 @@ func TestGPUDiscoveryDistinguishesMissingDeviceAndPermissionDenied(t *testing.T)
 				t.Fatalf("expected 0 ffmpeg calls when open is denied, got %d", len(calls))
 			}
 			out := buf.String()
+			if lines := strings.Count(strings.TrimSpace(out), "\n") + 1; strings.TrimSpace(out) == "" || lines != 1 {
+				t.Fatalf("expected exactly 1 permission-denied log line, got %d: %s", lines, out)
+			}
 			if !strings.Contains(strings.ToLower(out), "permission denied") {
 				t.Fatalf("expected permission-denied diagnostic, got: %s", out)
 			}
@@ -443,6 +480,30 @@ func TestGPUDiscoveryDistinguishesMissingDeviceAndPermissionDenied(t *testing.T)
 			}
 		})
 	}
+
+	t.Run("non-permission open error does not claim no render device found", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		dir, callLog := stubGPU(t, []string{"renderD128"})
+		got := DiscoverGPU(context.Background(), GPUProbe{
+			Dir:  dir,
+			Log:  log,
+			Open: func(string) error { return syscall.ENODEV },
+		})
+		if got.Device != "" {
+			t.Fatalf("expected no device, got %+v", got)
+		}
+		if calls := gpuCalls(t, callLog); len(calls) != 0 {
+			t.Fatalf("expected 0 ffmpeg calls when open fails, got %d", len(calls))
+		}
+		out := buf.String()
+		if strings.Contains(out, "no GPU render device found") {
+			t.Fatalf("ENODEV node misreported as no render device found: %s", out)
+		}
+		if !strings.Contains(out, "no usable GPU render device could be opened") {
+			t.Fatalf("expected open-failure summary, got: %s", out)
+		}
+	})
 
 	t.Run("permission denied on first node falls through to second", func(t *testing.T) {
 		var buf bytes.Buffer

@@ -96,11 +96,38 @@ func (d gpuDecode) filters() string {
 	return profileShape(d.profile).download + ","
 }
 
+// decodeMaxErrors is ffmpeg's exit status when decode errors exceed its
+// maximum error rate on a corrupt input stream.
+const decodeMaxErrors = 69
+
+// gpuInitFaultMarkers match ffmpeg stderr from device, driver, or hwaccel
+// initialization failures that indicate the GPU path itself is broken rather
+// than a corrupt input stream.
+var gpuInitFaultMarkers = []string{
+	"failed to initialise vaapi connection",
+	"failed to initialize vaapi connection",
+	"no vaapi device",
+	"device creation failed",
+	"failed to create specified hw device",
+	"failed setup for format",
+	"hwaccel initialisation returned error",
+	"hwaccel initialization returned error",
+	"libva error",
+	"unknown libva error",
+	"va display",
+	"vacreatesurfaces",
+	"vacreatecontext",
+	"unknown hwaccel",
+	"no support for codec",
+	"/dev/dri/",
+}
+
 // gpuFaultMarkers match ffmpeg stderr from VAAPI device, driver, surface,
 // hwaccel, or hwdownload failures. Matched case-insensitively on ffmpegExit.
 var gpuFaultMarkers = []string{
 	"vaapi",
-	"libva",
+	"libva error",
+	"unknown libva error",
 	"hwaccel",
 	"hwdevice",
 	"hwframe",
@@ -127,6 +154,38 @@ var gpuFaultMarkers = []string{
 	"vaderiveimage",
 	"vagetimage",
 	"/dev/dri/",
+}
+
+// localFSFaults identify local scratch, filesystem, memory, or loader failures
+// unrelated to the GPU device or driver.
+var localFSFaults = []string{
+	"no space left on device",
+	"read-only file system",
+	"disk quota exceeded",
+	"too many open files",
+	"cannot allocate memory",
+	"resource temporarily unavailable",
+	"error while loading shared libraries",
+}
+
+func isLocalFSFault(said string) bool {
+	return hasMarker(said, localFSFaults)
+}
+
+func isCorruptInputSaid(said string) bool {
+	if strings.Contains(said, "invalid data found when processing input") {
+		return true
+	}
+	return strings.Contains(said, "decode error rate") && strings.Contains(said, "exceeds maximum")
+}
+
+func hasMarker(said string, markers []string) bool {
+	for _, marker := range markers {
+		if strings.Contains(said, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func isStoreFailure(err error) bool {
@@ -157,58 +216,91 @@ func isNonGPUStop(err error) bool {
 		errors.Is(err, errWaiting)
 }
 
-// isGPUDecodeFault reports whether err is a genuine GPU decode/driver/device
-// failure (or a stall while decoding on the GPU) rather than a store, input/EOF,
-// corrupt-film, or lifecycle/cancellation error.
-func isGPUDecodeFault(err error) bool {
+// isGPUFaultCandidate reports whether err is a candidate GPU decode fault and
+// whether it indicates a device/driver init failure (or non-input GPU stall)
+// that should disable the profile immediately rather than waiting for the CPU
+// retry to succeed.
+func isGPUFaultCandidate(err error) (isFault, immediateDisable bool) {
 	if err == nil || isNonGPUStop(err) || isStoreFailure(err) {
-		return false
+		return false, false
 	}
 	var pool *poolError
 	if errors.As(err, &pool) {
-		return false
+		return false, false
 	}
 	if errors.Is(err, errEndedEarly) || errors.Is(err, errWrongIndex) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return false
+		return false, false
 	}
 	var files *filesOwnError
 	var workers *workerFault
 	var start *exec.Error
 	if errors.As(err, &files) || errors.As(err, &workers) || errors.As(err, &start) {
-		return false
+		return false, false
 	}
 	var stalled *stallFault
 	if errors.As(err, &stalled) {
-		return true
+		if stalled.nonGPU {
+			return false, false
+		}
+		return true, true
 	}
 	var exit ffmpegExit
 	if !errors.As(err, &exit) {
-		return false
+		return false, false
 	}
 	if exitStatus(exit.err) == invalidData || strings.Contains(exit.said, notAFilm) {
-		return false
+		return false, false
 	}
 	said := strings.ToLower(exit.said)
-	for _, marker := range gpuFaultMarkers {
-		if strings.Contains(said, marker) {
-			return true
-		}
+	if isLocalFSFault(said) {
+		return false, false
 	}
-	return false
+	if hasMarker(said, gpuInitFaultMarkers) {
+		return true, true
+	}
+	if exitStatus(exit.err) == decodeMaxErrors || isCorruptInputSaid(said) {
+		return false, false
+	}
+	if hasMarker(said, gpuFaultMarkers) {
+		return true, false
+	}
+	return false, false
+}
+
+// isGPUDecodeFault reports whether err is a genuine GPU decode/driver/device
+// failure (or a non-input GPU stall) rather than a store, input/EOF,
+// corrupt-film, local filesystem, or lifecycle/cancellation error.
+func isGPUDecodeFault(err error) bool {
+	ok, _ := isGPUFaultCandidate(err)
+	return ok
+}
+
+func (w *Worker) disableGPUProfile(decode gpuDecode, log *slog.Logger) {
+	if w.GPU == nil || !decode.on() {
+		return
+	}
+	if w.GPU.disable(decode.profile) {
+		log.Warn("GPU decode profile temporarily disabled after decode fault", "profile", decode.profile, "device", decode.device, "cooldown", w.GPU.cooldown())
+	}
 }
 
 // retryCPU says whether a GPU job that failed should be run again on the CPU.
-// Only genuine GPU decode faults disable the profile (for a bounded cooldown)
-// and trigger the single CPU fallback retry. Storage, input/EOF, corrupt-film,
-// and cancellation/interruption/drain errors never disable the profile.
+// Only genuine GPU decode faults trigger the single CPU fallback retry; init
+// faults and GPU stalls disable the profile immediately for a bounded cooldown,
+// while other runtime decode errors wait for the CPU retry to succeed before
+// disabling so corrupt films cannot knock out a healthy GPU.
 func (w *Worker) retryCPU(ctx context.Context, job claimed, decode gpuDecode, err error, log *slog.Logger) bool {
-	if w.GPU == nil || !decode.on() || err == nil || ctx.Err() != nil || !isGPUDecodeFault(err) {
+	if w.GPU == nil || !decode.on() || err == nil || ctx.Err() != nil {
+		return false
+	}
+	isFault, immediate := isGPUFaultCandidate(err)
+	if !isFault {
 		return false
 	}
 	// Disabling is idempotent: a concurrent job that already started on the
 	// profile still gets its own CPU retry after another job trips the cooldown.
-	if w.GPU.disable(decode.profile) {
-		log.Warn("GPU decode profile temporarily disabled after decode fault", "profile", decode.profile, "device", decode.device, "cooldown", w.GPU.cooldown())
+	if immediate {
+		w.disableGPUProfile(decode, log)
 	}
 	// The retry runs on the CPU, so what the worker holds, its busy gauge and
 	// its capacity learner must switch back to the CPU price now, not at the
@@ -410,7 +502,7 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 			os.RemoveAll(scratch)
 		}
 	}()
-	probed, denied := 0, 0
+	probed, denied, openFailed := 0, 0, 0
 	for _, node := range nodes {
 		if bounded.Err() != nil {
 			break
@@ -423,6 +515,7 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 			case errors.Is(err, os.ErrNotExist):
 				log.Info("GPU render device is not present", "device", node)
 			default:
+				openFailed++
 				log.Warn("GPU render device could not be opened", "device", node, "error", err)
 			}
 			continue
@@ -451,7 +544,9 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 	if ctx.Err() == nil {
 		switch {
 		case probed == 0 && denied > 0:
-			log.Warn("no usable GPU decode device found: permission denied opening render device; check device/render group permissions; using the CPU path", "dir", dir, "denied_devices", denied)
+			// Each denied node already logged an actionable warning above.
+		case probed == 0 && openFailed > 0:
+			log.Warn("no usable GPU render device could be opened; using the CPU path", "dir", dir, "failed_devices", openFailed)
 		case probed == 0:
 			log.Info("no GPU render device found; using the CPU path", "dir", dir)
 		default:
