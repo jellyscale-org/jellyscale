@@ -1,0 +1,8 @@
+# Optional: add a Prometheus Operator PodMonitor so kube-prometheus-stack
+# (or any Prometheus Operator install) scrapes /metrics on api, stream, and
+# worker pods without exposing port 9091 on any Service or Ingress.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - podmonitor.yaml

@@ -138,6 +138,14 @@ metrics:
   port: 9091
   # Adds prometheus.io/scrape, prometheus.io/path, and prometheus.io/port annotations.
   annotations: true
+  # Opt-in Prometheus Operator PodMonitor (requires monitoring.coreos.com/v1 CRDs).
+  # Scrapes the private metrics container port on api, stream, and worker pods
+  # without exposing port 9091 on any Service or Ingress.
+  podMonitor:
+    enabled: false
+    labels: {}
+    interval: ""
+    scrapeTimeout: ""
   # Opt-in NetworkPolicy restricting port 9091 to monitoringNamespace while
   # keeping listenPort open for api and stream.
   networkPolicy:
