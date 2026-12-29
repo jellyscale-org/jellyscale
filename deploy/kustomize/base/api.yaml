@@ -5,9 +5,13 @@ metadata:
   name: jellyscale-api
 spec:
   replicas: 1
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md).
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: api
@@ -16,6 +20,8 @@ spec:
       labels:
         app.kubernetes.io/component: api
     spec:
+      # Leaves headroom for the 5 s propagation delay, 20 s HTTP drain, and 5 s cleanup.
+      terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -48,10 +54,11 @@ spec:
                 secretKeyRef:
                   name: jellyscale-identity
                   key: seal-key
-          # GET /api answers 503 until the role is ready; liveness stays off the database.
+          # GET /readyz answers 503 until ready and immediately on SIGTERM while draining;
+          # liveness stays off the database.
           readinessProbe:
             httpGet:
-              path: /api
+              path: /readyz
               port: http
             periodSeconds: 10
           livenessProbe:

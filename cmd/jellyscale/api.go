@@ -7,8 +7,12 @@ import (
 	"log"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,6 +27,16 @@ import (
 	"jellyscale/internal/remotehint"
 	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
+)
+
+const (
+	// drainPropagationDelay keeps the HTTP listener open briefly after /readyz
+	// flips to 503 so load balancers and proxies stop routing new traffic before
+	// Shutdown closes the listener. With shutdownDrainTimeout (20s) and
+	// removeBound (5s), worst-case shutdown fits inside
+	// terminationGracePeriodSeconds (40s).
+	drainPropagationDelay = 5 * time.Second
+	shutdownDrainTimeout  = 20 * time.Second
 )
 
 func runAPI(args []string) {
@@ -47,6 +61,14 @@ func runAPI(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stopSignals()
+	bgCtx, cancelBG := context.WithCancel(context.Background())
+	defer cancelBG()
+
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress}
 	server, err := contract.New(dependencies)
 	if err != nil {
@@ -62,12 +84,18 @@ func runAPI(args []string) {
 	fmt.Printf("Listening on %s.\n", listener.Addr())
 
 	httpServer, connPool := contract.NewHTTPServer(server, contract.ServerLimits{})
+	httpServer.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	httpServer.ErrorLog = log.New(serverErrors{}, "", 0)
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(connPool.Wrap(listener)) }()
 
-	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
+	pool, err := db.Open(sigCtx, databaseSettings(cfg, password))
 	if err != nil {
+		if sigCtx.Err() != nil {
+			stopSignals()
+			drainAndStop(server, httpServer, cancelRequests, serveErrors, func(context.Context) {})
+			return
+		}
 		fmt.Println(err)
 		os.Exit(1)
 	}
@@ -130,31 +158,117 @@ func runAPI(args []string) {
 	})
 	dependencies.OperatorDiscovery = discoveryHints
 
-	serveMetrics(context.Background(), cfg, pool, append(transcode.Collectors(), discoveryHints)...)
+	stopMetrics := serveMetrics(context.Background(), cfg, pool, append(transcode.Collectors(), discoveryHints)...)
 
-	fillSortFacts(context.Background(), pool)
-	fillTrackLanguages(context.Background(), pool)
+	fillSortFacts(sigCtx, pool)
+	fillTrackLanguages(sigCtx, pool)
+	if sigCtx.Err() != nil {
+		stopSignals()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
+			stopMetrics(cleanupCtx)
+			cancelBG()
+			playbacks.Close(cleanupCtx)
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
+		})
+		return
+	}
 	server.Ready()
-	go signIns.CheckSignIns(context.Background())
-	go deleteOldPlaybacks(playbacks, time.Hour)
+	var bg sync.WaitGroup
+	bg.Go(func() { signIns.CheckSignIns(bgCtx) })
+	bg.Go(func() { deleteOldPlaybacks(bgCtx, playbacks, time.Hour) })
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
-	if err := <-serveErrors; err != nil {
-		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
-		os.Exit(1)
+	select {
+	case err := <-serveErrors:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
+			os.Exit(1)
+		}
+	case <-sigCtx.Done():
+		stopSignals()
+		drainAndStop(server, httpServer, cancelRequests, serveErrors, func(cleanupCtx context.Context) {
+			stopMetrics(cleanupCtx)
+			cancelBG()
+			waitBounded(cleanupCtx, "background tasks", bg.Wait)
+			playbacks.Close(cleanupCtx)
+			waitBounded(cleanupCtx, "closing Postgres pool", pool.Close)
+		})
+	}
+}
+
+// drainAndStop flips readiness probes (/readyz) to 503 immediately, keeps the
+// listener open briefly for endpoint propagation if the server was ready,
+// drains in-flight HTTP requests within shutdownDrainTimeout (cancelling
+// request contexts and closing active connections if drain times out), and then
+// runs cleanup under a bounded removeBound context.
+func drainAndStop(server *contract.Server, httpServer *http.Server, cancelRequests context.CancelFunc, serveErrors <-chan error, cleanup func(context.Context)) {
+	drainAndStopWith(server, httpServer, cancelRequests, serveErrors, drainPropagationDelay, shutdownDrainTimeout, removeBound, cleanup)
+}
+
+func drainAndStopWith(server *contract.Server, httpServer *http.Server, cancelRequests context.CancelFunc, serveErrors <-chan error, delay, drainTimeout, cleanupTimeout time.Duration, cleanup func(context.Context)) {
+	wasReady := server.IsReady()
+	server.NotReady()
+	var serveErr error
+	var serveDone bool
+	if wasReady && delay > 0 {
+		slog.Info("stopping: draining traffic", "delay", delay.String(), "timeout", drainTimeout.String())
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case err := <-serveErrors:
+			timer.Stop()
+			serveErr = err
+			serveDone = true
+		}
+	}
+	if !serveDone {
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainTimeout)
+		defer cancelDrain()
+		if err := httpServer.Shutdown(drainCtx); err != nil {
+			slog.Warn("stopping: HTTP server drain ended before all requests finished", "error", err)
+			cancelRequests()
+			_ = httpServer.Close()
+		}
+		serveErr = <-serveErrors
+	}
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		slog.Error("stopping: HTTP listener ended unexpectedly", "error", serveErr)
+	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancelCleanup()
+	cleanup(cleanupCtx)
+}
+
+func waitBounded(ctx context.Context, what string, fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		slog.Warn("stopping: timed out waiting for cleanup", "step", what)
 	}
 }
 
 // deleteOldPlaybacks deletes, every interval, the records of playbacks that
 // ended over playback.Keep ago. Every api replica runs it: one DELETE, so two at
 // once only find less to delete.
-func deleteOldPlaybacks(playbacks *playback.Service, every time.Duration) {
+func deleteOldPlaybacks(ctx context.Context, playbacks *playback.Service, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	// The first run is at once, so a replica that restarts often still deletes.
-	for ; ; <-ticker.C {
-		err := playbacks.DeleteOld(context.Background())
-		if err != nil {
+	for {
+		if err := playbacks.DeleteOld(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			slog.Warn("Old playback records could not be deleted; they are tried again at the next interval", "reason", databaseFailure(err))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

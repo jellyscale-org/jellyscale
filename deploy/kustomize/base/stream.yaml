@@ -6,9 +6,13 @@ metadata:
   name: jellyscale-stream
 spec:
   replicas: 1
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md).
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: stream
@@ -17,6 +21,8 @@ spec:
       labels:
         app.kubernetes.io/component: stream
     spec:
+      # Leaves headroom for the 5 s propagation delay, 20 s HTTP drain, and 5 s cleanup.
+      terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -39,19 +45,12 @@ spec:
                 secretKeyRef:
                   name: jellyscale-db-app
                   key: password
-          # The socket opens before Postgres does, so a TCP probe passes too early.
-          # Until the role is ready, /api answers 503; a ready stream answers 404
-          # there, because /api is the api role's operation. That is the signal
-          # the api role's own probe uses, turned around for this role.
+          # GET /readyz answers 503 until ready and immediately on SIGTERM while draining;
+          # liveness stays off the database.
           readinessProbe:
-            exec:
-              command:
-                - bash
-                - -c
-                - >-
-                  exec 3<>/dev/tcp/127.0.0.1/8420 && printf 'GET /api
-                  HTTP/1.0\r\n\r\n' >&3 && read -r line <&3 && case "$line" in
-                  *" 404"*) exit 0;; *) exit 1;; esac
+            httpGet:
+              path: /readyz
+              port: http
             periodSeconds: 10
           livenessProbe:
             tcpSocket:

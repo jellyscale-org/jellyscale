@@ -27,7 +27,7 @@ func TestServeAnswersMetricsAndNothingElse(t *testing.T) {
 	defer stop()
 	counter := prometheus.NewCounter(prometheus.CounterOpts{Name: "jellyscale_test_total", Help: "x"})
 	counter.Add(3)
-	addr, err := Serve(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler), counter)
+	addr, shutdown, err := Serve(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler), counter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,10 @@ func TestServeAnswersMetricsAndNothingElse(t *testing.T) {
 	if status, _ := get(t, "http://"+addr+"/Items"); status != 404 {
 		t.Fatalf("a path that is not /metrics: %d", status)
 	}
-	stop()
+	shutdown(context.Background())
+	if _, err := http.Get("http://" + addr + "/metrics"); err == nil {
+		t.Fatal("metrics listener still accepted connections after shutdown")
+	}
 }
 
 // A process may serve several, as a test of two servers does; none of them
@@ -47,11 +50,11 @@ func TestServersKeepTheirOwnRegistry(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	log := slog.New(slog.DiscardHandler)
-	a, err := Serve(ctx, "127.0.0.1:0", log)
+	a, _, err := Serve(ctx, "127.0.0.1:0", log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Serve(ctx, "127.0.0.1:0", log); err != nil {
+	if _, _, err := Serve(ctx, "127.0.0.1:0", log); err != nil {
 		t.Fatal(err)
 	}
 	if status, _ := get(t, "http://"+a+"/metrics"); status != 200 {
@@ -62,11 +65,11 @@ func TestServersKeepTheirOwnRegistry(t *testing.T) {
 func TestServeRefusesAnAddressInUse(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	addr, err := Serve(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler))
+	addr, _, err := Serve(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Serve(ctx, addr, slog.New(slog.DiscardHandler)); err == nil {
+	if _, _, err := Serve(ctx, addr, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("two listeners on one address")
 	}
 }

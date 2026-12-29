@@ -88,13 +88,27 @@ func (service *Service) recordFailure(kind, titleID, versionID string, reason Re
 	if idShape.MatchString(versionID) {
 		record.versionID = versionID
 	}
-	service.startFailureWriter()
-	service.enqueueFailure(record)
+	service.failMu.Lock()
+	defer service.failMu.Unlock()
+	if service.failClosed {
+		return
+	}
+	service.startFailureWriterLocked()
+	service.enqueueFailureLocked(record)
 }
 
 // enqueueFailure queues record for the writer without waiting, counting it as
-// possibly unsaved when the queue is full. False when not queued.
+// possibly unsaved when the queue is full. False when not queued or after Close.
 func (service *Service) enqueueFailure(record failureRecord) bool {
+	service.failMu.Lock()
+	defer service.failMu.Unlock()
+	return service.enqueueFailureLocked(record)
+}
+
+func (service *Service) enqueueFailureLocked(record failureRecord) bool {
+	if service.failClosed {
+		return false
+	}
 	select {
 	case service.failCh <- record:
 		return true
@@ -105,12 +119,41 @@ func (service *Service) enqueueFailure(record failureRecord) bool {
 	}
 }
 
-// startFailureWriter starts this process's one failure writer on first use.
-func (service *Service) startFailureWriter() {
+// startFailureWriterLocked starts this process's one failure writer on first
+// use. Callers must hold service.failMu.
+func (service *Service) startFailureWriterLocked() {
 	service.failOnce.Do(func() {
 		service.failCh = make(chan failureRecord, failureQueueSize)
-		go service.drainFailures()
+		service.failDone = make(chan struct{})
+		go func() {
+			defer close(service.failDone)
+			service.drainFailures()
+		}()
 	})
+}
+
+// Close stops accepting new failure-trace records and waits until queued
+// records finish writing or ctx ends.
+func (service *Service) Close(ctx context.Context) {
+	if service == nil {
+		return
+	}
+	service.failMu.Lock()
+	if !service.failClosed {
+		service.failClosed = true
+		if service.failCh != nil {
+			close(service.failCh)
+		}
+	}
+	done := service.failDone
+	service.failMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // drainFailures writes queued failure records in the order they were handed

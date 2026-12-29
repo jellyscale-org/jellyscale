@@ -81,6 +81,7 @@ type Server struct {
 	reasons    map[string]reason
 	operations []string
 	ready      atomic.Bool
+	draining   atomic.Bool
 	deps       *Dependencies
 	role       string // Dependencies.Role, fixed at New.
 	// returnAddresses is where a sign-in returns to, for each app value.
@@ -153,6 +154,18 @@ func (server *Server) logRefusal(reason string) {
 // as starting up.
 func (server *Server) Ready() {
 	server.ready.Store(true)
+}
+
+// NotReady flips readiness probes (/readyz) to 503 unavailable while keeping
+// in-flight and late-arriving requests draining cleanly until shutdown closes
+// the listener.
+func (server *Server) NotReady() {
+	server.draining.Store(true)
+}
+
+// IsReady reports whether the server has finished startup and is not draining.
+func (server *Server) IsReady() bool {
+	return server.ready.Load() && !server.draining.Load()
 }
 
 // Versions is the list the ready line names.

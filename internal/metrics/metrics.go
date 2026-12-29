@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,29 +29,51 @@ func Handler(extra ...prometheus.Collector) http.Handler {
 	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }
 
-// Serve answers /metrics on addr until ctx ends, and returns the address it
-// listens on (which differs from addr when the port is 0). It listens before it
-// returns, so a bad address is an error at startup. There is no authentication:
-// the address is for the operator's network.
-func Serve(ctx context.Context, addr string, log *slog.Logger, extra ...prometheus.Collector) (string, error) {
+// Serve answers /metrics on addr until shutdown is called or ctx ends, and
+// returns the address it listens on (which differs from addr when the port is
+// 0) together with a shutdown function that drains in-flight scrapes and waits
+// for the listener to close. It listens before it returns, so a bad address is
+// an error at startup. There is no authentication: the address is for the
+// operator's network.
+func Serve(ctx context.Context, addr string, log *slog.Logger, extra ...prometheus.Collector) (string, func(context.Context), error) {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", Handler(extra...))
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	shutdown := func(drainCtx context.Context) {
+		stopOnce.Do(func() {
+			if err := server.Shutdown(drainCtx); err != nil {
+				_ = server.Close()
+			}
+		})
+		<-done
+	}
 	go func() {
-		<-ctx.Done()
-		server.Close() //nolint:errcheck
+		select {
+		case <-ctx.Done():
+			stopOnce.Do(func() {
+				drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := server.Shutdown(drainCtx); err != nil {
+					_ = server.Close()
+				}
+			})
+		case <-done:
+		}
 	}()
 	log.Info("serving metrics", "addr", listener.Addr().String())
 	go func() {
+		defer close(done)
 		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			log.Error("the metrics listener stopped", "error", err)
 		}
 	}()
-	return listener.Addr().String(), nil
+	return listener.Addr().String(), shutdown, nil
 }
 
 // Pool reports a Postgres pool's state at scrape time.
