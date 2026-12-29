@@ -133,6 +133,6 @@ func TestAnUnreadableFolderHidesNothing(t *testing.T) {
 		expectFiles("hidden", 0),
 		expectFiles("held", 0),
 		expectTitleState("film", false),
-		expectTitles(film("Uf Film", 2001, "", "", ""), film("Uf Keep", 2001, "", "", "")),
+		expectTitles(film("Uf Folder", 2001, "", "", ""), film("Uf Keep", 2001, "", "", "")),
 	)
 }
