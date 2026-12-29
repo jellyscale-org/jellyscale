@@ -21,7 +21,7 @@ Deploy jellyscale with the published OCI Helm chart (`oci://ghcr.io/jellyscale-o
   | `filesystem` | Existing `ReadOnlyMany` PV named `jellyscale-films` (`persistentVolumeReclaimPolicy: Retain`, `storageClassName: ""`, capacity ≥ `1Gi`, readable by UID `1000`). A root-owned NFS share ignores `fsGroup`, so make it world-readable or owned by UID `1000`. | Default storage class supporting `ReadWriteMany`. |
   | `s3` | Bucket with `s3:ListBucket` and `s3:GetObject` only (no write or delete). | Separate bucket with `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` (required for sweep cleanup). Path-style requests (`UsePathStyle: true`). |
 
-- **Server image:** defaults to `ghcr.io/jellyscale-org/jellyscale:<appVersion>`. For digest pinning, set `image.digest` from `release.json` ([configuration.md](configuration.md#the-server-image)).
+- **Server image:** defaults to `ghcr.io/jellyscale-org/jellyscale:<appVersion>`. For digest pinning, set `image.digest` from `release.json`. Client CI and `main` testing can pull immutable `main-<12-char-sha>` tags or the floating `main` tag ([configuration.md](configuration.md#the-server-image)).
 - **Web UI (optional):** jellyscale is headless and bundles no web client; serve a web client (such as Octave Web) separately at `/` on the same origin ([configuration.md](configuration.md#routing)).
 
 ## Install with Helm
