@@ -1,22 +1,30 @@
 name: Release
 
-# Only a pushed tag vX.Y.Z publishes: it pushes ghcr.io/<owner>/jellyscale:X.Y.Z
+# A pushed tag vX.Y.Z publishes: it pushes ghcr.io/<owner>/jellyscale:X.Y.Z
 # for linux/amd64 and linux/arm64, then creates the GitHub Release with the
 # release record (tools/release) attached. Tag a commit on main whose CI passed:
 # a tag on a commit that is not on main is refused before anything is built.
 # Do not create the GitHub Release by hand, this workflow does. A published
 # version is never published again: to fix a release, cut the next version.
 #
+# A push to main publishes disposable multi-architecture images to
+# ghcr.io/<owner>/jellyscale tagged with an immutable main-<12-char-sha>. After
+# the API health check (/readyz and /api) passes against a disposable Postgres
+# instance, the floating main tag is promoted to that verified digest (unless
+# origin/main has already moved on).
+#
 # A pull request that changes this path and a manual run (workflow_dispatch),
-# even one on a v* tag, only rehearse: the same build and record steps
-# (.github/actions/release-image) against a throwaway local registry, in a job
-# whose token can only read. They publish nothing, so the build, the record and
-# its checks are exercised before a tag depends on them. A rehearsal also
-# rebuilds the commit from scratch and checks, for each platform, that the
-# rebuilt image behaves as the one just built does (tools/release verify).
+# even one on a v* tag, only rehearse: the same build, smoke check, tag
+# promotion and record steps (.github/actions/release-image) against a
+# throwaway local registry, in a job whose token can only read. They publish
+# nothing, so the build, the health check, the record and its checks are
+# exercised before a tag or main push depends on them. A rehearsal also rebuilds
+# the commit from scratch and checks, for each platform, that the rebuilt image
+# behaves as the one just built does (tools/release verify).
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
     paths:
@@ -33,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -88,6 +96,22 @@ jobs:
           image: localhost:5000/jellyscale
           version: ${{ steps.plan.outputs.version }}
           commit: ${{ steps.plan.outputs.commit }}
+
+      - name: Smoke-check API health, report image size, and test floating tag promotion
+        env:
+          IMAGE: localhost:5000/jellyscale
+          TAG: ${{ steps.plan.outputs.version }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+          POSTGRES: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        run: |
+          bash .github/actions/release-image/smoke.sh
+          docker buildx imagetools create --tag "${IMAGE}:main" "${IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect --raw "${IMAGE}:main" > "$RUNNER_TEMP/promoted-index.json"
+          promoted="sha256:$(sha256sum "$RUNNER_TEMP/promoted-index.json" | awk '{print $1}')"
+          if [ "$promoted" != "$DIGEST" ]; then
+            echo "::error::${IMAGE}:main resolved to ${promoted}, expected ${DIGEST}"
+            exit 1
+          fi
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -157,6 +181,108 @@ jobs:
             ${{ runner.temp }}/equivalence.md
           if-no-files-found: error
           retention-days: 7
+
+  publish-main:
+    if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push main-<sha> and main images to GHCR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          sha=$(git rev-parse --short=12 HEAD)
+          image="ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')/jellyscale"
+          tag="main-${sha}"
+          {
+            echo "commit=$commit"
+            echo "image=$image"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Keep main-<sha> immutable on reruns: if it already exists, reuse its
+      # digest for the smoke check and floating tag promotion instead of
+      # rebuilding a different digest from newer base packages.
+      - name: Check whether immutable tag already exists
+        id: exists
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if docker buildx imagetools inspect --raw "$IMAGE:$TAG" > "$RUNNER_TEMP/existing-index.json" 2> "$RUNNER_TEMP/inspect.err"; then
+            digest="sha256:$(sha256sum "$RUNNER_TEMP/existing-index.json" | awk '{print $1}')"
+            {
+              echo "found=true"
+              echo "digest=$digest"
+            } >> "$GITHUB_OUTPUT"
+            echo "Reusing existing immutable image ${IMAGE}:${TAG} (${digest})."
+          elif grep -qiE 'not found|manifest unknown' "$RUNNER_TEMP/inspect.err"; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            exit 1
+          fi
+
+      - name: Build and push immutable main image
+        id: build
+        if: steps.exists.outputs.found != 'true'
+        uses: ./.github/actions/release-image
+        with:
+          image: ${{ steps.plan.outputs.image }}
+          version: ${{ steps.plan.outputs.tag }}
+          commit: ${{ steps.plan.outputs.commit }}
+          record: 'false'
+
+      - name: Smoke-check API health and report image size
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          DIGEST: ${{ steps.exists.outputs.digest || steps.build.outputs.digest }}
+          POSTGRES: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        run: bash .github/actions/release-image/smoke.sh
+
+      - name: Promote floating main tag
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          DIGEST: ${{ steps.exists.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          head_main=$(git rev-parse refs/remotes/origin/main)
+          if [ "$head_main" != "$COMMIT" ]; then
+            echo "Skipped floating \`main\` tag: \`origin/main\` is now \`${head_main}\`, not \`${COMMIT}\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          docker buildx imagetools create --tag "${IMAGE}:main" "${IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect --raw "${IMAGE}:main" > "$RUNNER_TEMP/promoted-index.json"
+          promoted="sha256:$(sha256sum "$RUNNER_TEMP/promoted-index.json" | awk '{print $1}')"
+          if [ "$promoted" != "$DIGEST" ]; then
+            echo "::error::${IMAGE}:main resolved to ${promoted}, expected ${DIGEST}"
+            exit 1
+          fi
+          echo "Published \`${IMAGE}:${TAG}\` and promoted \`${IMAGE}:main\` to \`${DIGEST}\`." >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
