@@ -2,12 +2,16 @@ package people
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -133,19 +137,98 @@ func withBound(err error, bound string) error {
 	return Failure{Refusal: ProviderUnavailable, Cause: "the provider did not answer", Bound: bound}
 }
 
+func newProviderClient(issuerURL *url.URL, rootCAs *x509.CertPool, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = providerWait
+	}
+	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
+	if rootCAs != nil {
+		if baseTransport.TLSClientConfig == nil {
+			baseTransport.TLSClientConfig = &tls.Config{}
+		}
+		baseTransport.TLSClientConfig.RootCAs = rootCAs
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     providerTransport{issuer: issuerURL, base: baseTransport},
+		CheckRedirect: refuseProviderRedirect(issuerURL),
+	}
+}
+
+// statusRecorder records the HTTP status code of the provider response and
+// discards non-200 bodies before go-oidc can format them into an error string.
+type statusRecorder struct {
+	base       http.RoundTripper
+	statusCode atomic.Int32
+}
+
+func (r *statusRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
+	resp, err := r.base.RoundTrip(request)
+	if err == nil && resp != nil {
+		r.statusCode.Store(int32(resp.StatusCode))
+		if resp.StatusCode != http.StatusOK && resp.Body != nil {
+			_ = resp.Body.Close()
+			resp.Body = http.NoBody
+		}
+	}
+	return resp, err
+}
+
+// ProviderCheckOptions configures CheckProvider. Zero values use the same
+// defaults as Service.
+type ProviderCheckOptions struct {
+	Timeout time.Duration
+	RootCAs *x509.CertPool
+}
+
+// CheckProvider fetches and validates the identity provider's OpenID Connect
+// discovery document using the same transport, redirect, issuer, and endpoint
+// rules as sign-in. It returns "" when the provider answers with a valid
+// document, or a plain-word reason containing no provider body or secret.
+func CheckProvider(ctx context.Context, issuer string, options ProviderCheckOptions) string {
+	issuerURL, err := url.Parse(issuer)
+	if err != nil || !allowProviderURL(issuerURL, issuerURL) {
+		return "the provider address is not HTTPS"
+	}
+	timeout := options.Timeout
+	if timeout <= 0 {
+		timeout = providerWait
+	}
+	client := newProviderClient(issuerURL, options.RootCAs, timeout)
+	recorder := &statusRecorder{base: client.Transport}
+	client.Transport = recorder
+	_, err = fetchAndValidateDiscovery(ctx, client, issuer, issuerURL)
+	if err == nil {
+		return ""
+	}
+	return checkDiscoveryCause(ctx, err, int(recorder.statusCode.Load()), timeout)
+}
+
 func (service *Service) fetchDiscovery() (*oidc.Provider, error) {
 	// The provider keeps this context to fetch its keys later.
-	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), service.client), service.settings.Issuer)
+	provider, err := fetchAndValidateDiscovery(context.Background(), service.client, service.settings.Issuer, service.issuerURL)
 	if err != nil {
+		var failure Failure
+		if errors.As(err, &failure) {
+			return nil, failure
+		}
 		return nil, unavailable(discoveryCause(err))
 	}
-	if err := service.validateDiscoveryEndpoints(provider); err != nil {
+	return provider, nil
+}
+
+func fetchAndValidateDiscovery(ctx context.Context, client *http.Client, issuer string, issuerURL *url.URL) (*oidc.Provider, error) {
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, client), issuer)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateDiscoveryEndpoints(issuerURL, provider); err != nil {
 		return nil, err
 	}
 	return provider, nil
 }
 
-func (service *Service) validateDiscoveryEndpoints(provider *oidc.Provider) error {
+func validateDiscoveryEndpoints(issuerURL *url.URL, provider *oidc.Provider) error {
 	var endpoints struct {
 		Authorize string `json:"authorization_endpoint"`
 		Token     string `json:"token_endpoint"`
@@ -155,20 +238,91 @@ func (service *Service) validateDiscoveryEndpoints(provider *oidc.Provider) erro
 	if err := provider.Claims(&endpoints); err != nil {
 		return unavailable("the provider's discovery document could not be read")
 	}
-	required := []string{endpoints.Authorize, endpoints.Token, endpoints.JWKS}
-	for _, raw := range required {
-		parsed, err := url.Parse(raw)
-		if err != nil || !allowProviderURL(service.issuerURL, parsed) {
+	required := []struct {
+		name  string
+		value string
+	}{
+		{"authorization_endpoint", endpoints.Authorize},
+		{"token_endpoint", endpoints.Token},
+		{"jwks_uri", endpoints.JWKS},
+	}
+	for _, field := range required {
+		if strings.TrimSpace(field.value) == "" {
+			return unavailable("the provider's discovery document is missing " + field.name)
+		}
+		parsed, err := url.Parse(field.value)
+		if err != nil || !allowProviderURL(issuerURL, parsed) {
 			return unavailable("the provider's discovery document names a non-HTTPS address")
 		}
 	}
 	if endpoints.UserInfo != "" {
 		parsed, err := url.Parse(endpoints.UserInfo)
-		if err != nil || !allowProviderURL(service.issuerURL, parsed) {
+		if err != nil || !allowProviderURL(issuerURL, parsed) {
 			return unavailable("the provider's discovery document names a non-HTTPS address")
 		}
 	}
 	return nil
+}
+
+func checkDiscoveryCause(ctx context.Context, err error, statusCode int, timeout time.Duration) string {
+	var failure Failure
+	if errors.As(err, &failure) {
+		return failure.Cause
+	}
+	if cause, ok := transportCause(err); ok {
+		return cause
+	}
+	var mismatch *oidc.IssuerMismatchError
+	if errors.As(err, &mismatch) {
+		return "the provider's discovery document names another issuer"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "the check was canceled"
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "the provider did not answer in time"
+		}
+		return timeoutCause(timeout)
+	}
+	if isTLSError(err) {
+		return "the TLS connection to the provider failed"
+	}
+	var lost *url.Error
+	if errors.As(err, &lost) {
+		return "the provider could not be reached"
+	}
+	if statusCode != 0 && statusCode != http.StatusOK {
+		return fmt.Sprintf("the provider answered HTTP %d", statusCode)
+	}
+	return "the provider's discovery document could not be read"
+}
+
+func timeoutCause(timeout time.Duration) string {
+	if timeout%time.Second == 0 && timeout >= time.Second {
+		seconds := int(timeout / time.Second)
+		if seconds == 1 {
+			return "the provider did not answer within 1 second"
+		}
+		return fmt.Sprintf("the provider did not answer within %d seconds", seconds)
+	}
+	return fmt.Sprintf("the provider did not answer within %s", timeout)
+}
+
+func isTLSError(err error) bool {
+	var unknownAuthority x509.UnknownAuthorityError
+	var hostnameErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	var systemRoots x509.SystemRootsError
+	var recordHeader tls.RecordHeaderError
+	var certVerify *tls.CertificateVerificationError
+	return errors.As(err, &unknownAuthority) ||
+		errors.As(err, &hostnameErr) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &systemRoots) ||
+		errors.As(err, &recordHeader) ||
+		errors.As(err, &certVerify)
 }
 
 func transportCause(err error) (string, bool) {
