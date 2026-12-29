@@ -460,6 +460,15 @@ func isPermissionError(err error) bool {
 	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
 }
 
+// gpuPermissionHint tells operators the portable ways to grant UID 1000
+// read-write access to /dev/dri/renderD*.
+const gpuPermissionHint = "check supplementalGroups, render group permissions, or device plugin"
+
+type deniedNode struct {
+	path string
+	err  error
+}
+
 // DiscoverGPU finds a render node and the decode profiles that pass a real
 // ffmpeg decode of their sample on it. It never fails: a worker with no usable
 // device keeps the CPU path, and the deadline keeps registration quick.
@@ -487,7 +496,7 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 		case errors.Is(err, os.ErrNotExist):
 			log.Info("no GPU render device directory found; using the CPU path", "dir", dir)
 		case isPermissionError(err):
-			log.Warn("GPU render device directory permission denied; check device/render group permissions; using the CPU path", "dir", dir, "error", err)
+			log.Warn("GPU render device directory permission denied; "+gpuPermissionHint+"; using the CPU path", "dir", dir, "error", err)
 		default:
 			log.Warn("reading GPU render device directory failed; using the CPU path", "dir", dir, "error", err)
 		}
@@ -518,7 +527,18 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 			os.RemoveAll(scratch)
 		}
 	}()
-	probed, denied, openFailed := 0, 0, 0
+	probed, openFailed := 0, 0
+	var denied []deniedNode
+	logDenied := func(cpuFallback bool) {
+		msg := "GPU render device permission denied; " + gpuPermissionHint
+		if cpuFallback {
+			msg += "; using the CPU path"
+		}
+		for _, d := range denied {
+			log.Warn(msg, "device", d.path, "error", d.err)
+		}
+		denied = nil
+	}
 	for _, node := range nodes {
 		if bounded.Err() != nil {
 			break
@@ -526,8 +546,7 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 		if err := openNode(node); err != nil {
 			switch {
 			case isPermissionError(err):
-				denied++
-				log.Warn("GPU render device permission denied; check device/render group permissions", "device", node, "error", err)
+				denied = append(denied, deniedNode{path: node, err: err})
 			case errors.Is(err, os.ErrNotExist):
 				log.Info("GPU render device is not present", "device", node)
 			default:
@@ -539,7 +558,10 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 		if scratch == "" {
 			scratch, err = os.MkdirTemp("", "jellyscale-gpu-probe-")
 			if err != nil {
-				log.Warn("creating temporary folder for GPU probe failed; using the CPU path", "error", err)
+				if ctx.Err() == nil {
+					logDenied(false)
+					log.Warn("creating temporary folder for GPU probe failed; using the CPU path", "error", err)
+				}
 				return &GPUDecode{}
 			}
 		}
@@ -554,18 +576,25 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 			}
 		}
 		if len(profiles) > 0 {
+			logDenied(false)
 			return &GPUDecode{Device: node, Profiles: profiles}
 		}
 	}
 	if ctx.Err() == nil {
 		switch {
-		case probed == 0 && denied > 0:
-			// Each denied node already logged an actionable warning above.
+		case probed == 0 && len(denied) > 0 && openFailed == 0:
+			logDenied(true)
 		case probed == 0 && openFailed > 0:
+			logDenied(false)
 			log.Warn("no usable GPU render device could be opened; using the CPU path", "dir", dir, "failed_devices", openFailed)
+		case probed == 0 && bounded.Err() != nil:
+			logDenied(false)
+			log.Warn("GPU render device probe timed out; using the CPU path", "dir", dir)
 		case probed == 0:
+			logDenied(false)
 			log.Info("no GPU render device found; using the CPU path", "dir", dir)
 		default:
+			logDenied(false)
 			log.Info("no usable GPU decode profile found; using the CPU path", "dir", dir, "probed_devices", probed)
 		}
 	}

@@ -211,6 +211,8 @@ jobs:
           helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.resourceName=gpu.intel.com/i915
           helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.resourceName=amd.com/gpu
           helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.resourceName=nvidia.com/gpu
+          helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.hostPath.enabled=true --set 'worker.gpu.supplementalGroups={109}'
+          helm lint deploy/helm/jellyscale --set worker.gpu.enabled=true --set worker.gpu.hostPath.enabled=true --set worker.gpu.resourceName="" --set worker.gpu.hostPath.type=Directory
           helm lint deploy/helm/jellyscale --set autoscaling.enabled=true
           helm lint deploy/helm/jellyscale --set storage.mode=s3 --set worker.gpu.enabled=true --set autoscaling.enabled=true --set metrics.networkPolicy.enabled=true
           helm lint deploy/helm/jellyscale --set database.cnpg.enabled=false --set database.host=postgres.example.svc --set database.existingSecret=postgres-secret
@@ -273,6 +275,47 @@ jobs:
           ing = [d for d in quoted if d["kind"] == "Ingress"][0]
           assert ing["spec"]["rules"][0]["host"] == "*.example.org"
           assert ing["spec"]["tls"][0]["secretName"] == "12345"
+
+          # Default install is CPU-only with no GPU resources, hostPath, or supplementalGroups.
+          default_docs = render("jellyscale", "jellyscale", {})
+          default_worker = [d for d in default_docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "jellyscale-worker"][0]
+          dw_spec = default_worker["spec"]["template"]["spec"]
+          assert "supplementalGroups" not in dw_spec.get("securityContext", {})
+          assert not any(v["name"] == "dri" for v in dw_spec.get("volumes", []))
+          assert "gpu.intel.com/i915" not in dw_spec["containers"][0]["resources"].get("limits", {})
+
+          # Generic hostPath GPU mode mounts /dev/dri read-write and sets supplementalGroups
+          # only on worker pods, with no vendor device-plugin resource request/limit.
+          hp_docs = render("jellyscale", "jellyscale", {
+              "worker": {
+                  "gpu": {
+                      "enabled": True,
+                      "hostPath": {"enabled": True},
+                      "supplementalGroups": [109],
+                  }
+              }
+          })
+          hp_worker = [d for d in hp_docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "jellyscale-worker"][0]
+          hw_spec = hp_worker["spec"]["template"]["spec"]
+          assert hw_spec["securityContext"]["supplementalGroups"] == [109]
+          dri_vol = [v for v in hw_spec["volumes"] if v["name"] == "dri"][0]
+          assert dri_vol["hostPath"] == {"path": "/dev/dri", "type": "DirectoryOrCreate"}
+          dri_mount = [m for m in hw_spec["containers"][0]["volumeMounts"] if m["name"] == "dri"][0]
+          assert dri_mount["mountPath"] == "/dev/dri" and not dri_mount.get("readOnly")
+          assert "gpu.intel.com/i915" not in hw_spec["containers"][0]["resources"].get("limits", {})
+          for role in ("jellyscale-api", "jellyscale-stream"):
+              dep = [d for d in hp_docs if d["kind"] == "Deployment" and d["metadata"]["name"] == role][0]
+              assert "supplementalGroups" not in dep["spec"]["template"]["spec"].get("securityContext", {})
+
+          # Device-plugin mode keeps vendor resource requests/limits and omits hostPath.
+          dp_docs = render("jellyscale", "jellyscale", {
+              "worker": {"gpu": {"enabled": True, "resourceName": "amd.com/gpu", "count": 1}}
+          })
+          dp_worker = [d for d in dp_docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "jellyscale-worker"][0]
+          dp_spec = dp_worker["spec"]["template"]["spec"]
+          assert dp_spec["containers"][0]["resources"]["requests"]["amd.com/gpu"] == 1
+          assert dp_spec["containers"][0]["resources"]["limits"]["amd.com/gpu"] == 1
+          assert not any(v["name"] == "dri" for v in dp_spec.get("volumes", []))
           print("ok: chart render invariants passed")
           PY
       - name: Check Helm vs Kustomize drift
