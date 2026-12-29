@@ -168,7 +168,12 @@ docker run -d \
   --env-file "$api_env" \
   "$amd64_ref" api --config /etc/jellyscale/jellyscale.conf >/dev/null
 
-api_port=$(docker port "$api_name" 8420/tcp | head -n 1 | awk -F: '{print $NF}')
+if ! port_line=$(docker port "$api_name" 8420/tcp 2>&1); then
+  dump_logs "$api_name"
+  echo "::error::Could not determine published port for api container: ${port_line}" >&2
+  exit 1
+fi
+api_port=$(printf '%s\n' "$port_line" | head -n 1 | awk -F: '{print $NF}')
 if [ -z "$api_port" ]; then
   dump_logs "$api_name"
   echo "::error::Could not determine published port for api container" >&2
