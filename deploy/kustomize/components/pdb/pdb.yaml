@@ -23,3 +23,16 @@ spec:
     matchLabels:
       app.kubernetes.io/name: jellyscale
       app.kubernetes.io/component: stream
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: jellyscale-worker
+  labels:
+    app.kubernetes.io/name: jellyscale
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jellyscale
+      app.kubernetes.io/component: worker

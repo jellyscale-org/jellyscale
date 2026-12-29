@@ -190,6 +190,130 @@ type Worker struct {
 	// leases keeps the lease of every job the worker runs (lease_keeper.go).
 	keeperOnce sync.Once
 	leases     *leaseKeeper
+
+	// drainOnce/drainCloseOnce manage drainCh, closed when BeginDrain runs.
+	drainOnce       sync.Once
+	drainCloseOnce  sync.Once
+	drainCh         chan struct{}
+	draining        atomic.Bool
+	runActive       bool
+	liveEmpty       chan struct{}
+	liveEmptyClosed bool
+}
+
+// errDraining marks a job stopped because the worker is draining after SIGTERM
+// or SIGINT. It wraps errInterrupted so endState records state = 'cancelled'
+// (never 'failed') and notifies waiters for seamless handoff to a peer worker.
+var errDraining = fmt.Errorf("%w: worker is draining", errInterrupted)
+
+func (w *Worker) initDrainCh() chan struct{} {
+	w.drainOnce.Do(func() {
+		w.drainCh = make(chan struct{})
+	})
+	return w.drainCh
+}
+
+func (w *Worker) drainChan() <-chan struct{} {
+	return w.initDrainCh()
+}
+
+func (w *Worker) isDraining() bool {
+	return w.draining.Load()
+}
+
+func (w *Worker) hasLiveJobsLocked() bool {
+	for _, job := range w.live {
+		if !job.prepare {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *Worker) checkLiveEmptyLocked() {
+	if !w.draining.Load() || w.runActive || w.hasLiveJobsLocked() || w.liveEmptyClosed {
+		return
+	}
+	if w.liveEmpty == nil {
+		w.liveEmpty = make(chan struct{})
+	}
+	close(w.liveEmpty)
+	w.liveEmptyClosed = true
+}
+
+func (w *Worker) markRunStarted() {
+	w.liveMu.Lock()
+	w.runActive = true
+	w.liveMu.Unlock()
+}
+
+func (w *Worker) markClaimStopped() {
+	w.liveMu.Lock()
+	w.runActive = false
+	w.checkLiveEmptyLocked()
+	w.liveMu.Unlock()
+}
+
+func (w *Worker) setJobCancel(id int64, cancel context.CancelCauseFunc) {
+	w.liveMu.Lock()
+	job, ok := w.live[id]
+	if ok {
+		job.cancel = cancel
+		w.live[id] = job
+	}
+	cancelNow := ok && job.prepare && w.draining.Load()
+	w.liveMu.Unlock()
+	if cancelNow {
+		cancel(errDraining)
+	}
+}
+
+// BeginDrain stops this worker from claiming new work, cancels all running
+// prepare jobs immediately, and marks its transcode_nodes row draining = true
+// so admission and autoscaling stop counting it as available capacity while
+// active live viewer jobs finish their current segment(s) for handoff.
+func (w *Worker) BeginDrain(ctx context.Context) error {
+	ch := w.initDrainCh()
+	w.draining.Store(true)
+	w.drainCloseOnce.Do(func() { close(ch) })
+	var cancels []context.CancelCauseFunc
+	w.liveMu.Lock()
+	for _, job := range w.live {
+		if job.prepare && job.cancel != nil {
+			cancels = append(cancels, job.cancel)
+		}
+	}
+	w.checkLiveEmptyLocked()
+	w.liveMu.Unlock()
+	for _, cancel := range cancels {
+		cancel(errDraining)
+	}
+	if w.Pool == nil {
+		return nil
+	}
+	w.setID()
+	_, err := w.Pool.Exec(ctx, "UPDATE transcode_nodes SET draining = true WHERE id = $1", w.ID)
+	return err
+}
+
+// WaitDrain blocks until no non-prepare live jobs remain (and Run's claim loop
+// has stopped, if Run was started) or ctx ends.
+func (w *Worker) WaitDrain(ctx context.Context) {
+	w.liveMu.Lock()
+	w.checkLiveEmptyLocked()
+	if w.liveEmptyClosed {
+		w.liveMu.Unlock()
+		return
+	}
+	if w.liveEmpty == nil {
+		w.liveEmpty = make(chan struct{})
+	}
+	ch := w.liveEmpty
+	w.liveMu.Unlock()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+	}
 }
 
 // Run claims and runs jobs until ctx ends, then waits for ffmpeg to be gone.
@@ -199,10 +323,16 @@ func (w *Worker) Run(ctx context.Context) {
 	w.setID()
 	w.freed = make(chan struct{}, 1)
 	var running sync.WaitGroup
+	w.markRunStarted()
 	defer running.Wait()
+	defer w.markClaimStopped()
 	w.clearScratch()
 	if !w.NoSweep {
-		go w.sweepLoop(ctx)
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			w.sweepLoop(ctx)
+		}()
 	}
 	running.Add(1)
 	go func() {
@@ -210,11 +340,15 @@ func (w *Worker) Run(ctx context.Context) {
 		w.learnCapacity(ctx)
 	}()
 
+	drainCh := w.drainChan()
 	wake, unsubscribe := w.Hub.Subscribe(jobHint)
 	defer unsubscribe()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
+		if w.isDraining() {
+			return
+		}
 		jobCtx, held := w.jobContext()
 		// A worker whose own fault has just failed a job leaves the next to another worker, which takes it at
 		// once; with no other, it takes it itself after the rest, when a fault that passes may have passed.
@@ -239,6 +373,8 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-wake:
 		case <-w.freed:
 		case <-ticker.C:
+		case <-drainCh:
+			return
 		case <-ctx.Done():
 			return
 		}
@@ -375,9 +511,10 @@ func registeredAs(idExpr string) string {
 }
 
 // registeredIn is registeredAs for a claim: the row must also be of the session
-// the claim was sent in, unless it names none (a worker with no Present).
+// the claim was sent in, unless it names none (a worker with no Present), and
+// must not be draining.
 func registeredIn(idExpr, sessionExpr string) string {
-	return `EXISTS (SELECT 1 FROM transcode_nodes WHERE id = ` + idExpr + ` AND (` + sessionExpr + ` = '' OR session = ` + sessionExpr + `))`
+	return `EXISTS (SELECT 1 FROM transcode_nodes WHERE id = ` + idExpr + ` AND NOT draining AND (` + sessionExpr + ` = '' OR session = ` + sessionExpr + `))`
 }
 
 // startup is extra lease for a claimed job, which is not heartbeating until
@@ -836,7 +973,10 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// the job's every stage, a fetch or a call that hangs included, ends with it.
 	job.lockEpoch = w.lockEpoch.Load()
 	job.uploads = newUploadWatch()
-	ctx, job.lease = w.keepJobLease(ctx, job, preempted)
+	jobCtx, cancelJob := context.WithCancelCause(ctx)
+	defer cancelJob(nil)
+	w.setJobCancel(job.ID, cancelJob)
+	ctx, job.lease = w.keepJobLease(jobCtx, job, preempted)
 	ctx = withTurn(ctx, job.lease)
 	defer job.lease.stop()
 	began := time.Now()
@@ -891,6 +1031,9 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
 			result = "interrupted"
+			if job.Prepare && errors.Is(err, errDraining) {
+				preparedOutcomes.WithLabelValues("preempted").Inc()
+			}
 			log.Info("transcode interrupted", "reason", reason)
 		} else {
 			result = "failed"
@@ -1539,9 +1682,46 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			}
 			return true
 		}
+		drainCh := w.drainChan()
+		draining := false
+		drainTarget := -1
 		for {
 			job.lease.turn()
 			select {
+			case <-drainCh:
+				draining = true
+				drainCh = nil
+				if job.Prepare {
+					stop("worker is draining")
+					return errDraining
+				}
+				before := next
+				caughtUp, uploadErr := upload(false)
+				if errors.Is(uploadErr, errWaiting) {
+					stop("worker is draining while waiting for Postgres")
+					return errDraining
+				}
+				if uploadErr != nil {
+					stop("upload failed during drain", "error", uploadErr)
+					return uploadErr
+				}
+				if caughtUp {
+					stop("caught up with stored segments")
+					return nil
+				}
+				if chunkDone {
+					stop("the next chunk is another job's")
+					return nil
+				}
+				if paused || next >= layout.Count() || next > before {
+					stop("draining handoff at segment boundary", "next", next)
+					if next >= layout.Count() {
+						return nil
+					}
+					return errDraining
+				}
+				drainTarget = min(next+1, layout.Count())
+				log.Info("draining live transcode job: finishing current segment before handoff", "next", next, "target", drainTarget)
 			case <-trackFailed:
 				stop("the stored track could not be read")
 				return fromStore(source.AssetStoreURI, feed.cause())
@@ -1598,6 +1778,10 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				if errors.Is(err, errWaiting) {
 					// The segment stays where it is, and ffmpeg and the job go on; the lease
 					// keeper ends the job if the lease runs out first.
+					if draining {
+						stop("worker is draining while waiting for Postgres")
+						return errDraining
+					}
 					if !waiting {
 						log.Warn("a finished segment is kept until it can be recorded", "error", err)
 					}
@@ -1626,6 +1810,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					stop("the next chunk is another job's")
 					return nil
 				}
+				if draining && next >= drainTarget {
+					stop("draining handoff at segment boundary", "next", next)
+					if next >= layout.Count() {
+						return nil
+					}
+					return errDraining
+				}
 				if !gate() {
 					// What it made stays stored, and a viewer who comes back to
 					// the rest starts a job there.
@@ -1653,7 +1844,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 							source := w.countUnhelped(reasonOwnExtraction)
 							log.Warn("slow job beside its worker's own extraction", "reason", reasonOwnExtraction, "speed", speed, "worker", w.ID, "capacity", source)
 						}
-						if !job.Prepare && w.needsHelp(job) {
+						if !job.Prepare && !w.isDraining() && w.needsHelp(job) {
 							reason, err := w.askForHelp(ctx, job, chunked, next, layout)
 							if err != nil && ctx.Err() == nil {
 								log.Warn("starting a helper job failed", "error", err)
@@ -1723,9 +1914,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
+	if w.isDraining() {
+		return errDraining
+	}
 	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
 	err = run(job.Start, decode)
-	if w.retryCPU(ctx, job, decode, err, log) {
+	if !w.isDraining() && w.retryCPU(ctx, job, decode, err, log) {
 		err = run(job.Start, gpuDecode{})
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {

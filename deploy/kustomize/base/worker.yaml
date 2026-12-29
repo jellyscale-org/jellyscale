@@ -7,9 +7,15 @@ metadata:
   name: jellyscale-worker
 spec:
   replicas: 2
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md). On
+  # single-node or tight-capacity clusters that cannot fit a surge worker,
+  # switch to maxSurge: 0, maxUnavailable: 1.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: worker
@@ -18,6 +24,8 @@ spec:
       labels:
         app.kubernetes.io/component: worker
     spec:
+      # Leaves headroom for the 30 s active-job drain, 10 s stop bound, and 5 s cleanup.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

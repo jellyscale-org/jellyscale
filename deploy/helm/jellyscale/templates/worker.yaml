@@ -17,9 +17,12 @@ spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.worker.replicas }}
   {{- end }}
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md). On
+  # single-node or tight-capacity clusters that cannot fit a surge worker,
+  # switch to maxSurge: 0, maxUnavailable: 1.
   strategy:
-    type: Recreate
+    {{- toYaml .Values.worker.strategy | nindent 4 }}
   selector:
     matchLabels:
       {{- include "jellyscale.selectorLabels" . | nindent 6 }}
@@ -39,6 +42,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      # Leaves headroom for the 30 s active-job drain, 10 s stop bound, and 5 s cleanup.
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -133,3 +138,22 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- $workerMinReplicas := int .Values.worker.replicas -}}
+{{- if .Values.autoscaling.enabled -}}
+  {{- $workerMinReplicas = int .Values.autoscaling.minReplicaCount -}}
+{{- end -}}
+{{- if and .Values.worker.podDisruptionBudget.enabled (gt $workerMinReplicas 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.worker.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "jellyscale.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+{{- end }}

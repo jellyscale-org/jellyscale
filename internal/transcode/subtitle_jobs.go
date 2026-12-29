@@ -76,7 +76,7 @@ func WorkerAlive(ctx context.Context, pool *pgxpool.Pool) (alive bool, err error
 
 // workerAliveSQL takes the seconds a report counts for as $1.
 const workerAliveSQL = `EXISTS (SELECT 1 FROM transcode_nodes
-	WHERE roles ~ '(^|,)worker(,|$)' AND seen_at > now() - make_interval(secs => $1))`
+	WHERE roles ~ '(^|,)worker(,|$)' AND NOT draining AND seen_at > now() - make_interval(secs => $1))`
 
 // FetchSubtitle returns stream index of src. A cached track is read at once.
 // Otherwise it queues a job and waits for the

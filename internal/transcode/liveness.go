@@ -523,11 +523,11 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 			// A string, not []byte: pgx's simple protocol sends []byte as bytea hex, which is not jsonb.
 			classCores, err := json.Marshal(w.heldClassCores())
 			if err == nil {
-				_, err = w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, start_cores, locked, output_version, session, no_helpers, locations, memory_budget, scratch_budget, gpu_decode_profiles, class_cores)
-					VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13, $14)
+				_, err = w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, start_cores, locked, output_version, session, no_helpers, locations, memory_budget, scratch_budget, gpu_decode_profiles, class_cores, draining)
+					VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 					ON CONFLICT (id) DO UPDATE SET seen_at = now(), locked = true, slots = $4, cores = $5, start_cores = $6, session = $8, no_helpers = $9, locations = $10,
-						memory_budget = $11, scratch_budget = $12, gpu_decode_profiles = $13, class_cores = $14`,
-					w.ID, roles, storeURI, slots, cores, startCores, playback.OutputVersion, sessionOf(held), w.NoHelpers, w.Locations, memory, scratch, w.gpuProfiles(), string(classCores))
+						memory_budget = $11, scratch_budget = $12, gpu_decode_profiles = $13, class_cores = $14, draining = transcode_nodes.draining OR $15`,
+					w.ID, roles, storeURI, slots, cores, startCores, playback.OutputVersion, sessionOf(held), w.NoHelpers, w.Locations, memory, scratch, w.gpuProfiles(), string(classCores), w.isDraining())
 			}
 			cancel()
 			if err == nil {
@@ -803,7 +803,7 @@ func (w *Worker) setLock(lock *liveness) {
 func (w *Worker) jobContext() (context.Context, bool) {
 	w.heldMu.Lock()
 	defer w.heldMu.Unlock()
-	if w.held == nil || w.held.Err() != nil || w.lock == nil || !w.state.allows(actClaim) {
+	if w.held == nil || w.held.Err() != nil || w.lock == nil || !w.state.allows(actClaim) || w.isDraining() {
 		return nil, false
 	}
 	select {

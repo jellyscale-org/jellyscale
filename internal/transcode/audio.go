@@ -341,6 +341,9 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	}
 	defer os.RemoveAll(dir)
 
+	if w.isDraining() {
+		return errDraining
+	}
 	cmd, err := AudioCommand(ctx, input, job.Spec, layout, videoStart, job.Start)
 	if err != nil {
 		return err
@@ -486,9 +489,38 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
+	drainCh := w.drainChan()
+	draining := false
+	drainTarget := -1
 	for {
 		job.lease.turn()
 		select {
+		case <-drainCh:
+			draining = true
+			drainCh = nil
+			before := next
+			caughtUp, uploadErr := upload(false)
+			if errors.Is(uploadErr, errWaiting) {
+				stop("worker is draining while waiting for Postgres")
+				return errDraining
+			}
+			if uploadErr != nil {
+				stop("audio upload failed during drain", "error", uploadErr)
+				return uploadErr
+			}
+			if caughtUp {
+				stop("caught up with stored audio segments")
+				return nil
+			}
+			if paused || next >= layout.Count() || next > before {
+				stop("draining audio handoff at segment boundary", "next", next)
+				if next >= layout.Count() {
+					return nil
+				}
+				return errDraining
+			}
+			drainTarget = min(next+1, layout.Count())
+			log.Info("draining live audio transcode job: finishing current segment before handoff", "next", next, "target", drainTarget)
 		case res := <-done:
 			finished = true
 			if res.ffmpegErr == nil {
@@ -546,6 +578,10 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			}
 			caughtUp, err := upload(false)
 			if errors.Is(err, errWaiting) {
+				if draining {
+					stop("worker is draining while waiting for Postgres")
+					return errDraining
+				}
 				if !waiting {
 					log.Warn("a finished audio segment is kept until it can be recorded", "error", err)
 				}
@@ -569,6 +605,13 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			if caughtUp {
 				stop("caught up with stored audio segments")
 				return nil
+			}
+			if draining && next >= drainTarget {
+				stop("draining audio handoff at segment boundary", "next", next)
+				if next >= layout.Count() {
+					return nil
+				}
+				return errDraining
 			}
 			if !gate() {
 				w.cancelUnwanted(ctx, job)

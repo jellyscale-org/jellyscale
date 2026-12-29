@@ -531,7 +531,7 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 	var failure *string
 	err = tx.QueryRow(ctx, `WITH counted AS (
 			SELECT id, output_version FROM transcode_nodes WHERE seen_at > now() - make_interval(secs => $2)
-				AND (slots > 0 OR cores > 0) AND (NOT locked OR `+lockHeld("id")+`))
+				AND (slots > 0 OR cores > 0) AND NOT draining AND (NOT locked OR `+lockHeld("id")+`))
 		SELECT
 			(SELECT count(*) FROM counted),
 			(SELECT count(*) FROM counted WHERE output_version = $4),
@@ -542,7 +542,7 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 					AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again AND fresh.fault IS NULL
 					AND fresh.ended_at > now() - make_interval(secs => $3)) >= $5)
 				AND ended_at > now() - make_interval(secs => $3) ORDER BY id DESC LIMIT 1),
-			(SELECT count(*) FROM transcode_nodes WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $2)
+			(SELECT count(*) FROM transcode_nodes WHERE (slots > 0 OR cores > 0) AND NOT draining AND seen_at > now() - make_interval(secs => $2)
 				AND locked AND NOT `+lockHeld("transcode_nodes.id")+`)`,
 		hash, liveTiming("counted").Seconds(), failureMemory.Seconds(), version, maxRestarts+1).Scan(&workers, &versionWorkers, &failure, &lockless)
 	if err != nil {
@@ -1007,6 +1007,7 @@ func (j *Jobs) AudioBoundFull(ctx context.Context, specHash string, outputVersio
 			WHERE output_version = $2
 				AND seen_at > now() - make_interval(secs => $3)
 				AND (slots > 0 OR cores > 0)
+				AND NOT draining
 				AND (NOT locked OR `+lockHeld("id")+`)
 		),
 		live_count AS (
@@ -1360,7 +1361,7 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state 
 func (j *Jobs) noWorkerError(ctx context.Context, version int) error {
 	var workers, versionWorkers int
 	err := j.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE output_version = $2) FROM transcode_nodes
-		WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $1)`,
+		WHERE (slots > 0 OR cores > 0) AND NOT draining AND seen_at > now() - make_interval(secs => $1)`,
 		liveTiming("counted").Seconds(), version).Scan(&workers, &versionWorkers)
 	if err != nil {
 		return err

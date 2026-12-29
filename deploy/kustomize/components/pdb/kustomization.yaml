@@ -1,6 +1,7 @@
-# Optional: add PodDisruptionBudgets for api and stream and scale both roles
-# to 2 replicas so node drains keep at least one pod serving. Do not apply a
-# minAvailable: 1 budget to a 1-replica deployment, or node drains will block.
+# Optional: add PodDisruptionBudgets for api, stream, and worker and scale
+# api and stream to 2 replicas (worker defaults to 2) so node drains keep at
+# least one pod serving. Do not apply a minAvailable: 1 budget to a 1-replica
+# deployment, or node drains will block.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 

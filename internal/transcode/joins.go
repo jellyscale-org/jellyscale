@@ -26,7 +26,7 @@ func joining(ctx context.Context, q interface {
 	err := q.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM transcode_nodes WHERE roles = 'worker' AND output_version = $2
 			AND seen_at > now() - make_interval(secs => $3)
-			AND slots = 0 AND cores = 0 AND NOT locked)
+			AND slots = 0 AND cores = 0 AND NOT locked AND NOT draining)
 		OR ($5::boolean AND EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND helper AND NOT prepare AND state = 'queued'
 			AND created_at > now() - make_interval(secs => $4)))`,
 		hash, version, liveTiming("counted").Seconds(), queue.Seconds(), helpers).Scan(&known)
