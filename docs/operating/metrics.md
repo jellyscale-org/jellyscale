@@ -124,3 +124,17 @@ Remote watcher hint endpoint counters, `api` only (each replica counts the reque
 | `jellyscale_discovery_hint_requests_total{endpoint,result}` | Remote discovery requests handled on this `api` replica by `endpoint` (`hints`, `catch-up`, or `heartbeat`) and `result` (`accepted`, `coalesced`, `missed_events`, or `error`). |
 | `jellyscale_discovery_hints_accepted_total{location}` | Folder hints accepted by this `api` replica from remote watchers, by declared films location. |
 | `jellyscale_discovery_hint_refusals_total{reason}` | Remote discovery requests refused on this `api` replica by `reason`: `disabled`, `method_not_allowed`, `unknown_endpoint`, `unauthorized`, `unsupported_version`, `body_too_large`, `invalid_request`, `unknown_location`, `invalid_path`, `too_many_hints`, `rate_limited`, or `unavailable`. |
+
+Remote watcher process metrics, `jellyscale watch --metrics-listen <addr>` only (unauthenticated operator listener with no database access; no label carries a title, file path, reason text, or credential):
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_remote_watch_state{location,state}` | Current remote watcher health per mapped location: `1` for the active state (`healthy`, `degraded`, `partial`, or `unsupported`), `0` for others. |
+| `jellyscale_remote_watch_directories{location}` | Number of active `inotify` directory watches held by this remote watcher for a location. |
+| `jellyscale_remote_watch_backlog_folders{location}` | Number of deduplicated folder hints currently queued for delivery or retry for a location. |
+| `jellyscale_remote_watch_hints_sent_total{location}` | Folder hints accepted by Jellyscale `api` from this remote watcher, by location. |
+| `jellyscale_remote_watch_hints_retried_total{location}` | Folder hint delivery attempts kept for retry after a transient failure, by location. |
+| `jellyscale_remote_watch_hints_dropped_total{location,reason}` | Folder hints dropped by this remote watcher, by location and bounded `reason` (`backlog_overflow`, `invalid_path`, or `rejected`). |
+| `jellyscale_remote_watch_overflows_total{location}` | Total `inotify` queue overflow (`IN_Q_OVERFLOW`) events observed by this remote watcher, by location. |
+| `jellyscale_remote_watch_retries_total{location}` | Total times this remote watcher retried watching a location after `ENOSPC`, overflow, unmount, probe failure, or watcher error. |
+| `jellyscale_remote_watch_requests_total{endpoint,result}` | HTTP requests completed by this remote watcher, by `endpoint` (`hints`, `catch-up`, or `heartbeat`) and `result` (`accepted`, `retryable_error`, or `refused`). |

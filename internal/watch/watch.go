@@ -122,9 +122,10 @@ type Status struct {
 
 // Hooks receives watcher lifecycle and health updates.
 type Hooks struct {
-	OnStatus    func(health, reason string, watchCount int)
-	OnOverflow  func()
-	OnOpenFiles func(ctx context.Context, hints []Hint) error
+	OnStatus        func(health, reason string, watchCount int)
+	OnOverflow      func()
+	OnBatchOverflow func() // Called when the in-process batcher drops hints at maxBatchFolders without returning ErrOverflow.
+	OnOpenFiles     func(ctx context.Context, hints []Hint) error
 }
 
 // Watcher monitors one location's root directory until ctx ends.

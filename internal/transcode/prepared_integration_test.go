@@ -947,7 +947,11 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		hash := made.Hash()
 		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
 
-		r.seedSpec(t, st, hash, []int64{1000, 1000, 1000}, time.Hour)
+		sizes := make([]int64, segments+1)
+		for i := range sizes {
+			sizes[i] = 1000
+		}
+		r.seedSpec(t, st, hash, sizes, time.Hour)
 		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 			VALUES ($1, $2, 0, $3, $3, now() - interval '1 hour', now() - interval '1 hour')`, hash, made.Source, segments)
 

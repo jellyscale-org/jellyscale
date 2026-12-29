@@ -214,6 +214,10 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 	}
 	rootCap := w.probe(resolvedRoot)
 
+	batchOverflow := hooks.OnBatchOverflow
+	if batchOverflow == nil {
+		batchOverflow = hooks.OnOverflow
+	}
 	openWakeCh := make(chan struct{}, 1)
 	state := &inotifyState{
 		w:            w,
@@ -227,7 +231,7 @@ func (w *InotifyWatcher) Run(ctx context.Context, emit func(context.Context, []H
 		relToWD:      make(map[string]int32),
 		dirDevs:      make(map[string]uint64),
 		hooks:        hooks,
-		batch:        newBatcher(w.Location, hooks.OnOverflow),
+		batch:        newBatcher(w.Location, batchOverflow),
 		openWakeCh:   openWakeCh,
 	}
 	defer func() {

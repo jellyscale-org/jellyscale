@@ -285,6 +285,11 @@ type PlanStream struct {
 	// stream was admitted, used when a track switch replaces this playback.
 	// Nil for ready whole prepared renditions that needed no worker admission.
 	Admitted *transcode.AdmittedBasis `json:"admitted,omitempty"`
+	// PreparedFallback is true once a playback planned on a prepared rendition
+	// pinned itself to the live equivalent (Spec.Prepared = false, own Hash)
+	// because stored segments were missing and no worker held the prepared
+	// viewer job; subsequent segments prepend init so decoders switch cleanly.
+	PreparedFallback bool `json:"preparedFallback,omitempty"`
 }
 
 // PlanFallback is a stream's fallback encode, under its own name.

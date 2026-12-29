@@ -368,3 +368,35 @@ func TestRateLimiterIsolatesHealthyLocation(t *testing.T) {
 		t.Fatalf("healthy location was starved by noisy location denials: status %d, want 503 (allowed past limiter)", rec.Code)
 	}
 }
+
+func TestOpenFilesValidationAndCapabilityHeader(t *testing.T) {
+	h := New(Config{
+		Token:     testToken,
+		Locations: []string{"films"},
+	})
+	for _, payload := range []string{
+		`{"location":"films","hints":[{"folder":"A","openOnly":true}]}`,
+		`{"location":"films","hints":[{"folder":"A","openFiles":["../escape.mkv"]}]}`,
+		`{"location":"films","hints":[{"folder":"A","openFiles":["sub/file.mkv"]}]}`,
+		`{"location":"films","hints":[{"folder":"A","openFiles":["bad\nname.mkv"]}]}`,
+		`{"location":"films","hints":[{"folder":"A","descendantOpen":{"../bad":["file.mkv"]}}]}`,
+	} {
+		rec := doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", payload)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("payload %s = %d %s, want 400", payload, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get(CapabilitiesHeader); got != CapabilityOpenFiles {
+			t.Errorf("missing %s header: got %q, want %q", CapabilitiesHeader, got, CapabilityOpenFiles)
+		}
+	}
+	// Valid openOnly and empty openFiles pass validation (hitting nil pool 503).
+	for _, payload := range []string{
+		`{"location":"films","hints":[{"folder":"A","openOnly":true,"openFiles":["copy.mkv"]}]}`,
+		`{"location":"films","hints":[{"folder":"A","openFiles":[]}]}`,
+	} {
+		rec := doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", payload)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("valid payload %s = %d %s, want 503 (passed validation)", payload, rec.Code, rec.Body.String())
+		}
+	}
+}
