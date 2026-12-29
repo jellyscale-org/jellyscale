@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Splits the integration tier into shards that CI runs side by side.
-#   shard.sh args  <i/n|rest|rest0|rest1> [<k>/<m>|alone]   the arguments for `go test`, one per line
-#   shard.sh list  <i/n|rest|rest0|rest1> [<k>/<m>|alone]   one line "<package> <test>" for each test the shard runs, sorted
-#   shard.sh count <i/n|rest|rest0|rest1> [<k>/<m>|alone]   how many tests that is
-#   shard.sh dealt                              the packages the shards i/n deal out
-#   shard.sh total [<package>...]                how many tests the packages (all of them by default) hold
+#   shard.sh args    <i/n|rest|rest<i>/<n>> [<k>/<m>|alone]   the arguments for `go test`, one per line
+#   shard.sh list    <i/n|rest|rest<i>/<n>> [<k>/<m>|alone]   one line "<package> <test>" for each test the shard runs, sorted
+#   shard.sh count   <i/n|rest|rest<i>/<n>> [<k>/<m>|alone]   how many tests that is
+#   shard.sh seconds rest                                     estimated seconds of the tests in rest, rounded up
+#   shard.sh dealt                                            the packages the shards i/n deal out
+#   shard.sh total [<package>...]                             how many tests the packages (all of them by default) hold
 # A job can run its shard as m processes at once (INTEGRATION_PROCS, test/integration.sh):
 # <k>/<m> is the share of process k, the shard's tests dealt out again by time, longest
 # first, with the tests of test/alone.txt left out (SHARD_ALONE names another file). Those
@@ -20,8 +21,8 @@
 # new test lands somewhere on its own. The same inputs always give the same split.
 # The shard "rest" runs every other package, whole, or of the packages SHARD_PACKAGES names
 # (./dir, space-separated), those that are not dealt: a pull request's scope
-# (test/changes.sh). A whole run splits rest into rest0 and rest1 by the same measured
-# times, each shard in a job of its own. The lists come from the compiler
+# (test/changes.sh). A whole run splits rest into rest0/4..rest3/4 (or rest<i>/<n> for a
+# wide pull request) by the same measured times, each shard in a job of its own. The lists come from the compiler
 # (`go test -list`), so a new test or package lands in a shard on its own;
 # test/check-shards.sh checks that the shards add up to the whole tier.
 # INTEGRATION_DAILY_TESTS=leave leaves the tests of test/daily.txt out of every shard and count;
@@ -31,7 +32,7 @@ cd "$(dirname "$0")/.."
 dealt=(internal/transcode)
 mode=${1:-} shard=${2:-} part=${3:-}
 [[ $mode != dealt ]] || { printf './%s\n' "${dealt[@]}"; exit 0; }
-[[ $mode == total ]] || { [[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard == rest0 || $shard == rest1 || $shard =~ ^[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]]; } || {
+[[ $mode == total ]] || { [[ $mode == seconds && $shard == rest ]]; } || { [[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard =~ ^(rest)?[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]]; } || {
   sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
@@ -54,7 +55,9 @@ if [[ $mode == total ]]; then
   exit 0
 fi
 
-# Reads "<package> <test>" lines and prints "<shard> <package> <test>" for each test: the longest first, to the shard with the least total.
+# Reads "<package> <test>" lines and either deals them across n shards (longest first,
+# each to the shard with the least total) as "<shard> <package> <test>", or when n is
+# "sum", prints their total estimated weight rounded up to a whole second.
 deal() {
   local times=${SHARD_TIMES:-test/shard-times.txt}
   awk -v n="$1" -v times="$times" '
@@ -64,8 +67,9 @@ deal() {
       for (a = 2; a <= k; a++) { x = v[a]; b = a - 1; while (b >= 1 && v[b] > x) { v[b + 1] = v[b]; b-- } v[b + 1] = x }
       median = k ? v[int((k + 1) / 2)] : 1
     }
-    { name[NR] = $0; w[NR] = ($0 in t) ? t[$0] : median }
+    { name[NR] = $0; w[NR] = ($0 in t) ? t[$0] : median; sum += w[NR] }
     END {
+      if (n == "sum") { s = int(sum); print (sum > s ? s + 1 : s); exit }
       # Order by weight, heaviest first, then by name; the name makes ties deterministic.
       for (k = 1; k <= NR; k++) order[k] = k
       for (a = 2; a <= NR; a++) {
@@ -89,8 +93,15 @@ if [[ $shard == rest* ]]; then
   # shellcheck disable=SC2086
   mine=$(names $packages)
   names_rest=$mine
+  if [[ $mode == seconds ]]; then
+    if [[ -z $mine ]]; then echo 0; else deal sum <<<"$mine"; fi
+    exit 0
+  fi
   if [[ $shard != rest ]]; then
-    mine=$(deal 2 <<<"$mine" | awk -v i="${shard#rest}" '$1 == i { print $2, $3 }' | LC_ALL=C sort)
+    spec=${shard#rest}
+    i=${spec%/*} n=${spec#*/}
+    (( n >= 1 && i < n )) || { echo "shard.sh: $shard is not rest<i>/<n> with 0 <= i < n" >&2; exit 2; }
+    mine=$(deal "$n" <<<"$mine" | awk -v i="$i" '$1 == i { print $2, $3 }' | LC_ALL=C sort)
     [[ -n $mine ]] || { echo "shard.sh: shard $shard has no tests" >&2; exit 1; }
   fi
 else
