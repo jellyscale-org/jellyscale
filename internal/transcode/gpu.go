@@ -95,9 +95,9 @@ func (w *Worker) retryCPU(ctx context.Context, job claimed, decode gpuDecode, er
 	if w.GPU == nil || !decode.on() || err == nil || ctx.Err() != nil || errors.Is(err, errHelperLeft) {
 		return false
 	}
-	if !w.GPU.disable(decode.profile) {
-		return false
-	}
+	// Disabling is idempotent: a concurrent job that already started on the
+	// profile still gets its own CPU retry after another job disables it.
+	w.GPU.disable(decode.profile)
 	// The retry runs on the CPU, so what the worker holds, its busy gauge and
 	// its capacity learner must switch back to the CPU price now, not at the
 	// next registration: the GPU saving did not happen for this job.

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,13 +189,77 @@ func TestWorkerRetriesEveryGPUFailureOnCPU(t *testing.T) {
 				t.Fatal("a failed GPU job was not retried on the CPU")
 			}
 			// The retry's decode is the CPU path, and so is every later job's.
-			if next := w.GPU.decodeFor(DecodeH264); next.on() {
+			next := w.GPU.decodeFor(DecodeH264)
+			if next.on() {
 				t.Fatalf("the retry would decode on the GPU again: %+v", next)
 			}
-			if w.retryCPU(context.Background(), job, decode, failed, quiet) {
-				t.Fatal("a second failure retried again")
+			if w.retryCPU(context.Background(), job, next, failed, quiet) {
+				t.Fatal("a second failure on the CPU retry retried again")
 			}
 		})
+	}
+}
+
+// Two concurrent jobs that both started with the same GPU decode profile must
+// each get a CPU retry and switch back to the CPU price, even though only the
+// first failure disables the profile for future jobs.
+func TestConcurrentGPUFailuresEachRetryOnCPU(t *testing.T) {
+	specA := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, AudioBitrate: 96_000}
+	specB := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, AudioBitrate: 128_000}
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w := &Worker{
+		GPU: gpu,
+		live: map[int64]liveJob{
+			1: {cost: specA.GPUCost(DecodeH264)},
+			2: {cost: specB.GPUCost(DecodeH264)},
+		},
+	}
+
+	jobs := []struct {
+		job  claimed
+		want float64
+	}{
+		{claimed{ID: 1, Spec: specA}, specA.Cost()},
+		{claimed{ID: 2, Spec: specB}, specB.Cost()},
+	}
+	var ready, done sync.WaitGroup
+	ready.Add(len(jobs))
+	release := make(chan struct{})
+	results := make([]bool, len(jobs))
+	logs := make([]bytes.Buffer, len(jobs))
+	for i, tc := range jobs {
+		done.Add(1)
+		go func(i int, job claimed) {
+			defer done.Done()
+			log := slog.New(slog.NewTextHandler(&logs[i], &slog.HandlerOptions{Level: slog.LevelWarn}))
+			decode := w.GPU.decodeFor(DecodeH264)
+			if !decode.on() {
+				t.Errorf("job %d was not given a GPU decode to fail", job.ID)
+				ready.Done()
+				return
+			}
+			ready.Done()
+			<-release
+			results[i] = w.retryCPU(context.Background(), job, decode, ffmpegExit{err: errors.New("exit status 1"), said: "device error"}, log)
+		}(i, tc.job)
+	}
+	ready.Wait()
+	close(release)
+	done.Wait()
+
+	for i, tc := range jobs {
+		if !results[i] {
+			t.Errorf("concurrent GPU job %d was not retried on the CPU", tc.job.ID)
+		}
+		if got := w.live[tc.job.ID].cost; got != tc.want {
+			t.Errorf("job %d holds %v cores after retry, want the CPU price %v", tc.job.ID, got, tc.want)
+		}
+		if !strings.Contains(logs[i].String(), "GPU decode failed; retrying this job on the CPU") {
+			t.Errorf("job %d did not log its CPU retry: %s", tc.job.ID, logs[i].String())
+		}
+	}
+	if next := w.GPU.decodeFor(DecodeH264); next.on() {
+		t.Fatalf("the profile stayed enabled for later jobs: %+v", next)
 	}
 }
 

@@ -3,12 +3,15 @@
 package transcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,6 +71,92 @@ func TestRigGPUJobRetriesOnCPU(t *testing.T) {
 	log := logged.String()
 	if !strings.Contains(log, "/dev/dri/renderD999") || !strings.Contains(log, "GPU decode failed; retrying this job on the CPU") {
 		t.Fatalf("the device never reached a gpu job, or the job was not retried on the CPU: %s", log)
+	}
+}
+
+// Two jobs that start concurrently on the same GPU decode profile and both fail
+// at the device must each retry on the CPU and serve their segments, while
+// disabling the profile for subsequent jobs. A FIFO barrier keeps both GPU
+// ffmpeg calls active together before either exits, so the second failure
+// always happens after the first could already have disabled the profile.
+func TestRigConcurrentGPUJobsEachRetryOnCPU(t *testing.T) {
+	r := newRig(t, nil)
+	highFilm(t, r)
+	realFFmpeg := testenv.FFmpeg(t)
+	bin := t.TempDir()
+	gate := filepath.Join(bin, "gate")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *"-hwaccel_device"*)
+    if mkdir %s 2>/dev/null; then
+      read _ < %s
+    else
+      echo go > %s
+    fi
+    exit 1
+    ;;
+esac
+exec %s "$@"
+`, shellQuote(gate+".first"), shellQuote(gate), shellQuote(gate), shellQuote(realFFmpeg))
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var logged lockedBuffer
+	var gpu *GPUDecode
+	r.worker(t, func(w *Worker) {
+		w.Slots = 4
+		w.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		gpu = &GPUDecode{Device: "/dev/dri/renderD999", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+		w.GPU = gpu
+	})
+	j := r.jobs(t)
+
+	specA := r.spec
+	specA.AudioBitrate = 96_000
+	specB := r.spec
+	specB.AudioBitrate = 128_000
+	reqs := []struct {
+		psid string
+		spec playback.Spec
+	}{
+		{psid(21), specA},
+		{psid(22), specB},
+	}
+	errs := make([]error, len(reqs))
+	var wg sync.WaitGroup
+	for i, req := range reqs {
+		wg.Add(1)
+		go func(i int, psid string, s playback.Spec) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			hash := s.Hash()
+			if err := j.Watch(ctx, r.viewer(psid), hash, 0); err != nil {
+				errs[i] = err
+				return
+			}
+			body, err := bytesOf(j.Segment(ctx, s, hash, r.viewer(psid), 0, 0))
+			if err == nil && len(body) == 0 {
+				err = errors.New("empty segment")
+			}
+			errs[i] = err
+		}(i, req.psid, req.spec)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("viewer %d failed after concurrent GPU decode failure: %v", i+1, err)
+		}
+	}
+	if names := gpu.ProfileNames(); len(names) != 0 {
+		t.Errorf("profiles left enabled after GPU failures: %v", names)
+	}
+	if got := strings.Count(logged.String(), "GPU decode failed; retrying this job on the CPU"); got != len(reqs) {
+		t.Errorf("logged %d CPU retries, want %d: %s", got, len(reqs), logged.String())
 	}
 }
 
