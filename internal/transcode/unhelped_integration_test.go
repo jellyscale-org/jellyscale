@@ -143,10 +143,11 @@ func hasLabels(line string, pairs ...string) bool {
 	return true
 }
 
-// askForHelp suppresses no_room only when another worker is running a helper
-// of the same spec inside this job's lead. It still reports no_room when the
-// other worker runs another spec, runs outside the lead, or holds only an
-// unclaimed reservation or a helper's own parent.
+// askForHelp suppresses no_room when another worker is running a live
+// non-prepare job of the same spec inside the viewer's lead (parent,
+// predecessor chunk, or chunk ahead). It still reports no_room when the other
+// worker runs another spec, runs outside the lead, is behind the viewer, holds
+// only an unclaimed reservation, or has an expired lease.
 func TestASlowJobWithALivePartnerIsNotReportedAsUnhelped(t *testing.T) {
 	r := newRig(t, nil)
 	r.addNode(t, "host", 4, playback.OutputVersion)
@@ -185,16 +186,107 @@ func TestASlowJobWithALivePartnerIsNotReportedAsUnhelped(t *testing.T) {
 
 	// Partner running a live helper inside this job's lead: not unhelped.
 	helper := r.addJob(t, spec, "running", "partner", true, 0)
-	r.exec(t, "UPDATE transcode_jobs SET start_segment = 4, next_segment = 4 WHERE id = $1", helper)
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 4, next_segment = 6 WHERE id = $1", helper)
 	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "" {
 		t.Fatalf("with partner helping inside lead: reason=%q err=%v, want empty", reason, err)
 	}
 
-	// From the slow helper's own side (with only the parent on host): still no_room.
+	// Host on a later chunk (next=8) seeing partner finish predecessor chunk (start=4, next=6) inside the lead: not unhelped.
+	if reason, err := w.askForHelp(t.Context(), host, true, 8, layout); err != nil || reason != "" {
+		t.Fatalf("with partner on predecessor chunk inside lead: reason=%q err=%v, want empty", reason, err)
+	}
+
+	// From the slow helper's own side (with active parent on host inside the lead): not unhelped.
 	hw := &Worker{ID: "partner", Pool: r.pool, Segments: r.segments, Cores: 4}
 	helperClaimed := claimed{ID: helper, Hash: spec.Hash(), Spec: spec, Helper: true, Start: 4}
-	if reason, err := hw.askForHelp(t.Context(), helperClaimed, true, 4, layout); err != nil || reason != "no_room" {
-		t.Fatalf("slow helper seeing only its parent: reason=%q err=%v, want no_room", reason, err)
+	if reason, err := hw.askForHelp(t.Context(), helperClaimed, true, 4, layout); err != nil || reason != "" {
+		t.Fatalf("slow helper seeing active parent in lead: reason=%q err=%v, want empty", reason, err)
+	}
+
+	// Viewer sought ahead to segment 12 while partner is still behind at next=6: still no_room.
+	r.exec(t, "UPDATE transcode_viewers SET segment = 12 WHERE spec_hash = $1", spec.Hash())
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 12, next_segment = 12 WHERE id = $1", parent)
+	if reason, err := w.askForHelp(t.Context(), claimed{ID: parent, Hash: spec.Hash(), Spec: spec, Start: 12}, true, 12, layout); err != nil || reason != "no_room" {
+		t.Fatalf("with partner behind viewer at seg 12: reason=%q err=%v, want no_room", reason, err)
+	}
+
+	// Partner lease expired while another non-helper job occupies partner: still no_room.
+	r.exec(t, "UPDATE transcode_viewers SET segment = 0 WHERE spec_hash = $1", spec.Hash())
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = 0, next_segment = 0 WHERE id = $1", parent)
+	r.exec(t, "UPDATE transcode_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1", helper)
+	blocker = r.addJob(t, r.costSpec(t, "hdr4k"), "running", "partner", false, 0)
+	if reason, err := w.askForHelp(t.Context(), host, true, 0, layout); err != nil || reason != "no_room" {
+		t.Fatalf("with expired partner lease: reason=%q err=%v, want no_room", reason, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", blocker)
+}
+
+// A shared pair claims its viewer job with sharedPair=true, eagerly queues the
+// first helper on the partner before chunk 0 finishes (even with HelpBelow set
+// far below real time so speed-based askForHelp never triggers), and
+// immediately queues the next chunk upon finishing a chunk.
+func TestSharedPairEagerHelperAndImmediateHandoff(t *testing.T) {
+	slow(t)
+	r := newRig(t, nil)
+	spec := r.costSpec(t, "hdr4k")
+	// HelpBelow=0.01 disables speed-based askForHelp, so both the first helper
+	// and the post-chunk helper can only come from eager start and handoff.
+	const pairCores = 3.06
+	var wa, wb *Worker
+	opts := func(into **Worker) func(*Worker) {
+		return func(w *Worker) {
+			*into = w
+			w.Cores = pairCores
+			w.ChunkSegments = 4
+			w.Lead = 60 * time.Second
+			w.Heartbeat = 30 * time.Second
+			w.Lease = 90 * time.Second
+			w.HelpBelow = 0.01
+		}
+	}
+	r.worker(t, opts(&wa))
+	r.worker(t, opts(&wb))
+	j := r.jobs(t)
+	psid := psid(0)
+	if err := j.Watch(t.Context(), r.viewer(psid), spec.Hash(), 0); err != nil {
+		t.Fatal(err)
+	}
+	jobID, _, err := j.ensure(t.Context(), spec, spec.Hash(), psid, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var firstHelper int64
+	within(t, time.Now().Add(30*time.Second), "eager first helper running on partner", func() bool {
+		for _, h := range r.helpersOf(t, spec.Hash()) {
+			if h.State == "running" && h.Start == 4 {
+				firstHelper = h.ID
+				return true
+			}
+		}
+		return false
+	})
+
+	// Once chunk 0 finishes (done), the next free chunk ahead (start >= 8, since
+	// the partner may already have continued into chunk 2) must be queued and
+	// running via chunk-finish handoff.
+	within(t, time.Now().Add(60*time.Second), "next chunk running after chunk 0 handoff", func() bool {
+		primaryDone := r.state(t, jobID) == "done"
+		for _, h := range r.helpersOf(t, spec.Hash()) {
+			if primaryDone && h.ID != firstHelper && h.Start >= 8 && (h.State == "running" || h.State == "done") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Verify no false no_room warnings were counted on either worker.
+	for _, w := range []*Worker{wa, wb} {
+		for key, count := range w.unhelpedCounts() {
+			if key.reason == "no_room" && count > 0 {
+				t.Errorf("worker %s reported %d false no_room warnings", w.ID, count)
+			}
+		}
 	}
 }
 
