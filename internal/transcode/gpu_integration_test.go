@@ -21,6 +21,7 @@ import (
 	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest/storetest"
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
 
@@ -101,6 +102,7 @@ case " $* " in
     else
       echo go > %s
     fi
+    echo "Failed to initialise VAAPI connection: -1 (unknown libva error)." >&2
     exit 1
     ;;
 esac
@@ -435,5 +437,104 @@ func TestGPUProbeSamplesDecodeWithFFmpeg(t *testing.T) {
 				t.Fatalf("ffmpeg decode failed: %v: %s", err, out)
 			}
 		})
+	}
+}
+
+// A genuine GPU fault disables the profile in transcode_nodes only for the
+// bounded cooldown; once the cooldown elapses, refreshRow automatically
+// republishes the profile without restarting the worker.
+func TestRigGPUCooldownRecoversInWorkerRow(t *testing.T) {
+	r := newRig(t, nil)
+	const id = "gpu-cooldown"
+	r.addNode(t, id, 2, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = $1`, id)
+
+	var clockMu sync.Mutex
+	current := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return current
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		current = current.Add(d)
+		clockMu.Unlock()
+	}
+
+	const cooldown = 3 * time.Minute
+	gpu := &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true},
+		Cooldown: cooldown,
+		Now:      now,
+	}
+	w := &Worker{ID: id, Pool: r.pool, GPU: gpu}
+	look := &lookConn{w: w}
+	defer look.close()
+
+	rowProfiles := func() []string {
+		t.Helper()
+		var got []string
+		if err := r.pool.QueryRow(context.Background(), "SELECT gpu_decode_profiles FROM transcode_nodes WHERE id = $1", id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if !gpu.disable(DecodeH264) {
+		t.Fatal("genuine fault did not disable h264")
+	}
+	seen := time.Time{}
+	w.refreshRow(context.Background(), look, &seen)
+	if got := rowProfiles(); len(got) != 0 {
+		t.Fatalf("row during cooldown = %v, want empty", got)
+	}
+	advance(cooldown - time.Second)
+	w.refreshRow(context.Background(), look, &seen)
+	if got := rowProfiles(); len(got) != 0 {
+		t.Fatalf("row just before cooldown expired = %v, want empty", got)
+	}
+	advance(time.Second)
+	w.refreshRow(context.Background(), look, &seen)
+	if got := rowProfiles(); len(got) != 1 || got[0] != string(playback.DecodeH264) {
+		t.Fatalf("row after cooldown expired = %v, want [h264]", got)
+	}
+}
+
+// A store read failure during a GPU-decoded job must never disable the GPU
+// profile or trigger a spurious CPU retry on the failing read.
+func TestRigStoreReadFailureDoesNotDisableGPU(t *testing.T) {
+	r := newRig(t, nil)
+	highFilm(t, r)
+	mediaURI := "file://" + film(t)
+	var logged lockedBuffer
+	var gpu *GPUDecode
+	base, err := storetest.Open(mediaURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := &seekCutStore{Store: base}
+	cut.refuses.Store(1000)
+	r.worker(t, func(w *Worker) {
+		w.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		gpu = &GPUDecode{Device: "/dev/dri/renderD999", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+		w.GPU = gpu
+		w.Media = func(uri string) (store.Store, error) {
+			if uri == mediaURI {
+				return cut, nil
+			}
+			return storetest.Open(uri)
+		}
+	})
+	j := r.jobs(t)
+	_, fetchErr := r.fetch(t, j, psid(24), 0)
+	if fetchErr == nil {
+		t.Fatal("expected fetch to fail when store refuses every read")
+	}
+	if names := gpu.ProfileNames(); len(names) != 1 || names[0] != string(DecodeH264) {
+		t.Fatalf("store read failure disabled healthy GPU profile: %v", names)
+	}
+	if strings.Contains(logged.String(), "GPU decode failed; retrying this job on the CPU") {
+		t.Fatalf("store read failure triggered a CPU retry: %s", logged.String())
 	}
 }

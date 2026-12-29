@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 // gpuShim stands in for ffmpeg on PATH. It says which profiles decode and logs
@@ -170,16 +172,17 @@ func TestGPUFailureDisablesTheProfile(t *testing.T) {
 	}
 }
 
-func TestWorkerRetriesEveryGPUFailureOnCPU(t *testing.T) {
+func TestWorkerRetriesGenuineGPUFaultsOnCPU(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// Each failure kind gets a worker of its own: the first failure disables the
-	// profile, so a later one would not retry even if it should.
 	failures := map[string]error{
-		"ffmpeg exited":         ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"},
-		"a stall":               &stallFault{err: errors.New("no segment in 30s")},
-		"an early input end":    errEndedEarly,
-		"no segment was made":   errors.New("ffmpeg ended without a segment"),
-		"any other job failure": errors.New("the film changed"),
+		"vaapi init":          ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1 (unknown libva error)."},
+		"libva error":         ffmpegExit{err: errors.New("exit status 1"), said: "libva error: /usr/lib/dri/iHD_drv_video.so init failed"},
+		"hwaccel setup":       ffmpegExit{err: errors.New("exit status 1"), said: "Failed setup for format vaapi: hwaccel initialisation returned error."},
+		"hwdownload failure":  ffmpegExit{err: errors.New("exit status 1"), said: "Impossible to convert between the formats supported by the filter 'Parsed_hwdownload_0'"},
+		"render node missing": ffmpegExit{err: errors.New("exit status 1"), said: "/dev/dri/renderD128: No such file or directory"},
+		"device decode error": ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"},
+		"surface creation":    ffmpegExit{err: errors.New("exit status 1"), said: "vaCreateSurfaces failed: -1"},
+		"a GPU stall":         &stallFault{err: errors.New("no segment in 30s")},
 	}
 	for name, failed := range failures {
 		t.Run(name, func(t *testing.T) {
@@ -190,18 +193,281 @@ func TestWorkerRetriesEveryGPUFailureOnCPU(t *testing.T) {
 			}
 			job := claimed{ID: 7, Spec: playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Height: 1080}}
 			if !w.retryCPU(context.Background(), job, decode, failed, quiet) {
-				t.Fatal("a failed GPU job was not retried on the CPU")
+				t.Fatal("a genuine GPU failure was not retried on the CPU")
 			}
-			// The retry's decode is the CPU path, and so is every later job's.
 			next := w.GPU.decodeFor(DecodeH264)
 			if next.on() {
-				t.Fatalf("the retry would decode on the GPU again: %+v", next)
+				t.Fatalf("the profile stayed enabled during cooldown: %+v", next)
 			}
 			if w.retryCPU(context.Background(), job, next, failed, quiet) {
 				t.Fatal("a second failure on the CPU retry retried again")
 			}
 		})
 	}
+}
+
+func TestWorkerDoesNotDisableGPUForNonGPUFailures(t *testing.T) {
+	// A fake exit error matching invalidData (183) without running a subprocess.
+	invalidDataExit := exec.Command("sh", "-c", "exit 183").Run()
+	if exitStatus(invalidDataExit) != invalidData {
+		t.Fatalf("setup exit status = %d, want %d", exitStatus(invalidDataExit), invalidData)
+	}
+	failures := map[string]error{
+		"store timeout":             fromStore("films", store.ErrTimeout),
+		"store unreachable":         store.ErrUnreachable,
+		"store refused":             store.ErrRefused,
+		"store interrupted":         store.ErrInterrupted,
+		"store changed":             store.ErrChanged,
+		"store failed":              store.ErrFailed,
+		"store not found":           store.ErrNotFound,
+		"store bad key":             store.ErrBadKey,
+		"upload error":              &uploadError{err: store.ErrFailed},
+		"store error naming vaapi":  fromStore("films", fmt.Errorf("%w: vaapi mentioned", store.ErrTimeout)),
+		"pool error":                &poolError{err: errors.New("connection lost")},
+		"an early input end":        errEndedEarly,
+		"wrong keyframe index":      errWrongIndex,
+		"io EOF":                    io.EOF,
+		"unexpected EOF":            io.ErrUnexpectedEOF,
+		"files own error":           &filesOwnError{err: errors.New("corrupt input")},
+		"invalid data exit status":  ffmpegExit{err: invalidDataExit, said: "vaapi mentioned"},
+		"disallowed format":         ffmpegExit{err: errors.New("exit status 1"), said: notAFilm},
+		"corrupt input stderr":      ffmpegExit{err: errors.New("exit status 1"), said: "Invalid data found when processing input"},
+		"HTTP error stderr":         ffmpegExit{err: errors.New("exit status 1"), said: "Server returned 500 Internal Server Error"},
+		"EOF stderr":                ffmpegExit{err: errors.New("exit status 1"), said: "End of file"},
+		"empty stderr":              ffmpegExit{err: errors.New("exit status 1"), said: ""},
+		"no segment was made":       errors.New("ffmpeg ended without a segment"),
+		"other non-GPU failure":     errors.New("the film changed"),
+		"worker scratch fault":      &workerFault{err: errors.New("scratch disk full")},
+		"missing ffmpeg binary":     &exec.Error{Name: "ffmpeg", Err: exec.ErrNotFound},
+		"context canceled":          context.Canceled,
+		"context deadline exceeded": context.DeadlineExceeded,
+		"interrupted":               errInterrupted,
+		"draining":                  errDraining,
+		"helper left":               errHelperLeft,
+		"lock lost":                 errLockLost,
+		"waiting for postgres":      errWaiting,
+		"no viewer":                 errNoViewer,
+	}
+	for name, failed := range failures {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			spec := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080}
+			gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+			w := &Worker{
+				GPU:  gpu,
+				live: map[int64]liveJob{7: {cost: spec.GPUCost(DecodeH264)}},
+			}
+			decode := gpu.decodeFor(DecodeH264)
+			job := claimed{ID: 7, Spec: spec}
+			if w.retryCPU(context.Background(), job, decode, failed, log) {
+				t.Fatalf("non-GPU failure %v triggered a CPU retry", failed)
+			}
+			if !gpu.decodeFor(DecodeH264).on() {
+				t.Fatalf("non-GPU failure %v disabled the GPU profile", failed)
+			}
+			if got := w.live[7].cost; got != spec.GPUCost(DecodeH264) {
+				t.Fatalf("non-GPU failure changed live cost to %v, want GPU cost %v", got, spec.GPUCost(DecodeH264))
+			}
+			if logged.Len() != 0 {
+				t.Fatalf("non-GPU failure logged unexpected warning: %s", logged.String())
+			}
+		})
+	}
+}
+
+// A genuine GPU fault disables the profile only for a bounded cooldown, then
+// automatically recovers across decodeFor, ProfileNames, liveGPUProfiles,
+// publishGPUProfiles, and live cost tracking without restarting the worker.
+func TestGPUCooldownAndAutomaticRecovery(t *testing.T) {
+	var clockMu sync.Mutex
+	current := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return current
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		current = current.Add(d)
+		clockMu.Unlock()
+	}
+
+	const cooldown = 2 * time.Minute
+	gpu := &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Cooldown: cooldown,
+		Now:      now,
+	}
+	w := &Worker{ID: "gpu-worker", GPU: gpu}
+	spec := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, GPUDecode: DecodeH264}
+	gpuFault := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1"}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	job1 := claimed{ID: 1, Spec: spec}
+	w.track(job1)
+	if !w.retryCPU(context.Background(), job1, gpu.decodeFor(DecodeH264), gpuFault, quiet) {
+		t.Fatal("first genuine GPU fault did not retry on CPU")
+	}
+	// Disabled during cooldown, while other profiles stay usable.
+	if got := gpu.ProfileNames(); !slices.Equal(got, []string{"hevc10"}) {
+		t.Fatalf("profiles during cooldown = %v, want [hevc10]", got)
+	}
+	if d := gpu.decodeFor(DecodeH264); d.on() {
+		t.Fatalf("h264 remained usable during cooldown: %+v", d)
+	}
+	nodes := []capNode{gpuPriceNode("gpu-worker", 2, DecodeH264, DecodeHEVC10)}
+	w.liveGPUProfiles(nodes)
+	if !slices.Equal(nodes[0].GPU, []string{"hevc10"}) {
+		t.Fatalf("liveGPUProfiles during cooldown = %v, want [hevc10]", nodes[0].GPU)
+	}
+	row := &gpuRowExec{}
+	if err := w.publishGPUProfiles(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := row.args[1].([]string); !slices.Equal(got, []string{"hevc10"}) {
+		t.Fatalf("published profiles during cooldown = %v, want [hevc10]", got)
+	}
+	// New job tracked during cooldown gets CPU cost.
+	job2 := claimed{ID: 2, Spec: spec}
+	w.track(job2)
+	if got := w.live[job2.ID].cost; got != spec.Cost() {
+		t.Fatalf("job tracked during cooldown cost = %v, want CPU cost %v", got, spec.Cost())
+	}
+
+	// Just before cooldown expires: still disabled.
+	advance(cooldown - time.Second)
+	if d := gpu.decodeFor(DecodeH264); d.on() {
+		t.Fatalf("h264 recovered before cooldown elapsed: %+v", d)
+	}
+
+	// At cooldown expiration: automatically recovered.
+	advance(time.Second)
+	if d := gpu.decodeFor(DecodeH264); !d.on() || d.profile != DecodeH264 {
+		t.Fatalf("h264 did not recover after cooldown: %+v", d)
+	}
+	if got := gpu.ProfileNames(); !slices.Equal(got, []string{"h264", "hevc10"}) {
+		t.Fatalf("profiles after recovery = %v, want [h264 hevc10]", got)
+	}
+	w.liveGPUProfiles(nodes)
+	if !slices.Equal(nodes[0].GPU, []string{"h264", "hevc10"}) {
+		t.Fatalf("liveGPUProfiles after recovery = %v, want [h264 hevc10]", nodes[0].GPU)
+	}
+	if err := w.publishGPUProfiles(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := row.args[1].([]string); !slices.Equal(got, []string{"h264", "hevc10"}) {
+		t.Fatalf("published profiles after recovery = %v, want [h264 hevc10]", got)
+	}
+	// New job tracked after recovery gets GPU cost again.
+	job3 := claimed{ID: 3, Spec: spec}
+	w.track(job3)
+	if got := w.live[job3.ID].cost; got != spec.GPUCost(DecodeH264) {
+		t.Fatalf("job tracked after recovery cost = %v, want GPU cost %v", got, spec.GPUCost(DecodeH264))
+	}
+
+	// A repeated genuine GPU fault after recovery cools it down again and recovers again.
+	if !gpu.disable(DecodeH264) {
+		t.Fatal("a repeated fault after recovery did not disable h264 again")
+	}
+	if d := gpu.decodeFor(DecodeH264); d.on() {
+		t.Fatalf("h264 stayed enabled after repeated fault: %+v", d)
+	}
+	advance(cooldown)
+	if d := gpu.decodeFor(DecodeH264); !d.on() {
+		t.Fatalf("h264 did not recover after second cooldown: %+v", d)
+	}
+}
+
+func TestGPUDiscoveryDistinguishesMissingDeviceAndPermissionDenied(t *testing.T) {
+	t.Run("missing directory", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		missing := filepath.Join(t.TempDir(), "no-dri")
+		got := DiscoverGPU(context.Background(), GPUProbe{Dir: missing, Log: log})
+		if got.Device != "" {
+			t.Fatalf("expected no device, got %+v", got)
+		}
+		out := buf.String()
+		if !strings.Contains(out, "no GPU render device directory found") {
+			t.Fatalf("expected missing-directory message, got: %s", out)
+		}
+		if strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("missing directory misreported as permission denied: %s", out)
+		}
+	})
+
+	t.Run("directory with no render nodes", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		dir, callLog := stubGPU(t, nil)
+		got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Log: log})
+		if got.Device != "" {
+			t.Fatalf("expected no device, got %+v", got)
+		}
+		if calls := gpuCalls(t, callLog); len(calls) != 0 {
+			t.Fatalf("expected 0 ffmpeg calls, got %d", len(calls))
+		}
+		out := buf.String()
+		if !strings.Contains(out, "no GPU render device found") {
+			t.Fatalf("expected missing-device message, got: %s", out)
+		}
+		if strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("missing render node misreported as permission denied: %s", out)
+		}
+	})
+
+	for name, permErr := range map[string]error{"EACCES": syscall.EACCES, "EPERM": syscall.EPERM} {
+		t.Run("permission denied "+name, func(t *testing.T) {
+			var buf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+			dir, callLog := stubGPU(t, []string{"renderD128"})
+			got := DiscoverGPU(context.Background(), GPUProbe{
+				Dir:  dir,
+				Log:  log,
+				Open: func(string) error { return permErr },
+			})
+			if got.Device != "" {
+				t.Fatalf("expected no device, got %+v", got)
+			}
+			if calls := gpuCalls(t, callLog); len(calls) != 0 {
+				t.Fatalf("expected 0 ffmpeg calls when open is denied, got %d", len(calls))
+			}
+			out := buf.String()
+			if !strings.Contains(strings.ToLower(out), "permission denied") {
+				t.Fatalf("expected permission-denied diagnostic, got: %s", out)
+			}
+			if !strings.Contains(out, "device/render group permissions") {
+				t.Fatalf("expected actionable permissions hint, got: %s", out)
+			}
+		})
+	}
+
+	t.Run("permission denied on first node falls through to second", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		dir, callLog := stubGPU(t, []string{"renderD128", "renderD129"})
+		setGPUConfig(t, callLog, map[string]string{"GPU_SHIM_H264_OK": "1"})
+		deniedNode := filepath.Join(dir, "renderD128")
+		got := DiscoverGPU(context.Background(), GPUProbe{
+			Dir: dir,
+			Log: log,
+			Open: func(path string) error {
+				if path == deniedNode {
+					return syscall.EACCES
+				}
+				return nil
+			},
+		})
+		want := filepath.Join(dir, "renderD129")
+		if got.Device != want || !slices.Equal(got.ProfileNames(), []string{"h264"}) {
+			t.Fatalf("got device %q profiles %v, want %q [h264]", got.Device, got.ProfileNames(), want)
+		}
+		if !strings.Contains(strings.ToLower(buf.String()), "permission denied") {
+			t.Fatalf("expected permission-denied warning for %s, got: %s", deniedNode, buf.String())
+		}
+	})
 }
 
 // Two concurrent jobs that both started with the same GPU decode profile must
@@ -244,7 +510,7 @@ func TestConcurrentGPUFailuresEachRetryOnCPU(t *testing.T) {
 			}
 			ready.Done()
 			<-release
-			results[i] = w.retryCPU(context.Background(), job, decode, ffmpegExit{err: errors.New("exit status 1"), said: "device error"}, log)
+			results[i] = w.retryCPU(context.Background(), job, decode, ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1"}, log)
 		}(i, tc.job)
 	}
 	ready.Wait()
@@ -276,7 +542,8 @@ func TestRetriedGPUJobIsPricedOnTheCPU(t *testing.T) {
 	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}},
 		live: map[int64]liveJob{7: {cost: spec.GPUCost(DecodeH264)}}}
 	job := claimed{ID: 7, Spec: spec}
-	if !w.retryCPU(context.Background(), job, w.GPU.decodeFor(DecodeH264), errors.New("GPU failed"), quiet) {
+	gpuFault := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1"}
+	if !w.retryCPU(context.Background(), job, w.GPU.decodeFor(DecodeH264), gpuFault, quiet) {
 		t.Fatal("the failed GPU job was not retried")
 	}
 	if got := w.live[7].cost; got != spec.Cost() {
@@ -314,7 +581,8 @@ func TestLiveCostUpdatesWhenProfileDisabledBeforeEncode(t *testing.T) {
 	if got := pw.live[prepJob.ID].cost; got != wantCap {
 		t.Fatalf("tracked prepare cost = %v, want capped %v", got, wantCap)
 	}
-	if !pw.retryCPU(context.Background(), prepJob, prepGPU.decodeFor(DecodeH264), errors.New("GPU failed"), quiet) {
+	gpuFault := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to initialise VAAPI connection: -1"}
+	if !pw.retryCPU(context.Background(), prepJob, prepGPU.decodeFor(DecodeH264), gpuFault, quiet) {
 		t.Fatal("failed GPU prepare job was not retried on CPU")
 	}
 	if got := pw.live[prepJob.ID].cost; got != wantCap {

@@ -1995,7 +1995,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if w.isDraining() {
 			return errDraining
 		}
-		if w.retryCPU(ctx, job, decode, err, log) {
+		if read.failure() == nil && w.retryCPU(ctx, job, decode, err, log) {
 			err = run(job.Start, gpuDecode{})
 		}
 	}
