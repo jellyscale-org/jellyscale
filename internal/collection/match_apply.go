@@ -446,7 +446,7 @@ func (service *MatchService) fetchShowEpisodes(callerCtx, workCtx context.Contex
 		if manual {
 			fingerprint = manualEpisodeFingerprint(showID, seriesID, ep.season, ep.episode)
 		} else {
-			fingerprint = queryFingerprint(kindEpisode, "", nil, autoShowName, autoShowYear, ep.season, ep.episode, autoTMDB, autoIMDb)
+			fingerprint = queryFingerprintForLanguage(kindEpisode, "", nil, autoShowName, autoShowYear, ep.season, ep.episode, autoTMDB, autoIMDb, service.effectiveLanguage())
 		}
 		if ep.season == nil || ep.episode == nil {
 			out = append(out, fetchedEpisode{id: ep.id, fingerprint: fingerprint, noMatch: true})
@@ -466,6 +466,9 @@ func (service *MatchService) fetchShowEpisodes(callerCtx, workCtx context.Contex
 			return nil, service.handleApplyProviderError(callerCtx, workCtx, err)
 		}
 		if epResult.NoMatch {
+			if !manual {
+				fingerprint = unmatchedQueryFingerprint(kindEpisode, "", nil, autoShowName, autoShowYear, ep.season, ep.episode, autoTMDB, autoIMDb, service.effectiveLanguage())
+			}
 			out = append(out, fetchedEpisode{id: ep.id, fingerprint: fingerprint, noMatch: true})
 			continue
 		}
@@ -824,10 +827,11 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 		return TitleMatch{}, ErrMatchChanged
 	}
 
-	// Preserve the original file-derived name and year across repeated manual applies.
+	// Preserve the original file-derived name and year across both manual
+	// applies and auto-localized titles.
 	localName := current.title.name
 	localYear := current.title.year
-	if current.chosenByHand && current.localName != nil {
+	if current.localName != nil {
 		localName = *current.localName
 		localYear = current.localYear
 	}
@@ -958,7 +962,8 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 			return TitleMatch{}, ErrMetadataProviderUnavailable
 		}
 
-		fingerprint = queryFingerprint(initial.title.kind, restoredName, restoredYear, "", nil, nil, nil, initial.title.tmdbID, initial.title.imdbID)
+		lang := service.effectiveLanguage()
+		fingerprint = queryFingerprintForLanguage(initial.title.kind, restoredName, restoredYear, "", nil, nil, nil, initial.title.tmdbID, initial.title.imdbID, lang)
 		if isShow {
 			result, err = service.client.showFor(workCtx, restoredName, intValue(restoredYear), initial.title.tmdbID, initial.title.imdbID)
 		} else {
@@ -966,6 +971,9 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 		}
 		if err != nil {
 			return TitleMatch{}, service.handleProviderError(ctx, workCtx, err)
+		}
+		if result.NoMatch {
+			fingerprint = unmatchedQueryFingerprint(initial.title.kind, restoredName, restoredYear, "", nil, nil, nil, initial.title.tmdbID, initial.title.imdbID, lang)
 		}
 		if initial.title.tmdbID != "" || initial.title.imdbID != "" {
 			if !result.NoMatch && !result.Conflict {
@@ -993,7 +1001,7 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 				}
 			} else {
 				for _, ep := range allEpisodes {
-					epFP := queryFingerprint(kindEpisode, "", nil, restoredName, restoredYear, ep.season, ep.episode, initial.title.tmdbID, initial.title.imdbID)
+					epFP := unmatchedQueryFingerprint(kindEpisode, "", nil, restoredName, restoredYear, ep.season, ep.episode, initial.title.tmdbID, initial.title.imdbID, lang)
 					fetchedEpisodes = append(fetchedEpisodes, fetchedEpisode{id: ep.id, fingerprint: epFP, noMatch: true})
 				}
 			}

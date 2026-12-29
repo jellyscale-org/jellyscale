@@ -427,19 +427,19 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 		for name := range call.query {
 			switch call.path {
 			case "/3/search/movie":
-				if name != "query" && name != "primary_release_year" && name != "api_key" {
+				if name != "query" && name != "primary_release_year" && name != "language" && name != "api_key" {
 					t.Errorf("movie search sent %s: %v", name, call.query)
 				}
 			case "/3/search/tv":
-				if name != "query" && name != "first_air_date_year" && name != "api_key" {
+				if name != "query" && name != "first_air_date_year" && name != "language" && name != "api_key" {
 					t.Errorf("TV search sent %s: %v", name, call.query)
 				}
 			case "/3/movie/11", "/3/tv/22":
-				if name != "append_to_response" && name != "api_key" {
+				if name != "append_to_response" && name != "language" && name != "api_key" {
 					t.Errorf("details sent %s: %v", name, call.query)
 				}
 			case "/3/tv/22/season/1/episode/1":
-				if name != "api_key" {
+				if name != "language" && name != "api_key" {
 					t.Errorf("episode details sent %s: %v", name, call.query)
 				}
 			default:

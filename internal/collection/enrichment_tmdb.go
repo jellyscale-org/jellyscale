@@ -25,11 +25,12 @@ import (
 )
 
 const (
-	defaultAPIBase      = "https://api.themoviedb.org"
-	defaultImageBase    = "https://image.tmdb.org/t/p/w500"
-	defaultBackdropBase = "https://image.tmdb.org/t/p/w1280"
-	tmdbJSONLimit       = 2 << 20
-	tmdbImageLimit      = 10 << 20
+	defaultAPIBase          = "https://api.themoviedb.org"
+	defaultImageBase        = "https://image.tmdb.org/t/p/w500"
+	defaultBackdropBase     = "https://image.tmdb.org/t/p/w1280"
+	defaultMetadataLanguage = "en-US"
+	tmdbJSONLimit           = 2 << 20
+	tmdbImageLimit          = 10 << 20
 
 	maxDescriptionBytes = 2000
 	maxNameBytes        = 200
@@ -69,6 +70,7 @@ func isNotFound(err error) bool {
 
 type tmdbClient struct {
 	key           string
+	language      string
 	apiBase       string
 	imageBase     string
 	backdropBase  string
@@ -225,6 +227,9 @@ func (client *tmdbClient) getJSON(ctx context.Context, path string, query url.Va
 	values := url.Values{}
 	for name, given := range query {
 		values[name] = append([]string(nil), given...)
+	}
+	if client.language != "" && !values.Has("language") {
+		values.Set("language", client.language)
 	}
 	if !bearerToken(client.key) {
 		values.Set("api_key", client.key)
@@ -509,15 +514,12 @@ func normalizeTitle(name string) string {
 func matchIDs(results []searchResult, name string, year int, show, normalized bool) []int64 {
 	var ids []int64
 	for _, result := range results {
-		title, date := result.Title, result.ReleaseDate
-		if show {
-			title, date = result.Name, result.FirstAirDate
-		}
-		title = strings.TrimSpace(title)
+		title, original, date := resultFields(result, show)
 		if normalized {
 			title = normalizeTitle(title)
+			original = normalizeTitle(original)
 		}
-		if !strings.EqualFold(title, name) {
+		if !strings.EqualFold(title, name) && !strings.EqualFold(original, name) {
 			continue
 		}
 		if year != 0 && releaseYear(date) != year {
@@ -529,6 +531,113 @@ func matchIDs(results []searchResult, name string, year int, show, normalized bo
 		ids = append(ids, result.ID)
 	}
 	return ids
+}
+
+type alternativeTitlesAnswer struct {
+	Titles []struct {
+		Title string `json:"title"`
+	} `json:"titles"`
+	Results []struct {
+		Title string `json:"title"`
+	} `json:"results"`
+}
+
+type translationsAnswer struct {
+	Translations []struct {
+		Data struct {
+			Title string `json:"title"`
+			Name  string `json:"name"`
+		} `json:"data"`
+	} `json:"translations"`
+}
+
+// singleYearCandidate returns the lone positive ID matching year, or (0, false)
+// when year is unset or multiple distinct IDs share that year.
+func singleYearCandidate(results []searchResult, year int, show bool) (int64, bool) {
+	if year == 0 {
+		return 0, false
+	}
+	var ids []int64
+	for _, result := range results {
+		_, _, date := resultFields(result, show)
+		if releaseYear(date) != year || result.ID <= 0 || slices.Contains(ids, result.ID) {
+			continue
+		}
+		ids = append(ids, result.ID)
+	}
+	if len(ids) != 1 {
+		return 0, false
+	}
+	return ids[0], true
+}
+
+func titleMatchesAny(query string, candidates []string) bool {
+	query = strings.TrimSpace(query)
+	normalizedQuery := normalizeTitle(query)
+	if query == "" || normalizedQuery == "" {
+		return false
+	}
+	for _, raw := range candidates {
+		candidate := strings.TrimSpace(raw)
+		if candidate == "" {
+			continue
+		}
+		if strings.EqualFold(candidate, query) || strings.EqualFold(normalizeTitle(candidate), normalizedQuery) {
+			return true
+		}
+	}
+	return false
+}
+
+// confirmCandidateTitle confirms that an unambiguous single exact-year TMDB
+// candidate matches query via its alternative titles or localized translations.
+// This resolves third-language filenames when metadata.language differs from
+// both the filename language and original_title without relaxing ambiguity or
+// wrong-year refusals.
+func (client *tmdbClient) confirmCandidateTitle(ctx context.Context, id int64, query string, show bool) (bool, error) {
+	if normalizeTitle(strings.TrimSpace(query)) == "" {
+		return false, nil
+	}
+	base := "/3/movie/" + strconv.FormatInt(id, 10)
+	if show {
+		base = "/3/tv/" + strconv.FormatInt(id, 10)
+	}
+	var alt alternativeTitlesAnswer
+	err := client.getJSON(ctx, base+"/alternative_titles", nil, &alt)
+	if err != nil && !isNotFound(err) {
+		return false, err
+	}
+	if err == nil {
+		titles := make([]string, 0, len(alt.Titles)+len(alt.Results))
+		for _, entry := range alt.Titles {
+			titles = append(titles, entry.Title)
+		}
+		for _, entry := range alt.Results {
+			titles = append(titles, entry.Title)
+		}
+		if titleMatchesAny(query, titles) {
+			return true, nil
+		}
+	}
+	var trans translationsAnswer
+	err = client.getJSON(ctx, base+"/translations", nil, &trans)
+	if err != nil && !isNotFound(err) {
+		return false, err
+	}
+	if err == nil {
+		titles := make([]string, 0, len(trans.Translations))
+		for _, entry := range trans.Translations {
+			if show {
+				titles = append(titles, entry.Data.Name)
+			} else {
+				titles = append(titles, entry.Data.Title)
+			}
+		}
+		if titleMatchesAny(query, titles) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // uniqueMatch prefers one exact name and year; only when exact names match
@@ -851,7 +960,18 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	}
 	id, matched := uniqueMatch(answer.Results, name, year, false)
 	if !matched {
-		return providerResult{NoMatch: true}, nil
+		candidateID, single := singleYearCandidate(answer.Results, year, false)
+		if !single {
+			return providerResult{NoMatch: true}, nil
+		}
+		confirmed, err := client.confirmCandidateTitle(ctx, candidateID, name, false)
+		if err != nil {
+			return providerResult{}, err
+		}
+		if !confirmed {
+			return providerResult{NoMatch: true}, nil
+		}
+		id = candidateID
 	}
 	res, err := client.movieByID(ctx, id)
 	if err == nil && res.NoMatch {
@@ -917,7 +1037,18 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	}
 	id, matched := uniqueMatch(answer.Results, name, year, true)
 	if !matched {
-		return providerResult{NoMatch: true}, nil
+		candidateID, single := singleYearCandidate(answer.Results, year, true)
+		if !single {
+			return providerResult{NoMatch: true}, nil
+		}
+		confirmed, err := client.confirmCandidateTitle(ctx, candidateID, name, true)
+		if err != nil {
+			return providerResult{}, err
+		}
+		if !confirmed {
+			return providerResult{NoMatch: true}, nil
+		}
+		id = candidateID
 	}
 	res, err := client.showByID(ctx, id)
 	if err == nil && res.NoMatch {

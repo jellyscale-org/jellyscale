@@ -16,6 +16,10 @@ import (
 // scan.interval is not set in the configuration file.
 const DefaultScanInterval = 15 * time.Minute
 
+// DefaultMetadataLanguage is the BCP 47 language tag sent to TMDB when
+// metadata.language is not set in the configuration file.
+const DefaultMetadataLanguage = "en-US"
+
 // Config is what the file sets. Values have passed their shape checks.
 type Config struct {
 	Listen string
@@ -52,6 +56,18 @@ type Config struct {
 	ScanInterval time.Duration
 	// ScanIntervalOff is true when scan.interval is set to off.
 	ScanIntervalOff bool
+	// MetadataLanguage is the preferred BCP 47 language tag for TMDB metadata
+	// and titles, from metadata.language; empty uses DefaultMetadataLanguage.
+	MetadataLanguage string
+}
+
+// EffectiveMetadataLanguage returns the configured metadata language tag, or
+// DefaultMetadataLanguage when unset.
+func (cfg Config) EffectiveMetadataLanguage() string {
+	if cfg.MetadataLanguage != "" {
+		return cfg.MetadataLanguage
+	}
+	return DefaultMetadataLanguage
 }
 
 // EffectiveScanInterval returns the scheduled scan interval and whether
@@ -75,7 +91,33 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey, scanIntervalKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey, scanIntervalKey, metadataLanguageKey})
+}
+
+var metadataLanguageKey = key{name: "metadata.language", rule: "an ISO 639-1 language tag such as en-US or pt-BR", valid: validMetadataLanguage}
+
+func validMetadataLanguage(raw string) bool {
+	if len(raw) == 2 {
+		return isASCIIAlpha(raw[0]) && isASCIIAlpha(raw[1])
+	}
+	if len(raw) == 5 && raw[2] == '-' {
+		return isASCIIAlpha(raw[0]) && isASCIIAlpha(raw[1]) && isASCIIAlpha(raw[3]) && isASCIIAlpha(raw[4])
+	}
+	return false
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func canonicalMetadataLanguage(raw string) string {
+	if len(raw) == 2 {
+		return strings.ToLower(raw)
+	}
+	if len(raw) == 5 && raw[2] == '-' {
+		return strings.ToLower(raw[:2]) + "-" + strings.ToUpper(raw[3:])
+	}
+	return ""
 }
 
 const (
@@ -267,5 +309,6 @@ func Read(path string) (Config, error) {
 		PeopleProfileLimit:   int(profileLimit),
 		ScanInterval:         scanInterval,
 		ScanIntervalOff:      scanIntervalOff,
+		MetadataLanguage:     canonicalMetadataLanguage(values[metadataLanguageKey.name]),
 	}, nil
 }

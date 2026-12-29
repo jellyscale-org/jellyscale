@@ -190,15 +190,15 @@ func TestMovieEnrichmentSendsOnlyNameAndYearAndExtractsBoundedFacts(t *testing.T
 	if search.query.Get("query") != "Quiet Coast" || search.query.Get("primary_release_year") != "1961" {
 		t.Errorf("search query = %v, want only the local name and year", search.query)
 	}
-	if len(search.query) != 3 || search.query.Get("api_key") != "v3-key-not-logged" {
-		t.Errorf("search query = %v, want query, primary_release_year and authentication only", search.query)
+	if len(search.query) != 4 || search.query.Get("api_key") != "v3-key-not-logged" || search.query.Get("language") != "en-US" {
+		t.Errorf("search query = %v, want query, primary_release_year, language and authentication only", search.query)
 	}
 	details := requests[1]
 	if details.path != "/3/movie/123" {
 		t.Errorf("details path = %q", details.path)
 	}
-	if details.query.Get("append_to_response") != "credits" || len(details.query) != 2 {
-		t.Errorf("details query = %v, want append_to_response and authentication only", details.query)
+	if details.query.Get("append_to_response") != "credits" || details.query.Get("language") != "en-US" || len(details.query) != 3 {
+		t.Errorf("details query = %v, want append_to_response, language and authentication only", details.query)
 	}
 }
 
@@ -278,14 +278,14 @@ func TestEpisodeEnrichmentUsesShowFactsAndValidExactMatches(t *testing.T) {
 		t.Fatalf("provider got %d requests, want 3: %+v", len(requests), requests)
 	}
 	tvSearch := requests[0]
-	if tvSearch.query.Get("first_air_date_year") != "2012" || tvSearch.query.Get("query") != "The Harbour" || len(tvSearch.query) != 3 {
+	if tvSearch.query.Get("first_air_date_year") != "2012" || tvSearch.query.Get("query") != "The Harbour" || tvSearch.query.Get("language") != "en-US" || len(tvSearch.query) != 4 {
 		t.Errorf("TV search query = %v", tvSearch.query)
 	}
-	if tvDetails := requests[1]; tvDetails.path != "/3/tv/55" || tvDetails.query.Get("append_to_response") != "aggregate_credits" || len(tvDetails.query) != 2 {
+	if tvDetails := requests[1]; tvDetails.path != "/3/tv/55" || tvDetails.query.Get("append_to_response") != "aggregate_credits" || tvDetails.query.Get("language") != "en-US" || len(tvDetails.query) != 3 {
 		t.Errorf("TV details request = %+v", tvDetails)
 	}
 	episodeRequest := requests[2]
-	if episodeRequest.path != "/3/tv/55/season/2/episode/4" || episodeRequest.query.Get("api_key") != "v3-key-not-logged" || len(episodeRequest.query) != 1 {
+	if episodeRequest.path != "/3/tv/55/season/2/episode/4" || episodeRequest.query.Get("api_key") != "v3-key-not-logged" || episodeRequest.query.Get("language") != "en-US" || len(episodeRequest.query) != 2 {
 		t.Errorf("episode request = %+v", episodeRequest)
 	}
 }
@@ -339,6 +339,10 @@ func TestMatchingRequiresOneExactNameAndYear(t *testing.T) {
 		t.Run(item.name, func(t *testing.T) {
 			var detailsCalls int
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if strings.HasSuffix(request.URL.Path, "/alternative_titles") || strings.HasSuffix(request.URL.Path, "/translations") {
+					io.WriteString(writer, "{}")
+					return
+				}
 				if strings.Contains(request.URL.Path, "/tv/") || strings.Contains(request.URL.Path, "/movie/") {
 					detailsCalls++
 					io.WriteString(writer, "{}")
@@ -485,6 +489,8 @@ func TestMatchingAcceptsOnlyUniquePunctuationDifference(t *testing.T) {
 					searchCalls++
 					searchQuery = request.URL.Query().Get("query")
 					io.WriteString(writer, item.answer)
+				case strings.HasSuffix(request.URL.Path, "/alternative_titles") || strings.HasSuffix(request.URL.Path, "/translations"):
+					io.WriteString(writer, "{}")
 				case strings.HasPrefix(request.URL.Path, "/3/movie/") || strings.HasPrefix(request.URL.Path, "/3/tv/"):
 					detailsCalls++
 					detailsPath = request.URL.Path
@@ -1425,5 +1431,375 @@ func TestQueryFingerprintTracksIDsAndKeepsEmptyIDHash(t *testing.T) {
 			t.Errorf("fingerprint collision between %s and %s: %s", prev, name, fp)
 		}
 		seen[fp] = name
+	}
+}
+
+func TestMatchingMatchesOriginalTitleAndOriginalName(t *testing.T) {
+	cases := []struct {
+		name   string
+		query  string
+		year   int
+		show   bool
+		answer string
+		wantID int64
+	}{
+		{
+			"film exact original title", "Cais da Lanterna", 2024, false,
+			`{"results":[{"id":41,"title":"Lantern Quay","original_title":"Cais da Lanterna","release_date":"2024-11-01"}]}`, 41,
+		},
+		{
+			"film case-insensitive original title", "cáis da lanterna", 2024, false,
+			`{"results":[{"id":42,"title":"Lantern Quay","original_title":"Cáis da Lanterna","release_date":"2024-05-12"}]}`, 42,
+		},
+		{
+			"film normalized punctuation original title", "Cais da Lanterna O Retorno", 2024, false,
+			`{"results":[{"id":43,"title":"Lantern Quay: The Return","original_title":"Cais da Lanterna: O Retorno","release_date":"2024-08-20"}]}`, 43,
+		},
+		{
+			"film original title wrong year refused", "Cais da Lanterna", 2024, false,
+			`{"results":[{"id":44,"title":"Lantern Quay","original_title":"Cais da Lanterna","release_date":"2023-11-01"}]}`, 0,
+		},
+		{
+			"film ambiguous across title and original title refused", "Cais da Lanterna", 2024, false,
+			`{"results":[{"id":45,"title":"Lantern Quay","original_title":"Cais da Lanterna","release_date":"2024-01-01"},{"id":46,"title":"Cais da Lanterna","original_title":"Cais da Lanterna","release_date":"2024-02-02"}]}`, 0,
+		},
+		{
+			"film exact original title beats punctuation variant", "Cais da Lanterna", 2024, false,
+			`{"results":[{"id":47,"title":"Lantern Quay","original_title":"Cais: da Lanterna","release_date":"2024-01-01"},{"id":48,"title":"Lantern Quay","original_title":"Cais da Lanterna","release_date":"2024-02-02"}]}`, 48,
+		},
+		{
+			"show exact original name", "Ponte de Cobre", 2022, true,
+			`{"results":[{"id":51,"name":"Copper Trestle","original_name":"Ponte de Cobre","first_air_date":"2022-03-10"}]}`, 51,
+		},
+		{
+			"show normalized original name", "Ponte de Cobre Parte 2", 2022, true,
+			`{"results":[{"id":52,"name":"Copper Trestle: Part 2","original_name":"Ponte de Cobre - Parte 2","first_air_date":"2022-09-01"}]}`, 52,
+		},
+		{
+			"show original name wrong year refused", "Ponte de Cobre", 2022, true,
+			`{"results":[{"id":53,"name":"Copper Trestle","original_name":"Ponte de Cobre","first_air_date":"2021-03-10"}]}`, 0,
+		},
+		{
+			"show same id matching both fields deduplicates", "Ponte de Cobre", 2022, true,
+			`{"results":[{"id":54,"name":"Ponte de Cobre","original_name":"Ponte de Cobre","first_air_date":"2022-03-10"}]}`, 54,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var detailsCalls int
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch {
+				case request.URL.Path == "/3/search/movie" || request.URL.Path == "/3/search/tv":
+					if got := request.URL.Query().Get("language"); got != "pt-BR" {
+						t.Errorf("search language = %q, want pt-BR", got)
+					}
+					io.WriteString(writer, tc.answer)
+				case strings.HasSuffix(request.URL.Path, "/alternative_titles") || strings.HasSuffix(request.URL.Path, "/translations"):
+					io.WriteString(writer, `{}`)
+				case strings.HasPrefix(request.URL.Path, "/3/movie/") || strings.HasPrefix(request.URL.Path, "/3/tv/"):
+					detailsCalls++
+					if got := request.URL.Query().Get("language"); got != "pt-BR" {
+						t.Errorf("details language = %q, want pt-BR", got)
+					}
+					io.WriteString(writer, `{}`)
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+			enricher := newEnricherForTest(server, "key")
+			enricher.client.language = "pt-BR"
+			var result providerResult
+			var err error
+			if tc.show {
+				result, err = enricher.client.show(context.Background(), tc.query, tc.year)
+			} else {
+				result, err = enricher.client.movie(context.Background(), tc.query, tc.year)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantID == 0 {
+				if !result.NoMatch || detailsCalls != 0 {
+					t.Errorf("result = %+v, detailsCalls = %d; want no-match with 0 detail calls", result, detailsCalls)
+				}
+				return
+			}
+			if result.NoMatch || result.ProviderID == nil || *result.ProviderID != tc.wantID {
+				t.Errorf("result = %+v, want provider id %d", result, tc.wantID)
+			}
+		})
+	}
+}
+
+func TestMatchingThirdLanguageUsesAlternativeTitlesAndTranslations(t *testing.T) {
+	cases := []struct {
+		name        string
+		query       string
+		year        int
+		show        bool
+		searchJSON  string
+		altJSON     string
+		transJSON   string
+		wantID      int64
+		wantNoProbe bool
+	}{
+		{
+			name:       "film third-language matches via translation",
+			query:      "Lantern Quay",
+			year:       2024,
+			searchJSON: `{"results":[{"id":61,"title":"Quai de la Lanterne","original_title":"Cais da Lanterna","release_date":"2024-05-01"}]}`,
+			altJSON:    `{"titles":[{"title":"Cais Velho"}]}`,
+			transJSON:  `{"translations":[{"data":{"title":"Lantern Quay"}}]}`,
+			wantID:     61,
+		},
+		{
+			name:       "film third-language matches via alternative title",
+			query:      "Lantern Quay: Harbor",
+			year:       2024,
+			searchJSON: `{"results":[{"id":62,"title":"Quai de la Lanterne","original_title":"Cais da Lanterna","release_date":"2024-05-01"}]}`,
+			altJSON:    `{"titles":[{"title":"Lantern Quay - Harbor"}]}`,
+			wantID:     62,
+		},
+		{
+			name:       "show third-language matches via translation",
+			query:      "Copper Trestle",
+			year:       2022,
+			show:       true,
+			searchJSON: `{"results":[{"id":63,"name":"Viaduc de Cuivre","original_name":"Ponte de Cobre","first_air_date":"2022-03-10"}]}`,
+			altJSON:    `{"results":[]}`,
+			transJSON:  `{"translations":[{"data":{"name":"Copper Trestle"}}]}`,
+			wantID:     63,
+		},
+		{
+			name:       "single candidate with unrelated title stays refused",
+			query:      "Unrelated Name",
+			year:       2024,
+			searchJSON: `{"results":[{"id":64,"title":"Quai de la Lanterne","original_title":"Cais da Lanterna","release_date":"2024-05-01"}]}`,
+			altJSON:    `{"titles":[{"title":"Other Title"}]}`,
+			transJSON:  `{"translations":[{"data":{"title":"Lantern Quay"}}]}`,
+			wantID:     0,
+		},
+		{
+			name:        "ambiguous same-year candidates do not probe alternative titles",
+			query:       "Lantern Quay",
+			year:        2024,
+			searchJSON:  `{"results":[{"id":65,"title":"First","release_date":"2024-01-01"},{"id":66,"title":"Second","release_date":"2024-02-02"}]}`,
+			altJSON:     `{"titles":[{"title":"Lantern Quay"}]}`,
+			wantID:      0,
+			wantNoProbe: true,
+		},
+		{
+			name:        "wrong year candidate does not probe alternative titles",
+			query:       "Lantern Quay",
+			year:        2024,
+			searchJSON:  `{"results":[{"id":67,"title":"Quai de la Lanterne","original_title":"Cais da Lanterna","release_date":"2023-05-01"}]}`,
+			transJSON:   `{"translations":[{"data":{"title":"Lantern Quay"}}]}`,
+			wantID:      0,
+			wantNoProbe: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var probed, detailsCalls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/3/search/movie" || r.URL.Path == "/3/search/tv":
+					io.WriteString(w, tc.searchJSON)
+				case strings.HasSuffix(r.URL.Path, "/alternative_titles"):
+					probed++
+					io.WriteString(w, tc.altJSON)
+				case strings.HasSuffix(r.URL.Path, "/translations"):
+					probed++
+					io.WriteString(w, tc.transJSON)
+				case strings.HasPrefix(r.URL.Path, "/3/movie/") || strings.HasPrefix(r.URL.Path, "/3/tv/"):
+					detailsCalls++
+					if got := r.URL.Query().Get("language"); got != "fr-FR" {
+						t.Errorf("details language = %q, want fr-FR", got)
+					}
+					io.WriteString(w, `{}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			enricher := newEnricherForTest(server, "key")
+			enricher.client.language = "fr-FR"
+			var res providerResult
+			var err error
+			if tc.show {
+				res, err = enricher.client.show(context.Background(), tc.query, tc.year)
+			} else {
+				res, err = enricher.client.movie(context.Background(), tc.query, tc.year)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantNoProbe && probed != 0 {
+				t.Errorf("unexpected alternative_titles/translations probes: %d", probed)
+			}
+			if tc.wantID == 0 {
+				if !res.NoMatch || detailsCalls != 0 {
+					t.Errorf("result = %+v detailsCalls=%d, want no-match", res, detailsCalls)
+				}
+				return
+			}
+			if res.NoMatch || res.ProviderID == nil || *res.ProviderID != tc.wantID || detailsCalls != 1 {
+				t.Errorf("result = %+v detailsCalls=%d, want id %d with 1 details call", res, detailsCalls, tc.wantID)
+			}
+		})
+	}
+}
+
+func TestDedicatedFilmFolderNaming(t *testing.T) {
+	cases := []struct {
+		name       string
+		key        string
+		alone      bool
+		readBefore []string
+		disc       bool
+		wantName   string
+		wantYear   int
+		wantLabel  string
+		wantTMDB   string
+		wantIMDb   string
+		conflict   int
+	}{
+		{
+			name:     "dedicated folder beats original-language release filename",
+			key:      "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.REPACK.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP.mkv",
+			alone:    true,
+			wantName: "Lantern Quay", wantYear: 2024,
+		},
+		{
+			name:     "dedicated folder preserves edition label from filename",
+			key:      "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.Extended.1080p.mkv",
+			alone:    true,
+			wantName: "Lantern Quay", wantYear: 2024, wantLabel: "Extended",
+		},
+		{
+			name:     "dedicated folder merges file and folder ids",
+			key:      "movies/Lantern Quay (2024) {tmdb-77}/Cais.da.Lanterna.2024.{imdb-tt0000077}.mkv",
+			alone:    true,
+			wantName: "Lantern Quay", wantYear: 2024, wantTMDB: "77", wantIMDb: "tt0000077",
+		},
+		{
+			name:     "dedicated folder detects conflicting tmdb ids",
+			key:      "movies/Lantern Quay (2024) {tmdb-77}/Cais.da.Lanterna.2024.{tmdb-88}.mkv",
+			alone:    true,
+			wantName: "Lantern Quay", wantYear: 2024, conflict: 2,
+		},
+		{
+			name:     "multi-film folder keeps filename title",
+			key:      "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.1080p.mkv",
+			alone:    false,
+			wantName: "Cais da Lanterna", wantYear: 2024,
+		},
+		{
+			name:       "folder that already named file keeps naming it when another is added",
+			key:        "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.1080p.mkv",
+			alone:      false,
+			readBefore: []string{nameKey(kindFilm, "Lantern Quay", 2024, "")},
+			wantName:   "Lantern Quay", wantYear: 2024,
+		},
+		{
+			name:     "mismatched file year keeps filename title",
+			key:      "movies/Lantern Quay (2024)/Cais.da.Lanterna.2021.1080p.mkv",
+			alone:    true,
+			wantName: "Cais da Lanterna", wantYear: 2021,
+		},
+		{
+			name:     "flat folder without year keeps filename title",
+			key:      "movies/Cais.da.Lanterna.2024.1080p.mkv",
+			alone:    true,
+			wantName: "Cais da Lanterna", wantYear: 2024,
+		},
+		{
+			name:     "disc folder keeps disc name",
+			key:      "movies/Lantern Quay (2024)",
+			alone:    true,
+			disc:     true,
+			wantName: "Lantern Quay", wantYear: 2024,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reason := readVideo(video{Key: tc.key, Disc: tc.disc}, tc.alone, tc.readBefore)
+			if reason != "" {
+				t.Fatalf("readVideo(%q) unexpected reason %q", tc.key, reason)
+			}
+			if got.Name != tc.wantName || got.Year != tc.wantYear || got.Label != tc.wantLabel ||
+				got.TMDB != tc.wantTMDB || got.IMDb != tc.wantIMDb || len(got.ConflictTMDB) != tc.conflict {
+				t.Errorf("readVideo(%q) = %+v, want name=%q year=%d label=%q tmdb=%q imdb=%q conflict=%d",
+					tc.key, got, tc.wantName, tc.wantYear, tc.wantLabel, tc.wantTMDB, tc.wantIMDb, tc.conflict)
+			}
+		})
+	}
+}
+
+func TestIsDedicatedFilmFolder(t *testing.T) {
+	cases := []struct {
+		name   string
+		folder string
+		files  []video
+		want   bool
+	}{
+		{"single video", "movies/Lantern Quay (2024)", []video{{Key: "movies/Lantern Quay (2024)/a.mkv"}}, true},
+		{"two versions same name and folder year", "movies/Lantern Quay (2024)", []video{
+			{Key: "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.1080p.mkv"},
+			{Key: "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.2160p.mkv"},
+		}, true},
+		{"two distinct films", "movies/Lantern Quay (2024)", []video{
+			{Key: "movies/Lantern Quay (2024)/Film Alpha (2024).mkv"},
+			{Key: "movies/Lantern Quay (2024)/Film Beta (2024).mkv"},
+		}, false},
+		{"yearless multi-file folder", "movies/Lantern Quay (2024)", []video{
+			{Key: "movies/Lantern Quay (2024)/movie.mkv"},
+			{Key: "movies/Lantern Quay (2024)/movie2.mkv"},
+		}, false},
+		{"mismatched year", "movies/Lantern Quay (2024)", []video{
+			{Key: "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.1080p.mkv"},
+			{Key: "movies/Lantern Quay (2024)/Cais.da.Lanterna.2023.2160p.mkv"},
+		}, false},
+		{"root folder", "", []video{
+			{Key: "Cais.da.Lanterna.2024.1080p.mkv"},
+			{Key: "Cais.da.Lanterna.2024.2160p.mkv"},
+		}, false},
+		{"episode files rejected", "shows/Copper Trestle (2022)", []video{
+			{Key: "shows/Copper Trestle (2022)/Copper Trestle S01E01.mkv"},
+			{Key: "shows/Copper Trestle (2022)/Copper Trestle S01E02.mkv"},
+		}, false},
+		{"disc rejected in multi-entry folder", "movies/Lantern Quay (2024)", []video{
+			{Key: "movies/Lantern Quay (2024)/Cais.da.Lanterna.2024.1080p.mkv"},
+			{Key: "movies/Lantern Quay (2024)/Cais da Lanterna (2024)", Disc: true},
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDedicatedFilmFolder(tc.folder, tc.files); got != tc.want {
+				t.Errorf("isDedicatedFilmFolder(%q, %v) = %v, want %v", tc.folder, tc.files, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLanguageAndUnmatchedFingerprints(t *testing.T) {
+	year := 2024
+	legacy := queryFingerprint(kindFilm, "Cais da Lanterna", &year, "", nil, nil, nil, "", "")
+	defaultMatched := queryFingerprintForLanguage(kindFilm, "Cais da Lanterna", &year, "", nil, nil, nil, "", "", "en-US")
+	if defaultMatched != legacy {
+		t.Errorf("default matched fingerprint changed: got %s, want %s", defaultMatched, legacy)
+	}
+	ptMatched := queryFingerprintForLanguage(kindFilm, "Cais da Lanterna", &year, "", nil, nil, nil, "", "", "pt-BR")
+	if ptMatched == defaultMatched {
+		t.Errorf("non-default language matched fingerprint collided with default")
+	}
+	defaultUnmatched := unmatchedQueryFingerprint(kindFilm, "Cais da Lanterna", &year, "", nil, nil, nil, "", "", "en-US")
+	if defaultUnmatched == legacy {
+		t.Errorf("unmatched fingerprint must differ from legacy hash so upgrade re-checks unmatched rows")
+	}
+	ptUnmatched := unmatchedQueryFingerprint(kindFilm, "Cais da Lanterna", &year, "", nil, nil, nil, "", "", "pt-BR")
+	if ptUnmatched == defaultUnmatched || ptUnmatched == ptMatched {
+		t.Errorf("unmatched fingerprint for pt-BR collided with default or matched hash")
 	}
 }

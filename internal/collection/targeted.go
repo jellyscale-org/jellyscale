@@ -1134,7 +1134,7 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 	}
 
 	for _, t := range known.ordered {
-		if t.stored != nil {
+		if t.stored != nil && !t.displayDirty {
 			continue
 		}
 		if err := writeTitle(ctx, tx, t); err != nil {
@@ -1142,6 +1142,7 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 		}
 		stored := t.titleData
 		t.stored = &stored
+		t.displayDirty = false
 		wrote = true
 	}
 
@@ -1694,8 +1695,8 @@ func loadTargetedCatalogue(ctx context.Context, tx pgx.Tx, known *catalogue, loc
 			COALESCE(i.picture_location, ''), COALESCE(i.picture_key, ''), COALESCE(i.picture_version, ''),
 			COALESCE(i.wide_location, ''), COALESCE(i.wide_key, ''), COALESCE(i.wide_version, ''), COALESCE(i.wide_width, 0), COALESCE(i.wide_height, 0),
 			COALESCE(i.wide_lettering, false),
-			COALESCE(e.chosen_by_hand, false), COALESCE(e.local_name, i.name), COALESCE(e.local_year, 0),
-			COALESCE(e.manual_name, i.name), COALESCE(e.manual_year, 0)
+			COALESCE(e.chosen_by_hand, false), e.local_name IS NOT NULL, COALESCE(e.local_name, i.name), COALESCE(e.local_year, 0),
+			COALESCE(e.manual_name, i.name), COALESCE(e.manual_year, 0), COALESCE(e.facts->>'title', '')
 		FROM items i
 		LEFT JOIN title_enrichment e ON e.item_id = i.id `
 
@@ -1705,14 +1706,14 @@ func loadTargetedCatalogue(ctx context.Context, tx pgx.Tx, known *catalogue, loc
 		var ids []string
 		var loaded title
 		var hiddenSince *time.Time
-		var chosenByHand bool
-		var localName, manualName string
+		var chosenByHand, hasLocalName bool
+		var localName, manualName, localizedTitle string
 		var localYear, manualYear int
 		_, err := pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.created, &loaded.Kind, &loaded.Parent, &loaded.Name, &loaded.Year,
 			&loaded.NameKey, &loaded.Label, &loaded.TMDB, &loaded.IMDb, &loaded.Season, &loaded.First, &loaded.Last,
 			&loaded.LinkedTo, &loaded.MergedInto, &loaded.Hidden, &hiddenSince, &loaded.PictureLocation, &loaded.PictureKey, &loaded.PictureVersion,
 			&loaded.Wide.Location, &loaded.Wide.Key, &loaded.Wide.Version, &loaded.Wide.Width, &loaded.Wide.Height, &loaded.Wide.Lettering,
-			&chosenByHand, &localName, &localYear, &manualName, &manualYear},
+			&chosenByHand, &hasLocalName, &localName, &localYear, &manualName, &manualYear, &localizedTitle},
 			func() error {
 				if loadedTitles[loaded.ID] {
 					hiddenSince = nil
@@ -1728,6 +1729,13 @@ func loadTargetedCatalogue(ctx context.Context, tx pgx.Tx, known *catalogue, loc
 					kept.displayDirty = kept.Name != manualName || kept.Year != manualYear
 					kept.manualName = manualName
 					kept.manualYear = manualYear
+					kept.Name = localName
+					kept.Year = localYear
+				} else if hasLocalName {
+					expected := strings.TrimSpace(localizedTitle)
+					if expected == "" || kept.Name != expected {
+						kept.displayDirty = true
+					}
 					kept.Name = localName
 					kept.Year = localYear
 				}

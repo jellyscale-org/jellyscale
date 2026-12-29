@@ -2,6 +2,7 @@ package collection
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,8 +50,8 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 			COALESCE(i.picture_location, ''), COALESCE(i.picture_key, ''), COALESCE(i.picture_version, ''),
 			COALESCE(i.wide_location, ''), COALESCE(i.wide_key, ''), COALESCE(i.wide_version, ''), COALESCE(i.wide_width, 0), COALESCE(i.wide_height, 0),
 			COALESCE(i.wide_lettering, false),
-			COALESCE(e.chosen_by_hand, false), COALESCE(e.local_name, i.name), COALESCE(e.local_year, 0),
-			COALESCE(e.manual_name, i.name), COALESCE(e.manual_year, 0)
+			COALESCE(e.chosen_by_hand, false), e.local_name IS NOT NULL, COALESCE(e.local_name, i.name), COALESCE(e.local_year, 0),
+			COALESCE(e.manual_name, i.name), COALESCE(e.manual_year, 0), COALESCE(e.facts->>'title', '')
 		FROM items i
 		LEFT JOIN title_enrichment e ON e.item_id = i.id
 		ORDER BY i.created`)
@@ -59,27 +60,35 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 	}
 	var loaded title
 	var hiddenSince *time.Time
-	var chosenByHand bool
-	var localName, manualName string
+	var chosenByHand, hasLocalName bool
+	var localName, manualName, localizedTitle string
 	var localYear, manualYear int
 	_, err = pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.created, &loaded.Kind, &loaded.Parent, &loaded.Name, &loaded.Year,
 		&loaded.NameKey, &loaded.Label, &loaded.TMDB, &loaded.IMDb, &loaded.Season, &loaded.First, &loaded.Last,
 		&loaded.LinkedTo, &loaded.MergedInto, &loaded.Hidden, &hiddenSince, &loaded.PictureLocation, &loaded.PictureKey, &loaded.PictureVersion,
 		&loaded.Wide.Location, &loaded.Wide.Key, &loaded.Wide.Version, &loaded.Wide.Width, &loaded.Wide.Height, &loaded.Wide.Lettering,
-		&chosenByHand, &localName, &localYear, &manualName, &manualYear},
+		&chosenByHand, &hasLocalName, &localName, &localYear, &manualName, &manualYear, &localizedTitle},
 		func() error {
 			kept := loaded
 			if kept.Hidden && hiddenSince != nil {
 				kept.hiddenSince = *hiddenSince
 			}
 			// Keep scan identity strictly file-derived while preserving the
-			// manually chosen display name and year on write (and self-healing
-			// items if an older scanner overwrote them during a rolling upgrade).
+			// manually chosen (or provider-localized) display name and year on
+			// write (and self-healing items if an older scanner overwrote them
+			// during a rolling upgrade).
 			if chosenByHand {
 				kept.chosenByHand = true
 				kept.displayDirty = kept.Name != manualName || kept.Year != manualYear
 				kept.manualName = manualName
 				kept.manualYear = manualYear
+				kept.Name = localName
+				kept.Year = localYear
+			} else if hasLocalName {
+				expected := strings.TrimSpace(localizedTitle)
+				if expected == "" || kept.Name != expected {
+					kept.displayDirty = true
+				}
 				kept.Name = localName
 				kept.Year = localYear
 			}

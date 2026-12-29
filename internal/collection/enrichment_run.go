@@ -45,6 +45,7 @@ type Enricher struct {
 	Made           store.Store
 	MadeLocation   string
 	Key            string
+	Language       string
 	Log            *slog.Logger
 	APIBase        string
 	ImageBase      string
@@ -110,8 +111,13 @@ func (enricher *Enricher) prepare() {
 			httpClient = &copied
 		}
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		language := strings.TrimSpace(enricher.Language)
+		if language == "" {
+			language = defaultMetadataLanguage
+		}
 		enricher.client = &tmdbClient{
 			key:          strings.TrimSpace(enricher.Key),
+			language:     language,
 			apiBase:      enricher.APIBase,
 			imageBase:    enricher.ImageBase,
 			backdropBase: enricher.BackdropBase,
@@ -124,6 +130,13 @@ func (enricher *Enricher) prepare() {
 			enricher.client.sharedReserve = enricher.sharedReserve
 		}
 	})
+}
+
+func (enricher *Enricher) effectiveLanguage() string {
+	if lang := strings.TrimSpace(enricher.Language); lang != "" {
+		return lang
+	}
+	return defaultMetadataLanguage
 }
 
 func (enricher *Enricher) now() time.Time { return enricher.Now() }
@@ -425,32 +438,34 @@ func reserveProviderSlot(ctx context.Context, pool *pgxpool.Pool, now time.Time,
 }
 
 type dueItem struct {
-	id, kind, name   string
-	year             *int
-	tmdbID, imdbID   string
-	showID, showName string
-	showYear         *int
-	showTMDB         string
-	showIMDb         string
-	showChosenByHand bool
-	showProviderID   *int64
-	season, episode  *int
-	queryFingerprint string
+	id, kind, name       string
+	year                 *int
+	tmdbID, imdbID       string
+	showID, showName     string
+	showYear             *int
+	showTMDB             string
+	showIMDb             string
+	showChosenByHand     bool
+	showProviderID       *int64
+	season, episode      *int
+	queryFingerprint     string
+	unmatchedFingerprint string
 }
+
+const localItemNameSQL = `CASE WHEN COALESCE(e.chosen_by_hand, false) THEN i.name ELSE COALESCE(e.local_name, i.name) END`
+const localItemYearSQL = `CASE WHEN COALESCE(e.chosen_by_hand, false) THEN i.year WHEN e.local_name IS NOT NULL THEN e.local_year ELSE i.year END`
+const localShowNameSQL = `CASE WHEN COALESCE(ge.chosen_by_hand, false) THEN g.name ELSE COALESCE(ge.local_name, g.name) END`
+const localShowYearSQL = `CASE WHEN COALESCE(ge.chosen_by_hand, false) THEN g.year WHEN ge.local_name IS NOT NULL THEN ge.local_year ELSE g.year END`
 
 const manualEpisodeFingerprintSQL = `encode(sha256(convert_to(
 	concat_ws(chr(31), 'manual-ep', g.id::text, COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id)::text,
 		COALESCE(i.season::text, ''), COALESCE(i.episode::text, '')),
 'UTF8')), 'hex')`
 
-const localFingerprintSQL = `CASE
-	WHEN i.kind = 'episode' AND COALESCE(ge.chosen_by_hand, false) AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) IS NOT NULL AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) > 0
-		THEN ` + manualEpisodeFingerprintSQL + `
-	ELSE encode(sha256(convert_to(
-		concat_ws(chr(31),
-			i.kind, i.name, COALESCE(i.year::text, ''),
-			CASE WHEN i.kind = 'episode' THEN COALESCE(g.name, '') ELSE '' END,
-			CASE WHEN i.kind = 'episode' THEN COALESCE(g.year::text, '') ELSE '' END,
+const localFingerprintPartsSQL = `concat_ws(chr(31),
+			i.kind, ` + localItemNameSQL + `, COALESCE((` + localItemYearSQL + `)::text, ''),
+			CASE WHEN i.kind = 'episode' THEN COALESCE(` + localShowNameSQL + `, '') ELSE '' END,
+			CASE WHEN i.kind = 'episode' THEN COALESCE((` + localShowYearSQL + `)::text, '') ELSE '' END,
 			CASE WHEN i.kind = 'episode' THEN COALESCE(i.season::text, '') ELSE '' END,
 			CASE WHEN i.kind = 'episode' THEN COALESCE(i.episode::text, '') ELSE '' END
 		) || CASE
@@ -459,7 +474,26 @@ const localFingerprintSQL = `CASE
 			WHEN i.kind <> 'episode' AND (COALESCE(i.tmdb_id, '') <> '' OR COALESCE(i.imdb_id, '') <> '')
 				THEN chr(31) || COALESCE(i.tmdb_id, '') || chr(31) || COALESCE(i.imdb_id, '')
 			ELSE ''
-		END,
+		END`
+
+// Matched titles keep the legacy empty-ID fingerprint when using the default
+// metadata language so upgrading does not re-fetch every already-matched title
+// at once. Switching metadata language invalidates matched titles cleanly, and
+// unmatched titles carry a matching-rule tag so previously unmatched rows
+// (e.g. before original_title matching) re-check once on upgrade without looping.
+const localFingerprintSQL = `CASE
+	WHEN i.kind = 'episode' AND COALESCE(ge.chosen_by_hand, false) AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) IS NOT NULL AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) > 0
+		THEN ` + manualEpisodeFingerprintSQL + `
+	ELSE encode(sha256(convert_to(
+		` + localFingerprintPartsSQL + ` || CASE WHEN $2 <> $3 THEN chr(31) || 'lang' || chr(31) || $2 ELSE '' END,
+	'UTF8')), 'hex')
+END`
+
+const unmatchedFingerprintSQL = `CASE
+	WHEN i.kind = 'episode' AND COALESCE(ge.chosen_by_hand, false) AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) IS NOT NULL AND COALESCE(NULLIF(ge.chosen_provider_id, 0), ge.provider_id) > 0
+		THEN ` + manualEpisodeFingerprintSQL + `
+	ELSE encode(sha256(convert_to(
+		` + localFingerprintPartsSQL + ` || chr(31) || 'v2' || chr(31) || $2,
 	'UTF8')), 'hex')
 END`
 
@@ -488,7 +522,7 @@ func intText(value *int) string {
 	return strconv.Itoa(*value)
 }
 
-func queryFingerprint(kind, name string, year *int, showName string, showYear *int, season, episode *int, tmdbID, imdbID string) string {
+func queryFingerprintBase(kind, name string, year *int, showName string, showYear *int, season, episode *int, tmdbID, imdbID string) []string {
 	if kind != kindEpisode {
 		showName, showYear, season, episode = "", nil, nil, nil
 	}
@@ -496,16 +530,45 @@ func queryFingerprint(kind, name string, year *int, showName string, showYear *i
 	if tmdbID != "" || imdbID != "" {
 		parts = append(parts, tmdbID, imdbID)
 	}
+	return parts
+}
+
+func hashFingerprintParts(parts []string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
 	return hex.EncodeToString(sum[:])
+}
+
+func queryFingerprint(kind, name string, year *int, showName string, showYear *int, season, episode *int, tmdbID, imdbID string) string {
+	return hashFingerprintParts(queryFingerprintBase(kind, name, year, showName, showYear, season, episode, tmdbID, imdbID))
+}
+
+func queryFingerprintForLanguage(kind, name string, year *int, showName string, showYear *int, season, episode *int, tmdbID, imdbID, language string) string {
+	parts := queryFingerprintBase(kind, name, year, showName, showYear, season, episode, tmdbID, imdbID)
+	if language != "" && language != defaultMetadataLanguage {
+		parts = append(parts, "lang", language)
+	}
+	return hashFingerprintParts(parts)
+}
+
+func unmatchedQueryFingerprint(kind, name string, year *int, showName string, showYear *int, season, episode *int, tmdbID, imdbID, language string) string {
+	parts := queryFingerprintBase(kind, name, year, showName, showYear, season, episode, tmdbID, imdbID)
+	if language == "" {
+		language = defaultMetadataLanguage
+	}
+	parts = append(parts, "v2", language)
+	return hashFingerprintParts(parts)
 }
 
 func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, bool, error) {
 	var item dueItem
 	err := enricher.Pool.QueryRow(ctx, `WITH candidates AS (
 			SELECT i.id, i.kind, i.name, i.year, i.created,
+				`+localItemNameSQL+` AS local_name,
+				`+localItemYearSQL+` AS local_year,
 				COALESCE(i.tmdb_id, '') AS tmdb_id, COALESCE(i.imdb_id, '') AS imdb_id,
 				COALESCE(g.id::text, '') AS show_id, COALESCE(g.name, '') AS show_name, g.year AS show_year,
+				COALESCE(`+localShowNameSQL+`, '') AS show_local_name,
+				`+localShowYearSQL+` AS show_local_year,
 				COALESCE(g.tmdb_id, '') AS show_tmdb_id, COALESCE(g.imdb_id, '') AS show_imdb_id,
 				COALESCE(ge.chosen_by_hand, false) AS show_chosen_by_hand,
 				ge.provider_id AS show_provider_id, ge.chosen_provider_id AS show_chosen_provider_id,
@@ -513,6 +576,7 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 				ge.facts AS show_facts, ge.clash_info AS show_clash_info,
 				i.season, i.episode,
 				`+localFingerprintSQL+` AS fingerprint,
+				`+unmatchedFingerprintSQL+` AS unmatched_fingerprint,
 				e.item_id IS NOT NULL AS tried,
 				COALESCE(e.chosen_by_hand, false) AS chosen_by_hand,
 				e.provider_id, e.chosen_provider_id, e.manual_name, e.manual_year,
@@ -531,14 +595,14 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 						AND g.id IS NOT NULL AND g.kind = 'show' AND g.hidden_since IS NULL AND g.merged_into IS NULL)
 				)
 		)
-		SELECT id::text, kind, name, year, tmdb_id, imdb_id, show_id, show_name, show_year, show_tmdb_id, show_imdb_id,
-			show_chosen_by_hand, COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id), season, episode, fingerprint
+		SELECT id::text, kind, local_name, local_year, tmdb_id, imdb_id, show_id, show_local_name, show_local_year, show_tmdb_id, show_imdb_id,
+			show_chosen_by_hand, COALESCE(NULLIF(show_chosen_provider_id, 0), show_provider_id), season, episode, fingerprint, unmatched_fingerprint
 		FROM candidates
 		WHERE NOT tried
 			OR (retry_at IS NOT NULL AND retry_at <= $1)
 			OR (retry_at IS NULL AND (
 				next_refresh_at IS NULL OR next_refresh_at <= $1
-				OR (NOT chosen_by_hand AND query_fingerprint IS DISTINCT FROM fingerprint)
+				OR (NOT chosen_by_hand AND query_fingerprint IS DISTINCT FROM (CASE WHEN provider_id IS NULL THEN unmatched_fingerprint ELSE fingerprint END))
 				OR (kind = 'film' AND chosen_by_hand AND COALESCE(NULLIF(chosen_provider_id, 0), provider_id) > 0
 					AND (provider_id IS DISTINCT FROM COALESCE(NULLIF(chosen_provider_id, 0), provider_id)
 						OR facts IS NULL
@@ -557,9 +621,9 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 			CASE WHEN tried AND retry_at IS NOT NULL THEN retry_at END ASC NULLS LAST,
 			CASE WHEN tried AND retry_at IS NOT NULL THEN failure_count END ASC NULLS LAST,
 			created, id
-		LIMIT 1`, now).Scan(&item.id, &item.kind, &item.name, &item.year, &item.tmdbID, &item.imdbID,
+		LIMIT 1`, now, enricher.effectiveLanguage(), defaultMetadataLanguage).Scan(&item.id, &item.kind, &item.name, &item.year, &item.tmdbID, &item.imdbID,
 		&item.showID, &item.showName, &item.showYear, &item.showTMDB, &item.showIMDb,
-		&item.showChosenByHand, &item.showProviderID, &item.season, &item.episode, &item.queryFingerprint)
+		&item.showChosenByHand, &item.showProviderID, &item.season, &item.episode, &item.queryFingerprint, &item.unmatchedFingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dueItem{}, false, nil
 	}
@@ -600,10 +664,14 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 						return enricher.handleFailure(ctx, item.id, picErr)
 					}
 					refreshed.Notice = result.Reason
-					return enricher.saveResult(ctx, item.id, refreshed, nil, item.queryFingerprint, fileIDInfo, guard)
+					return enricher.saveResult(ctx, item.id, refreshed, nil, item.queryFingerprint, fileIDInfo, guard, true)
 				}
 			}
-			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason, guard); err != nil {
+			noticeFP := item.unmatchedFingerprint
+			if exists && existing.ProviderID != nil {
+				noticeFP = item.queryFingerprint
+			}
+			if err := enricher.saveIDNotice(ctx, item.id, noticeFP, enricher.now(), result.Reason, guard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -613,7 +681,7 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			if result.Reason != "" {
 				enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, false)
 			}
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), result.Reason, fileIDInfo, guard); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, item.queryFingerprint, enricher.now(), result.Reason, fileIDInfo, guard, true); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -626,7 +694,7 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			}
 			return enricher.handleFailure(ctx, item.id, err)
 		}
-		return enricher.saveResult(ctx, item.id, result, nil, item.queryFingerprint, fileIDInfo, guard)
+		return enricher.saveResult(ctx, item.id, result, nil, item.queryFingerprint, fileIDInfo, guard, true)
 	case kindEpisode:
 		show, showGuard, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear), item.showTMDB, item.showIMDb)
 		if errors.Is(err, errMatchRevisionChanged) {
@@ -636,36 +704,42 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if item.season == nil || item.episode == nil {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), "", nil, showGuard); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, item.queryFingerprint, enricher.now(), "", nil, showGuard, false); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
 		if show.Conflict {
-			if err := enricher.saveIDNotice(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason, showGuard); err != nil {
+			noticeFP := item.queryFingerprint
+			if show.ProviderID == nil {
+				noticeFP = item.unmatchedFingerprint
+			}
+			if err := enricher.saveIDNotice(ctx, item.id, noticeFP, enricher.now(), show.Reason, showGuard); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
 		if show.ProviderID == nil {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.queryFingerprint, enricher.now(), show.Reason, nil, showGuard); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, item.queryFingerprint, enricher.now(), show.Reason, nil, showGuard, false); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
 		fingerprint := item.queryFingerprint
+		noMatchFingerprint := item.unmatchedFingerprint
 		if showGuard.expectChosen && *show.ProviderID > 0 {
 			fingerprint = manualEpisodeFingerprint(item.showID, *show.ProviderID, item.season, item.episode)
+			noMatchFingerprint = fingerprint
 		}
 		result, err := enricher.client.episode(ctx, *show.ProviderID, *item.season, *item.episode)
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if result.NoMatch {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, fingerprint, enricher.now(), "", nil, showGuard); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, noMatchFingerprint, fingerprint, enricher.now(), "", nil, showGuard, false); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -686,7 +760,7 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 				return enricher.handleFailure(ctx, item.id, imageErr)
 			}
 		}
-		return enricher.saveResult(ctx, item.id, result, still, fingerprint, nil, showGuard)
+		return enricher.saveResult(ctx, item.id, result, still, fingerprint, nil, showGuard, false)
 	}
 	return false, nil
 }
@@ -890,7 +964,9 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 	if year != 0 {
 		yearValue = &year
 	}
-	fingerprint := queryFingerprint(kindShow, name, yearValue, "", nil, nil, nil, tmdbID, imdbID)
+	lang := enricher.effectiveLanguage()
+	fingerprint := queryFingerprintForLanguage(kindShow, name, yearValue, "", nil, nil, nil, tmdbID, imdbID, lang)
+	unmatchedFingerprint := unmatchedQueryFingerprint(kindShow, name, yearValue, "", nil, nil, nil, tmdbID, imdbID, lang)
 	now := enricher.now()
 	row, exists, err := enricher.readRow(ctx, showID)
 	if err != nil {
@@ -963,7 +1039,11 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 	}
 	guard := matchGuard{lockItemID: showID, expectedRevision: row.MatchRevision, expectChosen: false}
 	if exists {
-		changed := row.QueryFingerprint != fingerprint
+		expectedFP := fingerprint
+		if row.ProviderID == nil {
+			expectedFP = unmatchedFingerprint
+		}
+		changed := row.QueryFingerprint != expectedFP
 		if !changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			if row.FetchedAt != nil {
 				return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
@@ -1023,7 +1103,7 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 					}
 					return providerResult{}, guard, picErr
 				}
-				if err := enricher.persistResultWithNotice(ctx, showID, refreshed.ProviderID, refreshed.Facts, nil, fingerprint, result.Reason, fileIDInfo, guard); err != nil {
+				if err := enricher.persistResultWithNotice(ctx, showID, refreshed.ProviderID, refreshed.Facts, nil, fingerprint, result.Reason, fileIDInfo, guard, true); err != nil {
 					return providerResult{}, guard, err
 				}
 				refreshed.Notice = result.Reason
@@ -1042,7 +1122,11 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 				return providerResult{}, guard, refreshErr
 			}
 		}
-		if err := enricher.saveIDNotice(ctx, showID, fingerprint, enricher.now(), result.Reason, guard); err != nil {
+		noticeFP := unmatchedFingerprint
+		if exists && row.ProviderID != nil {
+			noticeFP = fingerprint
+		}
+		if err := enricher.saveIDNotice(ctx, showID, noticeFP, enricher.now(), result.Reason, guard); err != nil {
 			return providerResult{}, guard, err
 		}
 		return result, guard, nil
@@ -1051,19 +1135,19 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		if result.Reason != "" {
 			enricher.logIDNotice(showID, tmdbID, imdbID, result.Reason, false)
 		}
-		if err := enricher.saveNoMatchWithReason(ctx, showID, fingerprint, enricher.now(), result.Reason, fileIDInfo, guard); err != nil {
+		if err := enricher.saveNoMatchWithReason(ctx, showID, unmatchedFingerprint, fingerprint, enricher.now(), result.Reason, fileIDInfo, guard, true); err != nil {
 			return providerResult{}, guard, err
 		}
 		return result, guard, nil
 	}
-	if err := enricher.persistResultWithNotice(ctx, showID, result.ProviderID, result.Facts, nil, fingerprint, "", fileIDInfo, guard); err != nil {
+	if err := enricher.persistResultWithNotice(ctx, showID, result.ProviderID, result.Facts, nil, fingerprint, "", fileIDInfo, guard, true); err != nil {
 		return providerResult{}, guard, err
 	}
 	return result, guard, nil
 }
 
-func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, fingerprint string, fileIDInfo *storedFileID, guard matchGuard) (bool, error) {
-	if err := enricher.persistResultWithNotice(ctx, itemID, result.ProviderID, result.Facts, still, fingerprint, result.Notice, fileIDInfo, guard); err != nil {
+func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, fingerprint string, fileIDInfo *storedFileID, guard matchGuard, applyLocalizedTitle bool) (bool, error) {
+	if err := enricher.persistResultWithNotice(ctx, itemID, result.ProviderID, result.Facts, still, fingerprint, result.Notice, fileIDInfo, guard, applyLocalizedTitle); err != nil {
 		var failed *providerError
 		if errors.As(err, &failed) {
 			return enricher.handleFailure(ctx, itemID, err)
@@ -1111,7 +1195,7 @@ func (enricher *Enricher) saveIDNotice(ctx context.Context, itemID, fingerprint 
 	return tx.Commit(ctx)
 }
 
-func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fingerprint string, now time.Time, reason string, fileIDInfo *storedFileID, guard matchGuard) error {
+func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fingerprint, matchedFingerprint string, now time.Time, reason string, fileIDInfo *storedFileID, guard matchGuard, restoreLocalizedTitle bool) error {
 	var reasonValue *string
 	if reason != "" {
 		reasonValue = &reason
@@ -1125,6 +1209,17 @@ func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fin
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if restoreLocalizedTitle && !guard.expectChosen {
+		// Match ApplyMatch/ResetMatch lock order: enrichment advisory lock, items FOR UPDATE, then title_enrichment FOR UPDATE.
+		if guard.lockItemID != "" {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))`, guard.lockItemID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = $1::uuid FOR UPDATE`, itemID); err != nil {
+			return err
+		}
+	}
 	ok, err := checkMatchGuardTx(ctx, tx, guard)
 	if err != nil || !ok {
 		return err
@@ -1134,9 +1229,11 @@ func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fin
 			return err
 		}
 	}
-	var oldFingerprint, oldLocation, oldKey *string
-	err = tx.QueryRow(ctx, `SELECT query_fingerprint, still_location, still_key
-		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(&oldFingerprint, &oldLocation, &oldKey)
+	var oldProviderID *int64
+	var oldFingerprint, oldLocation, oldKey, oldLocalName *string
+	var oldLocalYear *int
+	err = tx.QueryRow(ctx, `SELECT provider_id, query_fingerprint, still_location, still_key, local_name, local_year
+		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(&oldProviderID, &oldFingerprint, &oldLocation, &oldKey, &oldLocalName, &oldLocalYear)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
 				(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, last_failure, clash_info, updated_at)
@@ -1160,19 +1257,38 @@ func (enricher *Enricher) saveNoMatchWithReason(ctx context.Context, itemID, fin
 	if err != nil {
 		return err
 	}
+	// Preserve cached facts, pictures, and localized display state when an
+	// already-matched title's inputs have not changed and TMDB temporarily
+	// stops returning a match.
+	unchangedMatch := oldProviderID != nil && matchedFingerprint != "" && oldFingerprint != nil && *oldFingerprint == matchedFingerprint
+	effectiveFP := fingerprint
 	cleared := oldFingerprint == nil || *oldFingerprint != fingerprint
+	if unchangedMatch {
+		effectiveFP = matchedFingerprint
+		cleared = false
+	}
+	if cleared && restoreLocalizedTitle && !guard.expectChosen && oldLocalName != nil {
+		if err := applyTitleDisplay(ctx, tx, itemID, *oldLocalName, oldLocalYear); err != nil {
+			return err
+		}
+	}
 	if cleared {
 		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
 				query_fingerprint = $2, provider_id = NULL, facts = NULL,
 				fetched_at = $3, next_refresh_at = $4, failure_count = 0, retry_at = NULL,
-				last_failure = $5, clash_info = $6::jsonb, still_location = NULL, still_key = NULL, still_version = NULL,
+				last_failure = $5, clash_info = $6::jsonb,
+				local_name = CASE WHEN $7 THEN NULL ELSE local_name END,
+				local_year = CASE WHEN $7 THEN NULL ELSE local_year END,
+				search_name = CASE WHEN $7 THEN NULL ELSE search_name END,
+				still_location = NULL, still_key = NULL, still_version = NULL,
 				still_sha256 = NULL, still_at = NULL, updated_at = $3
-			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON)
+			WHERE item_id = $1::uuid`, itemID, effectiveFP, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON, restoreLocalizedTitle && !guard.expectChosen)
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
 				query_fingerprint = $2, fetched_at = $3, next_refresh_at = $4,
-				failure_count = 0, retry_at = NULL, last_failure = $5, clash_info = $6::jsonb, updated_at = $3
-			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON)
+				failure_count = 0, retry_at = NULL, last_failure = $5, clash_info = $6::jsonb,
+				updated_at = $3
+			WHERE item_id = $1::uuid`, itemID, effectiveFP, now, now.Add(enricher.Refresh), reasonValue, fileIDJSON)
 	}
 	if err != nil {
 		return err
@@ -1420,10 +1536,10 @@ func unlockAssetShared(ctx context.Context, conn *pgxpool.Conn) {
 }
 
 func (enricher *Enricher) persistResult(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint string) error {
-	return enricher.persistResultWithNotice(ctx, itemID, providerID, facts, still, fingerprint, "", nil, matchGuard{lockItemID: itemID})
+	return enricher.persistResultWithNotice(ctx, itemID, providerID, facts, still, fingerprint, "", nil, matchGuard{lockItemID: itemID}, false)
 }
 
-func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint, notice string, fileIDInfo *storedFileID, guard matchGuard) error {
+func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint, notice string, fileIDInfo *storedFileID, guard matchGuard, applyLocalizedTitle bool) error {
 	var noticeValue *string
 	if notice != "" {
 		noticeValue = &notice
@@ -1463,6 +1579,20 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	updateTitle := applyLocalizedTitle && !guard.expectChosen
+	var itemName string
+	var itemYear *int
+	if updateTitle {
+		// Match ApplyMatch/ResetMatch lock order: enrichment advisory lock, items FOR UPDATE, then title_enrichment FOR UPDATE.
+		if guard.lockItemID != "" {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", guard.lockItemID); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(ctx, `SELECT name, year FROM items WHERE id = $1::uuid FOR UPDATE`, itemID).Scan(&itemName, &itemYear); err != nil {
+			return err
+		}
+	}
 	ok, err := checkMatchGuardTx(ctx, tx, guard)
 	if err != nil || !ok {
 		return err
@@ -1472,13 +1602,45 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 			return err
 		}
 	}
-	var oldFingerprint, oldLocation, oldKey, oldVersion, oldSHA *string
+	var oldFingerprint, oldLocation, oldKey, oldVersion, oldSHA, oldLocalName, oldSearchName *string
+	var oldLocalYear *int
 	var oldAt *time.Time
-	err = tx.QueryRow(ctx, `SELECT query_fingerprint, still_location, still_key, still_version, still_sha256, still_at
+	err = tx.QueryRow(ctx, `SELECT query_fingerprint, still_location, still_key, still_version, still_sha256, still_at, local_name, local_year, search_name
 		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(
-		&oldFingerprint, &oldLocation, &oldKey, &oldVersion, &oldSHA, &oldAt)
+		&oldFingerprint, &oldLocation, &oldKey, &oldVersion, &oldSHA, &oldAt, &oldLocalName, &oldLocalYear, &oldSearchName)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	newLocalName, newLocalYear, newSearchName := oldLocalName, oldLocalYear, oldSearchName
+	if updateTitle {
+		localName := itemName
+		localYear := itemYear
+		if oldLocalName != nil {
+			localName = *oldLocalName
+			localYear = oldLocalYear
+		}
+		displayTitle := ""
+		if facts.Title != nil {
+			displayTitle = strings.TrimSpace(*facts.Title)
+		}
+		switch {
+		case displayTitle != "" && displayTitle != localName:
+			if itemName != displayTitle {
+				if err := applyTitleDisplay(ctx, tx, itemID, displayTitle, itemYear); err != nil {
+					return err
+				}
+			}
+			copiedLocal := localName
+			folded := Fold(displayTitle)
+			newLocalName, newLocalYear, newSearchName = &copiedLocal, localYear, &folded
+		case oldLocalName != nil:
+			if err := applyTitleDisplay(ctx, tx, itemID, localName, localYear); err != nil {
+				return err
+			}
+			newLocalName, newLocalYear, newSearchName = nil, nil, nil
+		default:
+			newLocalName, newLocalYear, newSearchName = nil, nil, nil
+		}
 	}
 	newLocation, newKey, newVersion, newSHA, newAt := oldLocation, oldKey, oldVersion, oldSHA, oldAt
 	inputsChanged := oldFingerprint == nil || *oldFingerprint != fingerprint
@@ -1498,9 +1660,9 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO title_enrichment
 			(item_id, provider, query_fingerprint, provider_id, facts, fetched_at, next_refresh_at,
-			 failure_count, retry_at, last_failure, clash_info,
+			 failure_count, retry_at, last_failure, clash_info, local_name, local_year, search_name,
 			 still_location, still_key, still_version, still_sha256, still_at, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, $12, $13::jsonb, $7, $8, $9, $10, $11, $5)
+		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, $12, $13::jsonb, $14, $15, $16, $7, $8, $9, $10, $11, $5)
 		ON CONFLICT (item_id) DO UPDATE SET
 			provider = EXCLUDED.provider,
 			query_fingerprint = EXCLUDED.query_fingerprint,
@@ -1512,6 +1674,9 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 			retry_at = NULL,
 			last_failure = EXCLUDED.last_failure,
 			clash_info = EXCLUDED.clash_info,
+			local_name = EXCLUDED.local_name,
+			local_year = EXCLUDED.local_year,
+			search_name = EXCLUDED.search_name,
 			still_location = EXCLUDED.still_location,
 			still_key = EXCLUDED.still_key,
 			still_version = EXCLUDED.still_version,
@@ -1519,7 +1684,8 @@ func (enricher *Enricher) persistResultWithNotice(ctx context.Context, itemID st
 			still_at = EXCLUDED.still_at,
 			updated_at = EXCLUDED.updated_at`,
 		itemID, fingerprint, providerID, factsValue, now, now.Add(enricher.Refresh),
-		newLocation, newKey, newVersion, newSHA, newAt, noticeValue, fileIDJSON)
+		newLocation, newKey, newVersion, newSHA, newAt, noticeValue, fileIDJSON,
+		newLocalName, newLocalYear, newSearchName)
 	if err != nil {
 		return err
 	}
