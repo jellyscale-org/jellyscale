@@ -308,3 +308,63 @@ func TestDisabledAuthVersionAndValidation(t *testing.T) {
 		t.Fatalf("expected coalesced suppressed_count in logs:\n%s", logBuf.String())
 	}
 }
+
+func TestHintsRejectNullAndMissingFolder(t *testing.T) {
+	h := New(Config{
+		Token:     testToken,
+		Locations: []string{"films"},
+		Limits: Limits{
+			HintGlobalBurst:   10,
+			HintGlobalRate:    1,
+			HintLocationBurst: 10,
+			HintLocationRate:  1,
+		},
+	})
+	for _, payload := range []string{
+		`{"location":"films","hints":[null]}`,
+		`{"location":"films","hints":[{}]}`,
+		`{"location":"films","hints":[{"folder":null}]}`,
+	} {
+		rec := doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", payload)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid-request"`) {
+			t.Errorf("payload %s = %d %s, want 400 invalid-request", payload, rec.Code, rec.Body.String())
+		}
+	}
+	// Explicit empty string targets the location root (passes validation and hits nil pool 503).
+	rec := doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", `{"location":"films","hints":[{"folder":""}]}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("explicit root folder status = %d, want 503 (passed validation)", rec.Code)
+	}
+}
+
+func TestRateLimiterIsolatesHealthyLocation(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	h := New(Config{
+		Token:     testToken,
+		Locations: []string{"noisy", "healthy"},
+		Now:       func() time.Time { return now },
+		Limits: Limits{
+			HintGlobalBurst:   2,
+			HintGlobalRate:    0.01,
+			HintLocationBurst: 1,
+			HintLocationRate:  0.01,
+		},
+	})
+	// Exhaust noisy location's per-location bucket (1 token out of 2 global).
+	rec := doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", `{"location":"noisy","hints":[{"folder":"A"}]}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("first noisy request = %d, want 503 (allowed past limiter)", rec.Code)
+	}
+	// Repeated denied requests for noisy MUST NOT debit the remaining global token.
+	for range 5 {
+		rec = doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", `{"location":"noisy","hints":[{"folder":"B"}]}`)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("rate-limited noisy request = %d, want 429", rec.Code)
+		}
+	}
+	// Healthy location must still succeed using its own bucket and the untouched global token.
+	rec = doReq(h, http.MethodPost, Prefix+"hints", "Bearer "+testToken, "1", "application/json", `{"location":"healthy","hints":[{"folder":"C"}]}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("healthy location was starved by noisy location denials: status %d, want 503 (allowed past limiter)", rec.Code)
+	}
+}

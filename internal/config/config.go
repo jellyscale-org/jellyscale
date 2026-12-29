@@ -212,8 +212,8 @@ func DiscoveryHintToken() (string, error) {
 	if !ok || raw == "" {
 		return "", nil
 	}
-	if strings.ContainsFunc(raw, func(r rune) bool { return r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) }) {
-		return "", errors.New("Not started: environment variable JELLYSCALE_DISCOVERY_HINT_TOKEN must not contain whitespace or control characters. Its value is not shown.")
+	if strings.ContainsFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
+		return "", errors.New("Not started: environment variable JELLYSCALE_DISCOVERY_HINT_TOKEN must contain only visible ASCII characters without whitespace. Its value is not shown.")
 	}
 	if len(raw) < MinDiscoveryHintTokenLen {
 		return "", fmt.Errorf("Not started: environment variable JELLYSCALE_DISCOVERY_HINT_TOKEN must be at least %d characters. Its value is not shown.", MinDiscoveryHintTokenLen)

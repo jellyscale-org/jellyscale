@@ -52,6 +52,12 @@ const (
 	DefaultMaxControlBodyBytes = 4 << 10
 	// DefaultMaxHintsPerRequest bounds hints per batch.
 	DefaultMaxHintsPerRequest = 100
+	// DefaultMaxPendingHintsPerLocation bounds distinct pending folder rows in
+	// scan_hints accepted per location across all api replicas.
+	DefaultMaxPendingHintsPerLocation = 200
+	// DefaultMaxPendingHintsGlobal bounds distinct pending folder rows in
+	// scan_hints across all locations and api replicas.
+	DefaultMaxPendingHintsGlobal = 1000
 )
 
 var (
@@ -91,23 +97,25 @@ const (
 // Limits bounds body sizes, batch sizes, and request/hint rates. Zero values
 // use production defaults.
 type Limits struct {
-	MaxHintsBodyBytes      int64
-	MaxControlBodyBytes    int64
-	MaxHintsPerRequest     int
-	MaxFolderBytes         int
-	HintGlobalBurst        float64
-	HintGlobalRate         float64 // hints/sec
-	HintLocationBurst      float64
-	HintLocationRate       float64 // hints/sec
-	HeartbeatGlobalBurst   float64
-	HeartbeatGlobalRate    float64 // req/sec
-	HeartbeatLocationBurst float64
-	HeartbeatLocationRate  float64 // req/sec
-	CatchUpGlobalBurst     float64
-	CatchUpGlobalRate      float64 // req/sec
-	CatchUpCooldown        time.Duration
-	RequestTimeout         time.Duration
-	LogWindow              time.Duration
+	MaxHintsBodyBytes          int64
+	MaxControlBodyBytes        int64
+	MaxHintsPerRequest         int
+	MaxFolderBytes             int
+	MaxPendingHintsPerLocation int
+	MaxPendingHintsGlobal      int
+	HintGlobalBurst            float64
+	HintGlobalRate             float64 // hints/sec
+	HintLocationBurst          float64
+	HintLocationRate           float64 // hints/sec
+	HeartbeatGlobalBurst       float64
+	HeartbeatGlobalRate        float64 // req/sec
+	HeartbeatLocationBurst     float64
+	HeartbeatLocationRate      float64 // req/sec
+	CatchUpGlobalBurst         float64
+	CatchUpGlobalRate          float64 // req/sec
+	CatchUpCooldown            time.Duration
+	RequestTimeout             time.Duration
+	LogWindow                  time.Duration
 }
 
 func (l Limits) withDefaults() Limits {
@@ -122,6 +130,12 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxFolderBytes <= 0 {
 		l.MaxFolderBytes = collection.MaxHintFolderBytes
+	}
+	if l.MaxPendingHintsPerLocation <= 0 {
+		l.MaxPendingHintsPerLocation = DefaultMaxPendingHintsPerLocation
+	}
+	if l.MaxPendingHintsGlobal <= 0 {
+		l.MaxPendingHintsGlobal = DefaultMaxPendingHintsGlobal
 	}
 	if l.HintGlobalBurst <= 0 {
 		l.HintGlobalBurst = 600
@@ -522,13 +536,13 @@ func (h *Handler) hasLocation(name string) bool {
 }
 
 type hintsRequest struct {
-	Location string      `json:"location"`
-	Hints    []hintEntry `json:"hints"`
+	Location string       `json:"location"`
+	Hints    []*hintEntry `json:"hints"`
 }
 
 type hintEntry struct {
-	Folder         string `json:"folder"`
-	NeedsStability bool   `json:"needsStability"`
+	Folder         *string `json:"folder"`
+	NeedsStability bool    `json:"needsStability"`
 }
 
 func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
@@ -551,14 +565,20 @@ func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
 	}
 	batch := make([]collection.Hint, len(req.Hints))
 	for i, entry := range req.Hints {
-		if !ValidateFolderPath(entry.Folder, h.limits.MaxFolderBytes) {
+		if entry == nil || entry.Folder == nil {
+			h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidRequest, "invalid-request", "fix-request",
+				map[string]any{"index": i})
+			return
+		}
+		folder := *entry.Folder
+		if !ValidateFolderPath(folder, h.limits.MaxFolderBytes) {
 			h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidPath, "invalid-path", "fix-request",
 				map[string]any{"index": i})
 			return
 		}
 		batch[i] = collection.Hint{
 			Location:       req.Location,
-			Folder:         entry.Folder,
+			Folder:         folder,
 			Kind:           collection.HintFolder,
 			NeedsStability: entry.NeedsStability,
 			External:       true,
@@ -566,12 +586,7 @@ func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cost := float64(len(batch))
-	if ok, retryAfter := h.hintGlobal.allow(cost); !ok {
-		setRetryAfter(w, retryAfter)
-		h.refuse(w, http.StatusTooManyRequests, "hints", refusalRateLimited, "rate-limited", "retry-later", nil)
-		return
-	}
-	if ok, retryAfter := h.hintByLocation[req.Location].allow(cost); !ok {
+	if ok, retryAfter := allowBoth(h.hintGlobal, h.hintByLocation[req.Location], cost); !ok {
 		setRetryAfter(w, retryAfter)
 		h.refuse(w, http.StatusTooManyRequests, "hints", refusalRateLimited, "rate-limited", "retry-later", nil)
 		return
@@ -584,7 +599,13 @@ func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.limits.RequestTimeout)
 	defer cancel()
-	if err := collection.AddHints(ctx, h.pool, batch); err != nil {
+	if err := collection.AddHintsBounded(ctx, h.pool, batch, h.limits.MaxPendingHintsPerLocation, h.limits.MaxPendingHintsGlobal); err != nil {
+		var queueFull *collection.HintQueueFullError
+		if errors.As(err, &queueFull) {
+			setRetryAfter(w, queueFull.RetryAfter)
+			h.refuse(w, http.StatusTooManyRequests, "hints", refusalRateLimited, "rate-limited", "retry-later", nil)
+			return
+		}
 		h.countRequest("hints", "error")
 		h.refuse(w, http.StatusServiceUnavailable, "hints", refusalUnavailable, "unavailable", "retry-later", nil)
 		return
@@ -677,12 +698,7 @@ func (h *Handler) serveHeartbeat(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadRequest, "heartbeat", refusalInvalidRequest, "invalid-request", "fix-request", nil)
 		return
 	}
-	if ok, retryAfter := h.heartGlobal.allow(1); !ok {
-		setRetryAfter(w, retryAfter)
-		h.refuse(w, http.StatusTooManyRequests, "heartbeat", refusalRateLimited, "rate-limited", "retry-later", nil)
-		return
-	}
-	if ok, retryAfter := h.heartByLocation[req.Location].allow(1); !ok {
+	if ok, retryAfter := allowBoth(h.heartGlobal, h.heartByLocation[req.Location], 1); !ok {
 		setRetryAfter(w, retryAfter)
 		h.refuse(w, http.StatusTooManyRequests, "heartbeat", refusalRateLimited, "rate-limited", "retry-later", nil)
 		return
@@ -783,22 +799,51 @@ func newTokenBucket(burst, rate float64, now func() time.Time) *tokenBucket {
 	}
 }
 
-func (b *tokenBucket) allow(cost float64) (bool, time.Duration) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := b.now()
+func (b *tokenBucket) refillLocked(now time.Time) {
 	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 		b.tokens = min(b.burst, b.tokens+elapsed*b.rate)
 		b.last = now
 	}
-	if b.tokens >= cost {
-		b.tokens -= cost
-		return true, 0
-	}
+}
+
+func (b *tokenBucket) waitLocked(cost float64) time.Duration {
 	deficit := cost - b.tokens
 	wait := time.Duration(math.Ceil((deficit / b.rate) * float64(time.Second)))
 	if wait < time.Second {
 		wait = time.Second
 	}
-	return false, wait
+	return wait
+}
+
+func (b *tokenBucket) allow(cost float64) (bool, time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refillLocked(b.now())
+	if b.tokens >= cost {
+		b.tokens -= cost
+		return true, 0
+	}
+	return false, b.waitLocked(cost)
+}
+
+// allowBoth checks global and per-location buckets atomically (always locking
+// global before local) so a denied per-location request never debits the global
+// bucket and starves healthy locations.
+func allowBoth(global, local *tokenBucket, cost float64) (bool, time.Duration) {
+	global.mu.Lock()
+	defer global.mu.Unlock()
+	local.mu.Lock()
+	defer local.mu.Unlock()
+	now := global.now()
+	global.refillLocked(now)
+	local.refillLocked(now)
+	if local.tokens < cost {
+		return false, local.waitLocked(cost)
+	}
+	if global.tokens < cost {
+		return false, global.waitLocked(cost)
+	}
+	global.tokens -= cost
+	local.tokens -= cost
+	return true, 0
 }

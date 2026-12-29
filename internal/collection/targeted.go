@@ -183,14 +183,24 @@ func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan 
 		}
 	}
 	if scanner.Interval > 0 {
-		var dueCount int
-		if err := scanner.Pool.QueryRow(ctx, `SELECT count(*) FROM (
-				SELECT 1 FROM scan_hints WHERE kind = 'folder' AND settle_after <= clock_timestamp() LIMIT $1
-			) AS due`, limit+1).Scan(&dueCount); err != nil {
+		var localDueCount, totalDueCount int
+		if err := scanner.Pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM (
+					SELECT 1 FROM scan_hints WHERE kind = 'folder' AND NOT external AND settle_after <= clock_timestamp() LIMIT $1
+				) AS local_due),
+				(SELECT count(*) FROM (
+					SELECT 1 FROM scan_hints WHERE kind = 'folder' AND settle_after <= clock_timestamp() LIMIT $1
+				) AS total_due)`, limit+1).Scan(&localDueCount, &totalDueCount); err != nil {
 			return false, false, err
 		}
-		if dueCount > limit {
-			queued, _, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
+		if totalDueCount > limit {
+			pace := scanner.Interval
+			if localDueCount <= limit {
+				// External hints pushed the batch past limit: never promote
+				// faster than the remote catch-up cooldown.
+				pace = max(scanner.Interval, DefaultRemoteCatchUpCooldown)
+			}
+			queued, _, err := queueScheduled(ctx, scanner.Pool, pace)
 			if err != nil {
 				return false, false, err
 			}

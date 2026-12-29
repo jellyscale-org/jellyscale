@@ -242,3 +242,111 @@ func TestExternalHintGivesUpBoundedAndDoesNotBlockOthers(t *testing.T) {
 		t.Fatalf("ghostFolder was not cleared after bounded retries; remaining = %d", n)
 	}
 }
+
+// Verifies requeueHintFailed releases this worker's lease when a newer hint
+// arrived while listing was in flight, so the row does not stall for leaseTime.
+func TestRequeueHintFailedReleasesLeaseWhenSuperseded(t *testing.T) {
+	d := servertest.NewDatabase(t)
+	pool := openWhiteboxPool(t, d)
+	ctx := context.Background()
+	folder := "Films/Superseded Folder (2025)"
+
+	if err := AddHint(ctx, pool, Hint{Location: "films", Folder: folder, External: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE scan_hints SET settle_after = clock_timestamp() - interval '1 second'"); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := claimDueHints(ctx, pool, "worker-a", 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claimDueHints = (%v, %v), want 1 hint", claimed, err)
+	}
+	// Advance last_seen_at to simulate a newer hint arriving mid-inspection.
+	if _, err := pool.Exec(ctx, "UPDATE scan_hints SET last_seen_at = clock_timestamp() + interval '10 seconds' WHERE location = 'films' AND folder = $1", folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := requeueHintFailed(ctx, pool, claimed[0], "worker-a", nil, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var worker *string
+	var lease *time.Time
+	if err := pool.QueryRow(ctx, "SELECT worker, lease_expires_at FROM scan_hints WHERE location = 'films' AND folder = $1", folder).Scan(&worker, &lease); err != nil {
+		t.Fatal(err)
+	}
+	if worker != nil || lease != nil {
+		t.Fatalf("lease was not released on superseded requeue: worker=%v lease=%v", worker, lease)
+	}
+}
+
+// Verifies a fresh external hint resets attempts > 0 (outside pending stability
+// checks) so a new event gets a fresh bounded visibility retry budget.
+func TestAddHintsResetsAttemptsOnFreshExternalHint(t *testing.T) {
+	d := servertest.NewDatabase(t)
+	pool := openWhiteboxPool(t, d)
+	ctx := context.Background()
+	folder := "Films/Retry Reset (2025)"
+
+	if err := AddHint(ctx, pool, Hint{Location: "films", Folder: folder, External: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE scan_hints SET attempts = 4 WHERE location = 'films' AND folder = $1", folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddHint(ctx, pool, Hint{Location: "films", Folder: folder, External: true}); err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	if err := pool.QueryRow(ctx, "SELECT attempts FROM scan_hints WHERE location = 'films' AND folder = $1", folder).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 {
+		t.Fatalf("attempts = %d after fresh external hint, want 0", attempts)
+	}
+}
+
+// Verifies external hint bursts exceeding MaxTargetedBatch cannot bypass the
+// remote catch-up cooldown even when Interval is shorter than 1 minute.
+func TestExternalHintBurstRespectsCatchUpPacing(t *testing.T) {
+	d := servertest.NewDatabase(t)
+	pool := openWhiteboxPool(t, d)
+	dir := t.TempDir()
+	ctx := context.Background()
+	posix := store.NewPosix(dir)
+
+	// Record a scan that finished 10 seconds ago (past Interval=5s, inside 1m catch-up cooldown).
+	if _, err := pool.Exec(ctx, `INSERT INTO scans (trigger, state, started_at, ended_at)
+		VALUES ('scheduled', 'finished', clock_timestamp() - interval '15 seconds', clock_timestamp() - interval '10 seconds')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddHints(ctx, pool, []Hint{
+		{Location: "films", Folder: "Films/Burst One", External: true},
+		{Location: "films", Folder: "Films/Burst Two", External: true},
+		{Location: "films", Folder: "Films/Burst Three", External: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE scan_hints SET settle_after = clock_timestamp() - interval '1 second'"); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := &Scanner{
+		Pool:                  pool,
+		Locations:             []Location{{Name: "films", Files: posix}},
+		Worker:                "worker-pace",
+		Out:                   io.Discard,
+		Interval:              5 * time.Second,
+		MaxTargetedBatch:      2,
+		Disagree:              func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+		ExternalRetryBackoffs: []time.Duration{time.Minute},
+	}
+	_, queued, err := scanner.runHints(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued {
+		t.Fatal("external hint burst bypassed remote catch-up cooldown and queued a full scan")
+	}
+	if n := servertest.CountRows(t, d.Name, "SELECT count(*) FROM scans WHERE state = 'waiting'"); n != 0 {
+		t.Fatalf("waiting scans = %d, want 0", n)
+	}
+}

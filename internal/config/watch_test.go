@@ -101,6 +101,11 @@ func TestDiscoveryHintTokenSecretOnly(t *testing.T) {
 		t.Fatalf("whitespace token: got %v, want whitespace refusal without echoing", err)
 	}
 
+	t.Setenv("JELLYSCALE_DISCOVERY_HINT_TOKEN", "non-ascii-\u00a0-0123456789abcdef0123456789abcdef")
+	if _, err := DiscoveryHintToken(); err == nil || strings.Contains(err.Error(), "non-ascii") {
+		t.Fatalf("non-ASCII token: got %v, want visible-ASCII refusal without echoing", err)
+	}
+
 	valid := "0123456789abcdef0123456789abcdef"
 	t.Setenv("JELLYSCALE_DISCOVERY_HINT_TOKEN", valid)
 	if tok, err := DiscoveryHintToken(); err != nil || tok != valid {

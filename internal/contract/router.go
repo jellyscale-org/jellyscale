@@ -19,15 +19,19 @@ const OperatorDiscoveryPrefix = "/api/operator/v1/discovery/"
 // caller the contract does not name is never served without a sign-in.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	markConnPhase(request.Context(), phaseUnverified)
-	if server.deps != nil && server.deps.OperatorDiscovery != nil && strings.HasPrefix(request.URL.Path, OperatorDiscoveryPrefix) {
+	if strings.HasPrefix(request.URL.Path, OperatorDiscoveryPrefix) {
 		writer.Header().Set("Cache-Control", "no-store")
 		if !server.ready.Load() {
 			server.refuse(writer, "unavailable", "")
 			return
 		}
-		server.guard("operatorDiscovery", writer, func(answer http.ResponseWriter) {
-			server.deps.OperatorDiscovery.ServeHTTP(answer, request)
-		})
+		if server.deps != nil && server.deps.OperatorDiscovery != nil {
+			server.guard("operatorDiscovery", writer, func(answer http.ResponseWriter) {
+				server.deps.OperatorDiscovery.ServeHTTP(answer, request)
+			})
+			return
+		}
+		server.refuse(writer, "not-offered", "")
 		return
 	}
 	cleaned := path.Clean(request.URL.Path)

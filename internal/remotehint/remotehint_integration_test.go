@@ -277,3 +277,75 @@ func TestRemoteCatchUpScheduledScansOffRecordsMissedEvents(t *testing.T) {
 		t.Fatalf("missed events status not recorded: %+v", rows)
 	}
 }
+
+func TestRemoteHintsPendingQueueCapAcrossReplicas(t *testing.T) {
+	db := servertest.NewDatabase(t)
+	pool := openTestPool(t, db)
+	token := "1234567890abcdef1234567890abcdef1234567890abcdef"
+
+	cfg := Config{
+		Pool:      pool,
+		Token:     token,
+		Locations: []string{"films", "archive"},
+		Limits: Limits{
+			MaxPendingHintsPerLocation: 2,
+			MaxPendingHintsGlobal:      3,
+			HintGlobalBurst:            50,
+			HintGlobalRate:             50,
+			HintLocationBurst:          50,
+			HintLocationRate:           50,
+		},
+	}
+	api1 := httptest.NewServer(New(cfg))
+	t.Cleanup(api1.Close)
+	api2 := httptest.NewServer(New(cfg))
+	t.Cleanup(api2.Close)
+
+	postHints := func(base, loc string, folders ...string) *http.Response {
+		t.Helper()
+		hints := make([]map[string]any, len(folders))
+		for i, f := range folders {
+			hints[i] = map[string]any{"folder": f}
+		}
+		raw, err := json.Marshal(map[string]any{"location": loc, "hints": hints})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest(http.MethodPost, base+Prefix+"hints", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(VersionHeader, "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+
+	// Replica 1 inserts 2 hints for films (reaches per-location cap of 2).
+	if resp := postHints(api1.URL, "films", "Films/One", "Films/Two"); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("films initial batch status = %d, want 202", resp.StatusCode)
+	}
+	// Replica 2 tries to insert a 3rd distinct folder for films -> 429 + Retry-After.
+	resp := postHints(api2.URL, "films", "Films/Three")
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("over per-location cap status = %d Retry-After=%q, want 429 with Retry-After", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	// Coalescing an already-existing folder still succeeds when the queue is full.
+	if resp := postHints(api2.URL, "films", "Films/One"); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("coalescing existing folder at cap status = %d, want 202", resp.StatusCode)
+	}
+	// Healthy second location can still add 1 row (reaching global cap of 3).
+	if resp := postHints(api1.URL, "archive", "Shows/One"); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("archive first row status = %d, want 202", resp.StatusCode)
+	}
+	// Adding a 2nd archive row exceeds global cap of 3 -> 429 + Retry-After.
+	resp = postHints(api2.URL, "archive", "Shows/Two")
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("over global cap status = %d Retry-After=%q, want 429 with Retry-After", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	if n := servertest.CountRows(t, db.Name, "SELECT count(*) FROM scan_hints WHERE kind = 'folder'"); n != 3 {
+		t.Fatalf("scan_hints count = %d, want 3 (caps enforced across replicas)", n)
+	}
+}

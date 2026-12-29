@@ -239,8 +239,7 @@ func RequestRemoteCatchUp(ctx context.Context, pool *pgxpool.Pool, location, rea
 		if !scheduledScans {
 			if _, err := tx.Exec(ctx, `UPDATE collection_watch_status
 				SET missed_events_at = clock_timestamp(),
-					missed_events_reason = $2,
-					updated_at = clock_timestamp()
+					missed_events_reason = $2
 				WHERE location = $1`, location, reason); err != nil {
 				return err
 			}

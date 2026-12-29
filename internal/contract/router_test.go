@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -72,5 +73,47 @@ func TestStartupRefusalCarriesNoStoreAndVaryOnUncachedOperations(t *testing.T) {
 				t.Errorf("%s %s before ready: Vary %q lacks %q", call.method, call.target, result.Header().Values("Vary"), want)
 			}
 		}
+	}
+}
+
+// Concurrent requests to the operator discovery namespace before Ready must
+// not race with runAPI assigning Dependencies.OperatorDiscovery and calling
+// Ready().
+func TestOperatorDiscoveryStartupHasNoRace(t *testing.T) {
+	for range 200 {
+		deps := &Dependencies{}
+		server, err := New(deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, OperatorDiscoveryPrefix+"hints", nil)
+				server.ServeHTTP(rec, req)
+				if rec.Code != http.StatusServiceUnavailable && rec.Code != http.StatusAccepted {
+					t.Errorf("unexpected status %d", rec.Code)
+				}
+				if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
+					t.Errorf("Cache-Control %q, want no-store", got)
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			deps.OperatorDiscovery = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusAccepted)
+			})
+			server.Ready()
+		}()
+		close(start)
+		wg.Wait()
 	}
 }

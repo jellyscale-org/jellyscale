@@ -31,6 +31,8 @@ const (
 	// maxHintSettle bounds coalescing at first_seen_at + 30s so continuous
 	// incoming events cannot starve a folder indefinitely.
 	maxHintSettle = 30 * time.Second
+	// hintCapLock serializes bounded hint-queue capacity checks across replicas.
+	hintCapLock int64 = 730303
 	// MaxHintFolderBytes keeps scan_hints primary-key rows well below
 	// Postgres's btree index entry limit (~2704 bytes).
 	MaxHintFolderBytes = 2000
@@ -40,6 +42,17 @@ const (
 	// are enabled).
 	defaultMaxTargetedBatch = 100
 )
+
+// HintQueueFullError reports that adding new folder hints would exceed the
+// durable pending scan_hints queue cap (per location or globally).
+type HintQueueFullError struct {
+	Scope      string // "location" or "global"
+	RetryAfter time.Duration
+}
+
+func (e *HintQueueFullError) Error() string {
+	return "scan_hints pending queue limit reached (" + e.Scope + ")"
+}
 
 var defaultStabilityBackoffs = []time.Duration{
 	1500 * time.Millisecond,
@@ -252,10 +265,18 @@ func AddHint(ctx context.Context, pool *pgxpool.Pool, hint Hint) error {
 // transaction, dropping invalid entries with a warning log, then sends a
 // best-effort wakeup notification after commit.
 func AddHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint) error {
-	return addHints(ctx, pool, hints, DefaultHintSettle)
+	return addHints(ctx, pool, hints, DefaultHintSettle, 0, 0)
 }
 
-func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay time.Duration) error {
+// AddHintsBounded durably enqueues and coalesces discovery hints while
+// enforcing durable per-location and global caps on distinct pending folder
+// rows inside the same transaction. Coalescing updates to existing rows do not
+// count against the cap. Zero disables the respective cap.
+func AddHintsBounded(ctx context.Context, pool *pgxpool.Pool, hints []Hint, maxPerLocation, maxGlobal int) error {
+	return addHints(ctx, pool, hints, DefaultHintSettle, maxPerLocation, maxGlobal)
+}
+
+func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay time.Duration, maxPerLocation, maxGlobal int) error {
 	if len(hints) == 0 {
 		return nil
 	}
@@ -353,11 +374,88 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 		externals[i] = h.External
 	}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if maxPerLocation > 0 || maxGlobal > 0 {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", hintCapLock); err != nil {
+				return err
+			}
+			// Only folder rows that do not already exist grow the queue.
+			var folderLocs, folderFlds []string
+			for _, key := range keys {
+				if key.kind == HintFolder {
+					folderLocs = append(folderLocs, key.location)
+					folderFlds = append(folderFlds, key.folder)
+				}
+			}
+			if len(folderLocs) > 0 {
+				existing := make(map[hintKey]struct{}, len(folderLocs))
+				rows, err := tx.Query(ctx, `SELECT s.location, s.folder
+					FROM scan_hints s
+					JOIN unnest($1::text[], $2::text[]) AS inc(loc, fld)
+						ON s.location = inc.loc AND s.folder = inc.fld AND s.kind = $3`,
+					folderLocs, folderFlds, HintFolder)
+				if err != nil {
+					return err
+				}
+				for rows.Next() {
+					var loc, fld string
+					if err := rows.Scan(&loc, &fld); err != nil {
+						rows.Close()
+						return err
+					}
+					existing[hintKey{loc, fld, HintFolder}] = struct{}{}
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return err
+				}
+				newByLoc := map[string]int{}
+				newTotal := 0
+				for _, key := range keys {
+					if key.kind != HintFolder {
+						continue
+					}
+					if _, exists := existing[key]; exists {
+						continue
+					}
+					newByLoc[key.location]++
+					newTotal++
+				}
+				if newTotal > 0 {
+					if maxPerLocation > 0 {
+						checkLocs := make([]string, 0, len(newByLoc))
+						for loc := range newByLoc {
+							checkLocs = append(checkLocs, loc)
+						}
+						slices.Sort(checkLocs)
+						for _, loc := range checkLocs {
+							var current int
+							if err := tx.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE kind = $1 AND location = $2`, HintFolder, loc).Scan(&current); err != nil {
+								return err
+							}
+							if current+newByLoc[loc] > maxPerLocation {
+								return &HintQueueFullError{Scope: "location", RetryAfter: 5 * time.Second}
+							}
+						}
+					}
+					if maxGlobal > 0 {
+						var currentTotal int
+						if err := tx.QueryRow(ctx, `SELECT count(*) FROM scan_hints WHERE kind = $1`, HintFolder).Scan(&currentTotal); err != nil {
+							return err
+						}
+						if currentTotal+newTotal > maxGlobal {
+							return &HintQueueFullError{Scope: "global", RetryAfter: 5 * time.Second}
+						}
+					}
+				}
+			}
+		}
 		// Preserve needs_stability and external with OR so a sibling close
 		// event never clears stability checking or remote retry eligibility.
 		// Keep observed so per-file pending checks also survive, cap
-		// settle_after at first_seen_at + maxHintSettle on close events, and
-		// do not reset attempts when the hint is in error backoff.
+		// settle_after at first_seen_at + maxHintSettle on close events, reset
+		// attempts when a fresh external hint arrives for a row that already
+		// spent retries (outside pending stability checks), and do not reset
+		// attempts for non-external error backoff.
 		_, err := tx.Exec(ctx, `INSERT INTO scan_hints (location, folder, kind, needs_stability, external, first_seen_at, last_seen_at, settle_after)
 			SELECT loc, fld, knd, stab, ext, clock_timestamp(), clock_timestamp(), clock_timestamp() + make_interval(secs => $6)
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::bool[], $5::bool[]) AS incoming(loc, fld, knd, stab, ext)
@@ -372,6 +470,7 @@ func addHints(ctx context.Context, pool *pgxpool.Pool, hints []Hint, settleDelay
 				END,
 				attempts = CASE
 					WHEN scan_hints.kind = 'folder' AND scan_hints.needs_stability AND NOT excluded.needs_stability AND jsonb_path_exists(scan_hints.observed, '$.*.pending ? (@ == true)') THEN 0
+					WHEN scan_hints.kind = 'folder' AND excluded.external AND scan_hints.attempts > 0 AND NOT jsonb_path_exists(COALESCE(scan_hints.observed, '{}'::jsonb), '$.*.pending ? (@ == true)') THEN 0
 					ELSE scan_hints.attempts
 				END,
 				last_seen_at = GREATEST(scan_hints.last_seen_at, excluded.last_seen_at),
@@ -558,7 +657,7 @@ func requeueHintFailed(ctx context.Context, pool *pgxpool.Pool, h hintRow, worke
 			return err
 		}
 	}
-	_, err := pool.Exec(ctx, `UPDATE scan_hints
+	tag, err := pool.Exec(ctx, `UPDATE scan_hints
 		SET attempts = attempts + 1,
 			observed = COALESCE($5::jsonb, observed),
 			worker = NULL,
@@ -567,7 +666,13 @@ func requeueHintFailed(ctx context.Context, pool *pgxpool.Pool, h hintRow, worke
 		WHERE location = $1 AND folder = $2 AND kind = $3 AND last_seen_at <= $4
 			AND (worker IS NULL OR worker = $7)`,
 		h.location, h.folder, h.kind, h.lastSeenAt, encoded, backoff.Seconds(), worker)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		releaseHintLease(ctx, pool, h, worker)
+	}
+	return nil
 }
 
 func claimDueHints(ctx context.Context, pool *pgxpool.Pool, worker string, limit int) (hints []hintRow, err error) {
