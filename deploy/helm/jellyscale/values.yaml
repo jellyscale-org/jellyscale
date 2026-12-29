@@ -158,6 +158,11 @@ tmpSizeLimit: 256Mi
 
 api:
   replicas: 1
+  # PodDisruptionBudget is rendered only when enabled is true and replicas > 1
+  # (with 1 replica, minAvailable: 1 would block node drains).
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   resources:
     requests:
       cpu: 100m
@@ -172,6 +177,11 @@ api:
 
 stream:
   replicas: 1
+  # PodDisruptionBudget is rendered only when enabled is true and replicas > 1
+  # (with 1 replica, minAvailable: 1 would block node drains).
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   resources:
     requests:
       cpu: 100m

@@ -78,6 +78,16 @@ SCENARIOS = [
             "autoscaling": {"enabled": True},
         },
     },
+    {
+        "name": "filesystem-pdb",
+        "overlay": "overlays/filesystem",
+        "components": ["components/pdb"],
+        "values": {
+            "storage": {"mode": "filesystem"},
+            "api": {"replicas": 2, "podDisruptionBudget": {"enabled": True}},
+            "stream": {"replicas": 2, "podDisruptionBudget": {"enabled": True}},
+        },
+    },
 ]
 
 
@@ -197,6 +207,9 @@ def normalize_doc(doc: dict[str, Any]) -> dict[str, Any]:
 
     if kind == "Service":
         strip_instance_label(doc.get("spec", {}).get("selector"))
+
+    if kind == "PodDisruptionBudget":
+        strip_instance_label(doc.get("spec", {}).get("selector", {}).get("matchLabels"))
 
     if kind == "NetworkPolicy":
         ps = doc.get("spec", {}).get("podSelector", {})

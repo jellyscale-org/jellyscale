@@ -9,9 +9,13 @@ metadata:
     {{- include "jellyscale.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.stream.replicas }}
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md).
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       {{- include "jellyscale.selectorLabels" . | nindent 6 }}
@@ -35,6 +39,8 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # Leaves headroom for the 5 s propagation delay, 20 s HTTP drain, and 5 s cleanup.
+      terminationGracePeriodSeconds: 40
       securityContext:
         {{- include "jellyscale.podSecurityContext" . | nindent 8 }}
       containers:
@@ -60,15 +66,12 @@ spec:
                   name: {{ $dbSecret | quote }}
                   key: {{ .Values.database.passwordKey | quote }}
             {{- include "jellyscale.s3Env" . | nindent 12 }}
-          # The socket opens before Postgres does, so a TCP probe passes too early.
-          # Until the role is ready, /api answers 503; a ready stream answers 404
-          # there, because /api is the api role's operation.
+          # GET /readyz answers 503 until ready and immediately on SIGTERM while draining;
+          # liveness stays off the database.
           readinessProbe:
-            exec:
-              command:
-                - bash
-                - -c
-                - {{ printf "exec 3<>/dev/tcp/127.0.0.1/%d && printf 'GET /api HTTP/1.0\\r\\n\\r\\n' >&3 && read -r line <&3 && case \"$line\" in *\" 404\"*) exit 0;; *) exit 1;; esac" (int .Values.listenPort) | quote }}
+            httpGet:
+              path: /readyz
+              port: http
             periodSeconds: 10
           livenessProbe:
             tcpSocket:
@@ -134,3 +137,18 @@ spec:
     - name: http
       port: {{ .Values.listenPort }}
       targetPort: http
+{{- if and .Values.stream.podDisruptionBudget.enabled (gt (int .Values.stream.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-stream
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.stream.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "jellyscale.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: stream
+{{- end }}

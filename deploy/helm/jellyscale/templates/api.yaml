@@ -9,9 +9,13 @@ metadata:
     {{- include "jellyscale.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.api.replicas }}
-  # An upgrade that changes the database needs every old pod stopped first.
+  # Zero-downtime replacement for restarts and compatible updates; scale to 0
+  # before incompatible migrations (docs/operating/installing.md).
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       {{- include "jellyscale.selectorLabels" . | nindent 6 }}
@@ -35,6 +39,8 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # Leaves headroom for the 5 s propagation delay, 20 s HTTP drain, and 5 s cleanup.
+      terminationGracePeriodSeconds: 40
       securityContext:
         {{- include "jellyscale.podSecurityContext" . | nindent 8 }}
       containers:
@@ -77,10 +83,11 @@ spec:
                   name: {{ .Values.tmdb.existingSecret | quote }}
                   key: {{ .Values.tmdb.apiKeyKey | quote }}
             {{- end }}
-          # GET /api answers 503 until the role is ready; liveness stays off the database.
+          # GET /readyz answers 503 until ready and immediately on SIGTERM while draining;
+          # liveness stays off the database.
           readinessProbe:
             httpGet:
-              path: /api
+              path: /readyz
               port: http
             periodSeconds: 10
           livenessProbe:
@@ -147,3 +154,18 @@ spec:
     - name: http
       port: {{ .Values.listenPort }}
       targetPort: http
+{{- if and .Values.api.podDisruptionBudget.enabled (gt (int .Values.api.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "jellyscale.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.api.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "jellyscale.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+{{- end }}

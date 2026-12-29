@@ -98,6 +98,15 @@ Sign in with a client (such as Octave Web), open Films and Shows, and confirm an
 
 > **Metrics network access:** `metricsListen` (default port `9091`) is unauthenticated and never exposed by the Ingress. Restricting who can scrape it is opt-in: set `metrics.networkPolicy.enabled: true` in Helm, or on a CNI that enforces NetworkPolicy apply `deploy/networkpolicy-metrics.yaml` (allows port `9091` only from namespace label `kubernetes.io/metadata.name: monitoring` while keeping client port `8420` open). See [metrics.md](metrics.md).
 
+## Graceful shutdown and zero-disruption node drains
+
+The `api` and `stream` Deployments use `strategy: RollingUpdate` (`maxUnavailable: 0, maxSurge: 1`), `readinessProbe` on `GET /readyz`, and `terminationGracePeriodSeconds: 40`. On `SIGTERM` or `SIGINT`, each pod flips `/readyz` to `503` immediately, keeps the HTTP listener open for 5 s while endpoint updates propagate, drains in-flight requests for up to 20 s, shuts down background loops (`stream` deletes its `transcode_nodes` row within 5 s) and the metrics listener, flushes queued failure traces, closes Postgres, and exits `0`.
+
+The default single replica for `api` and `stream` handles rolling restarts without downtime, but a voluntary node drain still leaves a brief gap unless you run at least 2 replicas. Optional `PodDisruptionBudget` resources (`minAvailable: 1`) are therefore disabled by default and gated on `replicas > 1` so a 1-replica deployment never blocks node drains:
+
+- **Helm:** set `api.replicas: 2`, `api.podDisruptionBudget.enabled: true`, `stream.replicas: 2`, and `stream.podDisruptionBudget.enabled: true`.
+- **Kustomize:** add `components/pdb` to your overlay's `components:` list (scales `api` and `stream` to `2` replicas and adds both `PodDisruptionBudget` objects).
+
 ## Upgrade
 
 Database migrations are forward-only, and `minimum_revision` is checked only at pod startup. Stop **all** replicas (`api`, `worker`, `stream`) before upgrading so an upgraded `api` pod never migrates Postgres under running old pods:

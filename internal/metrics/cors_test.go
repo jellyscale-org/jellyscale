@@ -14,7 +14,7 @@ import (
 func TestTheMetricsListenerOpensNothingToAnotherOrigin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr, err := Serve(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler))
+	addr, _, err := Serve(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
