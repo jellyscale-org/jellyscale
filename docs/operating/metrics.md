@@ -115,3 +115,11 @@ The worker's own gauges, `worker` only (read at scrape time; busy figures follow
 | `jellyscale_watch_last_reconciliation_timestamp_seconds{location}` | Unix timestamp of the last successful full reconciliation for a location. Absent until a full scan finishes for that location. Read from Postgres at scrape time, so every worker reports the same value: take one, not a sum. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
 | `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |
+
+Remote watcher hint endpoint counters, `api` only (each replica counts the requests it handles, from its start; no label carries a title, folder path, reason text, or credential):
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_discovery_hint_requests_total{endpoint,result}` | Remote discovery requests handled on this `api` replica by `endpoint` (`hints`, `catch-up`, or `heartbeat`) and `result` (`accepted`, `coalesced`, `missed_events`, or `error`). |
+| `jellyscale_discovery_hints_accepted_total{location}` | Folder hints accepted by this `api` replica from remote watchers, by declared films location. |
+| `jellyscale_discovery_hint_refusals_total{reason}` | Remote discovery requests refused on this `api` replica by `reason`: `disabled`, `method_not_allowed`, `unknown_endpoint`, `unauthorized`, `unsupported_version`, `body_too_large`, `invalid_request`, `unknown_location`, `invalid_path`, `too_many_hints`, `rate_limited`, or `unavailable`. |

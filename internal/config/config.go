@@ -191,12 +191,34 @@ var secretVariables = map[string]string{
 	"identity.clientSecret": "JELLYSCALE_IDENTITY_CLIENT_SECRET",
 	"identity.sealKey":      "JELLYSCALE_IDENTITY_SEAL_KEY",
 	"metadata.tmdbKey":      "JELLYSCALE_TMDB_API_KEY",
+	"discovery.hintToken":   "JELLYSCALE_DISCOVERY_HINT_TOKEN",
 }
+
+// MinDiscoveryHintTokenLen is the minimum length required when
+// JELLYSCALE_DISCOVERY_HINT_TOKEN is configured.
+const MinDiscoveryHintTokenLen = 32
 
 // TMDBKey is the operator's TMDB credential, taken only from the environment.
 // Empty leaves metadata enrichment off.
 func TMDBKey() string {
 	return strings.TrimSpace(os.Getenv("JELLYSCALE_TMDB_API_KEY"))
+}
+
+// DiscoveryHintToken returns the operator's dedicated remote watcher hint
+// credential from JELLYSCALE_DISCOVERY_HINT_TOKEN. Unset or empty leaves the
+// remote discovery endpoint disabled.
+func DiscoveryHintToken() (string, error) {
+	raw, ok := os.LookupEnv("JELLYSCALE_DISCOVERY_HINT_TOKEN")
+	if !ok || raw == "" {
+		return "", nil
+	}
+	if strings.ContainsFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
+		return "", errors.New("Not started: environment variable JELLYSCALE_DISCOVERY_HINT_TOKEN must contain only visible ASCII characters without whitespace. Its value is not shown.")
+	}
+	if len(raw) < MinDiscoveryHintTokenLen {
+		return "", fmt.Errorf("Not started: environment variable JELLYSCALE_DISCOVERY_HINT_TOKEN must be at least %d characters. Its value is not shown.", MinDiscoveryHintTokenLen)
+	}
+	return raw, nil
 }
 
 // Read reads path and checks every line. All problems are reported in one run.

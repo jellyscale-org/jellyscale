@@ -64,6 +64,28 @@ func (scanner *Scanner) stabilityBackoff(attempts int) time.Duration {
 	return schedule[attempts]
 }
 
+func (scanner *Scanner) externalRetrySchedule() []time.Duration {
+	if len(scanner.ExternalRetryBackoffs) > 0 {
+		return scanner.ExternalRetryBackoffs
+	}
+	return defaultExternalRetryBackoffs
+}
+
+func (scanner *Scanner) maxExternalVisibilityRetries() int {
+	return len(scanner.externalRetrySchedule())
+}
+
+func (scanner *Scanner) externalRetryBackoff(attempts int) time.Duration {
+	schedule := scanner.externalRetrySchedule()
+	if attempts < 0 {
+		attempts = 0
+	}
+	if attempts >= len(schedule) {
+		return schedule[len(schedule)-1]
+	}
+	return schedule[attempts]
+}
+
 func (scanner *Scanner) locationStore(name string) (Files, bool) {
 	for _, loc := range scanner.Locations {
 		if loc.Name == name {
@@ -161,14 +183,24 @@ func (scanner *Scanner) runHints(ctx context.Context) (didWork bool, queuedScan 
 		}
 	}
 	if scanner.Interval > 0 {
-		var dueCount int
-		if err := scanner.Pool.QueryRow(ctx, `SELECT count(*) FROM (
-				SELECT 1 FROM scan_hints WHERE kind = 'folder' AND settle_after <= clock_timestamp() LIMIT $1
-			) AS due`, limit+1).Scan(&dueCount); err != nil {
+		var localDueCount, totalDueCount int
+		if err := scanner.Pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM (
+					SELECT 1 FROM scan_hints WHERE kind = 'folder' AND NOT external AND settle_after <= clock_timestamp() LIMIT $1
+				) AS local_due),
+				(SELECT count(*) FROM (
+					SELECT 1 FROM scan_hints WHERE kind = 'folder' AND settle_after <= clock_timestamp() LIMIT $1
+				) AS total_due)`, limit+1).Scan(&localDueCount, &totalDueCount); err != nil {
 			return false, false, err
 		}
-		if dueCount > limit {
-			queued, _, err := queueScheduled(ctx, scanner.Pool, scanner.Interval)
+		if totalDueCount > limit {
+			pace := scanner.Interval
+			if localDueCount <= limit {
+				// External hints pushed the batch past limit: never promote
+				// faster than the remote catch-up cooldown.
+				pace = max(scanner.Interval, DefaultRemoteCatchUpCooldown)
+			}
+			queued, _, err := queueScheduled(ctx, scanner.Pool, pace)
 			if err != nil {
 				return false, false, err
 			}
@@ -323,6 +355,12 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	}
 	if err != nil {
 		if isDefinitiveStoreError(err) {
+			if h.external && errors.Is(err, store.ErrNotFound) && h.attempts < scanner.maxExternalVisibilityRetries() {
+				backoff := scanner.externalRetryBackoff(h.attempts)
+				slog.Info("external hinted folder not visible yet; retrying with backoff",
+					"location", h.location, "folder", folder, "attempt", h.attempts+1, "retry_in", backoff.String())
+				return false, false, requeueHintFailed(ctx, scanner.Pool, h, scanner.Worker, h.observed, backoff)
+			}
 			slog.Info("hinted folder does not exist; clearing hint",
 				"location", h.location, "folder", folder, "error", err)
 			return true, false, deleteHintIfUnchanged(ctx, scanner.Pool, h, scanner.Worker)
@@ -510,6 +548,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	var identities []string
 	seenID := map[string]bool{}
 	transientErr := false
+	notFoundFile := false
 	for _, file := range found.files {
 		if existing, same := existingByPlace[place{file.Location, file.Key}]; same && existing.Token == file.Token && existing.Size == file.Size {
 			file.Identity = existing.Identity
@@ -525,6 +564,9 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 			switch {
 			case errors.Is(statErr, store.ErrNotFound):
 				slog.Info("hinted file vanished before stat; skipping", "location", file.Location, "key", file.Key)
+				if h.external {
+					notFoundFile = true
+				}
 			case errors.Is(statErr, store.ErrChanged):
 				markPending(file.Key, file.Size, file.Token, h.observed[file.Key], true)
 			default:
@@ -549,6 +591,9 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 			switch {
 			case errors.Is(readErr, store.ErrNotFound):
 				slog.Info("hinted file vanished while sampling identity; skipping", "location", file.Location, "key", file.Key)
+				if h.external {
+					notFoundFile = true
+				}
 			case errors.Is(readErr, store.ErrChanged):
 				markPending(file.Key, file.Size, file.Token, h.observed[file.Key], true)
 			default:
@@ -599,6 +644,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	// Commit transaction: serialized against full-scan claims and protected
 	// against stale concurrent hint workers.
 	committedSomething := false
+	retryingExternal := false
 	err = pgx.BeginFunc(ctx, scanner.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", scanSerializeLock); err != nil {
 			return err
@@ -643,7 +689,24 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 		wakeRead = woke
 		committedSomething = wrote
 
-		if len(nextPending) > 0 || transientErr {
+		retryExternal := h.external &&
+			len(nextPending) == 0 && !transientErr &&
+			(!committedSomething || notFoundFile) &&
+			h.attempts < scanner.maxExternalVisibilityRetries()
+		if len(nextPending) > 0 || transientErr || retryExternal {
+			if retryExternal {
+				retryingExternal = true
+				backoff := scanner.externalRetryBackoff(h.attempts)
+				attempts := h.attempts + 1
+				saved := maps.Clone(passed)
+				if saved == nil {
+					saved = map[string]observedFile{}
+				}
+				maps.Copy(saved, openKept)
+				slog.Info("external hinted folder has no visible changes yet; retrying with backoff",
+					"location", h.location, "folder", folder, "attempt", attempts, "retry_in", backoff.String())
+				return requeueHintPending(ctx, tx, h, saved, backoff, attempts)
+			}
 			backoff := scanner.stabilityBackoff(h.attempts)
 			attempts := h.attempts + 1
 			if transientErr {
@@ -680,7 +743,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	if err != nil {
 		return false, false, err
 	}
-	progressed = committedSomething || (len(nextPending) == 0 && !transientErr)
+	progressed = committedSomething || (len(nextPending) == 0 && !transientErr && !retryingExternal)
 	return progressed, wakeRead, nil
 }
 

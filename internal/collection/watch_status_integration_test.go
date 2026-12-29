@@ -455,3 +455,127 @@ func TestWatchStatusCollectorFiltersPrunesAndSurfacesErrors(t *testing.T) {
 		t.Fatal("Gather() on closed pool returned nil error, want scrape error")
 	}
 }
+
+func TestRemoteWatchStatusDisplayAndStaleDetection(t *testing.T) {
+	ctx := context.Background()
+	pool := openWhiteboxPool(t, servertest.NewDatabase(t))
+
+	// Active remote watcher with no local worker row (scheduled scans off).
+	if err := SaveRemoteWatchStatus(ctx, pool, "remote_ok", "healthy", "", 24); err != nil {
+		t.Fatal(err)
+	}
+	// Stale remote watcher (quiet beyond DefaultWatchStatusStaleAfter).
+	if err := SaveRemoteWatchStatus(ctx, pool, "remote_quiet", "healthy", "", 15); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collection_watch_status
+		SET remote_updated_at = clock_timestamp() - interval '5 minutes'
+		WHERE location = 'remote_quiet'`); err != nil {
+		t.Fatal(err)
+	}
+	// Local worker row coexisting with a degraded remote watcher.
+	if err := SaveWatchStatus(ctx, pool, "worker-1", WatchStatus{
+		Location:       "hybrid",
+		ConfiguredMode: "auto",
+		EffectiveMode:  "scheduled-only",
+		Health:         "unsupported",
+		Reason:         "nfs mount",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRemoteWatchStatus(ctx, pool, "hybrid", "degraded", "ENOSPC on remote host", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Saving local worker status must NOT clobber remote status fields.
+	if err := SaveWatchStatus(ctx, pool, "worker-1", WatchStatus{
+		Location:       "hybrid",
+		ConfiguredMode: "auto",
+		EffectiveMode:  "scheduled-only",
+		Health:         "unsupported",
+		Reason:         "nfs mount refreshed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	locs := []DiscoveryLocation{
+		{Name: "remote_ok", Kind: "disk", Watch: "auto"},
+		{Name: "remote_quiet", Kind: "disk", Watch: "auto"},
+		{Name: "hybrid", Kind: "disk", Watch: "auto"},
+	}
+	if err := printDiscoveryStatus(ctx, pool, locs, false, time.Now(), DefaultWatchStatusStaleAfter, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"Remote watcher: healthy (24 directories watched, last heard ",
+		"Remote watcher: healthy (15 directories watched, last heard ",
+		"Remote freshness: stale (quiet since ",
+		"Action: remote watcher has gone quiet; check the remote host",
+		"Remote watcher: degraded (last heard ",
+		"Remote reason: ENOSPC on remote host",
+		"Reason: nfs mount refreshed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "no automatic discovery") {
+		t.Errorf("should not report 'no automatic discovery' when remote watcher is healthy or degraded/stale:\n%s", text)
+	}
+}
+
+func TestRequestRemoteCatchUpPreservesStaleLocalWorkerUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	pool := openWhiteboxPool(t, servertest.NewDatabase(t))
+
+	if err := SaveWatchStatus(ctx, pool, "worker-dead", WatchStatus{
+		Location:       "films",
+		ConfiguredMode: "auto",
+		EffectiveMode:  "inotify",
+		Health:         "healthy",
+		WatchCount:     5,
+		IsLeader:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collection_watch_status
+		SET updated_at = clock_timestamp() - interval '5 minutes'
+		WHERE location = 'films'`); err != nil {
+		t.Fatal(err)
+	}
+	var beforeUpdated time.Time
+	if err := pool.QueryRow(ctx, `SELECT updated_at FROM collection_watch_status WHERE location = 'films'`).Scan(&beforeUpdated); err != nil {
+		t.Fatal(err)
+	}
+
+	outcome, err := RequestRemoteCatchUp(ctx, pool, "films", "remote overflow", 0, false, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !outcome.MissedEvents || outcome.ScanQueued {
+		t.Fatalf("unexpected outcome: %+v", outcome)
+	}
+
+	var afterUpdated time.Time
+	var missedAt *time.Time
+	var missedReason string
+	if err := pool.QueryRow(ctx, `SELECT updated_at, missed_events_at, missed_events_reason FROM collection_watch_status WHERE location = 'films'`).Scan(&afterUpdated, &missedAt, &missedReason); err != nil {
+		t.Fatal(err)
+	}
+	if !afterUpdated.Equal(beforeUpdated) {
+		t.Fatalf("updated_at changed from %s to %s; stale local worker must stay visibly stale", beforeUpdated, afterUpdated)
+	}
+	if missedAt == nil || missedReason != "remote overflow" {
+		t.Fatalf("missed events not recorded: at=%v reason=%q", missedAt, missedReason)
+	}
+
+	var out bytes.Buffer
+	if err := printDiscoveryStatus(ctx, pool, []DiscoveryLocation{{Name: "films", Kind: "disk", Watch: "auto"}}, false, time.Now(), DefaultWatchStatusStaleAfter, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Status freshness: stale") {
+		t.Fatalf("expected stale local worker freshness line:\n%s", out.String())
+	}
+}
