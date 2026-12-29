@@ -125,7 +125,7 @@ func New(pool *pgxpool.Pool, settings Settings) (*Service, error) {
 		return nil, err
 	}
 	issuerURL, _ := url.Parse(settings.Issuer)
-	client := newProviderClient(issuerURL, settings.RootCAs, providerWait)
+	client, _ := newProviderClient(issuerURL, settings.RootCAs, providerWait)
 	return &Service{
 		pool:             pool,
 		settings:         settings,

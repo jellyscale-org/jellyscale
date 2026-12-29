@@ -2,17 +2,39 @@ package people
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type countingReader struct {
+	read  int64
+	limit int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.read >= c.limit {
+		return 0, io.EOF
+	}
+	n := min(int64(len(p)), c.limit-c.read)
+	for i := range n {
+		p[i] = 'a'
+	}
+	c.read += n
+	return int(n), nil
+}
+
+func (c *countingReader) Close() error { return nil }
 
 func validDiscovery(issuer string) map[string]any {
 	return map[string]any{
@@ -98,7 +120,7 @@ func TestCheckProviderReportsActionableFailuresWithoutSecrets(t *testing.T) {
 			issuer string
 		}{
 			{"empty", ""},
-			{"plain HTTP non-loopback", "http://192.0.2.1:8080"},
+			{"plain HTTP non-loopback", "http://id.example.test:8080"},
 			{"credentials in issuer", "https://user:" + decoySecret + "@id.example.test"},
 			{"fragment in issuer", "https://id.example.test#" + decoySecret},
 		}
@@ -142,6 +164,156 @@ func TestCheckProviderReportsActionableFailuresWithoutSecrets(t *testing.T) {
 		got := CheckProvider(context.Background(), server.URL, opts)
 		if got != "the TLS connection to the provider failed" {
 			t.Fatalf("got %q, want TLS failure reason", got)
+		}
+	})
+
+	t.Run("TLS client certificate and protocol version failures", func(t *testing.T) {
+		t.Run("mTLS required", func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			server.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert}
+			server.StartTLS()
+			t.Cleanup(server.Close)
+
+			opts := ProviderCheckOptions{RootCAs: serverRootPool(t, server)}
+			got := CheckProvider(context.Background(), server.URL, opts)
+			if got != "the TLS connection to the provider failed" {
+				t.Fatalf("got %q, want TLS failure reason", got)
+			}
+		})
+
+		t.Run("protocol version mismatch", func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			server.TLS = &tls.Config{MaxVersion: tls.VersionTLS11}
+			server.StartTLS()
+			t.Cleanup(server.Close)
+
+			opts := ProviderCheckOptions{RootCAs: serverRootPool(t, server)}
+			got := CheckProvider(context.Background(), server.URL, opts)
+			if got != "the TLS connection to the provider failed" {
+				t.Fatalf("got %q, want TLS failure reason", got)
+			}
+		})
+	})
+
+	t.Run("oversized HTTP 200 discovery body stops at cap", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			chunk := []byte(strings.Repeat("a", 64*1024))
+			for range 128 {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		got := CheckProvider(context.Background(), server.URL, ProviderCheckOptions{})
+		if got != "the provider's discovery document is too large" {
+			t.Fatalf("got %q, want oversized discovery reason", got)
+		}
+
+		// Also verify the shared providerTransport used by api enforces the cap.
+		issuerURL, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, base := newProviderClient(issuerURL, nil, providerWait)
+		defer base.CloseIdleConnections()
+		_, err = fetchAndValidateDiscovery(context.Background(), client, server.URL, issuerURL)
+		if err == nil || discoveryCause(err) != "the provider's discovery document is too large" {
+			t.Fatalf("api discovery returned err=%v (cause=%q), want too-large cause", err, discoveryCause(err))
+		}
+
+		// Deterministically verify boundedBody stops reading at maxDiscoveryBytes + 1.
+		src := &countingReader{limit: maxDiscoveryBytes * 4}
+		body := &boundedBody{rc: src, remaining: maxDiscoveryBytes}
+		buf := make([]byte, 32*1024)
+		for {
+			_, readErr := body.Read(buf)
+			if readErr != nil {
+				if readErr != errDiscoveryTooLarge {
+					t.Fatalf("boundedBody returned %v, want errDiscoveryTooLarge", readErr)
+				}
+				break
+			}
+		}
+		if src.read != maxDiscoveryBytes+1 {
+			t.Fatalf("boundedBody read %d bytes, want exactly %d", src.read, maxDiscoveryBytes+1)
+		}
+	})
+
+	t.Run("mid-body HTTP 200 stall timeout and caller cancel", func(t *testing.T) {
+		t.Run("timeout", func(t *testing.T) {
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"issuer":"`))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { close(release) })
+
+			got := CheckProvider(context.Background(), server.URL, ProviderCheckOptions{Timeout: 80 * time.Millisecond})
+			if got != "the provider did not answer within 80ms" {
+				t.Fatalf("got %q, want timeout reason", got)
+			}
+		})
+
+		t.Run("caller cancel", func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"issuer":"`))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				close(started)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { close(release) })
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan string, 1)
+			go func() {
+				done <- CheckProvider(ctx, server.URL, ProviderCheckOptions{Timeout: 10 * time.Second})
+			}()
+			<-started
+			cancel()
+			got := <-done
+			if got != "the check was canceled" {
+				t.Fatalf("got %q, want canceled reason", got)
+			}
+		})
+	})
+
+	t.Run("HTTP 302 with malformed Location reports status", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "://bad-location")
+			w.WriteHeader(http.StatusFound)
+		}))
+		t.Cleanup(server.Close)
+
+		got := CheckProvider(context.Background(), server.URL, ProviderCheckOptions{})
+		if got != "the provider answered HTTP 302" {
+			t.Fatalf("got %q, want HTTP 302 reason", got)
 		}
 	})
 
