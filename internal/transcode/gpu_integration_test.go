@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library"
+	"jellyscale/internal/library/librarytest/storetest"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
@@ -157,6 +159,155 @@ exec %s "$@"
 	}
 	if got := strings.Count(logged.String(), "GPU decode failed; retrying this job on the CPU"); got != len(reqs) {
 		t.Errorf("logged %d CPU retries, want %d: %s", got, len(reqs), logged.String())
+	}
+}
+
+// When a GPU-decoded run fails after BeginDrain has already started on its
+// worker, the job must return errDraining (state = 'cancelled') instead of the
+// raw GPU error, leaving the peer worker to finish the viewer's playback with
+// no failed job and no spurious CPU retry on the draining worker.
+func TestRigGPUFailureDuringDrainHandsOffToPeer(t *testing.T) {
+	r := newRig(t, nil)
+	highFilm(t, r)
+	ctx := context.Background()
+	realFFmpeg := testenv.FFmpeg(t)
+	bin := t.TempDir()
+	entered := filepath.Join(bin, "entered")
+	release := filepath.Join(bin, "release")
+	if err := syscall.Mkfifo(release, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *"-hwaccel_device"*)
+    : > %s
+    read _ < %s
+    exit 1
+    ;;
+esac
+exec %s "$@"
+`, shellQuote(entered), shellQuote(release), shellQuote(realFFmpeg))
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	makeWorker := func(id string, gpu *GPUDecode, logged *lockedBuffer) (*Worker, context.CancelFunc, context.CancelFunc, chan struct{}) {
+		acceptCtx, cancelAccept := context.WithCancel(ctx)
+		liveCtx, stopLive := context.WithCancel(ctx)
+		var media storetest.Cache
+		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+		if logged != nil {
+			log = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		}
+		w := &Worker{
+			ID:            id,
+			Pool:          r.pool,
+			Sources:       &library.Sources{Pool: r.pool, Made: r.sources.Made},
+			Segments:      r.segments,
+			SegmentsURI:   r.storeURI,
+			Scratch:       t.TempDir(),
+			Kernel:        &fakeKernel{cpus: 64},
+			Log:           log,
+			Media:         media.Open,
+			GPU:           gpu,
+			Slots:         4,
+			Idle:          time.Minute,
+			Lead:          time.Hour,
+			MemoryBudget:  64 << 30,
+			ScratchBudget: 1 << 40,
+			Lease:         10 * time.Second,
+			Heartbeat:     200 * time.Millisecond,
+			NoSweep:       true,
+		}
+		w.Hub = &Hub{Pool: r.pool, Log: w.Log}
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() { defer wg.Done(); w.Hub.Run(liveCtx) }()
+		go func() { defer wg.Done(); w.Present(liveCtx, "worker", r.storeURI, 200*time.Millisecond) }()
+		go func() { defer wg.Done(); w.Run(acceptCtx) }()
+		go func() { wg.Wait(); close(done) }()
+		return w, cancelAccept, stopLive, done
+	}
+
+	var logged lockedBuffer
+	gpu1 := &GPUDecode{Device: "/dev/dri/renderD999", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w1, cancelW1Accept, stopW1Live, w1Done := makeWorker("gpu-drain-w1", gpu1, &logged)
+	t.Cleanup(func() {
+		cancelW1Accept()
+		stopW1Live()
+		<-w1Done
+	})
+	waitFor(t, "worker 1 ready", 10*time.Second, func() bool {
+		return r.locked(w1.ID)
+	})
+
+	j := r.jobs(t)
+	viewerErr := make(chan error, 1)
+	go func() {
+		body, err := r.fetch(t, j, psid(23), 0)
+		if err == nil && len(body) == 0 {
+			err = errors.New("empty segment")
+		}
+		viewerErr <- err
+	}()
+
+	waitFor(t, "worker 1 GPU ffmpeg active", 15*time.Second, func() bool {
+		_, err := os.Stat(entered)
+		return err == nil
+	})
+
+	// Start peer worker 2 before draining worker 1.
+	w2, cancelW2Accept, stopW2Live, w2Done := makeWorker("gpu-drain-w2", nil, nil)
+	t.Cleanup(func() {
+		cancelW2Accept()
+		stopW2Live()
+		<-w2Done
+	})
+	waitFor(t, "worker 2 ready", 10*time.Second, func() bool {
+		return r.locked(w2.ID)
+	})
+
+	// Begin drain on worker 1, then release its failing GPU ffmpeg.
+	cancelW1Accept()
+	if err := w1.BeginDrain(ctx); err != nil {
+		t.Fatalf("w1 BeginDrain: %v", err)
+	}
+	f, err := os.OpenFile(release, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("go\n")
+	f.Close()
+
+	select {
+	case err := <-viewerErr:
+		if err != nil {
+			t.Fatalf("viewer failed during GPU decode failure on draining worker: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("viewer timed out waiting for peer handoff")
+	}
+
+	drainCtx, cancelDrain := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelDrain()
+	w1.WaitDrain(drainCtx)
+	if drainCtx.Err() != nil {
+		t.Fatal("worker 1 did not finish draining")
+	}
+
+	if failed := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed'", r.hash); failed != 0 {
+		t.Errorf("found %d failed jobs during drain handoff, want 0", failed)
+	}
+	if cancelled := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND worker = $2 AND state = 'cancelled' AND error LIKE '%worker is draining%'", r.hash, w1.ID); cancelled != 1 {
+		t.Errorf("found %d draining-cancelled jobs for worker 1, want 1", cancelled)
+	}
+	if strings.Contains(logged.String(), "GPU decode failed; retrying this job on the CPU") {
+		t.Errorf("draining worker spuriously retried on CPU: %s", logged.String())
+	}
+	if names := gpu1.ProfileNames(); len(names) != 1 || names[0] != string(DecodeH264) {
+		t.Errorf("draining worker disabled healthy profile during drain: %v", names)
 	}
 }
 

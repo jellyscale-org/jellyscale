@@ -153,7 +153,7 @@ func TestGPUFailureDisablesTheProfile(t *testing.T) {
 		t.Fatal("the first failure did not disable the profile")
 	}
 	if gpu.disable(DecodeH264) {
-		t.Fatal("a second failure reported another retry")
+		t.Fatal("a second disable reported that it disabled the profile again")
 	}
 	if d := gpu.decodeFor(DecodeH264); d.on() {
 		t.Fatalf("a disabled profile was still used: %+v", d)
@@ -280,6 +280,44 @@ func TestRetriedGPUJobIsPricedOnTheCPU(t *testing.T) {
 	}
 }
 
+// A job tracked while its GPU profile was enabled switches back to CPU cost if
+// another job disables the profile before encode resolves decode, and prepare
+// jobs keep their registered-core cap on both setLiveCost and retryCPU.
+func TestLiveCostUpdatesWhenProfileDisabledBeforeEncode(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	spec := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080, GPUDecode: DecodeH264}
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w := &Worker{GPU: gpu}
+	job := claimed{ID: 11, Spec: spec}
+	w.track(job)
+	if got := w.live[job.ID].cost; got != spec.GPUCost(DecodeH264) {
+		t.Fatalf("tracked cost = %v, want GPU cost %v", got, spec.GPUCost(DecodeH264))
+	}
+	gpu.disable(DecodeH264)
+	w.setLiveCost(job, gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start))
+	if got := w.live[job.ID].cost; got != spec.Cost() {
+		t.Fatalf("cost after disable before encode = %v, want CPU cost %v", got, spec.Cost())
+	}
+
+	prepGPU := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	pw := &Worker{GPU: prepGPU, Segments: resettingStore{}, Kernel: &fakeKernel{cpus: 1}, Cores: 1}
+	wantCap, _ := pw.registered()
+	if wantCap <= 0 || wantCap >= spec.GPUCost(DecodeH264) {
+		t.Fatalf("registered cores = %v, want between 0 and GPU cost %v", wantCap, spec.GPUCost(DecodeH264))
+	}
+	prepJob := claimed{ID: 12, Spec: spec, Prepare: true}
+	pw.track(prepJob)
+	if got := pw.live[prepJob.ID].cost; got != wantCap {
+		t.Fatalf("tracked prepare cost = %v, want capped %v", got, wantCap)
+	}
+	if !pw.retryCPU(context.Background(), prepJob, prepGPU.decodeFor(DecodeH264), errors.New("GPU failed"), quiet) {
+		t.Fatal("failed GPU prepare job was not retried on CPU")
+	}
+	if got := pw.live[prepJob.ID].cost; got != wantCap {
+		t.Fatalf("retried prepare cost = %v, want capped %v", got, wantCap)
+	}
+}
+
 func TestWorkerDoesNotRetryAStoppedOrPreemptedJob(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	failed := ffmpegExit{err: errors.New("exit status 1"), said: "no VAAPI device"}
@@ -296,8 +334,17 @@ func TestWorkerDoesNotRetryAStoppedOrPreemptedJob(t *testing.T) {
 	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errHelperLeft, quiet) {
 		t.Fatal("a preempted helper was retried")
 	}
+	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errInterrupted, quiet) {
+		t.Fatal("an interrupted job was retried")
+	}
+	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errDraining, quiet) {
+		t.Fatal("a draining job was retried")
+	}
 	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), nil, quiet) {
 		t.Fatal("a job that did not fail was retried")
+	}
+	if !w.GPU.decodeFor(DecodeH264).on() {
+		t.Fatal("a non-retried failure disabled a healthy GPU profile")
 	}
 }
 
