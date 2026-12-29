@@ -37,11 +37,28 @@ const (
 	// VersionHeader carries the explicit protocol version on requests and responses.
 	VersionHeader = "Jellyscale-Discovery-Version"
 
+	// CapabilitiesHeader advertises optional backward-compatible features on
+	// responses without bumping ProtocolVersion.
+	CapabilitiesHeader = "Jellyscale-Discovery-Capabilities"
+
+	// CapabilityOpenFiles indicates support for optional openFiles,
+	// descendantOpen, and openOnly fields on POST .../hints.
+	CapabilityOpenFiles = "open-files"
+
 	// ProtocolVersion is the discovery hint protocol version served by this release.
 	ProtocolVersion = 1
 
 	// MaxReasonBytes bounds optional status/catch-up reason strings.
 	MaxReasonBytes = 256
+
+	// MaxOpenFilesPerHint bounds open-file basenames carried on one hint entry.
+	MaxOpenFilesPerHint = 100
+
+	// MaxDescendantFoldersPerHint bounds descendantOpen entries per hint.
+	MaxDescendantFoldersPerHint = 50
+
+	// MaxOpenFileNameBytes bounds one open-file basename.
+	MaxOpenFileNameBytes = 255
 
 	// MaxWatchCount bounds reported directory watch counts.
 	MaxWatchCount = 10_000_000
@@ -403,6 +420,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Vary", "Authorization")
 	w.Header().Set(VersionHeader, strconv.Itoa(ProtocolVersion))
+	w.Header().Set(CapabilitiesHeader, CapabilityOpenFiles)
 
 	endpoint := routeEndpoint(r.URL.Path)
 	if !h.enabled {
@@ -541,8 +559,29 @@ type hintsRequest struct {
 }
 
 type hintEntry struct {
-	Folder         *string `json:"folder"`
-	NeedsStability bool    `json:"needsStability"`
+	Folder         *string             `json:"folder"`
+	NeedsStability bool                `json:"needsStability"`
+	OpenOnly       bool                `json:"openOnly,omitempty"`
+	OpenFiles      *[]string           `json:"openFiles,omitempty"`
+	DescendantOpen map[string][]string `json:"descendantOpen,omitempty"`
+}
+
+func validateOpenBasenames(names []string) bool {
+	if len(names) > MaxOpenFilesPerHint {
+		return false
+	}
+	for _, name := range names {
+		if name == "" || len(name) > MaxOpenFileNameBytes || !utf8.ValidString(name) {
+			return false
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			return false
+		}
+		if strings.ContainsFunc(name, unicode.IsControl) {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
@@ -563,7 +602,11 @@ func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"maxHints": h.limits.MaxHintsPerRequest})
 		return
 	}
-	batch := make([]collection.Hint, len(req.Hints))
+	var batch []collection.Hint
+	var openOnly []struct {
+		folder string
+		files  []string
+	}
 	for i, entry := range req.Hints {
 		if entry == nil || entry.Folder == nil {
 			h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidRequest, "invalid-request", "fix-request",
@@ -576,16 +619,63 @@ func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
 				map[string]any{"index": i})
 			return
 		}
-		batch[i] = collection.Hint{
+		if entry.OpenFiles != nil && !validateOpenBasenames(*entry.OpenFiles) {
+			h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidRequest, "invalid-request", "fix-request",
+				map[string]any{"index": i})
+			return
+		}
+		if len(entry.DescendantOpen) > MaxDescendantFoldersPerHint {
+			h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidRequest, "invalid-request", "fix-request",
+				map[string]any{"index": i})
+			return
+		}
+		totalDesc := 0
+		for sub, files := range entry.DescendantOpen {
+			if !ValidateFolderPath(sub, h.limits.MaxFolderBytes) || !validateOpenBasenames(files) {
+				h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidPath, "invalid-path", "fix-request",
+					map[string]any{"index": i})
+				return
+			}
+			totalDesc += len(files)
+			if totalDesc > MaxOpenFilesPerHint {
+				h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidRequest, "invalid-request", "fix-request",
+					map[string]any{"index": i})
+				return
+			}
+		}
+		if entry.OpenOnly {
+			if entry.OpenFiles == nil {
+				h.refuse(w, http.StatusBadRequest, "hints", refusalInvalidRequest, "invalid-request", "fix-request",
+					map[string]any{"index": i})
+				return
+			}
+			openOnly = append(openOnly, struct {
+				folder string
+				files  []string
+			}{folder: folder, files: *entry.OpenFiles})
+			continue
+		}
+		var openFiles []string
+		if entry.OpenFiles != nil {
+			// Preserve non-nil empty slice so closing the last open file clears
+			// persisted open markers.
+			openFiles = *entry.OpenFiles
+			if openFiles == nil {
+				openFiles = []string{}
+			}
+		}
+		batch = append(batch, collection.Hint{
 			Location:       req.Location,
 			Folder:         folder,
 			Kind:           collection.HintFolder,
 			NeedsStability: entry.NeedsStability,
 			External:       true,
-		}
+			OpenFiles:      openFiles,
+			DescendantOpen: entry.DescendantOpen,
+		})
 	}
 
-	cost := float64(len(batch))
+	cost := float64(len(req.Hints))
 	if ok, retryAfter := allowBoth(h.hintGlobal, h.hintByLocation[req.Location], cost); !ok {
 		setRetryAfter(w, retryAfter)
 		h.refuse(w, http.StatusTooManyRequests, "hints", refusalRateLimited, "rate-limited", "retry-later", nil)
@@ -599,22 +689,33 @@ func (h *Handler) serveHints(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.limits.RequestTimeout)
 	defer cancel()
-	if err := collection.AddHintsBounded(ctx, h.pool, batch, h.limits.MaxPendingHintsPerLocation, h.limits.MaxPendingHintsGlobal); err != nil {
-		var queueFull *collection.HintQueueFullError
-		if errors.As(err, &queueFull) {
-			setRetryAfter(w, queueFull.RetryAfter)
-			h.refuse(w, http.StatusTooManyRequests, "hints", refusalRateLimited, "rate-limited", "retry-later", nil)
+	if len(batch) > 0 {
+		if err := collection.AddHintsBounded(ctx, h.pool, batch, h.limits.MaxPendingHintsPerLocation, h.limits.MaxPendingHintsGlobal); err != nil {
+			var queueFull *collection.HintQueueFullError
+			if errors.As(err, &queueFull) {
+				setRetryAfter(w, queueFull.RetryAfter)
+				h.refuse(w, http.StatusTooManyRequests, "hints", refusalRateLimited, "rate-limited", "retry-later", nil)
+				return
+			}
+			h.countRequest("hints", "error")
+			h.refuse(w, http.StatusServiceUnavailable, "hints", refusalUnavailable, "unavailable", "retry-later", nil)
 			return
 		}
-		h.countRequest("hints", "error")
-		h.refuse(w, http.StatusServiceUnavailable, "hints", refusalUnavailable, "unavailable", "retry-later", nil)
-		return
+	}
+	for _, upd := range openOnly {
+		if err := collection.MarkOpenFiles(ctx, h.pool, req.Location, upd.folder, upd.files); err != nil {
+			h.countRequest("hints", "error")
+			h.refuse(w, http.StatusServiceUnavailable, "hints", refusalUnavailable, "unavailable", "retry-later", nil)
+			return
+		}
 	}
 	h.countRequest("hints", "accepted")
-	h.countHintsAccepted(req.Location, len(batch))
+	if len(batch) > 0 {
+		h.countHintsAccepted(req.Location, len(batch))
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"service":         "jellyscale",
-		"accepted":        len(batch),
+		"accepted":        len(req.Hints),
 		"protocolVersion": ProtocolVersion,
 	})
 }
