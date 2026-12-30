@@ -7,7 +7,7 @@
   },
   "body": {
     "service": "jellyscale",
-    "reason": "unavailable",
+    "reason": "subtitle-preparing",
     "action": "retry"
   },
   "app": "The server has started reading this window because it was asked for. Show no cue from it yet, ask again after one second, and read the manifest again once the pack arrives."

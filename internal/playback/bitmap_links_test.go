@@ -72,7 +72,9 @@ func TestABitmapCueRefusalIsAWaitUnlessTheTrackOrWindowSaysOtherwise(t *testing.
 		{"no error", nil, nil},
 		{"unreadable", transcode.ErrUnreadable, TrackUnavailable},
 		{"no such window", transcode.ErrNoSuchWindow, Invalid},
-		{"not read yet", transcode.ErrNotYetRead, WaitAgain},
+		{"not read yet", transcode.ErrNotYetRead, SubtitlePending},
+		{"no worker", transcode.ErrNoSubtitleWorker, WaitAgain},
+		{"job failed", transcode.ErrJobFailed, WaitAgain},
 		{"another failure", errors.New("store is away"), WaitAgain},
 	} {
 		t.Run(test.name, func(t *testing.T) {

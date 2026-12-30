@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
@@ -55,7 +56,7 @@ func (jobs *Jobs) openBitmapManifest(ctx context.Context, titleID, copyID, token
 	}
 	body, _, err := jobs.Segments.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, jobs.askBitmap(ctx, titleID, source, index, window)
+		return nil, jobs.askBitmap(ctx, titleID, source, index, window, key)
 	}
 	if err != nil {
 		return nil, err
@@ -69,7 +70,7 @@ func (jobs *Jobs) openBitmapManifest(ctx context.Context, titleID, copyID, token
 		Complete bool `json:"complete"`
 	}
 	if json.Unmarshal(raw, &header) == nil && !header.Complete {
-		if err := jobs.askBitmap(ctx, titleID, source, index, -1); err != nil && !errors.Is(err, ErrNotYetRead) {
+		if err := jobs.askBitmap(ctx, titleID, source, index, -1, key); err != nil && !errors.Is(err, ErrNotYetRead) && !errors.Is(err, ErrNoSubtitleWorker) && !errors.Is(err, ErrJobFailed) {
 			return nil, err
 		}
 	}
@@ -106,11 +107,12 @@ func (jobs *Jobs) OpenBitmapWindow(ctx context.Context, titleID, copyID, token s
 	if err := jobs.refuseBitmapFailedForGood(ctx, subtitles.BitmapManifestKey(source, index)); err != nil {
 		return nil, 0, err
 	}
-	body, object, err := jobs.Segments.Open(ctx, subtitles.BitmapWindowKey(source, index, window), 0, "")
+	windowKey := subtitles.BitmapWindowKey(source, index, window)
+	body, object, err := jobs.Segments.Open(ctx, windowKey, 0, "")
 	if !errors.Is(err, store.ErrNotFound) {
 		return body, object.Size, err
 	}
-	return nil, 0, jobs.askBitmap(ctx, titleID, source, index, window)
+	return nil, 0, jobs.askBitmap(ctx, titleID, source, index, window, windowKey)
 }
 
 // bitmapSource is the pinned copy's file when it is the one the playback was made for and
@@ -132,7 +134,7 @@ func (jobs *Jobs) bitmapSource(ctx context.Context, titleID, copyID, token strin
 // A job that failed for the track's own reason is not queued again; the track is unreadable.
 // A cue-less film whose images job gave up on the track is refused at once, not failed over
 // and over while the images job's failure is still remembered.
-func (jobs *Jobs) askBitmap(ctx context.Context, titleID string, source media.Source, index, window int) error {
+func (jobs *Jobs) askBitmap(ctx context.Context, titleID string, source media.Source, index, window int, targetKey string) error {
 	key := subtitles.BitmapManifestKey(source, index)
 	if err := jobs.refuseBitmapFailedForGood(ctx, key); err != nil {
 		return err
@@ -152,7 +154,102 @@ func (jobs *Jobs) askBitmap(ctx context.Context, titleID string, source media.So
 		}
 	}
 	Notify(ctx, jobs.Pool, subtitleHint)
-	return ErrNotYetRead
+	return jobs.bitmapJobStatus(ctx, source, index, key, targetKey)
+}
+
+func (jobs *Jobs) bitmapJobStatus(ctx context.Context, source media.Source, index int, key, targetKey string) error {
+	var state, reason string
+	var permanent, alive, unclaimed, extracting, staleQueue bool
+	err := jobs.Pool.QueryRow(ctx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
+			COALESCE(j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()), false),
+			EXISTS (SELECT 1 FROM subtitle_jobs WHERE state = 'running' AND lease_expires_at > now() AND kind NOT IN ('chapters', 'images')),
+			COALESCE(j.created_at < now() - make_interval(secs => $3), false)
+		FROM (SELECT 1) one LEFT JOIN subtitle_jobs j ON j.key = $2`,
+		liveTiming("counted").Seconds(), key, queueTimeout.Seconds()).Scan(&state, &reason, &permanent, &alive, &unclaimed, &extracting, &staleQueue)
+	if err != nil {
+		return fromPool(err)
+	}
+	switch state {
+	case "failed":
+		if permanent {
+			return fmt.Errorf("%w: %s", ErrUnreadable, reason)
+		}
+		// Waiting on the film's images job is recorded as a non-permanent failed row
+		// aged past failureMemory so the next ask retries immediately; report pending
+		// whenever the images job itself is still healthy and a live worker is running.
+		if strings.HasPrefix(reason, errImagesPending.Error()) {
+			return jobs.imagesPendingStatus(ctx, source, index)
+		}
+		return fmt.Errorf("%w: %s", ErrJobFailed, reason)
+	case "done":
+		// If the worker finished between Segments.Open and this check, tell the
+		// caller to retry rather than reporting a spurious failure.
+		if _, err := jobs.Segments.Stat(ctx, targetKey); err == nil {
+			return ErrNotYetRead
+		} else if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: its result is missing", ErrJobFailed)
+		} else {
+			return err
+		}
+	case "running":
+		if alive && !unclaimed {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	case "queued":
+		if alive && (extracting || !staleQueue) {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	default:
+		if alive {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	}
+}
+
+func (jobs *Jobs) imagesPendingStatus(ctx context.Context, source media.Source, index int) error {
+	gaveUp, err := imagesGaveUp(ctx, jobs.Pool, source, index)
+	if err != nil {
+		return err
+	}
+	if gaveUp {
+		return fmt.Errorf("%w: the film cannot give the track", ErrUnreadable)
+	}
+	var state, reason string
+	var permanent, alive, unclaimed, imagesRunning, staleQueue bool
+	err = jobs.Pool.QueryRow(ctx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
+			COALESCE(j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()), false),
+			EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'images' AND state = 'running' AND lease_expires_at > now()),
+			COALESCE(j.created_at < now() - make_interval(secs => $3), false)
+		FROM (SELECT 1) one LEFT JOIN subtitle_jobs j ON j.key = $2`,
+		liveTiming("counted").Seconds(), subtitles.ImagesKey(source), queueTimeout.Seconds()).Scan(&state, &reason, &permanent, &alive, &unclaimed, &imagesRunning, &staleQueue)
+	if err != nil {
+		return fromPool(err)
+	}
+	switch state {
+	case "running":
+		if alive && !unclaimed {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	case "queued":
+		if alive && (imagesRunning || !staleQueue) {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	case "failed":
+		if permanent {
+			return fmt.Errorf("%w: %s", ErrUnreadable, reason)
+		}
+		return fmt.Errorf("%w: %s", ErrJobFailed, reason)
+	default:
+		if alive {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	}
 }
 
 func (jobs *Jobs) refuseBitmapFailedForGood(ctx context.Context, key string) error {

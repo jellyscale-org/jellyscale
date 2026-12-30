@@ -168,6 +168,21 @@ func (server *Server) askAgainWith(writer http.ResponseWriter, count bool) {
 	server.writeReason(writer, "unavailable", "", count)
 }
 
+// subtitlePreparing answers an active cold subtitle extraction: the client
+// asks again in a second without logging or counting an unavailable refusal.
+func (server *Server) subtitlePreparing(writer http.ResponseWriter) {
+	writer.Header().Set("Retry-After", "1")
+	writer.Header().Set("Cache-Control", "private, no-store")
+	server.writeReason(writer, "subtitle-preparing", "", false)
+}
+
+// subtitleUnavailable answers a genuine subtitle worker, database, or store
+// failure without Retry-After so the client backs off and bounds its own wait.
+func (server *Server) subtitleUnavailable(writer http.ResponseWriter) {
+	writer.Header().Set("Cache-Control", "private, no-store")
+	server.writeReason(writer, "unavailable", "", true)
+}
+
 func streamHeaders(header http.Header, contentType string) {
 	header.Set("Content-Type", contentType)
 	header.Set("Cache-Control", "private, no-store")

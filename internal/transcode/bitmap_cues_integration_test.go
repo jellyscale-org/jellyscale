@@ -84,8 +84,8 @@ func TestAPackAskedForIsReadNext(t *testing.T) {
 			} else {
 				_, err = b.pack(window)
 			}
-			if !errors.Is(err, ErrNotYetRead) {
-				t.Fatalf("asking for window %d before it is read: %v, want ErrNotYetRead at once", window, err)
+			if !errors.Is(err, ErrNoSubtitleWorker) {
+				t.Fatalf("asking for window %d before it is read without a worker: %v, want ErrNoSubtitleWorker at once", window, err)
 			}
 		}
 		if got := b.wanted(t); !slices.Equal(got, []int32{2, 1}) {
@@ -95,8 +95,8 @@ func TestAPackAskedForIsReadNext(t *testing.T) {
 		// second, writes nothing: the row is the same version of itself after the ask.
 		const version = "SELECT xmin::text FROM subtitle_jobs WHERE kind = 'track'"
 		before := b.stringOf(t, version)
-		if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
-			t.Fatalf("asking again for window 1: %v, want ErrNotYetRead", err)
+		if _, err := b.pack(1); !errors.Is(err, ErrNoSubtitleWorker) {
+			t.Fatalf("asking again for window 1 without a worker: %v, want ErrNoSubtitleWorker", err)
 		}
 		if after := b.stringOf(t, version); after != before {
 			t.Errorf("asking again for the window that is next wrote the job's row (version %s, was %s)", after, before)
@@ -163,8 +163,8 @@ func TestALostPackIsReadAgainWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
-		t.Fatalf("asking for the lost pack: %v, want ErrNotYetRead at once", err)
+	if _, err := b.pack(1); !errors.Is(err, ErrJobFailed) {
+		t.Fatalf("asking for the lost pack: %v, want ErrJobFailed at once", err)
 	}
 	if state, attempts, _, _ := b.trackJob(t); state != "done" || attempts != 1 {
 		t.Errorf("the job is %s after %d attempts straight after its last read, want it left alone", state, attempts)
@@ -212,8 +212,8 @@ func TestAFailedReadGoesOnFromTheManifestItLeft(t *testing.T) {
 	checkShape(t, partial, 3, []int{0}, false)
 	b.checkCues(t, partial, []shown{cueOne})
 
-	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
-		t.Fatalf("asking for a window the failed read did not store: %v, want ErrNotYetRead at once", err)
+	if _, err := b.pack(1); !errors.Is(err, ErrJobFailed) {
+		t.Fatalf("asking for a window the failed read did not store: %v, want ErrJobFailed at once", err)
 	}
 	if state, attempts, _, _ := b.trackJob(t); state != "failed" || attempts != 1 {
 		t.Errorf("the job is %s after %d attempts straight after its failure, want it left alone", state, attempts)
@@ -638,8 +638,8 @@ func TestAManifestPollRestartsAStoppedRead(t *testing.T) {
 func TestMidFilmManifestReadsCurrentWindowFirstWithoutOverridingSeeks(t *testing.T) {
 	t.Run("manifest open at window 2", func(t *testing.T) {
 		b := newBitmapFilm(t, threeWindows)
-		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 610_000); !errors.Is(err, ErrNotYetRead) {
-			t.Fatalf("OpenBitmapManifestAt: %v, want ErrNotYetRead", err)
+		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 610_000); !errors.Is(err, ErrNoSubtitleWorker) {
+			t.Fatalf("OpenBitmapManifestAt without a worker: %v, want ErrNoSubtitleWorker", err)
 		}
 		if got := b.wanted(t); !slices.Equal(got, []int32{2}) {
 			t.Fatalf("wanted = %v, want [2]", got)
@@ -686,8 +686,8 @@ func TestMidFilmManifestReadsCurrentWindowFirstWithoutOverridingSeeks(t *testing
 
 		// Seek to window 2, then poll the incomplete manifest at window 0 and window 1:
 		// neither poll may re-request stored window 0 or overtake window 2.
-		if _, err := b.pack(2); !errors.Is(err, ErrNotYetRead) {
-			t.Fatalf("pack(2): %v, want ErrNotYetRead", err)
+		if _, err := b.pack(2); !errors.Is(err, ErrNoSubtitleWorker) {
+			t.Fatalf("pack(2) without a worker: %v, want ErrNoSubtitleWorker", err)
 		}
 		for _, pos := range []int64{5_000, 301_000} {
 			if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, pos); err != nil {
@@ -761,5 +761,178 @@ func TestLegacyImageCuesMetadataIsPersistedOnOpen(t *testing.T) {
 				t.Errorf("SaveImageCues cue_state=none: updated=%v err=%v, want false, nil", updated, err)
 			}
 		})
+	}
+}
+
+// While a cue-less film's images job is actively running and the track job has
+// recorded errImagesPending, concurrent manifest and window polls must report
+// ErrNotYetRead instead of ErrJobFailed; missing workers, permanent/skipped
+// images jobs, and transient images failures still report their real errors.
+func TestBitmapStatusWhileImagesJobIsPending(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	b.updateReadings(t, "cue_state = 'none', image_cues = NULL")
+	const workerID = "synthetic-images-worker"
+	trackKey := subtitles.BitmapManifestKey(b.src, b.track)
+	imagesKey := subtitles.ImagesKey(b.src)
+	setWorker := func(alive bool) {
+		t.Helper()
+		if !alive {
+			if _, err := b.pool.Exec(context.Background(), `DELETE FROM transcode_nodes WHERE id = $1`, workerID); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if _, err := b.pool.Exec(context.Background(), `INSERT INTO transcode_nodes (id, roles, seen_at, draining, slots)
+			VALUES ($1, 'worker', now(), false, 1)
+			ON CONFLICT (id) DO UPDATE SET roles = 'worker', seen_at = now(), draining = false`, workerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { setWorker(false) })
+	setTrackPending := func() {
+		t.Helper()
+		if _, err := b.pool.Exec(context.Background(), `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, error, permanent, ended_at)
+			VALUES ($1, 'track', $2, $3, $4, 'failed', $5, false, now() - make_interval(secs => $6))
+			ON CONFLICT (key) DO UPDATE SET state = 'failed', error = EXCLUDED.error, permanent = false, ended_at = EXCLUDED.ended_at`,
+			trackKey, b.spec.Item, b.src.ID, b.track, errImagesPending.Error()+": waiting", (failureMemory + time.Second).Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setImages := func(state, leaseExpr string, permanent bool, errText string, skipped []int32) {
+		t.Helper()
+		if leaseExpr == "" {
+			leaseExpr = "NULL::timestamptz"
+		}
+		if skipped == nil {
+			skipped = []int32{}
+		}
+		if _, err := b.pool.Exec(context.Background(), `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, error, permanent, skipped, ended_at)
+			VALUES ($1, 'images', $2, $3, 0, $4, CASE WHEN $4 = 'running' THEN $5 ELSE NULL END,
+				CASE WHEN $4 = 'running' THEN `+leaseExpr+` ELSE NULL::timestamptz END,
+				NULLIF($6, ''), $7, $8, CASE WHEN $4 IN ('done', 'failed') THEN now() ELSE NULL END)
+			ON CONFLICT (key) DO UPDATE SET state = EXCLUDED.state, worker = EXCLUDED.worker, lease_expires_at = EXCLUDED.lease_expires_at,
+				error = EXCLUDED.error, permanent = EXCLUDED.permanent, skipped = EXCLUDED.skipped, ended_at = EXCLUDED.ended_at`,
+			imagesKey, b.spec.Item, b.src.ID, state, workerID, errText, permanent, skipped); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Active images job with errImagesPending on the track job: concurrent manifest
+	// and window polls all observe ErrNotYetRead rather than ErrJobFailed.
+	setWorker(true)
+	setImages("running", "now() + interval '1 minute'", false, "", nil)
+	setTrackPending()
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := range 16 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// Reset errImagesPending right before each poll so we directly exercise the race window.
+			if _, err := b.pool.Exec(context.Background(), `UPDATE subtitle_jobs SET state = 'failed', error = $2, permanent = false, ended_at = now() - make_interval(secs => $3) WHERE key = $1`,
+				trackKey, errImagesPending.Error()+": waiting", (failureMemory + time.Second).Seconds()); err != nil {
+				errs <- err
+				return
+			}
+			var err error
+			if i%2 == 0 {
+				err = b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey)
+			} else {
+				err = b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, subtitles.BitmapWindowKey(b.src, b.track, 0))
+			}
+			if !errors.Is(err, ErrNotYetRead) {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent poll during active images job got %v, want ErrNotYetRead", err)
+	}
+
+	// Queued images job older than queueTimeout still reports ErrNotYetRead while
+	// another images job is actively running.
+	if _, err := b.pool.Exec(context.Background(), `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at)
+		VALUES ('other-images-job', 'images', $1, $2, 0, 'running', $3, now() + interval '1 minute')
+		ON CONFLICT (key) DO UPDATE SET state = 'running', worker = $3, lease_expires_at = now() + interval '1 minute'`,
+		b.spec.Item, b.src.ID, workerID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = b.pool.Exec(context.Background(), `DELETE FROM subtitle_jobs WHERE key = 'other-images-job'`)
+	})
+	setImages("queued", "", false, "", nil)
+	if _, err := b.pool.Exec(context.Background(), `UPDATE subtitle_jobs SET created_at = now() - make_interval(secs => $2) WHERE key = $1`, imagesKey, (queueTimeout + time.Second).Seconds()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("queued images job behind active images job got %v, want ErrNotYetRead", err)
+	}
+
+	// Missing worker with errImagesPending reports ErrNoSubtitleWorker.
+	setWorker(false)
+	setImages("running", "now() + interval '1 minute'", false, "", nil)
+	if err := b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey); !errors.Is(err, ErrNoSubtitleWorker) {
+		t.Fatalf("errImagesPending without live worker got %v, want ErrNoSubtitleWorker", err)
+	}
+
+	// Transient failure on the images job reports ErrJobFailed.
+	setWorker(true)
+	setImages("failed", "", false, "store blip", nil)
+	if err := b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey); !errors.Is(err, ErrJobFailed) {
+		t.Fatalf("errImagesPending with transient images failure got %v, want ErrJobFailed", err)
+	}
+
+	// Permanent failure or skipped track on the images job reports ErrUnreadable.
+	setImages("failed", "", true, "too slow", nil)
+	if err := b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("errImagesPending with permanent images failure got %v, want ErrUnreadable", err)
+	}
+	setImages("done", "", false, "", []int32{int32(b.track)})
+	if err := b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("errImagesPending with skipped track got %v, want ErrUnreadable", err)
+	}
+}
+
+// Graceful requeue on worker shutdown refreshes created_at so bitmapJobStatus
+// does not report a stale queue past queueTimeout during rolling worker handoff.
+func TestGracefulRequeueRefreshesCreatedAt(t *testing.T) {
+	b := newBitmapFilm(t, threeWindows)
+	trackKey := subtitles.BitmapManifestKey(b.src, b.track)
+	started := make(chan struct{})
+	var once sync.Once
+	b.puts.before(func(ctx context.Context, key string) error {
+		if key == subtitles.BitmapWindowKey(b.src, b.track, 0) {
+			once.Do(func() { close(started) })
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	stop := b.startWorker(t)
+	if _, err := b.manifest(); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("initial manifest: %v, want ErrNotYetRead", err)
+	}
+	<-started
+	if _, err := b.pool.Exec(context.Background(), `UPDATE subtitle_jobs SET created_at = now() - make_interval(secs => $2) WHERE key = $1`,
+		trackKey, (queueTimeout + time.Second).Seconds()); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	b.waitJob(t, "queued")
+
+	const newWorker = "synthetic-replacement-worker"
+	if _, err := b.pool.Exec(context.Background(), `INSERT INTO transcode_nodes (id, roles, seen_at, draining, slots)
+		VALUES ($1, 'worker', now(), false, 1)
+		ON CONFLICT (id) DO UPDATE SET roles = 'worker', seen_at = now(), draining = false`, newWorker); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = b.pool.Exec(context.Background(), `DELETE FROM transcode_nodes WHERE id = $1`, newWorker)
+	})
+
+	if err := b.stream.bitmapJobStatus(context.Background(), b.src, b.track, trackKey, trackKey); !errors.Is(err, ErrNotYetRead) {
+		t.Fatalf("after graceful requeue bitmapJobStatus = %v, want ErrNotYetRead", err)
 	}
 }

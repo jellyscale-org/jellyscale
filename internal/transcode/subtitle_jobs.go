@@ -603,6 +603,8 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	// the next ask to queue it at once (enqueueJob's failureMemory).
 	imagesPending := errors.Is(err, errImagesPending)
 	if _, err := w.Pool.Exec(finish, `UPDATE subtitle_jobs SET state = $2, error = NULLIF(left($3, 500), ''), permanent = $5,
+			-- Refresh created_at on graceful requeue so rolling handoff does not appear stale past queueTimeout.
+			created_at = CASE WHEN $2 = 'queued' THEN now() ELSE created_at END,
 			ended_at = CASE WHEN $2 = 'queued' THEN NULL
 				WHEN $6 THEN now() - make_interval(secs => $7)
 				ELSE now() END,

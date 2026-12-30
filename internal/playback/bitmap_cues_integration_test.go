@@ -204,10 +204,19 @@ func wantBitmapHeaders(t *testing.T, what string, got answer, contentType string
 
 func wantBitmapWait(t *testing.T, what string, got answer) {
 	t.Helper()
-	wantRefused(t, what, got, http.StatusServiceUnavailable, "unavailable", "retry")
+	wantRefused(t, what, got, http.StatusServiceUnavailable, "subtitle-preparing", "retry")
 	if got.header.Get("Retry-After") != "1" || got.header.Get("Cache-Control") != "private, no-store" || got.header.Get("Set-Cookie") != "" {
 		t.Errorf("%s: Retry-After %q, Cache-Control %q, Set-Cookie %v; want 1, private, no-store and no cookie",
 			what, got.header.Get("Retry-After"), got.header.Get("Cache-Control"), got.header.Values("Set-Cookie"))
+	}
+}
+
+func wantBitmapUnavailable(t *testing.T, what string, got answer) {
+	t.Helper()
+	wantRefused(t, what, got, http.StatusServiceUnavailable, "unavailable", "retry")
+	if len(got.header.Values("Retry-After")) != 0 || got.header.Get("Cache-Control") != "private, no-store" || got.header.Get("Set-Cookie") != "" {
+		t.Errorf("%s: Retry-After %v, Cache-Control %q, Set-Cookie %v; want omitted, private, no-store and no cookie",
+			what, got.header.Values("Retry-After"), got.header.Get("Cache-Control"), got.header.Values("Set-Cookie"))
 	}
 }
 
@@ -416,7 +425,7 @@ func TestWithoutAWorkerBitmapAsksWaitAtOnceAndAPackAskQueuesItsWindow(t *testing
 	manifestLink := bitmapManifestLink(playing, pgs)
 	wantBitmapDelivered(t, "the picture subtitle", bitmapTrackIn(t, playing.Subtitles, pgs), manifestLink)
 
-	wantBitmapWait(t, "a manifest not read yet", fetch(t, deploy.base, manifestLink, nil))
+	wantBitmapUnavailable(t, "a manifest not read yet", fetch(t, deploy.base, manifestLink, nil))
 	if job := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND kind = 'track' AND state = 'queued' AND key LIKE '%.bitmap.json' AND cardinality(wanted) = 0`, titleID); job != 1 {
 		t.Errorf("%d queued picture-subtitle jobs for the manifest, want 1 with no wanted windows", job)
 	}
@@ -427,7 +436,7 @@ func TestWithoutAWorkerBitmapAsksWaitAtOnceAndAPackAskQueuesItsWindow(t *testing
 		{"window 1", bitmapPackLink(manifestLink, 1), []int32{1}},
 		{"window 0", bitmapPackLink(manifestLink, 0), []int32{1, 0}},
 	} {
-		wantBitmapWait(t, step.name, fetch(t, deploy.base, step.link, nil))
+		wantBitmapUnavailable(t, step.name, fetch(t, deploy.base, step.link, nil))
 		if got := bitmapWanted(t, deploy, titleID); !slices.Equal(got, step.wanted) {
 			t.Errorf("after asking for %s the job wants %v, want %v", step.name, got, step.wanted)
 		}
@@ -439,7 +448,7 @@ func TestWithoutAWorkerBitmapAsksWaitAtOnceAndAPackAskQueuesItsWindow(t *testing
 	first := deploy.bitmapPlayed(map[string]any{"titleId": firstTitle, "subtitleTrackId": firstPGS, "device": declaredBitmap(phone())})
 	firstManifestLink := bitmapManifestLink(first, firstPGS)
 	firstPack := bitmapPackLink(firstManifestLink, 0)
-	wantBitmapWait(t, "a pack not read yet", fetch(t, deploy.base, firstPack, nil))
+	wantBitmapUnavailable(t, "a pack not read yet", fetch(t, deploy.base, firstPack, nil))
 	if job := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND kind = 'track' AND state = 'queued' AND key LIKE '%.bitmap.json'`, firstTitle); job != 1 {
 		t.Errorf("%d queued picture-subtitle jobs for a pack-only ask, want 1", job)
 	}
@@ -766,7 +775,7 @@ func TestMidFilmBitmapPickSeedsCurrentWindowFirst(t *testing.T) {
 	// Simulate a playback where position_ms stayed at window 0 (e.g. switched profile)
 	// while reported_position_ms advanced into window 1.
 	deploy.sql(`UPDATE playbacks SET position_ms = 0 WHERE id = $1::uuid`, playing.ID)
-	wantBitmapWait(t, "mid-film manifest", fetch(t, deploy.base, bitmapManifestLink(playing, pickPGS), nil))
+	wantBitmapUnavailable(t, "mid-film manifest", fetch(t, deploy.base, bitmapManifestLink(playing, pickPGS), nil))
 	if got := bitmapWanted(t, deploy, pickTitle); !slices.Equal(got, []int32{1}) {
 		t.Errorf("after mid-film manifest open the job wants %v, want [1]", got)
 	}
@@ -782,7 +791,7 @@ func TestMidFilmBitmapPickSeedsCurrentWindowFirst(t *testing.T) {
 	if job := deploy.count(`SELECT count(*) FROM subtitle_jobs WHERE item_id = $1 AND kind = 'track' AND key LIKE '%.bitmap.json'`, resumeTitle); job != 0 {
 		t.Fatalf("%d bitmap jobs queued on api at Play, want 0", job)
 	}
-	wantBitmapWait(t, "resumed manifest", fetch(t, deploy.base, bitmapManifestLink(resumed, resumePGS), nil))
+	wantBitmapUnavailable(t, "resumed manifest", fetch(t, deploy.base, bitmapManifestLink(resumed, resumePGS), nil))
 	if got := bitmapWanted(t, deploy, resumeTitle); !slices.Equal(got, []int32{1}) {
 		t.Errorf("after resumed manifest open the job wants %v, want [1]", got)
 	}
