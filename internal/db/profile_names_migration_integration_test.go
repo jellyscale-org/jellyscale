@@ -93,7 +93,18 @@ func TestProfileNamesMigrationBackfillsExistingProfilesAndIsIdempotent(t *testin
 	}
 	pool.Close()
 
-	migrationSource = original
+	target := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() >= "0038" {
+			continue
+		}
+		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+	}
+	migrationSource = target
 	pool, err = openDSN(ctx, address.String())
 	if err != nil {
 		t.Fatal(err)

@@ -71,7 +71,18 @@ func TestTrackPicksMigrationIsAdditiveAndKeepsMinimumRevision(t *testing.T) {
 	}
 	pool.Close()
 
-	migrationSource = original
+	target := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() >= "0039" {
+			continue
+		}
+		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+	}
+	migrationSource = target
 	pool, err = openDSN(ctx, address.String())
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +131,7 @@ func TestTrackPicksMigrationIsAdditiveAndKeepsMinimumRevision(t *testing.T) {
 	} else {
 		old.Close()
 	}
-	migrationSource = original
+	migrationSource = target
 	var revisionAfterOld int
 	if err := pool.QueryRow(ctx, "SELECT revision FROM jellyscale_schema").Scan(&revisionAfterOld); err != nil {
 		t.Fatal(err)
