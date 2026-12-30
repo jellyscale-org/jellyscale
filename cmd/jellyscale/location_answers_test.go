@@ -12,7 +12,8 @@ import (
 func TestEachLocationsCredentialReachesOnlyItsOwnStore(t *testing.T) {
 	films, filmsLog := fakeObjectStore(t, false)
 	made, madeLog := fakeObjectStore(t, false)
-	lines := append(baseLines(), s3Lines("films", films)...)
+	issuer, _ := fakeIdentityProvider(t)
+	lines := append(baseLinesWithIssuer(issuer), s3Lines("films", films)...)
 	lines = append(lines, s3Lines("made", made)...)
 	lines = append(lines, "made.location = made")
 	env := locationEnv(
@@ -62,7 +63,8 @@ func TestTheStartCheckListsItsPrefixAsAFolderWithOneKey(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			films, carried := fakeObjectStore(t, false)
-			lines := append(baseLines(), s3Lines("films", films)...)
+			issuer, _ := fakeIdentityProvider(t)
+			lines := append(baseLinesWithIssuer(issuer), s3Lines("films", films)...)
 			if row.prefix != "" {
 				lines = append(lines, "location.films.prefix = "+row.prefix)
 			}
@@ -94,7 +96,8 @@ func TestTheStartCheckListsItsPrefixAsAFolderWithOneKey(t *testing.T) {
 // locations: the check accepts them, and each answers.
 func TestLocationsWithSiblingPrefixesThatShareAStartAreAccepted(t *testing.T) {
 	objects, carried := fakeObjectStore(t, false)
-	lines := append(baseLines(), s3Lines("films", objects)...)
+	issuer, _ := fakeIdentityProvider(t)
+	lines := append(baseLinesWithIssuer(issuer), s3Lines("films", objects)...)
 	lines = append(lines, "location.films.prefix = a")
 	lines = append(lines, s3Lines("made", objects)...)
 	lines = append(lines, "location.made.prefix = ab", "made.location = made")

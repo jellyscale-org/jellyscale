@@ -9,7 +9,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"log/slog"
@@ -126,18 +125,7 @@ func New(pool *pgxpool.Pool, settings Settings) (*Service, error) {
 		return nil, err
 	}
 	issuerURL, _ := url.Parse(settings.Issuer)
-	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
-	if settings.RootCAs != nil {
-		if baseTransport.TLSClientConfig == nil {
-			baseTransport.TLSClientConfig = &tls.Config{}
-		}
-		baseTransport.TLSClientConfig.RootCAs = settings.RootCAs
-	}
-	client := &http.Client{
-		Timeout:       providerWait,
-		Transport:     providerTransport{issuer: issuerURL, base: baseTransport},
-		CheckRedirect: refuseProviderRedirect(issuerURL),
-	}
+	client, _ := newProviderClient(issuerURL, settings.RootCAs, providerWait)
 	return &Service{
 		pool:             pool,
 		settings:         settings,
