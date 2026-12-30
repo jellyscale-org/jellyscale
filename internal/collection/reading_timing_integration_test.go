@@ -52,7 +52,7 @@ func TestInspectionPersistsTimingFactsAndHandlesUnchangedChangedAndLegacyRows(t 
 	if src.StartTicks == nil || *src.StartTicks != *firstFacts.StartTicks {
 		t.Fatalf("src.StartTicks = %v, want %v", src.StartTicks, firstFacts.StartTicks)
 	}
-	if src.Streams[0].Type != "Video" || src.Streams[0].RealFrameRate != "24/1" || src.Streams[0].StartTicks == nil {
+	if src.Streams[0].Type != "Video" || src.Streams[0].RFrameRate != "24/1" || src.Streams[0].StartTicks == nil {
 		t.Fatalf("src video stream = %+v", src.Streams[0])
 	}
 	if src.Streams[1].Type != "Audio" || src.Streams[1].StartTicks == nil || src.Streams[1].SampleRate != 48000 {
@@ -118,7 +118,7 @@ func TestInspectionPersistsTimingFactsAndHandlesUnchangedChangedAndLegacyRows(t 
 	if err != nil || !found {
 		t.Fatalf("legacy Sources.Source: found=%v err=%v", found, err)
 	}
-	if legacySrc.StartTicks != nil || legacySrc.Streams[0].RealFrameRate != "" || legacySrc.Streams[0].StartTicks != nil || legacySrc.Streams[1].StartTicks != nil {
+	if legacySrc.StartTicks != nil || legacySrc.Streams[0].RFrameRate != "" || legacySrc.Streams[0].StartTicks != nil || legacySrc.Streams[1].StartTicks != nil {
 		t.Fatalf("legacy source unexpectedly retained stripped timing fields: startTicks=%v video=%+v audio=%+v",
 			legacySrc.StartTicks, legacySrc.Streams[0], legacySrc.Streams[1])
 	}

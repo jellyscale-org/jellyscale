@@ -213,7 +213,7 @@ func TestCommandWithSourceSkipsPersistedTimingAndStartProbes(t *testing.T) {
 		Container:  "mkv",
 		StartTicks: &zero,
 		Streams: []media.MediaStream{
-			{Type: "Video", Index: 0, RealFrameRate: "24/1", StartTicks: &zero},
+			{Type: "Video", Index: 0, RFrameRate: "24/1", StartTicks: &zero},
 			{Type: "Audio", Index: 1, SampleRate: 48000, StartTicks: &zero},
 		},
 	}
@@ -230,13 +230,13 @@ func TestCommandWithSourceSkipsPersistedTimingAndStartProbes(t *testing.T) {
 		t.Fatalf("expected ffmpeg grid call, got %v", calls)
 	}
 
-	// Pre-upgrade source missing StartTicks and invalid RealFrameRate falls back cleanly.
+	// Pre-upgrade source missing StartTicks and invalid RFrameRate falls back cleanly.
 	legacy := &media.Source{
 		ID:        "src-1",
 		ETag:      "etag-1",
 		Container: "mkv",
 		Streams: []media.MediaStream{
-			{Type: "Video", Index: 0, RealFrameRate: "0/0"},
+			{Type: "Video", Index: 0, RFrameRate: "0/0"},
 		},
 	}
 	if _, err := commandWithSource(context.Background(), "/media/film.mkv", spec, 4, dir, "", nil, x264, gpuDecode{}, &probeCache{}, probeKey{source: "src-1", etag: "etag-1", confined: true}, legacy); err != nil {
@@ -257,6 +257,17 @@ func TestCommandWithSourceSkipsPersistedTimingAndStartProbes(t *testing.T) {
 	}
 }
 
+func TestParseFrameDurationRejectsNonFiniteAndNonPositive(t *testing.T) {
+	for _, raw := range []string{"", "24", "0/0", "0/1", "24/0", "-24/1", "NaN/1", "Inf/1", "1/NaN", "1/Inf", "1e-308/1e308"} {
+		if got, ok := parseFrameDuration(raw); ok || got != 0 {
+			t.Errorf("parseFrameDuration(%q) = (%v, %v), want (0, false)", raw, got, ok)
+		}
+	}
+	if got, ok := parseFrameDuration("24000/1001"); !ok || got <= 0.041 || got >= 0.042 {
+		t.Errorf("parseFrameDuration(24000/1001) = (%v, %v), want (~0.0417, true)", got, ok)
+	}
+}
+
 func TestAudioCommandWithSourceReusesPersistedFacts(t *testing.T) {
 	log := probes{start: "0.000000", fps: "24/1", first: "16.000000", later: "16.041667", grid: "0"}.shim(t)
 	layout := playback.Layout{Starts: []int64{0, 40_000_000, 80_000_000}, End: 120_000_000}
@@ -271,7 +282,7 @@ func TestAudioCommandWithSourceReusesPersistedFacts(t *testing.T) {
 		Container:  "ts",
 		StartTicks: &zero,
 		Streams: []media.MediaStream{
-			{Type: "Video", Index: 0, RealFrameRate: "24/1", StartTicks: &zero},
+			{Type: "Video", Index: 0, RFrameRate: "24/1", StartTicks: &zero},
 			{Type: "Audio", Index: 1, SampleRate: 48000, StartTicks: &zero},
 		},
 	}

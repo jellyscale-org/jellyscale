@@ -656,10 +656,14 @@ func frameRate(value string) float64 {
 	}
 	n, err1 := strconv.ParseFloat(numerator, 64)
 	d, err2 := strconv.ParseFloat(denominator, 64)
-	if err1 != nil || err2 != nil || d == 0 {
+	if err1 != nil || err2 != nil || math.IsNaN(n) || math.IsInf(n, 0) || math.IsNaN(d) || math.IsInf(d, 0) || n <= 0 || d <= 0 {
 		return 0
 	}
-	return n / d
+	fps := n / d
+	if math.IsNaN(fps) || math.IsInf(fps, 0) || fps <= 0 {
+		return 0
+	}
+	return fps
 }
 
 // aspectRatio reads a sample aspect ratio ffprobe writes as "n:d", or 0 when it

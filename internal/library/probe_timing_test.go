@@ -63,8 +63,19 @@ esac`)
 		t.Fatalf("decoded.StartTicks = %v, want 53330", decoded.StartTicks)
 	}
 	streams := decoded.Streams()
-	if len(streams) != 1 || streams[0].RealFrameRate != "24000/1001" || streams[0].StartTicks == nil || *streams[0].StartTicks != 416_670 {
+	if len(streams) != 1 || streams[0].RFrameRate != "24000/1001" || streams[0].StartTicks == nil || *streams[0].StartTicks != 416_670 {
 		t.Fatalf("decoded video stream = %+v", streams)
+	}
+}
+
+func TestFrameRateRejectsNonFiniteAndNonPositive(t *testing.T) {
+	for _, raw := range []string{"", "24", "0/0", "0/1", "24/0", "-24/1", "NaN/1", "Inf/1", "1/NaN", "1/Inf", "1e308/1e-308"} {
+		if got := frameRate(raw); got != 0 {
+			t.Errorf("frameRate(%q) = %v, want 0", raw, got)
+		}
+	}
+	if got := frameRate("24000/1001"); got <= 23.9 || got >= 24.0 {
+		t.Errorf("frameRate(24000/1001) = %v, want ~23.976", got)
 	}
 }
 

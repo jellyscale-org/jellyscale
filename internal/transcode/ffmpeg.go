@@ -1039,10 +1039,14 @@ func parseFrameDuration(raw string) (float64, bool) {
 	}
 	n, err1 := strconv.ParseFloat(numerator, 64)
 	d, err2 := strconv.ParseFloat(denominator, 64)
-	if err1 != nil || err2 != nil || n <= 0 || d <= 0 {
+	if err1 != nil || err2 != nil || math.IsNaN(n) || math.IsInf(n, 0) || math.IsNaN(d) || math.IsInf(d, 0) || n <= 0 || d <= 0 {
 		return 0, false
 	}
-	return d / n, true
+	dur := d / n
+	if math.IsNaN(dur) || math.IsInf(dur, 0) || dur <= 0 {
+		return 0, false
+	}
+	return dur, true
 }
 
 func firstVideoStream(src *media.Source) (media.MediaStream, bool) {
@@ -1073,7 +1077,7 @@ func persistedTiming(src *media.Source) (base, frameDuration float64, ok bool) {
 	if !found {
 		return 0, 0, false
 	}
-	frameDuration, ok = parseFrameDuration(vs.RealFrameRate)
+	frameDuration, ok = parseFrameDuration(vs.RFrameRate)
 	if !ok {
 		return 0, 0, false
 	}
@@ -1088,7 +1092,7 @@ func persistedStart(src *media.Source) (first float64, anyPacket, ok bool) {
 	if !found || vs.StartTicks == nil {
 		return 0, false, false
 	}
-	return float64(*vs.StartTicks) / ticksPerSecond, src.Container == "ts", true
+	return float64(*vs.StartTicks) / ticksPerSecond, isMPEGTSFormat(src.Container), true
 }
 
 // sourceTiming returns the source's start time and the duration of one video

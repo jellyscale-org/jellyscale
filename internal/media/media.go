@@ -98,7 +98,7 @@ func (p Picture) Stream() MediaStream {
 		Height:           p.Height,
 		BitDepth:         p.BitDepth,
 		AverageFrameRate: p.FrameRate,
-		RealFrameRate:    p.RFrameRate,
+		RFrameRate:       p.RFrameRate,
 		StartTicks:       p.StartTicks,
 		IsInterlaced:     p.Interlaced,
 		BitRate:          p.BitRate,
@@ -677,8 +677,8 @@ type MediaStream struct {
 	DurationTicks int64
 
 	AverageFrameRate float64
-	RealFrameRate    string
-	StartTicks       *int64
+	RFrameRate       string `json:"-"`
+	StartTicks       *int64 `json:"-"`
 
 	ColorTransfer  *string
 	VideoRange     string
