@@ -181,10 +181,7 @@ func (g *GPUDecode) capabilityFlags() map[string]float64 {
 	if g == nil || g.Device == "" {
 		return map[string]float64{}
 	}
-	g.mu.Lock()
-	caps := g.Caps
-	g.mu.Unlock()
-	return caps.ToFlags()
+	return g.encodeCapabilities().ToFlags()
 }
 
 func (w *Worker) gpuCapabilityFlags() map[string]float64 {
@@ -237,9 +234,11 @@ func probeCapabilities(ctx context.Context, command func(context.Context, string
 		caps.VPPScale = probeVPPScale(ctx, command, device, h264Shape, h264File)
 	}
 	if ctx.Err() == nil {
-		hevc10Shape := profileShape(DecodeHEVC10)
-		if hevc10File, ok := writeProbeSample(hevc10Shape, dir); ok {
-			caps.VPPToneMap = probeVPPToneMap(ctx, command, device, hevc10Shape, hevc10File)
+		// tonemap_vaapi requires mastering display metadata SEI on PQ input
+		// frames; reuse a tiny synthetic HDR10 frame carrying it so capable
+		// GPUs are not falsely marked tonemap_vaapi unavailable.
+		if hevc10File, ok := writeProbeSample(toneMapProbeSample, dir); ok {
+			caps.VPPToneMap = probeVPPToneMap(ctx, command, device, toneMapProbeSample, hevc10File)
 		}
 	}
 	if ctx.Err() != nil {
@@ -362,12 +361,21 @@ func probeVPPScale(ctx context.Context, command func(context.Context, string, ..
 	return command(ctx, "ffmpeg", args...).Run() == nil
 }
 
+// toneMapProbeSample is a synthetic 256x256 single-frame 10-bit HEVC PQ sample
+// carrying static HDR10 mastering display and content light level SEI.
+// FFmpeg's tonemap_vaapi rejects frames without mastering display metadata.
+var toneMapProbeSample = decodeProfile{
+	name:   "hevc10-tonemap",
+	format: "hevc",
+	sample: "AAAAAUABDAH//wIgAAADAJAAAAMAAAMAPJWUCQAAAAFCAQECIAAAAwCQAAADAAADADygCAgEBNllZUpMLwFqEiASCAAAAwAIAAADAMBAAAAAAUQBwHPBiQAAAU4BkAQD6AGQgAAAAU4BiRgzwobEHUwLuITQPoA9E0BCAJiWgAAAAwAygAAAASgBrHRBIVERDg2f/u9VpWDWjxIWDUy/IBY1MhCaGeQcGFAanACNgAAAAwJyAAAI+AAAFnA=",
+}
+
 func probeVPPToneMap(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device string, shape decodeProfile, file string) bool {
 	args := []string{
 		"-nostdin", "-v", "error",
 		"-init_hw_device", "vaapi=va:" + device, "-filter_hw_device", "va",
 		"-f", shape.format, "-i", file,
-		"-vf", "format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709",
+		"-vf", "format=p010le,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709",
 		"-frames:v", "1", "-f", "null", "-",
 	}
 	return command(ctx, "ffmpeg", args...).Run() == nil

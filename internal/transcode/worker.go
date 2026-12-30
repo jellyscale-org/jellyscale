@@ -680,11 +680,12 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, audio, memory, scratch, live := w.holding()
+	local, copies, audio, gpuEnc, memory, scratch, live := w.holding()
 	mine.used[w.ID] = max(mine.used[w.ID], local)
 	mine.free[w.ID] = mine.cores[w.ID] - mine.used[w.ID]
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
 	mine.audio[w.ID] = max(mine.audio[w.ID], audio)
+	mine.gpuEnc[w.ID] = max(mine.gpuEnc[w.ID], gpuEnc)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	var selfNode capNode
@@ -714,6 +715,21 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return waiveOwnAudio(mine, w.ID, jobs, queued, false)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
+	selfCaps := selfNode.GPUCapabilities()
+	encModes := eligibleEncodeModes(selfCaps)
+	// Exclude queued jobs that this worker cannot claim (incompatible GPU
+	// capabilities or exceeding its GPU encode session budget) from the SQL
+	// priority NOT EXISTS checks so CPU-only workers never starve behind queued
+	// GPU viewer jobs.
+	ineligible := slices.Clone(mismatched)
+	for _, q := range jobs {
+		if q.Worker != "" {
+			continue
+		}
+		if !selfNode.satisfiesGPU(q) || (q.GPUEncUnits > 0 && mine.gpuEnc[w.ID]+q.GPUEncUnits > gpuEncodeBudget) {
+			ineligible = append(ineligible, q.ID)
+		}
+	}
 	// Each queued job's guard threshold is this worker's rating for its own
 	// class, not the claimed job's class; a job inserted after the read falls
 	// back to the overall figure, the highest a classed job can be admitted at.
@@ -756,8 +772,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- whatever this worker read earlier. Reserved rows are already protected on the capacity ledger in mayClaim, so they do not
 				-- delay a live playback's helper on a worker that has room for both.
 				-- Queued audio jobs do not hold back muxed helpers when this worker is already at audioBound.
+				-- Queued jobs whose GPU encode/entrypoint/RC/VPP requirements this worker does not meet never hold it back.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.kind = ANY($11) AND (q.kind <> 'audio' OR $13) AND NOT q.id = ANY($12)
+					AND (COALESCE(q.spec->>'Encoder', '') = ''
+						OR ((COALESCE(q.spec->>'Encoder', '') || ':' || COALESCE(NULLIF(q.spec->>'EncodeEntrypoint', ''), 'full') || ':' || COALESCE(NULLIF(q.spec->>'EncodeRC', ''), 'vbr')) = ANY($14)
+							AND (NOT COALESCE((q.spec->>'GPUVPPScale')::boolean, false) OR $15)
+							AND (NOT COALESCE((q.spec->>'GPUToneMap')::boolean, false) OR $16)))
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -765,6 +786,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- An independent audio job waits while a claimable muxed viewer job is queued so audio never delays video startup.
 				AND (kind <> 'audio' OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.kind = 'muxed' AND NOT q.id = ANY($12)
+					AND (COALESCE(q.spec->>'Encoder', '') = ''
+						OR ((COALESCE(q.spec->>'Encoder', '') || ':' || COALESCE(NULLIF(q.spec->>'EncodeEntrypoint', ''), 'full') || ':' || COALESCE(NULLIF(q.spec->>'EncodeRC', ''), 'vbr')) = ANY($14)
+							AND (NOT COALESCE((q.spec->>'GPUVPPScale')::boolean, false) OR $15)
+							AND (NOT COALESCE((q.spec->>'GPUToneMap')::boolean, false) OR $16)))
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -773,11 +798,15 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 						AND q.kind = ANY($11) AND NOT q.id = ANY($12)
+						AND (COALESCE(q.spec->>'Encoder', '') = ''
+							OR ((COALESCE(q.spec->>'Encoder', '') || ':' || COALESCE(NULLIF(q.spec->>'EncodeEntrypoint', ''), 'full') || ':' || COALESCE(NULLIF(q.spec->>'EncodeRC', ''), 'vbr')) = ANY($14)
+								AND (NOT COALESCE((q.spec->>'GPUVPPScale')::boolean, false) OR $15)
+								AND (NOT COALESCE((q.spec->>'GPUToneMap')::boolean, false) OR $16)))
 						AND q.created_at > now() - make_interval(secs => $4)
 						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
 			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted, kind`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
-			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, mismatched, canTakeAudio).
+			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, ineligible, canTakeAudio, encModes, selfCaps.VPPScale, selfCaps.VPPToneMap).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw, &job.Kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
@@ -1525,7 +1554,20 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
 				os.Remove(stale)
 			}
-			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, encoderForWorker(job.Spec, w.kernel().Allotment()), decode, &w.probeCache, probeKey{
+			enc := encoderForWorker(job.Spec, w.kernel().Allotment())
+			if job.Spec.Encoder == playback.EncoderH264VAAPI {
+				if w.GPU == nil || w.GPU.Device == "" {
+					return &workerFault{err: errors.New("GPU H.264 encode requested but this worker has no usable VAAPI render device")}
+				}
+				caps := w.GPU.encodeCapabilities()
+				if !gpuCapsSatisfySpec(caps, job.Spec) {
+					return &workerFault{err: fmt.Errorf("GPU H.264 encode capabilities (%s, %s, rc=%v, scale=%t, tonemap=%t) do not satisfy job spec (ep=%s, rc=%s, scale=%t, tonemap=%t)",
+						caps.EncodeFamily, caps.Entrypoint, caps.RateControlNames(), caps.VPPScale, caps.VPPToneMap,
+						job.Spec.EncodeEntrypoint, job.Spec.EncodeRC, job.Spec.GPUVPPScale, job.Spec.GPUToneMap)}
+				}
+				enc = h264VAAPI(job.Spec, w.GPU.Device, job.Spec.EncodeEntrypoint == playback.EncodeEntrypointLP)
+			}
+			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, enc, decode, &w.probeCache, probeKey{
 				source:   source.ID,
 				etag:     source.ETag,
 				confined: job.Spec.Level > 0 || job.Spec.HDRReencode(),
@@ -1545,7 +1587,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if err := mediatool.Start(cmd); err != nil {
 			return err
 		}
-		countJobHardwareRun(jobMetricKindFromClaimed(job), decode, jobCopied(job.Spec))
+		countJobHardwareRun(jobMetricKindFromClaimed(job), decode, jobCopied(job.Spec), jobVAAPIEncoded(job.Spec))
 		job.progress.setPID(cmd.Process.Pid)
 		// A stored track that can't be read ends the run, whatever ffmpeg made meanwhile.
 		var trackFailed <-chan struct{}
@@ -2073,14 +2115,48 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	w.setLiveCost(job, decode)
 	err = run(job.Start, decode)
-	if decode.on() && err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
 		if w.isDraining() {
 			return errDraining
 		}
 		if read.failure() == nil {
-			err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
-				return run(job.Start, gpuDecode{})
-			})
+			if job.Spec.Encoder == playback.EncoderH264VAAPI {
+				// Never mix CPU libx264 segments into an h264_vaapi rendition.
+				// A decode-only fault retries once with CPU decode + the same
+				// GPU encoder; an encode/VPP fault cools down the affected GPU
+				// capability and fails as a worker fault so the film is never
+				// blamed and the next Play starts a fresh CPU rendition.
+				switch stage := classifyGPUEncodeFault(err, decode.on()); stage {
+				case "decode":
+					log.Warn("GPU decode failed on GPU-encoded job; retrying with CPU decode and the same GPU encoder", "profile", decode.profile, "device", decode.device, "error", err)
+					retryErr := run(job.Start, gpuDecode{})
+					if retryErr == nil {
+						w.disableGPUProfile(decode, log)
+					}
+					err = retryErr
+					if err != nil {
+						switch encStage := classifyGPUEncodeFault(err, false); encStage {
+						case "no_mastering_display":
+							err = errors.New("tonemap_vaapi requires mastering display metadata missing from this source")
+						case "tonemap", "scale", "encode":
+							w.disableGPUEncodeStage(encStage, log)
+							err = &workerFault{err: err}
+						}
+					}
+				case "no_mastering_display":
+					// Do not disable the healthy GPU or poison copy_failures:
+					// fail only this GPU spec hash so Play and escalation fall
+					// back to software tone-mapping.
+					err = errors.New("tonemap_vaapi requires mastering display metadata missing from this source")
+				case "tonemap", "scale", "encode":
+					w.disableGPUEncodeStage(stage, log)
+					err = &workerFault{err: err}
+				}
+			} else if decode.on() {
+				err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
+					return run(job.Start, gpuDecode{})
+				})
+			}
 		}
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {

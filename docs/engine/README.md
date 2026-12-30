@@ -24,6 +24,7 @@ Supporting packages: `internal/media` (track/file metadata), `internal/db` (conn
 - [workers.md](workers.md): leases, liveness, job cost, and capacity learning.
 - [copy.md](copy.md): stream-copied video/audio segments and keyframe index rules.
 - [picture.md](picture.md): re-encoding, HDR tone mapping, chapters, and chapter pictures.
+- [gpu.md](gpu.md): GPU decode, VPP scaling, GPU tone mapping, live `h264_vaapi` encode, pricing, and CPU fallback.
 - [subtitles.md](subtitles.md): text tracks, sidecar files, fonts, image tracks, text read from PGS tracks, and subtitle burning.
 - [stores.md](stores.md): local disk vs. S3 differences, read costs, and cleanup.
 - [scale.md](scale.md): Postgres load measurements.

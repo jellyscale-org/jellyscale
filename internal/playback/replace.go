@@ -125,6 +125,9 @@ func compatibleReplacement(prev, next spec.Spec, nextMem int64, nextPriceErr err
 	if !next.Copy && next.Recode != "" && prev.Recode == "" {
 		return false
 	}
+	if prev.Encoder != next.Encoder {
+		return false
+	}
 	return compatibleClass(prev.CapacityClass(), next.CapacityClass())
 }
 
