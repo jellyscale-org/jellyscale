@@ -297,3 +297,73 @@ func TestReadingJSONAndStreams(t *testing.T) {
 		t.Fatalf("attachment stream: %+v", streams[5])
 	}
 }
+
+func TestDolbyVisionEnhancementLayerJSONAndCompatibility(t *testing.T) {
+	// Profile 7 persists mel, fel, and unknown explicitly.
+	for _, layer := range []string{DolbyVisionMEL, DolbyVisionFEL, DolbyVisionUnknown} {
+		t.Run("p7_"+layer, func(t *testing.T) {
+			pic := Picture{
+				Index: 0, Codec: "hevc", Transfer: "smpte2084",
+				DolbyVision: &DolbyVision{Profile: 7, Level: 6, Compatibility: 6, EnhancementLayer: layer},
+			}
+			raw, err := json.Marshal(pic.DolbyVision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := obj["enhancementLayer"]; !ok || got != layer {
+				t.Fatalf("enhancementLayer = (%v, %v), want %q in %s", got, ok, layer, raw)
+			}
+			var decoded DolbyVision
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.EnhancementLayer != layer {
+				t.Fatalf("decoded EnhancementLayer = %q, want %q", decoded.EnhancementLayer, layer)
+			}
+			// Classification is a source fact only and must not alter playback range type.
+			if got := pic.Stream().VideoRangeType; got != "DOVIWithEL" {
+				t.Fatalf("VideoRangeType = %q, want DOVIWithEL", got)
+			}
+		})
+	}
+
+	// Non-Profile-7 Dolby Vision omits enhancementLayer.
+	for _, profile := range []int{5, 8, 10} {
+		dv := DolbyVision{Profile: profile, Level: 6, Compatibility: 1}
+		raw, err := json.Marshal(dv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := obj["enhancementLayer"]; has {
+			t.Fatalf("profile %d unexpectedly serialized enhancementLayer: %s", profile, raw)
+		}
+	}
+
+	// Pre-upgrade Profile 7 and Profile 8 readings without enhancementLayer unmarshal cleanly.
+	for _, raw := range []string{
+		`{"picture":{"index":0,"codec":"hevc","transfer":"smpte2084","dolbyVision":{"profile":7,"level":6,"compatibility":6}},"tracks":[],"attachments":[]}`,
+		`{"picture":{"index":0,"codec":"hevc","transfer":"smpte2084","dolbyVision":{"profile":8,"level":10,"compatibility":1}},"tracks":[],"attachments":[]}`,
+	} {
+		var reading Reading
+		if err := json.Unmarshal([]byte(raw), &reading); err != nil {
+			t.Fatalf("unmarshal pre-upgrade reading: %v", err)
+		}
+		if reading.Picture == nil || reading.Picture.DolbyVision == nil {
+			t.Fatalf("missing dolbyVision in decoded reading: %+v", reading)
+		}
+		if reading.Picture.DolbyVision.EnhancementLayer != "" {
+			t.Fatalf("pre-upgrade EnhancementLayer = %q, want empty", reading.Picture.DolbyVision.EnhancementLayer)
+		}
+		if reading.Picture.HDR() != "dolby-vision" {
+			t.Fatalf("HDR() = %q, want dolby-vision", reading.Picture.HDR())
+		}
+	}
+}

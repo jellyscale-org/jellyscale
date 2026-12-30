@@ -20,11 +20,24 @@ const (
 	ticksPerMs  = 10_000
 )
 
+// Dolby Vision Profile 7 enhancement layer classifications.
+const (
+	DolbyVisionMEL     = "mel"
+	DolbyVisionFEL     = "fel"
+	DolbyVisionUnknown = "unknown"
+)
+
 // DolbyVision is the stored Dolby Vision configuration of a picture.
 type DolbyVision struct {
 	Profile       int `json:"profile"`
 	Level         int `json:"level"`
 	Compatibility int `json:"compatibility"`
+	// EnhancementLayer classifies a Profile 7 source's enhancement layer as
+	// "mel", "fel", or "unknown" from the first frame's RPU side data. It is
+	// omitted for non-Profile-7 Dolby Vision and on pre-upgrade readings (where
+	// empty on Profile 7 means unknown). This is a source fact only, separate
+	// from transformation eligibility or playback routing.
+	EnhancementLayer string `json:"enhancementLayer,omitempty"`
 }
 
 // Picture is the stored description of a film's picture track.

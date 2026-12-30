@@ -321,19 +321,25 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			if start, err := strconv.ParseFloat(stream.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
 				picture.StartMs = media.Ptr(int64(math.Round(start * 1000)))
 			}
-			// HDR10+ is in the frames, not the stream, so one is read for the
-			// real picture when it can have it.
+			// HDR10+ and Dolby Vision Profile 7 RPU metadata are in the frames,
+			// not the stream, so one frame is read once for both when the
+			// picture can carry them.
 			side := stream.SideData
+			var frame json.RawMessage
 			if (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
-				plus, err := readHDR10PlusInput(ctx, input, videoOrdinal, true, reading)
+				var err error
+				frame, err = readFirstFrameInput(ctx, input, videoOrdinal, true, reading)
 				if err != nil {
 					return Probe{}, ffprobeOutput{}, err
 				}
-				if plus {
+				if showsHDR10Plus(frame) {
 					side = append(side, sideData{Type: hdr10PlusSideData})
 				}
 			}
 			picture.DolbyVision, picture.HDR10Plus = rangeFacts(side)
+			if picture.DolbyVision != nil && picture.DolbyVision.Profile == 7 {
+				picture.DolbyVision.EnhancementLayer = classifyDolbyVisionP7Layer(frame)
+			}
 			// The video can end before the audio does, and an HLS playlist
 			// has to stop where the video does. Matroska keeps the duration
 			// in a tag, as the end on the file's clock, so a video that
@@ -568,19 +574,19 @@ func hasHDR10Plus(ctx context.Context, input string) bool {
 // keyframes of ordinary films.
 var frameLooks = []int{1, 300}
 
-// readHDR10PlusInput names the real picture's video stream, not a cover that may
-// be the first video stream in the container. A frame read that brought no frame
-// never says the film has no HDR10+. A film whose first frame lies beyond the
-// longest look is stopped at that limit of ours, not called a failure to retry.
-func readHDR10PlusInput(ctx context.Context, input string, videoNumber int, ignoreChapters bool, reading *readingInput) (bool, error) {
+// readFirstFrameInput reads the first decoded frame's side data for the real
+// picture's video stream, not a cover that may be the first video stream in
+// the container. A film whose first frame lies beyond the longest look is
+// stopped at that limit of ours, not called a failure to retry.
+func readFirstFrameInput(ctx context.Context, input string, videoNumber int, ignoreChapters bool, reading *readingInput) (json.RawMessage, error) {
 	for _, packets := range frameLooks {
 		look := frameLook{videoNumber: videoNumber, packets: packets, ignoreChapters: ignoreChapters}
 		frame, err := firstFrame(ctx, input, look, reading)
 		if err != nil || frame != nil {
-			return showsHDR10Plus(frame), err
+			return frame, err
 		}
 	}
-	return false, &Limit{What: firstFrameLimit}
+	return nil, &Limit{What: firstFrameLimit}
 }
 
 // frameLook says which picture's first frame to read, from how many packets.
@@ -615,6 +621,118 @@ func firstFrame(ctx context.Context, input string, look frameLook, reading *read
 }
 
 func showsHDR10Plus(frame json.RawMessage) bool { return strings.Contains(string(frame), "HDR10+") }
+
+const (
+	dolbyVisionMetadataSideData = "Dolby Vision Metadata"
+	dolbyVisionRPUProfile78     = 1
+	dolbyVisionNLQLinearDZ      = 0
+	minDVCoefLog2Denom          = 13
+	maxDVCoefLog2Denom          = 32
+)
+
+type dvRPUSideData struct {
+	Type                string           `json:"side_data_type"`
+	VDRRPUProfile       *int             `json:"vdr_rpu_profile"`
+	CoefDataType        *int             `json:"coef_data_type"`
+	CoefLog2Denom       *int             `json:"coef_log2_denom"`
+	DisableResidualFlag *int             `json:"disable_residual_flag"`
+	NLQMethodIDC        *int             `json:"nlq_method_idc"`
+	NLQMethodIDCName    *string          `json:"nlq_method_idc_name"`
+	Components          []dvRPUComponent `json:"components"`
+}
+
+type dvRPUComponent struct {
+	NLQOffset               *int64 `json:"nlq_offset"`
+	VDRInMax                *int64 `json:"vdr_in_max"`
+	LinearDeadzoneSlope     *int64 `json:"linear_deadzone_slope"`
+	LinearDeadzoneThreshold *int64 `json:"linear_deadzone_threshold"`
+}
+
+// classifyDolbyVisionP7Layer classifies a Dolby Vision Profile 7 source frame
+// as "mel", "fel", or "unknown" from ffprobe's parsed "Dolby Vision Metadata"
+// side data using Dolby Annex II NLQ criteria across all three components.
+// Missing, malformed, or inconclusive metadata always returns "unknown".
+func classifyDolbyVisionP7Layer(frame json.RawMessage) string {
+	if len(frame) == 0 {
+		return media.DolbyVisionUnknown
+	}
+	var parsed struct {
+		SideData []json.RawMessage `json:"side_data_list"`
+	}
+	if err := json.Unmarshal(frame, &parsed); err != nil {
+		return media.DolbyVisionUnknown
+	}
+	classification := ""
+	for _, raw := range parsed.SideData {
+		var head struct {
+			Type string `json:"side_data_type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			continue
+		}
+		if head.Type != dolbyVisionMetadataSideData {
+			continue
+		}
+		var meta dvRPUSideData
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return media.DolbyVisionUnknown
+		}
+		current := classifyDolbyVisionP7NLQ(meta)
+		if current == media.DolbyVisionUnknown {
+			return media.DolbyVisionUnknown
+		}
+		if classification != "" && classification != current {
+			return media.DolbyVisionUnknown
+		}
+		classification = current
+	}
+	if classification == "" {
+		return media.DolbyVisionUnknown
+	}
+	return classification
+}
+
+func classifyDolbyVisionP7NLQ(meta dvRPUSideData) string {
+	if meta.VDRRPUProfile == nil || *meta.VDRRPUProfile != dolbyVisionRPUProfile78 {
+		return media.DolbyVisionUnknown
+	}
+	if meta.DisableResidualFlag == nil || *meta.DisableResidualFlag != 0 {
+		return media.DolbyVisionUnknown
+	}
+	if meta.NLQMethodIDC == nil || *meta.NLQMethodIDC != dolbyVisionNLQLinearDZ {
+		return media.DolbyVisionUnknown
+	}
+	if meta.NLQMethodIDCName != nil && *meta.NLQMethodIDCName != "" && *meta.NLQMethodIDCName != "linear_dz" {
+		return media.DolbyVisionUnknown
+	}
+	if meta.CoefDataType != nil && *meta.CoefDataType != 0 && *meta.CoefDataType != 1 {
+		return media.DolbyVisionUnknown
+	}
+	if meta.CoefLog2Denom == nil || *meta.CoefLog2Denom < minDVCoefLog2Denom || *meta.CoefLog2Denom > maxDVCoefLog2Denom {
+		return media.DolbyVisionUnknown
+	}
+	if len(meta.Components) != 3 {
+		return media.DolbyVisionUnknown
+	}
+	// Fixed-point 1.0 in FFmpeg's normalized RPU representation.
+	one := int64(1) << uint(*meta.CoefLog2Denom)
+	mel := true
+	for _, c := range meta.Components {
+		if c.NLQOffset == nil || c.VDRInMax == nil || c.LinearDeadzoneSlope == nil || c.LinearDeadzoneThreshold == nil {
+			return media.DolbyVisionUnknown
+		}
+		if *c.NLQOffset < 0 || *c.VDRInMax < 0 || *c.LinearDeadzoneSlope < 0 || *c.LinearDeadzoneThreshold < 0 {
+			return media.DolbyVisionUnknown
+		}
+		if *c.NLQOffset != 0 || *c.VDRInMax != one || *c.LinearDeadzoneSlope != 0 || *c.LinearDeadzoneThreshold != 0 {
+			mel = false
+		}
+	}
+	if mel {
+		return media.DolbyVisionMEL
+	}
+	return media.DolbyVisionFEL
+}
 
 // streamTicks reads a stream's duration from ffprobe's "12.5" or a Matroska
 // tag's "00:00:12.500000000", or returns 0 if it has none.
