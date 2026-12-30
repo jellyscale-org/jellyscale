@@ -38,6 +38,7 @@ const (
 	subtitlePriorityProactive = 10
 	subtitlePriorityBackfill  = 20
 	proactiveTransientRetry   = 30 * time.Second
+	speculativeMaxAttempts    = 3
 	subtitleNotifyChannel     = "jellyscale_transcode"
 	subtitleNotifyPayload     = "subtitle"
 )
@@ -323,22 +324,49 @@ func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, locationName, so
 				return false, err
 			}
 			queued = queued || q
-		}
-	}
-	if !imgDone && hasCandidateCuelessBitmap(container, reading, cues) {
-		preferred, includeDefault, err := activeSubtitlePreferences(ctx, tx)
-		if err != nil {
+		} else if err := markSubtitlesPreparedTx(ctx, tx, sourceID, etag); err != nil {
 			return false, err
 		}
-		if needsProactiveImages(container, reading, cues, preferred, includeDefault) {
-			q, err := insertProactiveJobTx(ctx, tx, subtitles.ImagesKey(src), "images", itemID, sourceID, 0, locationName)
+	}
+	if !imgDone {
+		if !hasCandidateCuelessBitmap(container, reading, cues) {
+			if err := markImagesPreparedTx(ctx, tx, sourceID, etag); err != nil {
+				return false, err
+			}
+		} else {
+			preferred, includeDefault, err := activeSubtitlePreferences(ctx, tx)
 			if err != nil {
 				return false, err
 			}
-			queued = queued || q
+			if needsProactiveImages(container, reading, cues, preferred, includeDefault) {
+				q, err := insertProactiveJobTx(ctx, tx, subtitles.ImagesKey(src), "images", itemID, sourceID, 0, locationName)
+				if err != nil {
+					return false, err
+				}
+				queued = queued || q
+			}
 		}
 	}
 	return queued, nil
+}
+
+func markSubtitlesPreparedTx(ctx context.Context, tx pgx.Tx, sourceID, etag string) error {
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET subtitles_prepared_etag = $2
+		WHERE id = $1::uuid AND object_etag = $2`, sourceID, etag)
+	return err
+}
+
+func markImagesPreparedTx(ctx context.Context, tx pgx.Tx, sourceID, etag string) error {
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET images_prepared_etag = $2
+		WHERE id = $1::uuid AND object_etag = $2`, sourceID, etag)
+	return err
+}
+
+func markBesidePreparedTx(ctx context.Context, tx pgx.Tx, sourceID, sideKey, etag string) error {
+	_, err := tx.Exec(ctx, `UPDATE side_files SET prepared_token = checked_token, prepared_etag = $3
+		WHERE media_source_id = $1::uuid AND key = $2 AND checked_token IS NOT NULL`,
+		sourceID, sideKey, etag)
+	return err
 }
 
 func activeSubtitlePreferences(ctx context.Context, tx pgx.Tx) (langs []string, includeDefault bool, err error) {
@@ -414,51 +442,55 @@ func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, locationName, s
 	if err != nil {
 		return false, err
 	}
-	key, idx, ok := besideSubtitleKey(locationName, sourceID, etag, numbers, rawTracks)
+	key, idx, ok, corrupt := besideSubtitleKey(locationName, sourceID, etag, numbers, rawTracks)
 	if !ok {
+		if !corrupt {
+			return false, markBesidePreparedTx(ctx, tx, sourceID, sideKey, etag)
+		}
 		return false, nil
 	}
 	return insertProactiveJobTx(ctx, tx, key, "track", itemID, sourceID, idx, locationName)
 }
 
-func besideSubtitleKey(locationName, sourceID, etag string, numbers []int32, rawTracks []byte) (key string, idx int, ok bool) {
+func besideSubtitleKey(locationName, sourceID, etag string, numbers []int32, rawTracks []byte) (key string, idx int, ok, corrupt bool) {
 	var reading media.Reading
 	if err := json.Unmarshal(rawTracks, &reading); err != nil {
 		slog.Warn("skipping proactive beside subtitle enqueue: reading tracks unreadable", "location", locationName, "copy", sourceID, "error", err)
-		return "", 0, false
+		return "", 0, false, true
 	}
 	if len(reading.Tracks) == 0 || len(numbers) == 0 {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	track := reading.Tracks[0]
 	if track.Kind != "subtitle" || !track.Text || track.Unreadable {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	stream := track.Stream()
 	stream.Index = int(numbers[0])
 	src := media.Source{ID: sourceID, ETag: etag, StoreURI: locationName, Streams: []media.MediaStream{stream}}
-	return subtitles.Key(src, stream.Index), stream.Index, true
+	return subtitles.Key(src, stream.Index), stream.Index, true, false
 }
 
 // insertProactiveJobTx inserts a proactive subtitle job at priority 10. It never
 // downgrades an existing queued/running job, promotes a queued/running backfill
 // job via LEAST without resetting its state, never re-runs a done or
-// permanently failed job, and only retries a transient failure after 30 s.
+// permanently failed job, and retries a transient failure only with exponential
+// backoff up to speculativeMaxAttempts.
 func insertProactiveJobTx(ctx context.Context, tx pgx.Tx, key, kind, itemID, sourceID string, index int, location string) (bool, error) {
 	return insertSubtitleJobTx(ctx, tx, key, kind, itemID, sourceID, index, subtitlePriorityProactive, location, proactiveTransientRetry)
 }
 
 // insertSubtitleJobTx inserts a speculative subtitle job at priority. Existing
 // live jobs are only promoted (via LEAST) without touching lease/attempt state;
-// done and permanently failed jobs are left alone; transient failures retry
-// only after retryAfter has elapsed.
+// done and permanently failed jobs are left alone; transient failures keep
+// their attempt count and retry with exponential backoff up to
+// speculativeMaxAttempts. On-demand viewer requests (priority 0) bypass both.
 func insertSubtitleJobTx(ctx context.Context, tx pgx.Tx, key, kind, itemID, sourceID string, index int, priority int16, location string, retryAfter time.Duration) (bool, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (key) DO UPDATE SET
 			state = CASE WHEN subtitle_jobs.state = 'failed' THEN 'queued' ELSE subtitle_jobs.state END,
 			worker = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.worker END,
-			attempts = CASE WHEN subtitle_jobs.state = 'failed' THEN 0 ELSE subtitle_jobs.attempts END,
 			error = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.error END,
 			permanent = CASE WHEN subtitle_jobs.state = 'failed' THEN false ELSE subtitle_jobs.permanent END,
 			ended_at = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.ended_at END,
@@ -468,9 +500,10 @@ func insertSubtitleJobTx(ctx context.Context, tx pgx.Tx, key, kind, itemID, sour
 			priority = CASE WHEN subtitle_jobs.state = 'failed' THEN EXCLUDED.priority ELSE LEAST(subtitle_jobs.priority, EXCLUDED.priority) END,
 			location = COALESCE(NULLIF(EXCLUDED.location, ''), subtitle_jobs.location)
 		WHERE (subtitle_jobs.state = 'failed' AND NOT subtitle_jobs.permanent
-		       AND subtitle_jobs.ended_at < now() - make_interval(secs => $8))
+		       AND subtitle_jobs.attempts < $9
+		       AND subtitle_jobs.ended_at < now() - make_interval(secs => $8::float8 * power(4::float8, GREATEST(subtitle_jobs.attempts - 1, 0))))
 		   OR (subtitle_jobs.state IN ('queued', 'running') AND EXCLUDED.priority < subtitle_jobs.priority)`,
-		key, kind, itemID, sourceID, index, priority, location, retryAfter.Seconds())
+		key, kind, itemID, sourceID, index, priority, location, retryAfter.Seconds(), speculativeMaxAttempts)
 	if err != nil {
 		return false, err
 	}

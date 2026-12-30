@@ -424,19 +424,21 @@ func TestViewerRetriesTransientProactiveFailureImmediatelyAndNoDuplicateCold(t *
 		t.Fatalf("polling active viewer job: res=%v err=%v, want enqueueExisting", res, err)
 	}
 
-	// Transient failure on a speculative job must be immediately retried by a viewer.
-	r.exec(t, `UPDATE subtitle_jobs SET state = 'failed', permanent = false, priority = $2, ended_at = now() WHERE key = $1`, key, SubtitlePriorityProactive)
+	// Transient failure on a speculative job (even at high attempt count) must be
+	// immediately retried by a viewer, resetting attempts to 0 and priority to 0.
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'failed', permanent = false, attempts = 3, priority = $2, ended_at = now() WHERE key = $1`, key, SubtitlePriorityBackfill)
 	res, err = enqueueJobResult(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
 	if err != nil || res != enqueueFresh {
 		t.Fatalf("viewer retry after transient proactive failure: res=%v err=%v, want enqueueFresh", res, err)
 	}
 	var state string
 	var priority int16
-	if err := r.pool.QueryRow(ctx, `SELECT state, priority FROM subtitle_jobs WHERE key = $1`, key).Scan(&state, &priority); err != nil {
+	var attempts int
+	if err := r.pool.QueryRow(ctx, `SELECT state, priority, attempts FROM subtitle_jobs WHERE key = $1`, key).Scan(&state, &priority, &attempts); err != nil {
 		t.Fatal(err)
 	}
-	if state != "queued" || priority != SubtitlePriorityViewer {
-		t.Fatalf("retried job state=%q priority=%d, want queued and 0", state, priority)
+	if state != "queued" || priority != SubtitlePriorityViewer || attempts != 0 {
+		t.Fatalf("retried job state=%q priority=%d attempts=%d, want queued, 0, and 0", state, priority, attempts)
 	}
 }
 

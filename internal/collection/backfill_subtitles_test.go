@@ -42,8 +42,8 @@ func TestClassifyBackfillLocations(t *testing.T) {
 	}
 
 	got := classifyBackfillLocations(locations)
-	if want := []string{"local", "nas", "s3on"}; !slices.Equal(got.embedded, want) {
-		t.Fatalf("embedded = %v, want %v", got.embedded, want)
+	if want := []string{"local", "s3on"}; !slices.Equal(got.nonNASEmbedded, want) {
+		t.Fatalf("nonNASEmbedded = %v, want %v", got.nonNASEmbedded, want)
 	}
 	if want := []string{"nas"}; !slices.Equal(got.nasEmbedded, want) {
 		t.Fatalf("nasEmbedded = %v, want %v", got.nasEmbedded, want)
@@ -51,11 +51,34 @@ func TestClassifyBackfillLocations(t *testing.T) {
 	if want := []string{"local", "nas", "s3auto", "s3on"}; !slices.Equal(got.beside, want) {
 		t.Fatalf("beside = %v, want %v", got.beside, want)
 	}
-	if want := []string{"local", "s3on"}; !slices.Equal(got.activeEmbedded(true), want) {
-		t.Fatalf("activeEmbedded(true) = %v, want %v", got.activeEmbedded(true), want)
+	if !got.anyEnabled() {
+		t.Fatal("expected anyEnabled() = true")
 	}
-	if want := []string{"local", "nas", "s3on"}; !slices.Equal(got.activeEmbedded(false), want) {
-		t.Fatalf("activeEmbedded(false) = %v, want %v", got.activeEmbedded(false), want)
+	if classifyBackfillLocations(locations[4:]).anyEnabled() {
+		t.Fatal("expected anyEnabled() = false when all locations are off")
+	}
+}
+
+func TestBackfillCursorCloneIsolatesNASMap(t *testing.T) {
+	orig := backfillCursor{
+		embeddedAfter:     "id-1",
+		besideAfterSource: "src-1",
+		besideAfterKey:    "k-1",
+	}
+	orig.setEmbeddedAfter("nas1", true, "nas-id-1")
+	cloned := orig.clone()
+	cloned.setEmbeddedAfter("nas1", true, "nas-id-2")
+	cloned.setEmbeddedAfter("nas2", true, "nas-id-3")
+	cloned.embeddedAfter = "id-2"
+
+	if got := orig.getEmbeddedAfter("nas1", true); got != "nas-id-1" {
+		t.Fatalf("orig nas1 cursor mutated to %q, want nas-id-1", got)
+	}
+	if got := orig.getEmbeddedAfter("nas2", true); got != "" {
+		t.Fatalf("orig nas2 cursor mutated to %q, want empty", got)
+	}
+	if orig.embeddedAfter != "id-1" {
+		t.Fatalf("orig embeddedAfter mutated to %q, want id-1", orig.embeddedAfter)
 	}
 }
 
@@ -76,9 +99,9 @@ func TestBesideSubtitleKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, idx, ok := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, validTracks)
-	if !ok || idx != 1025 || key == "" {
-		t.Fatalf("valid besideSubtitleKey = (%q, %d, %v), want ok with idx 1025", key, idx, ok)
+	key, idx, ok, corrupt := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, validTracks)
+	if !ok || corrupt || idx != 1025 || key == "" {
+		t.Fatalf("valid besideSubtitleKey = (%q, %d, %v, %v), want ok with idx 1025", key, idx, ok, corrupt)
 	}
 
 	unreadableTracks, err := json.Marshal(media.Reading{
@@ -93,8 +116,8 @@ func TestBesideSubtitleKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, unreadableTracks); ok {
-		t.Fatal("expected unreadable beside track to be skipped")
+	if _, _, ok, corrupt := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, unreadableTracks); ok || corrupt {
+		t.Fatalf("unreadable beside track got ok=%v corrupt=%v, want false, false", ok, corrupt)
 	}
 
 	imageTracks, err := json.Marshal(media.Reading{
@@ -108,14 +131,14 @@ func TestBesideSubtitleKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, imageTracks); ok {
-		t.Fatal("expected beside image track to be skipped")
+	if _, _, ok, corrupt := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, imageTracks); ok || corrupt {
+		t.Fatalf("image beside track got ok=%v corrupt=%v, want false, false", ok, corrupt)
 	}
 
-	if _, _, ok := besideSubtitleKey("local", "src-1", "etag-1", nil, validTracks); ok {
-		t.Fatal("expected empty numbers slice to be skipped")
+	if _, _, ok, corrupt := besideSubtitleKey("local", "src-1", "etag-1", nil, validTracks); ok || corrupt {
+		t.Fatalf("empty numbers got ok=%v corrupt=%v, want false, false", ok, corrupt)
 	}
-	if _, _, ok := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, []byte("{bad")); ok {
-		t.Fatal("expected corrupt JSON to be skipped")
+	if _, _, ok, corrupt := besideSubtitleKey("local", "src-1", "etag-1", []int32{1025}, []byte("{bad")); ok || !corrupt {
+		t.Fatalf("corrupt JSON got ok=%v corrupt=%v, want false, true", ok, corrupt)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -20,17 +21,22 @@ const (
 	backfillInterval = 15 * time.Second
 	// backfillBatchSize caps how many new backfill jobs one tick enqueues.
 	backfillBatchSize = 8
-	// backfillMaxQueued caps total queued or running backfill jobs
-	// (priority = 20) cluster-wide so subtitle_jobs is never flooded.
+	// backfillMaxQueued caps total queued or running non-NAS (and beside-text)
+	// backfill jobs (priority = 20) cluster-wide so subtitle_jobs is never flooded.
 	backfillMaxQueued = 16
+	// backfillMaxQueuedNAS caps queued or running full-file embedded backfill
+	// jobs per NAS location cluster-wide so playback-paused NAS jobs cannot
+	// fill backfillMaxQueued and starve local or beside-text backfill.
+	backfillMaxQueuedNAS = 2
 	// backfillPageSize bounds rows scanned per SQL page when skipping copies
 	// with no qualifying tracks or existing jobs.
 	backfillPageSize = 64
 	// backfillMaxPages bounds SQL pages inspected per tick so one pass never
 	// scans a whole large library at once.
 	backfillMaxPages = 4
-	// backfillTransientRetry delays retrying transient backfill failures so
-	// flaky files or stores do not loop tightly.
+	// backfillTransientRetry is the base cooldown before retrying a transient
+	// backfill failure; retries back off by 4x per attempt and stop at
+	// speculativeMaxAttempts.
 	backfillTransientRetry = 5 * time.Minute
 )
 
@@ -39,14 +45,45 @@ const (
 // existing subtitle_jobs rows.
 type backfillCursor struct {
 	embeddedAfter     string
+	nasAfter          map[string]string
 	besideAfterSource string
 	besideAfterKey    string
 }
 
+func (c backfillCursor) clone() backfillCursor {
+	out := c
+	if c.nasAfter != nil {
+		out.nasAfter = maps.Clone(c.nasAfter)
+	}
+	return out
+}
+
+func (c *backfillCursor) setEmbeddedAfter(loc string, nas bool, after string) {
+	if !nas {
+		c.embeddedAfter = after
+		return
+	}
+	if after == "" {
+		delete(c.nasAfter, loc)
+		return
+	}
+	if c.nasAfter == nil {
+		c.nasAfter = map[string]string{}
+	}
+	c.nasAfter[loc] = after
+}
+
+func (c backfillCursor) getEmbeddedAfter(loc string, nas bool) string {
+	if !nas {
+		return c.embeddedAfter
+	}
+	return c.nasAfter[loc]
+}
+
 type backfillLocations struct {
-	embedded    []string
-	nasEmbedded []string
-	beside      []string
+	nonNASEmbedded []string
+	nasEmbedded    []string
+	beside         []string
 }
 
 func classifyBackfillLocations(locations []Location) backfillLocations {
@@ -54,9 +91,10 @@ func classifyBackfillLocations(locations []Location) backfillLocations {
 	for _, loc := range locations {
 		embedded, beside := loc.SubtitlePrepPolicy()
 		if embedded {
-			out.embedded = append(out.embedded, loc.Name)
 			if loc.StorageClass() == StorageNAS {
 				out.nasEmbedded = append(out.nasEmbedded, loc.Name)
+			} else {
+				out.nonNASEmbedded = append(out.nonNASEmbedded, loc.Name)
 			}
 		}
 		if beside {
@@ -66,22 +104,13 @@ func classifyBackfillLocations(locations []Location) backfillLocations {
 	return out
 }
 
-func (bl backfillLocations) activeEmbedded(playing bool) []string {
-	if !playing || len(bl.nasEmbedded) == 0 {
-		return bl.embedded
-	}
-	filtered := make([]string, 0, len(bl.embedded))
-	for _, name := range bl.embedded {
-		if !slices.Contains(bl.nasEmbedded, name) {
-			filtered = append(filtered, name)
-		}
-	}
-	return filtered
+func (bl backfillLocations) anyEnabled() bool {
+	return len(bl.nonNASEmbedded) > 0 || len(bl.nasEmbedded) > 0 || len(bl.beside) > 0
 }
 
 func (reader *Reader) backfillSubtitles(ctx context.Context) {
 	locs := classifyBackfillLocations(reader.Locations)
-	if len(locs.embedded) == 0 && len(locs.beside) == 0 {
+	if !locs.anyEnabled() {
 		return
 	}
 	ticker := time.NewTicker(backfillInterval)
@@ -101,11 +130,12 @@ func (reader *Reader) backfillSubtitles(ctx context.Context) {
 
 func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfillCursor) (int, error) {
 	locs := classifyBackfillLocations(reader.Locations)
-	if len(locs.embedded) == 0 && len(locs.beside) == 0 {
+	if !locs.anyEnabled() {
 		return 0, nil
 	}
 	bounded, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
+	next := cursor.clone()
 	enqueued := 0
 	err := pgx.BeginFunc(bounded, reader.Pool, func(tx pgx.Tx) error {
 		var locked bool
@@ -119,9 +149,8 @@ func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfil
 			}
 		}
 		// Yield while viewer subtitle work, newly discovered proactive prep, or
-		// live transcodes are active, and enforce the cluster-wide queue cap.
+		// live transcodes are active.
 		var busy, playing bool
-		var inFlight int
 		if err := tx.QueryRow(bounded, `SELECT
 			EXISTS (SELECT 1 FROM subtitle_jobs
 				WHERE priority < $1 AND kind <> 'chapters'
@@ -130,25 +159,47 @@ func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfil
 				WHERE NOT prepare
 				  AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
 			EXISTS (SELECT 1 FROM playbacks
-				WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes'),
-			(SELECT count(*) FROM subtitle_jobs
-				WHERE priority = $1 AND state IN ('queued', 'running'))`,
-			subtitlePriorityBackfill).Scan(&busy, &playing, &inFlight); err != nil {
+				WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')`,
+			subtitlePriorityBackfill).Scan(&busy, &playing); err != nil {
 			return err
 		}
-		if busy || inFlight >= backfillMaxQueued {
+		if busy {
 			return nil
 		}
-		budget := min(backfillBatchSize, backfillMaxQueued-inFlight)
-		if embeddedLocs := locs.activeEmbedded(playing); len(embeddedLocs) > 0 && enqueued < budget {
-			n, err := enqueueBackfillEmbeddedTx(bounded, tx, embeddedLocs, cursor, budget-enqueued)
+		nonNASInFlight, nasFullInFlight, err := backfillInFlightCountsTx(bounded, tx, locs.nasEmbedded)
+		if err != nil {
+			return err
+		}
+		nonNASBudget := min(backfillBatchSize, max(0, backfillMaxQueued-nonNASInFlight))
+		batchLeft := backfillBatchSize
+		if len(locs.nonNASEmbedded) > 0 && nonNASBudget > 0 && batchLeft > 0 {
+			n, err := enqueueBackfillEmbeddedTx(bounded, tx, locs.nonNASEmbedded, "", false, &next, min(batchLeft, nonNASBudget))
 			if err != nil {
 				return err
 			}
 			enqueued += n
+			nonNASBudget -= n
+			batchLeft -= n
 		}
-		if len(locs.beside) > 0 && enqueued < budget {
-			n, err := enqueueBackfillBesideTx(bounded, tx, locs.beside, cursor, budget-enqueued)
+		if !playing && batchLeft > 0 {
+			for _, nasLoc := range locs.nasEmbedded {
+				nasBudget := min(batchLeft, max(0, backfillMaxQueuedNAS-nasFullInFlight[nasLoc]))
+				if nasBudget <= 0 {
+					continue
+				}
+				n, err := enqueueBackfillEmbeddedTx(bounded, tx, []string{nasLoc}, nasLoc, true, &next, nasBudget)
+				if err != nil {
+					return err
+				}
+				enqueued += n
+				batchLeft -= n
+				if batchLeft <= 0 {
+					break
+				}
+			}
+		}
+		if len(locs.beside) > 0 && nonNASBudget > 0 && batchLeft > 0 {
+			n, err := enqueueBackfillBesideTx(bounded, tx, locs.beside, &next, min(batchLeft, nonNASBudget))
 			if err != nil {
 				return err
 			}
@@ -159,11 +210,47 @@ func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfil
 	if err != nil {
 		return 0, err
 	}
+	*cursor = next
 	if enqueued > 0 {
 		notifySubtitleHint(bounded, reader.Pool)
 	}
 	return enqueued, nil
 }
+
+func backfillInFlightCountsTx(ctx context.Context, tx pgx.Tx, nasLocs []string) (nonNAS int, nasFull map[string]int, err error) {
+	rows, err := tx.Query(ctx, `SELECT location,
+			(kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images') AS full_file,
+			count(*)::int
+		FROM subtitle_jobs
+		WHERE priority = $1 AND state IN ('queued', 'running')
+		GROUP BY location, full_file`, subtitlePriorityBackfill)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	nasFull = map[string]int{}
+	for rows.Next() {
+		var loc string
+		var fullFile bool
+		var count int
+		if err := rows.Scan(&loc, &fullFile, &count); err != nil {
+			return 0, nil, err
+		}
+		if fullFile && slices.Contains(nasLocs, loc) {
+			nasFull[loc] += count
+		} else {
+			nonNAS += count
+		}
+	}
+	return nonNAS, nasFull, rows.Err()
+}
+
+const blockedBackfillJobCond = `(j.state IN ('queued', 'running', 'done')
+	OR (j.state = 'failed' AND (
+		j.permanent
+		OR j.attempts >= $5
+		OR j.ended_at >= now() - make_interval(secs => $4::float8 * power(4::float8, GREATEST(j.attempts - 1, 0)))
+	)))`
 
 type backfillEmbeddedRow struct {
 	id            string
@@ -179,7 +266,7 @@ type backfillEmbeddedRow struct {
 	imagesBlocked bool
 }
 
-func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []string, cursor *backfillCursor, budget int) (int, error) {
+func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []string, cursorKey string, isNAS bool, cursor *backfillCursor, budget int) (int, error) {
 	preferred, includeDefault, err := activeSubtitlePreferences(ctx, tx)
 	if err != nil {
 		return 0, err
@@ -190,44 +277,40 @@ func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []strin
 			break
 		}
 		var after *string
-		if cursor.embeddedAfter != "" {
-			v := cursor.embeddedAfter
-			after = &v
+		if cur := cursor.getEmbeddedAfter(cursorKey, isNAS); cur != "" {
+			after = &cur
 		}
-		rows, err := tx.Query(ctx, `WITH candidates AS (
-			SELECT c.id, c.item_id, c.location, c.object_etag,
-				COALESCE(c.container, '') AS container,
-				COALESCE(c.tracks, '{}'::jsonb) AS tracks,
-				c.image_cues,
-				(m.subtitles_prepared_etag IS NOT DISTINCT FROM c.object_etag) AS sub_done,
-				(m.images_prepared_etag IS NOT DISTINCT FROM c.object_etag) AS img_done,
-				'subtitles/' || m.id || '/' || left(encode(sha256(convert_to(c.object_etag, 'UTF8')), 'hex'), 16) AS key_prefix
-			FROM checked_sources c
-			JOIN media_sources m ON m.id = c.id
-			WHERE c.state = 'present' AND c.reading_state = 'read'
-				AND c.location = ANY($1::text[])
-				AND ($2::uuid IS NULL OR c.id > $2::uuid)
-				AND (m.subtitles_prepared_etag IS DISTINCT FROM c.object_etag
-				     OR m.images_prepared_etag IS DISTINCT FROM c.object_etag)
-		), annotated AS (
-			SELECT id, item_id, location, object_etag, container, tracks, image_cues, sub_done, img_done,
-				EXISTS (SELECT 1 FROM subtitle_jobs j
-					WHERE j.key = candidates.key_prefix || '/text'
-					  AND (j.state IN ('queued', 'running', 'done')
-					       OR (j.state = 'failed' AND (j.permanent OR j.ended_at >= now() - make_interval(secs => $4))))) AS text_blocked,
-				EXISTS (SELECT 1 FROM subtitle_jobs j
-					WHERE j.key = candidates.key_prefix || '/images'
-					  AND (j.state IN ('queued', 'running', 'done')
-					       OR (j.state = 'failed' AND (j.permanent OR j.ended_at >= now() - make_interval(secs => $4))))) AS images_blocked
-			FROM candidates
-		)
-		SELECT id::text, item_id::text, location, object_etag, container, tracks, image_cues,
-			sub_done, img_done, text_blocked, images_blocked
-		FROM annotated
-		WHERE (NOT sub_done AND NOT text_blocked)
-		   OR (NOT img_done AND NOT images_blocked)
-		ORDER BY id
-		LIMIT $3`, locations, after, backfillPageSize, backfillTransientRetry.Seconds())
+		// Join media_sources and readings directly (matching checked_sources) so
+		// ORDER BY m.id stays uuid-typed for media_sources_pkey, and compute the
+		// key prefix and job existence checks once per row via LATERAL.
+		rows, err := tx.Query(ctx, `SELECT m.id::text, m.item_id::text, m.location, m.object_etag,
+				COALESCE(r.container, ''), COALESCE(r.tracks, '{}'::jsonb), r.image_cues,
+				st.sub_done, st.img_done, jb.text_blocked, jb.images_blocked
+			FROM media_sources m
+			JOIN readings r ON r.id = m.reading_id
+			CROSS JOIN LATERAL (
+				SELECT
+					(m.subtitles_prepared_etag IS NOT DISTINCT FROM m.object_etag) AS sub_done,
+					(m.images_prepared_etag IS NOT DISTINCT FROM m.object_etag) AS img_done,
+					'subtitles/' || m.id || '/' || left(encode(sha256(convert_to(m.object_etag, 'UTF8')), 'hex'), 16) AS key_prefix
+			) st
+			CROSS JOIN LATERAL (
+				SELECT
+					(NOT st.sub_done AND EXISTS (SELECT 1 FROM subtitle_jobs j
+						WHERE j.key = st.key_prefix || '/text' AND `+blockedBackfillJobCond+`)) AS text_blocked,
+					(NOT st.img_done AND EXISTS (SELECT 1 FROM subtitle_jobs j
+						WHERE j.key = st.key_prefix || '/images' AND `+blockedBackfillJobCond+`)) AS images_blocked
+			) jb
+			WHERE m.state = 'present' AND r.state = 'read'
+				AND m.checked_token = m.object_etag
+				AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
+				         ELSE r.media_source_id = m.id AND r.token = m.object_etag END
+				AND m.location = ANY($1::text[])
+				AND ($2::uuid IS NULL OR m.id > $2::uuid)
+				AND ((NOT st.sub_done AND NOT jb.text_blocked)
+				     OR (NOT st.img_done AND NOT jb.images_blocked))
+			ORDER BY m.id
+			LIMIT $3`, locations, after, backfillPageSize, backfillTransientRetry.Seconds(), speculativeMaxAttempts)
 		if err != nil {
 			return enqueued, err
 		}
@@ -241,7 +324,7 @@ func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []strin
 			return enqueued, err
 		}
 		if len(batch) == 0 {
-			cursor.embeddedAfter = ""
+			cursor.setEmbeddedAfter(cursorKey, isNAS, "")
 			break
 		}
 		stoppedEarly := false
@@ -249,14 +332,14 @@ func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []strin
 			var reading media.Reading
 			if err := json.Unmarshal(row.rawTracks, &reading); err != nil {
 				slog.Warn("skipping subtitle backfill: reading tracks unreadable", "location", row.location, "copy", row.id, "error", err)
-				cursor.embeddedAfter = row.id
+				cursor.setEmbeddedAfter(cursorKey, isNAS, row.id)
 				continue
 			}
 			var cues library.ImageCues
 			if len(row.rawCues) > 0 && string(row.rawCues) != "null" {
 				if err := json.Unmarshal(row.rawCues, &cues); err != nil {
 					slog.Warn("skipping subtitle backfill: image cues unreadable", "location", row.location, "copy", row.id, "error", err)
-					cursor.embeddedAfter = row.id
+					cursor.setEmbeddedAfter(cursorKey, isNAS, row.id)
 					continue
 				}
 			}
@@ -274,29 +357,36 @@ func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []strin
 					if q {
 						enqueued++
 					}
-				}
-			}
-			if !row.imgDone && !row.imagesBlocked && hasCandidateCuelessBitmap(row.container, reading, cues) &&
-				needsProactiveImages(row.container, reading, cues, preferred, includeDefault) {
-				if enqueued >= budget {
-					stoppedEarly = true
-					break
-				}
-				q, err := insertSubtitleJobTx(ctx, tx, subtitles.ImagesKey(src), "images", row.itemID, row.id, 0, subtitlePriorityBackfill, row.location, backfillTransientRetry)
-				if err != nil {
+				} else if err := markSubtitlesPreparedTx(ctx, tx, row.id, row.etag); err != nil {
 					return enqueued, err
 				}
-				if q {
-					enqueued++
+			}
+			if !row.imgDone && !row.imagesBlocked {
+				if !hasCandidateCuelessBitmap(row.container, reading, cues) {
+					if err := markImagesPreparedTx(ctx, tx, row.id, row.etag); err != nil {
+						return enqueued, err
+					}
+				} else if needsProactiveImages(row.container, reading, cues, preferred, includeDefault) {
+					if enqueued >= budget {
+						stoppedEarly = true
+						break
+					}
+					q, err := insertSubtitleJobTx(ctx, tx, subtitles.ImagesKey(src), "images", row.itemID, row.id, 0, subtitlePriorityBackfill, row.location, backfillTransientRetry)
+					if err != nil {
+						return enqueued, err
+					}
+					if q {
+						enqueued++
+					}
 				}
 			}
-			cursor.embeddedAfter = row.id
+			cursor.setEmbeddedAfter(cursorKey, isNAS, row.id)
 		}
 		if stoppedEarly {
 			break
 		}
 		if len(batch) < backfillPageSize {
-			cursor.embeddedAfter = ""
+			cursor.setEmbeddedAfter(cursorKey, isNAS, "")
 			break
 		}
 	}
@@ -327,16 +417,29 @@ func enqueueBackfillBesideTx(ctx context.Context, tx pgx.Tx, locations []string,
 		rows, err := tx.Query(ctx, `SELECT s.media_source_id::text, s.key, m.item_id::text, m.location, m.object_etag,
 				s.numbers, COALESCE(r.tracks, '{}'::jsonb)
 			FROM side_files s
-			JOIN checked_sources m ON m.id = s.media_source_id
+			JOIN media_sources m ON m.id = s.media_source_id
+			JOIN readings mr ON mr.id = m.reading_id
 			JOIN readings r ON r.id = s.reading_id
-			WHERE m.state = 'present' AND m.reading_state = 'read'
+			CROSS JOIN LATERAL (
+				SELECT 'subtitles/' || m.id || '/' || left(encode(sha256(convert_to(m.object_etag, 'UTF8')), 'hex'), 16)
+					|| '/' || s.numbers[1]
+					|| CASE WHEN COALESCE(r.tracks->'tracks'->0->>'fingerprint', '') <> ''
+					        THEN '-' || (r.tracks->'tracks'->0->>'fingerprint')
+					        ELSE '' END
+					|| '.json' AS job_key
+			) kp
+			WHERE m.state = 'present' AND mr.state = 'read'
+				AND m.checked_token = m.object_etag
+				AND CASE WHEN mr.content_identity <> '' THEN m.content_identity = mr.content_identity
+				         ELSE mr.media_source_id = m.id AND mr.token = m.object_etag END
 				AND m.location = ANY($1::text[])
 				AND s.checked_token IS NOT NULL
 				AND (s.prepared_token IS DISTINCT FROM s.checked_token OR s.prepared_etag IS DISTINCT FROM m.object_etag)
 				AND r.kind = 'subtitle' AND r.state = 'read' AND cardinality(s.numbers) > 0
 				AND ($2::uuid IS NULL OR (s.media_source_id, s.key) > ($2::uuid, $3::text))
+				AND NOT EXISTS (SELECT 1 FROM subtitle_jobs j WHERE j.key = kp.job_key AND `+blockedBackfillJobCond+`)
 			ORDER BY s.media_source_id, s.key
-			LIMIT $4`, locations, afterSource, cursor.besideAfterKey, backfillPageSize)
+			LIMIT $6`, locations, afterSource, cursor.besideAfterKey, backfillTransientRetry.Seconds(), speculativeMaxAttempts, backfillPageSize)
 		if err != nil {
 			return enqueued, err
 		}
@@ -355,19 +458,27 @@ func enqueueBackfillBesideTx(ctx context.Context, tx pgx.Tx, locations []string,
 		}
 		stoppedEarly := false
 		for _, row := range batch {
+			key, idx, ok, corrupt := besideSubtitleKey(row.location, row.sourceID, row.etag, row.numbers, row.rawTracks)
+			if !ok {
+				if !corrupt {
+					if err := markBesidePreparedTx(ctx, tx, row.sourceID, row.sideKey, row.etag); err != nil {
+						return enqueued, err
+					}
+				}
+				cursor.besideAfterSource = row.sourceID
+				cursor.besideAfterKey = row.sideKey
+				continue
+			}
 			if enqueued >= budget {
 				stoppedEarly = true
 				break
 			}
-			key, idx, ok := besideSubtitleKey(row.location, row.sourceID, row.etag, row.numbers, row.rawTracks)
-			if ok {
-				q, err := insertSubtitleJobTx(ctx, tx, key, "track", row.itemID, row.sourceID, idx, subtitlePriorityBackfill, row.location, backfillTransientRetry)
-				if err != nil {
-					return enqueued, err
-				}
-				if q {
-					enqueued++
-				}
+			q, err := insertSubtitleJobTx(ctx, tx, key, "track", row.itemID, row.sourceID, idx, subtitlePriorityBackfill, row.location, backfillTransientRetry)
+			if err != nil {
+				return enqueued, err
+			}
+			if q {
+				enqueued++
 			}
 			cursor.besideAfterSource = row.sourceID
 			cursor.besideAfterKey = row.sideKey
