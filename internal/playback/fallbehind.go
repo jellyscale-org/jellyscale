@@ -95,6 +95,7 @@ func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPl
 	if !ok || !stream.Reencoded || service.Making == nil {
 		return madeSample{}, false
 	}
+	videoWhole := false
 	if stream.Spec.Prepared {
 		// A prepared rendition stored whole is made already, so it never falls behind; one the sweep removed is made
 		// again while the viewer waits, and is judged as any re-encode.
@@ -103,23 +104,16 @@ func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPl
 			slog.Warn("reading whether a prepared rendition is whole failed; the playback is not judged this report", "error", err)
 			return madeSample{}, false
 		}
-		if whole {
-			return madeSample{}, false
-		}
+		videoWhole = whole
+	}
+	if videoWhole && !plan.isSeparateAudio() {
+		return madeSample{}, false
 	}
 	layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
 	position := max(positionMs-stream.StreamStartMs, 0)
 	from := int(position / (spec.SegmentSeconds * 1000))
 	if layout.Count() > 0 {
 		from = layout.At(position * ticksPerMs)
-	}
-	end, covered, stepped, err := service.Making.MadeRunIn(ctx, tx, stream.Hash, from)
-	if err != nil {
-		slog.Warn("reading a film's made pieces failed; the playback is not judged this report", "error", err)
-		return madeSample{}, false
-	}
-	if !covered {
-		end = from // Nothing is stored ahead of the reported position.
 	}
 	atMs := func(segment int) int64 {
 		if layout.Count() > 0 {
@@ -130,6 +124,22 @@ func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPl
 			return start / ticksPerMs
 		}
 		return int64(segment) * spec.SegmentSeconds * 1000
+	}
+	var end int
+	var stepped bool
+	if videoWhole {
+		end = layout.Count()
+	} else {
+		var covered bool
+		var err error
+		end, covered, stepped, err = service.Making.MadeRunIn(ctx, tx, stream.Hash, from)
+		if err != nil {
+			slog.Warn("reading a film's made pieces failed; the playback is not judged this report", "error", err)
+			return madeSample{}, false
+		}
+		if !covered {
+			end = from // Nothing is stored ahead of the reported position.
+		}
 	}
 	sample := madeSample{valid: true, hash: stream.Hash, version: stream.OutputVersion, item: stream.Spec.Item, madeMs: atMs(end), at: now, stepped: stepped}
 	// Dual-frontier check for separate video and audio: judge against the
@@ -142,21 +152,30 @@ func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPl
 		}
 		if found {
 			if audioStream, ok := plan.Streams[member.Stream]; ok && audioStream.Hash != "" {
-				audioEnd, audioCovered, audioStepped, err := service.Making.MadeRunIn(ctx, tx, audioStream.Hash, from)
+				audioWhole, err := transcode.PreparedWhole(ctx, tx, audioStream.Hash)
 				if err != nil {
-					slog.Warn("reading an audio stream's made pieces failed; judging video frontier only", "error", err)
+					slog.Warn("reading whether a prepared audio rendition is whole failed; the playback is not judged this report", "error", err)
+					return madeSample{}, false
+				}
+				if audioWhole {
+					audioDone = true
 				} else {
-					if !audioCovered {
-						audioEnd = from
-					}
-					audioDone = layout.Count() > 0 && audioEnd >= layout.Count()
-					if !audioDone {
-						audioMadeMs := atMs(audioEnd)
-						if audioMadeMs < sample.madeMs {
-							sample.madeMs = audioMadeMs
-							sample.hash = audioStream.Hash
+					audioEnd, audioCovered, audioStepped, err := service.Making.MadeRunIn(ctx, tx, audioStream.Hash, from)
+					if err != nil {
+						slog.Warn("reading an audio stream's made pieces failed; judging video frontier only", "error", err)
+					} else {
+						if !audioCovered {
+							audioEnd = from
 						}
-						sample.stepped = sample.stepped || audioStepped
+						audioDone = layout.Count() > 0 && audioEnd >= layout.Count()
+						if !audioDone {
+							audioMadeMs := atMs(audioEnd)
+							if audioMadeMs < sample.madeMs || videoWhole {
+								sample.madeMs = audioMadeMs
+								sample.hash = audioStream.Hash
+							}
+							sample.stepped = sample.stepped || audioStepped
+						}
 					}
 				}
 			}
@@ -164,7 +183,8 @@ func (service *Service) fallBehindForAudio(ctx context.Context, tx pgx.Tx, rawPl
 	}
 	sample.aheadMs = max(sample.madeMs-position, 0)
 	// A film already made to its last segment on every active stream can never fall behind.
-	if layout.Count() > 0 && end >= layout.Count() && audioDone {
+	videoDone := videoWhole || (layout.Count() > 0 && end >= layout.Count())
+	if videoDone && audioDone {
 		return sample, false
 	}
 	if sample.starts(row, paused, distance(positionMs, lastPosition)) {

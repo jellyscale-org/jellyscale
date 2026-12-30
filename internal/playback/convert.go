@@ -418,7 +418,10 @@ func (device Device) canCopyAudioOverHLS(stream spec.Stream, track collection.Tr
 // plan and answer describe the spec actually reserved, not the one first offered.
 // A dry one only looks: nothing is locked or reserved, and onAdmit has no
 // transaction.
-var errPreparedVideoLost = errors.New("prepared video rendition is no longer whole")
+var (
+	errPreparedVideoLost     = errors.New("prepared video rendition is no longer whole")
+	errPreparedAudioNotWhole = errors.New("prepared audio rendition is not whole")
+)
 
 func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, bool, error) {
 	if converted.prepared && converted.separate == nil && dry {
@@ -464,27 +467,39 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 				return transcode.DeliveryMade, "", cause{}, nil, false, onAdmit(nil, converted)
 			}
 		} else {
-			videoKept, bothKept := false, false
-			err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
-				var err error
-				videoKept, err = transcode.SelectPreparedIn(ctx, tx, videoSt.Hash)
-				if err != nil || !videoKept {
-					return err
-				}
-				bothKept, err = transcode.SelectPreparedIn(ctx, tx, audioSt.Hash)
-				if err != nil || !bothKept {
-					return err
-				}
-				return onAdmit(tx, converted)
-			})
+			audioReady, err := service.checkPreparedWhole(ctx, audioSt.Hash)
 			if err != nil {
 				return "", "", cause{}, nil, false, err
 			}
-			if !videoKept {
-				return "", WaitAgain, cause{}, nil, false, WaitAgain
-			}
-			if bothKept {
-				return transcode.DeliveryMade, "", cause{}, nil, false, nil
+			if audioReady {
+				videoKept, bothKept := false, false
+				err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+					var err error
+					videoKept, err = transcode.SelectPreparedIn(ctx, tx, videoSt.Hash)
+					if err != nil || !videoKept {
+						return err
+					}
+					bothKept, err = transcode.SelectPreparedIn(ctx, tx, audioSt.Hash)
+					if err != nil {
+						return err
+					}
+					if !bothKept {
+						return errPreparedAudioNotWhole
+					}
+					return onAdmit(tx, converted)
+				})
+				if errors.Is(err, errPreparedAudioNotWhole) {
+					err = nil
+				}
+				if err != nil {
+					return "", "", cause{}, nil, false, err
+				}
+				if !videoKept {
+					return "", WaitAgain, cause{}, nil, false, WaitAgain
+				}
+				if bothKept {
+					return transcode.DeliveryMade, "", cause{}, nil, false, nil
+				}
 			}
 		}
 	}

@@ -67,37 +67,52 @@ func TestPreparePrefersSeparateVideoAndKeepsLegacyCombined(t *testing.T) {
 		VALUES ($1, $2, 0, $3, 1, now())`, legacyPartial.Hash(), legacyPartial.Source, segs)
 
 	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, Budget: 1 << 40}
-	var queued []playback.Spec
-	for range 8 {
-		r.pass(t, w)
-		jobs := r.prepareJobs(t)
-		if len(jobs) == 0 {
-			break
+	runQueue := func() []playback.Spec {
+		t.Helper()
+		var queued []playback.Spec
+		for range 8 {
+			r.pass(t, w)
+			jobs := r.prepareJobs(t)
+			if len(jobs) == 0 {
+				break
+			}
+			if len(jobs) != 1 {
+				t.Fatalf("queued %d jobs in one pass, want 1", len(jobs))
+			}
+			var raw []byte
+			if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var made playback.Spec
+			if err := json.Unmarshal(raw, &made); err != nil {
+				t.Fatal(err)
+			}
+			queued = append(queued, made)
+			r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+			r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1", made.Hash())
 		}
-		if len(jobs) != 1 {
-			t.Fatalf("queued %d jobs in one pass, want 1", len(jobs))
-		}
-		var raw []byte
-		if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var made playback.Spec
-		if err := json.Unmarshal(raw, &made); err != nil {
-			t.Fatal(err)
-		}
-		queued = append(queued, made)
-		r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
-		r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1", made.Hash())
+		return queued
 	}
 
-	// Expected proactive work:
-	// 1. One separate video-only 1080p rendition.
-	// 2. Default audio-only (track 1) and marked original audio-only (track 3); NOT French track 2.
-	// 3. The pre-existing partial combined row (track 2) finishes cleanly.
-	// 4. The legacy ready combined row (track 1) is untouched and never invalidated.
-	// 5. No new combined row for track 3 is ever queued.
-	if len(queued) != 4 {
-		t.Fatalf("queued %d prepare jobs (%+v), want 4 (video-only, audio 1, audio 3, resumed partial combined 2)", len(queued), queued)
+	// While a ready legacy combined 1080p rendition exists for the default track,
+	// suppress eager duplication of the separate video-only and default audio-only
+	// renditions; only resume the pre-existing partial combined row (track 2).
+	whileLegacy := runQueue()
+	if len(whileLegacy) != 1 || whileLegacy[0].Hash() != legacyPartial.Hash() {
+		t.Fatalf("while legacy ready, queued %+v, want only resumed partial combined %s", whileLegacy, legacyPartial.Hash())
+	}
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND kept_at > '-infinity'`, legacyReady.Hash()); n != 1 {
+		t.Errorf("legacy ready combined rendition was invalidated or modified (count=%d)", n)
+	}
+
+	// Once the legacy combined rendition expires (is evicted), the next prepare
+	// passes proactively queue one separate video-only 1080p rendition plus the
+	// default (track 1) and marked original (track 3) audio-only renditions,
+	// never French track 2 and never a new combined row for track 3.
+	r.exec(t, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, legacyReady.Hash())
+	queued := runQueue()
+	if len(queued) != 3 {
+		t.Fatalf("after legacy expiry, queued %d prepare jobs (%+v), want 3 (video-only, audio 1, audio 3)", len(queued), queued)
 	}
 	if !queued[0].Prepared || queued[0].AudioOnly || queued[0].AudioIndex != -1 || queued[0].AudioBitrate != 0 {
 		t.Errorf("first queued job = %+v, want separate video-only 1080p rendition", queued[0])
@@ -107,12 +122,6 @@ func TestPreparePrefersSeparateVideoAndKeepsLegacyCombined(t *testing.T) {
 	}
 	if !queued[2].AudioOnly || queued[2].AudioIndex != 3 {
 		t.Errorf("third queued job = %+v, want marked original audio-only track 3", queued[2])
-	}
-	if queued[3].Hash() != legacyPartial.Hash() {
-		t.Errorf("fourth queued job hash = %s, want resumed legacy partial combined %s", queued[3].Hash(), legacyPartial.Hash())
-	}
-	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND kept_at > '-infinity'`, legacyReady.Hash()); n != 1 {
-		t.Errorf("legacy ready combined rendition was invalidated or modified (count=%d)", n)
 	}
 	combinedTrack3, _ := PreparedSpecForAudio(c.VersionID, c.Copy, lengthTicks, true, 3)
 	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1`, combinedTrack3.Hash()); n != 0 {

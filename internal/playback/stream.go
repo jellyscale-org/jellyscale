@@ -226,7 +226,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 			return nil, stream, err
 		}
 		switchedGen := false
-		if stream.Spec.Prepared {
+		if stream.Spec.Prepared || stream.Spec.AudioOnly {
 			stored, sErr := service.Making.Stored(ctx, stream.Hash, generation, n)
 			if sErr == nil {
 				if stream.Reencoded && !stream.Spec.AudioOnly {
@@ -241,7 +241,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 				generation = nextGen
 				switchedGen = true
 			}
-			if service.Pool != nil {
+			if stream.Spec.Prepared && !stream.Spec.AudioOnly && service.Pool != nil {
 				if whole, wErr := transcode.PreparedWhole(ctx, service.Pool, stream.Hash); wErr == nil && !whole {
 					if liveSeg, liveStream, ok, lErr := service.preparedLiveFallback(dbCtx, ctx, playbackID, streamName, stream, viewer, n, start); ok {
 						return liveSeg, liveStream, lErr

@@ -479,10 +479,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		converted.sound = SoundSent{Sent: "as-it-is"}
 	} else {
 		soundPrepared := prepared && !preparedVideo
-		converted.sound = soundSentOf(sound, made.AudioCopy, choice.encodeCodec, choice.encodeChannels)
-		if soundPrepared {
-			converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
-		}
+		converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
 		converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, capWidth, soundPrepared, device, version)
 	}
 	if option.offered {
@@ -625,12 +622,41 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	var option preparedOption
 	isHDR := made.HDRReencode()
 	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, picks, -1)
+	silent := (spec.Source{Streams: found.Reading.Streams()}).DefaultAudio() < 0
 
 	// Prefer the shared separate video-only 1080p SDR rendition for clients
-	// that support separate audio so one video serves every audio track.
+	// that support separate audio so one video serves every audio track, and
+	// for silent films (no audio tracks) so both separate-audio and
+	// combined-only clients reuse the single prepared rendition directly.
 	var sepVideo spec.Spec
 	sepEligible := false
-	if device.SeparateAudio() && !isHDR {
+	if !isHDR && silent && !hasSelected && selectedIndex < 0 {
+		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
+			capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate)
+			asked := *made
+			asked.Prepared = true
+			asked.AudioIndex = -1
+			asked.AudioBitrate = 0
+			asked.AudioCopy = ""
+			asked.AudioEncode = ""
+			asked.AudioEncodeChannels = 0
+			if capOK && asked.Hash() == videoRend.Hash() {
+				sepVideo = videoRend
+				sepEligible = true
+				option.preparedHash = videoRend.Hash()
+				whole, err := service.checkPreparedWhole(ctx, videoRend.Hash())
+				if err != nil {
+					return option, err
+				}
+				if whole {
+					*made = videoRend
+					option.whole = true
+					option.separateVideo = false
+					return option, nil
+				}
+			}
+		}
+	} else if device.SeparateAudio() && !isHDR && hasSelected {
 		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
 			if soundBitrate, soundOK := separatePreparedEligible(device, version, found, picks, maxBitrate); soundOK {
 				capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate+soundBitrate)
@@ -739,6 +765,13 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if sepEligible && hasSelected {
 		option.onDemand = *made
 		option.separateVideo = true
+		option.offered = true
+		option.preparedHash = sepVideo.Hash()
+		return option, nil
+	}
+	if sepEligible && silent && !hasSelected && selectedIndex < 0 {
+		option.onDemand = sepVideo
+		option.separateVideo = false
 		option.offered = true
 		option.preparedHash = sepVideo.Hash()
 		return option, nil

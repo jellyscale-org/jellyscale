@@ -3,15 +3,18 @@
 package playback
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
 )
 
@@ -336,5 +339,336 @@ func TestOnDemandPreparedSeparateVideoTracksVideoOnly(t *testing.T) {
 	}
 	if n := countSQL(t, pool, `SELECT count(*) FROM transcode_jobs WHERE kind = 'audio'`); n != 1 {
 		t.Fatalf("expected 1 audio job, got %d", n)
+	}
+}
+
+// Combined-only and capped separate-audio clients report stereo AAC truthfully
+// even when they declare surround codecs, while uncapped separate-audio clients
+// on a prepared separate video-only rendition encode E-AC-3 5.1 at full bitrate.
+func TestPreparedSeparateVideoTruthfulSoundAndCombinedFallback(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	zero := int64(0)
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+	dts := media.Track{Index: 1, Kind: "audio", Codec: "dts", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+	title, versions := seedFilm(t, pool, uhd, dts)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoRend, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
+	if !ok {
+		t.Fatal("PreparedVideoSpec returned false")
+	}
+	segs := spec.EncodedLayout(length).Count()
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, $3, $3, now(), now())`, videoRend.Hash(), videoRend.Source, segs); err != nil {
+		t.Fatal(err)
+	}
+
+	service := explainService(pool)
+	service.Making = &transcode.Jobs{Pool: pool}
+	who := seedViewer(t, pool)
+
+	combSurround := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio:    []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}},
+	}
+	sComb, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: combSurround})
+	if err != nil {
+		t.Fatalf("combined surround Play failed: %v", err)
+	}
+	if sComb.Sound.Codec != "aac" || sComb.Sound.Channels != 2 {
+		t.Fatalf("combined Play lied about sound: %+v, want aac 2ch", sComb.Sound)
+	}
+
+	sCap, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepSurroundDevice(), MaxBitrate: 10_000_000})
+	if err != nil {
+		t.Fatalf("capped separate Play failed: %v", err)
+	}
+	if sCap.Sound.Codec != "aac" || sCap.Sound.Channels != 2 {
+		t.Fatalf("capped separate Play lied about sound: %+v, want aac 2ch", sCap.Sound)
+	}
+
+	sSep, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepSurroundDevice()})
+	if err != nil {
+		t.Fatalf("uncapped separate Play failed: %v", err)
+	}
+	if sSep.Sound.Codec != "eac3" || sSep.Sound.Channels != 6 {
+		t.Fatalf("uncapped separate Play sound = %+v, want eac3 6ch", sSep.Sound)
+	}
+	plan := readPlanFor(t, pool, sSep.ID)
+	primary := plan.Streams[plan.AudioGroups[0].Members[0].Stream]
+	if primary.Spec.AudioEncode != "eac3" || primary.Spec.AudioEncodeChannels != 6 || primary.Spec.AudioBitrate != surroundBitrate {
+		t.Fatalf("uncapped separate audio spec = %s %dch %d bps, want eac3 6ch %d bps",
+			primary.Spec.AudioEncode, primary.Spec.AudioEncodeChannels, primary.Spec.AudioBitrate, surroundBitrate)
+	}
+}
+
+// Dual-frontier fall-behind checks prepared-whole status independently for
+// video and audio: a stalled audio job beside a whole prepared video is caught,
+// and a whole prepared audio rendition (>1 day old after transcode_jobs sweep)
+// never kills a healthy live video re-encode.
+func TestPreparedSeparateVideoFallBehindBothDirections(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	service := &Service{Pool: pool, Making: &transcode.Jobs{Pool: pool}}
+	const lengthMs = int64(90_000)
+	videoHash := "video-frontier-hash"
+	audioHash := "audio-frontier-hash"
+	segs := spec.EncodedLayout(lengthMs * ticksPerMs).Count()
+	planBytes := func(videoPrepared bool) []byte {
+		t.Helper()
+		raw, err := json.Marshal(Plan{
+			SeparateAudio: true,
+			AudioGroups: []PlanAudioGroup{{
+				GroupID: "audio-aac",
+				Members: []PlanAudioMember{{Stream: "a0", HLSRenditionID: "t1", Default: true}},
+			}},
+			Streams: map[string]PlanStream{
+				videoStream: {Hash: videoHash, Reencoded: true, LengthMs: lengthMs, Spec: spec.Spec{Prepared: videoPrepared}},
+				"a0":        {Hash: audioHash, Reencoded: false, LengthMs: lengthMs, Spec: spec.Spec{AudioOnly: true}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	now := time.Now().UTC()
+	row := &span{
+		since: anchor{madeMs: 0, at: now.Add(-30 * time.Second)},
+		spent: anchor{madeMs: 0, at: now.Add(-10 * time.Second)},
+	}
+
+	// Direction A: whole prepared video + stalled audio (no audio segments).
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, 's', 0, $2, $2, now(), now())`, videoHash, segs); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampleA, fallenA := service.fallBehindForAudio(ctx, tx, planBytes(true), "", "", 0, 0, false, now, row)
+	_ = tx.Rollback(ctx)
+	if !fallenA || sampleA.hash != audioHash {
+		t.Fatalf("Direction A: got hash=%q fallen=%v, want hash=%q fallen=true", sampleA.hash, fallenA, audioHash)
+	}
+
+	// Direction B: live video ahead + whole prepared audio (no transcode_jobs rows).
+	if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, videoHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, 's', 0, $2, $2, now() - interval '2 days', now() - interval '2 days')`, audioHash, segs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, ended_at, output_version, generation, kind)
+		VALUES ($1, '{}'::jsonb, 'pb', 0, $2, 'done', now(), $3, 0, 'muxed')`, videoHash, segs, spec.OutputVersion); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampleB, fallenB := service.fallBehindForAudio(ctx, tx, planBytes(false), "", "", 0, 0, false, now, row)
+	_ = tx.Rollback(ctx)
+	if fallenB || sampleB.hash != videoHash {
+		t.Fatalf("Direction B: got hash=%q fallen=%v, want hash=%q fallen=false", sampleB.hash, fallenB, videoHash)
+	}
+}
+
+// Mid-playback stream-move escalation disables separateAudio before selecting
+// candidates so a ready prepared separate video-only rendition never yields a
+// mismatched live combined spec marked preparedVideo=true.
+func TestEscalationWithPreparedSeparateVideoUsesCombinedCandidate(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	zero := int64(0)
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+	title, versions := seedFilm(t, pool, uhd, eng)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoRend, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
+	if !ok {
+		t.Fatal("PreparedVideoSpec returned false")
+	}
+	segs := spec.EncodedLayout(length).Count()
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, $3, $3, now(), now())`, videoRend.Hash(), videoRend.Source, segs); err != nil {
+		t.Fatal(err)
+	}
+
+	service := explainService(pool)
+	service.Making = &transcode.Jobs{Pool: pool}
+	who := seedViewer(t, pool)
+	esc := EscalationContext{Device: sepAACDevice()}
+	current := PlanStream{Reencoded: true, LengthMs: seededLengthMs, Hash: "live-hdr-hash"}
+	cands, err := service.escalationCandidates(ctx, who, esc, versions, copies, nil, Plan{}, current, seededLengthMs, streamLanguages{}, bottleneckStarvation, nil)
+	if err != nil {
+		t.Fatalf("escalationCandidates failed: %v", err)
+	}
+	for _, c := range cands {
+		if c.conversion != nil && c.conversion.preparedVideo {
+			t.Fatalf("escalationCandidates returned preparedVideo=true candidate: %+v", c.conversion)
+		}
+		if c.conversion != nil && c.conversion.prepared && !c.conversion.made.Prepared {
+			t.Fatalf("escalationCandidates returned prepared=true with Made.Prepared=false: %+v", c.conversion.made)
+		}
+	}
+}
+
+// A refused Play never refreshes kept_at on a ready prepared video rendition,
+// and missing prepared audio objects are detected and reset both by api
+// CheckPrepared and by stream ConfirmAndResetLostPrepared.
+func TestRefusedPlayPreservesVideoKeptAtAndLostAudioResets(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	zero := int64(0)
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+	title, versions := seedFilm(t, pool, uhd, eng)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoRend, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
+	if !ok {
+		t.Fatal("PreparedVideoSpec returned false")
+	}
+	audioRend, ok := transcode.PreparedAudioSpecForTrack(versions[0].ID, copies[0], length, measured, 1)
+	if !ok {
+		t.Fatal("PreparedAudioSpecForTrack returned false")
+	}
+	segs := spec.EncodedLayout(length).Count()
+	oldKept := time.Now().UTC().Add(-15 * 24 * time.Hour).Truncate(time.Microsecond)
+	for _, h := range []string{videoRend.Hash(), audioRend.Hash()} {
+		if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, 0, $3, $3, now(), $4)`, h, videoRend.Source, segs, oldKept); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mem := store.NewPosix(t.TempDir())
+	// Video objects exist (generation 0 omits the generation path segment);
+	// audio init.mp4 is missing.
+	if err := mem.Put(ctx, "segments/"+videoRend.Hash()+"/init.mp4", bytes.NewReader([]byte("vinit"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Put(ctx, "segments/"+videoRend.Hash()+"/0.mp4", bytes.NewReader([]byte("v0"))); err != nil {
+		t.Fatal(err)
+	}
+
+	service := explainService(pool)
+	service.Making = &transcode.Jobs{Pool: pool, Segments: mem}
+	who := seedViewer(t, pool)
+	_, err = service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err == nil {
+		t.Fatal("expected Play to be refused with missing prepared audio and no worker")
+	}
+	var gotKept time.Time
+	if err := pool.QueryRow(ctx, `SELECT kept_at FROM prepared_renditions WHERE spec_hash = $1`, videoRend.Hash()).Scan(&gotKept); err != nil {
+		t.Fatal(err)
+	}
+	if !gotKept.Equal(oldKept) {
+		t.Fatalf("refused Play mutated video kept_at from %v to %v", oldKept, gotKept)
+	}
+	if n := countSQL(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND generation = 1 AND ready_at IS NULL`, audioRend.Hash()); n != 1 {
+		t.Fatalf("expected CheckPrepared to reset missing prepared audio to gen 1, count=%d", n)
+	}
+
+	// Reset audio back to ready at gen 1 with init/0 present but segment 2 missing;
+	// madeStream must detect the missing segment via ConfirmAndResetLostPrepared.
+	if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1`, audioRend.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Put(ctx, "segments/"+audioRend.Hash()+"/1/init.mp4", bytes.NewReader([]byte("ainit"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.Put(ctx, "segments/"+audioRend.Hash()+"/1/0.mp4", bytes.NewReader([]byte("a0"))); err != nil {
+		t.Fatal(err)
+	}
+	audioStream := PlanStream{Spec: audioRend, Hash: audioRend.Hash(), OutputVersion: spec.OutputVersion, ReadingID: versions[0].ID, LengthMs: length / ticksPerMs}
+	callCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, _, _ = service.madeStream(callCtx, callCtx, "pb", "a0", audioStream, false, transcode.Viewer{PlaySessionID: "pb", UserID: who.ProfileID, DeviceID: "pb", Item: audioRend.Item}, 2, 0)
+	if n := countSQL(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND generation = 2 AND ready_at IS NULL`, audioRend.Hash()); n != 1 {
+		t.Fatalf("expected stream madeStream to reset lost prepared audio segment 2 to gen 2, count=%d", n)
+	}
+}
+
+// A silent film (zero audio tracks) prepared as PreparedVideoSpec plays cleanly
+// with no worker on both separate-audio and combined-only clients.
+func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+	title, versions := seedFilm(t, pool, uhd)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoRend, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
+	if !ok {
+		t.Fatal("PreparedVideoSpec returned false for silent film")
+	}
+	segs := spec.EncodedLayout(length).Count()
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, $3, $3, now(), now())`, videoRend.Hash(), videoRend.Source, segs); err != nil {
+		t.Fatal(err)
+	}
+
+	service := explainService(pool)
+	service.Making = &transcode.Jobs{Pool: pool}
+	who := seedViewer(t, pool)
+	for _, tc := range []struct {
+		name string
+		dev  Device
+	}{
+		{"separate-audio", sepAACDevice()},
+		{"combined-only", combinedAACDevice()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: tc.dev})
+			if err != nil {
+				t.Fatalf("%s Play failed: %v", tc.name, err)
+			}
+			plan := readPlanFor(t, pool, started.ID)
+			if plan.SeparateAudio {
+				t.Fatalf("%s expected combined silent plan, got SeparateAudio=true", tc.name)
+			}
+			if plan.Streams["p"].Hash != videoRend.Hash() || !plan.Streams["p"].Spec.Prepared {
+				t.Fatalf("%s stream hash = %q prepared=%v, want %q prepared=true",
+					tc.name, plan.Streams["p"].Hash, plan.Streams["p"].Spec.Prepared, videoRend.Hash())
+			}
+			if started.Sound.Sent != "as-it-is" {
+				t.Fatalf("%s how.sound = %+v, want as-it-is", tc.name, started.Sound)
+			}
+		})
 	}
 }
