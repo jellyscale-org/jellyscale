@@ -894,7 +894,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 					OR (p.ready_at IS NULL AND p.attempts < $3))))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
-		ORDER BY (p.spec_hash IS NOT NULL) DESC, p.kept_at DESC NULLS LAST, h.at`, dueHashes, dueBulk, preparedAttempts)
+		ORDER BY (p.spec_hash IS NOT NULL) DESC, h.at`, dueHashes, dueBulk, preparedAttempts)
 	if err != nil {
 		return err
 	}

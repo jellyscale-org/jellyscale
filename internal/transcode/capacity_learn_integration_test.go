@@ -87,7 +87,7 @@ func paced(t *testing.T, rate float64) (set func(float64), runs func() string) {
 		}
 	}
 	set(rate)
-	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %s\ncase \"$*\" in\n*\"-f hls\"*) exec %s -readrate \"$(cat %s)\" \"$@\";;\nesac\nexec %s \"$@\"\n", runsPath, real, ratePath, real)
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %s\ncase \"$*\" in\n*\"-f hls\"*)\n  i=0\n  for a in \"$@\"; do\n    case \"$a\" in\n    *scale=1920:1080:*) a=\"${a%%%%scale=1920:1080:*}scale=320:180:${a#*scale=1920:1080:}\" ;;\n    esac\n    set -- \"$@\" \"$a\"\n    i=$((i + 1))\n  done\n  shift \"$i\"\n  exec %s -readrate \"$(cat %s)\" \"$@\"\n  ;;\nesac\nexec %s \"$@\"\n", runsPath, real, ratePath, real)
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

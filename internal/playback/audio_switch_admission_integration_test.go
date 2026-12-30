@@ -199,12 +199,26 @@ func TestAudioSwitchOnPlayingTitleSurvivesGPURestartPricingAndDisabledGPUProfile
 	}
 
 	// 5. After ending the playback (no longer playing), a fresh Play on the
-	// disabled-GPU 3.0-core worker is refused machines-too-slow honestly.
+	// disabled-GPU 3.0-core worker steps down from 1080p SDR (3.6) to live
+	// 720p SDR (2.8), while a 2.0-core worker refuses machines-too-slow honestly.
 	deploy.sql(`UPDATE transcode_nodes SET start_cores = 3.0, cores = 3.0, slots = 3 WHERE roles = 'worker'`)
 	if ended := deploy.end(deploy.credential, third.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end third playback: %d %s", ended.status, ended.body)
 	}
-	wantRefused(t, "fresh Play after ending on disabled-GPU 3.0-core worker",
+	var stepDown deliveryPlay
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID,
+		"device":  mp4Browser(),
+		"startMs": 0,
+	}), http.StatusCreated, &stepDown)
+	if stepDown.RenditionID != "re-encoded-1280x720" {
+		t.Fatalf("fresh Play on disabled-GPU 3.0-core worker: renditionId=%q, want re-encoded-1280x720", stepDown.RenditionID)
+	}
+	if ended := deploy.end(deploy.credential, stepDown.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end step-down playback: %d %s", ended.status, ended.body)
+	}
+	deploy.sql(`UPDATE transcode_nodes SET start_cores = 2.0, cores = 2.0, slots = 2 WHERE roles = 'worker'`)
+	wantRefused(t, "fresh Play after ending on disabled-GPU 2.0-core worker",
 		deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
 			"device":  mp4Browser(),
