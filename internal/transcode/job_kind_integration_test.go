@@ -361,7 +361,7 @@ func TestReleaseUnknownReturnsJobToQueueWithoutFailure(t *testing.T) {
 	spec := r.costSpec(t, "sdr1080")
 	id := r.addJob(t, spec, "running", "w", false, 0)
 
-	w.releaseUnknown(ctx, id, "future_kind", "stored", "computed")
+	w.releaseUnknown(ctx, id, playback.OutputVersion, "future_kind", "stored", "computed")
 
 	var state string
 	var worker, errText *string

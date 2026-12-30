@@ -742,7 +742,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 	var candidates []candidate
 	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
 	// validHashes includes every current-file prepared spec kind (separate video-only, independent audio-only,
-	// legacy/on-demand combined 1080p, and on-demand 4k-hdr) so existing combined renditions keep playing and expire
+	// on-demand combined 1080p, and on-demand 4k-hdr) so existing combined renditions keep playing and expire
 	// naturally without mass invalidation, while a changed file's old hashes drop out at once.
 	dueHashes, dueBulk, validHashes, sources := []string{}, []bool{}, []string{}, []string{}
 	type copyLength struct {
@@ -750,43 +750,12 @@ func (w *Worker) prepare(ctx context.Context) error {
 		measured bool
 	}
 	lengths := make(map[string]copyLength, len(copies))
-	legacyDefaultHashes := make(map[string]string, len(copies))
-	var legacyHashes []string
 	for _, found := range copies {
 		_, length, measured, _, err := collection.PictureLength(ctx, w.Pool, found.VersionID, found.Reading.Picture, found.LengthMs)
 		if err != nil {
 			return err
 		}
 		lengths[found.ID] = copyLength{length: length, measured: measured}
-		if !slices.Contains(w.Prepare, found.Location) {
-			continue
-		}
-		defAudio := preparedDefaultAudioIndexes(found.Copy)
-		defIdx := -1
-		if len(defAudio) > 0 {
-			defIdx = defAudio[0]
-		}
-		if legacy, ok := PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, defIdx); ok {
-			h := legacy.Hash()
-			legacyDefaultHashes[found.ID] = h
-			legacyHashes = append(legacyHashes, h)
-		}
-	}
-	legacyReady := map[string]bool{}
-	if len(legacyHashes) > 0 {
-		rows, err := w.Pool.Query(ctx, `SELECT spec_hash FROM prepared_renditions
-			WHERE spec_hash = ANY($1) AND ready_at IS NOT NULL AND evicted_at IS NULL
-				AND generation = `+currentGeneration("spec_hash"), legacyHashes)
-		if err != nil {
-			return err
-		}
-		ready, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		for _, h := range ready {
-			legacyReady[h] = true
-		}
 	}
 	for _, found := range copies {
 		sources = append(sources, compact(found.ID))
@@ -794,27 +763,23 @@ func (w *Worker) prepare(ctx context.Context) error {
 		wantHDR := slices.Contains(w.PrepareHDR, found.Location)
 		cl := lengths[found.ID]
 		length, measured := cl.length, cl.measured
-		hasLegacyReady := legacyReady[legacyDefaultHashes[found.ID]]
 		// Prefer preparing one separate video-only 1080p SDR rendition plus the
 		// default (and marked original, when different) audio-only rendition(s)
 		// instead of duplicating full combined video+audio inventories across
 		// audio tracks. Audio-only hashes include the regular segment layout, so
-		// use the copy's measured picture length. While a ready legacy combined
-		// 1080p rendition already exists for the default track, suppress eager
-		// bulk duplication so made.budget does not double before legacy rows
-		// expire naturally.
+		// use the copy's measured picture length.
 		if made, ok := PreparedVideoSpec(found.VersionID, found.Copy, length, measured); ok {
 			h := made.Hash()
 			validHashes = append(validHashes, h)
 			if wantSDR {
 				candidates = append(candidates, candidate{found: found, hash: h, audioIndex: -1, separate: true})
 				dueHashes = append(dueHashes, h)
-				dueBulk = append(dueBulk, !hasLegacyReady)
+				dueBulk = append(dueBulk, true)
 			}
 		}
 		defaultAudio := preparedDefaultAudioIndexes(found.Copy)
 		// Queue proactive default/original audio-only renditions before non-bulk
-		// resumptions of legacy combined or non-default audio rows.
+		// resumptions of combined or non-default audio rows.
 		for _, audioIndex := range defaultAudio {
 			if made, ok := PreparedAudioSpecForTrack(found.VersionID, found.Copy, length, measured, audioIndex); ok {
 				h := made.Hash()
@@ -822,7 +787,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 				if wantSDR {
 					candidates = append(candidates, candidate{found: found, hash: h, audioIndex: audioIndex, separate: true, audioOnly: true})
 					dueHashes = append(dueHashes, h)
-					dueBulk = append(dueBulk, !hasLegacyReady)
+					dueBulk = append(dueBulk, true)
 				}
 			}
 		}

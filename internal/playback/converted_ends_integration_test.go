@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/spec"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -75,8 +76,15 @@ func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', '1') WHERE id = $1::uuid`, older.ID)
 	wantRefused(t, "a segment of an output no machine makes", deploy.segment(older, names[2]), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "its report", deploy.report(deploy.credential, older.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
-	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 1`); jobs == 0 {
-		t.Error("no job asked for the plan's own output")
+	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND output_version = $2 AND state IN ('running', 'done')`, older.ID, spec.OutputVersion); jobs != 0 {
+		t.Error("the older-output plan ran on a worker of the current output version")
+	}
+	servertest.WaitUntil(t, "older output version mismatch recorded", func() bool {
+		return deploy.count(`SELECT count(*) FROM playback_failures WHERE kind = 'ended' AND reason = 'conversion-stopped' AND cause = $1`,
+			"no worker runs the job's output version") == 1
+	})
+	if logs := deploy.logs(); !strings.Contains(logs, `"job_output_version":1`) || !strings.Contains(logs, `"cause":"no worker runs the job's output version"`) {
+		t.Errorf("logs did not identify the older output version mismatch:\n%s", logs)
 	}
 
 	moved := deploy.playedConverted(request)

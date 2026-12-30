@@ -76,7 +76,7 @@ func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, g
 	}
 	// Most asks end here: queueing takes the placement locks, which an ask inside a made run has no need of.
 	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
-	if _, live, err := liveJobAtID(ctx, j.Pool, hash, first, queue, reserve); live || err != nil {
+	if _, live, err := liveJobAtID(ctx, j.Pool, hash, version, first, queue, reserve); live || err != nil {
 		return err
 	}
 	// A stored piece that no row records, whose job's rows are gone, is nothing to make.

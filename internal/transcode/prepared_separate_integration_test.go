@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	dto "github.com/prometheus/client_model/go"
@@ -21,8 +22,8 @@ import (
 // Background 1080p preparation for a multi-audio 4K HDR film prepares one
 // separate video-only rendition plus the default (and marked original, when
 // different) audio-only rendition(s), never duplicating combined video+audio
-// inventories across audio tracks. Existing legacy combined prepared renditions
-// stay intact and non-stale until they expire naturally.
+// inventories across audio tracks. Existing combined prepared renditions stay
+// intact and non-stale until they expire naturally.
 func TestPreparePrefersSeparateVideoAndKeepsLegacyCombined(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil)
@@ -94,34 +95,28 @@ func TestPreparePrefersSeparateVideoAndKeepsLegacyCombined(t *testing.T) {
 		return queued
 	}
 
-	// While a ready legacy combined 1080p rendition exists for the default track,
-	// suppress eager duplication of the separate video-only and default audio-only
-	// renditions; only resume the pre-existing partial combined row (track 2).
-	whileLegacy := runQueue()
-	if len(whileLegacy) != 1 || whileLegacy[0].Hash() != legacyPartial.Hash() {
-		t.Fatalf("while legacy ready, queued %+v, want only resumed partial combined %s", whileLegacy, legacyPartial.Hash())
+	// Existing partial combined rows resume ahead of fresh bulk work, then
+	// separate video-only and default/original audio-only renditions are queued
+	// directly even when a ready combined rendition exists. French track 2
+	// audio-only and a new combined row for track 3 are never queued.
+	queued := runQueue()
+	if len(queued) != 4 {
+		t.Fatalf("queued %d prepare jobs (%+v), want 4 (resumed partial combined, video-only, audio 1, audio 3)", len(queued), queued)
+	}
+	if queued[0].Hash() != legacyPartial.Hash() {
+		t.Errorf("first queued job = %s, want resumed partial combined %s", queued[0].Hash(), legacyPartial.Hash())
+	}
+	if !queued[1].Prepared || queued[1].AudioOnly || queued[1].AudioIndex != -1 || queued[1].AudioBitrate != 0 {
+		t.Errorf("second queued job = %+v, want separate video-only 1080p rendition", queued[1])
+	}
+	if !queued[2].AudioOnly || queued[2].AudioIndex != 1 {
+		t.Errorf("third queued job = %+v, want default audio-only track 1", queued[2])
+	}
+	if !queued[3].AudioOnly || queued[3].AudioIndex != 3 {
+		t.Errorf("fourth queued job = %+v, want marked original audio-only track 3", queued[3])
 	}
 	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND kept_at > '-infinity'`, legacyReady.Hash()); n != 1 {
-		t.Errorf("legacy ready combined rendition was invalidated or modified (count=%d)", n)
-	}
-
-	// Once the legacy combined rendition expires (is evicted), the next prepare
-	// passes proactively queue one separate video-only 1080p rendition plus the
-	// default (track 1) and marked original (track 3) audio-only renditions,
-	// never French track 2 and never a new combined row for track 3.
-	r.exec(t, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, legacyReady.Hash())
-	queued := runQueue()
-	if len(queued) != 3 {
-		t.Fatalf("after legacy expiry, queued %d prepare jobs (%+v), want 3 (video-only, audio 1, audio 3)", len(queued), queued)
-	}
-	if !queued[0].Prepared || queued[0].AudioOnly || queued[0].AudioIndex != -1 || queued[0].AudioBitrate != 0 {
-		t.Errorf("first queued job = %+v, want separate video-only 1080p rendition", queued[0])
-	}
-	if !queued[1].AudioOnly || queued[1].AudioIndex != 1 {
-		t.Errorf("second queued job = %+v, want default audio-only track 1", queued[1])
-	}
-	if !queued[2].AudioOnly || queued[2].AudioIndex != 3 {
-		t.Errorf("third queued job = %+v, want marked original audio-only track 3", queued[2])
+		t.Errorf("existing ready combined rendition was invalidated or modified (count=%d)", n)
 	}
 	combinedTrack3, _ := PreparedSpecForAudio(c.VersionID, c.Copy, lengthTicks, true, 3)
 	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1`, combinedTrack3.Hash()); n != 0 {
@@ -215,6 +210,102 @@ func TestPreparedSeparateBudgetEvictionAndRegenerationMetrics(t *testing.T) {
 	}
 	if delta := counterValue("regenerated") - beforeRegen; delta != 2 {
 		t.Errorf("regenerated outcome delta after lost reset = %v, want 2", delta)
+	}
+}
+
+// When spec_generations holds multiple rows alongside existing combined
+// renditions, prepare completes cleanly without SQLSTATE 21000, refreshes
+// stale-generation rows first, and proactively queues separate video-only and
+// default/original audio-only renditions.
+func TestPrepareSucceedsWithMultipleSpecGenerationsAndCombinedRows(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	orig := true
+	tracks := []media.Track{
+		{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true},
+		{Index: 2, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, BitRate: 128_000, Language: "fra"},
+		{Index: 3, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "jpn", Original: &orig},
+	}
+	pic := uhdHDR
+	pic.FrameRate = 24
+	rawReading, err := json.Marshal(media.Reading{Picture: &pic, Tracks: tracks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE readings SET tracks = $2, length_ms = 90000, video_end = 900000000
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source, rawReading)
+
+	location := r.location(t)
+	secondSource := uuid.NewString()
+	r.addFilm(t, secondSource, filmVersion(t), media.Reading{}, nil)
+	r.exec(t, `UPDATE readings SET tracks = $2, length_ms = 90000, video_end = 900000000
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, secondSource, rawReading)
+
+	copies, err := collection.CopiesIn(ctx, r.pool, []string{location})
+	if err != nil || len(copies) != 2 {
+		t.Fatalf("CopiesIn = %d (%v), want 2", len(copies), err)
+	}
+	const lengthTicks = int64(90_000) * 10_000
+	segs := playback.EncodedLayout(lengthTicks).Count()
+
+	first, second := copies[0], copies[1]
+	firstCombined, ok := PreparedSpecForAudio(first.VersionID, first.Copy, lengthTicks, true, 1)
+	if !ok {
+		t.Fatal("PreparedSpecForAudio(first, 1) returned false")
+	}
+	firstOtherTrack, ok := PreparedSpecForAudio(first.VersionID, first.Copy, lengthTicks, true, 2)
+	if !ok {
+		t.Fatal("PreparedSpecForAudio(first, 2) returned false")
+	}
+	secondCombined, ok := PreparedSpecForAudio(second.VersionID, second.Copy, lengthTicks, true, 1)
+	if !ok {
+		t.Fatal("PreparedSpecForAudio(second, 1) returned false")
+	}
+	firstVideo, ok := PreparedVideoSpec(first.VersionID, first.Copy, lengthTicks, true)
+	if !ok {
+		t.Fatal("PreparedVideoSpec(first) returned false")
+	}
+
+	r.exec(t, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1), ($2, 2), ($3, 1), ($4, 3)`,
+		firstCombined.Hash(), firstOtherTrack.Hash(), secondCombined.Hash(), "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 1, $3, $3, now(), now() - interval '5 days')`, firstCombined.Hash(), firstCombined.Source, segs)
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, $3, $3, now(), now() - interval '5 days')`, secondCombined.Hash(), secondCombined.Source, segs)
+
+	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, Budget: 1 << 40}
+	if err := w.prepare(ctx); err != nil {
+		t.Fatalf("prepare failed: %v", err)
+	}
+	var rawSpec []byte
+	var jobGen int
+	if err := r.pool.QueryRow(ctx, `SELECT spec, generation FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&rawSpec, &jobGen); err != nil {
+		t.Fatal(err)
+	}
+	var made playback.Spec
+	if err := json.Unmarshal(rawSpec, &made); err != nil {
+		t.Fatal(err)
+	}
+	if made.Hash() != secondCombined.Hash() || jobGen != 1 {
+		t.Fatalf("first queued job = (hash=%s, gen=%d), want stale combined refresh (%s, 1)", made.Hash(), jobGen, secondCombined.Hash())
+	}
+
+	// Completing the stale row allows the next pass to proactively queue the
+	// first film's separate video-only rendition immediately.
+	r.exec(t, `UPDATE transcode_jobs SET state = 'done' WHERE prepare`)
+	r.exec(t, `UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash = $1 AND generation = 1`, secondCombined.Hash())
+	if err := w.prepare(ctx); err != nil {
+		t.Fatalf("second prepare pass failed: %v", err)
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&rawSpec); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawSpec, &made); err != nil {
+		t.Fatal(err)
+	}
+	if made.Hash() != firstVideo.Hash() {
+		t.Fatalf("second queued job = %s, want separate video-only rendition %s", made.Hash(), firstVideo.Hash())
 	}
 }
 

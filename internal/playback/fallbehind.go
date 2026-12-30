@@ -67,6 +67,7 @@ const (
 	joinCheck joinDecision = iota
 	joinSpared
 	joinExpired
+	joinOtherVersion
 )
 
 // fallBehind samples a live re-encode from Postgres alone (no film or store

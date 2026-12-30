@@ -824,7 +824,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			continue
 		}
 		if !knownJobKind(job.Kind) || job.Kind != jobKindOf(job.Spec) || job.Spec.Hash() != job.Hash {
-			w.releaseUnknown(ctx, job.ID, job.Kind, job.Hash, job.Spec.Hash())
+			w.releaseUnknown(ctx, job.ID, job.OutputVersion, job.Kind, job.Hash, job.Spec.Hash())
 			job = claimed{}
 			continue
 		}
@@ -1040,7 +1040,8 @@ func (w *Worker) warnMismatched(mismatched []capJob) {
 		keep[j.ID] = struct{}{}
 		if _, seen := w.warnedMismatch[j.ID]; !seen {
 			log.Warn("skipping queued transcode job whose spec hash does not match",
-				"job", j.ID, "spec", j.Spec, "reason", "spec_hash mismatch")
+				"job", j.ID, "spec", j.Spec, "job_output_version", j.OutputVersion,
+				"worker_output_version", playback.OutputVersion, "reason", "spec_hash mismatch")
 		}
 	}
 	w.warnedMismatch = keep
@@ -1048,12 +1049,13 @@ func (w *Worker) warnMismatched(mismatched []capJob) {
 
 // releaseUnknown returns a job this worker cannot understand (unknown kind or
 // mismatched spec hash) to the queue without failing it or recording an error.
-func (w *Worker) releaseUnknown(ctx context.Context, id int64, kind, stored, computed string) {
+func (w *Worker) releaseUnknown(ctx context.Context, id int64, jobVersion int, kind, stored, computed string) {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	log := w.logger()
 	log.Warn("releasing a claimed transcode job this worker does not understand",
-		"job", id, "kind", kind, "stored_hash", stored, "computed_hash", computed)
+		"job", id, "kind", kind, "stored_hash", stored, "computed_hash", computed,
+		"job_output_version", jobVersion, "worker_output_version", playback.OutputVersion)
 	if _, err := w.Pool.Exec(finish, `UPDATE transcode_jobs SET state = 'queued', worker = NULL, lease_expires_at = NULL
 		WHERE id = $1 AND state = 'running' AND worker = $2`, id, w.ID); err != nil {
 		log.Error("releasing an unsupported transcode job failed", "job", id, "error", err)

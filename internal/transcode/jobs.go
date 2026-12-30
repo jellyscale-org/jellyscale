@@ -50,6 +50,33 @@ var (
 	ErrSuperseded = errors.New("the viewer asked for another segment")
 )
 
+// OtherVersionError reports that live workers are running, but none matches
+// the job's output version. It satisfies errors.Is(err, ErrOtherVersion).
+type OtherVersionError struct {
+	JobVersion     int
+	WorkerVersions []int
+}
+
+func (e OtherVersionError) Error() string {
+	if len(e.WorkerVersions) == 0 {
+		return ErrOtherVersion.Error()
+	}
+	return fmt.Sprintf("no transcode worker of output version %d is running (live worker output versions: %v)", e.JobVersion, e.WorkerVersions)
+}
+
+func (e OtherVersionError) Is(target error) bool { return target == ErrOtherVersion }
+
+func intsFromInt32(in []int32) []int {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]int, len(in))
+	for i, v := range in {
+		out[i] = int(v)
+	}
+	return out
+}
+
 // FailedError carries why a transcode job failed.
 type FailedError struct{ Reason string }
 
@@ -214,13 +241,33 @@ func storeMismatch(ctx context.Context, q interface {
 	return fmt.Sprintf("transcodeStore differs between roles: %s, but %s; it must be the same on every role", show(nodes[0]), show(nodes[1])), nil
 }
 
+// LiveWorkerVersions returns the count of live non-draining workers (holding
+// their advisory lock when locked), how many run output version version, and
+// the sorted distinct output versions they advertise.
+func (j *Jobs) LiveWorkerVersions(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, version int) (workers, versionWorkers int, workerVersions []int, err error) {
+	var raw []int32
+	err = q.QueryRow(ctx, `SELECT count(*),
+			count(*) FILTER (WHERE output_version = $2),
+			COALESCE(array_agg(DISTINCT output_version ORDER BY output_version), '{}')
+		FROM transcode_nodes
+		WHERE (slots > 0 OR cores > 0) AND NOT draining AND seen_at > now() - make_interval(secs => $1)
+			AND (NOT locked OR `+lockHeld("id")+`)`,
+		liveTiming("counted").Seconds(), version).Scan(&workers, &versionWorkers, &raw)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return workers, versionWorkers, intsFromInt32(raw), nil
+}
+
 // liveJobAt reports whether a job of the spec that serves segment start is
 // running, or queued and not yet past queueTimeout, as a request for it would
 // join; a negative start is any job.
 func liveJobAt(ctx context.Context, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, hash string, start int) (live bool, err error) {
-	_, live, err = liveJobAtID(ctx, pool, hash, start, queueTimeout, reserveTimeout)
+	_, live, err = liveJobAtID(ctx, pool, hash, playback.OutputVersion, start, queueTimeout, reserveTimeout)
 	return live, err
 }
 
@@ -228,25 +275,29 @@ func liveJobAt(ctx context.Context, pool interface {
 // viewer's job over a helper.
 func liveJobAtID(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string, start int, queue, reserve time.Duration) (int64, bool, error) {
-	id, _, _, live, err := liveJobAtInfo(ctx, q, hash, start, queue, reserve)
+}, hash string, version, start int, queue, reserve time.Duration) (int64, bool, error) {
+	id, _, _, live, err := liveJobAtInfo(ctx, q, hash, version, start, queue, reserve)
 	return id, live, err
 }
 
 // liveJobAtInfo is liveJobAtID returning the matched job's ID, start segment,
-// and any carried admitted baseline.
+// and any carried admitted baseline for the requested output version.
 func liveJobAtInfo(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string, start int, queue, reserve time.Duration) (int64, int, *AdmittedBasis, bool, error) {
+}, hash string, version, start int, queue, reserve time.Duration) (int64, int, *AdmittedBasis, bool, error) {
+	if version == 0 {
+		version = playback.OutputVersion
+	}
 	var id int64
 	var jobStart int
 	var admitted []byte
 	err := q.QueryRow(ctx, `SELECT id, start_segment, admitted FROM transcode_jobs WHERE spec_hash = $1
+		AND output_version = $5
 		AND NOT prepare
 		AND `+liveJobSQL("", "$2", "$4")+`
 		AND ($3 < 0 OR `+liveJobWindowSQL("", "$3")+`)
 		ORDER BY helper ASC, id LIMIT 1`,
-		hash, queue.Seconds(), start, reserve.Seconds()).Scan(&id, &jobStart, &admitted)
+		hash, queue.Seconds(), start, reserve.Seconds(), version).Scan(&id, &jobStart, &admitted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, nil, false, nil
 	}
@@ -683,7 +734,7 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 		for i, item := range prepared {
 			req, hash, job := item.req, item.hash, item.job
 			var adm Admission
-			liveID, liveStart, liveAdmitted, live, err := liveJobAtInfo(ctx, tx, hash, req.Start, queue, reserve)
+			liveID, liveStart, liveAdmitted, live, err := liveJobAtInfo(ctx, tx, hash, playback.OutputVersion, req.Start, queue, reserve)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return nil, err
@@ -894,7 +945,7 @@ func (j *Jobs) LookAtBatch(ctx context.Context, reqs []Reservation) ([]Admission
 	defer tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 	var placed []capJob
 	for i, req := range reqs {
-		if _, live, err := liveJobAtID(ctx, tx, hashes[i], req.Start, queue, reserve); err != nil {
+		if _, live, err := liveJobAtID(ctx, tx, hashes[i], playback.OutputVersion, req.Start, queue, reserve); err != nil {
 			return nil, err
 		} else if live {
 			continue
@@ -1364,10 +1415,7 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state 
 }
 
 func (j *Jobs) noWorkerError(ctx context.Context, version int) error {
-	var workers, versionWorkers int
-	err := j.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE output_version = $2) FROM transcode_nodes
-		WHERE (slots > 0 OR cores > 0) AND NOT draining AND seen_at > now() - make_interval(secs => $1)`,
-		liveTiming("counted").Seconds(), version).Scan(&workers, &versionWorkers)
+	workers, versionWorkers, workerVersions, err := j.LiveWorkerVersions(ctx, j.Pool, version)
 	if err != nil {
 		return err
 	}
@@ -1375,7 +1423,7 @@ func (j *Jobs) noWorkerError(ctx context.Context, version int) error {
 	case workers == 0:
 		return ErrNoWorker
 	case versionWorkers == 0:
-		return ErrOtherVersion
+		return OtherVersionError{JobVersion: version, WorkerVersions: workerVersions}
 	}
 	return ErrBusy
 }
@@ -1470,6 +1518,9 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 // the viewer has left behind is told so, as it would have been had it started fewer jobs, and a seek that ended its
 // last job does not end the viewer's playback.
 func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early, exhausted bool) (int64, bool, bool, error) {
+	if version == 0 {
+		version = playback.OutputVersion
+	}
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return 0, false, false, err
@@ -1517,10 +1568,11 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 		// running helper when seeking into its chunk.
 		var foundAdmitted []byte
 		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment, admitted FROM transcode_jobs WHERE spec_hash = $1
+			AND output_version = $6
 			AND NOT prepare
 			AND `+liveJobSQL("", "$4", "$5")+`
 			AND ($2 < 0 OR `+liveJobWindowSQL("", "$2")+`)
-			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds()).Scan(&id, &foundState, &foundReserved, &foundStart, &foundAdmitted)
+			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds(), version).Scan(&id, &foundState, &foundReserved, &foundStart, &foundAdmitted)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1579,9 +1631,9 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			// The viewer's live job is making what the viewer waits on, which the cancel below would stop and the ask for it
 			// would start again, stopping this start in its turn.
 			var live bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND owner = $2
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND output_version = $5 AND owner = $2
 				AND `+liveJobSQL("", "$3", "$4")+`)`,
-				hash, owner, queue.Seconds(), reserve.Seconds()).Scan(&live); err != nil {
+				hash, owner, queue.Seconds(), reserve.Seconds(), version).Scan(&live); err != nil {
 				return err
 			}
 			if live {
@@ -1635,6 +1687,11 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 					return err
 				}
 				if err := ensureVerdictError(verdict, lockless); err != nil {
+					if errors.Is(err, ErrOtherVersion) {
+						if _, _, workerVersions, qErr := j.LiveWorkerVersions(ctx, tx, version); qErr == nil {
+							return OtherVersionError{JobVersion: version, WorkerVersions: workerVersions}
+						}
+					}
 					return err
 				}
 			}
