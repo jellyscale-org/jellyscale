@@ -451,12 +451,15 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		// own sound below, leaving the live fallback's sound untouched.
 		sound, _, hasSound = selectedAudio(version, found, picks, source.DefaultAudio())
 	}
+	demandPrepared := option.offered
+	onDemand := offerOnDemandPrepared(option.offered, gpuChoice.Encoder)
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		streamStartMs: start / ticksPerMs, reencoded: true,
 		boundedFallback: !target.hdr() && failures.withholdHDR && device.hasHDRReencode(*picture),
 		lengthMs:        made.LengthMs, estimated: estimated,
 		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID,
 		prepared: prepared, preparedVideo: preparedVideo && prepared, preparedHash: option.preparedHash,
+		demandPrepared: demandPrepared,
 		picture: PictureSent{Codec: target.codec, Width: width, Height: height, HDR: picture.HDR(), Shown: target.shown,
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
@@ -496,7 +499,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
 		"level", level, "box_height", boxHeight, "cap_box_height", capBoxHeight,
 		"estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
-		"prepared", prepared, "on_demand", option.offered)
+		"prepared", prepared, "on_demand", onDemand)
 	pictureWhy := slices.Clone(converted.why)
 	if !hasSound {
 		converted.sound = SoundSent{Sent: "as-it-is"}
@@ -505,13 +508,16 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
 		converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, capWidth, soundPrepared, device, version)
 	}
-	if option.offered {
-		// Play makes the prepared spec itself while the viewer watches. For a
-		// separate-audio client on 1080p SDR, candidate.made keeps its audio
-		// fields (Prepared = false) while preparedVideo = true lets
-		// planSeparateAudio derive the Prepared video-only spec and keep combined
-		// fallback playable if separate admission refuses. For legacy combined
-		// prepared specs, plan and answer report the combined spec and stereo AAC.
+	if onDemand {
+		// Play makes the prepared spec itself while the viewer watches when no
+		// qualified GPU encoder can serve the live H.264 stream (so an active
+		// viewer is never promoted onto a slower CPU prepared encode while a
+		// GPU can run live). For a separate-audio client on 1080p SDR,
+		// candidate.made keeps its audio fields (Prepared = false) while
+		// preparedVideo = true lets planSeparateAudio derive the Prepared
+		// video-only spec and keep combined fallback playable if separate
+		// admission refuses. For legacy combined prepared specs, plan and
+		// answer report the combined spec and stereo AAC.
 		candidate := *converted
 		candidate.prepared = false
 		candidate.preparedVideo = option.separateVideo
@@ -591,6 +597,14 @@ func soundWhy(why []string, silent bool, sound collection.Track, audioCopy strin
 		why = append(why, "fewer-channels")
 	}
 	return why
+}
+
+// offerOnDemandPrepared reports whether Play should offer an unready CPU
+// prepared rendition on demand ahead of the live conversion. When a qualified
+// GPU worker can encode the live H.264 stream, Play serves the live GPU path
+// instead and leaves CPU preparation to idle background passes.
+func offerOnDemandPrepared(offered bool, gpuEncoder string) bool {
+	return offered && gpuEncoder == ""
 }
 
 // preparedOption is how a version's prepared rendition plays: a whole current one selected, an eligible but unready
