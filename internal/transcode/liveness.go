@@ -757,10 +757,17 @@ func (w *Worker) refreshRow(held context.Context, look *lookConn, seen *time.Tim
 	}
 }
 
-// publishGPUProfiles writes the profiles still usable, including none after a
-// failure disables them, into the worker's row.
+// publishGPUProfiles writes the profiles still usable (including none after a
+// failure disables them) and atomically replaces the worker's verified gpu_*
+// capability flags in class_cores without disturbing capacity ratings.
 func (w *Worker) publishGPUProfiles(ctx context.Context, conn execer) error {
-	_, err := conn.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now(), gpu_decode_profiles = $2 WHERE id = $1", w.ID, w.gpuProfiles())
+	raw, err := json.Marshal(w.gpuCapabilityFlags())
+	if err != nil {
+		return err
+	}
+	_, err = conn.Exec(ctx, `UPDATE transcode_nodes SET seen_at = now(), gpu_decode_profiles = $2,
+		class_cores = COALESCE((SELECT jsonb_object_agg(k, v) FROM jsonb_each(class_cores) AS e(k, v) WHERE NOT starts_with(k, 'gpu_')), '{}'::jsonb) || $3::jsonb
+		WHERE id = $1`, w.ID, w.gpuProfiles(), string(raw))
 	return err
 }
 

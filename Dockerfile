@@ -38,9 +38,12 @@ ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc
 
 FROM docker.io/library/debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
-# The free Intel media driver is amd64-only; elsewhere the VAAPI libraries stay
-# and a worker with no usable device keeps the CPU path.
-RUN apt-get update \
+# The non-free Intel media driver is amd64-only; elsewhere the VAAPI libraries
+# stay and a worker with no usable device keeps the CPU path.
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+    sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
+  fi \
+  && apt-get update \
   && apt-get install -y --no-install-recommends \
     ffmpeg \
     fontconfig \
@@ -48,7 +51,7 @@ RUN apt-get update \
     ca-certificates \
     libva2 \
     libva-drm2 \
-  && if [ "$(dpkg --print-architecture)" = amd64 ]; then apt-get install -y --no-install-recommends intel-media-va-driver; fi \
+  && if [ "$(dpkg --print-architecture)" = amd64 ]; then apt-get install -y --no-install-recommends intel-media-va-driver-non-free; fi \
   && rm -rf /var/lib/apt/lists/* \
   && ffmpeg -version | head -1 | grep -q '^ffmpeg version 9\.1'
 COPY --from=tesseract /out/bin/tesseract /usr/local/bin/tesseract
