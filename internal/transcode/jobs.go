@@ -50,6 +50,33 @@ var (
 	ErrSuperseded = errors.New("the viewer asked for another segment")
 )
 
+// OtherVersionError reports that live workers are running, but none matches
+// the job's output version. It satisfies errors.Is(err, ErrOtherVersion).
+type OtherVersionError struct {
+	JobVersion     int
+	WorkerVersions []int
+}
+
+func (e OtherVersionError) Error() string {
+	if len(e.WorkerVersions) == 0 {
+		return ErrOtherVersion.Error()
+	}
+	return fmt.Sprintf("no transcode worker of output version %d is running (live worker output versions: %v)", e.JobVersion, e.WorkerVersions)
+}
+
+func (e OtherVersionError) Is(target error) bool { return target == ErrOtherVersion }
+
+func intsFromInt32(in []int32) []int {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]int, len(in))
+	for i, v := range in {
+		out[i] = int(v)
+	}
+	return out
+}
+
 // FailedError carries why a transcode job failed.
 type FailedError struct{ Reason string }
 
@@ -1365,9 +1392,13 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state 
 
 func (j *Jobs) noWorkerError(ctx context.Context, version int) error {
 	var workers, versionWorkers int
-	err := j.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE output_version = $2) FROM transcode_nodes
+	var workerVersions []int32
+	err := j.Pool.QueryRow(ctx, `SELECT count(*),
+			count(*) FILTER (WHERE output_version = $2),
+			COALESCE(array_agg(DISTINCT output_version ORDER BY output_version), '{}')
+		FROM transcode_nodes
 		WHERE (slots > 0 OR cores > 0) AND NOT draining AND seen_at > now() - make_interval(secs => $1)`,
-		liveTiming("counted").Seconds(), version).Scan(&workers, &versionWorkers)
+		liveTiming("counted").Seconds(), version).Scan(&workers, &versionWorkers, &workerVersions)
 	if err != nil {
 		return err
 	}
@@ -1375,7 +1406,7 @@ func (j *Jobs) noWorkerError(ctx context.Context, version int) error {
 	case workers == 0:
 		return ErrNoWorker
 	case versionWorkers == 0:
-		return ErrOtherVersion
+		return OtherVersionError{JobVersion: version, WorkerVersions: intsFromInt32(workerVersions)}
 	}
 	return ErrBusy
 }
@@ -1635,6 +1666,16 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 					return err
 				}
 				if err := ensureVerdictError(verdict, lockless); err != nil {
+					if errors.Is(err, ErrOtherVersion) {
+						var workerVersions []int32
+						if qErr := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT output_version ORDER BY output_version), '{}')
+							FROM transcode_nodes
+							WHERE seen_at > now() - make_interval(secs => $1)
+								AND (slots > 0 OR cores > 0) AND NOT draining AND (NOT locked OR `+lockHeld("id")+`)`,
+							liveTiming("counted").Seconds()).Scan(&workerVersions); qErr == nil {
+							return OtherVersionError{JobVersion: version, WorkerVersions: intsFromInt32(workerVersions)}
+						}
+					}
 					return err
 				}
 			}

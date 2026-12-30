@@ -33,6 +33,7 @@ var (
 	lastFailed                   = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
 	noWorker                     = cause{"no_worker", "no worker is running", "start a worker"}
 	noWorkerTook                 = cause{"no_worker_took", "no worker took its job", "start a worker, or add capacity"}
+	jobOutputVersionMismatch     = cause{"no_worker_of_output_version", "no worker runs the job's output version", "finish upgrading the workers"}
 	jobFailed                    = cause{"job_failed", "its job failed", "read the worker's log for the failed job"}
 	storeKeptFailing             = cause{"store_failing", "the made location kept failing", "restore the made location"}
 	indexChanged                 = cause{"index_changed", "its film's keyframe index changed", ""}
@@ -238,7 +239,7 @@ func resolvedIDs(titleID, versionID string) (string, string) {
 // fix. Its time is the record's.
 func (service *Service) logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
-	slog.Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
+	service.log().Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
 		"position_ms", positionMs, "reason", string(reason), "cause", why.why, "fix", why.fix)
 	countPlaybackEnded(reason, why)
 	service.recordFailure("ended", titleID, versionID, reason, why, nil)

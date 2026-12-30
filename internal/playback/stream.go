@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -468,6 +469,29 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, streamName
 	return ret
 }
 
+func otherVersionLogAttrs(link Link, streamName string, stream PlanStream, err error) []any {
+	jobVersion := stream.OutputVersion
+	var workerVersions []int
+	var ov transcode.OtherVersionError
+	if errors.As(err, &ov) {
+		if ov.JobVersion > 0 {
+			jobVersion = ov.JobVersion
+		}
+		workerVersions = ov.WorkerVersions
+	}
+	attrs := []any{
+		"playback", link.PlaybackID,
+		"stream", streamName,
+		"spec", stream.Hash,
+		"job_output_version", jobVersion,
+		"replica_output_version", spec.OutputVersion,
+	}
+	if len(workerVersions) > 0 {
+		attrs = append(attrs, "worker_output_versions", workerVersions)
+	}
+	return attrs
+}
+
 func (service *Service) handleSegmentFailed(ctx context.Context, link Link, streamName string, stream PlanStream, ask segmentAsk, err error) error {
 	if retired, _ := service.streamRetired(ctx, link.PlaybackID, streamName); retired {
 		return StreamMoved
@@ -478,7 +502,8 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		case errors.Is(err, transcode.ErrStopped):
 			return Ended
 		case errors.Is(err, transcode.ErrOtherVersion):
-			slog.Warn("an alternate audio rendition could not start: no worker of its output version", "playback", link.PlaybackID, "stream", streamName, "error", err)
+			attrs := append(otherVersionLogAttrs(link, streamName, stream, err), "error", err)
+			service.log().Warn("an alternate audio rendition could not start: no worker of its output version is running", attrs...)
 			return NotOffered
 		case errors.As(err, &failed):
 			slog.Warn("an alternate audio rendition failed; keeping playback alive", "playback", link.PlaybackID, "stream", streamName, "why", failed.Reason)
@@ -494,7 +519,8 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 	case errors.Is(err, transcode.ErrStopped):
 		return Ended
 	case errors.Is(err, transcode.ErrOtherVersion):
-		escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, noWorkerTook)
+		attrs := otherVersionLogAttrs(link, streamName, stream, err)
+		escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, jobOutputVersionMismatch)
 		if errors.Is(escErr, Ended) {
 			return Ended
 		}
@@ -502,19 +528,20 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 			return WaitAgain
 		}
 		if escErr != nil {
-			slog.Warn("escalating a playback with no compatible worker failed", "playback", link.PlaybackID, "error", escErr)
+			service.log().Warn("escalating a playback with no compatible worker failed", append(slices.Clone(attrs), "error", escErr)...)
 		}
 		if escalated {
 			if applied {
-				service.recordRecovery(recoveryEscalated, link.PlaybackID, noWorkerTook, 0)
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, jobOutputVersionMismatch, 0)
 			}
+			service.log().Warn("a playback moved to a new rendition stream after an output-version mismatch", attrs...)
 			return StreamMoved
 		}
-		endCause := noWorkerTook
+		endCause := jobOutputVersionMismatch
 		if locked {
 			endCause = renditionLockedUnsustainable
 		}
-		slog.Warn("a conversion stopped: no worker took its job", "error", err)
+		service.log().Warn("a conversion stopped: no worker of the job's output version is running", append(slices.Clone(attrs), "error", err)...)
 		return service.end(ctx, link, ConversionStopped, endCause)
 	case errors.Is(err, transcode.ErrNoWorker):
 		return service.waitOut(ctx, link, streamName, ask, noWorkerTook, bottleneckWorkerLost, true, func() {
