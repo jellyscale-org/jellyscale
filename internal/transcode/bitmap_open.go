@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
@@ -153,10 +154,10 @@ func (jobs *Jobs) askBitmap(ctx context.Context, titleID string, source media.So
 		}
 	}
 	Notify(ctx, jobs.Pool, subtitleHint)
-	return jobs.bitmapJobStatus(ctx, key, targetKey)
+	return jobs.bitmapJobStatus(ctx, source, index, key, targetKey)
 }
 
-func (jobs *Jobs) bitmapJobStatus(ctx context.Context, key, targetKey string) error {
+func (jobs *Jobs) bitmapJobStatus(ctx context.Context, source media.Source, index int, key, targetKey string) error {
 	var state, reason string
 	var permanent, alive, unclaimed, extracting, staleQueue bool
 	err := jobs.Pool.QueryRow(ctx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
@@ -172,6 +173,12 @@ func (jobs *Jobs) bitmapJobStatus(ctx context.Context, key, targetKey string) er
 	case "failed":
 		if permanent {
 			return fmt.Errorf("%w: %s", ErrUnreadable, reason)
+		}
+		// Waiting on the film's images job is recorded as a non-permanent failed row
+		// aged past failureMemory so the next ask retries immediately; report pending
+		// whenever the images job itself is still healthy and a live worker is running.
+		if strings.HasPrefix(reason, errImagesPending.Error()) {
+			return jobs.imagesPendingStatus(ctx, source, index)
 		}
 		return fmt.Errorf("%w: %s", ErrJobFailed, reason)
 	case "done":
@@ -194,6 +201,49 @@ func (jobs *Jobs) bitmapJobStatus(ctx context.Context, key, targetKey string) er
 			return ErrNotYetRead
 		}
 		return ErrNoSubtitleWorker
+	default:
+		if alive {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	}
+}
+
+func (jobs *Jobs) imagesPendingStatus(ctx context.Context, source media.Source, index int) error {
+	gaveUp, err := imagesGaveUp(ctx, jobs.Pool, source, index)
+	if err != nil {
+		return err
+	}
+	if gaveUp {
+		return fmt.Errorf("%w: the film cannot give the track", ErrUnreadable)
+	}
+	var state, reason string
+	var permanent, alive, unclaimed, imagesRunning, staleQueue bool
+	err = jobs.Pool.QueryRow(ctx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
+			COALESCE(j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()), false),
+			EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'images' AND state = 'running' AND lease_expires_at > now()),
+			COALESCE(j.created_at < now() - make_interval(secs => $3), false)
+		FROM (SELECT 1) one LEFT JOIN subtitle_jobs j ON j.key = $2`,
+		liveTiming("counted").Seconds(), subtitles.ImagesKey(source), queueTimeout.Seconds()).Scan(&state, &reason, &permanent, &alive, &unclaimed, &imagesRunning, &staleQueue)
+	if err != nil {
+		return fromPool(err)
+	}
+	switch state {
+	case "running":
+		if alive && !unclaimed {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	case "queued":
+		if alive && (imagesRunning || !staleQueue) {
+			return ErrNotYetRead
+		}
+		return ErrNoSubtitleWorker
+	case "failed":
+		if permanent {
+			return fmt.Errorf("%w: %s", ErrUnreadable, reason)
+		}
+		return fmt.Errorf("%w: %s", ErrJobFailed, reason)
 	default:
 		if alive {
 			return ErrNotYetRead
