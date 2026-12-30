@@ -458,9 +458,9 @@ func TestAnAdmittedSharedGPUPairGetsItsHelperQueued(t *testing.T) {
 }
 
 // KeepAhead's early start checks tone-map rehearsals at the from-start GPU
-// price (matching preemption and claim), not Play's restart GPU price, so an
-// already-admitted playback is not denied an early start when its partner is
-// busy or when a lone rehearsed worker can take the start price.
+// price (not Play's restart GPU price), so an already-admitted playback is not
+// denied an early start when its partner is busy or when a lone rehearsed
+// worker can take the start price.
 func TestEarlyStartUsesFromStartRehearsalPrice(t *testing.T) {
 	t.Run("two workers with partner busy", func(t *testing.T) {
 		r := newRig(t, nil)
@@ -499,4 +499,53 @@ func TestEarlyStartUsesFromStartRehearsalPrice(t *testing.T) {
 			t.Fatalf("early start on lone 0.739 worker: id=%d created=%v err=%v, want queued", id, created, err)
 		}
 	})
+}
+
+// Promoting a start=0 shared GPU 4K play whose partner runs a preemptible
+// helper must judge preemption at the restart GPU rehearsal price: otherwise
+// preemptHelpers thinks host a fits solo at the from-start price, skips
+// cancelling b's helper, and leaves cautiousClaim without a partner.
+func TestPreemptHelpersUsesRestartRehearsalPriceOnSharedGPUPair(t *testing.T) {
+	r := newRig(t, nil)
+	spec := gpuHDRSpec(t, r)
+	other := r.costSpec(t, "hdr1080")
+	r.addNode(t, "a", 2.569, playback.OutputVersion)
+	r.addNode(t, "b", 3.411, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 2.635, gpu_decode_profiles = '{hevc10}',
+		class_cores = '{"rehearsal": 0.735}'::jsonb WHERE id = 'a'`)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.476, gpu_decode_profiles = '{hevc10}',
+		class_cores = '{"rehearsal": 0.730}'::jsonb WHERE id = 'b'`)
+
+	// Partner b runs a preemptible 2.0-core helper leaving 3.476 - 2.0 = 1.476
+	// free (< 0.65 * 2.628 = 1.7082 host share and < 0.65 * 3.276 = 2.1294
+	// partner share).
+	helperID := r.addJob(t, other, "running", "b", true, 4)
+	r.watchedBy(t, spec, "dev")
+	tx, err := r.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context()) //nolint:errcheck
+	nodes, jobs, err := readCapacity(t.Context(), tx, capQuery{Filter: "true", Queue: queueTimeout, Reserve: reserveTimeout, OutputVersion: playback.OutputVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := capOf(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preempted, err := preemptHelpers(t.Context(), tx, nodes, jobs, job, false)
+	if err != nil {
+		t.Fatalf("preemptHelpers: %v", err)
+	}
+	if !preempted {
+		t.Fatal("preemptHelpers = false, want true to free partner b for shared GPU 4K play")
+	}
+	var state string
+	if err := tx.QueryRow(t.Context(), "SELECT state FROM transcode_jobs WHERE id = $1", helperID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "cancelled" {
+		t.Fatalf("partner helper state = %q, want cancelled", state)
+	}
 }
