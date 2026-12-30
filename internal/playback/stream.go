@@ -300,7 +300,12 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 // init). It never writes live-preset bytes under the prepared hash, and
 // prepends the live stream's init segment so decoders switch cleanly.
 func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, bool, error) {
-	if stream.Spec.AudioOnly {
+	if stream.Spec.AudioOnly || stream.OutputVersion != spec.OutputVersion {
+		// Never overwrite an old-version prepared stream in place with a hash
+		// computed under this build's output version. Let PlanSegment use a
+		// live worker of the stream's version if one remains, or return
+		// ErrOtherVersion so handleSegmentFailed escalates cleanly or stops
+		// with no_worker_of_output_version.
 		return nil, stream, false, nil
 	}
 	live := stream.Spec
@@ -533,8 +538,8 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		if escalated {
 			if applied {
 				service.recordRecovery(recoveryEscalated, link.PlaybackID, jobOutputVersionMismatch, 0)
+				service.log().Warn("a playback moved to a new rendition stream after an output-version mismatch", attrs...)
 			}
-			service.log().Warn("a playback moved to a new rendition stream after an output-version mismatch", attrs...)
 			return StreamMoved
 		}
 		endCause := jobOutputVersionMismatch

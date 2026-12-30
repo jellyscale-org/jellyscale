@@ -136,9 +136,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		if playlist.status != http.StatusOK || !strings.Contains(string(playlist.body), "p1/index.m3u8") {
 			t.Fatalf("main.m3u8 after upgrade move: %d %s", playlist.status, playlist.body)
 		}
-		if got := fetch(t, deploy.base, strings.Replace(playing.in(names[2]), "/p/", "/p1/", 1), nil); got.status != http.StatusOK {
-			t.Fatalf("segment on new stream p1: %d %s", got.status, got.body)
-		}
+		fetchSegmentUntilOK(t, deploy, playing, "p1", names[2])
 		wantRefused(t, "retired old stream p rejects further fetches", fetch(t, deploy.base, playing.in(names[1]), nil),
 			http.StatusConflict, "stream-moved", "reload-playlist")
 
@@ -238,5 +236,134 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 				t.Errorf("logs missing %s:\n%s", want, logs)
 			}
 		}
+	})
+
+	t.Run("old-version prepared stream never mutates hash in place", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Salt Lantern (2023).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
+		}, withOptions(rigOptions{
+			workerCores:  4,
+			maxProcs:     4,
+			segmentHold:  2 * time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		device := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		titleID := deploy.filmID("Salt Lantern")
+		playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+		names := deploy.segmentNames(playing)
+		plan := readStoredPlan(t, pool, playing.ID)
+		newHash := plan.Streams["p"].Hash
+
+		// Mark p as an old-version prepared rendition whose segments are missing.
+		// preparedLiveFallback must leave it untouched so ErrOtherVersion escalates
+		// cleanly without pinning (newHash, oldVersion).
+		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, newHash)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(
+			jsonb_set(
+				jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)),
+				'{streams,p,hash}', to_jsonb($3::text)
+			),
+			'{streams,p,spec,Prepared}', 'true'::jsonb
+		) WHERE id = $1::uuid`, playing.ID, oldVersion, oldHash)
+
+		wantRefused(t, "missing old-version prepared segment escalates cleanly", fetch(t, deploy.base, playing.in(names[1]), nil),
+			http.StatusConflict, "stream-moved", "reload-playlist")
+
+		updated := readStoredPlan(t, pool, playing.ID)
+		if updated.Streams["p"].OutputVersion != oldVersion || updated.Streams["p"].Hash != oldHash || updated.Streams["p"].PreparedFallback {
+			t.Fatalf("old prepared stream p mutated: version=%d hash=%q preparedFallback=%v",
+				updated.Streams["p"].OutputVersion, updated.Streams["p"].Hash, updated.Streams["p"].PreparedFallback)
+		}
+		if mismatched := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND output_version = $2`, newHash, oldVersion); mismatched != 0 {
+			t.Fatalf("found %d mismatched (newHash, oldVersion) jobs, want 0", mismatched)
+		}
+	})
+
+	t.Run("report during upgrade keeps stream-move alive and stops non-stream-move truthfully", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Amber Horizon (2024).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  2 * time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		titleID := deploy.filmID("Amber Horizon")
+		moveDevice := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		moving := deploy.playedConverted(map[string]any{"titleId": titleID, "device": moveDevice})
+		names := deploy.segmentNames(moving)
+		if got := deploy.segment(moving, names[1]); got.status != http.StatusOK {
+			t.Fatalf("initial segment: %d %s", got.status, got.body)
+		}
+		movePlan := readStoredPlan(t, pool, moving.ID)
+		newHash := movePlan.Streams["p"].Hash
+		srcDir := filepath.Join(deploy.madePath(), "segments", newHash)
+		dstDir := filepath.Join(deploy.madePath(), "segments", oldHash)
+		copyFileBytes(t, filepath.Join(srcDir, "init.mp4"), filepath.Join(dstDir, "init.mp4"))
+		copyFileBytes(t, filepath.Join(srcDir, "0.mp4"), filepath.Join(dstDir, "0.mp4"))
+
+		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, newHash)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
+		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, memory, scratch, generation, kind)
+			SELECT $2, spec, $3, 0, 1, 'done', $4, cost, memory, scratch, 0, kind
+			FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`,
+			newHash, oldHash, moving.ID, oldVersion)
+		deploy.sql(`UPDATE playbacks SET
+			plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)),
+			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',
+			spent_ms = 4000, spent_at = clock_timestamp() - interval '15 seconds',
+			reported_position_ms = 3000, reported_at = clock_timestamp() - interval '10 seconds'
+			WHERE id = $1::uuid`, moving.ID, oldVersion, oldHash)
+
+		rep := deploy.report(deploy.credential, moving.ID, 3_000)
+		if rep.status != http.StatusNoContent {
+			t.Fatalf("streamMove report during upgrade: %d %s, want 204", rep.status, rep.body)
+		}
+		if endsSoon := rep.header.Get("Jellyscale-Ends-Soon"); endsSoon != "" {
+			t.Fatalf("streamMove report unexpectedly set Jellyscale-Ends-Soon=%q", endsSoon)
+		}
+		if slow := deploy.count(`SELECT count(*) FROM spec_generations WHERE spec_hash = $1 AND slow_cause = 'machine'`, oldHash); slow != 0 {
+			t.Fatalf("streamMove report wrote slow_cause=machine for retired output version")
+		}
+		wantRefused(t, "unproduced segment after report escalates cleanly", fetch(t, deploy.base, moving.in(names[2]), nil),
+			http.StatusConflict, "stream-moved", "reload-playlist")
+
+		// Non-stream-move playback ends with no_worker_of_output_version, never fell_behind_machine.
+		plainDevice := hlsHDRDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		plain := deploy.playedConverted(map[string]any{"titleId": titleID, "device": plainDevice})
+		deploy.sql(`UPDATE playbacks SET
+			plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)),
+			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',
+			spent_ms = 4000, spent_at = clock_timestamp() - interval '15 seconds',
+			reported_position_ms = 3000, reported_at = clock_timestamp() - interval '10 seconds'
+			WHERE id = $1::uuid`, plain.ID, oldVersion, oldHash)
+
+		wantRefused(t, "non-stream-move report stops with conversion-stopped", deploy.report(deploy.credential, plain.ID, 3_000),
+			http.StatusGone, "conversion-stopped", "play-again")
+		if slow := deploy.count(`SELECT count(*) FROM spec_generations WHERE spec_hash = $1 AND slow_cause = 'machine'`, oldHash); slow != 0 {
+			t.Fatalf("non-stream-move report wrote slow_cause=machine for retired output version")
+		}
+		servertest.WaitUntil(t, "report output-version mismatch failure trace recorded", func() bool {
+			return deploy.count(`SELECT count(*) FROM playback_failures WHERE kind = 'ended' AND reason = 'conversion-stopped' AND cause = $1`,
+				"no worker runs the job's output version") == 1
+		})
 	})
 }
