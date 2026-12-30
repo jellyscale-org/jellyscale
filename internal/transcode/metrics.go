@@ -447,7 +447,7 @@ func (w *Worker) track(job claimed) *progress {
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
 	vaapiEnc := jobVAAPIEncoded(job.Spec)
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), vaapiEnc: vaapiEnc, gpuEncUnits: job.Spec.GPUEncodeUnits(), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare || vaapiEnc, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), vaapiEnc: vaapiEnc, gpuEncUnits: job.Spec.GPUEncodeUnits(), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Spec.DerivedPrice() || job.Prepare || vaapiEnc, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	w.liveMu.Unlock()
 	if !job.Prepare {

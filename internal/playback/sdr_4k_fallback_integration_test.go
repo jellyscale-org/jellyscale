@@ -199,6 +199,29 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			WHERE spec_hash = $1 AND evicted_at IS NULL AND attempts = 0 AND error IS NULL AND kept_at > now() - interval '1 minute'`, prepHash); n != 1 {
 			t.Fatal("refused Play did not clear evicted tombstone on opted-in 1080p rendition")
 		}
+
+		// Re-tombstone and pair a 2.0-core GPU soft-tonemap worker with a 3.09-core CPU peer:
+		// GPU 720p (3.1) is refused NoWorkerHoldsIt and CPU 720p (2.8) commits via cpuFallback,
+		// clearing the evicted opted-in 1080p tombstone via converted.cpuFallback.preparedHash.
+		deploy.sql(`UPDATE prepared_renditions SET evicted_at = now() - interval '1 day', kept_at = now() - interval '31 days', attempts = 2, error = 'old' WHERE spec_hash = $1`, prepHash)
+		deploy.sql(`UPDATE transcode_nodes SET cores = 2.0, slots = 2, start_cores = 2.0,
+			memory_budget = 8589934592, scratch_budget = 8589934592,
+			class_cores = '{"live-tonemap-4k": 2.0, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1}'::jsonb WHERE roles = 'worker'`)
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget, class_cores)
+			VALUES ('cpu-720-peer', 'worker', 3.09, 3, 3.09, now() + interval '1 hour', $1, 8589934592, 8589934592, '{"live-tonemap-4k": 3.09}'::jsonb)`, spec.OutputVersion)
+		fb := deploy.delivered(map[string]any{"titleId": titleID, "device": sdrDevice})
+		if fb.RenditionID != "re-encoded-1280x720" {
+			t.Fatalf("GPU soft-tonemap fallback renditionId = %q, want re-encoded-1280x720", fb.RenditionID)
+		}
+		if n := deploy.count(`SELECT count(*) FROM prepared_renditions
+			WHERE spec_hash = $1 AND evicted_at IS NULL AND attempts = 0 AND error IS NULL AND kept_at > now() - interval '1 minute'`, prepHash); n != 1 {
+			t.Fatal("CPU 720p fallback from GPU soft-tonemap did not clear evicted 1080p tombstone")
+		}
+		if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
+			AND COALESCE(plan->'streams'->'p'->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
+			t.Fatal("expected fallback playback to commit on CPU libx264 (empty Encoder)")
+		}
+		deploy.end(deploy.credential, fb.ID)
 	})
 
 	t.Run("saturated GPU without prepared 1080p or capable CPU preserves machines-busy", func(t *testing.T) {

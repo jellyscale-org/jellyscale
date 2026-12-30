@@ -309,6 +309,16 @@ func (s Spec) audioEncodeCost() float64 {
 // hard 3.6-core film: 3.6 * (0.60 + 0.40 * (720/1080)^2) = 2.80.
 const sdrToneMap4K720Cost = 2.8
 
+// DerivedPrice reports whether the job uses a conservatively derived price
+// rather than a saturated real-film measurement, so admission still enforces
+// its capacity class and rehearsal guard while samples of its speed never
+// settle or raise capacity ratings or clear the 1080p tone-map rehearsal guard.
+func (s Spec) DerivedPrice() bool {
+	return !s.AudioOnly && !s.Copy && s.Recode == "" && s.Encoder == "" && !s.HDRReencode() &&
+		s.ToneMap != "" && max(s.SourceHeight, s.Height) > fourKFrom &&
+		s.Width > 0 && s.Width <= 1280 && s.Height > 0 && s.Height <= 720
+}
+
 func (s Spec) encodeCost() float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
 	hd720Out := s.Width > 0 && s.Width <= 1280 && s.Height > 0 && s.Height <= 720

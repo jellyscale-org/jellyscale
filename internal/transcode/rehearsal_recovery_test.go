@@ -308,6 +308,65 @@ func TestTestedClassStopsEarlyReprobes(t *testing.T) {
 	}
 }
 
+func TestDerived720pSamplesDoNotClearRehearsalOrRaiseClassRating(t *testing.T) {
+	kernel := &fakeKernel{cpus: 4, bound: boundQuota, probe: 0.53, rehearse: 0.80 / rehearsalToFilm}
+	w := probedWorker(kernel, &bytes.Buffer{})
+	w.heldClassCores()
+
+	spec720 := playback.Spec{
+		SourceCodec:  "hevc",
+		SourceHeight: 2160,
+		Width:        1280,
+		Height:       720,
+		VideoBitrate: 5_529_600,
+		AudioBitrate: 192_000,
+		ToneMap:      playback.PQ,
+	}
+	if got := spec720.CapacityClass(); got != rehearsedClass {
+		t.Fatalf("720p CapacityClass() = %q, want %q so admission and rehearsal still apply", got, rehearsedClass)
+	}
+	if !spec720.DerivedPrice() {
+		t.Fatal("720p DerivedPrice() = false, want true")
+	}
+	w.track(claimed{ID: 7, Spec: spec720})
+	live := w.live[7]
+	if !live.provisional || live.class != rehearsedClass {
+		t.Fatalf("tracked 720p job = {provisional:%v class:%q}, want {provisional:true class:%q}", live.provisional, live.class, rehearsedClass)
+	}
+
+	// Feed samples that would otherwise settle live-tonemap-4k and drop rehearsal.
+	at := time.Now()
+	for range samplesToRise {
+		at = at.Add(3 * time.Second)
+		sample := learnSample{
+			At:        at,
+			Demand:    4,
+			Allotment: 4,
+			Jobs: []learnJob{{
+				Price:       spec720.Cost(),
+				Speed:       1.4,
+				Age:         time.Minute,
+				Provisional: live.provisional,
+				Class:       live.class,
+			}},
+		}
+		w.capacity.estimator.Observe(sample)
+		w.observeClass(sample)
+	}
+	classes := w.classFigures()
+	if _, ok := classes[rehearsalKey]; !ok {
+		t.Fatalf("720p samples unexpectedly cleared %s: %v", rehearsalKey, classes)
+	}
+	if w.capacity.estimators[rehearsedClass].tested() {
+		t.Fatalf("720p samples unexpectedly settled %s estimator", rehearsedClass)
+	}
+	node := capNode{ID: "w", Cores: 4, Start: 4, Memory: 4 * playback.GiB, Scratch: 4 * playback.GiB, Classes: classes}
+	job1080 := capJob{ID: 8, Cost: 3.6, Class: rehearsedClass, Memory: 2 * playback.GiB, Scratch: playback.GiB}
+	if adm := judge([]capNode{node}, nil, job1080); adm.Reason != playback.NoWorkerHoldsIt {
+		t.Fatalf("judge(1080p) after 720p samples = %+v, want %q", adm, playback.NoWorkerHoldsIt)
+	}
+}
+
 func TestASlowStartupProbeConfirmsFastAndFallsBackToHourly(t *testing.T) {
 	// Score 1.03 produces speed = 0.53 / 1.03 < 1 (slow startup contention).
 	kernel := &fakeKernel{cpus: 4, bound: boundQuota, probe: 1.03, rehearse: 3}

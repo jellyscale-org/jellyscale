@@ -746,7 +746,11 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		return admission.Delivery, "", cause{}, nil, false, nil
 	}
 	if canStepDownAdmission(admission) && hasFallback {
-		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "reason", admission.Reason, "cost", admission.Cost, "memory", admission.Memory, "scratch", admission.Scratch)
+		if candidate.made.HDRReencode() {
+			slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "reason", admission.Reason, "cost", admission.Cost, "memory", admission.Memory, "scratch", admission.Scratch)
+		} else {
+			slog.Info("no worker can hold this re-encode; trying fallback", "spec", candidate.made.Hash(), "reason", admission.Reason, "cost", admission.Cost, "memory", admission.Memory, "scratch", admission.Scratch)
+		}
 	} else {
 		logAdmission(admission, service.Making.SegmentsURI)
 	}

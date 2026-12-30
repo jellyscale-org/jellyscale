@@ -101,17 +101,18 @@ func TestAFourKSourceCostsItsFigureThoughItsOutputIsAtMost1080(t *testing.T) {
 func TestFourKToneMap720pStepDownCost(t *testing.T) {
 	source4K := costSource(2160, true)
 	for _, c := range []struct {
-		name   string
-		source Source
-		w, h   int
-		want   float64
+		name        string
+		source      Source
+		w, h        int
+		want        float64
+		wantDerived bool
 	}{
-		{"4K HDR to 1080p", source4K, 1920, 1080, 3.6},
-		{"4K HDR scope to 1920x800", source4K, 1920, 800, 3.6},
-		{"4K HDR to 720p", source4K, 1280, 720, 2.8},
-		{"4K HDR scope to 1280x532", source4K, 1280, 532, 2.8},
-		{"1080p HDR to 720p", costSource(1080, true), 1280, 720, 2.0},
-		{"4K SDR to 720p", costSource(2160, false), 1280, 720, 1.6},
+		{"4K HDR to 1080p", source4K, 1920, 1080, 3.6, false},
+		{"4K HDR scope to 1920x800", source4K, 1920, 800, 3.6, false},
+		{"4K HDR to 720p", source4K, 1280, 720, 2.8, true},
+		{"4K HDR scope to 1280x532", source4K, 1280, 532, 2.8, true},
+		{"1080p HDR to 720p", costSource(1080, true), 1280, 720, 2.0, false},
+		{"4K SDR to 720p", costSource(2160, false), 1280, 720, 1.6, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, err := NewSpec(costItem, Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: 40_000_000, AudioBitrate: 192_000}, c.source)
@@ -121,6 +122,9 @@ func TestFourKToneMap720pStepDownCost(t *testing.T) {
 			s = s.Framed(c.w, c.h, 40, c.source.Streams[0].Codec)
 			if got := s.Cost(); !near(got, c.want) {
 				t.Errorf("%s cost = %v, want %v", c.name, got, c.want)
+			}
+			if got := s.DerivedPrice(); got != c.wantDerived {
+				t.Errorf("%s DerivedPrice() = %v, want %v", c.name, got, c.wantDerived)
 			}
 		})
 	}

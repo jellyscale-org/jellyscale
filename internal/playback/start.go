@@ -1515,8 +1515,13 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 		if converted == nil {
 			continue
 		}
-		if each.demandPreparedHash != "" && converted.preparedHash == "" {
-			converted.preparedHash = each.demandPreparedHash
+		if each.demandPreparedHash != "" {
+			if converted.preparedHash == "" {
+				converted.preparedHash = each.demandPreparedHash
+			}
+			if converted.cpuFallback != nil && converted.cpuFallback.preparedHash == "" {
+				converted.cpuFallback.preparedHash = each.demandPreparedHash
+			}
 		}
 		probe := *each
 		if !converted.prepared {
