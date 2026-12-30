@@ -164,17 +164,18 @@ func TestReplacementAdmissionGPUMidFilmRestartPricing(t *testing.T) {
 	})
 
 	t.Run("shared GPU pair", func(t *testing.T) {
-		// 2.628 * 0.65 = 1.7082 <= 2.0 < 2.1294 = 3.276 * 0.65.
+		// g1 holds the from-start host share (2.628*0.65 = 1.7082) but not the
+		// restart share (3.276*0.65 = 2.1294); g2 holds the restart partner share.
 		nodes := []capNode{
 			makeCapNode("g1", 2.0, 2.0, []string{string(DecodeHEVC10)}, nil),
-			makeCapNode("g2", 2.0, 2.0, []string{string(DecodeHEVC10)}, nil),
+			makeCapNode("g2", 2.2, 2.2, []string{string(DecodeHEVC10)}, nil),
 		}
 		if a := judge(nodes, nil, first); a.Reason != "" || a.How != AdmittedShared {
 			t.Fatalf("initial shared GPU start = %+v, want shared", a)
 		}
 		basis := captureAdmittedBasis(nodes, first)
 		if a := judge(nodes, nil, switched); a.Reason != playback.NoWorkerHoldsIt {
-			t.Fatalf("normal mid-film restart on 2.0-core GPU pair = %+v, want %s", a, playback.NoWorkerHoldsIt)
+			t.Fatalf("normal mid-film restart on 2.0/2.2 GPU pair = %+v, want %s", a, playback.NoWorkerHoldsIt)
 		}
 		got, used := judgeReplacement(nodes, nil, switched, basis)
 		if got.Reason != "" || got.How != AdmittedShared || !used {
@@ -197,9 +198,11 @@ func TestReplacementAdmissionDisabledGPUProfile(t *testing.T) {
 
 	gpu1 := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeHEVC10: true}}
 	gpu2 := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeHEVC10: true}}
+	// 2.2 holds the restart GPU share (3.276*0.65 = 2.1294) but not the CPU
+	// share (3.6*0.65 = 2.34).
 	initialNodes := []capNode{
-		makeCapNode("g1", 2.0, 2.0, gpu1.ProfileNames(), nil),
-		makeCapNode("g2", 2.0, 2.0, gpu2.ProfileNames(), nil),
+		makeCapNode("g1", 2.2, 2.2, gpu1.ProfileNames(), nil),
+		makeCapNode("g2", 2.2, 2.2, gpu2.ProfileNames(), nil),
 	}
 	if a := judge(initialNodes, nil, first); a.Reason != "" || a.How != AdmittedShared {
 		t.Fatalf("initial GPU start = %+v, want shared", a)
@@ -211,8 +214,8 @@ func TestReplacementAdmissionDisabledGPUProfile(t *testing.T) {
 		t.Fatal("disabling hevc10 returned false")
 	}
 	afterDisable := []capNode{
-		makeCapNode("g1", 2.0, 2.0, gpu1.ProfileNames(), nil),
-		makeCapNode("g2", 2.0, 2.0, gpu2.ProfileNames(), nil),
+		makeCapNode("g1", 2.2, 2.2, gpu1.ProfileNames(), nil),
+		makeCapNode("g2", 2.2, 2.2, gpu2.ProfileNames(), nil),
 	}
 	if a := judge(afterDisable, nil, switched); a.Reason != playback.NoWorkerHoldsIt {
 		t.Fatalf("normal judge after GPU disable = %+v, want %s", a, playback.NoWorkerHoldsIt)

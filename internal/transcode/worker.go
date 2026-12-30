@@ -942,6 +942,9 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 	cautious := func(l *ledger) *ledger {
 		c := *l
 		c.cautious = true
+		// Match Play's judgeAt for viewer jobs so a worker too slow for
+		// one_worker under restart pricing never claims start=0 solo.
+		c.rehearseRestart = !queued.Helper
 		return &c
 	}
 	own := cautious(mine)

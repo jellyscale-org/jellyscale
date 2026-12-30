@@ -599,6 +599,7 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateStart bool) {
 	figure := w.capacity.estimator.Figure()
 	start := w.capacity.estimator.start
+	source := w.capacity.estimator.Source()
 	classes := w.classFigures()
 	w.capacity.mu.Lock()
 	if updateStart {
@@ -622,13 +623,16 @@ func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateS
 	}
 	writeCtx, cancel := context.WithTimeout(jobCtx, w.lease())
 	defer cancel()
+	// Keep the previous higher start_cores only after real jobs moved/learned
+	// the figure; an untested worker's slower idle reprobe must lower
+	// start_cores with cores so admits() awards no dead-band bump.
+	keepStart := source == sourceLearned
 	// A string, not []byte: pgx's simple protocol sends []byte as bytea hex, which is not jsonb.
-	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, start_cores = CASE WHEN $6 THEN GREATEST(start_cores, $5) ELSE start_cores END, class_cores = $7 WHERE id = $1 AND session = $2`,
-		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), start, updateStart, string(raw))
+	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, start_cores = CASE WHEN $6 THEN CASE WHEN $8 THEN GREATEST(start_cores, $5) ELSE $5 END ELSE start_cores END, class_cores = $7 WHERE id = $1 AND session = $2`,
+		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), start, updateStart, string(raw), keepStart)
 	if err != nil || tag.RowsAffected() == 0 {
 		return
 	}
-	source := w.capacity.estimator.Source()
 	w.capacity.mu.Lock()
 	if updateStart && start == w.capacity.estimator.start {
 		w.capacity.pendingStart = false

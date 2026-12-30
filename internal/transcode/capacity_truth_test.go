@@ -511,3 +511,71 @@ func TestQueuedReservationRespectsDoubt(t *testing.T) {
 		}
 	})
 }
+
+// A viewer job from start=0 on GPU workers rehearsed between the from-start
+// price and the restart price (too slow for solo under restart pricing, fast
+// enough to share) must be treated as shared by sharedSpec and must not be
+// claimed solo by cautiousClaim.
+func TestSharedSpecAndCautiousClaimUseRestartGPUPriceForViewerJobs(t *testing.T) {
+	a := gpuNode(rehearsed(classNode("a", 2.569, 2.635, nil), 0.735))
+	b := gpuNode(rehearsed(classNode("b", 3.411, 3.476, nil), 0.730))
+	nodes := []capNode{a, b}
+	viewer := gpuToneMap4K(1, 0)
+	viewer.Spec, viewer.GPUCost, viewer.RestartGPUCost = "s", 2.628, 3.276
+
+	if got := judge(nodes, nil, viewer); got.Reason != "" || got.How != AdmittedShared {
+		t.Fatalf("judge = %+v, want %s", got, AdmittedShared)
+	}
+	if !sharedSpec(nodes, nil, viewer) {
+		t.Error("sharedSpec(queued viewer) = false, want true under restart GPU rehearsal pricing")
+	}
+	runningViewer := viewer
+	runningViewer.Worker = "a"
+	helper := viewer
+	helper.ID, helper.Helper, helper.Start = 2, true, 4
+	if !sharedSpec(nodes, []capJob{runningViewer, helper}, helper) {
+		t.Error("sharedSpec(helper beside running viewer on a) = false, want true under restart GPU rehearsal pricing")
+	}
+	mine := newLedger(nodes, []capJob{viewer}, func(j capJob) bool { return j.Worker == "a" })
+	take, shared, held := (&Worker{ID: "a"}).cautiousClaim(mine, nodes, []capJob{viewer}, viewer)
+	if !take || !shared || !held {
+		t.Errorf("cautiousClaim on a = (take=%v, shared=%v, held=%v), want (true, true, true)", take, shared, held)
+	}
+}
+
+// A partner helper always starts at a later chunk (start >= chunk size > 0)
+// and pays RestartGPUCost, so a start=0 play must not be admitted as shared
+// when no partner holds 0.65 * RestartGPUCost even if it holds 0.65 * GPUCost.
+func TestSharedPairPricesPartnerAtRestartGPUCostFromStart(t *testing.T) {
+	job := gpuToneMap4K(1, 0)
+	job.Spec, job.GPUCost, job.RestartGPUCost = "s", 2.628, 3.276
+	// 2.0 > 0.65*2.628 (1.7082) and 2.0 < 0.65*3.276 (2.1294).
+	cases := []struct {
+		name  string
+		nodes []capNode
+	}{
+		{
+			name: "two 2.0-core GPU workers",
+			nodes: []capNode{
+				gpuNode(classNode("a", 2.0, 2.0, nil)),
+				gpuNode(classNode("b", 2.0, 2.0, nil)),
+			},
+		},
+		{
+			name: "rehearsed host and 2.0-core no-helpers partner",
+			nodes: func() []capNode {
+				host := gpuNode(rehearsed(classNode("a", 2.5, 2.5, nil), 0.735))
+				partner := gpuNode(classNode("b", 2.0, 2.0, nil))
+				partner.NoHelpers = true
+				return []capNode{host, partner}
+			}(),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := judge(tc.nodes, nil, job); got.Reason != playback.NoWorkerHoldsIt {
+				t.Errorf("judge = %+v, want %s because no partner holds 0.65*RestartGPUCost (%.4f)", got, playback.NoWorkerHoldsIt, shareFraction*job.RestartGPUCost)
+			}
+		})
+	}
+}
