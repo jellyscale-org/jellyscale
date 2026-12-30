@@ -482,7 +482,12 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 	if window <= 0 {
 		window = 10
 	}
-	qm.WindowSeconds = window
+	compareSec := float64(window)
+	if probe.DurationSec > 0 && probe.DurationSec < compareSec {
+		compareSec = probe.DurationSec
+	}
+	tArg := fmt.Sprintf("%.3f", compareSec)
+	qm.WindowSeconds = int(math.Ceil(compareSec))
 
 	// Extract bounded reference clip so frame counting and alignment match the exact window.
 	refTmp, err := os.CreateTemp("", "jellyscale-ref-*.mp4")
@@ -501,7 +506,7 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 		extractArgs = append(extractArgs, "-ss", fmt.Sprintf("%.3f", startOffsetSec))
 	}
 	extractArgs = append(extractArgs,
-		"-t", strconv.Itoa(window),
+		"-t", tArg,
 		"-i", srcPath,
 		"-map", "0:v:0",
 		"-c", "copy",
@@ -524,7 +529,7 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 
 	distTrimArgs := []string{
 		"-y", "-hide_banner", "-v", "error",
-		"-t", strconv.Itoa(window),
+		"-t", tArg,
 		"-i", distPath,
 		"-map", "0:v:0",
 		"-c", "copy",
@@ -570,8 +575,8 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 	filterGraph = strings.Replace(filterGraph, "ssim=eof_action=endall:shortest=1[os]", fmt.Sprintf("ssim=stats_file=%s:eof_action=endall:shortest=1[os]", escapeFilterPath(statsPath)), 1)
 	args := []string{
 		"-hide_banner", "-nostats",
-		"-t", strconv.Itoa(window), "-i", distWinPath,
-		"-t", strconv.Itoa(window), "-i", refPath,
+		"-t", tArg, "-i", distWinPath,
+		"-t", tArg, "-i", refPath,
 		"-filter_complex", filterGraph,
 		"-map", "[os]", "-f", "null", "-",
 		"-map", "[op]", "-f", "null", "-",

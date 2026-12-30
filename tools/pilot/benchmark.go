@@ -608,6 +608,7 @@ type streamResult struct {
 	SoundSent     string          `json:"soundSent"`
 	FirstByteMs   int64           `json:"firstByteMs"`
 	BytesFetched  int64           `json:"bytesFetched"`
+	SegmentCount  int             `json:"segmentCount"`
 	DeliveryRatio float64         `json:"deliveryRatio"`
 	Stalls        stallMetrics    `json:"stalls"`
 	Waits         waitPercentiles `json:"waits"`

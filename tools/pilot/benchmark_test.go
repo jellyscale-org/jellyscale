@@ -704,12 +704,28 @@ func TestNegativeScenariosNeverFalsePass(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"how":{"as":"converted","picture":{"sent":"as-it-is"},"sound":{"sent":"as-it-is"}},"subtitles":[{"trackId":"trk.3","delivery":"webvtt","link":"/s/other.vtt"}]}`))
 			return
 		}
+		if m == "prepared-remux" {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"renditionId":"original","how":{"as":"converted","picture":{"sent":"as-it-is","codec":"h264","width":1920,"height":1080,"shown":"sdr"},"sound":{"sent":"as-it-is","codec":"aac","channels":2}}}`))
+			return
+		}
+		if m == "prepared-broken-a0" {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/broken-a0.m3u8","lengthMs":120000,"renditionId":"prepared-1080p","how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1920,"height":1080,"shown":"sdr"},"sound":{"sent":"as-it-is","codec":"aac","channels":2}},"audio":[{"trackId":"trk.0","delivery":"separate-stream","hlsRenditions":[{"hlsRenditionId":"trk.0.aac","groupId":"a","name":"English","codec":"aac","channels":2}]}]}`))
+			return
+		}
 		startMs := 0
 		if m == "wrong-seek" {
 			startMs = 99999 // Wildly off from requested target!
 		}
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"streamStartMs":%d,"startMs":%d,"how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1280,"height":720,"shown":"sdr"},"sound":{"sent":"converted","codec":"aac","channels":2}}}`, startMs, startMs)
+	})
+	mux.HandleFunc("/s/broken-a0.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",STABLE-RENDITION-ID=\"trk.0.aac\",DEFAULT=YES,URI=\"a0/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nmain.m3u8\n"))
+	})
+	mux.HandleFunc("/s/a0/index.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
 	})
 	mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -762,6 +778,8 @@ func TestNegativeScenariosNeverFalsePass(t *testing.T) {
 		{"cached-rendition-during-cpu", "cached-cpu", "cpu-transcode", nil, true, benchFail},
 		{"gpu-fallback-to-cpu", "gpu-cpu-fallback", "gpu-transcode", func(o *benchmarkOptions) { o.GPUEncodeCapable = true }, true, benchFail},
 		{"prepared-triggers-reencode", "prepared-reencode", "prepared", nil, true, benchFail},
+		{"prepared-remux-as-it-is", "prepared-remux", "prepared", nil, true, benchFail},
+		{"prepared-broken-default-audio", "prepared-broken-a0", "prepared", nil, true, benchFail},
 		{"one-segment-not-sustained", "one-seg", "cpu-transcode", func(o *benchmarkOptions) { o.MinSegments = 2 }, true, benchFail},
 		{"worker-loss-no-disruption", "worker-no-disrupt-short", "worker-loss", func(o *benchmarkOptions) { o.KillCommand = "true"; o.WorkerLossWait = 500 * time.Millisecond }, true, benchFail},
 		{"worker-loss-perm-503-never-skips", "seg-perm-503", "worker-loss", func(o *benchmarkOptions) {
@@ -889,5 +907,89 @@ func TestBitmapSubtitlePackRequiredAndWarmCache(t *testing.T) {
 	bmOK, err := runner.pollSubtitle(context.Background(), "trk.3", "bitmap-cues", "/sub/bitmap/manifest.json", 5*time.Second, sc)
 	if err != nil || !bmOK.FirstPackFetched || bmOK.FirstPackBytes == 0 {
 		t.Fatalf("expected bitmap pack success, got %+v err=%v", bmOK, err)
+	}
+}
+
+func TestConsumeHLSHonorsBoundedBufferOnVODPlaylist(t *testing.T) {
+	var segFetches atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/vod/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		var b strings.Builder
+		b.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n")
+		for i := 0; i < 30; i++ {
+			fmt.Fprintf(&b, "#EXTINF:0.5,\nseg%d.mp4\n", i)
+		}
+		b.WriteString("#EXT-X-ENDLIST\n")
+		_, _ = w.Write([]byte(b.String()))
+	})
+	mux.HandleFunc("/vod/", func(w http.ResponseWriter, _ *http.Request) {
+		segFetches.Add(1)
+		_, _ = w.Write(make([]byte, 1024))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	runner := &benchmarkRunner{
+		opt: benchmarkOptions{
+			Target:          srv.URL,
+			RequestTimeout:  5 * time.Second,
+			SustainDuration: 300 * time.Millisecond,
+			BufferSeconds:   1.0,
+			MaxRetries:      2,
+			RetryBudget:     2 * time.Second,
+		},
+		httpClient: srv.Client(),
+	}
+	pb := playResponse{ID: "pb-vod", Delivery: "hls", Link: "/vod/main.m3u8", LengthMs: 15000}
+	res := runner.consumePlayback(context.Background(), "", pb, time.Now(), 1, consumeHooks{
+		MaxDuration:  300 * time.Millisecond,
+		PaceRealtime: true,
+	})
+	if res.FatalErr != nil {
+		t.Fatalf("unexpected error: %v", res.FatalErr)
+	}
+	// With 0.5s segments and BufferSeconds=1.0, it must pause after 2-3 segments, never draining all 30.
+	if res.Sustained.SegmentCount > 4 {
+		t.Fatalf("VOD playlist bypassed bounded buffer: fetched %d segments (bufferAhead=%.2fs)", res.Sustained.SegmentCount, res.Sustained.LastBufferAheadSec)
+	}
+	if res.Sustained.LastBufferAheadSec > 1.6 {
+		t.Fatalf("buffer ahead %.2fs exceeded bounded cap (1.0s + 1 segment)", res.Sustained.LastBufferAheadSec)
+	}
+}
+
+func TestEvaluateQualityClampsWindowToShorterCapture(t *testing.T) {
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatalf("ffmpeg required on PATH: %v", err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "ShorterRef.mp4")
+	// 3-second source clip, 1-second captured clip, QualitySeconds=10.
+	cmd := exec.CommandContext(context.Background(), ff,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=3",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", src,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate 3s source: %v\n%s", err, out)
+	}
+	dist := filepath.Join(dir, "dist1s.mp4")
+	cmd2 := exec.CommandContext(context.Background(), ff,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-t", "1", "-i", src,
+		"-c", "copy", dist,
+	)
+	if out, err := cmd2.CombinedOutput(); err != nil {
+		t.Fatalf("generate 1s capture: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasVMAF, _ := detectLibVMAF(context.Background())
+	opt := benchmarkOptions{SourceDir: dir, QualitySeconds: 10}
+	qm := evaluateQuality(context.Background(), opt, hasVMAF, "ShorterRef", "sdr", data, ".mp4", 0)
+	if !qm.Measured || qm.WindowSeconds > 2 || qm.FramesCompared < 8 || qm.SSIM < 0.99 {
+		t.Fatalf("expected clamped window quality success on 1s capture vs 3s source, got %+v (note=%s)", qm, qm.Note)
 	}
 }

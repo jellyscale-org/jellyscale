@@ -816,6 +816,7 @@ func (r *benchmarkRunner) runConcurrent(ctx context.Context) benchmarkScenarioRe
 			})
 			sr.FirstByteMs = consumed.Startup.FirstByteMs
 			sr.BytesFetched = consumed.Sustained.BytesFetched
+			sr.SegmentCount = consumed.Sustained.SegmentCount
 			sr.DeliveryRatio = consumed.Sustained.DeliveryRatio
 			sr.Stalls = consumed.Stalls
 			sr.Waits = consumed.Waits
@@ -853,7 +854,7 @@ func (r *benchmarkRunner) runConcurrent(ctx context.Context) benchmarkScenarioRe
 	failedStreams := 0
 	for _, sr := range streamResults {
 		aggBytes += sr.BytesFetched
-		aggSegs += sr.Waits.Count
+		aggSegs += sr.SegmentCount
 		if sr.DeliveryRatio > 0 {
 			sumRatio += sr.DeliveryRatio
 			ratioStreams++
@@ -1458,6 +1459,11 @@ func (r *benchmarkRunner) runPrepared(ctx context.Context) benchmarkScenarioResu
 				Detail: fmt.Sprintf("cpuEncodeDelta=%d vaapiEncodeDelta=%d (want 0/0 for prepared reuse)", cpuDelta, vaapiDelta),
 			})
 			res.Assertions = append(res.Assertions, benchmarkAssert{
+				Check:  "prepared-reencoded",
+				Passed: pb.How.Picture.Sent == "re-encoded",
+				Detail: fmt.Sprintf("how.picture.sent=%q renditionId=%q (want re-encoded)", pb.How.Picture.Sent, pb.RenditionID),
+			})
+			res.Assertions = append(res.Assertions, benchmarkAssert{
 				Check:  "hls-delivered",
 				Passed: pb.Delivery == "hls",
 				Detail: fmt.Sprintf("delivery=%q renditionId=%q", pb.Delivery, pb.RenditionID),
@@ -1474,24 +1480,55 @@ func (r *benchmarkRunner) runPrepared(ctx context.Context) benchmarkScenarioResu
 
 			if consumed.Multivariant != nil && consumed.PlaylistURL != "" {
 				sc := newStatusCounter()
-				// Verify default audio track (a0/init.mp4 + segment) is served.
+				// Verify default audio track (playlist, init segment, and media segment) returns 200 with bytes.
 				for _, aud := range consumed.Multivariant.Audio {
 					if aud.Default && aud.URI != "" {
-						if defURL, uErr := resolveMediaURL(consumed.PlaylistURL, aud.URI); uErr == nil {
-							if defBody, defSt, _, _, defErr := r.fetchURL(ctx, defURL, nil, sc); defErr == nil && defSt == http.StatusOK {
+						defOK := false
+						defDetail := ""
+						defURL, uErr := resolveMediaURL(consumed.PlaylistURL, aud.URI)
+						if uErr != nil {
+							defDetail = uErr.Error()
+						} else {
+							defBody, defSt, _, _, defErr := r.fetchURL(ctx, defURL, nil, sc)
+							if defErr != nil || defSt != http.StatusOK || len(defBody) == 0 {
+								defDetail = fmt.Sprintf("default audio playlist status=%d bytes=%d err=%v", defSt, len(defBody), defErr)
+							} else {
 								defPL := parseHLSMediaPlaylist(string(defBody))
+								initOK := true
 								if defPL.MapURI != "" {
+									initOK = false
 									if initURL, iErr := resolveMediaURL(defURL, defPL.MapURI); iErr == nil {
-										_, _, _, _, _ = r.fetchURL(ctx, initURL, nil, sc)
+										initBody, initSt, _, _, initErr := r.fetchURL(ctx, initURL, nil, sc)
+										initOK = initErr == nil && initSt == http.StatusOK && len(initBody) > 0
+										if !initOK {
+											defDetail = fmt.Sprintf("default audio init status=%d bytes=%d err=%v", initSt, len(initBody), initErr)
+										}
+									} else {
+										defDetail = iErr.Error()
 									}
 								}
-								if len(defPL.Segments) > 0 {
-									if segURL, sErr := resolveMediaURL(defURL, defPL.Segments[0].URI); sErr == nil {
-										_, _, _, _, _ = r.fetchURL(ctx, segURL, nil, sc)
+								if initOK {
+									if len(defPL.Segments) == 0 {
+										defDetail = "default audio playlist listed no segments"
+									} else if segURL, sErr := resolveMediaURL(defURL, defPL.Segments[0].URI); sErr != nil {
+										defDetail = sErr.Error()
+									} else {
+										segBody, segSt, _, _, segErr := r.fetchURL(ctx, segURL, nil, sc)
+										if segErr == nil && segSt == http.StatusOK && len(segBody) > 0 {
+											defOK = true
+											defDetail = fmt.Sprintf("default audio %s delivered (%d bytes)", aud.URI, len(segBody))
+										} else {
+											defDetail = fmt.Sprintf("default audio segment status=%d bytes=%d err=%v", segSt, len(segBody), segErr)
+										}
 									}
 								}
 							}
 						}
+						res.Assertions = append(res.Assertions, benchmarkAssert{
+							Check:  "default-audio-delivered",
+							Passed: defOK,
+							Detail: defDetail,
+						})
 						break
 					}
 				}

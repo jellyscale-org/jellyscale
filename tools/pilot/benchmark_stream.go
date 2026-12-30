@@ -945,6 +945,7 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 	firstSegHookFired := false
 	firstByteRecorded := false
 	postKillRecovered := false
+	preKillDownloadedSec := 0.0
 	idleRetries := 0
 	idleDeadline := time.Now().Add(policy.Budget)
 	playlistRetries := 0
@@ -1107,9 +1108,33 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 		}
 
 		progressed := false
+		deadlineHit := false
 		for _, seg := range pl.Segments {
 			if nextSeq >= 0 && seg.Sequence < nextSeq {
 				continue
+			}
+			// Enforce bounded forward buffer before every segment fetch, including VOD playlists.
+			for hooks.PaceRealtime && buf.shouldPauseFetch() {
+				if ctx.Err() != nil {
+					deadlineHit = true
+					break
+				}
+				if time.Now().After(deadline) && (!hooks.WaitBeyondPreKill || res.BeyondPreKillBuffer) {
+					deadlineHit = true
+					break
+				}
+				wait := time.Duration((buf.aheadSec() - buf.capSec + 1.0) * float64(time.Second))
+				if wait <= 0 {
+					wait = 50 * time.Millisecond
+				}
+				if rem := time.Until(deadline); rem > 0 && wait > rem {
+					wait = rem
+				}
+				sleepCtx(ctx, wait)
+				buf.advance(time.Now())
+			}
+			if deadlineHit {
+				break
 			}
 			segURL, segErr := resolveMediaURL(streamURL, seg.URI)
 			if segErr != nil {
@@ -1178,7 +1203,7 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 					res.PostKillRecoveryMs = time.Since(kt).Milliseconds()
 					postKillRecovered = true
 				}
-				if seg.Sequence > res.PreKillLastSeq+1 {
+				if seg.Sequence > res.PreKillLastSeq+1 && buf.downloadedSec > preKillDownloadedSec+res.PreKillBufferAheadSec {
 					res.BeyondPreKillBuffer = true
 				}
 			}
@@ -1187,6 +1212,7 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 				firstSegHookFired = true
 				res.PreKillLastSeq = seg.Sequence
 				res.PreKillBufferAheadSec = buf.aheadSec()
+				preKillDownloadedSec = buf.downloadedSec
 				hooks.OnAfterFirstSegment(seg.Sequence, buf.aheadSec())
 				// Start post-kill observation window from when the kill was issued.
 				deadline = time.Now().Add(duration)
@@ -1214,7 +1240,7 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 			}
 		}
 
-		if res.FatalErr != nil || hooks.StopAfterFirstSegment {
+		if res.FatalErr != nil || hooks.StopAfterFirstSegment || deadlineHit {
 			break
 		}
 		if time.Now().After(deadline) && (!hooks.WaitBeyondPreKill || res.BeyondPreKillBuffer) {
