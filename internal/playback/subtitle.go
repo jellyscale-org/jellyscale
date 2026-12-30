@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"jellyscale/internal/transcode"
 )
@@ -25,12 +26,25 @@ func (service *Service) Subtitle(ctx context.Context, link Link) (io.ReadCloser,
 		return nil, WaitAgain
 	}
 	open := service.Making.OpenWebVTT
+	kind := "webvtt"
 	if link.Plan.Derived {
 		open = service.Making.OpenDerivedWebVTT
+		kind = "derived"
 	}
+	started := time.Now()
 	waiting, cancel := context.WithTimeout(ctx, service.hold())
 	body, err := open(waiting, ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, *link.Plan.WebVTT)
 	cancel()
+	if ctx.Err() == nil {
+		outcome := "served"
+		switch {
+		case errors.Is(err, transcode.ErrNotYetRead):
+			outcome = "pending"
+		case err != nil:
+			outcome = "failed"
+		}
+		transcode.ObserveSubtitleWait(kind, outcome, time.Since(started))
+	}
 	return service.subtitleResult(ctx, body, err)
 }
 

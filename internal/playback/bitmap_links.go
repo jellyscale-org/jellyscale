@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"time"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/transcode"
@@ -19,7 +20,18 @@ func (service *Service) BitmapManifest(ctx context.Context, link Link, trackID s
 	if err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	body, err := service.Making.OpenBitmapManifestAt(ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, stream, link.PositionMs)
+	if ctx.Err() == nil {
+		outcome := "served"
+		switch {
+		case errors.Is(err, transcode.ErrNotYetRead):
+			outcome = "pending"
+		case err != nil:
+			outcome = "failed"
+		}
+		transcode.ObserveSubtitleWait("bitmap", outcome, time.Since(started))
+	}
 	return body, bitmapRefusal(ctx, err)
 }
 

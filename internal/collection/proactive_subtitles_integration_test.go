@@ -333,3 +333,64 @@ func TestActiveSubtitlePreferencesIgnoresOffProfiles(t *testing.T) {
 		t.Fatalf("activeSubtitlePreferences langs = %v, want [fra] (ignoring subtitle_mode=off profile)", langs)
 	}
 }
+
+// If inserting the proactive subtitle job fails transiently inside finishCheck,
+// the transaction rolls back atomically so the copy stays unchecked for retry
+// rather than being published without its proactive subtitle job.
+func TestFinishCheckRollsBackIfProactiveEnqueueFails(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	reader, copies := listedFilm(t, pool, shortFilm(t), "atomic.mkv")
+	reader.Locations[0].Kind = "disk"
+	reader.Locations[0].Path = "/local"
+	reader.Locations[0].ProbeFS = func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} }
+
+	job, err := reader.claimFirstRead(ctx)
+	if err != nil || job == nil {
+		t.Fatalf("claimFirstRead: %v %v", job, err)
+	}
+	found, err := reader.examine(ctx, *job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found.probe.Container = "mkv"
+	found.probe.ImageCues = library.ImageCues{}
+	found.probe.Tracks = append(found.probe.Tracks,
+		media.Track{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
+	)
+
+	run(t, pool, `CREATE FUNCTION fail_subtitle_insert() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'transient subtitle_jobs failure'; END $$`)
+	run(t, pool, `CREATE TRIGGER fail_subtitle_insert_trg BEFORE INSERT ON subtitle_jobs
+		FOR EACH ROW EXECUTE FUNCTION fail_subtitle_insert()`)
+	reader.finishCheck(ctx, *job, found)
+
+	var checkedToken *string
+	if err := pool.QueryRow(ctx, `SELECT checked_token FROM media_sources WHERE id = $1::uuid`, copies[0]).Scan(&checkedToken); err != nil {
+		t.Fatal(err)
+	}
+	if checkedToken != nil {
+		t.Fatalf("checked_token = %q after proactive enqueue DB failure, want NULL (rolled back for retry)", *checkedToken)
+	}
+
+	// Clearing the transient fault and re-running finishCheck commits BOTH the
+	// published copy and its proactive subtitle job atomically.
+	run(t, pool, `DROP TRIGGER fail_subtitle_insert_trg ON subtitle_jobs`)
+	run(t, pool, `DROP FUNCTION fail_subtitle_insert()`)
+	run(t, pool, `UPDATE readings SET worker = $2, lease_expires_at = clock_timestamp() + interval '30 seconds' WHERE id = $1::uuid`, job.firstReading, reader.Worker)
+	reader.finishCheck(ctx, *job, found)
+
+	if err := pool.QueryRow(ctx, `SELECT checked_token FROM media_sources WHERE id = $1::uuid`, copies[0]).Scan(&checkedToken); err != nil {
+		t.Fatal(err)
+	}
+	if checkedToken == nil || *checkedToken != found.token {
+		t.Fatalf("checked_token = %v after retry, want %q", checkedToken, found.token)
+	}
+	var jobCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE source_id = $1`, copies[0]).Scan(&jobCount); err != nil {
+		t.Fatal(err)
+	}
+	if jobCount != 1 {
+		t.Fatalf("expected 1 proactive subtitle job committed atomically, got %d", jobCount)
+	}
+}

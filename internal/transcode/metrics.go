@@ -70,7 +70,11 @@ var (
 		Help: "Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer."})
 	subtitleDelivery = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_subtitle_delivery_total",
-		Help: "Subtitle delivery lookups by kind (webvtt, derived, or bitmap) and readiness (prepared from stored assets without rereading the source file, or cold requiring extraction)."}, []string{"kind", "readiness"})
+		Help: "Subtitle delivery lookups by kind (webvtt, derived, or bitmap) and readiness (prepared: deliverable asset served immediately without extraction wait; warming: promoted an active proactive job or began rendering a bitmap manifest from already-indexed cues or a stored image track; cold: started a fresh full-source extraction, excluding refused tracks and repeated 503 polls)."}, []string{"kind", "readiness"})
+	subtitleWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "jellyscale_subtitle_wait_seconds",
+		Help:    "Viewer wait time for subtitle delivery requests on stream, by kind (webvtt, derived, or bitmap) and outcome (served, pending, or failed).",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}}, []string{"kind", "outcome"})
 	proactiveSubtitleJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_proactive_subtitle_jobs_total",
 		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, or images) and result (completed, failed, or yielded). Pre-initialized to 0 for all nine combinations on worker startup."}, []string{"kind", "result"})
@@ -113,11 +117,17 @@ func Collectors() []prometheus.Collector {
 	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts, subtitleDelivery}
 }
 
-// CountSubtitleDelivery records whether a subtitle delivery lookup was served
-// directly from prepared stored assets ("prepared") or missed and required
-// extraction ("cold").
+// CountSubtitleDelivery records a subtitle delivery readiness outcome:
+// "prepared", "warming", or "cold".
 func CountSubtitleDelivery(kind, readiness string) {
 	subtitleDelivery.WithLabelValues(kind, readiness).Inc()
+}
+
+// ObserveSubtitleWait records viewer wait duration for a subtitle delivery
+// request by kind ("webvtt", "derived", or "bitmap") and outcome ("served",
+// "pending", or "failed").
+func ObserveSubtitleWait(kind, outcome string, d time.Duration) {
+	subtitleWait.WithLabelValues(kind, outcome).Observe(d.Seconds())
 }
 
 // StreamCollectors are the metrics served only on the stream role. It
@@ -127,7 +137,7 @@ func StreamCollectors() []prometheus.Collector {
 	for _, reason := range segmentRefusalReasons {
 		segmentRefused.WithLabelValues(reason)
 	}
-	return []prometheus.Collector{segmentRefused}
+	return []prometheus.Collector{segmentRefused, subtitleWait}
 }
 
 // WorkerCollectors are the metrics served only on the worker role. It

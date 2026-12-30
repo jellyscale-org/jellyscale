@@ -81,8 +81,12 @@ func (reader *Reader) returnFirstReading(ctx context.Context, tx pgx.Tx, job che
 
 // finishCheck attaches the copy to the reading its content and description name,
 // made here if there is none, and commits it as checked at the version the
-// check saw, with whatever the check read.
+// check saw, with whatever the check read. Proactive subtitle preparation is
+// enqueued inside the same transaction so a published copy is never silently
+// dropped on worker termination.
 func (reader *Reader) finishCheck(ctx context.Context, job checkJob, found examined) {
+	policy := reader.prepPolicyFor(job.location)
+	queued := false
 	if reader.commitCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
 		if job.recheck && found.readError != nil {
 			// The copy keeps what was read before.
@@ -107,12 +111,15 @@ func (reader *Reader) finishCheck(ctx context.Context, job checkJob, found exami
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE media_sources SET reading_id = $2::uuid, object_etag = $3, size = $4,
+		if _, err = tx.Exec(ctx, `UPDATE media_sources SET reading_id = $2::uuid, object_etag = $3, size = $4,
 			checked_token = $3, seen_token = $3, scan_token = NULL, missing = false, reason = NULL, attempts = 0, retry_at = NULL,
-			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.sourceID, target.id, found.token, found.size)
+			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.sourceID, target.id, found.token, found.size); err != nil {
+			return err
+		}
+		queued, err = enqueueProactiveSubtitlesTx(ctx, tx, job.location, policy, job.sourceID)
 		return err
-	}) {
-		reader.enqueueProactiveSubtitles(ctx, job.location, job.sourceID)
+	}) && queued {
+		notifySubtitleHint(context.WithoutCancel(ctx), reader.Pool)
 	}
 }
 

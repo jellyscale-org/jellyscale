@@ -86,15 +86,24 @@ func dropOvertaken(ctx context.Context, tx pgx.Tx, job readingJob) error {
 	return err
 }
 
-// finishRead stores everything the attempt read, at once.
+// finishRead stores everything the attempt read, at once, and enqueues
+// proactive subtitle preparation atomically in the same transaction.
 func (reader *Reader) finishRead(ctx context.Context, job readingJob, probe library.Probe) {
+	locNames := reader.locationNames()
+	policies := storagePolicies(reader.Locations)
+	queued := false
 	if reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
 		if err := storeFacts(ctx, tx, job.readingID, held, probe); err != nil {
 			return err
 		}
-		return clearCopyFault(ctx, tx, job)
-	}) {
-		reader.enqueueProactiveForReading(ctx, job.readingID)
+		if err := clearCopyFault(ctx, tx, job); err != nil {
+			return err
+		}
+		var err error
+		queued, err = enqueueProactiveForReadingTx(ctx, tx, job.readingID, locNames, policies)
+		return err
+	}) && queued {
+		notifySubtitleHint(context.WithoutCancel(ctx), reader.Pool)
 	}
 }
 

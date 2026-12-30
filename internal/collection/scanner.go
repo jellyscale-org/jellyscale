@@ -231,7 +231,7 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, trigger string, co
 	if err != nil {
 		return counts{}, nil, err
 	}
-	besideChanged, err := known.writeBeside(ctx, held)
+	besideChanged, err := known.writeBeside(ctx, held, storagePolicies(scanner.Locations))
 	if err != nil {
 		return counts{}, nil, err
 	}

@@ -108,10 +108,20 @@ func (reader *Reader) checkBeside(ctx context.Context, job besideJob) {
 	case err != nil:
 		reader.finishBesideFault(record, job, cmp.Or(storeReason(err), "read-failed"))
 	default:
+		policy := reader.prepPolicyFor(job.location)
+		queued := false
 		if reader.commitBesideCheck(record, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
-			return attachBeside(ctx, tx, job.sourceID, seen)
-		}) && library.IsTextBeside(job.key) {
-			reader.enqueueProactiveBeside(record, job.location, job.sourceID, job.key)
+			if err := attachBeside(ctx, tx, job.sourceID, seen); err != nil {
+				return err
+			}
+			if library.IsTextBeside(job.key) {
+				var err error
+				queued, err = enqueueProactiveBesideTx(ctx, tx, job.location, policy, job.sourceID, job.key)
+				return err
+			}
+			return nil
+		}) && queued {
+			notifySubtitleHint(record, reader.Pool)
 		}
 	}
 }

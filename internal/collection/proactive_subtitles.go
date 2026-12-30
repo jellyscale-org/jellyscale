@@ -80,6 +80,29 @@ func (loc Location) SubtitlePrepPolicy() (embedded, beside bool) {
 	}
 }
 
+type prepPolicy struct {
+	embedded bool
+	beside   bool
+}
+
+func storagePolicies(locations []Location) map[string]prepPolicy {
+	policies := make(map[string]prepPolicy, len(locations))
+	for _, loc := range locations {
+		embedded, beside := loc.SubtitlePrepPolicy()
+		policies[loc.Name] = prepPolicy{embedded: embedded, beside: beside}
+	}
+	return policies
+}
+
+func (reader *Reader) prepPolicyFor(name string) prepPolicy {
+	loc, ok := reader.locationByName(name)
+	if !ok {
+		return prepPolicy{}
+	}
+	embedded, beside := loc.SubtitlePrepPolicy()
+	return prepPolicy{embedded: embedded, beside: beside}
+}
+
 func (reader *Reader) locationByName(name string) (Location, bool) {
 	for _, declared := range reader.Locations {
 		if declared.Name == name {
@@ -170,39 +193,81 @@ func hasCandidateCuelessBitmap(container string, reading media.Reading, cues lib
 	return false
 }
 
-// enqueueProactiveSubtitles queues proactive subtitle jobs for a checked and
-// read copy and any ready beside-text files attached to it. Errors are logged
-// and never fail media discovery or publication.
-func (reader *Reader) enqueueProactiveSubtitles(ctx context.Context, locationName, sourceID string) {
-	loc, ok := reader.locationByName(locationName)
-	if !ok {
-		return
+// enqueueProactiveSubtitlesTx queues proactive subtitle jobs inside tx for a
+// checked and read copy and any ready beside-text files attached to it. Corrupt
+// JSON payloads are logged and skipped so discovery still publishes; transient
+// database errors are returned so the transaction rolls back and retries.
+func enqueueProactiveSubtitlesTx(ctx context.Context, tx pgx.Tx, locationName string, policy prepPolicy, sourceID string) (bool, error) {
+	if !policy.embedded && !policy.beside {
+		return false, nil
 	}
-	embedded, beside := loc.SubtitlePrepPolicy()
-	if !embedded && !beside {
+	queued := false
+	if policy.embedded {
+		q, err := enqueueEmbeddedProactiveTx(ctx, tx, locationName, sourceID)
+		if err != nil {
+			return false, err
+		}
+		queued = queued || q
+	}
+	if policy.beside {
+		q, err := enqueueAllBesideProactiveTx(ctx, tx, locationName, sourceID)
+		if err != nil {
+			return false, err
+		}
+		queued = queued || q
+	}
+	return queued, nil
+}
+
+// enqueueProactiveForReadingTx queues proactive subtitle jobs inside tx for
+// every checked, present copy attached to readingID in the given locations.
+func enqueueProactiveForReadingTx(ctx context.Context, tx pgx.Tx, readingID string, locationNames []string, policies map[string]prepPolicy) (bool, error) {
+	type copyLoc struct{ id, location string }
+	rows, err := tx.Query(ctx, `SELECT id::text, location FROM checked_sources
+		WHERE reading_id = $1::uuid AND state = 'present' AND reading_state = 'read' AND location = ANY($2)`,
+		readingID, locationNames)
+	if err != nil {
+		return false, err
+	}
+	copies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[copyLoc])
+	if err != nil {
+		return false, err
+	}
+	queued := false
+	for _, c := range copies {
+		q, err := enqueueProactiveSubtitlesTx(ctx, tx, c.location, policies[c.location], c.id)
+		if err != nil {
+			return false, err
+		}
+		queued = queued || q
+	}
+	return queued, nil
+}
+
+// enqueueProactiveBesideTx queues proactive preparation inside tx for one
+// checked beside-text subtitle file if its watermark does not match both
+// side_files.checked_token and media_sources.object_etag.
+func enqueueProactiveBesideTx(ctx context.Context, tx pgx.Tx, locationName string, policy prepPolicy, sourceID, sideKey string) (bool, error) {
+	if !policy.beside {
+		return false, nil
+	}
+	return enqueueOneBesideProactiveTx(ctx, tx, locationName, sourceID, sideKey)
+}
+
+// enqueueProactiveSubtitles queues proactive subtitle jobs for a checked and
+// read copy in its own short transaction (used by direct callers/tests).
+func (reader *Reader) enqueueProactiveSubtitles(ctx context.Context, locationName, sourceID string) {
+	policy := reader.prepPolicyFor(locationName)
+	if !policy.embedded && !policy.beside {
 		return
 	}
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordBound)
 	defer cancel()
-	queued := false
+	var queued bool
 	err := pgx.BeginFunc(bounded, reader.Pool, func(tx pgx.Tx) error {
 		var err error
-		if embedded {
-			var q bool
-			q, err = enqueueEmbeddedProactiveTx(bounded, tx, loc, sourceID)
-			if err != nil {
-				return err
-			}
-			queued = queued || q
-		}
-		if beside {
-			q, err := enqueueAllBesideProactiveTx(bounded, tx, loc, sourceID)
-			if err != nil {
-				return err
-			}
-			queued = queued || q
-		}
-		return nil
+		queued, err = enqueueProactiveSubtitlesTx(bounded, tx, locationName, policy, sourceID)
+		return err
 	})
 	if err != nil {
 		slog.Warn("queueing proactive subtitle preparation failed", "location", locationName, "copy", sourceID, "error", err)
@@ -213,58 +278,7 @@ func (reader *Reader) enqueueProactiveSubtitles(ctx context.Context, locationNam
 	}
 }
 
-// enqueueProactiveForReading queues proactive subtitle jobs for every checked,
-// present copy attached to readingID in this worker's declared locations.
-func (reader *Reader) enqueueProactiveForReading(ctx context.Context, readingID string) {
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordBound)
-	defer cancel()
-	type copyLoc struct{ id, location string }
-	rows, err := reader.Pool.Query(bounded, `SELECT id::text, location FROM checked_sources
-		WHERE reading_id = $1::uuid AND state = 'present' AND reading_state = 'read' AND location = ANY($2)`,
-		readingID, reader.locationNames())
-	if err != nil {
-		slog.Warn("listing copies for proactive subtitle preparation failed", "reading", readingID, "error", err)
-		return
-	}
-	copies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[copyLoc])
-	if err != nil {
-		slog.Warn("reading copies for proactive subtitle preparation failed", "reading", readingID, "error", err)
-		return
-	}
-	for _, c := range copies {
-		reader.enqueueProactiveSubtitles(bounded, c.location, c.id)
-	}
-}
-
-// enqueueProactiveBeside queues proactive preparation for one checked beside-text
-// subtitle file if its prepared_token does not match checked_token.
-func (reader *Reader) enqueueProactiveBeside(ctx context.Context, locationName, sourceID, sideKey string) {
-	loc, ok := reader.locationByName(locationName)
-	if !ok {
-		return
-	}
-	_, beside := loc.SubtitlePrepPolicy()
-	if !beside {
-		return
-	}
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordBound)
-	defer cancel()
-	var queued bool
-	err := pgx.BeginFunc(bounded, reader.Pool, func(tx pgx.Tx) error {
-		var err error
-		queued, err = enqueueOneBesideProactiveTx(bounded, tx, loc, sourceID, sideKey)
-		return err
-	})
-	if err != nil {
-		slog.Warn("queueing proactive beside subtitle preparation failed", "location", locationName, "copy", sourceID, "error", err)
-		return
-	}
-	if queued {
-		notifySubtitleHint(bounded, reader.Pool)
-	}
-}
-
-func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, sourceID string) (bool, error) {
+func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, locationName, sourceID string) (bool, error) {
 	var itemID, etag, container string
 	var subPrepared, imgPrepared *string
 	var rawTracks, rawCues []byte
@@ -287,19 +301,21 @@ func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, so
 	}
 	var reading media.Reading
 	if err := json.Unmarshal(rawTracks, &reading); err != nil {
-		return false, err
+		slog.Warn("skipping proactive subtitle enqueue: reading tracks unreadable", "location", locationName, "copy", sourceID, "error", err)
+		return false, nil
 	}
 	var cues library.ImageCues
 	if len(rawCues) > 0 && string(rawCues) != "null" {
 		if err := json.Unmarshal(rawCues, &cues); err != nil {
-			return false, err
+			slog.Warn("skipping proactive subtitle enqueue: image cues unreadable", "location", locationName, "copy", sourceID, "error", err)
+			return false, nil
 		}
 	}
-	src := media.Source{ID: sourceID, ETag: etag, Container: container, StoreURI: loc.Name}
+	src := media.Source{ID: sourceID, ETag: etag, Container: container, StoreURI: locationName}
 	queued := false
 	if !subDone {
 		if idx := firstEmbeddedTextIndex(reading); idx >= 0 {
-			q, err := insertProactiveJobTx(ctx, tx, subtitles.PassKey(src), "track", itemID, sourceID, idx, loc.Name)
+			q, err := insertProactiveJobTx(ctx, tx, subtitles.PassKey(src), "track", itemID, sourceID, idx, locationName)
 			if err != nil {
 				return false, err
 			}
@@ -312,7 +328,7 @@ func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, so
 			return false, err
 		}
 		if needsProactiveImages(container, reading, cues, preferred, includeDefault) {
-			q, err := insertProactiveJobTx(ctx, tx, subtitles.ImagesKey(src), "images", itemID, sourceID, 0, loc.Name)
+			q, err := insertProactiveJobTx(ctx, tx, subtitles.ImagesKey(src), "images", itemID, sourceID, 0, locationName)
 			if err != nil {
 				return false, err
 			}
@@ -349,7 +365,7 @@ func activeSubtitlePreferences(ctx context.Context, tx pgx.Tx) (langs []string, 
 	return langs, includeDefault, nil
 }
 
-func enqueueAllBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, sourceID string) (bool, error) {
+func enqueueAllBesideProactiveTx(ctx context.Context, tx pgx.Tx, locationName, sourceID string) (bool, error) {
 	rows, err := tx.Query(ctx, `SELECT s.key FROM side_files s
 		JOIN checked_sources m ON m.id = s.media_source_id
 		JOIN readings r ON r.id = s.reading_id
@@ -366,7 +382,7 @@ func enqueueAllBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, s
 	}
 	queued := false
 	for _, key := range keys {
-		q, err := enqueueOneBesideProactiveTx(ctx, tx, loc, sourceID, key)
+		q, err := enqueueOneBesideProactiveTx(ctx, tx, locationName, sourceID, key)
 		if err != nil {
 			return false, err
 		}
@@ -375,7 +391,7 @@ func enqueueAllBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, s
 	return queued, nil
 }
 
-func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, sourceID, sideKey string) (bool, error) {
+func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, locationName, sourceID, sideKey string) (bool, error) {
 	var itemID, etag string
 	var numbers []int32
 	var rawTracks []byte
@@ -397,7 +413,8 @@ func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, s
 	}
 	var reading media.Reading
 	if err := json.Unmarshal(rawTracks, &reading); err != nil {
-		return false, err
+		slog.Warn("skipping proactive beside subtitle enqueue: reading tracks unreadable", "location", locationName, "copy", sourceID, "error", err)
+		return false, nil
 	}
 	if len(reading.Tracks) == 0 || len(numbers) == 0 {
 		return false, nil
@@ -408,8 +425,8 @@ func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, s
 	}
 	stream := track.Stream()
 	stream.Index = int(numbers[0])
-	src := media.Source{ID: sourceID, ETag: etag, StoreURI: loc.Name, Streams: []media.MediaStream{stream}}
-	return insertProactiveJobTx(ctx, tx, subtitles.Key(src, stream.Index), "track", itemID, sourceID, stream.Index, loc.Name)
+	src := media.Source{ID: sourceID, ETag: etag, StoreURI: locationName, Streams: []media.MediaStream{stream}}
+	return insertProactiveJobTx(ctx, tx, subtitles.Key(src, stream.Index), "track", itemID, sourceID, stream.Index, locationName)
 }
 
 // insertProactiveJobTx inserts a proactive subtitle job at priority 10. It never

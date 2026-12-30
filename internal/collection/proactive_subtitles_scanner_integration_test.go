@@ -2,7 +2,12 @@
 
 package collection_test
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"jellyscale/internal/collection"
+)
 
 // A real Scanner + Reader film replacement updates media_sources.object_etag
 // during the scan before Reader runs finishCheck; because side_files stores
@@ -42,4 +47,92 @@ func TestRealScannerAndReaderReenqueuesBesideOnFilmReplacement(t *testing.T) {
 		`SELECT count(*) FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
 		 WHERE m.store_key = $1 AND s.key = $2 AND s.prepared_token = s.checked_token AND s.prepared_etag = $3`,
 		key, srtKey, secondETag)
+}
+
+// An already-inspected film receiving a new and then modified beside-text .srt
+// file through a full scheduled scan enqueues and prepares proactive jobs in
+// both cases via beside_scan.go.
+func TestScheduledScanEnqueuesNewAndModifiedBesideSRT(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	key := "Drift (2024).mkv"
+	srtKey := "Drift (2024).eng.srt"
+	deploy.put("films", key, smallFilm(t, ".mkv", "green"))
+	worker := deploy.startOn()
+	deploy.awaitRead("films", key)
+	_, etag := deploy.tokens(key)
+	pool := deploy.pool("", "")
+
+	// New .srt discovered by scheduled/full scan.
+	deploy.put("films", srtKey, []byte("1\n00:00:00,000 --> 00:00:01,000\nFirst version\n"))
+	deploy.scan(worker)
+	deploy.awaitNumber("new beside srt prepared via scan", 1,
+		`SELECT count(*) FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
+		 WHERE m.store_key = $1 AND s.key = $2 AND s.prepared_token = s.checked_token AND s.prepared_etag = $3`,
+		key, srtKey, etag)
+	var firstTok string
+	if err := pool.QueryRow(context.Background(), `SELECT checked_token FROM side_files WHERE key = $1`, srtKey).Scan(&firstTok); err != nil {
+		t.Fatal(err)
+	}
+
+	// Modified .srt discovered by scheduled/full scan.
+	deploy.put("films", srtKey, []byte("1\n00:00:00,000 --> 00:00:01,500\nSecond version updated\n"))
+	deploy.scan(worker)
+	deploy.awaitNumber("modified beside srt checked via scan", 1,
+		`SELECT count(*) FROM side_files WHERE key = $1 AND checked_token <> $2`,
+		srtKey, firstTok)
+	deploy.awaitNumber("modified beside srt re-prepared via scan", 1,
+		`SELECT count(*) FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
+		 WHERE m.store_key = $1 AND s.key = $2 AND s.prepared_token = s.checked_token AND s.prepared_token <> $3 AND s.prepared_etag = $4`,
+		key, srtKey, firstTok, etag)
+}
+
+// An already-inspected film receiving a new and then modified beside-text .srt
+// file through targeted filesystem discovery enqueues and prepares proactive
+// jobs in both cases via targeted.go.
+func TestTargetedDiscoveryEnqueuesNewAndModifiedBesideSRT(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	key := "FolderA/Harbor (2024).mkv"
+	srtKey := "FolderA/Harbor (2024).eng.srt"
+	deploy.put("films", key, smallFilm(t, ".mkv", "yellow"))
+	deploy.startOn()
+	deploy.awaitRead("films", key)
+	_, etag := deploy.tokens(key)
+	pool := deploy.pool("", "")
+	ctx := context.Background()
+
+	addHint := func() {
+		t.Helper()
+		if err := collection.AddHint(ctx, pool, collection.Hint{
+			Location: "films",
+			Folder:   "FolderA",
+			Kind:     collection.HintFolder,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// New .srt discovered via targeted folder hint (no full scan).
+	deploy.put("films", srtKey, []byte("1\n00:00:00,000 --> 00:00:01,000\nTargeted v1\n"))
+	addHint()
+	deploy.awaitNumber("new beside srt prepared via targeted hint", 1,
+		`SELECT count(*) FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
+		 WHERE m.store_key = $1 AND s.key = $2 AND s.prepared_token = s.checked_token AND s.prepared_etag = $3`,
+		key, srtKey, etag)
+	var firstTok string
+	if err := pool.QueryRow(ctx, `SELECT checked_token FROM side_files WHERE key = $1`, srtKey).Scan(&firstTok); err != nil {
+		t.Fatal(err)
+	}
+
+	// Modified .srt discovered via targeted folder hint (no full scan).
+	deploy.put("films", srtKey, []byte("1\n00:00:00,000 --> 00:00:02,000\nTargeted v2 modified\n"))
+	addHint()
+	deploy.awaitNumber("modified beside srt checked via targeted hint", 1,
+		`SELECT count(*) FROM side_files WHERE key = $1 AND checked_token <> $2`,
+		srtKey, firstTok)
+	deploy.awaitNumber("modified beside srt re-prepared via targeted hint", 1,
+		`SELECT count(*) FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
+		 WHERE m.store_key = $1 AND s.key = $2 AND s.prepared_token = s.checked_token AND s.prepared_token <> $3 AND s.prepared_etag = $4`,
+		key, srtKey, firstTok, etag)
 }

@@ -4,13 +4,17 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest/storetest"
@@ -402,21 +406,26 @@ func TestViewerRetriesTransientProactiveFailureImmediatelyAndNoDuplicateCold(t *
 	ctx := context.Background()
 	key := "subtitles/" + uuid.NewString() + "/fail/text"
 
-	fresh, err := enqueueJobFresh(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory)
-	if err != nil || !fresh {
-		t.Fatalf("initial proactive enqueue: fresh=%v err=%v", fresh, err)
+	res, err := enqueueJobResult(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory)
+	if err != nil || res != enqueueFresh {
+		t.Fatalf("initial proactive enqueue: res=%v err=%v, want enqueueFresh", res, err)
 	}
-	// Repeated enqueue while already queued must return fresh=false.
-	fresh, err = enqueueJobFresh(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
-	if err != nil || fresh {
-		t.Fatalf("promoting active job: fresh=%v err=%v, want false", fresh, err)
+	// Promoting an active proactive job returns enqueuePromoted once.
+	res, err = enqueueJobResult(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
+	if err != nil || res != enqueuePromoted {
+		t.Fatalf("promoting active job: res=%v err=%v, want enqueuePromoted", res, err)
+	}
+	// Repeated enqueue while already queued at priority 0 returns enqueueExisting.
+	res, err = enqueueJobResult(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
+	if err != nil || res != enqueueExisting {
+		t.Fatalf("polling active viewer job: res=%v err=%v, want enqueueExisting", res, err)
 	}
 
 	// Transient failure on a speculative job must be immediately retried by a viewer.
 	r.exec(t, `UPDATE subtitle_jobs SET state = 'failed', permanent = false, priority = $2, ended_at = now() WHERE key = $1`, key, SubtitlePriorityProactive)
-	fresh, err = enqueueJobFresh(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
-	if err != nil || !fresh {
-		t.Fatalf("viewer retry after transient proactive failure: fresh=%v err=%v, want true", fresh, err)
+	res, err = enqueueJobResult(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
+	if err != nil || res != enqueueFresh {
+		t.Fatalf("viewer retry after transient proactive failure: res=%v err=%v, want enqueueFresh", res, err)
 	}
 	var state string
 	var priority int16
@@ -425,5 +434,85 @@ func TestViewerRetriesTransientProactiveFailureImmediatelyAndNoDuplicateCold(t *
 	}
 	if state != "queued" || priority != SubtitlePriorityViewer {
 		t.Fatalf("retried job state=%q priority=%d, want queued and 0", state, priority)
+	}
+}
+
+func subtitleHistogramCount(t *testing.T, vec *prometheus.HistogramVec, labels ...string) uint64 {
+	t.Helper()
+	var m dto.Metric
+	if err := vec.WithLabelValues(labels...).(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram().GetSampleCount()
+}
+
+func TestBitmapDeliveryReadinessWarmingVsColdAndWaitHistogram(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	source, assets := r.track(t)
+	j := r.jobs(t)
+	j.Segments = assets
+	j.SegmentsURI = r.sources.Made
+
+	// Add an embedded cue-less PGS track to the checked reading.
+	var rawTracks []byte
+	if err := r.pool.QueryRow(ctx, `SELECT tracks FROM readings WHERE id = $1::uuid`, source.ReadingID).Scan(&rawTracks); err != nil {
+		t.Fatal(err)
+	}
+	var reading media.Reading
+	if err := json.Unmarshal(rawTracks, &reading); err != nil {
+		t.Fatal(err)
+	}
+	const pgsIdx = 9
+	reading.Tracks = append(reading.Tracks, media.Track{
+		Index: pgsIdx, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Default: true, Language: "eng",
+	})
+	updated, err := json.Marshal(reading)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE readings SET tracks = $2::jsonb, image_cues = '{}'::jsonb WHERE id = $1::uuid`, source.ReadingID, string(updated))
+	source.Streams = append(source.Streams, media.Track{Index: pgsIdx, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true}.Stream())
+
+	// 1. Cue-less track without ImageKey -> first open counts cold once; second poll counts nothing.
+	coldBefore := vecCounterValue(t, subtitleDelivery, "bitmap", "cold")
+	warmBefore := vecCounterValue(t, subtitleDelivery, "bitmap", "warming")
+	prepBefore := vecCounterValue(t, subtitleDelivery, "bitmap", "prepared")
+	if _, err := j.OpenBitmapManifest(ctx, r.spec.Item, source.ID, source.ETag, pgsIdx); err != ErrNotYetRead {
+		t.Fatalf("first OpenBitmapManifest err = %v, want ErrNotYetRead", err)
+	}
+	if _, err := j.OpenBitmapManifest(ctx, r.spec.Item, source.ID, source.ETag, pgsIdx); err != ErrNotYetRead {
+		t.Fatalf("second OpenBitmapManifest err = %v, want ErrNotYetRead", err)
+	}
+	if got := vecCounterValue(t, subtitleDelivery, "bitmap", "cold"); got != coldBefore+1 {
+		t.Fatalf("bitmap cold went %v -> %v, want +1", coldBefore, got)
+	}
+	if got := vecCounterValue(t, subtitleDelivery, "bitmap", "prepared"); got != prepBefore {
+		t.Fatalf("bitmap prepared incremented on ErrNotYetRead: %v -> %v", prepBefore, got)
+	}
+
+	// 2. Same track once ImageKey is stored (proactively prepared) -> fresh manifest render counts warming, NOT cold or prepared.
+	r.exec(t, `DELETE FROM subtitle_jobs WHERE key = $1`, subtitles.BitmapManifestKey(source, pgsIdx))
+	if err := assets.Put(ctx, subtitles.ImageKey(source, pgsIdx), strings.NewReader("mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.OpenBitmapManifest(ctx, r.spec.Item, source.ID, source.ETag, pgsIdx); err != ErrNotYetRead {
+		t.Fatalf("prepared-source OpenBitmapManifest err = %v, want ErrNotYetRead", err)
+	}
+	if got := vecCounterValue(t, subtitleDelivery, "bitmap", "warming"); got != warmBefore+1 {
+		t.Fatalf("bitmap warming went %v -> %v, want +1", warmBefore, got)
+	}
+	if got := vecCounterValue(t, subtitleDelivery, "bitmap", "cold"); got != coldBefore+1 {
+		t.Fatalf("bitmap cold changed unexpectedly when ImageKey exists: %v -> %v", coldBefore+1, got)
+	}
+	if got := vecCounterValue(t, subtitleDelivery, "bitmap", "prepared"); got != prepBefore {
+		t.Fatalf("bitmap prepared incremented on ErrNotYetRead with ImageKey: %v -> %v", prepBefore, got)
+	}
+
+	// 3. Wait histogram records observations cleanly.
+	beforeHist := subtitleHistogramCount(t, subtitleWait, "bitmap", "pending")
+	ObserveSubtitleWait("bitmap", "pending", 120*time.Millisecond)
+	if got := subtitleHistogramCount(t, subtitleWait, "bitmap", "pending"); got != beforeHist+1 {
+		t.Fatalf("subtitle_wait_seconds count went %d -> %d, want +1", beforeHist, got)
 	}
 }

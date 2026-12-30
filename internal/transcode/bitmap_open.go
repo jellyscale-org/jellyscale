@@ -56,12 +56,17 @@ func (jobs *Jobs) openBitmapManifest(ctx context.Context, titleID, copyID, token
 	}
 	body, _, err := jobs.Segments.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
-		fresh, askErr := jobs.askBitmapFresh(ctx, titleID, source, index, window, key)
-		if errors.Is(askErr, ErrNotYetRead) && fresh {
-			if jobs.bitmapSourcePrepared(ctx, source, index) {
-				CountSubtitleDelivery("bitmap", "prepared")
-			} else {
-				CountSubtitleDelivery("bitmap", "cold")
+		res, askErr := jobs.askBitmapResult(ctx, titleID, source, index, window, key)
+		if errors.Is(askErr, ErrNotYetRead) {
+			switch res {
+			case enqueueFresh:
+				if jobs.bitmapSourcePrepared(ctx, source, index) {
+					CountSubtitleDelivery("bitmap", "warming")
+				} else {
+					CountSubtitleDelivery("bitmap", "cold")
+				}
+			case enqueuePromoted:
+				CountSubtitleDelivery("bitmap", "warming")
 			}
 		}
 		return nil, askErr
@@ -147,32 +152,32 @@ func (jobs *Jobs) bitmapSource(ctx context.Context, titleID, copyID, token strin
 // A cue-less film whose images job gave up on the track is refused at once, not failed over
 // and over while the images job's failure is still remembered.
 func (jobs *Jobs) askBitmap(ctx context.Context, titleID string, source media.Source, index, window int, targetKey string) error {
-	_, err := jobs.askBitmapFresh(ctx, titleID, source, index, window, targetKey)
+	_, err := jobs.askBitmapResult(ctx, titleID, source, index, window, targetKey)
 	return err
 }
 
-func (jobs *Jobs) askBitmapFresh(ctx context.Context, titleID string, source media.Source, index, window int, targetKey string) (bool, error) {
+func (jobs *Jobs) askBitmapResult(ctx context.Context, titleID string, source media.Source, index, window int, targetKey string) (enqueueResult, error) {
 	key := subtitles.BitmapManifestKey(source, index)
 	if err := jobs.refuseBitmapFailedForGood(ctx, key); err != nil {
-		return false, err
+		return enqueueExisting, err
 	}
 	if err := jobs.refuseIfImagesGaveUp(ctx, source, index); err != nil {
-		return false, err
+		return enqueueExisting, err
 	}
-	fresh, err := enqueueJobFresh(ctx, jobs.Pool, subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory)
+	res, err := enqueueJobResult(ctx, jobs.Pool, subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory)
 	if err != nil {
-		return false, err
+		return enqueueExisting, err
 	}
 	if window >= 0 {
 		// Written only when it changes who is next, so that an app asking every second costs no write.
 		_, err := jobs.Pool.Exec(ctx, `UPDATE subtitle_jobs SET wanted = array_append(array_remove(wanted, $2), $2)
 			WHERE key = $1 AND wanted[cardinality(wanted)] IS DISTINCT FROM $2`, key, int32(window))
 		if err != nil {
-			return false, fromPool(err)
+			return enqueueExisting, fromPool(err)
 		}
 	}
 	Notify(ctx, jobs.Pool, subtitleHint)
-	return fresh, jobs.bitmapJobStatus(ctx, source, index, key, targetKey)
+	return res, jobs.bitmapJobStatus(ctx, source, index, key, targetKey)
 }
 
 func (jobs *Jobs) bitmapJobStatus(ctx context.Context, source media.Source, index int, key, targetKey string) error {

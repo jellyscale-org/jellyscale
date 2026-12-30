@@ -354,22 +354,30 @@ func StartImageTracks(ctx context.Context, pool *pgxpool.Pool, assets store.Stor
 	return nil
 }
 
+type enqueueResult int
+
+const (
+	enqueueExisting enqueueResult = iota
+	enqueuePromoted
+	enqueueFresh
+)
+
 // enqueueJob queues job unless one is live. If a live (queued or running) job
 // exists with a lower urgency (higher numeric priority), its priority is
 // promoted via LEAST without duplicating or interrupting the job. A viewer
 // request (priority 0) immediately retries a transient failure from a
 // speculative job (priority > 0) instead of waiting failureMemory.
 func enqueueJob(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, memory time.Duration) error {
-	_, err := enqueueJobFresh(ctx, pool, job, memory)
+	_, err := enqueueJobResult(ctx, pool, job, memory)
 	return err
 }
 
-// enqueueJobFresh is enqueueJob returning true only when it actually created a
-// new job or reset a finished/failed row (not when an existing queued/running
-// job was already active or promoted).
-func enqueueJobFresh(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, memory time.Duration) (bool, error) {
-	var fresh bool
-	err := pool.QueryRow(ctx, `WITH prev AS (SELECT state FROM subtitle_jobs WHERE key = $1)
+// enqueueJobResult is enqueueJob reporting whether the call created/reset a job
+// (enqueueFresh), promoted an active speculative job (enqueuePromoted), or left
+// an existing job unchanged (enqueueExisting).
+func enqueueJobResult(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, memory time.Duration) (enqueueResult, error) {
+	var code int
+	err := pool.QueryRow(ctx, `WITH prev AS (SELECT state, priority FROM subtitle_jobs WHERE key = $1)
 		INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (key) DO UPDATE SET
@@ -387,12 +395,17 @@ func enqueueJobFresh(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, m
 		WHERE (subtitle_jobs.state IN ('done', 'failed') AND subtitle_jobs.ended_at < now() - make_interval(secs => $8))
 		   OR (subtitle_jobs.state = 'failed' AND NOT subtitle_jobs.permanent AND subtitle_jobs.priority > 0 AND EXCLUDED.priority = 0)
 		   OR (subtitle_jobs.state IN ('queued', 'running') AND EXCLUDED.priority < subtitle_jobs.priority)
-		RETURNING COALESCE((SELECT state FROM prev) NOT IN ('queued', 'running'), true)`,
-		job.Key, job.Kind, job.Item, job.Source, job.Index, job.Priority, job.Location, memory.Seconds()).Scan(&fresh)
+		RETURNING CASE
+			WHEN COALESCE((SELECT state FROM prev) IN ('queued', 'running'), false)
+			     AND COALESCE((SELECT priority FROM prev), 0) > $6
+				THEN 1
+			ELSE 2
+		END`,
+		job.Key, job.Kind, job.Item, job.Source, job.Index, job.Priority, job.Location, memory.Seconds()).Scan(&code)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return enqueueExisting, nil
 	}
-	return fresh, fromPool(err)
+	return enqueueResult(code), fromPool(err)
 }
 
 // awaitJob queues job unless one is live and waits for it to be done.
@@ -417,9 +430,14 @@ func awaitSubtitleJobWithCold(ctx context.Context, pool *pgxpool.Pool, hub *Hub,
 	wake, unsubscribe := hub.Subscribe(subtitleHint)
 	defer unsubscribe()
 	enqueue := func() error {
-		fresh, err := enqueueJobFresh(waitCtx, pool, job, failureMemory)
-		if err == nil && fresh && coldKind != "" {
-			CountSubtitleDelivery(coldKind, "cold")
+		res, err := enqueueJobResult(waitCtx, pool, job, failureMemory)
+		if err == nil && coldKind != "" {
+			switch res {
+			case enqueueFresh:
+				CountSubtitleDelivery(coldKind, "cold")
+			case enqueuePromoted:
+				CountSubtitleDelivery(coldKind, "warming")
+			}
 		}
 		return err
 	}
