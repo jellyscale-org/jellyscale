@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -376,9 +377,13 @@ func TestARenditionThatFailedIsTriedAgainOnlyForAChangedFile(t *testing.T) {
 		w.preparationFailed(context.Background(), claimed{Hash: first[0]}, "the encode failed", log)
 		r.pass(t, w)
 	}
-	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+	if jobs := r.prepareJobs(t); slices.Contains(jobs, first[0]) {
 		t.Fatalf("a rendition that failed %d times was queued again: %v", preparedAttempts, jobs)
 	}
+	// Clear any independent audio prepare job queued after the video failed so
+	// refile's new video rendition can be queued next.
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash <> $1", first[0])
 	r.refile(t)
 	r.pass(t, w)
 	jobs := r.prepareJobs(t)
@@ -448,7 +453,7 @@ func TestAViewerStopsARunningPrepareJobWhichGoesOnLater(t *testing.T) {
 	})
 }
 
-// preparedSpecFor returns the prepared Spec for the first copy in the rig's location.
+// preparedSpecFor returns the prepared separate video-only Spec for the first copy in the rig's location.
 func (r *rig) preparedSpecFor(t *testing.T, sourceID string) playback.Spec {
 	t.Helper()
 	copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
@@ -463,7 +468,7 @@ func (r *rig) preparedSpecFor(t *testing.T, sourceID string) playback.Spec {
 		if err != nil {
 			t.Fatal(err)
 		}
-		made, ok := PreparedSpec(found.VersionID, found.Copy, length, measured)
+		made, ok := PreparedVideoSpec(found.VersionID, found.Copy, length, measured)
 		if !ok {
 			t.Fatalf("source %s is not a prepared candidate", sourceID)
 		}
@@ -570,6 +575,21 @@ func TestShrunkenSegmentCountBecomesReadyAndQueuesNextFilm(t *testing.T) {
 	segments := playback.EncodedLayout(first.LengthMs * 10_000).Count()
 	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 		VALUES ($1, $2, 0, $3, $4, NULL, now() - interval '20 days')`, first.Hash(), first.Source, segments+5, segments)
+	// Seed the first film's default audio-only rendition as ready so the pass
+	// advances directly to the next film after promoting the shrunken video row.
+	copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, found := range copies {
+		if db.CompactID(found.ID) != db.CompactID(r.spec.Source) {
+			continue
+		}
+		if audio, ok := PreparedAudioSpecForTrack(found.VersionID, found.Copy, first.LengthMs*10_000, true, 1); ok {
+			r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+				VALUES ($1, $2, 0, $3, $3, now(), now())`, audio.Hash(), audio.Source, segments)
+		}
+	}
 
 	r.pass(t, r.preparer(r.location(t)))
 	var gotSegments int
@@ -1058,25 +1078,31 @@ func TestBudgetBlockedPreparationLogsWaitingBehindWithoutLosingShorterFilms(t *t
 		t.Fatalf("%d prepared_renditions rows committed while blocked on budget", n)
 	}
 	logged := buf.String()
-	for _, want := range []string{"due_waiting_behind=1", "held_bytes=", "budget=50000000"} {
+	for _, want := range []string{"due_waiting_behind=3", "held_bytes=", "budget=50000000"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("budget block log missing %q:\n%s", want, logged)
 		}
 	}
 
-	// Raising the budget unblocks both films in order with neither lost.
+	// Raising the budget unblocks both films' separate video and audio renditions
+	// in order with none lost.
 	w.Budget = 1 << 40
-	r.pass(t, w)
-	first := r.prepareJobs(t)
-	if len(first) != 1 {
-		t.Fatalf("first film not queued after budget raised: %v", first)
+	seen := map[string]bool{}
+	for i := range 4 {
+		r.pass(t, w)
+		jobs := r.prepareJobs(t)
+		if len(jobs) != 1 {
+			t.Fatalf("pass %d: queued %v, want 1 job", i, jobs)
+		}
+		if seen[jobs[0]] {
+			t.Fatalf("pass %d: re-queued %s", i, jobs[0])
+		}
+		seen[jobs[0]] = true
+		r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+		r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
 	}
-	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
-	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
-	r.pass(t, w)
-	next := r.prepareJobs(t)
-	if len(next) != 1 || next[0] == first[0] {
-		t.Fatalf("shorter film behind blocked candidate was lost: %v", next)
+	if len(seen) != 4 {
+		t.Fatalf("queued %d distinct renditions, want 4", len(seen))
 	}
 }
 

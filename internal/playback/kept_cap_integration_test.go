@@ -508,7 +508,7 @@ func TestACapKeepsAnHDRFilmsRangeWhereItDeliversTheFilmItself(t *testing.T) {
 // at the box the cap gives, as before.
 func TestAPreparedRenditionIsPlayedUnderACapThatHoldsIt(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Tall Lantern (2004).mp4": hdr1080(t, "navy", 9)},
-		withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing, withMetrics())
+		withOptions(rigOptions{workerCores: 3, sweepEvery: 500 * time.Millisecond}), preparing, withMetrics())
 	titleID := deploy.filmID("Tall Lantern")
 	deploy.waitForPrepared(2)
 	prepared := func(playing converted) int {
@@ -569,7 +569,7 @@ func (got cappedPlay) wantPicture(t *testing.T, id string) {
 // chooses it under that cap is sent it, as one who chooses another size is.
 func TestAPreparedRenditionOfAWideFilmIsPlayedUnderACapThatHoldsIt(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Wide Lantern (2004).mp4": hdrScope(t, "navy", 9)},
-		withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing, withMetrics())
+		withOptions(rigOptions{workerCores: 3, sweepEvery: 500 * time.Millisecond}), preparing, withMetrics())
 	titleID := deploy.filmID("Wide Lantern")
 	deploy.waitForPrepared(2)
 

@@ -397,9 +397,9 @@ func TestSweepListVsWriteRaceDoesNotEvictFreshlyCompletedPreparedRendition(t *te
 		t.Fatalf("CopiesIn: %v (len %d)", err, len(copies))
 	}
 	c := copies[0]
-	made, ok := PreparedSpec(c.VersionID, c.Copy, 90_000*10_000, true)
+	made, ok := PreparedVideoSpec(c.VersionID, c.Copy, 90_000*10_000, true)
 	if !ok {
-		t.Fatal("PreparedSpec returned false")
+		t.Fatal("PreparedVideoSpec returned false")
 	}
 	hash := made.Hash()
 	segments := playback.EncodedLayout(90_000 * 10_000).Count()
@@ -476,9 +476,9 @@ func TestSweepReconcilesPartialInProgressPreparedRendition(t *testing.T) {
 		t.Fatalf("CopiesIn: %v (len %d)", err, len(copies))
 	}
 	c := copies[0]
-	made, ok := PreparedSpec(c.VersionID, c.Copy, 90_000*10_000, true)
+	made, ok := PreparedVideoSpec(c.VersionID, c.Copy, 90_000*10_000, true)
 	if !ok {
-		t.Fatal("PreparedSpec returned false")
+		t.Fatal("PreparedVideoSpec returned false")
 	}
 	hash := made.Hash()
 	segments := playback.EncodedLayout(90_000 * 10_000).Count()

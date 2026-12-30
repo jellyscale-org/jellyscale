@@ -120,6 +120,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	// Play and stream every segment after sweep reconciled the stale row.
 	afterSweep := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
 	wholeAfter := deploy.whole(afterSweep)
+	deploy.end(deploy.credential, afterSweep.ID)
 	if got := probed(t, wholeAfter, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
 		t.Fatalf("post-sweep playback picture is %q, want h264,1920,1080", got)
 	}
@@ -148,6 +149,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	partialWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: time.Hour})
 	partialPlay := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
 	wholePartial := deploy.whole(partialPlay)
+	deploy.end(deploy.credential, partialPlay.ID)
 	if got := probed(t, wholePartial, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
 		t.Fatalf("partial-loss playback picture is %q, want h264,1920,1080", got)
 	}
