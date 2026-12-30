@@ -241,6 +241,27 @@ func TestCommitEscalationOnFallenBackCopyBlocksAndStopsFallbackHash(t *testing.T
 	if state != "cancelled" {
 		t.Fatalf("fallback job state = %q, want cancelled", state)
 	}
+
+	// Legacy HLS escalation must not bump Plan.Revision to textSubtitleLinksPlanRevision
+	// and must keep per-track text/bitmap endpoints returning NotOffered.
+	var movedRaw []byte
+	if err := pool.QueryRow(ctx, `SELECT plan FROM playbacks WHERE id = $1::uuid`, playbackID).Scan(&movedRaw); err != nil {
+		t.Fatal(err)
+	}
+	var movedPlan Plan
+	if err := json.Unmarshal(movedRaw, &movedPlan); err != nil {
+		t.Fatal(err)
+	}
+	if movedPlan.Revision != escalationPlanRevision {
+		t.Fatalf("legacy moved plan revision = %d, want %d (< %d)", movedPlan.Revision, escalationPlanRevision, textSubtitleLinksPlanRevision)
+	}
+	movedLink := Link{TitleID: uuid.NewString(), Plan: movedPlan}
+	if _, err := service.textSubtitleTarget(movedLink, "00000000-0000-0000-0000-000000000000.1"); !errors.Is(err, NotOffered) {
+		t.Fatalf("legacy moved plan textSubtitleTarget err = %v, want NotOffered", err)
+	}
+	if _, err := service.bitmapStream(movedLink, "00000000-0000-0000-0000-000000000000.1"); !errors.Is(err, NotOffered) {
+		t.Fatalf("legacy moved plan bitmapStream err = %v, want NotOffered", err)
+	}
 }
 
 // reencodeFailuresFor attributes a failure to the active stream's codec and HDR

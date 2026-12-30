@@ -232,4 +232,53 @@ func TestUnselectedTextSubtitleLinksWorkWithoutRestartingPlayback(t *testing.T) 
 			http.StatusNotFound, "not-offered", "ask-operator")
 		deploy.end(deploy.credential, got.ID)
 	})
+
+	t.Run("unselectedText without bitmap returns not-offered on bitmap endpoints", func(t *testing.T) {
+		deploy := *deploy
+		deploy.t = t
+		titleID := deploy.filmID("Quiet Harbor")
+		pgsTrack := deploy.subtitleTrack(titleID, "hdmv_pgs_subtitle", "eng")
+		device := with(phone(), "subtitles", map[string]any{
+			"externalText":   []string{"webvtt"},
+			"unselectedText": true,
+		})
+		var got answeredPlay
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": device}), http.StatusCreated, &got)
+		wantRefused(t, "bitmap manifest without bitmap opt-in", fetch(t, deploy.base, got.in("subtitles/"+pgsTrack+"/bitmap/manifest.json"), nil),
+			http.StatusNotFound, "not-offered", "ask-operator")
+		wantRefused(t, "bitmap window without bitmap opt-in", fetch(t, deploy.base, got.in("subtitles/"+pgsTrack+"/bitmap/windows/0.pack"), nil),
+			http.StatusNotFound, "not-offered", "ask-operator")
+		deploy.end(deploy.credential, got.ID)
+	})
+
+	t.Run("bitmap without unselectedText returns not-offered on text link", func(t *testing.T) {
+		deploy := *deploy
+		deploy.t = t
+		titleID := deploy.filmID("Quiet Harbor")
+		deuEmbedded := deploy.subtitleTrack(titleID, "ass", "deu")
+		device := with(phone(), "subtitles", map[string]any{
+			"externalText":   []string{"webvtt"},
+			"externalBitmap": []string{"bitmap-cues-png"},
+		})
+		var got answeredPlay
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": device}), http.StatusCreated, &got)
+		wantRefused(t, "text link without unselectedText opt-in", fetch(t, deploy.base, got.in("subtitles/"+deuEmbedded+"/text.vtt"), nil),
+			http.StatusNotFound, "not-offered", "ask-operator")
+		deploy.end(deploy.credential, got.ID)
+	})
+
+	t.Run("direct play file returns Retry-After on newer plan revision", func(t *testing.T) {
+		deploy := *deploy
+		deploy.t = t
+		titleID := deploy.filmID("Quiet Harbor")
+		var got answeredPlay
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": phone()}), http.StatusCreated, &got)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', to_jsonb($2::int)) WHERE id = $1::uuid`, got.ID, playbacks.PlanRevision+1)
+		res := fetch(t, deploy.base, got.Link, nil)
+		wantRefused(t, "direct play newer revision", res, http.StatusServiceUnavailable, "unavailable", "retry")
+		if res.header.Get("Retry-After") != "1" {
+			t.Errorf("Retry-After = %q, want 1", res.header.Get("Retry-After"))
+		}
+		deploy.end(deploy.credential, got.ID)
+	})
 }

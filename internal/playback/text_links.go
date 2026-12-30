@@ -126,7 +126,7 @@ func (service *Service) textSubtitleTarget(link Link, trackID string) (TextSubti
 	if _, _, _, ok := collection.ParseTrackID(trackID); !ok {
 		return TextSubtitle{}, TrackNotFound
 	}
-	if link.Plan.Revision < textSubtitleLinksPlanRevision {
+	if !link.Plan.textSubtitlesOffered() {
 		return TextSubtitle{}, NotOffered
 	}
 	if !slices.Contains(link.Plan.SubtitleTracks, trackID) {
@@ -141,4 +141,10 @@ func (service *Service) textSubtitleTarget(link Link, trackID string) (TextSubti
 		return TextSubtitle{}, NotOffered
 	}
 	return target, nil
+}
+
+// textSubtitlesOffered reports whether per-track text subtitle links were
+// offered on this playback independently of Plan.Revision.
+func (plan Plan) textSubtitlesOffered() bool {
+	return plan.TextSubtitlesOffered
 }

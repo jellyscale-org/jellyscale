@@ -168,7 +168,7 @@ func TestTextSubtitleSendStaysOutOfMediaCapAndMapsResponses(t *testing.T) {
 		})
 	}
 
-	// Cut before headers answers 410 playback-ended, never empty 200.
+	// Client disconnect before headers returns silently without a spurious 410 refusal.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := httptest.NewRecorder()
@@ -185,7 +185,7 @@ func TestTextSubtitleSendStaysOutOfMediaCapAndMapsResponses(t *testing.T) {
 	<-opened
 	cancel()
 	<-done
-	if w.Code != http.StatusGone {
-		t.Fatalf("cut before headers = %d, want 410", w.Code)
+	if w.Body.Len() != 0 {
+		t.Fatalf("client cancel wrote unexpected body %q (status %d), want empty silent return", w.Body.String(), w.Code)
 	}
 }

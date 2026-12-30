@@ -89,6 +89,8 @@ func (server *Server) sendTextSubtitle(writer http.ResponseWriter, request *http
 		defer body.Close()
 	}
 	switch {
+	case request.Context().Err() != nil:
+		return
 	case sending.Err() != nil:
 		server.refuse(writer, string(playback.Ended), "")
 		return

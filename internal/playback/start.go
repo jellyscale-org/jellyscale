@@ -159,9 +159,15 @@ type Plan struct {
 	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
 	// Bitmap is the picture subtitles of this copy served as cues, by their track id to their stream index in it.
 	Bitmap map[string]int `json:"bitmap,omitempty"`
+	// BitmapOffered records whether bitmap cues were offered on this playback
+	// independently of Plan.Revision (omitempty omits empty Bitmap maps).
+	BitmapOffered bool `json:"bitmapOffered,omitempty"`
 	// TextSubtitles maps each text subtitle track (embedded, beside, or OCR-derived)
 	// served via its per-track WebVTT link to its stream index (or side-file number).
 	TextSubtitles map[string]TextSubtitle `json:"textSubtitles,omitempty"`
+	// TextSubtitlesOffered records whether per-track text subtitle links were
+	// offered on this playback independently of Plan.Revision.
+	TextSubtitlesOffered bool `json:"textSubtitlesOffered,omitempty"`
 	// SubtitleTracks are the ids of every subtitle the playback lists, in order, including a
 	// derived text track: a per-track ask for one not listed here is track-not-found.
 	SubtitleTracks []string `json:"subtitleTracks,omitempty"`
@@ -1885,7 +1891,7 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	if chosen.bitmap != nil {
-		plan.Revision, plan.CopyID, plan.Bitmap = bitmapPlanRevision, chosen.copy.ID, cueTracks(started.Subtitles, chosen.bitmap)
+		plan.Revision, plan.CopyID, plan.Bitmap, plan.BitmapOffered = bitmapPlanRevision, chosen.copy.ID, cueTracks(started.Subtitles, chosen.bitmap), true
 		plan.SubtitleTracks = make([]string, len(started.Subtitles))
 		for at, sent := range started.Subtitles {
 			plan.SubtitleTracks[at] = sent.TrackID
@@ -1895,6 +1901,7 @@ func planOf(chosen candidate, started Started) Plan {
 		plan.Revision = max(plan.Revision, textSubtitleLinksPlanRevision)
 		plan.CopyID = chosen.copy.ID
 		plan.TextSubtitles = deliveredTextTracks(started.Subtitles, chosen.textSubtitles)
+		plan.TextSubtitlesOffered = true
 		if plan.SubtitleTracks == nil {
 			plan.SubtitleTracks = make([]string, len(started.Subtitles))
 			for at, sent := range started.Subtitles {

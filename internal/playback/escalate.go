@@ -841,7 +841,7 @@ func (service *Service) commitEscalationTx(
 	}
 	merged.Streams[nextName] = newStream
 	merged.ActiveStream = nextName
-	merged.Revision = max(merged.Revision, planRevision)
+	merged.Revision = max(merged.Revision, escalationPlanRevision, nextPlan.Revision)
 	merged.Delivery = "hls"
 	merged.SeparateAudio = false
 	merged.AudioGroups = nil
@@ -857,7 +857,9 @@ func (service *Service) commitEscalationTx(
 	merged.WebVTT = nextPlan.WebVTT
 	merged.Derived = nextPlan.Derived
 	merged.Bitmap = nextPlan.Bitmap
+	merged.BitmapOffered = nextPlan.BitmapOffered
 	merged.TextSubtitles = nextPlan.TextSubtitles
+	merged.TextSubtitlesOffered = nextPlan.TextSubtitlesOffered
 	merged.SubtitleTracks = nextPlan.SubtitleTracks
 	merged.Reencoded = nextPlan.Reencoded
 	merged.BoundedFallback = nextPlan.BoundedFallback

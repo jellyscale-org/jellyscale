@@ -194,28 +194,32 @@ func TestTextSubtitleTargetValidation(t *testing.T) {
 		trackID  string
 		revision int
 		making   *transcode.Jobs
+		offered  bool
 		wantErr  error
 		want     TextSubtitle
 	}{
-		{"malformed id", "bad-track-id", textSubtitleLinksPlanRevision, &transcode.Jobs{}, TrackNotFound, TextSubtitle{}},
-		{"plan before text subtitle links", "list.2", textSubtitleLinksPlanRevision - 1, &transcode.Jobs{}, NotOffered, TextSubtitle{}},
-		{"unlisted track", "list.99", textSubtitleLinksPlanRevision, &transcode.Jobs{}, TrackNotFound, TextSubtitle{}},
-		{"listed but not offered", "list.1", textSubtitleLinksPlanRevision, &transcode.Jobs{}, TrackUnavailable, TextSubtitle{}},
-		{"nil making", "list.2", textSubtitleLinksPlanRevision, nil, NotOffered, TextSubtitle{}},
-		{"embedded text", "list.2", textSubtitleLinksPlanRevision, &transcode.Jobs{}, nil, TextSubtitle{Index: 3}},
-		{"beside text", "side.0", textSubtitleLinksPlanRevision, &transcode.Jobs{}, nil, TextSubtitle{Index: 1025}},
-		{"derived ocr", "list.4.ocr", textSubtitleLinksPlanRevision, &transcode.Jobs{}, nil, TextSubtitle{Index: 5, Derived: true}},
+		{"malformed id", "bad-track-id", textSubtitleLinksPlanRevision, &transcode.Jobs{}, true, TrackNotFound, TextSubtitle{}},
+		{"plan before text subtitle links", "list.2", textSubtitleLinksPlanRevision - 1, &transcode.Jobs{}, false, NotOffered, TextSubtitle{}},
+		{"future revision without opt-in", "list.2", textSubtitleLinksPlanRevision + 1, &transcode.Jobs{}, false, NotOffered, TextSubtitle{}},
+		{"unlisted track", "list.99", textSubtitleLinksPlanRevision, &transcode.Jobs{}, true, TrackNotFound, TextSubtitle{}},
+		{"listed but not offered", "list.1", textSubtitleLinksPlanRevision, &transcode.Jobs{}, true, TrackUnavailable, TextSubtitle{}},
+		{"nil making", "list.2", textSubtitleLinksPlanRevision, nil, true, NotOffered, TextSubtitle{}},
+		{"embedded text", "list.2", textSubtitleLinksPlanRevision, &transcode.Jobs{}, true, nil, TextSubtitle{Index: 3}},
+		{"beside text", "side.0", textSubtitleLinksPlanRevision, &transcode.Jobs{}, true, nil, TextSubtitle{Index: 1025}},
+		{"derived ocr", "list.4.ocr", textSubtitleLinksPlanRevision, &transcode.Jobs{}, true, nil, TextSubtitle{Index: 5, Derived: true}},
+		{"future revision with opt-in", "list.2", textSubtitleLinksPlanRevision + 1, &transcode.Jobs{}, true, nil, TextSubtitle{Index: 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service := &Service{Making: tc.making}
 			link := Link{
 				TitleID: "title",
 				Plan: Plan{
-					Revision:       tc.revision,
-					CopyID:         "copy",
-					Token:          "token",
-					SubtitleTracks: listed,
-					TextSubtitles:  offered,
+					Revision:             tc.revision,
+					CopyID:               "copy",
+					Token:                "token",
+					SubtitleTracks:       listed,
+					TextSubtitles:        offered,
+					TextSubtitlesOffered: tc.offered,
 				},
 			}
 			got, err := service.textSubtitleTarget(link, tc.trackID)
@@ -302,5 +306,92 @@ func TestStreamMoveCompatibleChecksTextSubtitles(t *testing.T) {
 	}
 	if streamMoveCompatible(diff, stream, 60000, streamLanguages{}, cand) {
 		t.Errorf("expected differing TextSubtitles to be incompatible")
+	}
+}
+
+func TestBitmapAndTextOffersAreIndependentOfRevision(t *testing.T) {
+	service := &Service{Making: &transcode.Jobs{}}
+	listed := []string{"list.1", "list.2"}
+	for _, tc := range []struct {
+		name       string
+		plan       Plan
+		wantBitmap error
+		wantText   error
+	}{
+		{
+			name: "unselectedText only on rev 12",
+			plan: Plan{
+				Revision:             textSubtitleLinksPlanRevision,
+				SubtitleTracks:       listed,
+				TextSubtitles:        map[string]TextSubtitle{"list.1": {Index: 2}},
+				TextSubtitlesOffered: true,
+			},
+			wantBitmap: NotOffered,
+			wantText:   nil,
+		},
+		{
+			name: "bitmap only on rev 9",
+			plan: Plan{
+				Revision:       bitmapPlanRevision,
+				SubtitleTracks: listed,
+				Bitmap:         map[string]int{"list.2": 3},
+				BitmapOffered:  true,
+			},
+			wantBitmap: nil,
+			wantText:   NotOffered,
+		},
+		{
+			name: "stored rev 9 text-only bitmap plan omitted empty map",
+			plan: Plan{
+				Revision:       bitmapPlanRevision,
+				SubtitleTracks: []string{"list.1"},
+			},
+			wantBitmap: TrackUnavailable,
+			wantText:   NotOffered,
+		},
+		{
+			name: "stored rev 11 plan without bitmap",
+			plan: Plan{
+				Revision: separateAudioPlanRevision,
+			},
+			wantBitmap: NotOffered,
+			wantText:   NotOffered,
+		},
+		{
+			name: "future rev 13 with both offers",
+			plan: Plan{
+				Revision:             textSubtitleLinksPlanRevision + 1,
+				SubtitleTracks:       listed,
+				Bitmap:               map[string]int{"list.2": 3},
+				BitmapOffered:        true,
+				TextSubtitles:        map[string]TextSubtitle{"list.1": {Index: 2}},
+				TextSubtitlesOffered: true,
+			},
+			wantBitmap: nil,
+			wantText:   nil,
+		},
+		{
+			name: "future rev 13 with neither offer",
+			plan: Plan{
+				Revision:       textSubtitleLinksPlanRevision + 1,
+				SubtitleTracks: listed,
+			},
+			wantBitmap: NotOffered,
+			wantText:   NotOffered,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := Link{TitleID: "title", Plan: tc.plan}
+			track := "list.2"
+			if tc.name == "stored rev 9 text-only bitmap plan omitted empty map" {
+				track = "list.1"
+			}
+			if _, err := service.bitmapStream(link, track); !errors.Is(err, tc.wantBitmap) {
+				t.Errorf("bitmapStream(%q) err = %v, want %v", track, err, tc.wantBitmap)
+			}
+			if _, err := service.textSubtitleTarget(link, "list.1"); !errors.Is(err, tc.wantText) {
+				t.Errorf("textSubtitleTarget(list.1) err = %v, want %v", err, tc.wantText)
+			}
+		})
 	}
 }
