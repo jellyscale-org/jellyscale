@@ -67,6 +67,13 @@ func (service *Service) BeginTVProof(ctx context.Context, code, challenge, appSt
 	return service.beginWeb(ctx, TVApprovalApp, code, challenge, appState, returnPath)
 }
 
+// BeginManagementProof starts a browser's trip to the provider to prove who the
+// person is just then, opening a short management period in that browser
+// session and resetting any household PIN delay.
+func (service *Service) BeginManagementProof(ctx context.Context, challenge, appState, returnPath string) (authorize, sealed string, err error) {
+	return service.beginWeb(ctx, ManagementApp, "", challenge, appState, returnPath)
+}
+
 func (service *Service) beginWeb(ctx context.Context, app, approve, challenge, appState, returnPath string) (authorize, sealed string, err error) {
 	provider, err := service.discover(ctx)
 	if err != nil {
@@ -152,9 +159,9 @@ func (service *Service) FinishWebSignIn(ctx context.Context, pending Pending, co
 		// The account is locked before the code is touched, the order in which
 		// ending an account's sign-ins takes them.
 		var accountID, state string
-		var groupsRecheck bool
-		err := tx.QueryRow(ctx, `SELECT id, state, groups_recheck FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
-			hashOf(code)).Scan(&accountID, &state, &groupsRecheck)
+		var groupsRecheck, pinEnabled bool
+		err := tx.QueryRow(ctx, `SELECT id, state, groups_recheck, pin_hash IS NOT NULL FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
+			hashOf(code)).Scan(&accountID, &state, &groupsRecheck, &pinEnabled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}
@@ -175,11 +182,22 @@ func (service *Service) FinishWebSignIn(ctx context.Context, pending Pending, co
 		if state == "off" {
 			return AccountOff
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, page_key_hash, name)
-			SELECT account_id, id, $2, $3, $4, $5, $6, $7 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL ORDER BY created_at, id LIMIT 1
-			RETURNING devices.id, devices.created_at, devices.last_used_at`,
-			accountID, WebApp, service.settings.Issuer, service.settings.ClientID, webCookieHash(sessionCookie), pageKeyHash, device.Name).
-			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt)
+		// A fresh Web OIDC sign-in resets any household PIN lockout immediately.
+		if err := resetPinLockout(ctx, tx, accountID); err != nil {
+			return err
+		}
+		var managementUntil *time.Time
+		if !pinEnabled {
+			until := time.Now().Add(service.settings.managementPeriod())
+			managementUntil = &until
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, page_key_hash, name, pin_required, management_until)
+			SELECT account_id, id, $2, $3, $4, $5, $6, $7, ($8 AND NOT limited), $9 FROM profiles
+			WHERE account_id = $1 AND hidden_at IS NULL
+			ORDER BY (CASE WHEN $8 THEN limited ELSE false END) DESC, created_at, id LIMIT 1
+			RETURNING devices.id, devices.created_at, devices.last_used_at, devices.shared, (devices.pin_required AND $8)`,
+			accountID, WebApp, service.settings.Issuer, service.settings.ClientID, webCookieHash(sessionCookie), pageKeyHash, device.Name, pinEnabled, managementUntil).
+			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt, &device.Shared, &device.PinRequired)
 		if err != nil {
 			return err
 		}
@@ -194,33 +212,53 @@ func (service *Service) FinishWebSignIn(ctx context.Context, pending Pending, co
 // WebViewerOf reads the web sign-in named by a browser's session cookie and
 // verifies its page key in constant time before recording use.
 func (service *Service) WebViewerOf(ctx context.Context, cookie, pageKey string) (Viewer, error) {
+	viewer, shouldDrop, err := service.readWebViewer(ctx, cookie, pageKey)
+	if err != nil {
+		return Viewer{}, err
+	}
+	if shouldDrop && service.maybeDropIdleSharedDevice(ctx, viewer.AccountID, viewer.DeviceID) {
+		viewer, _, err = service.readWebViewer(ctx, cookie, pageKey)
+		if err != nil {
+			return Viewer{}, err
+		}
+	}
+	return viewer, nil
+}
+
+func (service *Service) readWebViewer(ctx context.Context, cookie, pageKey string) (Viewer, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var viewer Viewer
 	var pageKeyHash []byte
 	var issuer, subject string
 	var groups []string
-	var recordUse bool
+	var recordUse, shouldDrop bool
 	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, `+actingProfileSQL+`, devices.page_key_hash,
 		accounts.issuer, accounts.subject, accounts.groups,
-		devices.last_used_at < now() - interval '5 minutes'
-		FROM devices JOIN accounts ON `+signedInPredicate+`
-		WHERE devices.credential_hash = $1 AND devices.app = 'web'`, webCookieHash(cookie)).
-		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &pageKeyHash, &issuer, &subject, &groups, &recordUse)
+		devices.last_used_at < now() - interval '5 minutes',
+		accounts.pin_hash IS NOT NULL, profiles.limited, devices.pin_required, devices.shared,
+		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT profiles.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
+		FROM devices
+		JOIN accounts ON `+signedInPredicate+`
+		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
+		WHERE devices.credential_hash = $1 AND devices.app = 'web'`, webCookieHash(cookie), service.settings.sharedIdleLimit()).
+		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &pageKeyHash, &issuer, &subject, &groups, &recordUse,
+			&viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &shouldDrop)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Viewer{}, NotSignedIn
+		return Viewer{}, false, NotSignedIn
 	}
 	if err != nil {
-		return Viewer{}, err
+		return Viewer{}, false, err
 	}
 	if subtle.ConstantTimeCompare(hashOf(pageKey), pageKeyHash) != 1 {
-		return Viewer{}, NotSignedIn
+		return Viewer{}, false, NotSignedIn
 	}
 	viewer.Web = true
 	viewer.App = WebApp
-	viewer.IsOperator = isOperator(service.settings.Identity, issuer, subject, groups)
+	viewer.PinRequired = viewer.PinEnabled && viewer.PinRequired
+	viewer.IsOperator = isOperator(service.settings.Identity, issuer, subject, groups) && !viewer.Limited && !viewer.PinRequired
 	if recordUse {
 		service.recordLastUse(viewer.DeviceID)
 	}
-	return viewer, nil
+	return viewer, shouldDrop, nil
 }

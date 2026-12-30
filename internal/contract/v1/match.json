@@ -47,7 +47,7 @@
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case. A merged id resolves to its surviving title; a season, episode, hidden or unknown id answers title-not-found.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
         ],
-        "x-refusals": ["title-not-found", "not-signed-in", "operator-required", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["title-not-found", "not-signed-in", "limited-profile", "pin-required", "operator-required", "wrong-origin", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The title's stored match state and local file clues.",
@@ -164,7 +164,7 @@
             }
           }
         },
-        "x-refusals": ["invalid-request", "title-not-found", "match-not-found", "match-changed", "not-signed-in", "operator-required", "wrong-origin", "request-timed-out", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "title-not-found", "match-not-found", "match-changed", "not-signed-in", "limited-profile", "pin-required", "operator-required", "wrong-origin", "request-timed-out", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The updated match state after applying the chosen record.",
@@ -228,7 +228,7 @@
           {"name": "titleId", "in": "path", "required": true, "description": "A listed film or show id, a uuid in any letter case.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"},
           {"name": "matchVersion", "in": "query", "required": true, "description": "Opaque match state version returned by getTitleMatch. Once only.", "schema": {"type": "string", "minLength": 64, "maxLength": 64}, "example": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}
         ],
-        "x-refusals": ["invalid-request", "title-not-found", "match-changed", "not-signed-in", "operator-required", "wrong-origin", "too-busy", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "title-not-found", "match-changed", "not-signed-in", "limited-profile", "pin-required", "operator-required", "wrong-origin", "too-busy", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The updated match state after returning the title to automatic matching.",
@@ -276,7 +276,7 @@
           {"name": "q", "in": "query", "required": false, "description": "Optional search words, 1 to 100 Unicode code points after trimming. When omitted, the title's local name is used. Empty or whitespace-only when supplied, control characters, invalid UTF-8, or repetition is invalid-request. Once only.", "schema": {"type": "string", "minLength": 1, "maxLength": 100}, "example": "Quiet Coast"},
           {"name": "year", "in": "query", "required": false, "description": "Optional release or first-air year hint (1870 to 2100), written as a whole number without signs or leading zeros. Used to rank candidates rather than filter out close matches of other years. Once only.", "schema": {"type": "integer", "minimum": 1870, "maximum": 2100}, "example": 1961}
         ],
-        "x-refusals": ["invalid-request", "title-not-found", "not-signed-in", "operator-required", "wrong-origin", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "title-not-found", "not-signed-in", "limited-profile", "pin-required", "operator-required", "wrong-origin", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "Ordered candidate matches from the metadata provider.",
@@ -354,7 +354,7 @@
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "posterToken", "in": "path", "required": true, "description": "Opaque expiring poster token issued by getTitleMatchSuggestions.", "schema": {"type": "string", "maxLength": 256}}
         ],
-        "x-refusals": ["picture-not-found", "not-signed-in", "operator-required", "wrong-origin", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["picture-not-found", "not-signed-in", "limited-profile", "pin-required", "operator-required", "wrong-origin", "too-busy", "metadata-provider-not-configured", "metadata-provider-unavailable", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The validated suggestion poster image.",

@@ -1743,6 +1743,16 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		if acting != who.ProfileID {
 			return personMoved{now: acting}
 		}
+		pinRequired, err := people.DevicePinRequiredIn(ctx, tx, who.DeviceID)
+		if err != nil {
+			return err
+		}
+		if pinRequired {
+			return people.PinRequired
+		}
+		if err := people.TouchDeviceActivity(ctx, tx, who.DeviceID); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_position_ms, length_ms)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
 			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, start, each.version.LengthMs).Scan(&started.ID); err != nil {

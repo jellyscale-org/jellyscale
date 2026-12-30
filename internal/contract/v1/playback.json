@@ -121,6 +121,17 @@
         "action": "play-again"
       }
     },
+    "access-changed": {
+      "status": 410,
+      "action": "play-again",
+      "owner": "Playback",
+      "meaning": "This playback ended because the device switched to a limited profile, household PIN protection turned on, a shared device dropped idle to a limited profile, or the profile's limits tightened so the playback is no longer allowed.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "access-changed",
+        "action": "play-again"
+      }
+    },
     "film-changed": {
       "status": 410,
       "action": "play-again",
@@ -698,6 +709,7 @@
           "rendition-unavailable",
           "title-not-found",
           "invalid-request",
+          "pin-required",
           "not-signed-in",
           "wrong-origin",
           "version-not-served",
@@ -1593,6 +1605,7 @@
         },
         "x-refusals": [
           "playback-ended",
+          "access-changed",
           "film-changed",
           "film-gone",
           "conversion-stopped",
@@ -1626,7 +1639,7 @@
             }
           },
           "410": {
-            "description": "playback-ended, film-changed, film-gone, conversion-stopped",
+            "description": "playback-ended, access-changed, film-changed, film-gone, conversion-stopped",
             "content": {
               "application/json": {
                 "schema": {
@@ -1637,6 +1650,13 @@
                     "value": {
                       "service": "jellyscale",
                       "reason": "playback-ended",
+                      "action": "play-again"
+                    }
+                  },
+                  "access-changed": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "access-changed",
                       "action": "play-again"
                     }
                   },
@@ -1795,6 +1815,7 @@
         ],
         "x-refusals": [
           "playback-ended",
+          "access-changed",
           "film-changed",
           "film-gone",
           "conversion-stopped",
@@ -1849,7 +1870,7 @@
             }
           },
           "410": {
-            "description": "playback-ended, film-changed, film-gone, conversion-stopped",
+            "description": "playback-ended, access-changed, film-changed, film-gone, conversion-stopped",
             "content": {
               "application/json": {
                 "schema": {
@@ -1860,6 +1881,13 @@
                     "value": {
                       "service": "jellyscale",
                       "reason": "playback-ended",
+                      "action": "play-again"
+                    }
+                  },
+                  "access-changed": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "access-changed",
                       "action": "play-again"
                     }
                   },

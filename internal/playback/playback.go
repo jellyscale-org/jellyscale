@@ -50,6 +50,9 @@ const (
 	DataCapNotMet Refusal = "data-cap-not-met"
 	// AccountStreamLimit refuses a Play whose account already holds as many live playbacks as the operator allows.
 	AccountStreamLimit Refusal = "account-stream-limit"
+	// AccessChanged ends a live playback when a profile switch, shared-device
+	// idle drop, protection enable, or limit change disallows it.
+	AccessChanged Refusal = "access-changed"
 	// NotOffered is a name the playback's plan doesn't hold, WaitAgain a wait
 	// that will pass: the player asks again, and StreamMoved says a retired
 	// stream was replaced by a new active stream on the same playback link.

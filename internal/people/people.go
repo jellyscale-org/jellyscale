@@ -87,6 +87,21 @@ type Settings struct {
 	SealKey       []byte // 32 bytes.
 	// ProfileLimit is the most people one account may have; below 1 is defaultProfileLimit.
 	ProfileLimit int
+	// ManagementPeriod is how long a fresh Web OIDC sign-in opens management in
+	// that browser session; zero uses DefaultManagementPeriod.
+	ManagementPeriod time.Duration
+	// SharedIdleLimit is how long a shared device may sit idle on a protected
+	// profile before dropping to a limited profile; zero uses DefaultSharedIdleLimit.
+	SharedIdleLimit time.Duration
+	// ActivePlayback reports whether deviceID currently has an active (live,
+	// unpaused) playback so shared-device idle time pauses during active playback.
+	ActivePlayback func(ctx context.Context, deviceID string) (bool, error)
+	// EndDevicePlaybacks ends live playbacks on deviceID with reason after a
+	// profile switch, idle drop, or protection change makes them disallowed.
+	EndDevicePlaybacks func(ctx context.Context, deviceID, reason string) error
+	// EndProfilePlaybacks ends live playbacks on profileID with reason after the
+	// profile's limits tighten.
+	EndProfilePlaybacks func(ctx context.Context, profileID, reason string) error
 	// Optional periodic-check and logging parameters; zero values use defaults.
 	CheckInterval time.Duration
 	RetryPause    time.Duration

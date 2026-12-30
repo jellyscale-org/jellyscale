@@ -360,6 +360,9 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		out.notice = service.recordFallBehind(ctx, tx, sample, spanBefore.madeAt)
 	}
 	if live {
+		if !paused {
+			_ = people.TouchDeviceActivity(ctx, tx, deviceID)
+		}
 		if audioChanged && service.Making != nil {
 			if _, err := service.stopUnselectedAudioTx(ctx, tx, playbackID, plan, activeAudioTrack, activeHLSRend); err != nil {
 				return out, err
@@ -646,7 +649,7 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 		if err != nil || !live {
 			return err
 		}
-		signedIn, err = people.DeviceSignedIn(ctx, service.Pool, link.DeviceID)
+		signedIn, err = people.DevicePlaybackAllowed(ctx, service.Pool, link.DeviceID, link.ProfileID)
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -711,10 +714,92 @@ func (service *Service) endBecause(ctx context.Context, playbackID string, reaso
 // endedBecause is the refusal a report gets for how its playback ended.
 func endedBecause(because string) Refusal {
 	switch Refusal(because) {
-	case FilmChanged, FilmGone, ConversionStopped:
+	case FilmChanged, FilmGone, ConversionStopped, AccessChanged:
 		return Refusal(because)
 	}
 	return Ended
+}
+
+// DevicePlaying reports whether deviceID currently has at least one live,
+// unpaused playback. Used to pause shared-device idle timeouts while a film
+// is actively playing.
+func DevicePlaying(ctx context.Context, pool *pgxpool.Pool, deviceID string) (bool, error) {
+	if !idShape.MatchString(deviceID) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var playing bool
+	err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM playbacks
+		WHERE device_id = $1::uuid AND NOT paused AND `+liveSQL(2)+`
+	)`, deviceID, Silence.Milliseconds()).Scan(&playing)
+	return playing, err
+}
+
+// EndForDevice ends every live playback on deviceID with reason and stops
+// conversion work that nobody else watches.
+func EndForDevice(ctx context.Context, pool *pgxpool.Pool, deviceID string, reason Refusal) error {
+	if !idShape.MatchString(deviceID) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := lockDevice(ctx, tx, deviceID); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
+			WHERE device_id = $1::uuid AND `+liveSQL(3)+`
+			RETURNING id::text, profile_id::text`,
+			deviceID, string(reason), Silence.Milliseconds())
+		if err != nil {
+			return err
+		}
+		type stoppedPlayback struct{ ID, ProfileID string }
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stoppedPlayback])
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		making := &transcode.Jobs{Pool: pool}
+		for _, each := range found {
+			if err := making.StopTx(ctx, tx, each.ProfileID, each.ID, deviceID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// EndForProfile ends every live playback belonging to profileID with reason
+// and stops conversion work that nobody else watches.
+func EndForProfile(ctx context.Context, pool *pgxpool.Pool, profileID string, reason Refusal) error {
+	if !idShape.MatchString(profileID) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
+			WHERE profile_id = $1::uuid AND `+liveSQL(3)+`
+			RETURNING id::text, device_id::text`,
+			profileID, string(reason), Silence.Milliseconds())
+		if err != nil {
+			return err
+		}
+		type stoppedPlayback struct{ ID, DeviceID string }
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stoppedPlayback])
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		making := &transcode.Jobs{Pool: pool}
+		for _, each := range found {
+			if err := making.StopTx(ctx, tx, profileID, each.ID, each.DeviceID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Keep is how long a playback's record stays after it ended or fell silent.

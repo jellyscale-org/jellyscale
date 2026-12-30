@@ -163,7 +163,7 @@ func (service *Service) StartTVSignIn(ctx context.Context, app, challenge, name 
 			err := tx.QueryRow(ctx, `INSERT INTO tv_sign_ins (code, challenge, app, name, expires_at)
 				VALUES ($1, $2, $3, $4, now() + $5::interval)
 				ON CONFLICT (code) DO UPDATE SET challenge = excluded.challenge, app = excluded.app, name = excluded.name,
-					expires_at = excluded.expires_at, approved_account = NULL, approved_profile = NULL
+					expires_at = excluded.expires_at, approved_account = NULL, approved_profile = NULL, approved_pin_verified = false
 				WHERE tv_sign_ins.expires_at <= now() - $6::interval
 				RETURNING expires_at`, code, challengeHash, app, cleanDeviceName(name), tvCodeLife, tvMissWindow).Scan(&started.ExpiresAt)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -217,14 +217,16 @@ func (service *Service) FinishTVSignIn(ctx context.Context, typed, verifier stri
 		// The account is locked before the code is touched, the order in which
 		// ending an account's sign-ins takes them.
 		var state string
-		if err := tx.QueryRow(ctx, `SELECT state FROM accounts WHERE id = $1 FOR UPDATE`, *approvedAccount).Scan(&state); err != nil {
+		var pinEnabled bool
+		if err := tx.QueryRow(ctx, `SELECT state, pin_hash IS NOT NULL FROM accounts WHERE id = $1 FOR UPDATE`, *approvedAccount).Scan(&state, &pinEnabled); err != nil {
 			return err
 		}
 		// The code ends now, and is remembered a while so that trying it isn't a miss.
 		var profileID string
+		var pinVerified bool
 		err := tx.QueryRow(ctx, `UPDATE tv_sign_ins SET expires_at = now()
 			WHERE code = $1 AND challenge = $2 AND approved_account = $3 AND expires_at > now()
-			RETURNING app, name, approved_profile`, code, challenge, *approvedAccount).Scan(&finished.Device.App, &finished.Device.Name, &profileID)
+			RETURNING app, name, approved_profile, approved_pin_verified`, code, challenge, *approvedAccount).Scan(&finished.Device.App, &finished.Device.Name, &profileID, &pinVerified)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}
@@ -234,14 +236,24 @@ func (service *Service) FinishTVSignIn(ctx context.Context, typed, verifier stri
 		if state == "off" {
 			return AccountOff
 		}
-		// The person who approved may have been removed since: the TV then
-		// starts as the earliest person the account still lists.
-		return tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name)
-			SELECT account_id, id, $3, $4, $5, $6, $7 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL
-			ORDER BY id = $2::uuid DESC, created_at, id LIMIT 1
-			RETURNING devices.id, devices.created_at, devices.last_used_at`,
-			*approvedAccount, profileID, finished.Device.App, service.settings.Issuer, service.settings.ClientID, hashOf(finished.Credential), finished.Device.Name).
-			Scan(&finished.Device.ID, &finished.Device.SignedInAt, &finished.Device.LastUsedAt)
+		// When PIN protection is enabled, never land on a protected profile
+		// without approval verification; if the approved person was removed,
+		// prefer a limited profile before marking the TV pin_required.
+		var chosenID string
+		var chosenLimited bool
+		err = tx.QueryRow(ctx, `SELECT id::text, limited FROM profiles
+			WHERE account_id = $1 AND hidden_at IS NULL
+			ORDER BY (id = $2::uuid) DESC, (CASE WHEN $3 THEN limited ELSE false END) DESC, created_at, id LIMIT 1`,
+			*approvedAccount, profileID, pinEnabled).Scan(&chosenID, &chosenLimited)
+		if err != nil {
+			return err
+		}
+		pinRequired := pinEnabled && !chosenLimited && !(pinVerified && strings.EqualFold(chosenID, profileID))
+		return tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name, pin_required)
+			VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8)
+			RETURNING id, created_at, last_used_at, shared, (pin_required AND $9)`,
+			*approvedAccount, chosenID, finished.Device.App, service.settings.Issuer, service.settings.ClientID, hashOf(finished.Credential), finished.Device.Name, pinRequired, pinEnabled).
+			Scan(&finished.Device.ID, &finished.Device.SignedInAt, &finished.Device.LastUsedAt, &finished.Device.Shared, &finished.Device.PinRequired)
 	})
 	if err != nil {
 		return TVFinish{}, waited, err
@@ -298,11 +310,23 @@ type WebProof struct {
 	PendingState string
 }
 
+// TVApprovalOptions are optional starting-profile and PIN guard fields sent
+// when approving a TV.
+type TVApprovalOptions struct {
+	ProfileID string
+	Pin       string
+}
+
 // ApproveTVSignIn signs the TV waiting with a code in as the viewer, once the
 // TV collects it. A web sign-in needs its proof, which this uses up whatever
-// the answer; a phone app needs none. Refusals that record something are
-// returned after it is kept.
+// the answer; a phone app needs none.
 func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, typed string, proof WebProof) error {
+	return service.ApproveTVSignInWithOptions(ctx, viewer, typed, proof, TVApprovalOptions{})
+}
+
+// ApproveTVSignInWithOptions is ApproveTVSignIn with optional starting profile
+// and household PIN guard verification.
+func (service *Service) ApproveTVSignInWithOptions(ctx context.Context, viewer Viewer, typed string, proof WebProof, opts TVApprovalOptions) error {
 	if !mayApprove(viewer) {
 		return CannotApprove
 	}
@@ -317,15 +341,28 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 		if err != nil {
 			return err
 		}
-		// The person is read here, not taken from the viewer, which was read before
-		// a removal or purge that waited on the same lock could finish: an approval
-		// never names a person who is gone.
-		profileID, err := DeviceProfileIn(ctx, tx, viewer.DeviceID)
+		var approverProfile string
+		var approverLimited, approverPinRequired, pinEnabled bool
+		var managementUntil *time.Time
+		var now time.Time
+		err = tx.QueryRow(ctx, `SELECT (`+actingProfileSQL+`)::text, profiles.limited, devices.pin_required,
+				accounts.pin_hash IS NOT NULL, devices.management_until, clock_timestamp()
+			FROM devices
+			JOIN accounts ON `+signedInPredicate+`
+			JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
+			WHERE devices.id = $1::uuid AND devices.account_id = $2::uuid`,
+			viewer.DeviceID, viewer.AccountID).Scan(&approverProfile, &approverLimited, &approverPinRequired, &pinEnabled, &managementUntil, &now)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return NotSignedIn
 		}
 		if err != nil {
 			return err
+		}
+		if approverLimited {
+			return LimitedProfile
+		}
+		if pinEnabled && approverPinRequired {
+			return PinRequired
 		}
 		var proofAccount string
 		var sealed []byte
@@ -339,9 +376,50 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 			refusal = ProofOtherPerson
 			return nil
 		}
-		err = tx.QueryRow(ctx, `UPDATE tv_sign_ins SET approved_account = $2, approved_profile = $3
+		var chosenProfile string
+		var pinVerified bool
+		if opts.ProfileID != "" {
+			if !idShape.MatchString(opts.ProfileID) {
+				refusal = ErrProfileNotAvailable
+				return nil
+			}
+			var targetLimited bool
+			err = tx.QueryRow(ctx, `SELECT id::text, limited FROM profiles
+				WHERE id = $1::uuid AND account_id = $2::uuid AND hidden_at IS NULL`,
+				opts.ProfileID, viewer.AccountID).Scan(&chosenProfile, &targetLimited)
+			if errors.Is(err, pgx.ErrNoRows) {
+				refusal = ErrProfileNotAvailable
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if pinEnabled && !targetLimited {
+				hasManagement := viewer.Web && managementUntil != nil && managementUntil.After(now)
+				if !hasManagement {
+					refusal, err = verifyAccountPin(ctx, tx, viewer.AccountID, opts.Pin)
+					if err != nil || refusal != nil {
+						return err
+					}
+				}
+				pinVerified = true
+			}
+		} else if pinEnabled {
+			// Default to the earliest listed limited profile when protection is
+			// enabled. If none exists, start unverified so the TV prompts for PIN.
+			err = tx.QueryRow(ctx, `SELECT id::text FROM profiles
+				WHERE account_id = $1::uuid AND hidden_at IS NULL
+				ORDER BY limited DESC, created_at, id LIMIT 1`, viewer.AccountID).Scan(&chosenProfile)
+			if err != nil {
+				return err
+			}
+			pinVerified = false
+		} else {
+			chosenProfile = approverProfile
+		}
+		err = tx.QueryRow(ctx, `UPDATE tv_sign_ins SET approved_account = $2, approved_profile = $3, approved_pin_verified = $4
 			WHERE code = $1 AND expires_at > now() AND approved_account IS NULL
-			RETURNING name`, code, viewer.AccountID, profileID).Scan(&name)
+			RETURNING name`, code, viewer.AccountID, chosenProfile, pinVerified).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			refusal = CodeEnded
 			return recordMiss(ctx, tx, viewer.AccountID, code)
@@ -397,6 +475,21 @@ func lockApprover(ctx context.Context, tx pgx.Tx, viewer Viewer, code string) (b
 	}
 	if !signedIn {
 		return false, NotSignedIn
+	}
+	var limited, pinRequired bool
+	err = tx.QueryRow(ctx, `SELECT profiles.limited, (devices.pin_required AND accounts.pin_hash IS NOT NULL)
+		FROM devices
+		JOIN accounts ON accounts.id = devices.account_id
+		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
+		WHERE devices.id = $1::uuid`, viewer.DeviceID).Scan(&limited, &pinRequired)
+	if err != nil {
+		return false, err
+	}
+	if limited {
+		return false, LimitedProfile
+	}
+	if pinRequired {
+		return false, PinRequired
 	}
 	var misses int
 	var untilFewer float64
