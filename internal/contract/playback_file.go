@@ -42,6 +42,10 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 		server.refuse(writer, "too-busy", "")
 		return
 	}
+	if errors.Is(err, playback.WaitAgain) {
+		server.askAgain(writer)
+		return
+	}
 	if err != nil {
 		LogFailure("getPlaybackFile", "a link could not be checked")
 		server.refuse(writer, "unavailable", "")

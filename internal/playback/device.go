@@ -51,6 +51,10 @@ func (device Device) supportsStreamMove() bool {
 type LinkedSubtitles struct {
 	ExternalText   []string `json:"externalText"`
 	ExternalBitmap []string `json:"externalBitmap"`
+	// UnselectedText opts into receiving per-track WebVTT links for unselected
+	// deliverable text subtitles (embedded, beside, and OCR-derived) so the
+	// viewer can turn one on or switch without restarting playback.
+	UnselectedText bool `json:"unselectedText,omitempty"`
 }
 
 // bitmapCuesPNG is the picture subtitle format a player lists to be given a
@@ -65,6 +69,12 @@ func (device Device) drawsBitmapCues() bool {
 // drawsWebVTT says the player draws text subtitles from WebVTT links.
 func (device Device) drawsWebVTT() bool {
 	return slices.Contains(device.Subtitles.ExternalText, "webvtt")
+}
+
+// offersUnselectedWebVTT says the player accepts per-track WebVTT links for
+// unselected deliverable text subtitles.
+func (device Device) offersUnselectedWebVTT() bool {
+	return device.drawsWebVTT() && device.Subtitles.UnselectedText
 }
 
 // FileCapability is how the player takes a whole file.

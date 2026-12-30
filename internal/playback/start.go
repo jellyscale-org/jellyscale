@@ -126,17 +126,18 @@ type TrackSent struct {
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
 const (
-	avPlanRevision            = 2
-	webVTTPlanRevision        = 3  // Adds a separately served WebVTT track.
-	hdrPlanRevision           = 4  // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
-	hdrAboveHDPlanRevision    = 5  // Adds above-1080p 10-bit HDR live-grid re-encode specs.
-	preparedPlanRevision      = 6  // Adds prepared 10-bit HDR re-encode specs.
-	besidePlanRevision        = 7  // Adds a WebVTT track read from a subtitle file beside the film.
-	derivedPlanRevision       = 8  // Adds a WebVTT track recognised from an image subtitle of the film.
-	bitmapPlanRevision        = 9  // Adds image subtitles of the film served as bitmap cues.
-	escalationPlanRevision    = 10 // Adds mid-playback escalation stream switching via activeStream.
-	separateAudioPlanRevision = 11 // Adds separate video and audio HLS streams and codec groups.
-	planRevision              = separateAudioPlanRevision
+	avPlanRevision                = 2
+	webVTTPlanRevision            = 3  // Adds a separately served WebVTT track.
+	hdrPlanRevision               = 4  // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
+	hdrAboveHDPlanRevision        = 5  // Adds above-1080p 10-bit HDR live-grid re-encode specs.
+	preparedPlanRevision          = 6  // Adds prepared 10-bit HDR re-encode specs.
+	besidePlanRevision            = 7  // Adds a WebVTT track read from a subtitle file beside the film.
+	derivedPlanRevision           = 8  // Adds a WebVTT track recognised from an image subtitle of the film.
+	bitmapPlanRevision            = 9  // Adds image subtitles of the film served as bitmap cues.
+	escalationPlanRevision        = 10 // Adds mid-playback escalation stream switching via activeStream.
+	separateAudioPlanRevision     = 11 // Adds separate video and audio HLS streams and codec groups.
+	textSubtitleLinksPlanRevision = 12 // Adds per-track WebVTT links for unselected text subtitles.
+	planRevision                  = textSubtitleLinksPlanRevision
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -158,8 +159,17 @@ type Plan struct {
 	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy, or the number of the file beside it.
 	// Bitmap is the picture subtitles of this copy served as cues, by their track id to their stream index in it.
 	Bitmap map[string]int `json:"bitmap,omitempty"`
+	// BitmapOffered records whether bitmap cues were offered on this playback
+	// independently of Plan.Revision (omitempty omits empty Bitmap maps).
+	BitmapOffered bool `json:"bitmapOffered,omitempty"`
+	// TextSubtitles maps each text subtitle track (embedded, beside, or OCR-derived)
+	// served via its per-track WebVTT link to its stream index (or side-file number).
+	TextSubtitles map[string]TextSubtitle `json:"textSubtitles,omitempty"`
+	// TextSubtitlesOffered records whether per-track text subtitle links were
+	// offered on this playback independently of Plan.Revision.
+	TextSubtitlesOffered bool `json:"textSubtitlesOffered,omitempty"`
 	// SubtitleTracks are the ids of every subtitle the playback lists, in order, including a
-	// derived text track: a bitmap-cues ask for one not listed here is track-not-found.
+	// derived text track: a per-track ask for one not listed here is track-not-found.
 	SubtitleTracks []string `json:"subtitleTracks,omitempty"`
 	// Derived says the WebVTT is the text recognised from the image track WebVTT names.
 	Derived bool `json:"derived,omitempty"`
@@ -337,6 +347,8 @@ type candidate struct {
 	unhintedAudio *audioQuality
 	// bitmap is the picture subtitles the app is given as cues, by id to their stream in the copy.
 	bitmap map[string]int
+	// textSubtitles is the text subtitles (embedded, beside, or OCR-derived) offered via per-track WebVTT links.
+	textSubtitles map[string]TextSubtitle
 	// drawsWebVTT says the app explicitly declared WebVTT support in device.subtitles.externalText.
 	drawsWebVTT bool
 	// capReason is why the film's own picture was not sent under the viewer's cap, when it was not.
@@ -766,6 +778,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		return each
 	}
 	each.bitmap, each.drawsWebVTT = bitmapTracks(request.Device, version, each.copy), request.Device.drawsWebVTT()
+	each.textSubtitles = textSubtitleTracks(request.Device, version, each.copy)
 	if request.RenditionID != nil {
 		return each
 	}
@@ -1736,6 +1749,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		started.Extension, started.MimeType = fileType(chosen.copy)
 		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.copy.Container, chosen.picks, chosen.webVTT != nil)
 		markCues(started.Subtitles, chosen.bitmap)
+		started.Subtitles = markTextSubtitles(started.Subtitles, chosen.textSubtitles, chosen.version)
 		started.Rendition = renditionOfStarted(started)
 		return started
 	}
@@ -1750,6 +1764,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
 	}
 	markCues(started.Subtitles, chosen.bitmap)
+	started.Subtitles = markTextSubtitles(started.Subtitles, chosen.textSubtitles, chosen.version)
 	started.Rendition = renditionOfStarted(started)
 	return started
 }
@@ -1876,10 +1891,22 @@ func planOf(chosen candidate, started Started) Plan {
 		}
 	}
 	if chosen.bitmap != nil {
-		plan.Revision, plan.CopyID, plan.Bitmap = bitmapPlanRevision, chosen.copy.ID, cueTracks(started.Subtitles, chosen.bitmap)
+		plan.Revision, plan.CopyID, plan.Bitmap, plan.BitmapOffered = bitmapPlanRevision, chosen.copy.ID, cueTracks(started.Subtitles, chosen.bitmap), true
 		plan.SubtitleTracks = make([]string, len(started.Subtitles))
 		for at, sent := range started.Subtitles {
 			plan.SubtitleTracks[at] = sent.TrackID
+		}
+	}
+	if chosen.textSubtitles != nil {
+		plan.Revision = max(plan.Revision, textSubtitleLinksPlanRevision)
+		plan.CopyID = chosen.copy.ID
+		plan.TextSubtitles = deliveredTextTracks(started.Subtitles, chosen.textSubtitles)
+		plan.TextSubtitlesOffered = true
+		if plan.SubtitleTracks == nil {
+			plan.SubtitleTracks = make([]string, len(started.Subtitles))
+			for at, sent := range started.Subtitles {
+				plan.SubtitleTracks[at] = sent.TrackID
+			}
 		}
 	}
 	converted := chosen.conversion
