@@ -672,3 +672,110 @@ func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
 		})
 	}
 }
+
+// Prepared separate video-only 1080p renditions remain CPU-encoded even when
+// qualified GPU workers exist: ready prepared video is reused without GPU
+// encoder fields, and unready on-demand prepared video stays CPU while live
+// fallback can use GPU (with CPU libx264 cpuFallback keeping separate audio).
+func TestPreparedSeparateVideoWithQualifiedGPUNode(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	zero := int64(0)
+	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+	title, versions := seedFilm(t, pool, uhd, eng)
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, versions[0].ID, copies[0].Reading.Picture, versions[0].LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVideo, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
+	if !ok {
+		t.Fatal("PreparedVideoSpec returned false")
+	}
+
+	// Seed a qualified GPU worker whose cores are sufficient for prepared (4.5)
+	// and live GPU/CPU conversions.
+	if _, err := pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget, gpu_decode_profiles, class_cores)
+		VALUES ('gpu-worker', 'worker', 8, 4, 8, now() + interval '1 hour', $1, $2, $3, '{h264,hevc10}',
+			'{"gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_rc_cbr": 1, "gpu_rc_cqp": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb)`,
+		spec.OutputVersion, int64(32)<<30, int64(64)<<30); err != nil {
+		t.Fatal(err)
+	}
+
+	service := explainService(pool)
+	service.Prepare = []string{copies[0].Location}
+	service.Making = &transcode.Jobs{Pool: pool}
+	who := seedViewer(t, pool)
+
+	// 1. No ready rendition yet: on-demand prepared separate video stays CPU
+	//    libx264 (empty GPU fields) and matches wantVideo.Hash().
+	onDemand, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err != nil {
+		t.Fatalf("on-demand prepared Play with GPU worker failed: %v", err)
+	}
+	planOD := readPlanFor(t, pool, onDemand.ID)
+	vOD := planOD.Streams[videoStream]
+	if !planOD.SeparateAudio || vOD.Hash != wantVideo.Hash() || !vOD.Spec.Prepared ||
+		vOD.Spec.Encoder != "" || vOD.Spec.EncodeEntrypoint != "" || vOD.Spec.EncodeRC != "" ||
+		vOD.Spec.GPUVPPScale || vOD.Spec.GPUToneMap {
+		t.Fatalf("on-demand prepared video should stay CPU %s, got separate=%v spec=%+v", wantVideo.Hash(), planOD.SeparateAudio, vOD.Spec)
+	}
+
+	// 2. Ready prepared separate video is reused directly on the same GPU node
+	//    without switching to GPU encoding.
+	segs := spec.EncodedLayout(length).Count()
+	if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $2, ready_at = now() WHERE spec_hash = $1`, wantVideo.Hash(), segs); err != nil {
+		t.Fatal(err)
+	}
+	reused, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err != nil {
+		t.Fatalf("reused prepared Play with GPU worker failed: %v", err)
+	}
+	planReuse := readPlanFor(t, pool, reused.ID)
+	vReuse := planReuse.Streams[videoStream]
+	if !planReuse.SeparateAudio || vReuse.Hash != wantVideo.Hash() || !vReuse.Spec.Prepared ||
+		vReuse.Spec.Encoder != "" || vReuse.Spec.GPUVPPScale || vReuse.Spec.GPUToneMap {
+		t.Fatalf("ready prepared video was not reused as CPU %s, got separate=%v spec=%+v", wantVideo.Hash(), planReuse.SeparateAudio, vReuse.Spec)
+	}
+
+	// 3. When no ready rendition exists and the GPU worker cannot hold the
+	//    prepared preset (4.0 < 4.5), Play falls back cleanly to live GPU with
+	//    separate audio intact, and if GPU is poisoned, to live CPU libx264 with
+	//    separate audio intact.
+	if _, err := pool.Exec(ctx, `DELETE FROM transcode_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, wantVideo.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET cores = 4, start_cores = 4 WHERE id = 'gpu-worker'`); err != nil {
+		t.Fatal(err)
+	}
+	liveGPU, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err != nil {
+		t.Fatalf("live GPU fallback Play failed: %v", err)
+	}
+	planGPU := readPlanFor(t, pool, liveGPU.ID)
+	vGPU := planGPU.Streams[videoStream]
+	if !planGPU.SeparateAudio || vGPU.Spec.Prepared || vGPU.Spec.Encoder != "h264_vaapi" || !vGPU.Spec.GPUVPPScale || !vGPU.Spec.GPUToneMap {
+		t.Fatalf("expected live GPU separate-audio fallback, got separate=%v spec=%+v", planGPU.SeparateAudio, vGPU.Spec)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'failed', fault = NULL, again = false,
+		error = 'tonemap_vaapi failed on source', ended_at = now() WHERE spec->>'Encoder' = 'h264_vaapi'`); err != nil {
+		t.Fatal(err)
+	}
+	liveCPU, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err != nil {
+		t.Fatalf("live CPU fallback Play failed: %v", err)
+	}
+	planCPU := readPlanFor(t, pool, liveCPU.ID)
+	vCPU := planCPU.Streams[videoStream]
+	if !planCPU.SeparateAudio || vCPU.Spec.Prepared || vCPU.Spec.Encoder != "" || vCPU.Spec.GPUVPPScale || vCPU.Spec.GPUToneMap {
+		t.Fatalf("expected live CPU separate-audio fallback, got separate=%v spec=%+v", planCPU.SeparateAudio, vCPU.Spec)
+	}
+}

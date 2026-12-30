@@ -635,6 +635,11 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 			capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate)
 			asked := *made
 			asked.Prepared = true
+			// Prepared renditions remain CPU-encoded so live GPU encoder selection
+			// always reuses the single prepared copy instead of duplicating across
+			// encoder families.
+			asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
+			asked.GPUVPPScale, asked.GPUToneMap = false, false
 			asked.AudioIndex = -1
 			asked.AudioBitrate = 0
 			asked.AudioCopy = ""

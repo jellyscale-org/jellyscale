@@ -668,6 +668,15 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 					(!adm.Joining && adm.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(c.separate.videoSpec, c.made))) {
 				return adm, nil
 			}
+			// On a live GPU conversion with a CPU fallback, let a remembered
+			// failure or final slow-worker refusal try CPU libx264 with
+			// separateAudio intact rather than retrying the failing GPU encoder
+			// as a combined stream.
+			if c.cpuFallback != nil &&
+				(adm.Reason == spec.RememberedFailure ||
+					(adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal)) {
+				return adm, nil
+			}
 			// Declaring separateAudio permits separate delivery without requiring it:
 			// when only the separate batch is refused (for example at the audio bound
 			// or on a tight worker), serve combined delivery instead.
