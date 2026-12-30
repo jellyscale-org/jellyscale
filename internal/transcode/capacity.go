@@ -647,6 +647,8 @@ type capJob struct {
 	Owner     string
 	Replaces  string
 	ViewerKey string
+	// OutputVersion is the output version stored on the transcode_jobs row.
+	OutputVersion int
 	// HashMismatch is true when spec decoded cleanly into playback.Spec but its
 	// recomputed Spec.Hash() differs from the stored spec_hash, so this worker
 	// must leave the row untouched for a build that understands it.
@@ -766,7 +768,8 @@ func readCapacity(ctx context.Context, q interface {
 			owner, COALESCE(replaces, ''),
 			COALESCE((SELECT v.user_id::text || ':' || v.device_id FROM transcode_viewers v WHERE v.play_session_id = transcode_jobs.owner ORDER BY v.last_seen_at DESC LIMIT 1), ''),
 			COALESCE((SELECT array_agg(DISTINCT w.play_session_id) FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
-				AND w.last_seen_at > now() - make_interval(secs => $5)), '{}')
+				AND w.last_seen_at > now() - make_interval(secs => $5)), '{}'),
+			output_version
 		FROM transcode_jobs WHERE output_version = $1
 			AND kind = ANY($10)
 			AND `+liveJobSQL("", "$2", "$7")+`
@@ -781,7 +784,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey, &job.Watchers); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey, &job.Watchers, &job.OutputVersion); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {

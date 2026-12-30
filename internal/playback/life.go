@@ -14,6 +14,7 @@ import (
 
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
+	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
 
@@ -47,7 +48,7 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 	var out reportOutcome
 	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var reportErr error
-		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, hlsRenditionID, joinCheck)
+		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, hlsRenditionID, joinCheck, 0)
 		return reportErr
 	})
 	if err != nil {
@@ -64,16 +65,25 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 			return service.Making.JoiningIn(ctx, service.Pool, hold.hash, hold.version)
 		})
 		decision := joinExpired
+		retiredVersion := 0
+		var workerVersions []int
 		if !end {
 			decision = joinSpared // The join resolved: give it one report to prove itself.
+		} else if workers, versionWorkers, liveVersions, ovErr := service.Making.LiveWorkerVersions(ctx, service.Pool, hold.version); ovErr == nil && workers > 0 && versionWorkers == 0 {
+			decision = joinOtherVersion
+			retiredVersion = hold.version
+			workerVersions = liveVersions
 		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 			var reportErr error
-			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, hlsRenditionID, decision)
+			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, hlsRenditionID, decision, retiredVersion)
 			return reportErr
 		})
 		if err != nil {
 			return ReportNotice{}, err
+		}
+		if out.otherVersion {
+			out.workerVersions = workerVersions
 		}
 	}
 	countReport(out)
@@ -82,12 +92,21 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 	}
 	service.emitBehind(out.behind)
 	if out.ended != nil {
-		service.emitFallBehind(out.notice)
-		why := fellBehindMachines
-		if out.notice != nil && out.notice.cause == "store" {
-			why = fellBehindStore
+		if out.otherVersion {
+			service.log().Warn("a conversion stopped: no worker of the job's output version is running",
+				"playback", playbackID, "spec", out.sample.hash,
+				"job_output_version", out.sample.version,
+				"replica_output_version", spec.OutputVersion,
+				"worker_output_versions", out.workerVersions)
+			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, jobOutputVersionMismatch)
+		} else {
+			service.emitFallBehind(out.notice)
+			why := fellBehindMachines
+			if out.notice != nil && out.notice.cause == "store" {
+				why = fellBehindStore
+			}
+			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why)
 		}
-		service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why)
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
 		service.stopWork(ctx, playbackID, out.profileID, deviceID)
@@ -103,6 +122,15 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 	return ReportNotice{EndsSoon: out.endsSoon, DeliveryRevision: out.deliveryRevision}, nil
 }
 
+func planAllowsStreamMove(raw []byte) bool {
+	var p Plan
+	if json.Unmarshal(raw, &p) != nil {
+		return false
+	}
+	return p.Delivery == "hls" && p.Escalation != nil &&
+		p.Escalation.Device.supportsStreamMove() && p.Escalation.RenditionID == nil
+}
+
 // reportOutcome is what one report found and wrote, after its transaction ends.
 // hold is the sample that fell behind on a first pass, which wrote nothing: the
 // end waits for joining capacity on the pool, and the verdict is written in a
@@ -115,6 +143,8 @@ type reportOutcome struct {
 	behind           *behindNotice
 	endsSoon         Refusal
 	deliveryRevision int
+	otherVersion     bool
+	workerVersions   []int
 	hold             *madeSample
 	sample           madeSample     // What the report judged of a re-encode, for the operator's figures.
 	forgiven         *time.Duration // The budget an incident had spent, when this report forgave it.
@@ -132,7 +162,7 @@ type reportOutcome struct {
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, hlsRenditionID string, decision joinDecision) (reportOutcome, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, hlsRenditionID string, decision joinDecision, retiredVersion int) (reportOutcome, error) {
 	var out reportOutcome
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
 		return out, err
@@ -239,11 +269,24 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			// The join resolved. The span is kept, so the next report shows
 			// whether the new capacity saved the film.
 			fellBehind = false
+		case fellBehind && decision == joinOtherVersion && sample.version == retiredVersion:
+			if planAllowsStreamMove(plan) {
+				// Leave unlocked streamMove playbacks alive so the next segment
+				// fetch escalates cleanly to a new rendition stream instead of
+				// ending with fell_behind_machine.
+				fellBehind = false
+				sample.write = false
+			} else {
+				out.otherVersion = true
+				sample.restart()
+			}
 		case fellBehind:
 			sample.restart() // The final made frontier goes on the ended row.
 		}
-		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
-		nearing = sample.warns(behindWarned != nil)
+		if !(decision == joinOtherVersion && sample.version == retiredVersion) {
+			out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
+			nearing = sample.warns(behindWarned != nil)
+		}
 		out.sample = sample
 
 		// A playback this report ends has nothing forgiven: its incident stays as it was.
@@ -313,7 +356,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		}
 	}
 	endedNow := wasLive && fellBehind && !live
-	if endedNow {
+	if endedNow && !out.otherVersion {
 		out.notice = service.recordFallBehind(ctx, tx, sample, spanBefore.madeAt)
 	}
 	if live {
