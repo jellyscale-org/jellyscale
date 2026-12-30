@@ -47,7 +47,16 @@ type Picture struct {
 	LengthMs          int64   `json:"lengthMs,omitempty"`
 	// StartMs is where the picture starts on the file's clock, when the probe
 	// said. It is stored beside the tracks, not in them.
-	StartMs     *int64       `json:"-"`
+	StartMs *int64 `json:"-"`
+	// RFrameRate is ffprobe's rational r_frame_rate (such as "24000/1001"),
+	// kept so transcode restarts avoid re-probing the source container.
+	RFrameRate string `json:"rFrameRate,omitempty"`
+	// StartTicks is the first video frame's presentation timestamp on the
+	// file's clock that a transcode from the start encodes, in 100 ns ticks:
+	// the first keyframe, or the first frame at or after 0 when that keyframe
+	// is negative. Nil when unknown (such as readings recorded before it was
+	// stored).
+	StartTicks  *int64       `json:"startTicks,omitempty"`
 	Transfer    string       `json:"transfer,omitempty"`
 	HDR10Plus   bool         `json:"hdr10Plus,omitempty"`
 	DolbyVision *DolbyVision `json:"dolbyVision,omitempty"`
@@ -89,6 +98,8 @@ func (p Picture) Stream() MediaStream {
 		Height:           p.Height,
 		BitDepth:         p.BitDepth,
 		AverageFrameRate: p.FrameRate,
+		RealFrameRate:    p.RFrameRate,
+		StartTicks:       p.StartTicks,
 		IsInterlaced:     p.Interlaced,
 		BitRate:          p.BitRate,
 		DurationTicks:    p.LengthMs * ticksPerMs,
@@ -532,6 +543,7 @@ func (t Track) Stream() MediaStream {
 		BitRate:              t.BitRate,
 		Width:                t.Width,
 		Height:               t.Height,
+		StartTicks:           t.StartTicks,
 		IsTextSubtitleStream: t.Text,
 		IsDefault:            t.Default,
 		IsForced:             t.Forced,
@@ -594,6 +606,10 @@ type Reading struct {
 	Picture     *Picture     `json:"picture,omitempty"`
 	Tracks      []Track      `json:"tracks"`
 	Attachments []Attachment `json:"attachments"`
+	// StartTicks is the container's format.start_time on the file's clock in
+	// 100 ns ticks (sub-millisecond precision, unlike readings.start_ms). Nil
+	// when unknown (such as readings recorded before it was stored).
+	StartTicks *int64 `json:"startTicks,omitempty"`
 }
 
 // MarshalJSON always writes tracks and attachments as JSON arrays, never null.
@@ -661,6 +677,8 @@ type MediaStream struct {
 	DurationTicks int64
 
 	AverageFrameRate float64
+	RealFrameRate    string
+	StartTicks       *int64
 
 	ColorTransfer  *string
 	VideoRange     string

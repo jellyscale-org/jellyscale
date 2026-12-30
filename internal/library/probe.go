@@ -44,6 +44,7 @@ type Probe struct {
 	PictureTrackID uint32
 	LengthMs       *int64
 	StartMs        *int64
+	StartTicks     *int64
 	Tracks         []media.Track
 	Attachments    []media.Attachment
 	// Chapters are never nil once probed: an empty list means the file has none.
@@ -182,6 +183,7 @@ type ffprobeOutput struct {
 		Duration     string            `json:"duration"`
 		StartTime    string            `json:"start_time"`
 		AvgFrame     string            `json:"avg_frame_rate"`
+		RFrameRate   string            `json:"r_frame_rate"`
 		SampleAspect string            `json:"sample_aspect_ratio"`
 		Tags         map[string]string `json:"tags"`
 		Disposition  struct {
@@ -266,6 +268,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 	if start, err := strconv.ParseFloat(parsed.Format.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
 		start = max(min(start, maxDuration), -maxDuration)
 		probe.StartMs = media.Ptr(int64(start * 1000))
+		probe.StartTicks = media.Ptr(int64(math.Round(start * ticksPerSecond)))
 	}
 	videoNumber := 0
 	for _, stream := range parsed.Streams {
@@ -348,6 +351,20 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			}
 			if fps := frameRate(stream.AvgFrame); fps > 0 {
 				picture.FrameRate = fps
+			}
+			if frameRate(stream.RFrameRate) > 0 {
+				picture.RFrameRate = stream.RFrameRate
+			}
+			if ticks, err := firstVideoStartTicks(ctx, input, videoOrdinal, reading); err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return Probe{}, ffprobeOutput{}, err
+				}
+				var limit *Limit
+				if errors.As(err, &limit) {
+					return Probe{}, ffprobeOutput{}, err
+				}
+			} else {
+				picture.StartTicks = ticks
 			}
 			// Square is what a reading without a ratio means, so only a picture
 			// whose pixels are not square says so.
@@ -440,6 +457,68 @@ func firstAudioPacketStartTicks(ctx context.Context, input string, streamIndex i
 	}
 	pts = max(min(pts, maxDuration), -maxDuration)
 	return media.Ptr(int64(math.Round(pts * 1e7))), nil
+}
+
+// firstVideoStartTicks probes the presentation timestamp (in 100 ns ticks) of
+// the first video frame a transcode from the start encodes: the first
+// keyframe, or the first frame at or after 0 when that keyframe is negative.
+func firstVideoStartTicks(ctx context.Context, input string, videoNumber int, reading *readingInput) (*int64, error) {
+	for _, packets := range []int{1, 1024} {
+		args := []string{"-v", "error", "-ignore_chapters", "1",
+			"-select_streams", "v:" + strconv.Itoa(videoNumber),
+			"-read_intervals", fmt.Sprintf("%%+#%d", packets),
+			"-show_entries", "packet=pts_time,flags",
+			"-of", "json", "--", input}
+		res, err := runProbe(ctx, args, reading)
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			Packets []struct {
+				PTS   string `json:"pts_time"`
+				Flags string `json:"flags"`
+			} `json:"packets"`
+		}
+		if err := json.Unmarshal(res.Stdout, &parsed); err != nil {
+			return nil, nil
+		}
+		for _, packet := range parsed.Packets {
+			pts, err := strconv.ParseFloat(packet.PTS, 64)
+			if err != nil || math.IsNaN(pts) || math.IsInf(pts, 0) || !strings.HasPrefix(packet.Flags, "K") {
+				continue
+			}
+			if pts < 0 {
+				return firstVideoFrameAtZero(ctx, input, videoNumber, reading)
+			}
+			pts = min(pts, maxDuration)
+			return media.Ptr(int64(math.Round(pts * ticksPerSecond))), nil
+		}
+	}
+	return nil, nil
+}
+
+func firstVideoFrameAtZero(ctx context.Context, input string, videoNumber int, reading *readingInput) (*int64, error) {
+	args := []string{"-v", "error", "-ignore_chapters", "1",
+		"-select_streams", "v:" + strconv.Itoa(videoNumber),
+		"-read_intervals", "0.000000%2.000000",
+		"-show_entries", "packet=pts_time",
+		"-of", "csv=p=0", "--", input}
+	res, err := runProbe(ctx, args, reading)
+	if err != nil {
+		return nil, err
+	}
+	first := math.Inf(1)
+	for _, line := range strings.Fields(string(res.Stdout)) {
+		pts, err := strconv.ParseFloat(strings.TrimRight(line, ","), 64)
+		if err == nil && !math.IsNaN(pts) && !math.IsInf(pts, 0) && pts >= -1e-6 {
+			first = min(first, pts)
+		}
+	}
+	if math.IsInf(first, 1) {
+		return nil, nil
+	}
+	first = min(first, maxDuration)
+	return media.Ptr(int64(math.Round(first * ticksPerSecond))), nil
 }
 
 // bitDepth reads the depth from ffprobe's pixel format name, "yuv420p10le"
