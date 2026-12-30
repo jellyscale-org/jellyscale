@@ -24,9 +24,10 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 		deploy := started(t, map[string][]byte{
 			"Amber Reef (2019).mp4": hdr4k(t, "pq", 9),
 		}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, sweepEvery: 500 * time.Millisecond}), preparing)
-		deploy.waitForPrepared(1)
+		// Each film prepares one separate video-only 1080p SDR rendition plus its default audio-only rendition.
+		deploy.waitForPrepared(2)
 		titleID := deploy.filmID("Amber Reef")
-		sdrDevice := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+		sdrDevice := separate(hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr")))
 
 		// Slow 0.59x CPU-only worker cannot run live 1080p or 720p, yet Play serves prepared 1080p SDR with zero jobs.
 		deploy.sql(`UPDATE transcode_nodes SET cores = 3.4, slots = 4, start_cores = 3.4,
@@ -34,8 +35,8 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			class_cores = '{"live-tonemap-4k": 3.4, "rehearsal": 0.59}'::jsonb WHERE roles = 'worker'`)
 		got := deploy.playedConverted(map[string]any{"titleId": titleID, "device": sdrDevice})
 		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)
-			AND (plan->'streams'->'p'->'spec'->>'Height')::int = 1080`, got.ID) != 1 {
+			AND `+preparedStreamSQL+`
+			AND COALESCE((plan->'streams'->'v'->'spec'->>'Height')::int, (plan->'streams'->'p'->'spec'->>'Height')::int) = 1080`, got.ID) != 1 {
 			t.Fatal("expected SDR-only Play to serve ready prepared 1080p SDR ahead of slow CPU worker")
 		}
 		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare`); n != 0 {
@@ -58,7 +59,7 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			FROM transcode_nodes, generate_series(1, 2) g WHERE roles = 'worker'`, spec.OutputVersion)
 		sat := deploy.playedConverted(map[string]any{"titleId": titleID, "device": sdrDevice})
 		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, sat.ID) != 1 {
+			AND `+preparedStreamSQL, sat.ID) != 1 {
 			t.Fatal("expected prepared 1080p SDR to play even while GPU worker is saturated")
 		}
 		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND spec_hash NOT LIKE 'sat-gpu-%'`); n != 0 {
