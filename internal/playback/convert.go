@@ -75,10 +75,16 @@ func codecRank(codec string) int {
 }
 
 // betterSound ranks a track above one already held: more channels first, then
-// the codec preference. Ties keep the earlier track, so the choice is stable.
+// immersive audio (Dolby Atmos / DTS:X), then the codec preference. Ties keep
+// the earlier track, so the choice is stable.
 func betterSound(candidate, held collection.Track) bool {
 	if candidate.Channels != held.Channels {
 		return candidate.Channels > held.Channels
+	}
+	candidateImmersive := isImmersiveAudio(candidate)
+	heldImmersive := isImmersiveAudio(held)
+	if candidateImmersive != heldImmersive {
+		return candidateImmersive
 	}
 	return codecRank(candidate.Codec) < codecRank(held.Codec)
 }
@@ -124,7 +130,7 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 		if device.silent(version.ID, each.ID) && (silentAt < 0 || betterSound(each, silent)) {
 			silent, silentAt = each, position
 		}
-		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) {
+		if device.cannot(version.ID, each.ID) || !device.canCopyAudioOverHLS(stream, each) {
 			continue
 		}
 		if index < 0 || betterSound(each, best) {
@@ -169,21 +175,37 @@ func soundSentOf(sound collection.Track, copied, encodeCodec string, encodeChann
 	return sent
 }
 
+func audioStream(found collection.Copy, track collection.Track, index int) (spec.Stream, bool) {
+	if stream, ok := copyTrack(found, track); ok {
+		return stream.Stream(), true
+	}
+	for _, each := range found.Reading.Tracks {
+		if each.Index == index && each.Kind == "audio" {
+			return each.Stream(), true
+		}
+	}
+	return spec.Stream{}, false
+}
+
 // soundToSend decides a conversion's sound. An explicit pick always wins. With
 // no pick, selectedAudio chooses the non-special original track when allowed
 // and known (picks.skipOriginal is false), else the file's default; a default
-// sound the device cannot play as-is is replaced by the best same-language
-// in-file track the device plays as-is with at least the channels conversion
-// would deliver. Nothing here changes a language without a pick. A playback
-// whose sound will be encoded anyway, as under a data cap, keeps that default
-// and does not substitute a track.
+// sound the device cannot copy over HLS is replaced by the best same-language
+// in-file track the device can copy over HLS with at least the channels
+// conversion would deliver. Nothing here changes a language without a pick. A
+// playback whose sound will be encoded anyway, as under a data cap, keeps that
+// default and does not substitute a track.
 func (device Device) soundToSend(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex, capWidth int) soundChoice {
 	sound, index, hasSound := selectedAudio(version, found, picks, defaultIndex)
 	if !hasSound {
 		return soundChoice{index: defaultIndex, encodeCodec: "aac", encodeChannels: convertedAudioChannels, encodeBitrate: convertedAudioBitrate}
 	}
+	canCopy := func(track collection.Track, streamIndex int) bool {
+		stream, ok := audioStream(found, track, streamIndex)
+		return ok && device.canCopyAudioOverHLS(stream, track)
+	}
 	silent := device.silent(version.ID, sound.ID)
-	if picks.audio.ID == "" && capWidth == 0 && (device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound)) {
+	if picks.audio.ID == "" && capWidth == 0 && (device.cannot(version.ID, sound.ID) || !canCopy(sound, index)) {
 		other, at, passedOver := device.copiedSound(version, found, sound)
 		silent = silent || passedOver
 		if at >= 0 {
@@ -192,7 +214,7 @@ func (device Device) soundToSend(version collection.Version, found collection.Co
 	}
 	encodeCodec, encodeChannels, encodeBitrate := device.convertedSound(sound)
 	return soundChoice{track: sound, index: index,
-		copied:      !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound),
+		copied:      !device.cannot(version.ID, sound.ID) && canCopy(sound, index),
 		encodeCodec: encodeCodec, encodeChannels: encodeChannels, encodeBitrate: encodeBitrate, silent: silent}
 }
 
@@ -358,6 +380,22 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 	return slices.ContainsFunc(audio, func(each AudioCapability) bool {
 		return each.Codec == track.Codec && track.Channels <= each.MaxChannels
 	})
+}
+
+// canCopyAudioOverHLS reports whether this device plays track over HLS and the
+// engine can copy stream into fMP4 under uncapped conversion limits.
+func (device Device) canCopyAudioOverHLS(stream spec.Stream, track collection.Track) bool {
+	if !device.playsOverHLS(track) {
+		return false
+	}
+	// Conversion's video and audio bitrates sum to Unlimited, so only the
+	// ceiling in copyAudio can bind here.
+	params := spec.Params{
+		AudioCodecs:      []string{track.Codec},
+		MaxAudioChannels: track.Channels,
+		VideoBitrate:     spec.Unlimited,
+	}
+	return spec.CanCopyAudio(stream, params)
 }
 
 // reserve asks Making to admit and transactionally reserve capacity for the

@@ -73,11 +73,11 @@ func soundFixture(tracks ...collection.Track) (collection.Version, collection.Co
 	}
 	for position, track := range tracks {
 		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
-			Index: position + 1, Kind: track.Kind, Codec: track.Codec, Channels: track.Channels,
+			Index: position + 1, Kind: track.Kind, Codec: track.Codec, Profile: track.Profile, Channels: track.Channels,
 			Language: track.Language, Default: track.Default,
 		})
 		source.Streams = append(source.Streams, spec.Stream{Index: position + 1, Type: "Audio", Codec: track.Codec,
-			Channels: track.Channels, BitRate: 384_000, IsDefault: track.Default})
+			Profile: track.Profile, Channels: track.Channels, BitRate: 384_000, IsDefault: track.Default})
 	}
 	return version, found, source
 }
@@ -445,5 +445,200 @@ func TestTrackDeliveryNamesTheChosenTrack(t *testing.T) {
 	}
 	if audio[1].Delivery != "in-stream" || audio[1].Reason != "" || audio[1].FileOrder != nil {
 		t.Errorf("the sent track is %+v, want the one in-stream entry", audio[1])
+	}
+}
+
+func androidTVDevice() Device {
+	return Device{
+		Delivery: []string{"file", "hls"},
+		File:     FileCapability{Containers: []string{"mkv"}, ChoosesAudio: true},
+		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 52, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
+		Audio: []AudioCapability{
+			{Codec: "truehd", MaxChannels: 8},
+			{Codec: "dts", MaxChannels: 8},
+			{Codec: "eac3", MaxChannels: 6},
+			{Codec: "ac3", MaxChannels: 6},
+			{Codec: "aac", MaxChannels: 2},
+		},
+		HLS: &HLSCapability{Audio: nil},
+	}
+}
+
+func TestCanCopyAudioOverHLS(t *testing.T) {
+	device := androidTVDevice()
+	for _, tc := range []struct {
+		name   string
+		device Device
+		track  collection.Track
+		stream spec.Stream
+		want   bool
+	}{
+		{
+			name:   "truehd declared with nil hls.audio is not copyable over HLS",
+			device: device,
+			track:  collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8},
+			stream: spec.Stream{Index: 1, Type: "Audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8, BitRate: 3_500_000},
+			want:   false,
+		},
+		{
+			name:   "dts declared with nil hls.audio is not copyable over HLS",
+			device: device,
+			track:  collection.Track{ID: "tl.1", Kind: "audio", Codec: "dts", Profile: "DTS-HD MA", Channels: 8},
+			stream: spec.Stream{Index: 2, Type: "Audio", Codec: "dts", Profile: "DTS-HD MA", Channels: 8, BitRate: 2_500_000},
+			want:   false,
+		},
+		{
+			name:   "eac3 atmos 5.1 is copyable over HLS",
+			device: device,
+			track:  collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6},
+			stream: spec.Stream{Index: 3, Type: "Audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6, BitRate: 768_000},
+			want:   true,
+		},
+		{
+			name:   "eac3 atmos 5.1 is rejected when hls.audio explicitly excludes it",
+			device: Device{Delivery: []string{"file", "hls"}, Audio: device.Audio, HLS: &HLSCapability{Audio: []AudioCapability{{"aac", 2}}}},
+			track:  collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6},
+			stream: spec.Stream{Index: 3, Type: "Audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6, BitRate: 768_000},
+			want:   false,
+		},
+		{
+			name:   "aac LC 2ch is copyable over HLS",
+			device: device,
+			track:  collection.Track{ID: "tl.3", Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2},
+			stream: spec.Stream{Index: 4, Type: "Audio", Codec: "aac", Profile: "LC", Channels: 2, BitRate: 192_000},
+			want:   true,
+		},
+		{
+			name:   "aac without profile is not copyable over HLS",
+			device: device,
+			track:  collection.Track{ID: "tl.4", Kind: "audio", Codec: "aac", Channels: 2},
+			stream: spec.Stream{Index: 5, Type: "Audio", Codec: "aac", Channels: 2, BitRate: 192_000},
+			want:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.device.canCopyAudioOverHLS(tc.stream, tc.track); got != tc.want {
+				t.Errorf("canCopyAudioOverHLS = %v, want %v", got, tc.want)
+			}
+			if got := canCopySeparateAudio(tc.device, tc.stream, tc.track, 0); got != tc.want {
+				t.Errorf("canCopySeparateAudio(maxBitrate=0) = %v, want %v", got, tc.want)
+			}
+			if got := canCopySeparateAudio(tc.device, tc.stream, tc.track, 8_000_000); got {
+				t.Errorf("canCopySeparateAudio(maxBitrate>0) = true, want false")
+			}
+		})
+	}
+}
+
+func TestAndroidTVHLSFallbackCopiesEAC3AtmosOverTrueHD(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8, Language: "eng", Default: true}
+	plain := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	atmos := collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, plain, atmos)
+	found.TrackList = "tl"
+	device := androidTVDevice()
+
+	t.Run("no pick copies E-AC-3 Atmos over TrueHD and plain E-AC-3", func(t *testing.T) {
+		choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
+		if choice.track.ID != atmos.ID || choice.index != 3 || !choice.copied {
+			t.Fatalf("soundToSend = %+v, want E-AC-3 Atmos track %s copied from stream 3", choice, atmos.ID)
+		}
+		converted, err := cutOf(t, source).conversion(device, version, found, choice, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if converted.made.AudioCopy != "eac3" || converted.made.AudioIndex != 3 || converted.soundID != atmos.ID || converted.sound.Sent != "as-it-is" {
+			t.Errorf("conversion = {audioCopy:%q audioIndex:%d soundID:%q sent:%+v}, want copied eac3 stream 3 (%s)",
+				converted.made.AudioCopy, converted.made.AudioIndex, converted.soundID, converted.sound, atmos.ID)
+		}
+	})
+
+	t.Run("language hint copies E-AC-3 Atmos over TrueHD and plain E-AC-3", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			tracks []collection.Track
+			wantID string
+		}{
+			{"plain before atmos", []collection.Track{def, plain, atmos}, atmos.ID},
+			{"atmos before plain", []collection.Track{def, atmos, plain}, atmos.ID},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				v, f, _ := soundFixture(tc.tracks...)
+				f.TrackList = "tl"
+				picked, ok := preferredConvertedAudio(device, v, f, "eng")
+				if !ok || picked.ID != tc.wantID {
+					t.Fatalf("preferredConvertedAudio = (%q, %v), want (%q, true)", picked.ID, ok, tc.wantID)
+				}
+			})
+		}
+	})
+
+	t.Run("explicit audioTrackId remains authoritative", func(t *testing.T) {
+		choice := device.soundToSend(version, found, trackPicks{audio: def, audioIndex: 1}, source.DefaultAudio(), 0)
+		if choice.track.ID != def.ID || choice.index != 1 || choice.copied || choice.encodeCodec != "eac3" || choice.encodeChannels != 6 {
+			t.Fatalf("explicit TrueHD pick = %+v, want TrueHD stream 1 encoded to eac3 6ch", choice)
+		}
+		converted, err := cutOf(t, source).conversion(device, version, found, choice, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if converted.made.AudioCopy != "" || converted.made.AudioEncode != "eac3" || converted.made.AudioEncodeChannels != 6 || converted.soundID != def.ID {
+			t.Errorf("explicit TrueHD conversion = {copy:%q encode:%q ch:%d soundID:%q}, want encoded eac3 6ch on %s",
+				converted.made.AudioCopy, converted.made.AudioEncode, converted.made.AudioEncodeChannels, converted.soundID, def.ID)
+		}
+
+		plainChoice := device.soundToSend(version, found, trackPicks{audio: plain, audioIndex: 2}, source.DefaultAudio(), 0)
+		if plainChoice.track.ID != plain.ID || plainChoice.index != 2 || !plainChoice.copied {
+			t.Fatalf("explicit plain E-AC-3 pick = %+v, want plain E-AC-3 stream 2 copied", plainChoice)
+		}
+	})
+
+	t.Run("no compatible fallback re-encodes TrueHD cleanly", func(t *testing.T) {
+		dts := collection.Track{ID: "tl.1", Kind: "audio", Codec: "dts", Profile: "DTS-HD MA", Channels: 8, Language: "eng"}
+		v, f, s := soundFixture(def, dts)
+		f.TrackList = "tl"
+		choice := device.soundToSend(v, f, trackPicks{}, s.DefaultAudio(), 0)
+		if choice.track.ID != def.ID || choice.index != 1 || choice.copied || choice.encodeCodec != "eac3" || choice.encodeChannels != 6 || choice.encodeBitrate != surroundBitrate {
+			t.Fatalf("soundToSend without copyable fallback = %+v, want TrueHD encoded to eac3 6ch at 640kbps", choice)
+		}
+		converted, err := cutOf(t, s).conversion(device, v, f, choice, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if converted.made.AudioCopy != "" || converted.made.AudioEncode != "eac3" || converted.made.AudioEncodeChannels != 6 || converted.sound.Sent != "converted" {
+			t.Errorf("conversion = {copy:%q encode:%q ch:%d sent:%+v}, want converted eac3 6ch",
+				converted.made.AudioCopy, converted.made.AudioEncode, converted.made.AudioEncodeChannels, converted.sound)
+		}
+	})
+}
+
+func TestBetterSoundPrefersImmersiveAudioAtSameChannels(t *testing.T) {
+	eac3Atmos := collection.Track{Kind: "audio", Codec: "eac3", Profile: "Dolby Digital Plus + Dolby Atmos", Channels: 6}
+	eac3AtmosLower := collection.Track{Kind: "audio", Codec: "eac3", Profile: "dolby digital plus + dolby atmos", Channels: 6}
+	eac3Plain := collection.Track{Kind: "audio", Codec: "eac3", Channels: 6}
+	ac3Plain := collection.Track{Kind: "audio", Codec: "ac3", Channels: 6}
+	ac3PlainWide := collection.Track{Kind: "audio", Codec: "ac3", Channels: 8}
+	dtsx := collection.Track{Kind: "audio", Codec: "ac3", Profile: "DTS-HD MA + DTS:X", Channels: 6}
+
+	if !betterSound(eac3Atmos, eac3Plain) {
+		t.Error("expected E-AC-3 Atmos 5.1 to beat plain E-AC-3 5.1")
+	}
+	if !betterSound(eac3AtmosLower, eac3Plain) {
+		t.Error("expected lowercase Dolby Atmos profile to beat plain E-AC-3 5.1")
+	}
+	if betterSound(eac3Plain, eac3Atmos) {
+		t.Error("expected plain E-AC-3 5.1 not to beat E-AC-3 Atmos 5.1")
+	}
+	if !betterSound(dtsx, eac3Plain) {
+		t.Error("expected immersive audio to beat codecRank at equal channels")
+	}
+	if !betterSound(ac3PlainWide, eac3Atmos) {
+		t.Error("expected more channels to beat immersive audio")
+	}
+	if !betterSound(eac3Plain, ac3Plain) {
+		t.Error("expected codecRank tie-breaker between non-immersive tracks")
+	}
+	if betterSound(eac3Atmos, eac3AtmosLower) || betterSound(eac3AtmosLower, eac3Atmos) {
+		t.Error("expected equal immersive tracks of same codec and channels to tie")
 	}
 }
