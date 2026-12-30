@@ -133,8 +133,10 @@ func TestPreparedFallbackOnlyOnFinalSlowWorkerRefusal(t *testing.T) {
 	}
 }
 
-// Sound facts describe the sound actually sent: a converted default the player cannot have, and fewer channels than
-// the film carried. A prepared rendition is not said to have unplayed sound merely for being converted.
+// Sound facts describe the sound actually sent: a converted default the player
+// cannot carry in HLS despite declaring it, and fewer channels than the film
+// carried. A prepared rendition is not said to have unplayed or stream-blocked
+// sound merely for being converted.
 func TestPreparedSoundFacts(t *testing.T) {
 	device := Device{Delivery: []string{"hls"},
 		HLS: &HLSCapability{Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}}}
@@ -143,11 +145,11 @@ func TestPreparedSoundFacts(t *testing.T) {
 	converted := SoundSent{Sent: "converted", Codec: "aac", Channels: 2}
 
 	live := soundWhy(nil, false, film, "", converted, 0, false, device, version)
-	if !contains(live, "sound-not-played") || !contains(live, "fewer-channels") {
-		t.Errorf("live sound facts = %v, want sound-not-played and fewer-channels", live)
+	if !contains(live, "stream-cannot-carry-sound") || !contains(live, "fewer-channels") || contains(live, "sound-not-played") {
+		t.Errorf("live sound facts = %v, want stream-cannot-carry-sound and fewer-channels without sound-not-played", live)
 	}
 	prepared := soundWhy(nil, false, film, "", converted, 0, true, device, version)
-	if !contains(prepared, "fewer-channels") || contains(prepared, "sound-not-played") {
+	if !contains(prepared, "fewer-channels") || contains(prepared, "sound-not-played") || contains(prepared, "stream-cannot-carry-sound") {
 		t.Errorf("prepared sound facts = %v, want only fewer-channels", prepared)
 	}
 }
