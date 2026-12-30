@@ -338,7 +338,9 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	var videoStart float64
 	if job.Spec.AudioOriginTicks != nil {
 		videoStart = float64(*job.Spec.AudioOriginTicks) / ticksPerSecond
-	} else if videoStart, _, err = filmStart(setupCtx, input, confined...); err != nil {
+	} else if videoStart, _, err = w.probeCache.start(probeKey{source: source.ID, etag: source.ETag, confined: true}, func() (float64, bool, error) {
+		return filmStart(setupCtx, input, confined...)
+	}); err != nil {
 		return err
 	}
 	scratch, err := w.workFolder()

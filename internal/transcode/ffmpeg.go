@@ -94,6 +94,10 @@ func audioEncodeArgs(found playback.Spec) []string {
 // the run opens early enough to read that packet (cueStart), and drops the
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
 func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode) (*exec.Cmd, error) {
+	return commandWithCache(ctx, input, spec, start, dir, ass, image, enc, decode, nil, probeKey{})
+}
+
+func commandWithCache(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode, cache *probeCache, pkey probeKey) (*exec.Cmd, error) {
 	if spec.HDRReencode() {
 		if spec.Subtitle != nil {
 			return nil, errors.New("burning subtitles into a 10-bit HDR re-encode is not supported")
@@ -129,7 +133,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	var base, frameDuration float64
 	if start > 0 || burn || external {
 		var err error
-		if base, frameDuration, err = sourceTiming(ctx, input, confined...); err != nil {
+		if base, frameDuration, err = cache.timing(pkey, func() (float64, float64, error) {
+			return sourceTiming(ctx, input, confined...)
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -142,7 +148,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	early := math.Inf(1)      // The start of the earliest cue still showing at the cut, when there is one
 	decodeFrom := math.Inf(1) // Where a TS must be opened to decode the restart's first frame
 	if start > 0 {
-		first, anyPacket, err := filmStart(ctx, input, confined...)
+		first, anyPacket, err := cache.start(pkey, func() (float64, bool, error) {
+			return filmStart(ctx, input, confined...)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +185,11 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 			// A run from the start puts its AAC packets on a grid that begins where the
 			// track does, which is not on a multiple of a frame for every file, so the
 			// restart is asked for where that grid has a packet and cuts on it.
-			if grid, err = audioGrid(ctx, input, spec, confined...); err != nil {
+			codec, channels, _ := audioEncode(spec)
+			gkey := audioGridKey{index: spec.AudioIndex, codec: codec, channels: channels, bitrate: spec.AudioBitrate}
+			if grid, err = cache.audioGrid(pkey, gkey, func() (int64, error) {
+				return audioGrid(ctx, input, spec, confined...)
+			}); err != nil {
 				return nil, err
 			}
 		}
