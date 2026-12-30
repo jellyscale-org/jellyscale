@@ -32,8 +32,12 @@ func (jobs *Jobs) OpenDerivedWebVTT(waiting, sending context.Context, titleID, c
 	}
 	key := subtitles.DerivedKey(source, index)
 	body, _, err := jobs.Segments.Open(sending, key, 0, "")
+	if err == nil {
+		CountSubtitleDelivery("derived", "prepared")
+		return body, nil
+	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return body, err
+		return nil, err
 	}
 	if reason, failed, err := failedForGood(waiting, jobs.Pool, key); err != nil || failed {
 		if err == nil {
@@ -41,8 +45,8 @@ func (jobs *Jobs) OpenDerivedWebVTT(waiting, sending context.Context, titleID, c
 		}
 		return nil, err
 	}
-	job := subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index}
-	if err := awaitSubtitleJob(waiting, jobs.Pool, jobs.Hub, job, true); err != nil {
+	job := subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index, Priority: SubtitlePriorityViewer, Location: source.StoreURI}
+	if err := awaitSubtitleJobWithCold(waiting, jobs.Pool, jobs.Hub, job, true, "derived"); err != nil {
 		return nil, err
 	}
 	body, _, err = jobs.Segments.Open(sending, key, 0, "")
