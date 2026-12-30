@@ -228,16 +228,20 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("householdGuard wording missing: %q", guard)
 	}
 
-	// 2. New profiles start limited by default.
+	// 2. Without a PIN enabled, new profiles start unrestricted; marking one
+	// limited keeps it limited without enabling a PIN.
 	created := tab.json(http.MethodPost, "/api/v1/profiles", map[string]any{"name": "Kids"})
 	if created.status != http.StatusCreated {
-		t.Fatalf("createProfile: %d %s", created.status, created.body)
+		t.Fatalf("createProfile without PIN: %d %s", created.status, created.body)
 	}
 	var kidsObj map[string]any
 	_ = json.Unmarshal(created.body, &kidsObj)
 	kidsID := kidsObj["id"].(string)
-	if kidsObj["limited"] != true || kidsObj["protected"] != false {
-		t.Fatalf("new profile must start limited: %s", created.body)
+	if kidsObj["limited"] != false || kidsObj["protected"] != false {
+		t.Fatalf("new profile without PIN must start unrestricted: %s", created.body)
+	}
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+kidsID+"/limits", map[string]any{"limited": true}); res.status != http.StatusOK {
+		t.Fatalf("mark kids limited: %d %s", res.status, res.body)
 	}
 	var parentID string
 	if err := env.pool.QueryRow(ctx, `SELECT id::text FROM profiles WHERE limited = false LIMIT 1`).Scan(&parentID); err != nil {
@@ -250,7 +254,7 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 
 	// Native phone cannot enable PIN (management period is browser-only).
 	wantRefusal(t, "native setProtectionPin", send(t, appClient, http.MethodPut, env.base+"/api/v1/protection/pin", bearer(phone), map[string]any{"pin": "4829"}),
-		http.StatusForbidden, "management-required", "sign-in")
+		http.StatusForbidden, "management-required", "sign-in-again")
 
 	// Invalid PIN formats refused.
 	if res := tab.json(http.MethodPut, "/api/v1/protection/pin", map[string]any{"pin": "12"}); res.status != http.StatusBadRequest || !strings.Contains(string(res.body), "pin-not-valid") {
@@ -260,7 +264,9 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("alpha PIN: %d %s", res.status, res.body)
 	}
 
-	// 4. Enable PIN from fresh web session.
+	// 4. Enable PIN from fresh web session. Because an eligible limited profile
+	// exists, the phone falls back to limited (never stranded on pinRequired)
+	// and its live playbacks end.
 	if res := tab.json(http.MethodPut, "/api/v1/protection/pin", map[string]any{"pin": "4829"}); res.status != http.StatusNoContent {
 		t.Fatalf("setProtectionPin: %d %s", res.status, res.body)
 	}
@@ -272,16 +278,29 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("stored pin_hash invalid: %q", storedHash)
 	}
 
-	// Phone already on unrestricted profile is forced to enter PIN and its playbacks end.
 	phoneProt := send(t, appClient, http.MethodGet, env.base+"/api/v1/protection", bearer(phone), nil).object(t)
-	if phoneProt["pinEnabled"] != true || phoneProt["pinRequired"] != true {
-		t.Fatalf("phone should be pinRequired after turning protection on: %v", phoneProt)
+	if phoneProt["pinEnabled"] != true || phoneProt["limited"] != true || phoneProt["pinRequired"] != false {
+		t.Fatalf("phone should fall back to limited profile on initial PIN enable: %v", phoneProt)
 	}
 	if got := env.takeEndedDevices(); len(got) != 1 || got[0] != phoneDeviceID+":access-changed" {
 		t.Fatalf("endedDevices = %v, want [%s:access-changed]", got, phoneDeviceID)
 	}
 
-	// Operator and protected signed-in-device endpoints refuse pin_required device.
+	// With PIN enabled, new profiles start limited.
+	pinKids := tab.json(http.MethodPost, "/api/v1/profiles", map[string]any{"name": "Little Ones"})
+	if pinKids.status != http.StatusCreated {
+		t.Fatalf("createProfile with PIN: %d %s", pinKids.status, pinKids.body)
+	}
+	var pinKidsObj map[string]any
+	_ = json.Unmarshal(pinKids.body, &pinKidsObj)
+	if pinKidsObj["limited"] != true || pinKidsObj["protected"] != false {
+		t.Fatalf("new profile with PIN enabled must start limited: %s", pinKids.body)
+	}
+
+	// Mark phone pin_required on the unrestricted profile to verify the
+	// signed-in-device router gate blocks protected endpoints while keeping
+	// safe session/profile endpoints open.
+	servertest.RunSQL(t, env.dbName, "UPDATE devices SET profile_id = '"+parentID+"', pin_required = true WHERE id = '"+phoneDeviceID+"'")
 	for _, blocked := range []struct {
 		method string
 		path   string
@@ -309,9 +328,13 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("listProfiles while pinRequired: %d %s", res.status, res.body)
 	}
 
-	// 5. Verify PIN unlocks the phone.
+	// 5. Verify PIN unlocks the phone (still on limited profile until switched).
 	if res := send(t, appClient, http.MethodPost, env.base+"/api/v1/protection/pin/verify", bearer(phone), map[string]any{"pin": "4829"}); res.status != http.StatusNoContent {
 		t.Fatalf("verifyProtectionPin: %d %s", res.status, res.body)
+	}
+	// Switching from parent to limited ends disallowed playbacks on phone.
+	if res := send(t, appClient, http.MethodPut, env.base+"/api/v1/profiles/selected", bearer(phone), map[string]any{"profileId": parentID, "pin": "4829"}); res.status != http.StatusNoContent {
+		t.Fatalf("selectProfile(parent): %d %s", res.status, res.body)
 	}
 	env.resetEndings()
 	if res := selectProfileAt(t, env.base, phone, kidsID); res.status != http.StatusNoContent {
@@ -327,11 +350,11 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("limited profile reported isOperator=true: %v", meLimited)
 	}
 	wantRefusal(t, "limited operator route", send(t, appClient, http.MethodGet, env.base+"/api/v1/titles/00000000-0000-0000-0000-000000000001/match", bearer(phone), nil),
-		http.StatusForbidden, "limited-profile", "enter-pin")
+		http.StatusForbidden, "limited-profile", "switch-profile")
 	wantRefusal(t, "limited createProfile", send(t, appClient, http.MethodPost, env.base+"/api/v1/profiles", bearer(phone), map[string]any{"name": "Sneaky"}),
-		http.StatusForbidden, "limited-profile", "enter-pin")
+		http.StatusForbidden, "limited-profile", "switch-profile")
 	wantRefusal(t, "limited listDevices", send(t, appClient, http.MethodGet, env.base+"/api/v1/devices", bearer(phone), nil),
-		http.StatusForbidden, "limited-profile", "enter-pin")
+		http.StatusForbidden, "limited-profile", "switch-profile")
 
 	// 7. New sign-in with PIN enabled lands on limited profile, never protected.
 	newPhone := env.signInNative("parent-sub", "Parent", "apple-mobile")
@@ -393,7 +416,7 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	tv1 := newTV(t, env.base)
 	tv1.start("Family TV")
 	wantRefusal(t, "limited profile approving TV", send(t, appClient, http.MethodPost, env.base+"/api/v1/tv-approvals/"+tv1.code, bearer(newPhone), map[string]any{}),
-		http.StatusForbidden, "limited-profile", "enter-pin")
+		http.StatusForbidden, "limited-profile", "switch-profile")
 	if res := send(t, appClient, http.MethodPut, env.base+"/api/v1/profiles/selected", bearer(phone), map[string]any{"profileId": parentID, "pin": "4829"}); res.status != http.StatusNoContent {
 		t.Fatalf("unlock phone back to parent: %d %s", res.status, res.body)
 	}
@@ -473,11 +496,19 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	if res := send(t, appClient, http.MethodPost, env.base+"/api/v1/protection/pin/verify", bearer(phone), map[string]any{"pin": "9137"}); res.status != http.StatusNoContent {
 		t.Fatalf("verify rotated PIN: %d %s", res.status, res.body)
 	}
-	// Tightening a profile to limited ends its live playbacks.
+	// Tightening an unrestricted profile to limited ends its live playbacks,
+	// whereas repeating limited=true or saving an already-limited profile does not.
 	createdThird := tab.json(http.MethodPost, "/api/v1/profiles", map[string]any{"name": "Third Parent"})
 	var thirdObj map[string]any
 	_ = json.Unmarshal(createdThird.body, &thirdObj)
 	thirdParent := thirdObj["id"].(string)
+	env.resetEndings()
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+thirdParent+"/limits", map[string]any{"limited": true}); res.status != http.StatusOK {
+		t.Fatalf("save already-limited profile: %d %s", res.status, res.body)
+	}
+	if got := env.takeEndedProfiles(); len(got) != 0 {
+		t.Fatalf("saving already-limited profile ended playbacks: %v", got)
+	}
 	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+thirdParent+"/limits", map[string]any{"limited": false}); res.status != http.StatusOK {
 		t.Fatalf("promote third parent: %d %s", res.status, res.body)
 	}
@@ -487,6 +518,12 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	}
 	if got := env.takeEndedProfiles(); len(got) != 1 || got[0] != thirdParent+":access-changed" {
 		t.Fatalf("endedProfiles = %v, want [%s:access-changed]", got, thirdParent)
+	}
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+thirdParent+"/limits", map[string]any{"limited": true}); res.status != http.StatusOK {
+		t.Fatalf("repeat limited=true: %d %s", res.status, res.body)
+	}
+	if got := env.takeEndedProfiles(); len(got) != 0 {
+		t.Fatalf("repeating limited=true ended playbacks: %v", got)
 	}
 
 	// 13. Profile switch ends browser management period.
@@ -515,5 +552,97 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	}
 	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+parentID+"/limits", map[string]any{"limited": true}); res.status != http.StatusForbidden || !strings.Contains(string(res.body), "not-allowed") {
 		t.Fatalf("limiting last unrestricted profile without PIN: %d %s, want 403 not-allowed", res.status, res.body)
+	}
+}
+
+func TestInitialPinEnableWithoutLimitedProfileMarksDevicesPinRequired(t *testing.T) {
+	env := newProtectionEnv(t)
+	tab := env.signInWeb("parent-sub")
+	phone := env.signInNative("parent-sub", "Parent", "android-mobile")
+	phoneDeviceID := env.deviceID(phone)
+
+	if res := tab.json(http.MethodPut, "/api/v1/protection/pin", map[string]any{"pin": "4829"}); res.status != http.StatusNoContent {
+		t.Fatalf("setProtectionPin: %d %s", res.status, res.body)
+	}
+	phoneProt := send(t, appClient, http.MethodGet, env.base+"/api/v1/protection", bearer(phone), nil).object(t)
+	if phoneProt["pinEnabled"] != true || phoneProt["pinRequired"] != true || phoneProt["limited"] != false {
+		t.Fatalf("phone without eligible limited profile should be pinRequired: %v", phoneProt)
+	}
+	if got := env.takeEndedDevices(); len(got) != 1 || got[0] != phoneDeviceID+":access-changed" {
+		t.Fatalf("endedDevices = %v, want [%s:access-changed]", got, phoneDeviceID)
+	}
+}
+
+func TestNonSharedActivitySkippedAndPassivePollingDoesNotPostponeIdle(t *testing.T) {
+	env := newProtectionEnv(t)
+	ctx := context.Background()
+	tab := env.signInWeb("parent-sub")
+	kids := tab.json(http.MethodPost, "/api/v1/profiles", map[string]any{"name": "Kids"})
+	var kidsObj map[string]any
+	_ = json.Unmarshal(kids.body, &kidsObj)
+	kidsID := kidsObj["id"].(string)
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+kidsID+"/limits", map[string]any{"limited": true}); res.status != http.StatusOK {
+		t.Fatalf("mark kids limited: %d %s", res.status, res.body)
+	}
+	if res := tab.json(http.MethodPut, "/api/v1/protection/pin", map[string]any{"pin": "4829"}); res.status != http.StatusNoContent {
+		t.Fatalf("setProtectionPin: %d %s", res.status, res.body)
+	}
+
+	phone := env.signInNative("parent-sub", "Parent", "android-mobile")
+	phoneID := env.deviceID(phone)
+	var parentID string
+	if err := env.pool.QueryRow(ctx, `SELECT id::text FROM profiles WHERE limited = false LIMIT 1`).Scan(&parentID); err != nil {
+		t.Fatal(err)
+	}
+	if res := send(t, appClient, http.MethodPut, env.base+"/api/v1/profiles/selected", bearer(phone), map[string]any{"profileId": parentID, "pin": "4829"}); res.status != http.StatusNoContent {
+		t.Fatalf("select parent: %d %s", res.status, res.body)
+	}
+
+	// Non-shared device with stale last_active_at performs no activity write on active requests.
+	stale := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	if _, err := env.pool.Exec(ctx, `UPDATE devices SET last_active_at = $2 WHERE id = $1::uuid`, phoneID, stale); err != nil {
+		t.Fatal(err)
+	}
+	if res := send(t, appClient, http.MethodGet, env.base+"/api/v1/films", bearer(phone), nil); res.status != http.StatusOK {
+		t.Fatalf("listFilms non-shared: %d %s", res.status, res.body)
+	}
+	var afterNonShared time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT last_active_at FROM devices WHERE id = $1::uuid`, phoneID).Scan(&afterNonShared); err != nil {
+		t.Fatal(err)
+	}
+	if !afterNonShared.Equal(stale) {
+		t.Fatalf("non-shared device updated last_active_at from %v to %v", stale, afterNonShared)
+	}
+
+	// Shared device: passive polling endpoints must not advance last_active_at.
+	if res := tab.json(http.MethodPut, "/api/v1/devices/"+phoneID+"/shared", map[string]any{"shared": true}); res.status != http.StatusOK {
+		t.Fatalf("mark shared: %d %s", res.status, res.body)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE devices SET last_active_at = $2 WHERE id = $1::uuid`, phoneID, stale); err != nil {
+		t.Fatal(err)
+	}
+	for _, passive := range []string{"/api/v1/me", "/api/v1/protection", "/api/v1/profiles", "/api/v1/devices"} {
+		if res := send(t, appClient, http.MethodGet, env.base+passive, bearer(phone), nil); res.status != http.StatusOK {
+			t.Fatalf("passive %s: %d %s", passive, res.status, res.body)
+		}
+	}
+	var afterPassive time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT last_active_at FROM devices WHERE id = $1::uuid`, phoneID).Scan(&afterPassive); err != nil {
+		t.Fatal(err)
+	}
+	if !afterPassive.Equal(stale) {
+		t.Fatalf("passive polling advanced last_active_at from %v to %v", stale, afterPassive)
+	}
+
+	// Active request on shared stale device advances last_active_at.
+	if res := send(t, appClient, http.MethodGet, env.base+"/api/v1/films", bearer(phone), nil); res.status != http.StatusOK {
+		t.Fatalf("listFilms shared: %d %s", res.status, res.body)
+	}
+	var afterActive time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT last_active_at FROM devices WHERE id = $1::uuid`, phoneID).Scan(&afterActive); err != nil {
+		t.Fatal(err)
+	}
+	if !afterActive.After(stale) {
+		t.Fatalf("active request on shared device did not advance last_active_at (still %v)", afterActive)
 	}
 }

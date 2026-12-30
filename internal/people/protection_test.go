@@ -84,3 +84,24 @@ func TestPinLockoutDelayIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestShouldRecordActivityShortCircuitsInMemory(t *testing.T) {
+	stale := time.Now().Add(-2 * time.Minute)
+	fresh := time.Now().Add(-10 * time.Second)
+	for _, tc := range []struct {
+		name   string
+		viewer Viewer
+		want   bool
+	}{
+		{"non-shared device", Viewer{Shared: false, PinEnabled: true, LastActiveAt: stale}, false},
+		{"no PIN enabled", Viewer{Shared: true, PinEnabled: false, LastActiveAt: stale}, false},
+		{"limited profile", Viewer{Shared: true, PinEnabled: true, Limited: true, LastActiveAt: stale}, false},
+		{"pin required", Viewer{Shared: true, PinEnabled: true, PinRequired: true, LastActiveAt: stale}, false},
+		{"recently active shared device", Viewer{Shared: true, PinEnabled: true, LastActiveAt: fresh}, false},
+		{"stale shared protected device", Viewer{Shared: true, PinEnabled: true, LastActiveAt: stale}, true},
+	} {
+		if got := ShouldRecordActivity(tc.viewer); got != tc.want {
+			t.Errorf("%s: ShouldRecordActivity = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

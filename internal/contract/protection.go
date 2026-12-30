@@ -33,10 +33,10 @@ func (server *Server) recordUserActivity(operationID string, request *http.Reque
 		return
 	}
 	switch operationID {
-	case "reportPlayback", "getPlaybackDelivery", "getProtection":
+	case "me", "getProtection", "listProfiles", "listDevices", "reportPlayback", "getPlaybackDelivery":
 		return
 	}
-	server.deps.People.RecordActivity(viewerOf(request).DeviceID)
+	server.deps.People.RecordActivity(viewerOf(request))
 }
 
 func (server *Server) getProtection(writer http.ResponseWriter, request *http.Request, _ map[string]string) {

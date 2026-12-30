@@ -23,8 +23,8 @@
     "pin-invalid": { "status": 403, "action": "enter-pin", "owner": "People", "meaning": "The household PIN did not match. Repeated wrong attempts are rate-limited with a bounded delay up to 5 minutes; a fresh Web OIDC sign-in resets the delay immediately.", "example": { "service": "jellyscale", "reason": "pin-invalid", "action": "enter-pin" } },
     "pin-not-valid": { "status": 400, "action": "update-app", "owner": "People", "meaning": "The household PIN must be 4 to 8 ASCII digits (0-9).", "example": { "service": "jellyscale", "reason": "pin-not-valid", "action": "update-app" } },
     "pin-rate-limited": { "status": 429, "action": "retry", "owner": "People", "meaning": "Too many wrong household PIN attempts. Wait the time given in Retry-After (capped at 5 minutes), or complete a fresh Web OIDC sign-in to reset the delay immediately.", "example": { "service": "jellyscale", "reason": "pin-rate-limited", "action": "retry" } },
-    "management-required": { "status": 403, "action": "sign-in", "owner": "People", "meaning": "This management action requires a fresh Web OIDC provider sign-in, opening a 15-minute management period in that browser session only. It ends on timeout, profile switch, or sign-out.", "example": { "service": "jellyscale", "reason": "management-required", "action": "sign-in" } },
-    "limited-profile": { "status": 403, "action": "enter-pin", "owner": "People", "meaning": "A limited profile never carries operator or account-holder management powers.", "example": { "service": "jellyscale", "reason": "limited-profile", "action": "enter-pin" } }
+    "management-required": { "status": 403, "action": "sign-in-again", "owner": "People", "meaning": "This management action requires a fresh Web OIDC provider sign-in, opening a 15-minute management period in that browser session only. It ends on timeout, profile switch, or sign-out.", "example": { "service": "jellyscale", "reason": "management-required", "action": "sign-in-again" } },
+    "limited-profile": { "status": 403, "action": "switch-profile", "owner": "People", "meaning": "A limited profile never carries operator or account-holder management powers. Switch to an unrestricted profile to perform this action.", "example": { "service": "jellyscale", "reason": "limited-profile", "action": "switch-profile" } }
   },
   "paths": {
     "/api/{version}/sign-in": {
@@ -453,7 +453,7 @@
         "x-refusals": ["invalid-request", "name-not-valid", "name-taken", "too-many-people", "limited-profile", "pin-required", "management-required", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
         "responses": {
           "201": {
-            "description": "The person added (limited by default), with the name as kept and current false: this device keeps the profile it was signed in as.",
+            "description": "The person added (limited when household PIN protection is enabled, unrestricted otherwise), with the name as kept and current false: this device keeps the profile it was signed in as.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" }, "example": { "id": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58", "name": "Kids", "current": false, "limited": true, "protected": false, "pinRequired": false } } }
           },
           "400": {
@@ -1001,7 +1001,7 @@
         "operationId": "setProtectionPin",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Enables or replaces the account's optional household PIN guard (4 to 8 ASCII digits). The PIN is a household guard, not authentication; external OIDC sign-in remains authentication. Requires a non-limited, unlocked browser session with an active 15-minute fresh OIDC management period. Turning protection on marks every other device on an unrestricted profile as pinRequired and ends its live playbacks with access-changed. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Enables or replaces the account's optional household PIN guard (4 to 8 ASCII digits). The PIN is a household guard, not authentication; external OIDC sign-in remains authentication. Requires a non-limited, unlocked browser session with an active 15-minute fresh OIDC management period. On initial enablement, other devices on unrestricted profiles fall back to the earliest eligible limited profile when one exists (keeping older clients without PIN UI usable) or are marked pinRequired if none exists, ending their live playbacks with access-changed. On PIN rotation, other devices on unrestricted profiles are marked pinRequired and their live playbacks end with access-changed. Pending TV approval verification is cleared in both cases. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
         "requestBody": {
           "required": true,

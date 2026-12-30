@@ -31,16 +31,18 @@ func profileName(value string) (string, bool) {
 }
 
 // CreateProfile adds a person to the viewer's account. New profiles start
-// limited. The viewer's device stays on the profile it is signed in as:
+// limited when household PIN protection is enabled, and unrestricted when no
+// PIN is set. The viewer's device stays on the profile it is signed in as:
 // choosing the new one is SelectProfile's step.
 func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name string) (Profile, error) {
 	name, ok := profileName(name)
 	if !ok {
 		return Profile{}, NameNotValid
 	}
-	added := Profile{Name: name, Limited: true}
+	added := Profile{Name: name}
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := service.requireManagement(ctx, tx, viewer, false); err != nil {
+		pinEnabled, err := service.requireManagement(ctx, tx, viewer, false)
+		if err != nil {
 			return err
 		}
 		profiles, _, err := lockedProfiles(ctx, tx, viewer)
@@ -59,8 +61,9 @@ func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name s
 		if nameTaken(profiles, "", name) {
 			return NameTaken
 		}
-		return tx.QueryRow(ctx, `INSERT INTO profiles (account_id, name, limited) VALUES ($1::uuid, $2, true) RETURNING id::text`,
-			viewer.AccountID, name).Scan(&added.ID)
+		added.Limited = pinEnabled
+		return tx.QueryRow(ctx, `INSERT INTO profiles (account_id, name, limited) VALUES ($1::uuid, $2, $3) RETURNING id::text`,
+			viewer.AccountID, name, pinEnabled).Scan(&added.ID)
 	})
 	if err != nil {
 		return Profile{}, err

@@ -275,17 +275,28 @@ func (service *Service) requireManagement(ctx context.Context, tx pgx.Tx, viewer
 	return pinEnabled, nil
 }
 
+// ShouldRecordActivity reports whether recording user activity for viewer
+// requires a database write. Non-shared, non-PIN, limited, pinRequired, or
+// recently active devices short-circuit in memory with no database round-trip.
+func ShouldRecordActivity(viewer Viewer) bool {
+	if !viewer.Shared || !viewer.PinEnabled || viewer.Limited || viewer.PinRequired {
+		return false
+	}
+	return viewer.LastActiveAt.IsZero() || time.Since(viewer.LastActiveAt) >= activityWriteInterval
+}
+
 // RecordActivity records non-passive user activity on a shared device so the
-// idle fallback clock advances. Passive playback reports must not call this.
-func (service *Service) RecordActivity(deviceID string) {
-	if service.pool == nil || !idShape.MatchString(deviceID) {
+// idle fallback clock advances. Passive polling and playback reports must not
+// call this.
+func (service *Service) RecordActivity(viewer Viewer) {
+	if service.pool == nil || !ShouldRecordActivity(viewer) || !idShape.MatchString(viewer.DeviceID) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), lastUsedWriteWait)
 	defer cancel()
 	_, err := service.pool.Exec(ctx, `UPDATE devices SET last_active_at = now()
 		WHERE id = $1::uuid AND shared AND last_active_at < now() - $2::interval`,
-		deviceID, activityWriteInterval)
+		viewer.DeviceID, activityWriteInterval)
 	if err != nil {
 		service.log().Error("Failed " + db.Cause(err, "the activity write") + " in RecordActivity")
 	}
@@ -437,7 +448,8 @@ func (service *Service) SetProtectionPin(ctx context.Context, viewer Viewer, pin
 	}
 	var lockedDevices []string
 	err = inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := service.requireManagement(ctx, tx, viewer, true); err != nil {
+		wasEnabled, err := service.requireManagement(ctx, tx, viewer, true)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE accounts
@@ -445,23 +457,69 @@ func (service *Service) SetProtectionPin(ctx context.Context, viewer Viewer, pin
 			WHERE id = $1::uuid`, viewer.AccountID, hash); err != nil {
 			return err
 		}
-		// Force every other device currently on an unrestricted profile to enter
-		// the new PIN (both when enabling protection and on PIN rotation), clear
-		// their management windows, and clear pending TV approval verification.
-		rows, err := tx.Query(ctx, `UPDATE devices SET pin_required = true, management_until = NULL
-			FROM accounts, profiles
-			WHERE devices.account_id = $1::uuid
-				AND accounts.id = devices.account_id
-				AND devices.id <> $2::uuid
-				AND profiles.id = (`+actingProfileSQL+`)
-				AND NOT profiles.limited
-			RETURNING devices.id::text`, viewer.AccountID, viewer.DeviceID)
-		if err != nil {
-			return err
-		}
-		lockedDevices, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
+		// On initial enablement, move other devices on unrestricted profiles to
+		// the earliest eligible limited profile when one exists so older clients
+		// without PIN UI are not stranded; if none exists, mark them pin_required.
+		// On PIN rotation, unlocked devices already used a PIN-capable flow so
+		// mark them pin_required. In both cases, clear management windows, clear
+		// pending TV approval verification, and end affected live playbacks.
+		if !wasEnabled {
+			var fallbackID string
+			err = tx.QueryRow(ctx, `SELECT id::text FROM profiles
+				WHERE account_id = $1::uuid AND hidden_at IS NULL AND limited
+				ORDER BY created_at, id LIMIT 1`, viewer.AccountID).Scan(&fallbackID)
+			if err == nil {
+				rows, err := tx.Query(ctx, `UPDATE devices
+					SET profile_id = $3::uuid, pin_required = false, management_until = NULL, last_active_at = now()
+					FROM accounts, profiles
+					WHERE devices.account_id = $1::uuid
+						AND accounts.id = devices.account_id
+						AND devices.id <> $2::uuid
+						AND profiles.id = (`+actingProfileSQL+`)
+						AND NOT profiles.limited
+					RETURNING devices.id::text`, viewer.AccountID, viewer.DeviceID, fallbackID)
+				if err != nil {
+					return err
+				}
+				lockedDevices, err = pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					return err
+				}
+			} else if errors.Is(err, pgx.ErrNoRows) {
+				rows, err := tx.Query(ctx, `UPDATE devices SET pin_required = true, management_until = NULL
+					FROM accounts, profiles
+					WHERE devices.account_id = $1::uuid
+						AND accounts.id = devices.account_id
+						AND devices.id <> $2::uuid
+						AND profiles.id = (`+actingProfileSQL+`)
+						AND NOT profiles.limited
+					RETURNING devices.id::text`, viewer.AccountID, viewer.DeviceID)
+				if err != nil {
+					return err
+				}
+				lockedDevices, err = pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					return err
+				}
+			} else {
+				return err
+			}
+		} else {
+			rows, err := tx.Query(ctx, `UPDATE devices SET pin_required = true, management_until = NULL
+				FROM accounts, profiles
+				WHERE devices.account_id = $1::uuid
+					AND accounts.id = devices.account_id
+					AND devices.id <> $2::uuid
+					AND profiles.id = (`+actingProfileSQL+`)
+					AND NOT profiles.limited
+				RETURNING devices.id::text`, viewer.AccountID, viewer.DeviceID)
+			if err != nil {
+				return err
+			}
+			lockedDevices, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tv_sign_ins SET approved_pin_verified = false
 			WHERE approved_account = $1::uuid`, viewer.AccountID); err != nil {
@@ -681,7 +739,7 @@ func (service *Service) SetProfileLimits(ctx context.Context, viewer Viewer, pro
 		return Profile{}, NotAllowed
 	}
 	var updated Profile
-	var pinEnabled bool
+	var pinEnabled, becameLimited bool
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		pinEnabled, err = service.requireManagement(ctx, tx, viewer, false)
@@ -703,7 +761,8 @@ func (service *Service) SetProfileLimits(ctx context.Context, viewer Viewer, pro
 		if target == nil {
 			return NotAllowed
 		}
-		if limited && !target.Limited {
+		becameLimited = limited && !target.Limited
+		if becameLimited {
 			unrestricted := 0
 			for _, p := range people {
 				if !p.Limited {
@@ -717,7 +776,7 @@ func (service *Service) SetProfileLimits(ctx context.Context, viewer Viewer, pro
 		if _, err := tx.Exec(ctx, `UPDATE profiles SET limited = $2 WHERE id = $1::uuid`, target.ID, limited); err != nil {
 			return err
 		}
-		if limited {
+		if becameLimited {
 			if _, err := tx.Exec(ctx, `UPDATE devices SET management_until = NULL WHERE account_id = $1::uuid AND profile_id = $2::uuid`,
 				viewer.AccountID, target.ID); err != nil {
 				return err
@@ -737,7 +796,7 @@ func (service *Service) SetProfileLimits(ctx context.Context, viewer Viewer, pro
 	if err != nil {
 		return Profile{}, err
 	}
-	if limited {
+	if becameLimited {
 		service.endProfilePlaybacks(ctx, updated.ID, accessChangedReason)
 	}
 	return updated, nil

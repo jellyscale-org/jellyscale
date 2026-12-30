@@ -29,11 +29,11 @@ Generated documentation of the published contract: every reason, action and oper
 | invalid-range | 416 | update-app | The range asked for is not in the file. Content-Range gives the file's size. |
 | invalid-request | 400 | update-app | The app sent a value this server won't accept as sent. |
 | last-person | 409 | reload | This is the last person the account lists, and an account always keeps one. Nobody is removed. Add another person first, or keep this one. Here reload means reading listProfiles again before acting on a person. |
-| limited-profile | 403 | enter-pin | A limited profile never carries operator or account-holder management powers. |
+| limited-profile | 403 | switch-profile | A limited profile never carries operator or account-holder management powers. Switch to an unrestricted profile to perform this action. |
 | list-changed | 400 | reload | The list's order changed since this cursor was given. Read the list again from its start. |
 | machines-busy | 503 | retry | Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting. |
 | machines-too-slow | 422 | choose-another | No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one. |
-| management-required | 403 | sign-in | This management action requires a fresh Web OIDC provider sign-in, opening a 15-minute management period in that browser session only. It ends on timeout, profile switch, or sign-out. |
+| management-required | 403 | sign-in-again | This management action requires a fresh Web OIDC provider sign-in, opening a 15-minute management period in that browser session only. It ends on timeout, profile switch, or sign-out. |
 | match-changed | 409 | reload | The title's match state or local clues changed since the match version was read. Read getTitleMatch again before applying or resetting a match. |
 | match-not-found | 404 | reload | The metadata provider does not know the requested record id. Existing details and playback are unaffected. |
 | metadata-provider-not-configured | 503 | ask-operator | No metadata provider key is configured on this server. Match suggestions are unavailable until the operator sets one. |
@@ -89,6 +89,8 @@ Generated documentation of the published contract: every reason, action and oper
 | reload-playlist | The active stream moved to a new rendition. Reload main.m3u8 and resume from the current position. |
 | retry | The same request may succeed later. Also what an app does for any action it doesn't know. |
 | sign-in | Start sign-in. |
+| sign-in-again | Complete a fresh Web OIDC provider sign-in to open a management period before trying again. |
+| switch-profile | Switch to an unrestricted profile before performing this action. |
 | update-app | Update the app. This server won't accept the request as sent. |
 
 ## Operations
