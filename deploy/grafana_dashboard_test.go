@@ -19,6 +19,8 @@ import (
 // must not already appear in the dashboard.
 var omittedDashboardMetrics = map[string]string{
 	"jellyscale_text_derivation_film_bytes_total": "low-level PGS OCR byte volume; outcomes are shown via jellyscale_text_derivations_total",
+	"jellyscale_subtitle_delivery_total":          "first-play subtitle readiness counter exported for Prometheus queries",
+	"jellyscale_proactive_subtitle_jobs_total":    "proactive subtitle preparation outcome counter exported for Prometheus queries",
 	"jellyscale_playback_trace_records_total":     "internal failure-trace writer queue counter; operators inspect traces via logs and Postgres",
 	"jellyscale_playback_trace_recoveries_total":  "internal failure-trace writer recovery counter paired with jellyscale_playback_trace_records_total",
 	"jellyscale_remote_watch_state":               "emitted by standalone jellyscale watch --metrics-listen, not the server pods",

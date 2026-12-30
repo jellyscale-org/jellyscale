@@ -68,6 +68,12 @@ var (
 	earlyStarts = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_early_starts_total",
 		Help: "Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer."})
+	subtitleDelivery = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_subtitle_delivery_total",
+		Help: "Subtitle delivery lookups by kind (webvtt, derived, or bitmap) and readiness (prepared from stored assets without rereading the source file, or cold requiring extraction)."}, []string{"kind", "readiness"})
+	proactiveSubtitleJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_proactive_subtitle_jobs_total",
+		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, or images) and result (completed, failed, or yielded)."}, []string{"kind", "result"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -104,7 +110,14 @@ var (
 
 // Collectors are the shared event metrics registered on every role.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts, subtitleDelivery, proactiveSubtitleJobs}
+}
+
+// CountSubtitleDelivery records whether a subtitle delivery lookup was served
+// directly from prepared stored assets ("prepared") or missed and required
+// extraction ("cold").
+func CountSubtitleDelivery(kind, readiness string) {
+	subtitleDelivery.WithLabelValues(kind, readiness).Inc()
 }
 
 // StreamCollectors are the metrics served only on the stream role. It
@@ -401,7 +414,6 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	cost := w.liveCost(job, decode)
 	w.liveMu.Lock()
-	defer w.liveMu.Unlock()
 	if w.live == nil {
 		w.live = map[int64]liveJob{}
 	}
@@ -409,6 +421,10 @@ func (w *Worker) track(job claimed) *progress {
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
 	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
+	w.liveMu.Unlock()
+	if !job.Prepare {
+		w.yieldProactive(errProactiveYield)
+	}
 	return p
 }
 

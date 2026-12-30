@@ -1,0 +1,281 @@
+//go:build integration
+
+package transcode
+
+import (
+	"context"
+	"io"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"jellyscale/internal/library"
+	"jellyscale/internal/library/librarytest/storetest"
+	"jellyscale/internal/media"
+	"jellyscale/internal/subtitles"
+)
+
+func vecCounterValue(t *testing.T, vec *prometheus.CounterVec, labels ...string) float64 {
+	t.Helper()
+	return counterValue(t, vec.WithLabelValues(labels...))
+}
+
+func newDirectSubtitleWorker(t *testing.T, r *rig, storageClasses map[string]string) *Worker {
+	t.Helper()
+	var cache storetest.Cache
+	w := &Worker{
+		ID:             uuid.NewString(),
+		Pool:           r.pool,
+		Sources:        &library.Sources{Pool: r.pool, Made: r.sources.Made},
+		Segments:       r.segments,
+		SegmentsURI:    r.sources.Made,
+		Hub:            &Hub{Pool: r.pool, Log: r.log},
+		Log:            r.log,
+		Media:          cache.Open,
+		NoAssetSweep:   true,
+		StorageClasses: storageClasses,
+	}
+	r.exec(t, `INSERT INTO transcode_nodes (id, roles, store, slots, seen_at, locked)
+		VALUES ($1, 'worker', '', 2, now(), false)`, w.ID)
+	t.Cleanup(func() {
+		r.exec(t, `DELETE FROM transcode_nodes WHERE id = $1`, w.ID)
+	})
+	return w
+}
+
+func TestViewerPromotesProactiveJobWithoutDuplicatingAndPreempts(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+
+	// Insert a proactive job (priority 10) and a backfill job (priority 20).
+	proKey := "subtitles/" + uuid.NewString() + "/etag1/text"
+	backfillKey := "subtitles/" + uuid.NewString() + "/etag2/text"
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: backfillKey, Kind: "track", Item: "item-b", Source: "src-b", Index: 2, Priority: SubtitlePriorityBackfill, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: proKey, Kind: "track", Item: "item-p", Source: "src-p", Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+
+	// Viewer queue must NOT claim speculative (priority > 0) jobs.
+	if _, ok, err := w.claimSubtitle(ctx, "viewer", ""); err != nil || ok {
+		t.Fatalf("claimSubtitle(viewer) got (%v, %v), want none while only speculative jobs exist", ok, err)
+	}
+
+	// Viewer request on the already-queued proactive job promotes it via LEAST without duplicating.
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: proKey, Kind: "track", Item: "item-p", Source: "src-p", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	var priority int16
+	if err := r.pool.QueryRow(ctx, `SELECT count(*), min(priority) FROM subtitle_jobs WHERE key = $1`, proKey).Scan(&count, &priority); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || priority != SubtitlePriorityViewer {
+		t.Fatalf("promoted job count=%d priority=%d, want 1 and 0", count, priority)
+	}
+
+	// Now viewer queue claims the promoted job immediately.
+	claimed, ok, err := w.claimSubtitle(ctx, "viewer", "")
+	if err != nil || !ok || claimed.Key != proKey || claimed.Priority != SubtitlePriorityViewer {
+		t.Fatalf("claimSubtitle(viewer) got (%+v, %v, %v), want %s priority 0", claimed, ok, err, proKey)
+	}
+
+	// Mark the viewer job done so the proactive pool is idle, then confirm priority 10 beats 20.
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done', ended_at = now() WHERE key = $1`, proKey)
+	anotherProKey := "subtitles/" + uuid.NewString() + "/etag3/text"
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: anotherProKey, Kind: "track", Item: "item-p2", Source: "src-p2", Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || first.Key != anotherProKey {
+		t.Fatalf("claimProactiveSubtitle first = (%+v, %v, %v), want priority 10 job %s", first, ok, err, anotherProKey)
+	}
+	second, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || second.Key != backfillKey {
+		t.Fatalf("claimProactiveSubtitle second = (%+v, %v, %v), want priority 20 job %s", second, ok, err, backfillKey)
+	}
+}
+
+func TestNASProactiveConcurrencyIsStrictlyOneClusterWideAndIdleOnly(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w1 := newDirectSubtitleWorker(t, r, map[string]string{"nas": "nas"})
+	w2 := newDirectSubtitleWorker(t, r, map[string]string{"nas": "nas"})
+
+	key1 := "subtitles/" + uuid.NewString() + "/e1/text"
+	key2 := "subtitles/" + uuid.NewString() + "/e2/text"
+	for _, key := range []string{key1, key2} {
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "nas"}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Race two workers claiming NAS full-file proactive jobs at once.
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	start := make(chan struct{})
+	for _, w := range []*Worker{w1, w2} {
+		wg.Add(1)
+		go func(worker *Worker) {
+			defer wg.Done()
+			<-start
+			_, ok, err := worker.claimProactiveSubtitle(ctx, "")
+			if err != nil {
+				t.Errorf("claimProactiveSubtitle: %v", err)
+				return
+			}
+			if ok {
+				won.Add(1)
+			}
+		}(w)
+	}
+	close(start)
+	wg.Wait()
+	if got := won.Load(); got != 1 {
+		t.Fatalf("%d workers claimed NAS full-file proactive jobs simultaneously, want strictly 1", got)
+	}
+
+	// Mark the first done and verify an active unpaused playback blocks NAS claiming.
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done', ended_at = now() WHERE state = 'running'`)
+	r.exec(t, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, reported_at, paused)
+		VALUES ($1::uuid, decode('0123456789abcdef', 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, '{}'::jsonb, 0, now(), false)`,
+		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString())
+
+	if _, ok, err := w1.claimProactiveSubtitle(ctx, ""); err != nil || ok {
+		t.Fatalf("NAS proactive claim succeeded during active playback: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestPreparedSubtitleServesWithoutRereadingSourceAndSurvivesSweep(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	source, assets := r.track(t)
+	passKey := subtitles.PassKey(source)
+
+	// Enqueue proactive text pass and have a worker run it.
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: passKey, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityProactive, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	w := newDirectSubtitleWorker(t, r, nil)
+	job, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || job.Key != passKey {
+		t.Fatalf("claimProactiveSubtitle: (%+v, %v, %v)", job, ok, err)
+	}
+	beforeCompleted := vecCounterValue(t, proactiveSubtitleJobs, "text", "completed")
+	w.runSubtitle(ctx, ctx, job)
+	afterCompleted := vecCounterValue(t, proactiveSubtitleJobs, "text", "completed")
+	if afterCompleted != beforeCompleted+1 {
+		t.Fatalf("proactive completed counter went %v -> %v, want +1", beforeCompleted, afterCompleted)
+	}
+
+	// Durable watermark must be set on media_sources.
+	var preparedETag *string
+	if err := r.pool.QueryRow(ctx, `SELECT subtitles_prepared_etag FROM media_sources WHERE id = $1::uuid`, source.ID).Scan(&preparedETag); err != nil {
+		t.Fatal(err)
+	}
+	if preparedETag == nil || *preparedETag != source.ETag {
+		t.Fatalf("subtitles_prepared_etag = %v, want %q", preparedETag, source.ETag)
+	}
+
+	// Age the subtitle_jobs row past 24h and sweep it; watermark must persist.
+	r.exec(t, `UPDATE subtitle_jobs SET ended_at = now() - interval '2 days' WHERE key = $1`, passKey)
+	if err := w.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE key = $1`, passKey).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected swept job row gone, got %d", remaining)
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT subtitles_prepared_etag FROM media_sources WHERE id = $1::uuid`, source.ID).Scan(&preparedETag); err != nil {
+		t.Fatal(err)
+	}
+	if preparedETag == nil || *preparedETag != source.ETag {
+		t.Fatalf("subtitles_prepared_etag lost after sweep: %v", preparedETag)
+	}
+
+	// Selecting the prepared subtitle serves from stored assets without rereading
+	// the source file (no job queued) and increments the prepared-hit metric.
+	j := r.jobs(t)
+	j.Segments = assets
+	j.SegmentsURI = r.sources.Made
+	beforePrepared := vecCounterValue(t, subtitleDelivery, "webvtt", "prepared")
+	body, err := j.OpenWebVTT(ctx, ctx, r.spec.Item, source.ID, source.ETag, 2)
+	if err != nil {
+		t.Fatalf("OpenWebVTT: %v", err)
+	}
+	data, err := io.ReadAll(body)
+	_ = body.Close()
+	if err != nil || len(data) == 0 {
+		t.Fatalf("OpenWebVTT body len=%d err=%v", len(data), err)
+	}
+	afterPrepared := vecCounterValue(t, subtitleDelivery, "webvtt", "prepared")
+	if afterPrepared != beforePrepared+1 {
+		t.Fatalf("webvtt prepared counter went %v -> %v, want +1", beforePrepared, afterPrepared)
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE key = $1`, passKey).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("serving prepared subtitle queued %d jobs, want 0", remaining)
+	}
+
+	// Verify lease expiry allows a restarted worker to reclaim a pending proactive job.
+	reclaimKey := subtitles.ImagesKey(media.Source{ID: source.ID, ETag: "reclaim-etag"})
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: reclaimKey, Kind: "images", Item: r.spec.Item, Source: source.ID, Index: 0, Priority: SubtitlePriorityProactive, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'running', worker = 'dead-worker', attempts = 1, lease_expires_at = now() - interval '5 seconds' WHERE key = $1`, reclaimKey)
+	reclaimed, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || reclaimed.Key != reclaimKey || reclaimed.Priority != SubtitlePriorityProactive {
+		t.Fatalf("expected reclaimed proactive job %s, got (%+v, %v, %v)", reclaimKey, reclaimed, ok, err)
+	}
+}
+
+func TestYieldProactivePreservesPromotedJobAndRequeuesSpeculative(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+
+	promotedKey := "subtitles/" + uuid.NewString() + "/p/text"
+	specKey := "subtitles/" + uuid.NewString() + "/s/text"
+	for _, key := range []string{promotedKey, specKey} {
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+		r.exec(t, `UPDATE subtitle_jobs SET state = 'running', worker = $2, lease_expires_at = now() + interval '1 minute' WHERE key = $1`, key, w.ID)
+	}
+	// Promote one while running.
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: promotedKey, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+
+	promotedCtx, cancelPromoted := context.WithCancelCause(ctx)
+	specCtx, cancelSpec := context.WithCancelCause(ctx)
+	defer cancelPromoted(nil)
+	defer cancelSpec(nil)
+	w.registerProactiveCancel(promotedKey, cancelPromoted)
+	w.registerProactiveCancel(specKey, cancelSpec)
+
+	w.yieldProactive(errProactiveYield)
+
+	if promotedCtx.Err() != nil {
+		t.Fatalf("yieldProactive canceled viewer-promoted job: %v", context.Cause(promotedCtx))
+	}
+	if specCtx.Err() == nil {
+		t.Fatal("yieldProactive did not cancel speculative job")
+	}
+
+	// Drain cancels even promoted jobs so they hand off immediately.
+	w.yieldProactive(errDraining)
+	if promotedCtx.Err() == nil {
+		t.Fatal("drain did not cancel running job")
+	}
+}

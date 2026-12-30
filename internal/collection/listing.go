@@ -10,6 +10,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
+	"jellyscale/internal/watch"
 )
 
 // Files is a location as a scan reads it.
@@ -23,6 +24,17 @@ type Files interface {
 type Location struct {
 	Name  string
 	Files Files
+	// Kind is "disk" or "s3". Empty defaults to local disk classification when
+	// Path is unset.
+	Kind string
+	// Path is the mount path for disk locations, probed with watch.ProbeFS to
+	// distinguish local filesystems from NAS mounts (SMB/NFS/FUSE/unknown).
+	Path string
+	// PrepareSubtitles overrides the storage-aware default for proactive
+	// background subtitle preparation ("auto", "on", or "off").
+	PrepareSubtitles string
+	// ProbeFS optionally overrides watch.ProbeFS for disk classification.
+	ProbeFS func(path string) watch.Capability
 }
 
 // foundFile is a video a scan lists: a file, or a whole disc folder.

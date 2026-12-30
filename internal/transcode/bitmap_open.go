@@ -56,6 +56,7 @@ func (jobs *Jobs) openBitmapManifest(ctx context.Context, titleID, copyID, token
 	}
 	body, _, err := jobs.Segments.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
+		CountSubtitleDelivery("bitmap", "cold")
 		return nil, jobs.askBitmap(ctx, titleID, source, index, window, key)
 	}
 	if err != nil {
@@ -69,9 +70,13 @@ func (jobs *Jobs) openBitmapManifest(ctx context.Context, titleID, copyID, token
 	var header struct {
 		Complete bool `json:"complete"`
 	}
-	if json.Unmarshal(raw, &header) == nil && !header.Complete {
-		if err := jobs.askBitmap(ctx, titleID, source, index, -1, key); err != nil && !errors.Is(err, ErrNotYetRead) && !errors.Is(err, ErrNoSubtitleWorker) && !errors.Is(err, ErrJobFailed) {
-			return nil, err
+	if json.Unmarshal(raw, &header) == nil {
+		if header.Complete {
+			CountSubtitleDelivery("bitmap", "prepared")
+		} else {
+			if err := jobs.askBitmap(ctx, titleID, source, index, -1, key); err != nil && !errors.Is(err, ErrNotYetRead) && !errors.Is(err, ErrNoSubtitleWorker) && !errors.Is(err, ErrJobFailed) {
+				return nil, err
+			}
 		}
 	}
 	return io.NopCloser(bytes.NewReader(raw)), nil
@@ -142,7 +147,7 @@ func (jobs *Jobs) askBitmap(ctx context.Context, titleID string, source media.So
 	if err := jobs.refuseIfImagesGaveUp(ctx, source, index); err != nil {
 		return err
 	}
-	if err := enqueueJob(ctx, jobs.Pool, subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index}, failureMemory); err != nil {
+	if err := enqueueJob(ctx, jobs.Pool, subtitleJob{Key: key, Kind: "track", Item: titleID, Source: source.ID, Index: index, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory); err != nil {
 		return err
 	}
 	if window >= 0 {

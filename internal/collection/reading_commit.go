@@ -81,12 +81,20 @@ func dropOvertaken(ctx context.Context, tx pgx.Tx, job readingJob) error {
 
 // finishRead stores everything the attempt read, at once.
 func (reader *Reader) finishRead(ctx context.Context, job readingJob, probe library.Probe) {
+	committed := false
 	reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
 		if err := storeFacts(ctx, tx, job.readingID, held, probe); err != nil {
 			return err
 		}
-		return clearCopyFault(ctx, tx, job)
+		err := clearCopyFault(ctx, tx, job)
+		if err == nil {
+			committed = true
+		}
+		return err
 	})
+	if committed {
+		reader.enqueueProactiveForReading(ctx, job.readingID)
+	}
 }
 
 // finishFailed records why an attempt read nothing.

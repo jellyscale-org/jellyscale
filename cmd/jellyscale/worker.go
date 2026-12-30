@@ -59,8 +59,17 @@ func runWorker(args []string) {
 	}
 	opened, _ := askLocations(cfg, credentials)
 	var films []collection.Location
+	storageClasses := make(map[string]string, len(cfg.Films()))
 	for _, location := range cfg.Films() {
-		films = append(films, collection.Location{Name: location.Name, Files: opened[location.Name]})
+		loc := collection.Location{
+			Name:             location.Name,
+			Files:            opened[location.Name],
+			Kind:             location.Kind,
+			Path:             location.Path,
+			PrepareSubtitles: location.EffectivePrepareSubtitles(),
+		}
+		films = append(films, loc)
+		storageClasses[location.Name] = loc.StorageClass()
 	}
 
 	acceptCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -122,7 +131,8 @@ func runWorker(args []string) {
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
 		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
-		InitContext: acceptCtx,
+		StorageClasses: storageClasses,
+		InitContext:    acceptCtx,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
