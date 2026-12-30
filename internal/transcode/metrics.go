@@ -23,7 +23,7 @@ var (
 		Name: "jellyscale_transcode_jobs_started_total", Help: "Transcode jobs a worker began."})
 	jobsHardware = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_jobs_hardware_total",
-		Help: "Transcode job runs started, by kind (reencode, copy, audio), decode (vaapi or cpu), and encode (cpu or copy). A job that falls back from GPU decode to CPU counts once under each decode mode.",
+		Help: "Transcode job runs started, by kind (reencode, copy, audio), decode (vaapi or cpu), and encode (vaapi, cpu, or copy). A job that falls back from GPU decode to CPU counts once under each decode mode.",
 	}, []string{"kind", "decode", "encode"})
 	jobsEnded = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_jobs_ended_total",
@@ -106,6 +106,8 @@ var (
 	jobHardwareSeries = []hardwareKey{
 		{"reencode", "cpu", "cpu"},
 		{"reencode", "vaapi", "cpu"},
+		{"reencode", "cpu", "vaapi"},
+		{"reencode", "vaapi", "vaapi"},
 		{"copy", "cpu", "copy"},
 		{"audio", "cpu", "cpu"},
 		{"audio", "cpu", "copy"},
@@ -264,15 +266,23 @@ func decodeLabel(decode gpuDecode) string {
 	return "cpu"
 }
 
-func encodeLabel(copied bool) string {
-	if copied {
+func encodeLabel(copied, vaapi bool) string {
+	switch {
+	case copied:
 		return "copy"
+	case vaapi:
+		return "vaapi"
+	default:
+		return "cpu"
 	}
-	return "cpu"
 }
 
 func jobCopied(spec playback.Spec) bool {
 	return spec.Copy || (spec.AudioOnly && spec.AudioCopy != "")
+}
+
+func jobVAAPIEncoded(spec playback.Spec) bool {
+	return !spec.Copy && !spec.AudioOnly && spec.Recode == "" && spec.Encoder == playback.EncoderH264VAAPI
 }
 
 func jobMetricKindFromClaimed(job claimed) string {
@@ -282,9 +292,9 @@ func jobMetricKindFromClaimed(job claimed) string {
 	return kindOf(job.Spec.Copy)
 }
 
-func countJobHardwareRun(kind string, decode gpuDecode, copied bool) {
+func countJobHardwareRun(kind string, decode gpuDecode, copied, vaapiEnc bool) {
 	dec := decodeLabel(decode)
-	enc := encodeLabel(copied)
+	enc := encodeLabel(copied, vaapiEnc)
 	jobsHardware.WithLabelValues(kind, dec, enc).Inc()
 }
 
@@ -377,6 +387,8 @@ type liveJob struct {
 	audio       bool   // An independent audio-only job: bounded separately and never teaches video capacity.
 	audioCopy   bool   // Audio-only job that copies the audio stream without re-encoding.
 	decode      string // "vaapi" or "cpu".
+	vaapiEnc    bool   // Hardware-encoded with h264_vaapi.
+	gpuEncUnits int    // GPU encode session units held while running.
 	prepare     bool   // A lowest-class prepare job: its speed is not an admission guard.
 	fallback    bool   // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
 	provisional bool   // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
@@ -434,7 +446,8 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
+	vaapiEnc := jobVAAPIEncoded(job.Spec)
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), vaapiEnc: vaapiEnc, gpuEncUnits: job.Spec.GPUEncodeUnits(), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare || vaapiEnc, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	w.liveMu.Unlock()
 	if !job.Prepare {
@@ -443,8 +456,8 @@ func (w *Worker) track(job claimed) *progress {
 	return p
 }
 
-// holding is the cores, the copies, the audio jobs, the memory, the scratch and the count of the jobs the worker runs now.
-func (w *Worker) holding() (cores float64, copies, audio int, memory, scratch int64, live int) {
+// holding is the cores, the copies, the audio jobs, the GPU encode session units, the memory, the scratch and the count of the jobs the worker runs now.
+func (w *Worker) holding() (cores float64, copies, audio, gpuEnc int, memory, scratch int64, live int) {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
@@ -455,6 +468,7 @@ func (w *Worker) holding() (cores float64, copies, audio int, memory, scratch in
 		cores += cost
 		memory += job.memory
 		scratch += job.scratch
+		gpuEnc += job.gpuEncUnits
 		if job.copied {
 			copies++
 		}
@@ -462,7 +476,7 @@ func (w *Worker) holding() (cores float64, copies, audio int, memory, scratch in
 			audio++
 		}
 	}
-	return cores, copies, audio, memory, scratch, len(w.live)
+	return cores, copies, audio, gpuEnc, memory, scratch, len(w.live)
 }
 
 func (w *Worker) untrack(id int64) {
@@ -475,7 +489,7 @@ func (w *Worker) untrack(id int64) {
 
 var (
 	jobsRunningDesc         = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio).", []string{"kind"}, nil)
-	jobsRunningHardwareDesc = prometheus.NewDesc("jellyscale_transcode_jobs_running_by_hardware", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio), decode (vaapi or cpu), and encode (cpu or copy).", []string{"kind", "decode", "encode"}, nil)
+	jobsRunningHardwareDesc = prometheus.NewDesc("jellyscale_transcode_jobs_running_by_hardware", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy, audio), decode (vaapi or cpu), and encode (vaapi, cpu, or copy).", []string{"kind", "decode", "encode"}, nil)
 	speedDesc               = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
 	pausedDesc              = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
 	coresDesc               = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's overall capacity, in the reference machine's cores the jobs' prices are in (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less. Admission fits a classed job against the smaller of its class rating and this overall figure.", nil, nil)
@@ -552,7 +566,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		if dec == "" {
 			dec = "cpu"
 		}
-		byHardware[hardwareKey{kind, dec, encodeLabel(job.copied || (job.audio && job.audioCopy))}]++
+		byHardware[hardwareKey{kind, dec, encodeLabel(job.copied || (job.audio && job.audioCopy), job.vaapiEnc)}]++
 		name := strconv.FormatInt(id, 10)
 		if speed, ok := job.progress.speed(); ok {
 			ch <- prometheus.MustNewConstMetric(speedDesc, prometheus.GaugeValue, speed, name, kind)
@@ -560,7 +574,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(pausedDesc, prometheus.GaugeValue, job.progress.pausedValue(), name)
 	}
 	w.liveMu.Unlock()
-	busy, _, _, memory, scratch, _ := w.holding()
+	busy, _, _, _, memory, scratch, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}

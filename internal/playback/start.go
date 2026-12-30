@@ -1620,6 +1620,15 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 				each.conversion.combinedReason = reason
 			}
 		}
+		if each.conversion.cpuFallback != nil && each.conversion.cpuFallback.separate == nil {
+			if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, each.conversion.cpuFallback, request.MaxBitrate); sep != nil {
+				each.conversion.cpuFallback.separate = sep
+				each.conversion.cpuFallback.combinedReason = ""
+			} else {
+				each.conversion.cpuFallback.separate = nil
+				each.conversion.cpuFallback.combinedReason = reason
+			}
+		}
 	}
 	playbackID := uuid.NewString()
 	secret, hash, err := newSecret()

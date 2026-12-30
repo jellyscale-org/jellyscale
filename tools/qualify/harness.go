@@ -322,6 +322,7 @@ func generateClip(ctx context.Context, cfg Config, outPath string) error {
 			"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%s:rate=24:duration=%d", srcSize, cfg.DurationSec),
 			"-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
 			"-c:v", "libx265", "-preset", "ultrafast", "-crf", "22",
+			"-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400",
 			"-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
 			outPath,
 		)

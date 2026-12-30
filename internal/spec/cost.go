@@ -74,6 +74,54 @@ func (s Spec) hdrBand() hdrOutputBand {
 	}
 }
 
+// Hardware H.264 encode (h264_vaapi) core prices in reference cores. On an
+// Intel UHD 630 with intel-media-va-driver-non-free, full GPU scale/tone-map
+// and h264_vaapi Full VBR sustains 4.47-4.68x on 4K HDR -> 1080p SDR (0.06-0.21
+// CPU cores, 2 concurrent streams at 2.24-2.41x each) and 9.1-12.2x on 1080p
+// SDR. Full GPU pricing keeps safe headroom above measured CPU while allowing
+// a single UHD 630 worker to admit 4K HDR -> 1080p SDR without refusing
+// machines-too-slow. When GPU tone-mapping is unavailable, the software
+// zscale/hable chain still dominates CPU cost and is priced near the CPU row.
+const (
+	gpuEnc4KFullToneMapCost = 1.0
+	gpuEncHDFullToneMapCost = 0.7
+	gpuEnc4KSoftToneMapCost = 3.1
+	gpuEncHDSoftToneMapCost = 1.6
+	gpuEnc4KSDRCost         = 0.7
+	gpuEncHDSDRCost         = 0.5
+)
+
+// GPUEncodeUnits returns how many hardware encode session units a job consumes
+// against a worker's GPU encode budget (4 units per GPU: up to 2 concurrent 4K
+// streams or 4 concurrent 1080p streams). Returns 0 for CPU and copy jobs.
+func (s Spec) GPUEncodeUnits() int {
+	if s.Encoder != EncoderH264VAAPI || s.Copy || s.AudioOnly || s.Recode != "" {
+		return 0
+	}
+	if max(s.SourceHeight, s.Height) > fourKFrom {
+		return 2
+	}
+	return 1
+}
+
+func (s Spec) gpuEncodeCost() float64 {
+	fourK := max(s.SourceHeight, s.Height) > fourKFrom
+	switch {
+	case s.ToneMap != "" && s.GPUToneMap && fourK:
+		return gpuEnc4KFullToneMapCost
+	case s.ToneMap != "" && s.GPUToneMap:
+		return gpuEncHDFullToneMapCost
+	case s.ToneMap != "" && fourK:
+		return gpuEnc4KSoftToneMapCost
+	case s.ToneMap != "":
+		return gpuEncHDSoftToneMapCost
+	case fourK:
+		return gpuEnc4KSDRCost
+	default:
+		return gpuEncHDSDRCost
+	}
+}
+
 // Cost is the cores the job takes from a worker, fixed by the spec alone, so
 // every replica and worker reads the same number from a stored row. A re-encode
 // costs what it does to its source, not to its output, which is at most
@@ -86,6 +134,9 @@ func (s Spec) Cost() float64 {
 	extra := s.audioEncodeCost()
 	if s.Copy {
 		return CopyCost + extra
+	}
+	if s.Encoder == EncoderH264VAAPI && s.Recode == "" && s.VideoCodec == "" {
+		return s.gpuEncodeCost() + extra
 	}
 	if s.HDRReencode() {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
@@ -156,7 +207,7 @@ func (s Spec) Cost() float64 {
 // covers HDR-preserving re-encodes), 4K or HD. A copy, a fallback re-encode or
 // a provisional price has no class: its speed teaches no rating.
 func (s Spec) CapacityClass() string {
-	if s.AudioOnly || s.Copy || s.Recode != "" || s.Provisional() {
+	if s.AudioOnly || s.Copy || s.Recode != "" || s.Provisional() || s.Encoder != "" {
 		return ""
 	}
 	kind, tone, size := "live", "sdr", "hd"
@@ -217,6 +268,9 @@ func (s Spec) RestartGPUCost(profile DecodeProfile) float64 {
 }
 
 func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
+	if s.Encoder != "" {
+		return s.Cost()
+	}
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
 	factor := 1.0
 	if s.Prepared {
