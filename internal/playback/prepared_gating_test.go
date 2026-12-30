@@ -133,6 +133,29 @@ func TestPreparedFallbackOnlyOnFinalSlowWorkerRefusal(t *testing.T) {
 	}
 }
 
+// When a qualified GPU worker can encode the live H.264 stream, Play must not
+// offer an unready CPU prepared rendition on demand ahead of it. CPU-only
+// clusters keep offering on-demand prepared renditions.
+func TestOnDemandPreparedDeferredToLiveGPUEncode(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		offered    bool
+		gpuEncoder string
+		want       bool
+	}{
+		{"qualified GPU skips on-demand CPU prepared", true, spec.EncoderH264VAAPI, false},
+		{"CPU-only keeps on-demand CPU prepared", true, "", true},
+		{"not opted in with CPU", false, "", false},
+		{"not opted in with GPU", false, spec.EncoderH264VAAPI, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := offerOnDemandPrepared(c.offered, c.gpuEncoder); got != c.want {
+				t.Errorf("offerOnDemandPrepared(%v, %q) = %v, want %v", c.offered, c.gpuEncoder, got, c.want)
+			}
+		})
+	}
+}
+
 // Sound facts describe the sound actually sent: a converted default the player
 // cannot carry in HLS despite declaring it, and fewer channels than the film
 // carried. A prepared rendition is not said to have unplayed or stream-blocked
