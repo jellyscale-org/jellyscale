@@ -349,3 +349,94 @@ func TestPreparedHDRSpecCoversOnlyPQAndHLGSources(t *testing.T) {
 		t.Error("PreparedHDRSpec accepted h264 codec")
 	}
 }
+
+func TestPreparedVideoAndAudioSpecs(t *testing.T) {
+	atZero.shim(t)
+	zero := int64(0)
+	priming := int64(-213_330) // -21.333 ms AAC priming frame produced by ffmpeg
+	late := int64(500_000)     // 50 ms, beyond one AAC frame at 48 kHz
+	orig := true
+	found := copyOf(uhdHDR)
+	found.Reading.Tracks = []media.Track{
+		{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, BitRate: 128_000, Default: true, StartTicks: &zero},
+		{Index: 2, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, BitRate: 448_000, Original: &orig, StartTicks: &zero},
+		{Index: 3, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, BitRate: 128_000, StartTicks: &late},
+		{Index: 4, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, BitRate: 128_000},
+		{Index: 5, Kind: "audio", Codec: "ac3", Channels: 6, Commentary: true, Original: &orig, StartTicks: &zero},
+		{Index: 6, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, BitRate: 128_000, StartTicks: &priming},
+	}
+
+	video, ok := PreparedVideoSpec("0b7a1c2d-0000-4000-8000-000000000002", found, tenMinutes, true)
+	if !ok {
+		t.Fatal("PreparedVideoSpec returned false for 4K HDR copy")
+	}
+	if !video.Prepared || video.AudioOnly || video.AudioIndex != -1 || video.AudioBitrate != 0 || video.AudioCopy != "" || video.AudioEncode != "" {
+		t.Fatalf("unexpected prepared video spec: %+v", video)
+	}
+	combined, _ := PreparedSpec("0b7a1c2d-0000-4000-8000-000000000002", found, tenMinutes, true)
+	if video.Hash() == combined.Hash() {
+		t.Error("prepared video-only spec must not collide with combined prepared spec")
+	}
+	liveVideo := video
+	liveVideo.Prepared = false
+	if video.Hash() == liveVideo.Hash() {
+		t.Error("prepared video-only spec must not collide with live video-only spec")
+	}
+	cmd, err := callCommand(context.Background(), "/media/film.mkv", video, 0, t.TempDir(), "", nil)
+	if err != nil {
+		t.Fatalf("callCommand(prepared video): %v", err)
+	}
+	args := cmd.Args
+	if i := slices.Index(args, "-preset"); i < 0 || args[i+1] != playback.PreparedPreset {
+		t.Errorf("prepared video preset missing or wrong in %v", args)
+	}
+	if i := slices.Index(args, "-crf"); i < 0 || args[i+1] != playback.PreparedCRF {
+		t.Errorf("prepared video crf missing or wrong in %v", args)
+	}
+	if slices.Contains(args, "-c:a") {
+		t.Errorf("prepared video command should have no audio flags: %v", args)
+	}
+
+	// Only default (1) and non-special marked original (2) are proactively selected.
+	if got := preparedDefaultAudioIndexes(found); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("preparedDefaultAudioIndexes = %v, want [1 2]", got)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		index     int
+		wantCopy  string
+		wantEnc   string
+		wantRate  int64
+		wantExist bool
+	}{
+		{"aligned stereo AAC copies", 1, "aac", "", 128_000, true},
+		{"AAC priming frame copies", 6, "aac", "", 128_000, true},
+		{"AC-3 encodes stereo AAC", 2, "", "aac", preparedAudioBitrate, true},
+		{"misaligned stereo AAC encodes", 3, "", "aac", preparedAudioBitrate, true},
+		{"unknown startTicks stereo AAC encodes", 4, "", "aac", preparedAudioBitrate, true},
+		{"missing track rejected", 99, "", "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, ok := PreparedAudioSpecForTrack("0b7a1c2d-0000-4000-8000-000000000002", found, tenMinutes, true, tc.index)
+			if ok != tc.wantExist {
+				t.Fatalf("ok = %v, want %v", ok, tc.wantExist)
+			}
+			if !ok {
+				return
+			}
+			if !a.AudioOnly || a.AudioCopy != tc.wantCopy || a.AudioEncode != tc.wantEnc || a.AudioBitrate != tc.wantRate {
+				t.Errorf("got audio spec %+v, want copy=%q enc=%q rate=%d", a, tc.wantCopy, tc.wantEnc, tc.wantRate)
+			}
+		})
+	}
+
+	// Storage ceilings: video-only omits audio; audio-only uses SoundBitrate (even for unknown-rate copy).
+	if got := preparedCeiling(video); got != video.VideoBitrate/8*video.LengthMs/1000 {
+		t.Errorf("video ceiling = %d, want %d", got, video.VideoBitrate/8*video.LengthMs/1000)
+	}
+	unknownCopy := playback.Spec{AudioOnly: true, AudioCopy: "aac", AudioBitrate: 0, AudioIndex: 1, LengthMs: 600_000}
+	if got := preparedCeiling(unknownCopy); got <= 0 {
+		t.Errorf("unknown-rate audio copy ceiling = %d, want > 0", got)
+	}
+}

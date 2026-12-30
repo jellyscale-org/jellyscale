@@ -265,7 +265,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Prep HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
-	deploy.waitForPrepared(1)
+	deploy.waitForPrepared(2)
 
 	// Backdate kept_at so we can prove SelectPreparedIn is not called by an explicit HDR pick.
 	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
@@ -274,10 +274,10 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	versionID := deploy.onlyVersion(titleID).ID
 	// Use HLS-only device without copying (clear keyframes after prepare finished) so 640x360 HDR is offered.
 	deploy.sql("UPDATE readings SET keyframes = NULL")
-	device := hlsHDRDevice(
+	device := separate(hlsHDRDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	)
+	))
 
 	var got struct {
 		converted
@@ -320,7 +320,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	slowDeploy := started(t, map[string][]byte{
 		"Slow Prep HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, sweepEvery: 300 * time.Millisecond}), preparing)
-	slowDeploy.waitForPrepared(1)
+	slowDeploy.waitForPrepared(2)
 	slowDeploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
 	slowDeploy.sql("UPDATE readings SET keyframes = NULL")
 	slowTitle := slowDeploy.filmID("Slow Prep HDR")
@@ -771,13 +771,13 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 	fastPrep := started(t, map[string][]byte{
 		"Prep Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
-	fastPrep.waitForPrepared(1)
+	fastPrep.waitForPrepared(2)
 	fastPrep.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
 	fastPrep.sql("UPDATE readings SET keyframes = NULL")
 
 	var liveWins playAnswer
 	fastPrep.decode(fastPrep.play(fastPrep.credential, map[string]any{
-		"titleId": fastPrep.filmID("Prep Auto"), "device": hevcDevice,
+		"titleId": fastPrep.filmID("Prep Auto"), "device": separate(hevcDevice),
 	}), http.StatusCreated, &liveWins)
 	if liveWins.How.Picture["codec"] != "hevc" || liveWins.How.Picture["shown"] != "hdr10" ||
 		liveWins.RenditionID != "re-encoded-hevc-hdr10-640x360" {
@@ -794,14 +794,14 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 	slowPrep := started(t, map[string][]byte{
 		"Slow Prep Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, sweepEvery: 300 * time.Millisecond}), preparing)
-	slowPrep.waitForPrepared(1)
+	slowPrep.waitForPrepared(2)
 	slowPrep.sql("UPDATE readings SET keyframes = NULL")
 	slowPrepTitle := slowPrep.filmID("Slow Prep Auto")
 	slowPrepVersion := slowPrep.onlyVersion(slowPrepTitle).ID
 
 	var prepFallback playAnswer
 	slowPrep.decode(slowPrep.play(slowPrep.credential, map[string]any{
-		"titleId": slowPrepTitle, "device": hevcDevice,
+		"titleId": slowPrepTitle, "device": separate(hevcDevice),
 	}), http.StatusCreated, &prepFallback)
 	if prepFallback.How.Picture["codec"] != "h264" || prepFallback.How.Picture["shown"] != "sdr" ||
 		prepFallback.How.Picture["rangePreservation"] != "range-conversion" ||
@@ -811,7 +811,7 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 	if !slices.Contains(prepFallback.How.Why, "standard-range") || !slices.Contains(prepFallback.How.Why, "machines-too-slow") {
 		t.Errorf("slow worker prepared fallback why = %v, want standard-range and machines-too-slow", prepFallback.How.Why)
 	}
-	if slowPrep.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, prepFallback.ID) != 1 {
+	if slowPrep.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND `+preparedStreamSQL, prepFallback.ID) != 1 {
 		t.Error("slow worker fallback did not serve the ready prepared SDR rendition")
 	}
 	slowPrep.end(slowPrep.credential, prepFallback.ID)
@@ -918,7 +918,7 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Cap Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
-	deploy.waitForPrepared(1)
+	deploy.waitForPrepared(2)
 	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
 	// Mark peak unmeasured so capped Play must re-encode rather than keep the file.
 	deploy.sql("UPDATE readings SET keyframes = NULL, peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL")
@@ -926,11 +926,11 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	titleID := deploy.filmID("Cap Auto")
 	versionID := deploy.onlyVersion(titleID).ID
 
-	fullDevice := hlsHDRDevice(
+	fullDevice := separate(hlsHDRDevice(
 		capVideo("av1", []string{"main"}, 13, 1920, 1080, "hdr10"),
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	)
+	))
 	type capAnswer struct {
 		converted
 		How struct {
@@ -1045,7 +1045,7 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 		if slices.Contains(got.How.Why, "machines-too-slow") {
 			t.Errorf("%s: why=%v must not include machines-too-slow on non-too-slow refusal", label, got.How.Why)
 		}
-		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 1 {
+		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND `+preparedStreamSQL, got.ID) != 1 {
 			t.Errorf("%s: playback did not select the ready prepared SDR rendition", label)
 		}
 		deploy.end(deploy.credential, got.ID)
@@ -1056,7 +1056,7 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	deploy := started(t, map[string][]byte{
 		"Stored HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
-	deploy.waitForPrepared(1)
+	deploy.waitForPrepared(2)
 	deploy.sql("UPDATE readings SET keyframes = NULL")
 	titleID := deploy.filmID("Stored HDR")
 	versionID := deploy.onlyVersion(titleID).ID
@@ -1064,8 +1064,8 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()
 
-	assertWholePreparedSDR(t, deploy, titleID, sdrDevice, "no-worker SDR device")
-	assertWholePreparedSDR(t, deploy, titleID, hevcDevice, "no-worker HDR device")
+	assertWholePreparedSDR(t, deploy, titleID, separate(sdrDevice), "no-worker SDR device")
+	assertWholePreparedSDR(t, deploy, titleID, separate(hevcDevice), "no-worker HDR device")
 	wantRefused(t, "explicit HDR pick with no worker", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
@@ -1075,8 +1075,8 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	// explicit HDR pick stays 503 machines-busy.
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
-	assertWholePreparedSDR(t, deploy, titleID, sdrDevice, "joining SDR device")
-	assertWholePreparedSDR(t, deploy, titleID, hevcDevice, "joining HDR device")
+	assertWholePreparedSDR(t, deploy, titleID, separate(sdrDevice), "joining SDR device")
+	assertWholePreparedSDR(t, deploy, titleID, separate(hevcDevice), "joining HDR device")
 	wantRefused(t, "explicit HDR pick while joining", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "machines-busy", "retry")
@@ -1094,7 +1094,7 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 		"Busy Prep HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 		"Busy Fill SDR (2020).mp4": clip(t, ".mp4", "navy", 720),
 	}, withOptions(rigOptions{workerCores: 5, maxProcs: 8, sweepEvery: 300 * time.Millisecond}), preparing)
-	busyPrep.waitForPrepared(1)
+	busyPrep.waitForPrepared(2)
 	busyPrep.sql("UPDATE readings SET keyframes = NULL")
 	busyTitle := busyPrep.filmID("Busy Prep HDR")
 	busyVersion := busyPrep.onlyVersion(busyTitle).ID
@@ -1106,7 +1106,7 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	}), http.StatusCreated, &occupying)
 	busyPrep.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done') AND NOT prepare`)
 
-	assertWholePreparedSDR(t, busyPrep, busyTitle, hevcDevice, "busy-cluster HDR device with ready prepared SDR")
+	assertWholePreparedSDR(t, busyPrep, busyTitle, separate(hevcDevice), "busy-cluster HDR device with ready prepared SDR")
 	wantRefused(t, "explicit HDR pick on busy cluster", busyPrep.play(busyPrep.signIn(), map[string]any{
 		"titleId": busyTitle, "versionId": busyVersion, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "machines-busy", "retry")
@@ -1145,7 +1145,7 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 	}, withOptions(rigOptions{workerCores: 4.3, maxProcs: 8, sweepEvery: 300 * time.Millisecond}), preparing)
 	multi.put("Kept Dual (2020)/Kept Dual (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
 	multi.rescan()
-	multi.waitForPrepared(2)
+	multi.waitForPrepared(4)
 
 	// Backdate both prepared SDR renditions by 20 days.
 	multi.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
@@ -1162,7 +1162,7 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 		} `json:"how"`
 	}
 	multi.decode(multi.play(multi.credential, map[string]any{
-		"titleId": titleID, "device": hevcDevice,
+		"titleId": titleID, "device": separate(hevcDevice),
 	}), http.StatusCreated, &got)
 	if got.VersionID != v1080 || got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
 		t.Fatalf("multi-version play = version %s picture %v, want 1080p version %s in hevc hdr10",

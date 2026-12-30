@@ -12,6 +12,7 @@ import (
 	"time"
 
 	playbacks "jellyscale/internal/playback"
+	"jellyscale/internal/testenv/servertest"
 )
 
 // silentSound is the reason an app gives for a track whose sound never started.
@@ -439,12 +440,20 @@ func (deploy *rig) wantRenditionToldOnlyOfItsOwnTrack() {
 	}
 }
 
-// A whole prepared rendition is told of the report of the track it carries and of no other.
+// A whole legacy combined prepared rendition is told of the report of the track it carries and of no other.
 func TestAPreparedRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
-	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	deploy.waitForPrepared(3)
+	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 3, maxProcs: 4, sweepEvery: time.Hour}))
+	optInOnDemand(deploy)
+	// Build and promote the combined prepared rendition for the default track via a combined-only client.
+	titleID := deploy.filmID("Copper Ridge")
+	seed := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Sound(formats("aac:2", "ac3:6", "eac3:6"))})
+	_ = deploy.whole(seed)
+	servertest.WaitUntil(t, "the combined prepared rendition to be promoted", func() bool {
+		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
+	})
+	deploy.end(deploy.credential, seed.ID)
 	// With no worker, a Play that falls back to a live re-encode fails.
 	deploy.worker.Terminate()
 	deploy.wantRenditionToldOnlyOfItsOwnTrack()

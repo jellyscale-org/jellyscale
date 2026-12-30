@@ -151,6 +151,105 @@ func PreparedHDRSpecForAudio(versionID string, found collection.Copy, lengthTick
 	return made, true
 }
 
+// PreparedVideoSpec is the separate video-only 1080p SDR rendition a version's
+// copy is prepared as so one prepared video rendition is reused across audio
+// tracks without duplicating full combined inventories. Its hash matches the
+// video-only spec emitted by separate-audio HLS playback.
+func PreparedVideoSpec(versionID string, found collection.Copy, lengthTicks int64, measured bool) (playback.Spec, bool) {
+	picture := found.Reading.Picture
+	if picture == nil || !measured || lengthTicks <= 0 {
+		return playback.Spec{}, false
+	}
+	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+		return playback.Spec{}, false
+	}
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	params := playback.Params{SourceID: source.ID, AudioIndex: -1,
+		VideoBitrate: playback.Unlimited - preparedAudioBitrate, AudioBitrate: 0}
+	made, err := playback.NewSpec(compact(versionID), params, source)
+	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight {
+		return playback.Spec{}, false
+	}
+	width, height := playback.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, 0, 0)
+	level, ok := playback.LevelFor(width, height, playback.FrameRateOf(picture.Stream()), int64(width)*int64(height)*6)
+	if !ok {
+		return playback.Spec{}, false
+	}
+	made = made.Framed(width, height, level, picture.Codec)
+	made.LengthMs, made.Prepared = lengthTicks/10_000, true
+	return made, true
+}
+
+// PreparedAudioSpecForTrack is the independent audio-only rendition paired with
+// a 1080p prepared video-only rendition for the in-file audio track at
+// audioIndex: stereo AAC, copied when the track is already stereo AAC and
+// safely aligned to the picture start, and encoded otherwise.
+func PreparedAudioSpecForTrack(versionID string, found collection.Copy, lengthTicks int64, measured bool, audioIndex int) (playback.Spec, bool) {
+	picture := found.Reading.Picture
+	if picture == nil || !measured || lengthTicks <= 0 || audioIndex < 0 {
+		return playback.Spec{}, false
+	}
+	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+		return playback.Spec{}, false
+	}
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	if source.ToneMap() == "" && picture.Height <= playback.MaxHeight {
+		return playback.Spec{}, false
+	}
+	track, ok := audioTrack(found, audioIndex)
+	if !ok {
+		return playback.Spec{}, false
+	}
+	lengthMs := lengthTicks / 10_000
+	ap := playback.AudioParams{
+		SourceID:   source.ID,
+		AudioIndex: audioIndex,
+		LengthMs:   lengthMs,
+	}
+	if track.Codec == "aac" && track.Channels <= 2 && track.StartTicks != nil &&
+		playback.AudioCopyAligned(float64(*track.StartTicks)/1e7, float64(found.PictureStartMs)/1e3, track.Codec, track.SampleRate) {
+		ap.AudioCodecs, ap.MaxAudioChannels = []string{track.Codec}, track.Channels
+	} else {
+		ap.AudioEncode = "aac"
+		ap.AudioChannels = 2
+		ap.AudioBitrate = preparedAudioBitrate
+	}
+	made, err := playback.NewAudioSpec(compact(versionID), ap, source)
+	if err != nil {
+		return playback.Spec{}, false
+	}
+	return made, true
+}
+
+// preparedDefaultAudioIndexes are the audio tracks proactively prepared as
+// independent audio-only renditions beside a 1080p video-only rendition: the
+// default track, plus the first non-special track explicitly marked original
+// when it differs from the default.
+func preparedDefaultAudioIndexes(found collection.Copy) []int {
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	var indexes []int
+	if def := source.DefaultAudio(); def >= 0 && preparedAudioTrack(found, def) {
+		indexes = append(indexes, def)
+	}
+	for _, track := range found.Reading.Tracks {
+		if track.Kind != "audio" || track.Original == nil || !*track.Original {
+			continue
+		}
+		comm, ad := media.TitleFlags(track.Title)
+		if track.Commentary || track.AudioDescription || comm || ad {
+			continue
+		}
+		if !slices.Contains(indexes, track.Index) {
+			indexes = append(indexes, track.Index)
+		}
+		break
+	}
+	return indexes
+}
+
 // preparedAudioIndexes are the in-file audio tracks whose renditions the preparer makes for a copy: its default
 // sound, then every other audio track in file order. An explicit pick of any of them can then select its rendition.
 func preparedAudioIndexes(found collection.Copy) []int {
@@ -204,9 +303,12 @@ func DemandPreparedIn(ctx context.Context, tx pgx.Tx, hash string) error {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE prepared_renditions
+	tag, err := tx.Exec(ctx, `UPDATE prepared_renditions
 		SET evicted_at = NULL, kept_at = now(), attempts = 0, error = NULL
 		WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash)
+	if err == nil && tag.RowsAffected() > 0 {
+		preparedOutcomes.WithLabelValues("regenerated").Inc()
+	}
 	return err
 }
 
@@ -286,6 +388,9 @@ func resetLostPrepared(ctx context.Context, pool *pgxpool.Pool, hash string, exp
 	})
 	if err != nil {
 		return 0, false, err
+	}
+	if reset {
+		preparedOutcomes.WithLabelValues("regenerated").Inc()
 	}
 	return newGen, reset, nil
 }
@@ -401,6 +506,9 @@ func (j *Jobs) ConfirmAndResetLostPrepared(ctx context.Context, hash string, gen
 
 // preparedCeiling is the conservative size a rendition may occupy: its declared bitrate over its whole length.
 func preparedCeiling(made playback.Spec) int64 {
+	if made.AudioOnly {
+		return made.SoundBitrate() / 8 * made.LengthMs / 1000
+	}
 	return (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000
 }
 
@@ -572,10 +680,14 @@ func (w *Worker) preparationFailed(ctx context.Context, job claimed, reason stri
 }
 
 func preparedKind(made playback.Spec) string {
-	if made.HDRReencode() {
+	switch {
+	case made.AudioOnly:
+		return "audio"
+	case made.HDRReencode():
 		return "4k-hdr"
+	default:
+		return "1080p"
 	}
-	return "1080p"
 }
 
 func prepareLocations(sdr, hdr []string) []string {
@@ -624,33 +736,125 @@ func (w *Worker) prepare(ctx context.Context) error {
 		hash       string
 		audioIndex int
 		hdrCodec   string // "" for 1080p SDR, or a codec from spec.HDRCodecs()
+		separate   bool   // video-only 1080p rendition (audioIndex == -1) or independent audio-only rendition
+		audioOnly  bool
 	}
 	var candidates []candidate
 	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
-	// validHashes includes every current-file prepared spec kind so switching prepare modes or promoting an on-demand
-	// rendition never prematurely marks a valid rendition stale, while a changed file's old hashes drop out at once.
+	// validHashes includes every current-file prepared spec kind (separate video-only, independent audio-only,
+	// legacy/on-demand combined 1080p, and on-demand 4k-hdr) so existing combined renditions keep playing and expire
+	// naturally without mass invalidation, while a changed file's old hashes drop out at once.
 	dueHashes, dueBulk, validHashes, sources := []string{}, []bool{}, []string{}, []string{}
+	type copyLength struct {
+		length   int64
+		measured bool
+	}
+	lengths := make(map[string]copyLength, len(copies))
+	legacyDefaultHashes := make(map[string]string, len(copies))
+	var legacyHashes []string
+	for _, found := range copies {
+		_, length, measured, _, err := collection.PictureLength(ctx, w.Pool, found.VersionID, found.Reading.Picture, found.LengthMs)
+		if err != nil {
+			return err
+		}
+		lengths[found.ID] = copyLength{length: length, measured: measured}
+		if !slices.Contains(w.Prepare, found.Location) {
+			continue
+		}
+		defAudio := preparedDefaultAudioIndexes(found.Copy)
+		defIdx := -1
+		if len(defAudio) > 0 {
+			defIdx = defAudio[0]
+		}
+		if legacy, ok := PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, defIdx); ok {
+			h := legacy.Hash()
+			legacyDefaultHashes[found.ID] = h
+			legacyHashes = append(legacyHashes, h)
+		}
+	}
+	legacyReady := map[string]bool{}
+	if len(legacyHashes) > 0 {
+		rows, err := w.Pool.Query(ctx, `SELECT spec_hash FROM prepared_renditions
+			WHERE spec_hash = ANY($1) AND ready_at IS NOT NULL AND evicted_at IS NULL
+				AND generation = `+currentGeneration("spec_hash"), legacyHashes)
+		if err != nil {
+			return err
+		}
+		ready, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, h := range ready {
+			legacyReady[h] = true
+		}
+	}
 	for _, found := range copies {
 		sources = append(sources, compact(found.ID))
 		wantSDR := slices.Contains(w.Prepare, found.Location)
 		wantHDR := slices.Contains(w.PrepareHDR, found.Location)
-		for _, audioIndex := range preparedAudioIndexes(found.Copy) {
-			// The hash holds no length, so any length finds it.
-			if made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex); ok {
+		cl := lengths[found.ID]
+		length, measured := cl.length, cl.measured
+		hasLegacyReady := legacyReady[legacyDefaultHashes[found.ID]]
+		// Prefer preparing one separate video-only 1080p SDR rendition plus the
+		// default (and marked original, when different) audio-only rendition(s)
+		// instead of duplicating full combined video+audio inventories across
+		// audio tracks. Audio-only hashes include the regular segment layout, so
+		// use the copy's measured picture length. While a ready legacy combined
+		// 1080p rendition already exists for the default track, suppress eager
+		// bulk duplication so made.budget does not double before legacy rows
+		// expire naturally.
+		if made, ok := PreparedVideoSpec(found.VersionID, found.Copy, length, measured); ok {
+			h := made.Hash()
+			validHashes = append(validHashes, h)
+			if wantSDR {
+				candidates = append(candidates, candidate{found: found, hash: h, audioIndex: -1, separate: true})
+				dueHashes = append(dueHashes, h)
+				dueBulk = append(dueBulk, !hasLegacyReady)
+			}
+		}
+		defaultAudio := preparedDefaultAudioIndexes(found.Copy)
+		// Queue proactive default/original audio-only renditions before non-bulk
+		// resumptions of legacy combined or non-default audio rows.
+		for _, audioIndex := range defaultAudio {
+			if made, ok := PreparedAudioSpecForTrack(found.VersionID, found.Copy, length, measured, audioIndex); ok {
 				h := made.Hash()
 				validHashes = append(validHashes, h)
 				if wantSDR {
-					candidates = append(candidates, candidate{found, h, audioIndex, ""})
+					candidates = append(candidates, candidate{found: found, hash: h, audioIndex: audioIndex, separate: true, audioOnly: true})
 					dueHashes = append(dueHashes, h)
-					dueBulk = append(dueBulk, true)
+					dueBulk = append(dueBulk, !hasLegacyReady)
+				}
+			}
+		}
+		for _, audioIndex := range preparedAudioIndexes(found.Copy) {
+			if audioIndex >= 0 && !slices.Contains(defaultAudio, audioIndex) {
+				if made, ok := PreparedAudioSpecForTrack(found.VersionID, found.Copy, length, measured, audioIndex); ok {
+					h := made.Hash()
+					validHashes = append(validHashes, h)
+					if wantSDR {
+						candidates = append(candidates, candidate{found: found, hash: h, audioIndex: audioIndex, separate: true, audioOnly: true})
+						dueHashes = append(dueHashes, h)
+						dueBulk = append(dueBulk, false)
+					}
+				}
+			}
+			// Keep existing or on-demand combined 1080p renditions valid and
+			// resumable without proactively duplicating combined inventories.
+			if made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, audioIndex); ok {
+				h := made.Hash()
+				validHashes = append(validHashes, h)
+				if wantSDR {
+					candidates = append(candidates, candidate{found: found, hash: h, audioIndex: audioIndex})
+					dueHashes = append(dueHashes, h)
+					dueBulk = append(dueBulk, false)
 				}
 			}
 			for _, codec := range playback.HDRCodecs() {
-				if made, ok := PreparedHDRSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex, codec); ok {
+				if made, ok := PreparedHDRSpecForAudio(found.VersionID, found.Copy, length, measured, audioIndex, codec); ok {
 					h := made.Hash()
 					validHashes = append(validHashes, h)
 					if wantHDR {
-						candidates = append(candidates, candidate{found, h, audioIndex, codec})
+						candidates = append(candidates, candidate{found: found, hash: h, audioIndex: audioIndex, hdrCodec: codec})
 						dueHashes = append(dueHashes, h)
 						dueBulk = append(dueBulk, false)
 					}
@@ -675,11 +879,12 @@ func (w *Worker) prepare(ctx context.Context) error {
 		w.Log.Warn("prepared rendition generation is paused: made.budget is not set", "locations", locations)
 		return nil
 	}
-	// Bulk targets ("1080p") proactively queue unwatched copies (p.spec_hash IS NULL) alongside interrupted or
-	// stale-generation rows. Demand-driven targets ("4k-hdr") never queue speculative copies with no viewer
-	// demand; they complete or refresh only renditions that already have a prepared_renditions row from real
-	// Play demand (interrupted, preempted, re-demanded after eviction, or generation-rolled) in whichever HDR
-	// codec the shared playback planner selected.
+	// Bulk targets ("1080p") proactively queue separate video-only and default
+	// audio-only renditions (p.spec_hash IS NULL) alongside interrupted or
+	// stale-generation rows. Combined 1080p renditions and demand-driven
+	// targets ("4k-hdr") never queue speculative copies with no viewer demand;
+	// they complete or refresh only renditions that already have a
+	// prepared_renditions row.
 	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[], $2::boolean[]) WITH ORDINALITY AS h(hash, bulk, at)
 		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
 		WHERE ((h.bulk AND p.spec_hash IS NULL)
@@ -699,15 +904,18 @@ func (w *Worker) prepare(ctx context.Context) error {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
 		cand := candidates[at]
 		found := cand.found
-		_, length, measured, _, err := collection.PictureLength(ctx, w.Pool, found.VersionID, found.Reading.Picture, found.LengthMs)
-		if err != nil {
-			return err
-		}
+		cachedLen := lengths[found.ID]
+		length, measured := cachedLen.length, cachedLen.measured
 		var made playback.Spec
 		var ok bool
-		if cand.hdrCodec != "" {
+		switch {
+		case cand.hdrCodec != "":
 			made, ok = PreparedHDRSpecForAudio(found.VersionID, found.Copy, length, measured, cand.audioIndex, cand.hdrCodec)
-		} else {
+		case cand.separate && cand.audioOnly:
+			made, ok = PreparedAudioSpecForTrack(found.VersionID, found.Copy, length, measured, cand.audioIndex)
+		case cand.separate:
+			made, ok = PreparedVideoSpec(found.VersionID, found.Copy, length, measured)
+		default:
 			made, ok = PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, cand.audioIndex)
 		}
 		if !ok {

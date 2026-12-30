@@ -103,7 +103,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	if !device.SeparateAudio() {
 		return nil, "not-declared"
 	}
-	if converted.prepared || converted.made.Prepared {
+	if (converted.prepared || converted.made.Prepared) && !converted.preparedVideo {
 		return nil, "prepared-rendition"
 	}
 	if converted.made.AudioIndex < 0 {
@@ -137,7 +137,10 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 		return nil, "no-audio"
 	}
 	selectedTrack := version.Tracks[selectedPos]
-	if converted.made.AudioCopy != "" && !audioTrackAligned(found, selectedPos, selectedTrack, videoStartTicks) {
+	// For a prepared separate video-only rendition, keep reusing the prepared
+	// video by encoding a misaligned or unknown-start audio track onto the
+	// shared regular grid instead of abandoning the video for combined delivery.
+	if converted.made.AudioCopy != "" && !converted.preparedVideo && !audioTrackAligned(found, selectedPos, selectedTrack, videoStartTicks) {
 		return nil, "audio-start-offset"
 	}
 
@@ -221,8 +224,14 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	}
 
 	// Choose compatible codec groups (each codec gets its own GROUP-ID so
-	// incompatible codecs never share a group).
-	groupCodecs := chooseAudioGroupCodecs(device, members, converted, maxBitrate)
+	// incompatible codecs never share a group). For a prepared separate
+	// video-only rendition without a data cap, prefer the device's best
+	// converted audio codec even though the combined fallback spec uses stereo AAC.
+	primaryCodec := converted.sound.Codec
+	if converted.preparedVideo && maxBitrate == 0 && converted.made.AudioCopy == "" {
+		primaryCodec, _, _ = device.convertedSound(selectedTrack)
+	}
+	groupCodecs := chooseAudioGroupCodecs(device, members, primaryCodec, maxBitrate)
 	if len(groupCodecs) == 0 {
 		return nil, "no-supported-audio-group"
 	}
@@ -231,6 +240,9 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	// Build video-only spec: AudioIndex=-1, zero audio fields so audio changes
 	// never alter video identity.
 	videoSpec := converted.made
+	if converted.preparedVideo {
+		videoSpec.Prepared = true
+	}
 	videoSpec.AudioIndex = -1
 	videoSpec.AudioCopy = ""
 	videoSpec.AudioEncode = ""
@@ -297,7 +309,8 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 				}
 			} else {
 				encChannels, encBitrate := encodeTargetForGroup(device, gCodec, m.track.Channels)
-				matchesPlanned := gCodec == converted.sound.Codec && (converted.made.AudioEncode == "" || converted.made.AudioEncode == gCodec)
+				usePlannedTarget := !(converted.preparedVideo && maxBitrate == 0 && converted.made.AudioCopy == "")
+				matchesPlanned := usePlannedTarget && gCodec == converted.sound.Codec && (converted.made.AudioEncode == "" || converted.made.AudioEncode == gCodec)
 				if matchesPlanned && (maxBitrate > 0 || m.isSelected) {
 					if converted.made.AudioEncodeChannels > 0 {
 						encChannels = converted.made.AudioEncodeChannels
@@ -306,10 +319,12 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 					} else {
 						encChannels = convertedAudioChannels
 					}
-					if converted.made.AudioBitrate > 0 {
+					if converted.made.AudioBitrate > 0 && (converted.made.AudioEncode != "" || encChannels <= 2) {
 						encBitrate = converted.made.AudioBitrate
 					} else if encChannels <= 2 {
 						encBitrate = convertedAudioBitrate
+					} else if gCodec == "eac3" || gCodec == "ac3" {
+						encBitrate = surroundBitrate
 					} else {
 						encBitrate = aacSurroundBitrate
 					}
@@ -397,7 +412,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	// mirrored at the top level of TrackDelivery.
 	primaryIdx := 0
 	for i, g := range groups {
-		if strings.TrimPrefix(g.GroupID, "audio-") == converted.sound.Codec {
+		if strings.TrimPrefix(g.GroupID, "audio-") == primaryCodec {
 			primaryIdx = i
 			for _, m := range g.Members {
 				if m.Default {
@@ -470,7 +485,34 @@ func setFallback(ps PlanStream, fb spec.Spec, source *media.Picture) PlanStream 
 	return ps
 }
 
-func chooseAudioGroupCodecs(device Device, members []separateAudioMember, converted *conversion, maxBitrate int64) []string {
+// syncPreparedVideoSound keeps how.sound and how.why truthful when
+// planSeparateAudio encodes audio beside a prepared separate video-only
+// rendition (either a misaligned/unknown-start track that cannot be copied, or
+// a surround codec chosen for separate delivery instead of the combined
+// fallback's stereo AAC).
+func syncPreparedVideoSound(converted *conversion) {
+	if converted == nil || !converted.preparedVideo || converted.separate == nil {
+		return
+	}
+	primary, ok := converted.separate.streams[converted.separate.selectedStream]
+	if !ok || primary.Spec.AudioCopy != "" || primary.Spec.AudioEncode == "" {
+		return
+	}
+	converted.sound.Sent = "converted"
+	converted.sound.Codec = primary.Spec.AudioEncode
+	converted.sound.Channels = primary.Spec.AudioEncodeChannels
+	if converted.sound.Channels < converted.sound.FilmChannels {
+		if !slices.Contains(converted.why, "fewer-channels") {
+			converted.why = append(converted.why, "fewer-channels")
+		}
+	} else if slices.Contains(converted.why, "fewer-channels") {
+		converted.why = slices.DeleteFunc(slices.Clone(converted.why), func(w string) bool {
+			return w == "fewer-channels"
+		})
+	}
+}
+
+func chooseAudioGroupCodecs(device Device, members []separateAudioMember, primaryCodec string, maxBitrate int64) []string {
 	declared := device.audioOverHLS()
 	hasDeclared := func(codec string) bool {
 		return slices.ContainsFunc(declared, func(a AudioCapability) bool { return a.Codec == codec })
@@ -493,7 +535,7 @@ func chooseAudioGroupCodecs(device Device, members []separateAudioMember, conver
 			out = append(out, codec)
 		}
 	}
-	add(converted.sound.Codec)
+	add(primaryCodec)
 	for _, m := range members {
 		if m.nativeCopy {
 			add(m.track.Codec)

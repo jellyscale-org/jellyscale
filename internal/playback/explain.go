@@ -141,7 +141,7 @@ func wayName(converted *conversion) string {
 	switch {
 	case converted == nil:
 		return "file"
-	case converted.made.Prepared:
+	case converted.made.Prepared || converted.preparedVideo || (converted.separate != nil && converted.separate.videoSpec.Prepared):
 		return "prepared"
 	case converted.reencoded:
 		return "live"

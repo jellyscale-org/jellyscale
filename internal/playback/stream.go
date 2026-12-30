@@ -226,7 +226,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 			return nil, stream, err
 		}
 		switchedGen := false
-		if stream.Spec.Prepared {
+		if stream.Spec.Prepared || stream.Spec.AudioOnly {
 			stored, sErr := service.Making.Stored(ctx, stream.Hash, generation, n)
 			if sErr == nil {
 				if stream.Reencoded && !stream.Spec.AudioOnly {
@@ -241,7 +241,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 				generation = nextGen
 				switchedGen = true
 			}
-			if service.Pool != nil {
+			if stream.Spec.Prepared && !stream.Spec.AudioOnly && service.Pool != nil {
 				if whole, wErr := transcode.PreparedWhole(ctx, service.Pool, stream.Hash); wErr == nil && !whole {
 					if liveSeg, liveStream, ok, lErr := service.preparedLiveFallback(dbCtx, ctx, playbackID, streamName, stream, viewer, n, start); ok {
 						return liveSeg, liveStream, lErr
@@ -299,6 +299,9 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 // init). It never writes live-preset bytes under the prepared hash, and
 // prepends the live stream's init segment so decoders switch cleanly.
 func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, bool, error) {
+	if stream.Spec.AudioOnly {
+		return nil, stream, false, nil
+	}
 	live := stream.Spec
 	live.Prepared = false
 	adm, err := service.Making.LookAt(ctx, stream.Spec, start, viewer.UserID, viewer.DeviceID)

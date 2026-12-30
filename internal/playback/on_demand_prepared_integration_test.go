@@ -26,8 +26,8 @@ func onDemandOptions(cores float64) []rigOption {
 // preparedPlan says whether a playback's stored plan asks for the prepared spec.
 func (deploy *rig) preparedPlan(id string) bool {
 	return deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-		AND (plan->'streams'->'p'->>'hash') = (SELECT spec_hash FROM prepared_renditions LIMIT 1)
-		AND (plan->'streams'->'p'->'spec'->>'Prepared')::boolean`, id) == 1
+		AND COALESCE(plan->'streams'->'v'->>'hash', plan->'streams'->'p'->>'hash') IN (SELECT spec_hash FROM prepared_renditions)
+		AND `+preparedStreamSQL, id) == 1
 }
 
 // A 4K film with no prepared rendition is made on demand at the prepared spec: the job is an ordinary viewer job, the

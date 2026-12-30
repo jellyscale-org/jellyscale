@@ -531,10 +531,10 @@ func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *te
 		"Touch Tide (2004)/Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
 		"Touch Tide (2004)/Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	deploy.waitForPrepared(1)
+	deploy.waitForPrepared(2)
 	deploy.worker.Terminate()
 	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
-	before := deploy.text("SELECT kept_at::text FROM prepared_renditions LIMIT 1")
+	before := deploy.text("SELECT string_agg(kept_at::text, ',' ORDER BY spec_hash) FROM prepared_renditions")
 
 	titleID := deploy.filmID("Touch Tide")
 	version := deploy.versionOfHeight(titleID, 1080)
@@ -542,7 +542,7 @@ func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *te
 		deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID, "versionId": version, "renditionId": "re-encoded-1920x1080", "device": mp4Browser(),
 		}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
-	after := deploy.text("SELECT kept_at::text FROM prepared_renditions LIMIT 1")
+	after := deploy.text("SELECT string_agg(kept_at::text, ',' ORDER BY spec_hash) FROM prepared_renditions")
 	if after != before {
 		t.Errorf("the refused Play changed another version's prepared rendition kept_at from %s to %s", before, after)
 	}

@@ -2,6 +2,7 @@ package playback
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -500,5 +501,147 @@ func TestApplyReportedAudio(t *testing.T) {
 	// Repeating switched track is idempotent.
 	if _, _, _, changed := applyReportedAudio(planRaw, nextRaw, "t.1", "t.1.eac3", "t.1.eac3"); changed {
 		t.Fatal("repeating active track should not bump revision")
+	}
+}
+
+func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T) {
+	zero := int64(0)
+	late := int64(500_000) // 50 ms offset
+	version, found := separateTestFixture(0, []*int64{&zero, &zero, &late, &zero, &zero}, nil)
+	dev := Device{
+		Delivery: []string{"hls"},
+		HLS: &HLSCapability{
+			SeparateAudio: true,
+			Audio: []AudioCapability{
+				{Codec: "eac3", MaxChannels: 6},
+				{Codec: "aac", MaxChannels: 2},
+			},
+		},
+	}
+
+	makePrepVideo := func(trackIdx int, codec string, ch int, copied bool) *conversion {
+		c := testCopyConversion(version, found, trackIdx, codec, ch, copied, 0)
+		c.reencoded = true
+		c.prepared = true
+		c.preparedVideo = true
+		c.made.Copy = false
+		c.made.Prepared = false
+		c.made.Level = 41
+		c.made.Width, c.made.Height = 1920, 1080
+		c.made.VideoBitrate = 1920 * 1080 * spec.SDRBitsPerPixel
+		c.made.LengthMs = 600_000
+		return c
+	}
+
+	conv0 := makePrepVideo(0, "eac3", 6, true)
+	sep0, reason0 := planSeparateAudio(dev, version, found, conv0, 0)
+	if sep0 == nil || reason0 != "" {
+		t.Fatalf("prepared video track 0 failed: %q", reason0)
+	}
+	if !sep0.videoSpec.Prepared || sep0.videoSpec.AudioIndex != -1 || sep0.videoSpec.AudioBitrate != 0 {
+		t.Fatalf("unexpected prepared video spec: %+v", sep0.videoSpec)
+	}
+
+	conv1 := makePrepVideo(1, "eac3", 6, true)
+	sep1, reason1 := planSeparateAudio(dev, version, found, conv1, 0)
+	if sep1 == nil || reason1 != "" {
+		t.Fatalf("prepared video track 1 failed: %q", reason1)
+	}
+	if sep0.videoSpec.Hash() != sep1.videoSpec.Hash() {
+		t.Fatalf("prepared video hash changed across audio tracks: %s vs %s", sep0.videoSpec.Hash(), sep1.videoSpec.Hash())
+	}
+
+	// Misaligned audio on a prepared separate video-only rendition encodes
+	// audio on the shared regular grid instead of abandoning the prepared video.
+	convLate := makePrepVideo(2, "eac3", 6, true)
+	sepLate, reasonLate := planSeparateAudio(dev, version, found, convLate, 0)
+	if sepLate == nil || reasonLate != "" {
+		t.Fatalf("prepared video misaligned track failed: %q", reasonLate)
+	}
+	if sepLate.videoSpec.Hash() != sep0.videoSpec.Hash() {
+		t.Fatal("misaligned track changed prepared video hash")
+	}
+	convLate.separate = sepLate
+	syncPreparedVideoSound(convLate)
+	if convLate.sound.Sent != "converted" || convLate.sound.Codec != "eac3" || convLate.sound.Channels != 6 {
+		t.Fatalf("syncPreparedVideoSound = %+v, want converted eac3 6ch", convLate.sound)
+	}
+
+	// Non-group audio copy codec (FLAC) is rejected so fidelity stays combined.
+	flacV, flacF := separateTestFixture(0, []*int64{&zero}, nil)
+	flacV.Tracks[0].Codec = "flac"
+	flacF.Reading.Tracks[0].Codec = "flac"
+	flacDev := Device{
+		Delivery: []string{"hls"},
+		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+	}
+	if _, ok := separatePreparedEligible(flacDev, flacV, flacF, trackPicks{}, 0); ok {
+		t.Fatal("separatePreparedEligible accepted FLAC copy codec; expected false to keep combined")
+	}
+
+	// Uncapped DTS 5.1 prepared separate video-only playback with a stereo-AAC
+	// combined fallback spec encodes surround at full bitrate (640 kbps E-AC-3,
+	// 384 kbps AAC 5.1) and syncs how.sound/how.why truthfully, while capped
+	// playback stays stereo AAC at 192 kbps.
+	dtsV, dtsF := separateTestFixture(0, []*int64{&zero}, nil)
+	dtsV.Tracks[0].Codec, dtsV.Tracks[0].Channels = "dts", 6
+	dtsF.Reading.Tracks[0].Codec, dtsF.Reading.Tracks[0].Channels = "dts", 6
+	dtsConv := testCopyConversion(dtsV, dtsF, 0, "aac", 2, false, 0)
+	dtsConv.reencoded = true
+	dtsConv.prepared = true
+	dtsConv.preparedVideo = true
+	dtsConv.made.Copy = false
+	dtsConv.made.AudioCopy = ""
+	dtsConv.made.AudioEncode = ""
+	dtsConv.made.AudioBitrate = convertedAudioBitrate
+	dtsConv.made.Level = 41
+	dtsConv.made.Width, dtsConv.made.Height = 1920, 1080
+	dtsConv.made.VideoBitrate = 1920 * 1080 * spec.SDRBitsPerPixel
+	dtsConv.made.LengthMs = 600_000
+	dtsConv.sound = SoundSent{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "dts", FilmChannels: 6}
+	dtsConv.why = []string{"sound-not-played", "fewer-channels"}
+
+	sepDTS, reasonDTS := planSeparateAudio(dev, dtsV, dtsF, dtsConv, 0)
+	if sepDTS == nil || reasonDTS != "" {
+		t.Fatalf("DTS separate plan failed: %q", reasonDTS)
+	}
+	primaryDTS := sepDTS.streams[sepDTS.selectedStream]
+	if primaryDTS.Spec.AudioEncode != "eac3" || primaryDTS.Spec.AudioEncodeChannels != 6 || primaryDTS.Spec.AudioBitrate != surroundBitrate {
+		t.Fatalf("DTS uncapped E-AC-3 = %s %dch %d bps, want eac3 6ch %d bps",
+			primaryDTS.Spec.AudioEncode, primaryDTS.Spec.AudioEncodeChannels, primaryDTS.Spec.AudioBitrate, surroundBitrate)
+	}
+	syncedDTS := *dtsConv
+	syncedDTS.why = append([]string(nil), dtsConv.why...)
+	syncedDTS.separate = sepDTS
+	syncPreparedVideoSound(&syncedDTS)
+	if syncedDTS.sound.Codec != "eac3" || syncedDTS.sound.Channels != 6 || slices.Contains(syncedDTS.why, "fewer-channels") {
+		t.Fatalf("synced DTS sound/why = %+v / %v, want eac3 6ch without fewer-channels", syncedDTS.sound, syncedDTS.why)
+	}
+	if !slices.Contains(dtsConv.why, "fewer-channels") || dtsConv.sound.Codec != "aac" {
+		t.Fatalf("syncPreparedVideoSound mutated source conversion: %+v / %v", dtsConv.sound, dtsConv.why)
+	}
+
+	aac6Dev := Device{
+		Delivery: []string{"hls"},
+		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
+	}
+	sepAAC6, reasonAAC6 := planSeparateAudio(aac6Dev, dtsV, dtsF, dtsConv, 0)
+	if sepAAC6 == nil || reasonAAC6 != "" {
+		t.Fatalf("AAC 5.1 separate plan failed: %q", reasonAAC6)
+	}
+	primaryAAC6 := sepAAC6.streams[sepAAC6.selectedStream]
+	if primaryAAC6.Spec.AudioEncode != "aac" || primaryAAC6.Spec.AudioEncodeChannels != 6 || primaryAAC6.Spec.AudioBitrate != aacSurroundBitrate {
+		t.Fatalf("DTS uncapped AAC 5.1 = %s %dch %d bps, want aac 6ch %d bps",
+			primaryAAC6.Spec.AudioEncode, primaryAAC6.Spec.AudioEncodeChannels, primaryAAC6.Spec.AudioBitrate, aacSurroundBitrate)
+	}
+
+	sepCapped, reasonCapped := planSeparateAudio(aac6Dev, dtsV, dtsF, dtsConv, 10_000_000)
+	if sepCapped == nil || reasonCapped != "" {
+		t.Fatalf("capped separate plan failed: %q", reasonCapped)
+	}
+	primaryCapped := sepCapped.streams[sepCapped.selectedStream]
+	if primaryCapped.Spec.AudioEncode != "aac" || primaryCapped.Spec.AudioEncodeChannels != 2 || primaryCapped.Spec.AudioBitrate != convertedAudioBitrate {
+		t.Fatalf("DTS capped AAC = %s %dch %d bps, want aac 2ch %d bps",
+			primaryCapped.Spec.AudioEncode, primaryCapped.Spec.AudioEncodeChannels, primaryCapped.Spec.AudioBitrate, convertedAudioBitrate)
 	}
 }

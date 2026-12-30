@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -126,8 +127,8 @@ func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
 	if err := json.Unmarshal(raw, &made); err != nil {
 		t.Fatal(err)
 	}
-	if !made.Prepared || made.Source != db.CompactID(uhd) || made.Height > 1080 || made.ToneMap == "" || start != 0 {
-		t.Errorf("the first rendition is not the 4K HDR film's, from its start, in 1080p SDR: %+v at %d", made, start)
+	if !made.Prepared || made.AudioIndex != -1 || made.AudioBitrate != 0 || made.Source != db.CompactID(uhd) || made.Height > 1080 || made.ToneMap == "" || start != 0 {
+		t.Errorf("the first rendition is not the 4K HDR film's separate video-only 1080p SDR rendition from its start: %+v at %d", made, start)
 	}
 	if made.Hash() != jobs[0] || r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND made = 0 AND ready_at IS NULL", jobs[0]) != 1 {
 		t.Errorf("the rendition's row does not follow its job %s", jobs[0])
@@ -137,18 +138,41 @@ func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
 	if again := r.prepareJobs(t); len(again) != 1 {
 		t.Errorf("a pass with one queued queued another: %v", again)
 	}
+	// Mark the 4K HDR video-only rendition ready -> next pass queues its default audio-only rendition.
 	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
 	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
 	r.pass(t, w)
-	next := r.prepareJobs(t)
-	if len(next) != 1 || next[0] == jobs[0] {
-		t.Fatalf("after the first was made the next pass queued %v, want the 1080p HDR version's", next)
+	nextAudio := r.prepareJobs(t)
+	if len(nextAudio) != 1 || nextAudio[0] == jobs[0] {
+		t.Fatalf("after the first video was made the next pass queued %v, want its default audio rendition", nextAudio)
 	}
 	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw, &made); err != nil || made.Source != db.CompactID(second) {
-		t.Errorf("the second rendition is not the 1080p HDR version's: %+v (%v)", made, err)
+	if err := json.Unmarshal(raw, &made); err != nil || !made.AudioOnly || made.Source != db.CompactID(uhd) {
+		t.Errorf("the second queued rendition is not the 4K HDR film's audio-only rendition: %+v (%v)", made, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+	r.pass(t, w)
+	next := r.prepareJobs(t)
+	if len(next) != 1 || next[0] == jobs[0] || next[0] == nextAudio[0] {
+		t.Fatalf("after the first film was made the next pass queued %v, want the 1080p HDR version's video", next)
+	}
+	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &made); err != nil || !made.Prepared || made.AudioIndex != -1 || made.Source != db.CompactID(second) {
+		t.Errorf("the second film's first rendition is not the 1080p HDR version's video-only rendition: %+v (%v)", made, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+	r.pass(t, w)
+	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &made); err != nil || !made.AudioOnly || made.Source != db.CompactID(second) {
+		t.Errorf("the second film's second rendition is not its audio-only rendition: %+v (%v)", made, err)
 	}
 	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
 	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
@@ -353,9 +377,13 @@ func TestARenditionThatFailedIsTriedAgainOnlyForAChangedFile(t *testing.T) {
 		w.preparationFailed(context.Background(), claimed{Hash: first[0]}, "the encode failed", log)
 		r.pass(t, w)
 	}
-	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+	if jobs := r.prepareJobs(t); slices.Contains(jobs, first[0]) {
 		t.Fatalf("a rendition that failed %d times was queued again: %v", preparedAttempts, jobs)
 	}
+	// Clear any independent audio prepare job queued after the video failed so
+	// refile's new video rendition can be queued next.
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now() WHERE spec_hash <> $1", first[0])
 	r.refile(t)
 	r.pass(t, w)
 	jobs := r.prepareJobs(t)
@@ -425,7 +453,7 @@ func TestAViewerStopsARunningPrepareJobWhichGoesOnLater(t *testing.T) {
 	})
 }
 
-// preparedSpecFor returns the prepared Spec for the first copy in the rig's location.
+// preparedSpecFor returns the prepared separate video-only Spec for the first copy in the rig's location.
 func (r *rig) preparedSpecFor(t *testing.T, sourceID string) playback.Spec {
 	t.Helper()
 	copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
@@ -440,7 +468,7 @@ func (r *rig) preparedSpecFor(t *testing.T, sourceID string) playback.Spec {
 		if err != nil {
 			t.Fatal(err)
 		}
-		made, ok := PreparedSpec(found.VersionID, found.Copy, length, measured)
+		made, ok := PreparedVideoSpec(found.VersionID, found.Copy, length, measured)
 		if !ok {
 			t.Fatalf("source %s is not a prepared candidate", sourceID)
 		}
@@ -547,6 +575,21 @@ func TestShrunkenSegmentCountBecomesReadyAndQueuesNextFilm(t *testing.T) {
 	segments := playback.EncodedLayout(first.LengthMs * 10_000).Count()
 	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 		VALUES ($1, $2, 0, $3, $4, NULL, now() - interval '20 days')`, first.Hash(), first.Source, segments+5, segments)
+	// Seed the first film's default audio-only rendition as ready so the pass
+	// advances directly to the next film after promoting the shrunken video row.
+	copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, found := range copies {
+		if db.CompactID(found.ID) != db.CompactID(r.spec.Source) {
+			continue
+		}
+		if audio, ok := PreparedAudioSpecForTrack(found.VersionID, found.Copy, first.LengthMs*10_000, true, 1); ok {
+			r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+				VALUES ($1, $2, 0, $3, $3, now(), now())`, audio.Hash(), audio.Source, segments)
+		}
+	}
 
 	r.pass(t, r.preparer(r.location(t)))
 	var gotSegments int
@@ -885,13 +928,26 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		r := newRig(t, st)
 		r.preparingNode(t)
 		r.readAs(t, r.spec.Source, uhdHDR)
-		made := r.preparedSpecFor(t, r.spec.Source)
+		copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
+		if err != nil || len(copies) != 1 {
+			t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
+		}
+		made, ok := PreparedVideoSpec(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true)
+		if !ok {
+			t.Fatal("PreparedVideoSpec returned false")
+		}
+		audioSpec, ok := PreparedAudioSpecForTrack(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true, 1)
+		if !ok {
+			t.Fatal("PreparedAudioSpecForTrack returned false")
+		}
 		hash := made.Hash()
 		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
 
 		r.seedSpec(t, st, hash, []int64{1000, 1000}, -1)
 		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 			VALUES ($1, $2, 0, $3, $3, now() - interval '31 days', now() - interval '31 days')`, hash, made.Source, segments)
+		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, 0, $3, $3, now() - interval '31 days', now() - interval '31 days')`, audioSpec.Hash(), audioSpec.Source, segments)
 
 		log, _ := newLogs()
 		if err := r.sweeper(st, 0, log).Sweep(context.Background()); err != nil {
@@ -914,7 +970,7 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 
 		// Genuine Play demand clears the tombstone (returning false since it is not ready yet) and lets the next pass re-prepare it.
 		selected := false
-		err := pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error {
+		err = pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error {
 			var err error
 			selected, err = SelectPreparedIn(context.Background(), tx, hash)
 			if err != nil || selected {
@@ -943,7 +999,18 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		r := newRig(t, st)
 		r.preparingNode(t)
 		r.readAs(t, r.spec.Source, uhdHDR)
-		made := r.preparedSpecFor(t, r.spec.Source)
+		copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
+		if err != nil || len(copies) != 1 {
+			t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
+		}
+		made, ok := PreparedVideoSpec(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true)
+		if !ok {
+			t.Fatal("PreparedVideoSpec returned false")
+		}
+		audioSpec, ok := PreparedAudioSpecForTrack(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true, 1)
+		if !ok {
+			t.Fatal("PreparedAudioSpecForTrack returned false")
+		}
 		hash := made.Hash()
 		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
 
@@ -952,8 +1019,11 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 			sizes[i] = 1000
 		}
 		r.seedSpec(t, st, hash, sizes, time.Hour)
+		r.seedSpec(t, st, audioSpec.Hash(), sizes, time.Hour)
 		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 			VALUES ($1, $2, 0, $3, $3, now() - interval '1 hour', now() - interval '1 hour')`, hash, made.Source, segments)
+		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, 0, $3, $3, now() - interval '1 hour', now() - interval '1 hour')`, audioSpec.Hash(), audioSpec.Source, segments)
 
 		log, _ := newLogs()
 		if err := r.sweeper(st, 1000, log).Sweep(context.Background()); err != nil {
@@ -1008,25 +1078,31 @@ func TestBudgetBlockedPreparationLogsWaitingBehindWithoutLosingShorterFilms(t *t
 		t.Fatalf("%d prepared_renditions rows committed while blocked on budget", n)
 	}
 	logged := buf.String()
-	for _, want := range []string{"due_waiting_behind=1", "held_bytes=", "budget=50000000"} {
+	for _, want := range []string{"due_waiting_behind=3", "held_bytes=", "budget=50000000"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("budget block log missing %q:\n%s", want, logged)
 		}
 	}
 
-	// Raising the budget unblocks both films in order with neither lost.
+	// Raising the budget unblocks both films' separate video and audio renditions
+	// in order with none lost.
 	w.Budget = 1 << 40
-	r.pass(t, w)
-	first := r.prepareJobs(t)
-	if len(first) != 1 {
-		t.Fatalf("first film not queued after budget raised: %v", first)
+	seen := map[string]bool{}
+	for i := range 4 {
+		r.pass(t, w)
+		jobs := r.prepareJobs(t)
+		if len(jobs) != 1 {
+			t.Fatalf("pass %d: queued %v, want 1 job", i, jobs)
+		}
+		if seen[jobs[0]] {
+			t.Fatalf("pass %d: re-queued %s", i, jobs[0])
+		}
+		seen[jobs[0]] = true
+		r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+		r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
 	}
-	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
-	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
-	r.pass(t, w)
-	next := r.prepareJobs(t)
-	if len(next) != 1 || next[0] == first[0] {
-		t.Fatalf("shorter film behind blocked candidate was lost: %v", next)
+	if len(seen) != 4 {
+		t.Fatalf("queued %d distinct renditions, want 4", len(seen))
 	}
 }
 
@@ -1559,24 +1635,28 @@ func TestPrepareCombined1080pAnd4KHDRQueuesAndKeepsBoth(t *testing.T) {
 		return specs
 	}
 
-	// 1. With no viewer demand yet, only the two 1080p SDR baseline renditions are prepared proactively.
+	// 1. With no viewer demand yet, each eligible film gets one separate video-only 1080p SDR rendition plus its default audio-only rendition.
 	proactive := drain()
-	if len(proactive) != 2 {
-		t.Fatalf("combined 1080p,4k-hdr proactively prepared %d renditions, want 2 (1080p SDR only, no speculative HDR)", len(proactive))
+	if len(proactive) != 4 {
+		t.Fatalf("combined 1080p,4k-hdr proactively prepared %d renditions, want 4 (video-only + default audio for 2 films, no speculative HDR)", len(proactive))
 	}
-	var gotPQSDR, gotSDR1080 bool
+	var gotPQSDRVideo, gotPQAudio, gotSDR1080Video, gotSDRAudio bool
 	for _, s := range proactive {
 		switch {
-		case s.Source == db.CompactID(uhdPQ) && !s.HDRReencode() && s.Width == 1920 && s.Height == 1080:
-			gotPQSDR = true
-		case s.Source == db.CompactID(uhdSDRSrc) && !s.HDRReencode() && s.Width == 1920 && s.Height == 1080:
-			gotSDR1080 = true
+		case s.Source == db.CompactID(uhdPQ) && !s.HDRReencode() && !s.AudioOnly && s.AudioIndex == -1 && s.Width == 1920 && s.Height == 1080:
+			gotPQSDRVideo = true
+		case s.Source == db.CompactID(uhdPQ) && s.AudioOnly:
+			gotPQAudio = true
+		case s.Source == db.CompactID(uhdSDRSrc) && !s.HDRReencode() && !s.AudioOnly && s.AudioIndex == -1 && s.Width == 1920 && s.Height == 1080:
+			gotSDR1080Video = true
+		case s.Source == db.CompactID(uhdSDRSrc) && s.AudioOnly:
+			gotSDRAudio = true
 		default:
 			t.Errorf("unexpected proactive spec in combined mode: %+v", s)
 		}
 	}
-	if !gotPQSDR || !gotSDR1080 {
-		t.Errorf("missing expected proactive SDR renditions: PQ-SDR=%v SDR-1080=%v", gotPQSDR, gotSDR1080)
+	if !gotPQSDRVideo || !gotPQAudio || !gotSDR1080Video || !gotSDRAudio {
+		t.Errorf("missing expected proactive renditions: PQ-video=%v PQ-audio=%v SDR-video=%v SDR-audio=%v", gotPQSDRVideo, gotPQAudio, gotSDR1080Video, gotSDRAudio)
 	}
 
 	// 2. Real Play demand records an interrupted 4K HDR HEVC row -> idle preparer completes it too.
@@ -1602,10 +1682,10 @@ func TestPrepareCombined1080pAnd4KHDRQueuesAndKeepsBoth(t *testing.T) {
 		t.Fatalf("demanded HDR completion = %+v, want single 4K HEVC HDR rendition", demanded)
 	}
 
-	// 3. A follow-up pass keeps all 3 ready renditions non-stale and queues nothing new.
+	// 3. A follow-up pass keeps all 5 ready renditions non-stale and queues nothing new.
 	r.pass(t, w)
-	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL AND kept_at > now() - interval '1 day'`); n != 3 {
-		t.Errorf("%d fresh ready renditions after follow-up pass, want 3", n)
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL AND kept_at > now() - interval '1 day'`); n != 5 {
+		t.Errorf("%d fresh ready renditions after follow-up pass, want 5", n)
 	}
 	if left := r.prepareJobs(t); len(left) != 0 {
 		t.Errorf("unexpected queued jobs after all combined renditions ready: %v", left)

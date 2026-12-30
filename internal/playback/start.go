@@ -1608,6 +1608,11 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		} else {
 			target.separate = nil
 			target.combinedReason = reason
+			if target.preparedVideo {
+				target.prepared = false
+				target.preparedVideo = false
+				target.made.Prepared = false
+			}
 		}
 		if target != each.conversion && each.conversion.separate == nil {
 			// Also populate the live fallback's separate plan in case on-demand
@@ -1640,6 +1645,12 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 	// The plan and answer are built from the conversion that actually won admission: a prepared candidate may fall
 	// back to the live one on a slow worker, and neither the stored plan nor how may describe the other.
 	insertPlayback := func(tx pgx.Tx, final *conversion) error {
+		if final != nil && final.separate != nil && final.preparedVideo {
+			synced := *final
+			synced.why = slices.Clone(final.why)
+			syncPreparedVideoSound(&synced)
+			final = &synced
+		}
 		chosen := *each
 		chosen.conversion = final
 		started = answer(request, chosen, asked, start)
