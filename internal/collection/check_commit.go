@@ -13,11 +13,13 @@ import (
 // commit: it holds the lease, and the copy is the one it started from, with
 // nothing seen of it since. An overtaken check only gives up its lease.
 // record gets the reason the copy held. A commit the database refuses ends the
-// check as a fault of our own, which is recorded against nothing.
-func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func(context.Context, pgx.Tx, string) error) {
+// check as a fault of our own, which is recorded against nothing. It reports
+// whether record's transaction committed.
+func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func(context.Context, pgx.Tx, string) error) bool {
 	giveBack := ctx
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
+	recorded := false
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var reason string
 		// A first read's lease is its reading's, looked at below.
@@ -41,12 +43,18 @@ func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func
 				return err
 			}
 		}
-		return record(ctx, tx, reason)
+		if err := record(ctx, tx, reason); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
 	})
 	if err != nil {
 		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", err)
 		reader.abandonCheck(giveBack, job)
+		return false
 	}
+	return recorded
 }
 
 // dropOvertakenCheck gives up the leases of a check that must not commit.
@@ -75,8 +83,7 @@ func (reader *Reader) returnFirstReading(ctx context.Context, tx pgx.Tx, job che
 // made here if there is none, and commits it as checked at the version the
 // check saw, with whatever the check read.
 func (reader *Reader) finishCheck(ctx context.Context, job checkJob, found examined) {
-	committed := false
-	reader.commitCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
+	if reader.commitCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
 		if job.recheck && found.readError != nil {
 			// The copy keeps what was read before.
 			return giveUpRecheck(ctx, tx, job, found)
@@ -100,23 +107,11 @@ func (reader *Reader) finishCheck(ctx context.Context, job checkJob, found exami
 		if err != nil {
 			return err
 		}
-		if found.token != job.etag {
-			// Side-file asset keys include the film's ETag, so invalidate their
-			// prepared watermarks when the film file changes.
-			if _, err = tx.Exec(ctx, `UPDATE side_files SET prepared_token = NULL
-				WHERE media_source_id = $1::uuid AND prepared_token IS NOT NULL`, job.sourceID); err != nil {
-				return err
-			}
-		}
 		_, err = tx.Exec(ctx, `UPDATE media_sources SET reading_id = $2::uuid, object_etag = $3, size = $4,
 			checked_token = $3, seen_token = $3, scan_token = NULL, missing = false, reason = NULL, attempts = 0, retry_at = NULL,
 			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.sourceID, target.id, found.token, found.size)
-		if err == nil {
-			committed = true
-		}
 		return err
-	})
-	if committed {
+	}) {
 		reader.enqueueProactiveSubtitles(ctx, job.location, job.sourceID)
 	}
 }

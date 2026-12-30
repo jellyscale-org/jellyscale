@@ -279,3 +279,151 @@ func TestYieldProactivePreservesPromotedJobAndRequeuesSpeculative(t *testing.T) 
 		t.Fatal("drain did not cancel running job")
 	}
 }
+
+func TestStaleBesideExtractionDoesNotStampNewFilmETagWatermark(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	source, _ := r.track(t)
+	w := newDirectSubtitleWorker(t, r, nil)
+
+	sideKey := "film.eng.srt"
+	sideReading := uuid.NewString()
+	r.exec(t, `INSERT INTO readings (id, kind, media_source_id, token, state, tracks)
+		VALUES ($1::uuid, 'subtitle', $2::uuid, 'srt-v2', 'read', '{}'::jsonb)`, sideReading, source.ID)
+	r.exec(t, `INSERT INTO side_files (media_source_id, key, reading_id, checked_token, seen_token, numbers)
+		VALUES ($1::uuid, $2, $3::uuid, 'srt-v2', 'srt-v2', ARRAY[1025])`, source.ID, sideKey, sideReading)
+
+	// Stale etag-v1 / srt-v1 completion must NOT stamp prepared_token or prepared_etag.
+	w.recordSubtitleWatermark(ctx, subtitleWatermark{
+		kind: "beside", sourceID: source.ID, etag: source.ETag + "-old", sideKey: sideKey, sideToken: "srt-v1", sideIndex: 1025,
+	}, r.log)
+	var tok, etag *string
+	if err := r.pool.QueryRow(ctx, `SELECT prepared_token, prepared_etag FROM side_files WHERE media_source_id = $1::uuid AND key = $2`, source.ID, sideKey).Scan(&tok, &etag); err != nil {
+		t.Fatal(err)
+	}
+	if tok != nil || etag != nil {
+		t.Fatalf("stale beside watermark stamped token=%v etag=%v, want nil/nil", tok, etag)
+	}
+
+	// Matching film ETag + side token stamps both.
+	w.recordSubtitleWatermark(ctx, subtitleWatermark{
+		kind: "beside", sourceID: source.ID, etag: source.ETag, sideKey: sideKey, sideToken: "srt-v2", sideIndex: 1025,
+	}, r.log)
+	if err := r.pool.QueryRow(ctx, `SELECT prepared_token, prepared_etag FROM side_files WHERE media_source_id = $1::uuid AND key = $2`, source.ID, sideKey).Scan(&tok, &etag); err != nil {
+		t.Fatal(err)
+	}
+	if tok == nil || *tok != "srt-v2" || etag == nil || *etag != source.ETag {
+		t.Fatalf("matching beside watermark got token=%v etag=%v, want srt-v2 and %s", tok, etag, source.ETag)
+	}
+}
+
+func TestBlockedNASJobsDoNotStarveLocalOrBesideProactiveJobs(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, map[string]string{"nas": "nas", "local": "local"})
+
+	// One running full-file NAS job blocks further NAS full-file jobs.
+	runningKey := "subtitles/" + uuid.NewString() + "/run/text"
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: runningKey, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "nas"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'running', worker = 'peer', lease_expires_at = now() + interval '1 minute' WHERE key = $1`, runningKey)
+
+	// Queue 20 older NAS full-file jobs (more than any fixed small LIMIT).
+	for range 20 {
+		key := "subtitles/" + uuid.NewString() + "/blocked/text"
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "nas"}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Queue a newer NAS beside-text job and a newer local full-file job.
+	besideKey := "subtitles/" + uuid.NewString() + "/b/1025-fp.json"
+	localKey := "subtitles/" + uuid.NewString() + "/l/text"
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: besideKey, Kind: "track", Item: "i", Source: "s", Index: 1025, Priority: SubtitlePriorityProactive, Location: "nas"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: localKey, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "local"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+
+	first, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || first.Key != besideKey {
+		t.Fatalf("first claim = (%+v, %v, %v), want ready beside job %s", first, ok, err, besideKey)
+	}
+	second, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || second.Key != localKey {
+		t.Fatalf("second claim = (%+v, %v, %v), want ready local job %s", second, ok, err, localKey)
+	}
+}
+
+func TestRunningNASProactiveYieldsToPlaybackAndRegisterRace(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, map[string]string{"nas": "nas"})
+
+	nasJob := subtitleJob{Key: "subtitles/" + uuid.NewString() + "/nas/text", Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "nas"}
+	if err := enqueueJob(ctx, r.pool, nasJob, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'running', worker = $2, lease_expires_at = now() + interval '1 minute' WHERE key = $1`, nasJob.Key, w.ID)
+
+	if w.shouldYieldProactiveCluster(ctx, nasJob) {
+		t.Fatal("shouldYieldProactiveCluster returned true while cluster is idle")
+	}
+
+	// Start an unpaused direct playback -> NAS full-file job must yield.
+	r.exec(t, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, reported_at, paused)
+		VALUES ($1::uuid, decode('abcdef0123456789', 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, '{}'::jsonb, 0, now(), false)`,
+		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString())
+	if !w.shouldYieldProactiveCluster(ctx, nasJob) {
+		t.Fatal("shouldYieldProactiveCluster returned false during active unpaused playback")
+	}
+
+	// Once promoted by a viewer to priority 0, it must NOT yield.
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: nasJob.Key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "nas"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	if w.shouldYieldProactiveCluster(ctx, nasJob) {
+		t.Fatal("shouldYieldProactiveCluster yielded a viewer-promoted job")
+	}
+
+	// registerProactiveCancel re-checks drain state immediately.
+	w.draining.Store(true)
+	raceCtx, cancelRace := context.WithCancelCause(ctx)
+	defer cancelRace(nil)
+	w.registerProactiveCancel("drain-race", cancelRace)
+	if raceCtx.Err() == nil {
+		t.Fatal("registerProactiveCancel dropped drain signal that raced before registration")
+	}
+}
+
+func TestViewerRetriesTransientProactiveFailureImmediatelyAndNoDuplicateCold(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	key := "subtitles/" + uuid.NewString() + "/fail/text"
+
+	fresh, err := enqueueJobFresh(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory)
+	if err != nil || !fresh {
+		t.Fatalf("initial proactive enqueue: fresh=%v err=%v", fresh, err)
+	}
+	// Repeated enqueue while already queued must return fresh=false.
+	fresh, err = enqueueJobFresh(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
+	if err != nil || fresh {
+		t.Fatalf("promoting active job: fresh=%v err=%v, want false", fresh, err)
+	}
+
+	// Transient failure on a speculative job must be immediately retried by a viewer.
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'failed', permanent = false, priority = $2, ended_at = now() WHERE key = $1`, key, SubtitlePriorityProactive)
+	fresh, err = enqueueJobFresh(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
+	if err != nil || !fresh {
+		t.Fatalf("viewer retry after transient proactive failure: fresh=%v err=%v, want true", fresh, err)
+	}
+	var state string
+	var priority int16
+	if err := r.pool.QueryRow(ctx, `SELECT state, priority FROM subtitle_jobs WHERE key = $1`, key).Scan(&state, &priority); err != nil {
+		t.Fatal(err)
+	}
+	if state != "queued" || priority != SubtitlePriorityViewer {
+		t.Fatalf("retried job state=%q priority=%d, want queued and 0", state, priority)
+	}
+}

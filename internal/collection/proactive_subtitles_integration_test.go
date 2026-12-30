@@ -269,7 +269,7 @@ func TestChangedETagInvalidatesWatermarksAndReenqueues(t *testing.T) {
 	sideKey := "film.eng.srt"
 	seedBesideTextFile(t, pool, copies[0], sideKey, "srt-v1", "eng", 1025)
 	run(t, pool, `UPDATE media_sources SET subtitles_prepared_etag = object_etag WHERE id = $1::uuid`, copies[0])
-	run(t, pool, `UPDATE side_files SET prepared_token = checked_token WHERE media_source_id = $1::uuid AND key = $2`, copies[0], sideKey)
+	run(t, pool, `UPDATE side_files SET prepared_token = checked_token, prepared_etag = (SELECT object_etag FROM media_sources WHERE id = $1::uuid) WHERE media_source_id = $1::uuid AND key = $2`, copies[0], sideKey)
 	run(t, pool, `DELETE FROM subtitle_jobs`)
 
 	// Unchanged rescan triggers zero duplicate jobs.
@@ -282,35 +282,54 @@ func TestChangedETagInvalidatesWatermarksAndReenqueues(t *testing.T) {
 		t.Fatalf("unchanged rescan enqueued %d jobs, want 0", unchangedCount)
 	}
 
-	// Simulate changed film ETag committed through finishCheck.
-	run(t, pool, `UPDATE media_sources SET checked_token = NULL, worker = $2, lease_expires_at = clock_timestamp() + interval '30 seconds' WHERE id = $1::uuid`,
-		copies[0], reader.Worker)
+	// Simulate Scanner.writeRow updating media_sources.object_etag to etagV2
+	// BEFORE Reader claims the check (so found.token == job.etag during finishCheck).
+	etagV2 := found.token + "-v2"
+	run(t, pool, `UPDATE media_sources SET object_etag = $2, checked_token = NULL, worker = $3, lease_expires_at = clock_timestamp() + interval '30 seconds' WHERE id = $1::uuid`,
+		copies[0], etagV2, reader.Worker)
 	recheckJob := *job
+	recheckJob.etag = etagV2
 	recheckJob.firstReading = ""
 	recheckJob.recheck = false
 	foundV2 := found
-	foundV2.token = found.token + "-v2"
+	foundV2.token = etagV2
 	reader.finishCheck(ctx, recheckJob, foundV2)
 
-	// Side-file prepared_token must be cleared so it re-prepares under the new film ETag.
-	var preparedToken *string
-	if err := pool.QueryRow(ctx, `SELECT prepared_token FROM side_files WHERE media_source_id = $1::uuid AND key = $2`, copies[0], sideKey).Scan(&preparedToken); err != nil {
-		t.Fatal(err)
-	}
-	if preparedToken != nil {
-		t.Fatalf("side_files.prepared_token = %q after film ETag change, want NULL", *preparedToken)
-	}
-
-	// Both embedded text pass and beside text file must be re-enqueued for v2.
-	var v2Count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE key LIKE $1`, "%"+subtitles.PassKey(media.Source{ID: copies[0], ETag: foundV2.token})[:24]+"%").Scan(&v2Count); err != nil {
-		t.Fatal(err)
-	}
+	// Side-file prepared_etag still names v1, so both embedded text pass and
+	// beside text file must be re-enqueued for v2 even though found.token == job.etag.
 	var totalV2 int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs`).Scan(&totalV2); err != nil {
 		t.Fatal(err)
 	}
 	if totalV2 != 2 {
-		t.Fatalf("changed ETag enqueued %d jobs (v2 prefix match %d), want 2", totalV2, v2Count)
+		t.Fatalf("changed ETag (scan-first) enqueued %d jobs, want 2 (embedded + beside)", totalV2)
+	}
+}
+
+func TestActiveSubtitlePreferencesIgnoresOffProfiles(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	accID := uuid.NewString()
+	run(t, pool, `INSERT INTO accounts (id, issuer, subject) VALUES ($1::uuid, 'https://id.example.org', 'sub-pref')`, accID)
+	run(t, pool, `INSERT INTO profiles (id, account_id, name, subtitle_mode, preferred_subtitle_language) VALUES
+		($1::uuid, $4::uuid, 'Off', 'off', 'deu'),
+		($2::uuid, $4::uuid, 'French', 'when-needed', 'fra'),
+		($3::uuid, $4::uuid, 'Default', 'always', NULL)`,
+		uuid.NewString(), uuid.NewString(), uuid.NewString(), accID)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	langs, includeDefault, err := activeSubtitlePreferences(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !includeDefault {
+		t.Fatal("expected includeDefault=true when an active profile has no preferred language")
+	}
+	if len(langs) != 1 || langs[0] != "fra" {
+		t.Fatalf("activeSubtitlePreferences langs = %v, want [fra] (ignoring subtitle_mode=off profile)", langs)
 	}
 }

@@ -73,7 +73,7 @@ var (
 		Help: "Subtitle delivery lookups by kind (webvtt, derived, or bitmap) and readiness (prepared from stored assets without rereading the source file, or cold requiring extraction)."}, []string{"kind", "readiness"})
 	proactiveSubtitleJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_proactive_subtitle_jobs_total",
-		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, or images) and result (completed, failed, or yielded)."}, []string{"kind", "result"})
+		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, or images) and result (completed, failed, or yielded). Pre-initialized to 0 for all nine combinations on worker startup."}, []string{"kind", "result"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -110,7 +110,7 @@ var (
 
 // Collectors are the shared event metrics registered on every role.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts, subtitleDelivery, proactiveSubtitleJobs}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts, subtitleDelivery}
 }
 
 // CountSubtitleDelivery records whether a subtitle delivery lookup was served
@@ -131,13 +131,18 @@ func StreamCollectors() []prometheus.Collector {
 }
 
 // WorkerCollectors are the metrics served only on the worker role. It
-// pre-initializes all bounded hardware job series at 0 so Prometheus
-// increase()/rate() sees 0 -> 1 on the first run after a rollout.
+// pre-initializes all bounded hardware job and proactive subtitle series at 0
+// so Prometheus increase()/rate() sees 0 -> 1 on the first run after a rollout.
 func WorkerCollectors() []prometheus.Collector {
 	for _, series := range jobHardwareSeries {
 		jobsHardware.WithLabelValues(series.kind, series.decode, series.encode)
 	}
-	return []prometheus.Collector{jobsHardware}
+	for _, kind := range []string{"text", "beside", "images"} {
+		for _, result := range []string{"completed", "failed", "yielded"} {
+			proactiveSubtitleJobs.WithLabelValues(kind, result)
+		}
+	}
+	return []prometheus.Collector{jobsHardware, proactiveSubtitleJobs}
 }
 
 type segmentRefusalKey struct{}

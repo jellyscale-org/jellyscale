@@ -82,8 +82,8 @@ func TestProactiveSubtitlesMigrationIsAdditive(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT minimum_revision FROM jellyscale_schema").Scan(&minimumAfter); err != nil {
 		t.Fatal(err)
 	}
-	if minimumAfter != minimumBefore {
-		t.Fatalf("minimum_revision changed from %d to %d; the migration is additive", minimumBefore, minimumAfter)
+	if minimumAfter != 69 || minimumAfter <= minimumBefore {
+		t.Fatalf("minimum_revision changed from %d to %d, want 69", minimumBefore, minimumAfter)
 	}
 
 	var priority int16
@@ -111,10 +111,10 @@ func TestProactiveSubtitlesMigrationIsAdditive(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
 		WHERE table_schema = 'public'
 		  AND ((table_name = 'media_sources' AND column_name IN ('subtitles_prepared_etag', 'images_prepared_etag'))
-		    OR (table_name = 'side_files' AND column_name = 'prepared_token'))`).Scan(&hasCols); err != nil {
+		    OR (table_name = 'side_files' AND column_name IN ('prepared_token', 'prepared_etag')))`).Scan(&hasCols); err != nil {
 		t.Fatal(err)
 	}
-	if hasCols != 3 {
-		t.Fatalf("expected 3 watermark columns, got %d", hasCols)
+	if hasCols != 4 {
+		t.Fatalf("expected 4 watermark columns, got %d", hasCols)
 	}
 }

@@ -138,12 +138,13 @@ func TestNeedsProactiveImages(t *testing.T) {
 		2: {Codec: "pgs", Points: [][4]int64{{10_000_000, 100, 16, 0}}},
 	}
 	cases := []struct {
-		name      string
-		container string
-		tracks    []media.Track
-		cues      library.ImageCues
-		preferred []string
-		want      bool
+		name           string
+		container      string
+		tracks         []media.Track
+		cues           library.ImageCues
+		preferred      []string
+		includeDefault bool
+		want           bool
 	}{
 		{
 			name:      "indexed mkv bitmap track is skipped even when forced and default",
@@ -151,8 +152,9 @@ func TestNeedsProactiveImages(t *testing.T) {
 			tracks: []media.Track{
 				{Index: 2, Kind: "subtitle", Image: true, Forced: true, Default: true, Language: "eng"},
 			},
-			cues: indexedCues,
-			want: false,
+			cues:           indexedCues,
+			includeDefault: true,
+			want:           false,
 		},
 		{
 			name:      "cue-less forced bitmap track qualifies",
@@ -170,7 +172,8 @@ func TestNeedsProactiveImages(t *testing.T) {
 			tracks: []media.Track{
 				{Index: 3, Kind: "subtitle", Image: true, Title: "Forced"},
 			},
-			want: true,
+			includeDefault: true,
+			want:           true,
 		},
 		{
 			name:      "cue-less sdh bitmap track qualifies with preferred languages",
@@ -187,27 +190,41 @@ func TestNeedsProactiveImages(t *testing.T) {
 			tracks: []media.Track{
 				{Index: 3, Kind: "subtitle", Image: true, HearingImpairedFromTitle: true, Title: "English (SDH)"},
 			},
-			cues: library.ImageCues{},
-			want: true,
+			cues:           library.ImageCues{},
+			includeDefault: true,
+			want:           true,
 		},
 		{
-			name:      "cue-less default bitmap track qualifies when no preferred languages",
+			name:      "cue-less default bitmap track qualifies when includeDefault is true",
 			container: "mkv",
 			tracks: []media.Track{
 				{Index: 3, Kind: "subtitle", Image: true, Default: true, Language: "jpn"},
 			},
-			cues: library.ImageCues{},
-			want: true,
+			cues:           library.ImageCues{},
+			includeDefault: true,
+			want:           true,
 		},
 		{
-			name:      "cue-less non-preferred default bitmap track skipped when preferred languages set",
+			name:      "cue-less non-preferred default bitmap track skipped when all active profiles set preferred language",
 			container: "mkv",
 			tracks: []media.Track{
 				{Index: 3, Kind: "subtitle", Image: true, Default: true, Language: "jpn"},
 			},
-			cues:      library.ImageCues{},
-			preferred: []string{"en"},
-			want:      false,
+			cues:           library.ImageCues{},
+			preferred:      []string{"en"},
+			includeDefault: false,
+			want:           false,
+		},
+		{
+			name:      "cue-less default bitmap track kept when mixed profiles include one without preferred language",
+			container: "mkv",
+			tracks: []media.Track{
+				{Index: 3, Kind: "subtitle", Image: true, Default: true, Language: "jpn"},
+			},
+			cues:           library.ImageCues{},
+			preferred:      []string{"en"},
+			includeDefault: true,
+			want:           true,
 		},
 		{
 			name:      "cue-less preferred language bitmap track qualifies on base match",
@@ -225,8 +242,9 @@ func TestNeedsProactiveImages(t *testing.T) {
 			tracks: []media.Track{
 				{Index: 3, Kind: "subtitle", Image: true, Language: "deu", Title: "Commentary"},
 			},
-			cues: library.ImageCues{},
-			want: false,
+			cues:           library.ImageCues{},
+			includeDefault: true,
+			want:           false,
 		},
 		{
 			name:      "unreadable, beside, and fingerprinted bitmap tracks skipped",
@@ -236,12 +254,13 @@ func TestNeedsProactiveImages(t *testing.T) {
 				{Index: 3, Kind: "subtitle", Image: true, Default: true, Beside: true},
 				{Index: 4, Kind: "subtitle", Image: true, Default: true, Fingerprint: "abc"},
 			},
-			want: false,
+			includeDefault: true,
+			want:           false,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := needsProactiveImages(tc.container, media.Reading{Tracks: tc.tracks}, tc.cues, tc.preferred)
+			got := needsProactiveImages(tc.container, media.Reading{Tracks: tc.tracks}, tc.cues, tc.preferred, tc.includeDefault)
 			if got != tc.want {
 				t.Errorf("needsProactiveImages() = %v, want %v", got, tc.want)
 			}

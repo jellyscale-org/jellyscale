@@ -105,10 +105,11 @@ func firstEmbeddedTextIndex(reading media.Reading) int {
 // ImagesKey (.mkv) extraction. Indexed MKV bitmap tracks (which already have
 // ranged cue points in cues) are skipped.
 //
-// When preferredLangs is empty, forced, SDH/accessibility, and default cue-less
-// bitmap tracks qualify. When preferredLangs is non-empty, forced,
-// SDH/accessibility, and preferred-language cue-less bitmap tracks qualify.
-func needsProactiveImages(container string, reading media.Reading, cues library.ImageCues, preferredLangs []string) bool {
+// Forced and SDH/accessibility cue-less bitmap tracks always qualify. Default
+// tracks qualify when includeDefault is true (no active profile requesting
+// subtitles has a preferred language set, or no active profile requests
+// subtitles). Preferred-language tracks qualify when preferredLangs is non-empty.
+func needsProactiveImages(container string, reading media.Reading, cues library.ImageCues, preferredLangs []string, includeDefault bool) bool {
 	for _, t := range reading.Tracks {
 		if t.Kind != "subtitle" || !t.Image || t.Beside || t.Fingerprint != "" || t.Unreadable {
 			continue
@@ -122,13 +123,10 @@ func needsProactiveImages(container string, reading media.Reading, cues library.
 		if forced || sdh {
 			return true
 		}
-		if len(preferredLangs) == 0 {
-			if t.Default {
-				return true
-			}
-			continue
+		if includeDefault && t.Default {
+			return true
 		}
-		if matchesPreferredLanguage(t.Language, preferredLangs) {
+		if len(preferredLangs) > 0 && matchesPreferredLanguage(t.Language, preferredLangs) {
 			return true
 		}
 	}
@@ -309,11 +307,11 @@ func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, so
 		}
 	}
 	if !imgDone && hasCandidateCuelessBitmap(container, reading, cues) {
-		preferred, err := activePreferredSubtitleLanguages(ctx, tx)
+		preferred, includeDefault, err := activeSubtitlePreferences(ctx, tx)
 		if err != nil {
 			return false, err
 		}
-		if needsProactiveImages(container, reading, cues, preferred) {
+		if needsProactiveImages(container, reading, cues, preferred, includeDefault) {
 			q, err := insertProactiveJobTx(ctx, tx, subtitles.ImagesKey(src), "images", itemID, sourceID, 0, loc.Name)
 			if err != nil {
 				return false, err
@@ -324,13 +322,31 @@ func enqueueEmbeddedProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, so
 	return queued, nil
 }
 
-func activePreferredSubtitleLanguages(ctx context.Context, tx pgx.Tx) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT preferred_subtitle_language FROM profiles
-		WHERE hidden_at IS NULL AND preferred_subtitle_language IS NOT NULL AND preferred_subtitle_language <> ''`)
+func activeSubtitlePreferences(ctx context.Context, tx pgx.Tx) (langs []string, includeDefault bool, err error) {
+	rows, err := tx.Query(ctx, `SELECT COALESCE(preferred_subtitle_language, '') FROM profiles
+		WHERE hidden_at IS NULL AND subtitle_mode <> 'off'`)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	raw, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, false, err
+	}
+	if len(raw) == 0 {
+		return nil, true, nil
+	}
+	seen := map[string]bool{}
+	for _, lang := range raw {
+		if lang == "" {
+			includeDefault = true
+			continue
+		}
+		if !seen[lang] {
+			seen[lang] = true
+			langs = append(langs, lang)
+		}
+	}
+	return langs, includeDefault, nil
 }
 
 func enqueueAllBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, sourceID string) (bool, error) {
@@ -338,7 +354,8 @@ func enqueueAllBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, s
 		JOIN checked_sources m ON m.id = s.media_source_id
 		JOIN readings r ON r.id = s.reading_id
 		WHERE s.media_source_id = $1::uuid AND m.state = 'present' AND m.reading_state = 'read'
-			AND s.checked_token IS NOT NULL AND s.prepared_token IS DISTINCT FROM s.checked_token
+			AND s.checked_token IS NOT NULL
+			AND (s.prepared_token IS DISTINCT FROM s.checked_token OR s.prepared_etag IS DISTINCT FROM m.object_etag)
 			AND r.kind = 'subtitle' AND r.state = 'read' AND cardinality(s.numbers) > 0`, sourceID)
 	if err != nil {
 		return false, err
@@ -368,7 +385,8 @@ func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, loc Location, s
 		JOIN readings r ON r.id = s.reading_id
 		WHERE s.media_source_id = $1::uuid AND s.key = $2
 			AND m.state = 'present' AND m.reading_state = 'read'
-			AND s.checked_token IS NOT NULL AND s.prepared_token IS DISTINCT FROM s.checked_token
+			AND s.checked_token IS NOT NULL
+			AND (s.prepared_token IS DISTINCT FROM s.checked_token OR s.prepared_etag IS DISTINCT FROM m.object_etag)
 			AND r.kind = 'subtitle' AND r.state = 'read' AND cardinality(s.numbers) > 0`,
 		sourceID, sideKey).Scan(&itemID, &etag, &numbers, &rawTracks)
 	if errors.Is(err, pgx.ErrNoRows) {
