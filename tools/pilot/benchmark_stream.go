@@ -1432,9 +1432,11 @@ func (r *benchmarkRunner) pollSubtitle(ctx context.Context, trackID, delivery, l
 				sm.CueCount = countVTTCues(text)
 			} else if delivery == "bitmap-cues" {
 				var manifest struct {
-					WindowCount int `json:"windowCount"`
+					WindowCount int   `json:"windowCount"`
+					WindowMs    int64 `json:"windowMs"`
 					Cues        []struct {
 						StartMs int64 `json:"startMs"`
+						Objects []any `json:"objects"`
 					} `json:"cues"`
 				}
 				if err := json.Unmarshal(fr.Body, &manifest); err != nil {
@@ -1443,27 +1445,21 @@ func (r *benchmarkRunner) pollSubtitle(ctx context.Context, trackID, delivery, l
 				}
 				sm.WindowCount = manifest.WindowCount
 				sm.CueCount = len(manifest.Cues)
-				if manifest.WindowCount > 0 {
-					packURL, pErr := resolveMediaURL(subURL, "windows/0.pack")
+				fetchPack := func(winIdx int, allowEmpty bool) (int64, bool, error) {
+					packURL, pErr := resolveMediaURL(subURL, fmt.Sprintf("windows/%d.pack", winIdx))
 					if pErr != nil {
-						sm.CacheState = "failed"
-						return sm, pErr
+						return 0, false, pErr
 					}
-					packOK := false
 					for pAttempt := 0; pAttempt < policy.MaxAttempts; pAttempt++ {
 						if time.Now().After(deadline) {
 							break
 						}
 						pFR := r.fetchURLFull(ctx, packURL, nil, sc)
 						if pFR.Err == nil && pFR.Status == http.StatusOK {
-							if len(pFR.Body) == 0 {
-								sm.CacheState = "failed"
-								return sm, fmt.Errorf("bitmap pack windows/0.pack returned empty body")
+							if len(pFR.Body) == 0 && !allowEmpty {
+								return 0, false, fmt.Errorf("bitmap pack windows/%d.pack returned empty body for a populated window", winIdx)
 							}
-							sm.FirstPackFetched = true
-							sm.FirstPackBytes = int64(len(pFR.Body))
-							packOK = true
-							break
+							return int64(len(pFR.Body)), len(pFR.Body) == 0, nil
 						}
 						if pFR.Err == nil && pFR.Status == http.StatusServiceUnavailable {
 							if isSubtitlePreparing(pFR.Body) {
@@ -1477,11 +1473,52 @@ func (r *benchmarkRunner) pollSubtitle(ctx context.Context, trackID, delivery, l
 							sleepCtx(ctx, parseRetryAfterSeconds(pFR.RetryAfter))
 							continue
 						}
-						break
+						if pFR.Err != nil {
+							return 0, false, pFR.Err
+						}
+						return 0, false, fmt.Errorf("bitmap pack windows/%d.pack returned HTTP %d", winIdx, pFR.Status)
 					}
-					if !packOK {
+					return 0, false, fmt.Errorf("bitmap pack windows/%d.pack was not delivered successfully", winIdx)
+				}
+				if manifest.WindowCount > 0 {
+					// Find first window containing a cue with objects (if windowMs is present).
+					firstPopulated := -1
+					win0HasObjects := false
+					for _, cue := range manifest.Cues {
+						if len(cue.Objects) == 0 {
+							continue
+						}
+						winIdx := 0
+						if manifest.WindowMs > 0 && cue.StartMs > 0 {
+							winIdx = int(cue.StartMs / manifest.WindowMs)
+						}
+						if winIdx == 0 {
+							win0HasObjects = true
+						}
+						if firstPopulated < 0 && winIdx < manifest.WindowCount {
+							firstPopulated = winIdx
+						}
+					}
+					// An empty pack is valid per contract when a window has no cue objects.
+					pBytes, pEmpty, pErr := fetchPack(0, !win0HasObjects)
+					if pErr != nil {
 						sm.CacheState = "failed"
-						return sm, fmt.Errorf("bitmap pack windows/0.pack was not delivered successfully")
+						return sm, pErr
+					}
+					sm.FirstPackFetched = true
+					sm.FirstPackBytes = pBytes
+					sm.FirstPackEmptyOK = pEmpty
+					if firstPopulated > 0 {
+						popBytes, _, popErr := fetchPack(firstPopulated, false)
+						if popErr != nil {
+							sm.CacheState = "failed"
+							return sm, popErr
+						}
+						sm.PopulatedWindow = firstPopulated
+						sm.PopulatedPackBytes = popBytes
+					} else if win0HasObjects {
+						sm.PopulatedWindow = 0
+						sm.PopulatedPackBytes = pBytes
 					}
 				}
 			}

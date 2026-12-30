@@ -666,7 +666,13 @@ func (r *benchmarkRunner) runGPUTranscode(ctx context.Context) benchmarkScenario
 			})
 			r.checkSustainedThresholds(res, consumed)
 		})
-	if r.cpuRef != nil && r.cpuRef.TitleLabel == res.TitleLabel && r.cpuRef.VersionID == res.VersionID &&
+	if r.cpuRef != nil && r.cpuRef.Status == benchPass && res.Status == benchPass &&
+		r.cpuRef.TitleLabel == res.TitleLabel && r.cpuRef.VersionID == res.VersionID &&
+		r.cpuRef.Playback != nil && res.Playback != nil &&
+		r.cpuRef.Playback.PictureCodec == res.Playback.PictureCodec &&
+		r.cpuRef.Playback.PictureWidth == res.Playback.PictureWidth &&
+		r.cpuRef.Playback.PictureHeight == res.Playback.PictureHeight &&
+		r.cpuRef.Playback.ShownRange == res.Playback.ShownRange &&
 		res.Startup != nil && res.Sustained != nil && r.cpuRef.Startup != nil && r.cpuRef.Sustained != nil {
 		cmp := &gpuCPUComparison{
 			TitleLabel:        res.TitleLabel,
@@ -700,6 +706,8 @@ func (r *benchmarkRunner) runGPUTranscode(ctx context.Context) benchmarkScenario
 			}
 		}
 		res.Comparison = cmp
+	} else if r.cpuRef != nil {
+		res.Notes = append(res.Notes, "CPU/GPU comparison skipped: both runs must pass on identical source and equivalent output codec/resolution/range")
 	}
 	return res
 }
@@ -815,8 +823,10 @@ func (r *benchmarkRunner) runConcurrent(ctx context.Context) benchmarkScenarioRe
 				PaceRealtime:    true,
 			})
 			sr.FirstByteMs = consumed.Startup.FirstByteMs
+			sr.ElapsedMs = consumed.Sustained.ElapsedMs
 			sr.BytesFetched = consumed.Sustained.BytesFetched
 			sr.SegmentCount = consumed.Sustained.SegmentCount
+			sr.BitrateEstimated = consumed.Sustained.BitrateEstimated
 			sr.DeliveryRatio = consumed.Sustained.DeliveryRatio
 			sr.Stalls = consumed.Stalls
 			sr.Waits = consumed.Waits
@@ -906,6 +916,44 @@ func (r *benchmarkRunner) runConcurrent(ctx context.Context) benchmarkScenarioRe
 		Check:  "concurrent-stall-budget",
 		Passed: totalStalls <= r.opt.MaxStalls*n,
 		Detail: fmt.Sprintf("totalStalls=%d (want <= %d)", totalStalls, r.opt.MaxStalls*n),
+	})
+	minSegs := max(2, r.opt.MinSegments)
+	minDurMs := r.opt.MinSustainDuration.Milliseconds()
+	perStreamFails := 0
+	var perStreamDetail []string
+	for _, sr := range streamResults {
+		if sr.Error != "" {
+			continue
+		}
+		if sr.SegmentCount < minSegs {
+			perStreamFails++
+			perStreamDetail = append(perStreamDetail, fmt.Sprintf("stream-%d segments=%d<%d", sr.Index, sr.SegmentCount, minSegs))
+		}
+		if minDurMs > 0 && sr.ElapsedMs < minDurMs {
+			perStreamFails++
+			perStreamDetail = append(perStreamDetail, fmt.Sprintf("stream-%d elapsed=%dms<%dms", sr.Index, sr.ElapsedMs, minDurMs))
+		}
+		if r.opt.MinDeliveryRatio > 0 && sr.BitrateEstimated && sr.DeliveryRatio < r.opt.MinDeliveryRatio {
+			perStreamFails++
+			perStreamDetail = append(perStreamDetail, fmt.Sprintf("stream-%d ratio=%.2fx<%.2fx", sr.Index, sr.DeliveryRatio, r.opt.MinDeliveryRatio))
+		}
+		if sr.Stalls.Count > r.opt.MaxStalls {
+			perStreamFails++
+			perStreamDetail = append(perStreamDetail, fmt.Sprintf("stream-%d stalls=%d>%d", sr.Index, sr.Stalls.Count, r.opt.MaxStalls))
+		}
+		if r.opt.MaxStallMs > 0 && sr.Stalls.TotalMs > r.opt.MaxStallMs {
+			perStreamFails++
+			perStreamDetail = append(perStreamDetail, fmt.Sprintf("stream-%d stallMs=%d>%d", sr.Index, sr.Stalls.TotalMs, r.opt.MaxStallMs))
+		}
+	}
+	detail := fmt.Sprintf("all %d concurrent streams met per-stream sustained criteria", n)
+	if len(perStreamDetail) > 0 {
+		detail = strings.Join(perStreamDetail, "; ")
+	}
+	res.Assertions = append(res.Assertions, benchmarkAssert{
+		Check:  "per-stream-sustained-criteria",
+		Passed: perStreamFails == 0 && failedStreams == 0,
+		Detail: detail,
 	})
 	r.finishAssertions(&res)
 	return res
@@ -1037,16 +1085,26 @@ func (r *benchmarkRunner) runSeek(ctx context.Context) benchmarkScenarioResult {
 
 			if pb.Delivery == "hls" {
 				hop.LandedMs = pb.StreamStartMs + int64(math.Round(consumed.LandedOffsetSec*1000))
-			} else if consumed.FileTotalBytes > 0 && lengthMs > 0 {
-				hop.LandedMs = int64(float64(consumed.FileRangeStart) / float64(consumed.FileTotalBytes) * float64(lengthMs))
+				hop.LandingVerified = true
+				diff := hop.LandedMs - hop.TargetMs
+				if diff < 0 {
+					diff = -diff
+				}
+				hop.LandingErrorMs = diff
+			} else if ptsMs, ptsOK := probePacketTimestampMs(ctx, consumed.CapturedMedia, consumed.CaptureSuffix); ptsOK {
+				hop.LandedMs = ptsMs
+				hop.LandingVerified = true
+				diff := hop.LandedMs - hop.TargetMs
+				if diff < 0 {
+					diff = -diff
+				}
+				hop.LandingErrorMs = diff
 			} else {
-				hop.LandedMs = pb.StartMs
+				// Never treat circular byte-ratio math as verified direct-file landing accuracy.
+				hop.LandingVerified = false
+				hop.LandingNote = "direct-file seek landing accuracy unverified (no decodable packet timestamp)"
+				res.Notes = append(res.Notes, fmt.Sprintf("%s hop target=%dms: %s", mode, hop.TargetMs, hop.LandingNote))
 			}
-			diff := hop.LandedMs - hop.TargetMs
-			if diff < 0 {
-				diff = -diff
-			}
-			hop.LandingErrorMs = diff
 
 			switch {
 			case consumed.FatalErr != nil:
@@ -1055,8 +1113,8 @@ func (r *benchmarkRunner) runSeek(ctx context.Context) benchmarkScenarioResult {
 			case pb.Delivery != wantDelivery:
 				hop.Error = fmt.Sprintf("delivery=%q want %q", pb.Delivery, wantDelivery)
 				failedHops++
-			case diff > r.opt.MaxSeekErrorMs:
-				hop.Error = fmt.Sprintf("landing error %dms > max %dms (target=%dms landed=%dms)", diff, r.opt.MaxSeekErrorMs, hop.TargetMs, hop.LandedMs)
+			case hop.LandingVerified && hop.LandingErrorMs > r.opt.MaxSeekErrorMs:
+				hop.Error = fmt.Sprintf("landing error %dms > max %dms (target=%dms landed=%dms)", hop.LandingErrorMs, r.opt.MaxSeekErrorMs, hop.TargetMs, hop.LandedMs)
 				failedHops++
 			default:
 				seekLatencies = append(seekLatencies, time.Duration(hop.FirstSegMs)*time.Millisecond)
@@ -1194,17 +1252,48 @@ func (r *benchmarkRunner) runWorkerLoss(ctx context.Context) benchmarkScenarioRe
 		WaitBeyondPreKill:   true,
 		DisruptionTime:      disruptionTime,
 	})
+	killTimedOut := false
 	if killRan {
 		select {
 		case <-killDone:
 		case <-time.After(15 * time.Second):
+			killTimedOut = true
+			killMu.Lock()
+			killErr = fmt.Errorf("kill command timed out after 15s")
+			killMu.Unlock()
 		}
 	}
 	after := r.captureResources(ctx)
 	res.Resources = computeResourceDelta(before, nil, after)
 
-	disrupted := consumed.DisruptionObserved
-	signal := consumed.DisruptionSignal
+	// Require disruption evidence tied to the actual job holder, replacement worker,
+	// or worker-identity metrics — never an unrelated transient HTTP 503/429 alone.
+	disrupted := false
+	signal := ""
+	var replacementWorker, replacementJob string
+	if killRan && killErr == nil && len(r.opt.Logs) > 0 && holder.Found {
+		for attempt := 0; attempt < 5; attempt++ {
+			if text, logErr := readLogs(r.opt.Logs); logErr == nil {
+				if h := currentHolder(parseLogText(text), pb.ID); h.Found {
+					if h.Worker != "" && holder.Worker != "" && h.Worker != holder.Worker {
+						disrupted = true
+						signal = "log-worker-replaced"
+						replacementWorker = h.Worker
+						replacementJob = h.JobID
+						break
+					}
+					if h.JobID != "" && holder.JobID != "" && h.JobID != holder.JobID {
+						disrupted = true
+						signal = "log-job-replaced"
+						replacementWorker = h.Worker
+						replacementJob = h.JobID
+						break
+					}
+				}
+			}
+			sleepCtx(ctx, 200*time.Millisecond)
+		}
+	}
 	if !disrupted && res.Resources != nil {
 		switch {
 		case res.Resources.DrainingObserved:
@@ -1221,7 +1310,7 @@ func (r *benchmarkRunner) runWorkerLoss(ctx context.Context) benchmarkScenarioRe
 		RecoveryMs:            recoveryMs,
 		DroppedSegments:       consumed.DroppedSegs,
 		RetriedRequests:       consumed.RetriedReqs,
-		Survived:              consumed.FatalErr == nil && killRan && disrupted && consumed.BeyondPreKillBuffer,
+		Survived:              consumed.FatalErr == nil && killRan && !killTimedOut && killErr == nil && disrupted && consumed.BeyondPreKillBuffer,
 		DisruptionObserved:    disrupted,
 		DisruptionSignal:      signal,
 		PreKillLastSeq:        consumed.PreKillLastSeq,
@@ -1229,8 +1318,11 @@ func (r *benchmarkRunner) runWorkerLoss(ctx context.Context) benchmarkScenarioRe
 		PreKillBufferAheadSec: consumed.PreKillBufferAheadSec,
 		BeyondPreKillBuffer:   consumed.BeyondPreKillBuffer,
 		KillCommandRan:        killRan,
+		KillTimedOut:          killTimedOut,
 		WorkerID:              holder.Worker,
+		ReplacementWorkerID:   replacementWorker,
 		JobID:                 holder.JobID,
+		ReplacementJobID:      replacementJob,
 	}
 	if killErr != nil {
 		rec.KillError = killErr.Error()
@@ -1248,8 +1340,8 @@ func (r *benchmarkRunner) runWorkerLoss(ctx context.Context) benchmarkScenarioRe
 	res.DurationMs = time.Since(started).Milliseconds()
 	res.Assertions = append(res.Assertions, benchmarkAssert{
 		Check:  "kill-command-executed",
-		Passed: killRan && killErr == nil,
-		Detail: fmt.Sprintf("ran=%v err=%v", killRan, killErr),
+		Passed: killRan && !killTimedOut && killErr == nil,
+		Detail: fmt.Sprintf("ran=%v timedOut=%v err=%v", killRan, killTimedOut, killErr),
 	})
 	res.Assertions = append(res.Assertions, benchmarkAssert{
 		Check:  "worker-disruption-observed",
@@ -1402,8 +1494,8 @@ func (r *benchmarkRunner) runColdSubtitle(ctx context.Context) benchmarkScenario
 	if subDelivery == "bitmap-cues" && sm.WindowCount > 0 {
 		res.Assertions = append(res.Assertions, benchmarkAssert{
 			Check:  "bitmap-pack-delivered",
-			Passed: sm.FirstPackFetched && sm.FirstPackBytes > 0,
-			Detail: fmt.Sprintf("fetched=%v bytes=%d", sm.FirstPackFetched, sm.FirstPackBytes),
+			Passed: sm.FirstPackFetched,
+			Detail: fmt.Sprintf("fetched=%v bytes=%d emptyOk=%v popWin=%d popBytes=%d", sm.FirstPackFetched, sm.FirstPackBytes, sm.FirstPackEmptyOK, sm.PopulatedWindow, sm.PopulatedPackBytes),
 		})
 	}
 	r.finishAssertions(&res)
@@ -1448,15 +1540,22 @@ func (r *benchmarkRunner) runPrepared(ctx context.Context) benchmarkScenarioResu
 			}
 			r.checkMetricsClean(res, true)
 			cpuDelta, vaapiDelta := int64(0), int64(0)
+			hwVerified := false
 			if res.Resources != nil {
 				cpuDelta = res.Resources.CPUEncodeDelta
 				vaapiDelta = res.Resources.VAAPIEncodeDelta
+				hwVerified = res.Resources.HardwareMetricsVerified
 			}
-			pm.NoNewVideoEncode = cpuDelta == 0 && vaapiDelta == 0
+			pm.HardwareVerified = hwVerified
+			pm.NoNewVideoEncode = hwVerified && cpuDelta == 0 && vaapiDelta == 0
+			noEncodeDetail := fmt.Sprintf("hardwareMetricsVerified=%v cpuEncodeDelta=%d vaapiEncodeDelta=%d (want verified 0/0 for prepared reuse)", hwVerified, cpuDelta, vaapiDelta)
+			if !hwVerified {
+				noEncodeDetail = "hardware encode counters absent or unscraped; cannot claim verified zero new video encode"
+			}
 			res.Assertions = append(res.Assertions, benchmarkAssert{
 				Check:  "no-new-video-encode",
 				Passed: pm.NoNewVideoEncode,
-				Detail: fmt.Sprintf("cpuEncodeDelta=%d vaapiEncodeDelta=%d (want 0/0 for prepared reuse)", cpuDelta, vaapiDelta),
+				Detail: noEncodeDetail,
 			})
 			res.Assertions = append(res.Assertions, benchmarkAssert{
 				Check:  "prepared-reencoded",
@@ -1590,15 +1689,26 @@ func (r *benchmarkRunner) runPrepared(ctx context.Context) benchmarkScenarioResu
 								}
 							}
 						}
-						// Verify continued video delivery after the audio switch.
+						// Verify continued video delivery at the next expected video segment strictly after consumed.LastSeq.
+						pm.PreSwitchVideoSeq = consumed.LastSeq
 						if consumed.StreamURL != "" {
 							if vBody, vSt, _, _, vErr := r.fetchURL(ctx, consumed.StreamURL, nil, sc); vErr == nil && vSt == http.StatusOK {
 								vPL := parseHLSMediaPlaylist(string(vBody))
-								if len(vPL.Segments) > 0 {
-									seg := vPL.Segments[len(vPL.Segments)-1]
-									if vSegURL, vsErr := resolveMediaURL(consumed.StreamURL, seg.URI); vsErr == nil {
+								var nextSeg *hlsSegment
+								for i := range vPL.Segments {
+									if vPL.Segments[i].Sequence == consumed.LastSeq+1 {
+										nextSeg = &vPL.Segments[i]
+										break
+									}
+									if nextSeg == nil && vPL.Segments[i].Sequence > consumed.LastSeq {
+										nextSeg = &vPL.Segments[i]
+									}
+								}
+								if nextSeg != nil {
+									if vSegURL, vsErr := resolveMediaURL(consumed.StreamURL, nextSeg.URI); vsErr == nil {
 										if vsBody, vsSt, _, _, vsErr := r.fetchURL(ctx, vSegURL, nil, sc); vsErr == nil && vsSt == http.StatusOK && len(vsBody) > 0 {
 											pm.VideoContinued = true
+											pm.PostSwitchVideoSeq = nextSeg.Sequence
 										}
 									}
 								}

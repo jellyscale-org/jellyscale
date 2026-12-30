@@ -360,6 +360,53 @@ func probeMediaBytes(ctx context.Context, sample []byte, suffix string) (*mediaP
 	return probeMediaFile(ctx, tmpPath, false)
 }
 
+// probePacketTimestampMs inspects the first decodable video packet timestamp
+// in sample using ffprobe so direct-file seek accuracy uses real media PTS
+// instead of circular byte-offset math.
+func probePacketTimestampMs(ctx context.Context, sample []byte, suffix string) (int64, bool) {
+	if len(sample) == 0 {
+		return 0, false
+	}
+	bin, err := exec.LookPath("ffprobe")
+	if err != nil {
+		return 0, false
+	}
+	tmp, err := os.CreateTemp("", "jellyscale-pts-*"+suffix)
+	if err != nil {
+		return 0, false
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(sample); err != nil {
+		tmp.Close()
+		return 0, false
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, false
+	}
+	out, err := exec.CommandContext(ctx, bin,
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "packet=pts_time",
+		"-read_intervals", "%+#1",
+		"-of", "csv=p=0",
+		tmpPath,
+	).Output()
+	if err != nil {
+		return 0, false
+	}
+	line := strings.TrimSpace(strings.Split(string(out), "\n")[0])
+	line = strings.TrimRight(line, ",")
+	if line == "" || line == "N/A" {
+		return 0, false
+	}
+	sec, err := strconv.ParseFloat(line, 64)
+	if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
+		return 0, false
+	}
+	return int64(math.Round(sec * 1000)), true
+}
+
 func resolveSourceFile(opt benchmarkOptions, titleName string) string {
 	if opt.SourceMap != nil {
 		if mapped, ok := opt.SourceMap[titleName]; ok {

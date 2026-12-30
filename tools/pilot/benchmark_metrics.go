@@ -57,6 +57,7 @@ type endpointMetrics struct {
 	VAAPIEncodeJobs      int64            `json:"vaapiEncodeJobsTotal"`
 	VAAPIDecodeJobs      int64            `json:"vaapiDecodeJobsTotal"`
 	CPUEncodeJobs        int64            `json:"cpuEncodeJobsTotal"`
+	HasHardwareCounters  bool             `json:"hasHardwareCounters,omitempty"`
 	HardwareRunning      map[string]int64 `json:"hardwareRunning,omitempty"`
 	Draining             bool             `json:"draining,omitempty"`
 	ProcessStartTimeSecs float64          `json:"processStartTimeSeconds,omitempty"`
@@ -64,33 +65,34 @@ type endpointMetrics struct {
 
 // resourceDelta summarizes before/during/after resource snapshots.
 type resourceDelta struct {
-	Endpoints             []string          `json:"endpoints"`
-	CPUSecondsDelta       float64           `json:"cpuSecondsDelta"`
-	MemoryPeakBytes       int64             `json:"memoryPeakBytes"`
-	TranscodeMemPeak      int64             `json:"transcodeMemoryPeakBytes"`
-	ActiveJobsBefore      int64             `json:"activeJobsBefore"`
-	ActiveReencodeBefore  int64             `json:"activeReencodeBefore"`
-	ActiveJobsDuring      int64             `json:"activeJobsDuring"`
-	QueueDepthPeak        int64             `json:"queueDepthPeak"`
-	JobsStartedDelta      int64             `json:"jobsStartedDelta"`
-	ReapedDelta           int64             `json:"reapedDelta"`
-	SegmentStallsDelta    int64             `json:"segmentStallsDelta"`
-	RefusalsDelta         int64             `json:"refusalsDelta"`
-	SubtitlePreparedDelta int64             `json:"subtitlePreparedDelta"`
-	SubtitleWarmingDelta  int64             `json:"subtitleWarmingDelta"`
-	SubtitleColdDelta     int64             `json:"subtitleColdDelta"`
-	StoreBytesBefore      int64             `json:"storeBytesBefore"`
-	StoreBytesAfter       int64             `json:"storeBytesAfter"`
-	GPUProfiles           []string          `json:"gpuProfiles,omitempty"`
-	VAAPIEncodeDelta      int64             `json:"vaapiEncodeDelta"`
-	VAAPIDecodeDelta      int64             `json:"vaapiDecodeDelta"`
-	CPUEncodeDelta        int64             `json:"cpuEncodeDelta"`
-	DrainingObserved      bool              `json:"drainingObserved,omitempty"`
-	RestartObserved       bool              `json:"restartObserved,omitempty"`
-	ScrapeErrors          []string          `json:"scrapeErrors,omitempty"`
-	Before                *resourceSnapshot `json:"before,omitempty"`
-	During                *resourceSnapshot `json:"during,omitempty"`
-	After                 *resourceSnapshot `json:"after,omitempty"`
+	Endpoints               []string          `json:"endpoints"`
+	CPUSecondsDelta         float64           `json:"cpuSecondsDelta"`
+	MemoryPeakBytes         int64             `json:"memoryPeakBytes"`
+	TranscodeMemPeak        int64             `json:"transcodeMemoryPeakBytes"`
+	ActiveJobsBefore        int64             `json:"activeJobsBefore"`
+	ActiveReencodeBefore    int64             `json:"activeReencodeBefore"`
+	ActiveJobsDuring        int64             `json:"activeJobsDuring"`
+	QueueDepthPeak          int64             `json:"queueDepthPeak"`
+	JobsStartedDelta        int64             `json:"jobsStartedDelta"`
+	ReapedDelta             int64             `json:"reapedDelta"`
+	SegmentStallsDelta      int64             `json:"segmentStallsDelta"`
+	RefusalsDelta           int64             `json:"refusalsDelta"`
+	SubtitlePreparedDelta   int64             `json:"subtitlePreparedDelta"`
+	SubtitleWarmingDelta    int64             `json:"subtitleWarmingDelta"`
+	SubtitleColdDelta       int64             `json:"subtitleColdDelta"`
+	StoreBytesBefore        int64             `json:"storeBytesBefore"`
+	StoreBytesAfter         int64             `json:"storeBytesAfter"`
+	GPUProfiles             []string          `json:"gpuProfiles,omitempty"`
+	VAAPIEncodeDelta        int64             `json:"vaapiEncodeDelta"`
+	VAAPIDecodeDelta        int64             `json:"vaapiDecodeDelta"`
+	CPUEncodeDelta          int64             `json:"cpuEncodeDelta"`
+	HardwareMetricsVerified bool              `json:"hardwareMetricsVerified"`
+	DrainingObserved        bool              `json:"drainingObserved,omitempty"`
+	RestartObserved         bool              `json:"restartObserved,omitempty"`
+	ScrapeErrors            []string          `json:"scrapeErrors,omitempty"`
+	Before                  *resourceSnapshot `json:"before,omitempty"`
+	During                  *resourceSnapshot `json:"during,omitempty"`
+	After                   *resourceSnapshot `json:"after,omitempty"`
 }
 
 // parsePrometheusText parses Prometheus text exposition lines into samples.
@@ -277,12 +279,14 @@ func summarizeEndpointMetrics(label string, samples []promSample) endpointMetric
 		case "jellyscale_transcode_jobs_hardware_total":
 			if s.Labels["encode"] == "vaapi" {
 				m.VAAPIEncodeJobs += int64(s.Value)
+				m.HasHardwareCounters = true
 			}
 			if s.Labels["decode"] == "vaapi" {
 				m.VAAPIDecodeJobs += int64(s.Value)
 			}
 			if s.Labels["encode"] == "cpu" && s.Labels["kind"] == "reencode" {
 				m.CPUEncodeJobs += int64(s.Value)
+				m.HasHardwareCounters = true
 			}
 		case "jellyscale_transcode_jobs_running_by_hardware":
 			if s.Value > 0 {
@@ -449,6 +453,9 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 			}
 			if ep.SubtitleCold >= prev.SubtitleCold {
 				d.SubtitleColdDelta += ep.SubtitleCold - prev.SubtitleCold
+			}
+			if prev.HasHardwareCounters && ep.HasHardwareCounters {
+				d.HardwareMetricsVerified = true
 			}
 			if ep.VAAPIEncodeJobs >= prev.VAAPIEncodeJobs {
 				d.VAAPIEncodeDelta += ep.VAAPIEncodeJobs - prev.VAAPIEncodeJobs

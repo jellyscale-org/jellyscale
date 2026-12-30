@@ -510,19 +510,21 @@ type stallMetrics struct {
 }
 
 type seekHop struct {
-	Mode           string `json:"mode"`
-	TargetMs       int64  `json:"targetMs"`
-	LandedMs       int64  `json:"landedMs"`
-	LandingErrorMs int64  `json:"landingErrorMs"`
-	PlayMs         int64  `json:"playMs"`
-	FirstByteMs    int64  `json:"firstByteMs"`
-	FirstSegMs     int64  `json:"firstSegmentMs"`
-	TotalMs        int64  `json:"totalMs"`
-	Stalled        bool   `json:"stalled"`
-	Delivery       string `json:"delivery"`
-	Error          string `json:"error,omitempty"`
-	PostSeekSegs   int    `json:"postSeekSegments"`
-	PostSeekBytes  int64  `json:"postSeekBytes"`
+	Mode            string `json:"mode"`
+	TargetMs        int64  `json:"targetMs"`
+	LandedMs        int64  `json:"landedMs"`
+	LandingErrorMs  int64  `json:"landingErrorMs"`
+	LandingVerified bool   `json:"landingVerified"`
+	LandingNote     string `json:"landingNote,omitempty"`
+	PlayMs          int64  `json:"playMs"`
+	FirstByteMs     int64  `json:"firstByteMs"`
+	FirstSegMs      int64  `json:"firstSegmentMs"`
+	TotalMs         int64  `json:"totalMs"`
+	Stalled         bool   `json:"stalled"`
+	Delivery        string `json:"delivery"`
+	Error           string `json:"error,omitempty"`
+	PostSeekSegs    int    `json:"postSeekSegments"`
+	PostSeekBytes   int64  `json:"postSeekBytes"`
 }
 
 type recoveryMetrics struct {
@@ -538,9 +540,12 @@ type recoveryMetrics struct {
 	PreKillBufferAheadSec float64   `json:"preKillBufferAheadSeconds,omitempty"`
 	BeyondPreKillBuffer   bool      `json:"beyondPreKillBuffer,omitempty"`
 	KillCommandRan        bool      `json:"killCommandRan,omitempty"`
+	KillTimedOut          bool      `json:"killTimedOut,omitempty"`
 	KillError             string    `json:"killError,omitempty"`
 	WorkerID              string    `json:"workerId,omitempty"`
+	ReplacementWorkerID   string    `json:"replacementWorkerId,omitempty"`
 	JobID                 string    `json:"jobId,omitempty"`
+	ReplacementJobID      string    `json:"replacementJobId,omitempty"`
 	SeekHops              []seekHop `json:"seekHops,omitempty"`
 	SeekLatencyP50Ms      int64     `json:"seekLatencyP50Ms,omitempty"`
 	SeekLatencyP95Ms      int64     `json:"seekLatencyP95Ms,omitempty"`
@@ -561,11 +566,15 @@ type subtitleMetrics struct {
 	WindowCount        int    `json:"windowCount,omitempty"`
 	FirstPackFetched   bool   `json:"firstPackFetched,omitempty"`
 	FirstPackBytes     int64  `json:"firstPackBytes,omitempty"`
+	FirstPackEmptyOK   bool   `json:"firstPackEmptyOk,omitempty"`
 	FirstPackPreparing int    `json:"firstPackPreparing,omitempty"`
+	PopulatedWindow    int    `json:"populatedWindow,omitempty"`
+	PopulatedPackBytes int64  `json:"populatedPackBytes,omitempty"`
 }
 
 type preparedMetrics struct {
 	SeparateAudio          bool   `json:"separateAudio"`
+	HardwareVerified       bool   `json:"hardwareMetricsVerified"`
 	NoNewVideoEncode       bool   `json:"noNewVideoEncode"`
 	InitialRenditionID     string `json:"initialRenditionId,omitempty"`
 	SwitchedRenditionID    string `json:"switchedRenditionId,omitempty"`
@@ -573,6 +582,8 @@ type preparedMetrics struct {
 	SwitchAttempted        bool   `json:"switchAttempted"`
 	SwitchVerified         bool   `json:"switchVerified"`
 	VideoContinued         bool   `json:"videoContinuedAfterSwitch"`
+	PreSwitchVideoSeq      int    `json:"preSwitchVideoSeq,omitempty"`
+	PostSwitchVideoSeq     int    `json:"postSwitchVideoSeq,omitempty"`
 	SwitchedSegmentBytes   int64  `json:"switchedSegmentBytes,omitempty"`
 	SwitchedSegmentLatency int64  `json:"switchedSegmentLatencyMs,omitempty"`
 	DeliveryCheckStatus    int    `json:"deliveryCheckStatus,omitempty"`
@@ -600,20 +611,22 @@ type gpuCPUComparison struct {
 }
 
 type streamResult struct {
-	Index         int             `json:"index"`
-	TitleLabel    string          `json:"titleLabel"`
-	Mode          string          `json:"mode"`
-	Delivery      string          `json:"delivery"`
-	PictureSent   string          `json:"pictureSent"`
-	SoundSent     string          `json:"soundSent"`
-	FirstByteMs   int64           `json:"firstByteMs"`
-	BytesFetched  int64           `json:"bytesFetched"`
-	SegmentCount  int             `json:"segmentCount"`
-	DeliveryRatio float64         `json:"deliveryRatio"`
-	Stalls        stallMetrics    `json:"stalls"`
-	Waits         waitPercentiles `json:"waits"`
-	Error         string          `json:"error,omitempty"`
-	HTTPStatuses  map[string]int  `json:"httpStatuses,omitempty"`
+	Index            int             `json:"index"`
+	TitleLabel       string          `json:"titleLabel"`
+	Mode             string          `json:"mode"`
+	Delivery         string          `json:"delivery"`
+	PictureSent      string          `json:"pictureSent"`
+	SoundSent        string          `json:"soundSent"`
+	FirstByteMs      int64           `json:"firstByteMs"`
+	ElapsedMs        int64           `json:"elapsedMs"`
+	BytesFetched     int64           `json:"bytesFetched"`
+	SegmentCount     int             `json:"segmentCount"`
+	BitrateEstimated bool            `json:"bitrateEstimated"`
+	DeliveryRatio    float64         `json:"deliveryRatio"`
+	Stalls           stallMetrics    `json:"stalls"`
+	Waits            waitPercentiles `json:"waits"`
+	Error            string          `json:"error,omitempty"`
+	HTTPStatuses     map[string]int  `json:"httpStatuses,omitempty"`
 }
 
 // discoveredTitle carries metadata from GET /api/v1/films and GET /api/v1/titles/{id}.

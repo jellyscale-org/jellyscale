@@ -299,6 +299,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 	var vaapiEncCount atomic.Int64
 	var subPollCount atomic.Int32
 	var segFailOnce atomic.Bool
+	var workerDraining atomic.Bool
 	var pbCounter atomic.Int64
 	var failPBID atomic.Value
 	failPBID.Store("")
@@ -545,6 +546,9 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 		if gpuEncodeMode.Load() {
 			fmt.Fprintf(&b, "jellyscale_worker_gpu_decode_profile{profile=\"hevc10\"} 1\n")
 		}
+		if workerDraining.Load() {
+			fmt.Fprintf(&b, "jellyscale_worker_draining 1\n")
+		}
 		_, _ = w.Write([]byte(b.String()))
 	})
 
@@ -629,7 +633,13 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 
 	gpuEncodeMode.Store(true)
 	segFailOnce.Store(true)
+	workerDraining.Store(false)
 	failPBID.Store(fmt.Sprintf("pb-%d", pbCounter.Load()+2))
+	// Simulate worker draining signal emitted when kill command executes.
+	mux.HandleFunc("/__mock_drain", func(w http.ResponseWriter, _ *http.Request) {
+		workerDraining.Store(true)
+		w.WriteHeader(http.StatusOK)
+	})
 	opt2 := benchmarkOptions{
 		Target:             srv.URL,
 		TokenFile:          tokPath,
@@ -643,7 +653,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 		BufferSeconds:      0.5,
 		WorkerLossWait:     3 * time.Second,
 		MaxRecoveryMs:      5000,
-		KillCommand:        fmt.Sprintf("printf '%%s' \"$PILOT_PLAYBACK\" > %s", killMarker),
+		KillCommand:        fmt.Sprintf("printf '%%s' \"$PILOT_PLAYBACK\" > %s && curl -sf %s/__mock_drain > /dev/null", killMarker, srv.URL),
 		MetricsURLs:        []string{srv.URL + "/metrics"},
 	}
 	if err := runBenchmark(context.Background(), opt2); err != nil {
@@ -874,6 +884,335 @@ func TestBitmapSubtitlePackRequiredAndWarmCache(t *testing.T) {
 	if err != nil || !bmOK.FirstPackFetched || bmOK.FirstPackBytes == 0 {
 		t.Fatalf("expected bitmap pack success, got %+v err=%v", bmOK, err)
 	}
+}
+
+func TestSixFinalMeasurementValidityFixes(t *testing.T) {
+	t.Run("valid-empty-bitmap-pack-and-populated-window", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/bm/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			// Window 0 has no cue objects (valid empty pack); window 1 has a cue object.
+			_, _ = w.Write([]byte(`{"windowCount":2,"windowMs":60000,"cues":[{"startMs":65000,"objects":[{"off":0,"len":12}]}]}`))
+		})
+		mux.HandleFunc("/bm/windows/0.pack", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK) // Empty body is valid per contract.
+		})
+		mux.HandleFunc("/bm/windows/1.pack", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("png-object-1"))
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		runner := &benchmarkRunner{
+			opt:        benchmarkOptions{Target: srv.URL, RequestTimeout: 5 * time.Second, MaxRetries: 2, RetryBudget: 2 * time.Second},
+			httpClient: srv.Client(),
+		}
+		sm, err := runner.pollSubtitle(context.Background(), "trk.3", "bitmap-cues", "/bm/manifest.json", 5*time.Second, newStatusCounter())
+		if err != nil || !sm.FirstPackFetched || !sm.FirstPackEmptyOK || sm.PopulatedWindow != 1 || sm.PopulatedPackBytes == 0 {
+			t.Fatalf("expected valid empty win0 + populated win1, got %+v err=%v", sm, err)
+		}
+	})
+
+	t.Run("noop-kill-with-transient-503-fails-worker-loss", func(t *testing.T) {
+		var failOnce atomic.Bool
+		failOnce.Store(true)
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"versions":["v1"]}`)) })
+		mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servedContract)) })
+		mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"id":"u1"}`)) })
+		mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Vesper"}],"next":null}`))
+		})
+		mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":120000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"aac","channels":2,"default":true}]}]}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1280,"height":720,"shown":"sdr"},"sound":{"sent":"converted","codec":"aac","channels":2}}}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("/s/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:0.2,\nseg0.mp4\n#EXTINF:0.2,\nseg1.mp4\n#EXTINF:0.2,\nseg2.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/seg1.mp4", func(w http.ResponseWriter, _ *http.Request) {
+			if failOnce.CompareAndSwap(true, false) {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"reason":"unavailable","action":"retry"}`))
+				return
+			}
+			_, _ = w.Write([]byte("seg1"))
+		})
+		mux.HandleFunc("/s/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("seg")) })
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("process_cpu_seconds_total 1.0\njellyscale_transcode_jobs_running{kind=\"reencode\"} 0\njellyscale_worker_draining 0\n"))
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		dir := t.TempDir()
+		tok := filepath.Join(dir, "tv.token")
+		if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "out")
+		err := runBenchmark(context.Background(), benchmarkOptions{
+			Target: srv.URL, TokenFile: tok, Out: out,
+			Scenarios: []string{"worker-loss"}, KillCommand: "true",
+			WorkerLossWait: 2 * time.Second, BufferSeconds: 0.5,
+			MetricsURLs: []string{srv.URL + "/metrics"},
+		})
+		if err == nil {
+			t.Fatalf("expected no-op kill + transient 503 to fail worker-loss")
+		}
+		var rep benchmarkReport
+		raw, _ := os.ReadFile(filepath.Join(out, "benchmark.json"))
+		_ = json.Unmarshal(raw, &rep)
+		if rep.Scenarios[0].Recovery.DisruptionObserved {
+			t.Fatalf("transient 503 must not prove worker disruption: %+v", rep.Scenarios[0].Recovery)
+		}
+	})
+
+	t.Run("prepared-absent-hardware-counters-fails-no-new-encode", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"versions":["v1"]}`)) })
+		mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servedContract)) })
+		mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"id":"u1"}`)) })
+		mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Alba"}],"next":null}`))
+		})
+		mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":120000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"aac","channels":2,"default":true}]}]}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"renditionId":"prepared-1080p","how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1920,"height":1080,"shown":"sdr"},"sound":{"sent":"as-it-is","codec":"aac","channels":2}}}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("/s/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\nseg0.mp4\n#EXTINF:0.2,\nseg1.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("seg")) })
+		// Metrics endpoint omits jellyscale_transcode_jobs_hardware_total completely.
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("process_cpu_seconds_total 1.0\n"))
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		dir := t.TempDir()
+		tok := filepath.Join(dir, "tv.token")
+		if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "out")
+		err := runBenchmark(context.Background(), benchmarkOptions{
+			Target: srv.URL, TokenFile: tok, Out: out,
+			Scenarios: []string{"prepared"}, SustainDuration: 150 * time.Millisecond,
+			MinSustainDuration: 50 * time.Millisecond, MinSegments: 2, MinDeliveryRatio: 0.1,
+			MetricsURLs: []string{srv.URL + "/metrics"},
+		})
+		if err == nil {
+			t.Fatalf("expected prepared to fail when hardware encode counters are absent")
+		}
+		var rep benchmarkReport
+		raw, _ := os.ReadFile(filepath.Join(out, "benchmark.json"))
+		_ = json.Unmarshal(raw, &rep)
+		if rep.Scenarios[0].Prepared == nil || rep.Scenarios[0].Prepared.HardwareVerified || rep.Scenarios[0].Prepared.NoNewVideoEncode {
+			t.Fatalf("must not claim verified zero encode without hardware counters: %+v", rep.Scenarios[0].Prepared)
+		}
+	})
+
+	t.Run("direct-file-seek-unverified-without-pts-and-cpu-gpu-nonequivalent-skipped", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"versions":["v1"]}`)) })
+		mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servedContract)) })
+		mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"id":"u1"}`)) })
+		mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Solstice"}],"next":null}`))
+		})
+		mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":120000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"aac","channels":2,"default":true}]}]}`))
+		})
+		var vaapiCnt atomic.Int64
+		mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Device map[string]any `json:"device"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			dj, _ := json.Marshal(req.Device["delivery"])
+			w.WriteHeader(http.StatusCreated)
+			if strings.Contains(string(dj), `"file"`) {
+				_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"file","link":"/s/movie.mp4","lengthMs":120000,"startMs":12000,"how":{"as":"as-it-is","picture":{"sent":"as-it-is","codec":"h264","width":1920,"height":1080,"shown":"sdr"},"sound":{"sent":"as-it-is","codec":"aac","channels":2}}}`))
+				return
+			}
+			vaapiCnt.Add(1)
+			// Return 640x360 to differ from cpuRef's 1280x720.
+			_, _ = w.Write([]byte(`{"id":"pb-2","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"renditionId":"re-encoded-640x360","how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":640,"height":360,"shown":"sdr"},"sound":{"sent":"converted","codec":"aac","channels":2}}}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("/s/movie.mp4", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", "1000000")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Range", "bytes 100000-100999/1000000")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("not-an-mp4-container"))
+		})
+		mux.HandleFunc("/s/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\nseg0.mp4\n#EXTINF:0.2,\nseg1.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("seg")) })
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, "jellyscale_transcode_jobs_running{kind=\"reencode\"} 0\njellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"vaapi\",encode=\"vaapi\"} %d\njellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"cpu\",encode=\"cpu\"} 0\n", vaapiCnt.Load())
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		dir := t.TempDir()
+		tok := filepath.Join(dir, "tv.token")
+		if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "out")
+		// Run seek (direct-play) and verify LandingVerified is false (not circular byte math).
+		_ = runBenchmark(context.Background(), benchmarkOptions{
+			Target: srv.URL, TokenFile: tok, Out: out,
+			Scenarios: []string{"seek"}, SeekModes: []string{"direct-play"}, SeekCount: 1,
+		})
+		var rep benchmarkReport
+		raw, _ := os.ReadFile(filepath.Join(out, "benchmark.json"))
+		_ = json.Unmarshal(raw, &rep)
+		if len(rep.Scenarios[0].Recovery.SeekHops) != 1 || rep.Scenarios[0].Recovery.SeekHops[0].LandingVerified {
+			t.Fatalf("direct-file seek without packet PTS must be marked LandingVerified=false: %+v", rep.Scenarios[0].Recovery.SeekHops)
+		}
+		// Run gpu-transcode with non-equivalent cpuRef (1280x720 vs 640x360) and confirm Comparison is nil.
+		runner := &benchmarkRunner{
+			opt: benchmarkOptions{
+				Target: srv.URL, GPUEncodeCapable: true, SustainDuration: 150 * time.Millisecond,
+				MinSustainDuration: 50 * time.Millisecond, MinSegments: 2, MinDeliveryRatio: 0.1,
+				MetricsURLs: []string{srv.URL + "/metrics"}, RequestTimeout: 5 * time.Second,
+			},
+			api: newClient(srv.URL), tokens: []string{"tok"}, httpClient: srv.Client(),
+			library: []discoveredTitle{{ID: "t-1", Name: "Solstice", Label: "title-01", Versions: []richVersion{{ID: "v-1", State: "ready", LengthMs: 120000, Picture: &richPicture{Codec: "h264", Width: 1920, Height: 1080, HDR: "sdr"}}}}},
+			cpuRef: &benchmarkScenarioResult{
+				Name: "cpu-transcode", Status: benchPass, TitleLabel: "title-01", VersionID: "v-1",
+				Playback:  &playbackSummary{PictureCodec: "h264", PictureWidth: 1280, PictureHeight: 720, ShownRange: "sdr"},
+				Startup:   &startupMetrics{FirstSegmentMs: 100},
+				Sustained: &sustainedMetrics{DeliveryRatio: 1.5},
+			},
+		}
+		gpuRes := runner.runGPUTranscode(context.Background())
+		if gpuRes.Comparison != nil {
+			t.Fatalf("expected nil CPU/GPU comparison for non-equivalent output resolution, got %+v", gpuRes.Comparison)
+		}
+	})
+
+	t.Run("concurrent-per-stream-failure-fails-scenario", func(t *testing.T) {
+		var pbNum atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"versions":["v1"]}`)) })
+		mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servedContract)) })
+		mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"id":"u1"}`)) })
+		mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Halcyon"}],"next":null}`))
+		})
+		mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":120000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"aac","channels":2,"default":true}]}]}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, _ *http.Request) {
+			n := pbNum.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"id":"pb-%d","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/%d/main.m3u8","lengthMs":120000,"how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1280,"height":720,"shown":"sdr"},"sound":{"sent":"converted","codec":"aac","channels":2}}}`, n, n)
+		})
+		mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("/s/1/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			// Stream 1 ends after 1 segment (fails per-stream min-segments=2).
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\nseg0.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/2/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			// Stream 2 delivers plenty of segments.
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\nseg0.mp4\n#EXTINF:0.2,\nseg1.mp4\n#EXTINF:0.2,\nseg2.mp4\n#EXTINF:0.2,\nseg3.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("seg")) })
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		dir := t.TempDir()
+		tok := filepath.Join(dir, "tv.token")
+		if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "out")
+		err := runBenchmark(context.Background(), benchmarkOptions{
+			Target: srv.URL, TokenFile: tok, Out: out,
+			Scenarios: []string{"concurrent"}, Concurrency: 2, ConcurrentMode: "transcode",
+			SustainDuration: 150 * time.Millisecond, MinSustainDuration: 50 * time.Millisecond,
+			MinSegments: 2, MinDeliveryRatio: 0.1,
+		})
+		if err == nil {
+			t.Fatalf("expected concurrent scenario to fail when one stream delivered only 1 segment")
+		}
+	})
+
+	t.Run("audio-switch-requires-next-expected-video-segment", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"versions":["v1"]}`)) })
+		mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servedContract)) })
+		mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"id":"u1"}`)) })
+		mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Aurora"}],"next":null}`))
+		})
+		mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":120000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"eac3","channels":6,"default":true},{"id":"trk.1","kind":"audio","codec":"aac","channels":2}]}]}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"renditionId":"prepared-1080p","how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1920,"height":1080,"shown":"sdr"},"sound":{"sent":"as-it-is","codec":"eac3","channels":6}},"audio":[{"trackId":"trk.0","delivery":"separate-stream","hlsRenditions":[{"hlsRenditionId":"trk.0.eac3","groupId":"a","name":"English","codec":"eac3","channels":6}]},{"trackId":"trk.1","delivery":"separate-stream","hlsRenditions":[{"hlsRenditionId":"trk.1.aac","groupId":"b","name":"Spanish","codec":"aac","channels":2}]}]}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks/pb-1/reports", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("/api/v1/playbacks/pb-1/delivery", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"revision":1,"versionId":"v-1","selectedAudioTrackId":"trk.1"}`))
+		})
+		mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("/s/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",STABLE-RENDITION-ID=\"trk.0.eac3\",DEFAULT=YES,URI=\"a0/index.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"b\",NAME=\"Spanish\",STABLE-RENDITION-ID=\"trk.1.aac\",DEFAULT=NO,URI=\"a1/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv/index.m3u8\n"))
+		})
+		// Only 2 video segments exist, so consumeHLS consumes up to LastSeq=1 and no seg > LastSeq exists after switch!
+		mux.HandleFunc("/s/v/index.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:0.2,\nseg0.mp4\n#EXTINF:0.2,\nseg1.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/a0/index.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\na0.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/a1/index.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\na1.mp4\n#EXT-X-ENDLIST\n"))
+		})
+		mux.HandleFunc("/s/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("seg")) })
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("jellyscale_transcode_jobs_running{kind=\"reencode\"} 0\njellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"cpu\",encode=\"cpu\"} 0\njellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"vaapi\",encode=\"vaapi\"} 0\n"))
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		dir := t.TempDir()
+		tok := filepath.Join(dir, "tv.token")
+		if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "out")
+		err := runBenchmark(context.Background(), benchmarkOptions{
+			Target: srv.URL, TokenFile: tok, Out: out,
+			Scenarios: []string{"prepared"}, SustainDuration: 150 * time.Millisecond,
+			MinSustainDuration: 50 * time.Millisecond, MinSegments: 2, MinDeliveryRatio: 0.1,
+			MetricsURLs: []string{srv.URL + "/metrics"},
+		})
+		if err == nil {
+			t.Fatalf("expected prepared audio switch to fail when no next-expected video segment exists after switch")
+		}
+		var rep benchmarkReport
+		raw, _ := os.ReadFile(filepath.Join(out, "benchmark.json"))
+		_ = json.Unmarshal(raw, &rep)
+		if rep.Scenarios[0].Prepared == nil || rep.Scenarios[0].Prepared.VideoContinued || rep.Scenarios[0].Prepared.SwitchVerified {
+			t.Fatalf("must not mark audio switch verified without post-switch video segment: %+v", rep.Scenarios[0].Prepared)
+		}
+	})
 }
 
 func TestConsumeHLSHonorsBoundedBufferOnVODPlaylist(t *testing.T) {
