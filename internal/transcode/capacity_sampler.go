@@ -623,10 +623,11 @@ func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateS
 	}
 	writeCtx, cancel := context.WithTimeout(jobCtx, w.lease())
 	defer cancel()
-	// Keep the previous higher start_cores only after real jobs moved/learned
-	// the figure; an untested worker's slower idle reprobe must lower
-	// start_cores with cores so admits() awards no dead-band bump.
-	keepStart := source == sourceLearned
+	// Keep the previous higher start_cores after real jobs moved/learned the
+	// figure, or when a settled unmoved figure exceeds a lower reprobe start;
+	// an untested worker's slower idle reprobe must lower start_cores with
+	// cores so admits() awards no dead-band bump.
+	keepStart := source == sourceLearned || figure > start
 	// A string, not []byte: pgx's simple protocol sends []byte as bytea hex, which is not jsonb.
 	tag, err := w.Pool.Exec(writeCtx, `UPDATE transcode_nodes SET cores = $3, slots = $4, start_cores = CASE WHEN $6 THEN CASE WHEN $8 THEN GREATEST(start_cores, $5) ELSE $5 END ELSE start_cores END, class_cores = $7 WHERE id = $1 AND session = $2`,
 		w.ID, sessionOf(jobCtx), figure, int(math.Ceil(figure)), start, updateStart, string(raw), keepStart)

@@ -213,4 +213,46 @@ func TestUntestedReprobeLowersStartCoresWhileLearnedRetainsIt(t *testing.T) {
 			t.Fatalf("learned worker start_cores after raise = %v, want 9.0", startCores)
 		}
 	})
+
+	t.Run("settled unmoved assumed worker keeps start_cores above lower reprobe", func(t *testing.T) {
+		r := newRig(t, nil)
+		kernel := &fakeKernel{cpus: 8, bound: boundQuota, probe: 0.53, demand: 0.25, rehearse: 3.0}
+		w, _ := r.learner(t, kernel, func(worker *Worker) {
+			worker.Heartbeat = time.Hour
+			worker.CapacityWriteEvery = 10 * time.Millisecond
+		})
+		waitFor(t, "worker registers with start_cores=8", learnHang, func() bool {
+			cores, _, _, found := r.nodeRow(t, w.ID)
+			return found && math.Abs(cores-8) < 1e-6
+		})
+		ctx := t.Context()
+		t0 := time.Now().Add(-2 * time.Minute)
+		w.capacity.mu.Lock()
+		w.capacity.wroteAt = t0
+		w.capacity.mu.Unlock()
+		// Simulate a settled, unmoved assumed worker whose first successful
+		// reprobe after a failed start-up probe reports a lower start (2.5)
+		// while figure stays 4.0.
+		r.exec(t, "UPDATE transcode_nodes SET cores = 4.0, start_cores = 4.0 WHERE id = $1", w.ID)
+		w.capacity.estimator.source = sourceAssumed
+		w.capacity.estimator.moved = false
+		w.capacity.estimator.settled = true
+		w.capacity.estimator.figure = 4.0
+		w.capacity.estimator.start = 2.5
+		if got := w.capacity.estimator.Source(); got != sourceAssumed {
+			t.Fatalf("estimator.Source() = %q, want %q", got, sourceAssumed)
+		}
+		w.publishCapacityWith(ctx, t0.Add(time.Minute), true)
+		var cores, startCores float64
+		if err := r.pool.QueryRow(ctx, "SELECT cores::float8, start_cores::float8 FROM transcode_nodes WHERE id = $1", w.ID).Scan(&cores, &startCores); err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(cores-4.0) > 1e-6 || math.Abs(startCores-4.0) > 1e-6 {
+			t.Fatalf("settled unmoved assumed worker row = (cores=%v, start_cores=%v), want (4.0, 4.0)", cores, startCores)
+		}
+		node := capNode{ID: w.ID, Cores: cores, Start: startCores}
+		if got := node.admits("live-tonemap-4k"); math.Abs(got-4.0) > 1e-9 {
+			t.Fatalf("admits() = %.6f, want 4.0 with no deadBand bump", got)
+		}
+	})
 }

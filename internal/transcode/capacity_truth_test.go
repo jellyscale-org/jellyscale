@@ -579,3 +579,78 @@ func TestSharedPairPricesPartnerAtRestartGPUCostFromStart(t *testing.T) {
 		})
 	}
 }
+
+// A reserved start=0 GPU 4K job on workers rehearsed between the from-start
+// price and the restart price (0.73..0.91) must reserve both host and partner
+// under restart rehearsal pricing and be treated as doubted by doubtedOnAny so
+// concurrent Plays, claims, and helpers cannot steal its partner or healthy
+// worker.
+func TestReservedGPUFourKJobUsesRestartRehearsalPricing(t *testing.T) {
+	t.Run("placeReserved reserves pair so judge, claims, and helperFits keep partner", func(t *testing.T) {
+		a := gpuNode(rehearsed(classNode("a", 2.569, 2.635, nil), 0.735))
+		b := gpuNode(rehearsed(classNode("b", 3.411, 3.476, nil), 0.730))
+		nodes := []capNode{a, b}
+		reserved4K := gpuToneMap4K(1, 0)
+		reserved4K.Spec, reserved4K.GPUCost, reserved4K.RestartGPUCost, reserved4K.Reserved = "hdr4k", 2.628, 3.276, true
+
+		// Verify placeReserved places the reserved job on both workers (not solo on a).
+		l := newLedger(nodes, nil, everyJob)
+		placed := l.placeReserved([]capJob{reserved4K}, reserved4K)
+		if len(placed) != 2 {
+			t.Fatalf("placeReserved placed on %v, want 2 workers (shared pair)", placed)
+		}
+		if l.cautious || l.rehearseRestart {
+			t.Fatalf("placeReserved leaked flags: cautious=%v rehearseRestart=%v", l.cautious, l.rehearseRestart)
+		}
+
+		// A new 4K tone-map must see both workers' shares held by the reservation.
+		second4K := gpuToneMap4K(2, 0)
+		second4K.Spec, second4K.GPUCost, second4K.RestartGPUCost = "hdr4k-2", 2.628, 3.276
+		if got := judge(nodes, []capJob{reserved4K}, second4K); got.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("judge(second 4K) beside reserved pair = %+v, want %s", got, playback.NoWorkerWithFreeCores)
+		}
+
+		// A queued SDR job (Cost 1.5, share 0.975) exceeds a's unreserved
+		// remainder (2.635 - 1.7082 = 0.9268) and b's (3.476 - 2.1294 = 1.3466),
+		// so neither worker may claim it solo or as a shared pair.
+		sdr := capJob{ID: 3, Spec: "sdr", Cost: 1.5, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		if claims("b", nodes, []capJob{reserved4K, sdr}, sdr) {
+			t.Error("worker b claimed SDR, stealing reserved 4K job's partner share")
+		}
+		if claims("a", nodes, []capJob{reserved4K, sdr}, sdr) {
+			t.Error("worker a claimed SDR, stealing reserved 4K job's host share")
+		}
+
+		// helperFits must also see b's partner share reserved (3.476 - 2.1294 =
+		// 1.3466 < 1.4).
+		helper := capJob{ID: 4, Spec: "other", Helper: true, Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		if used, ok := helperFits(nodes, []capJob{reserved4K}, helper, nil, everyJob); ok {
+			t.Errorf("helperFits placed helper on %v, stealing reserved 4K job's room", used)
+		}
+	})
+
+	t.Run("doubtedOnAny uses restart pricing for viewer jobs and from-start for helpers", func(t *testing.T) {
+		a := gpuNode(rehearsed(classNode("a", 2.569, 2.635, nil), 0.735))
+		b := gpuNode(classNode("b", 4.0, 4.0, nil))
+		nodes := []capNode{a, b}
+		reserved4K := gpuToneMap4K(2, 0)
+		reserved4K.Spec, reserved4K.GPUCost, reserved4K.RestartGPUCost, reserved4K.Reserved = "hdr4k", 2.628, 3.276, true
+		if !doubtedOnAny(nodes, reserved4K) {
+			t.Fatal("doubtedOnAny(reserved viewer 4K) = false, want true under restart GPU rehearsal pricing")
+		}
+		helper4K := reserved4K
+		helper4K.Helper = true
+		if doubtedOnAny(nodes, helper4K) {
+			t.Fatal("doubtedOnAny(helper 4K) = true, want false under from-start GPU rehearsal pricing")
+		}
+		// An older queued SDR job must leave healthy worker b for the newer
+		// reserved 4K job instead of claiming b.
+		sdr := capJob{ID: 1, Spec: "sdr", Cost: 1.4, Class: "live-sdr-hd", Memory: 1, Scratch: 1}
+		if claims("b", nodes, []capJob{sdr, reserved4K}, sdr) {
+			t.Error("healthy worker b claimed older SDR, stealing it from newer reserved 4K GPU job")
+		}
+		if !claims("a", nodes, []capJob{sdr, reserved4K}, sdr) {
+			t.Error("worker a did not claim older SDR while healthy worker b holds newer reserved 4K GPU job")
+		}
+	})
+}

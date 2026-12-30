@@ -139,10 +139,10 @@ func (n capNode) rehearsal(job capJob) (speed float64, ok bool) {
 
 // rehearsalAt is rehearsal, pricing a GPU-decoded job at its restart price when
 // restart is true. Play admission, looks, expired-reservation re-admission,
-// sharedSpec, and viewer-job claiming use restart=true because any play can
-// seek; helper placement, helper claiming, preemption, and early starts keep
-// the from-start price so admission is never looser than placement and doubts
-// never strand or delay admitted work.
+// sharedSpec, preemption, and viewer-job claiming use restart=true because any
+// play can seek; helper placement, helper claiming, and early starts keep the
+// from-start price so admission is never looser than placement and doubts never
+// strand or delay admitted work.
 func (n capNode) rehearsalAt(job capJob, restart bool) (speed float64, ok bool) {
 	speed, ok = n.Classes[rehearsalKey]
 	if _, admitted := job.Admitted.worker(n); !ok || admitted || job.Class != rehearsedClass || job.Prepare {
@@ -644,8 +644,8 @@ type ledger struct {
 	// figures alone say, so that a doubt never strands work already admitted.
 	cautious bool
 	// rehearseRestart prices GPU-decoded rehearsal checks at RestartGPUCost for
-	// Play admission, sharedSpec, and viewer-job claiming because any play can
-	// seek from the start and helpers run at later segments.
+	// Play admission, sharedSpec, preemption, and viewer-job claiming because
+	// any play can seek from the start and helpers run at later segments.
 	rehearseRestart bool
 }
 
@@ -984,9 +984,12 @@ func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 // the workers that took the reservation.
 func (l *ledger) placeReserved(jobs []capJob, job capJob) []string {
 	if !l.cautious {
+		prevRestart := l.rehearseRestart
 		l.cautious = true
+		l.rehearseRestart = !job.Helper
 		placed := l.placeQueuedJob(jobs, job)
 		l.cautious = false
+		l.rehearseRestart = prevRestart
 		if len(placed) > 0 {
 			return placed
 		}
@@ -1381,7 +1384,7 @@ func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 
 // judgeAt is judge with explicit control over whether GPU-decoded rehearsal
 // checks use RestartGPUCost (true for Play, looks, and expired-reservation
-// re-admission; false for KeepAhead's early start, matching preemption and claim).
+// re-admission; false for KeepAhead's early start).
 func judgeAt(nodes []capNode, jobs []capJob, job capJob, rehearseRestart bool) Admission {
 	free := newLedger(nodes, jobs, viewerJobs)
 	free.placeQueued(jobs, viewerJobs)
@@ -1430,6 +1433,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	l.placeQueued(jobs, func(j capJob) bool { return !j.Helper && (job.ID == 0 || j.ID != job.ID) })
 	// A job stuck in the queue was admitted already, and is not held to a doubt again (judge).
 	l.cautious = !stuck
+	l.rehearseRestart = !stuck && !job.Helper
 	if !stuck && l.admit(job).Reason == "" {
 		return false, nil
 	}

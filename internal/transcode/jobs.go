@@ -1457,8 +1457,8 @@ func orDefault(d, fallback time.Duration) time.Duration {
 // viewers' jobs, and any a viewer has lately used, are left running.
 // An early start, one no ask is waiting on (KeepAhead's),
 // joins no job, replaces none of the viewer's and is queued only where the
-// from-start rehearsal price admits it (matching preemption and claim, rather
-// than Play's restart rehearsal check): the job that makes the piece, the
+// from-start rehearsal price admits it (rather than Play's restart rehearsal
+// check): the job that makes the piece, the
 // viewer's own or another's, is the one to leave running, and a job no worker
 // can take is not worth queueing for nobody.
 func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int, early bool) (int64, bool, bool, error) {
