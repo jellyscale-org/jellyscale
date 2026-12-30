@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -143,10 +144,34 @@ func (s *audioStderr) String() string {
 	return s.tail.String()
 }
 
+func isMPEGTSFormat(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == "ts" || strings.Contains(lower, "mpegts")
+}
+
+func persistedAudioCopy(src *media.Source, index int) (start float64, sampleRate int, formatName string, ok bool) {
+	if src == nil || src.Container == "" {
+		return 0, 0, "", false
+	}
+	for _, st := range src.Streams {
+		if st.Type == "Audio" && st.Index == index {
+			if st.StartTicks == nil || st.SampleRate <= 0 {
+				return 0, 0, "", false
+			}
+			return float64(*st.StartTicks) / ticksPerSecond, st.SampleRate, src.Container, true
+		}
+	}
+	return 0, 0, "", false
+}
+
 // AudioCommand builds the ffmpeg command that writes a single fragmented MP4
 // stream of per-frame audio fragments to stdout (pipe:1) for coalescing onto
 // layout boundaries anchored at videoStart (in seconds on the source clock).
 func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout playback.Layout, videoStart float64, start int) (*exec.Cmd, error) {
+	return audioCommandWithSource(ctx, input, spec, layout, videoStart, start, nil)
+}
+
+func audioCommandWithSource(ctx context.Context, input string, spec playback.Spec, layout playback.Layout, videoStart float64, start int, src *media.Source) (*exec.Cmd, error) {
 	if !spec.AudioOnly {
 		return nil, errors.New("AudioCommand requires an audio-only spec")
 	}
@@ -163,18 +188,28 @@ func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout 
 	copied := spec.AudioCopy != ""
 	var base float64
 	if start > 0 {
-		var err error
-		if base, _, err = sourceTiming(ctx, input, confined...); err != nil {
-			return nil, err
+		if pBase, ok := persistedBase(src); ok {
+			base = pBase
+		} else {
+			var err error
+			if base, _, err = sourceTiming(ctx, input, confined...); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var formatName string
 	if copied {
-		audioStart, sampleRate, fmtName, err := audioStartAndRate(ctx, input, spec.AudioIndex, confined...)
-		if err != nil {
-			return nil, err
+		var audioStart float64
+		var sampleRate int
+		if pStart, pRate, pFmt, ok := persistedAudioCopy(src, spec.AudioIndex); ok {
+			audioStart, sampleRate, formatName = pStart, pRate, pFmt
+		} else {
+			var err error
+			audioStart, sampleRate, formatName, err = audioStartAndRate(ctx, input, spec.AudioIndex, confined...)
+			if err != nil {
+				return nil, err
+			}
 		}
-		formatName = fmtName
 		if !playback.AudioCopyAligned(audioStart, videoStart, spec.AudioCopy, sampleRate) {
 			return nil, fmt.Errorf("%w: audio starts at %.3fs, video starts at %.3fs (%s @ %dHz)", ErrAudioCopyMisaligned, audioStart, videoStart, spec.AudioCopy, sampleRate)
 		}
@@ -223,7 +258,7 @@ func AudioCommand(ctx context.Context, input string, spec playback.Spec, layout 
 	if drop != "" {
 		bsf = append(bsf, drop)
 	}
-	if copied && strings.EqualFold(spec.AudioCopy, "aac") && strings.Contains(strings.ToLower(formatName), "mpegts") {
+	if copied && strings.EqualFold(spec.AudioCopy, "aac") && isMPEGTSFormat(formatName) {
 		// MPEG-TS carries ADTS-framed AAC; fMP4 requires AudioSpecificConfig.
 		bsf = append(bsf, "aac_adtstoasc")
 	}
@@ -338,6 +373,8 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	var videoStart float64
 	if job.Spec.AudioOriginTicks != nil {
 		videoStart = float64(*job.Spec.AudioOriginTicks) / ticksPerSecond
+	} else if first, _, ok := persistedStart(&source); ok {
+		videoStart = first
 	} else if videoStart, _, err = w.probeCache.start(probeKey{source: source.ID, etag: source.ETag, confined: true}, func() (float64, bool, error) {
 		return filmStart(setupCtx, input, confined...)
 	}); err != nil {
@@ -357,7 +394,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	if w.isDraining() || setupCtx.Err() != nil {
 		return errDraining
 	}
-	cmd, err := AudioCommand(ctx, input, job.Spec, layout, videoStart, job.Start)
+	cmd, err := audioCommandWithSource(ctx, input, job.Spec, layout, videoStart, job.Start, &source)
 	if err != nil {
 		return err
 	}

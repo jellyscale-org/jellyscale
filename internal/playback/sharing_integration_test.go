@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -610,9 +611,31 @@ func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 	reqB := map[string]any{"titleId": filmB, "device": mp4Browser()}
 
 	playingA := deploy.playedConverted(reqA)
-	deploy.waitForSegments(playingA, deploy.segmentNames(playingA), 2) // init + segments 0, 1
-	// Ask while Film A's own job still runs beside its helper: once that job has ended, Film A holds a worker only
-	// through the helper's successor, which the helper queues at its next beat and which is kept only near the viewer.
+	names := deploy.segmentNames(playingA)
+	// Fetching init.mp4 triggers job 1 (and its eager shared helper job 2 at
+	// start_number 4). Pause the helper's ffmpeg until after the newcomer
+	// refusal assertion so it cannot advance past the 20 s kept window before
+	// waitForSegments finishes on slower runners.
+	if got := deploy.segment(playingA, names[0]); got.status != http.StatusOK {
+		t.Fatalf("segment %s: %d %s", names[0], got.status, got.body)
+	}
+	var helperPID int
+	servertest.WaitUntil(t, "Film A's helper ffmpeg to start", func() bool {
+		helperPID = childFFmpegPIDWithArg(os.Getpid(), "-start_number", "4")
+		return helperPID > 0
+	})
+	resumed := false
+	resumeHelper := func() {
+		if !resumed && helperPID > 0 {
+			resumed = true
+			_ = syscall.Kill(helperPID, syscall.SIGCONT)
+		}
+	}
+	t.Cleanup(resumeHelper)
+	if err := syscall.Kill(helperPID, syscall.SIGSTOP); err != nil {
+		t.Fatalf("SIGSTOP helper ffmpeg %d: %v", helperPID, err)
+	}
+	deploy.waitForSegments(playingA, names, 2) // init + segments 0, 1
 	servertest.WaitUntil(t, "Film A's helper to run beside its own job", func() bool {
 		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND COALESCE(spec->>'ToneMap', '') <> ''`) >= 2
 	})
@@ -631,6 +654,7 @@ func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 	if running := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND COALESCE(spec->>'ToneMap', '') <> ''`); running < 2 {
 		t.Errorf("Film A runs %d jobs after the newcomer's refusal, want its own job and its helper", running)
 	}
+	resumeHelper()
 
 	// Film A ends: room returns and the newcomer plays.
 	if got := deploy.end(deploy.credential, playingA.ID); got.status != http.StatusNoContent {
@@ -698,6 +722,17 @@ func storedSegmentNames(t *testing.T, root string) []string {
 	})
 	slices.Sort(names)
 	return names
+}
+
+func childFFmpegPIDWithArg(parentPID int, flag, value string) int {
+	want := "\x00" + flag + "\x00" + value + "\x00"
+	for _, pid := range childFFmpegPIDs(parentPID) {
+		cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+		if err == nil && strings.Contains(string(cmdline), want) {
+			return pid
+		}
+	}
+	return 0
 }
 
 func childFFmpegPIDs(parentPID int) []int {

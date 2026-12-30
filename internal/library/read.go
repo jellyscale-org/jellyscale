@@ -165,6 +165,7 @@ func (probe Probe) Reading() media.Reading {
 		Picture:     probe.Picture,
 		Tracks:      slices.Clone(probe.Tracks),
 		Attachments: slices.Clone(probe.Attachments),
+		StartTicks:  probe.StartTicks,
 	}
 }
 
