@@ -9,9 +9,10 @@ import (
 	"jellyscale/internal/transcode"
 )
 
-// SubtitlePending says a live worker is still extracting the selected subtitle.
-// It wraps WaitAgain so clients receive the published 503 Retry-After: 1 poll
-// response without counting active extraction progress as an unavailable refusal.
+// SubtitlePending says a live worker is still extracting the requested subtitle.
+// It wraps WaitAgain so callers that treat pending as retryable still match,
+// while HTTP handlers emit 503 subtitle-preparing with Retry-After: 1 without
+// counting active extraction progress as an unavailable refusal.
 var SubtitlePending = fmt.Errorf("the selected subtitle is still being read: %w", WaitAgain)
 
 // Subtitle opens only the text track named by the stored plan.

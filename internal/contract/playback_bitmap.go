@@ -94,5 +94,13 @@ func (server *Server) refuseBitmap(writer http.ResponseWriter, operation string,
 			return
 		}
 	}
+	switch {
+	case errors.Is(err, playback.SubtitlePending):
+		server.subtitlePreparing(writer)
+		return
+	case errors.Is(err, playback.WaitAgain):
+		server.subtitleUnavailable(writer)
+		return
+	}
 	server.refuseStream(writer, operation, err, nil)
 }

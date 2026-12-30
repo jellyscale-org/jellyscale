@@ -12,8 +12,8 @@ import (
 )
 
 // BitmapManifest opens the manifest of the cues of picture subtitle trackID, which the
-// stored plan gives to the app as bitmap cues. It answers at once: a manifest not read
-// yet is WaitAgain, and a worker reads it.
+// stored plan gives to the app as bitmap cues. It answers at once: a manifest being
+// extracted by a live worker is SubtitlePending, and other transient failures are WaitAgain.
 func (service *Service) BitmapManifest(ctx context.Context, link Link, trackID string) (io.ReadCloser, error) {
 	stream, err := service.bitmapStream(link, trackID)
 	if err != nil {
@@ -69,7 +69,7 @@ func bitmapRefusal(ctx context.Context, err error) error {
 	case errors.Is(err, transcode.ErrNoSuchWindow):
 		return Invalid
 	case errors.Is(err, transcode.ErrNotYetRead):
-		return WaitAgain
+		return SubtitlePending
 	case ctx.Err() == nil:
 		slog.Warn("a picture subtitle's cues could not be read", "error", err)
 		return WaitAgain

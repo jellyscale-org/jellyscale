@@ -84,8 +84,8 @@ func TestAPackAskedForIsReadNext(t *testing.T) {
 			} else {
 				_, err = b.pack(window)
 			}
-			if !errors.Is(err, ErrNotYetRead) {
-				t.Fatalf("asking for window %d before it is read: %v, want ErrNotYetRead at once", window, err)
+			if !errors.Is(err, ErrNoSubtitleWorker) {
+				t.Fatalf("asking for window %d before it is read without a worker: %v, want ErrNoSubtitleWorker at once", window, err)
 			}
 		}
 		if got := b.wanted(t); !slices.Equal(got, []int32{2, 1}) {
@@ -95,8 +95,8 @@ func TestAPackAskedForIsReadNext(t *testing.T) {
 		// second, writes nothing: the row is the same version of itself after the ask.
 		const version = "SELECT xmin::text FROM subtitle_jobs WHERE kind = 'track'"
 		before := b.stringOf(t, version)
-		if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
-			t.Fatalf("asking again for window 1: %v, want ErrNotYetRead", err)
+		if _, err := b.pack(1); !errors.Is(err, ErrNoSubtitleWorker) {
+			t.Fatalf("asking again for window 1 without a worker: %v, want ErrNoSubtitleWorker", err)
 		}
 		if after := b.stringOf(t, version); after != before {
 			t.Errorf("asking again for the window that is next wrote the job's row (version %s, was %s)", after, before)
@@ -163,8 +163,8 @@ func TestALostPackIsReadAgainWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
-		t.Fatalf("asking for the lost pack: %v, want ErrNotYetRead at once", err)
+	if _, err := b.pack(1); !errors.Is(err, ErrJobFailed) {
+		t.Fatalf("asking for the lost pack: %v, want ErrJobFailed at once", err)
 	}
 	if state, attempts, _, _ := b.trackJob(t); state != "done" || attempts != 1 {
 		t.Errorf("the job is %s after %d attempts straight after its last read, want it left alone", state, attempts)
@@ -212,8 +212,8 @@ func TestAFailedReadGoesOnFromTheManifestItLeft(t *testing.T) {
 	checkShape(t, partial, 3, []int{0}, false)
 	b.checkCues(t, partial, []shown{cueOne})
 
-	if _, err := b.pack(1); !errors.Is(err, ErrNotYetRead) {
-		t.Fatalf("asking for a window the failed read did not store: %v, want ErrNotYetRead at once", err)
+	if _, err := b.pack(1); !errors.Is(err, ErrJobFailed) {
+		t.Fatalf("asking for a window the failed read did not store: %v, want ErrJobFailed at once", err)
 	}
 	if state, attempts, _, _ := b.trackJob(t); state != "failed" || attempts != 1 {
 		t.Errorf("the job is %s after %d attempts straight after its failure, want it left alone", state, attempts)
@@ -638,8 +638,8 @@ func TestAManifestPollRestartsAStoppedRead(t *testing.T) {
 func TestMidFilmManifestReadsCurrentWindowFirstWithoutOverridingSeeks(t *testing.T) {
 	t.Run("manifest open at window 2", func(t *testing.T) {
 		b := newBitmapFilm(t, threeWindows)
-		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 610_000); !errors.Is(err, ErrNotYetRead) {
-			t.Fatalf("OpenBitmapManifestAt: %v, want ErrNotYetRead", err)
+		if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, 610_000); !errors.Is(err, ErrNoSubtitleWorker) {
+			t.Fatalf("OpenBitmapManifestAt without a worker: %v, want ErrNoSubtitleWorker", err)
 		}
 		if got := b.wanted(t); !slices.Equal(got, []int32{2}) {
 			t.Fatalf("wanted = %v, want [2]", got)
@@ -686,8 +686,8 @@ func TestMidFilmManifestReadsCurrentWindowFirstWithoutOverridingSeeks(t *testing
 
 		// Seek to window 2, then poll the incomplete manifest at window 0 and window 1:
 		// neither poll may re-request stored window 0 or overtake window 2.
-		if _, err := b.pack(2); !errors.Is(err, ErrNotYetRead) {
-			t.Fatalf("pack(2): %v, want ErrNotYetRead", err)
+		if _, err := b.pack(2); !errors.Is(err, ErrNoSubtitleWorker) {
+			t.Fatalf("pack(2) without a worker: %v, want ErrNoSubtitleWorker", err)
 		}
 		for _, pos := range []int64{5_000, 301_000} {
 			if _, err := b.stream.OpenBitmapManifestAt(context.Background(), b.spec.Item, b.src.ID, b.src.ETag, b.track, pos); err != nil {

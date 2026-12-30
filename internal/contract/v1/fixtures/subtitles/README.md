@@ -59,7 +59,7 @@ A window is 300000 ms of the cue clock. A cue is in the window its `startMs` fal
 
 ## Waiting
 
-A manifest or pack the server has not read yet is answered `503 unavailable` with `Retry-After: 1` at once (`refusal-manifest-not-ready.json`, `refusal-window-not-ready.json`); the request is never held open, so an app's own fetch timeout bounds one request, not the wait: a web client that gives up on an external subtitle fetch after 10 s is never left on a single request. Ask again after `Retry-After`; a `503` without one may not pass soon, so the app's own pause decides. Limit the whole wait yourself and show no subtitle when it runs out.
+A manifest or pack the server has not read yet is answered `503 subtitle-preparing` with `Retry-After: 1` at once while a live leased worker is actively extracting it (`refusal-manifest-not-ready.json`, `refusal-window-not-ready.json`); the request is never held open, so an app's own fetch timeout bounds one request, not the wait: a web client that gives up on an external subtitle fetch after 10 s is never left on a single request. Ask again after `Retry-After`. On genuine worker, database, or store failures, the server answers `503 unavailable` without `Retry-After`, so the app backs off and bounds its own total wait. Limit the whole wait yourself and show no subtitle when it runs out.
 
 A manifest with `complete: false` lists only the cues of `readyWindows`: ask for the pack of the window the player needs, which the server then reads next. `manifest-progressive.json` (`hd`, `sd`) is that manifest with only window 0 ready.
 

@@ -73,12 +73,13 @@ func TestSelectedSubtitlePendingDoesNotWarnOrCountRefusals(t *testing.T) {
 	}), http.StatusCreated, &got)
 	subPath := got.in("subtitles/selected.vtt")
 
-	// Two consecutive polls during an active extraction return 503 + Retry-After: 1.
+	// Two consecutive polls during an active extraction return 503 subtitle-preparing + Retry-After: 1.
 	for attempt := range 2 {
 		resp := fetch(t, deploy.base, subPath, nil)
-		if resp.status != http.StatusServiceUnavailable || resp.header.Get("Retry-After") != "1" {
-			t.Fatalf("attempt %d: status=%d Retry-After=%q body=%s, want 503 Retry-After: 1",
-				attempt+1, resp.status, resp.header.Get("Retry-After"), resp.body)
+		wantRefused(t, "active subtitle poll", resp, http.StatusServiceUnavailable, "subtitle-preparing", "retry")
+		if resp.header.Get("Retry-After") != "1" {
+			t.Fatalf("attempt %d: Retry-After=%q body=%s, want 1",
+				attempt+1, resp.header.Get("Retry-After"), resp.body)
 		}
 	}
 
@@ -197,17 +198,193 @@ func TestSelectedSubtitlePendingDoesNotWarnOrCountRefusals(t *testing.T) {
 		t.Fatalf("unexpected unavailable refusal count during pending/canceled flow:\n%s", out)
 	}
 
-	// Now verify a genuine transient failure DOES warn and DOES count unavailable.
+	// Now verify a genuine transient failure returns 503 unavailable WITHOUT Retry-After,
+	// DOES warn, and DOES count unavailable.
 	if _, err := pool.Exec(context.Background(), `UPDATE subtitle_jobs SET state = 'failed', permanent = false, error = 'store blip', ended_at = now() WHERE key = $1`, jobKey); err != nil {
 		t.Fatal(err)
 	}
 	failResp := fetch(t, deploy.base, subPath, nil)
-	if failResp.status != http.StatusServiceUnavailable || failResp.header.Get("Retry-After") != "1" {
-		t.Fatalf("transient failure status=%d Retry-After=%q body=%s, want 503 Retry-After: 1",
-			failResp.status, failResp.header.Get("Retry-After"), failResp.body)
+	wantRefused(t, "transient subtitle failure", failResp, http.StatusServiceUnavailable, "unavailable", "retry")
+	if got := failResp.header.Values("Retry-After"); len(got) != 0 {
+		t.Fatalf("transient failure Retry-After=%v body=%s, want header omitted", got, failResp.body)
 	}
 	waitForLog("Refused 1 with reason unavailable in the last minute.")
 	if !strings.Contains(logsNow(), "a selected subtitle could not be read") {
 		t.Fatalf("expected warning log for transient failure:\n%s", logsNow())
 	}
+}
+
+func TestBitmapAndEmbeddedSubtitlePreparingAndFailures(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Pictured Harbor (2004).mkv": pictured(t)}, withOptions(rigOptions{
+		segmentHold: 150 * time.Millisecond,
+		countWindow: 50 * time.Millisecond,
+	}))
+	cfg := deploy.readConfig()
+	pool := deploy.openPool(cfg)
+	titleID := deploy.filmID("Pictured Harbor")
+	srtID := deploy.subtitleTrack(titleID, "subrip", "eng")
+	pgsID := deploy.subtitleTrack(titleID, "hdmv_pgs_subtitle", "eng")
+	ocrID := pgsID + ".ocr"
+
+	// Start playbacks while a worker exists (HLS Play checks worker liveness),
+	// then stop the real worker so synthetic job rows and live-node state are deterministic.
+	var textPlay, ocrPlay answeredPlay
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId":         titleID,
+		"subtitleTrackId": srtID,
+		"device":          mp4Browser(),
+	}), http.StatusCreated, &textPlay)
+	textPath := textPlay.in("subtitles/selected.vtt")
+
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId":         titleID,
+		"subtitleTrackId": ocrID,
+		"device":          phone(),
+	}), http.StatusCreated, &ocrPlay)
+	ocrPath := ocrPlay.in("subtitles/selected.vtt")
+
+	bitmapPlay := deploy.bitmapPlayed(map[string]any{
+		"titleId":         titleID,
+		"subtitleTrackId": pgsID,
+		"device":          declaredBitmap(phone()),
+	})
+	manifestPath := bitmapManifestLink(bitmapPlay, pgsID)
+	windowPath := bitmapPackLink(manifestPath, 0)
+
+	deploy.worker.Terminate()
+	deploy.waitForNoWorker()
+
+	source, found, err := (&library.Sources{Pool: pool, Made: cfg.Made}).Source(context.Background(), titleID, "")
+	if err != nil || !found {
+		t.Fatalf("source: found=%v err=%v", found, err)
+	}
+	var srtIdx, pgsIdx = -1, -1
+	for _, s := range source.Streams {
+		if !s.IsExternal && s.Language == "eng" && s.IsTextSubtitleStream && srtIdx < 0 {
+			srtIdx = s.Index
+		}
+	}
+	for _, idx := range subtitles.ImageTracks(source) {
+		pgsIdx = idx
+		break
+	}
+	if srtIdx < 0 || pgsIdx < 0 {
+		t.Fatalf("missing embedded eng text (%d) or image (%d) stream in %+v", srtIdx, pgsIdx, source.Streams)
+	}
+
+	const workerID = "synthetic-subtitle-state-worker"
+	setWorkerAlive := func(alive bool) {
+		t.Helper()
+		if !alive {
+			if _, err := pool.Exec(context.Background(), `DELETE FROM transcode_nodes WHERE id = $1`, workerID); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if _, err := pool.Exec(context.Background(), `INSERT INTO transcode_nodes (id, roles, seen_at, draining, slots)
+			VALUES ($1, 'worker', now(), false, 1)
+			ON CONFLICT (id) DO UPDATE SET roles = 'worker', seen_at = now(), draining = false`, workerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { setWorkerAlive(false) })
+
+	setJob := func(key string, idx int, state string, leaseExpr, errText string) {
+		t.Helper()
+		if leaseExpr == "" {
+			leaseExpr = "NULL::timestamptz"
+		}
+		if _, err := pool.Exec(context.Background(), `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, error, permanent, ended_at)
+			VALUES ($1, 'track', $2, $3, $4, $5, CASE WHEN $5 = 'running' THEN $6 ELSE NULL END,
+				CASE WHEN $5 = 'running' THEN `+leaseExpr+` ELSE NULL::timestamptz END,
+				NULLIF($7, ''), false, CASE WHEN $5 = 'failed' THEN now() ELSE NULL END)
+			ON CONFLICT (key) DO UPDATE SET state = EXCLUDED.state, worker = EXCLUDED.worker, lease_expires_at = EXCLUDED.lease_expires_at,
+				error = EXCLUDED.error, permanent = false, ended_at = EXCLUDED.ended_at`,
+			key, titleID, source.ID, idx, state, workerID, errText); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertPreparing := func(what, path string) {
+		t.Helper()
+		resp := fetch(t, deploy.base, path, nil)
+		wantRefused(t, what, resp, http.StatusServiceUnavailable, "subtitle-preparing", "retry")
+		if resp.header.Get("Retry-After") != "1" {
+			t.Fatalf("%s: Retry-After=%q body=%s, want 1", what, resp.header.Get("Retry-After"), resp.body)
+		}
+	}
+	assertUnavailableNoRetry := func(what, path string) {
+		t.Helper()
+		resp := fetch(t, deploy.base, path, nil)
+		wantRefused(t, what, resp, http.StatusServiceUnavailable, "unavailable", "retry")
+		if got := resp.header.Values("Retry-After"); len(got) != 0 {
+			t.Fatalf("%s: Retry-After=%v body=%s, want omitted", what, got, resp.body)
+		}
+	}
+
+	logsNow := func() string {
+		var b strings.Builder
+		for _, buf := range deploy.inProcessLogs {
+			b.WriteString(buf.String())
+		}
+		return b.String()
+	}
+
+	passKey := subtitles.PassKey(source)
+	ocrKey := subtitles.DerivedKey(source, pgsIdx)
+	bitmapKey := subtitles.BitmapManifestKey(source, pgsIdx)
+
+	// Phase 1: Live leased worker actively extracting -> all endpoints return 503 subtitle-preparing + Retry-After: 1 quietly.
+	setWorkerAlive(true)
+	setJob(passKey, srtIdx, "running", "now() + interval '1 minute'", "")
+	setJob(ocrKey, pgsIdx, "running", "now() + interval '1 minute'", "")
+	setJob(bitmapKey, pgsIdx, "running", "now() + interval '1 minute'", "")
+
+	assertPreparing("embedded text active", textPath)
+	assertPreparing("derived OCR active", ocrPath)
+	assertPreparing("bitmap manifest active", manifestPath)
+	assertPreparing("bitmap window active", windowPath)
+
+	// Verify active subtitle-preparing responses emit no noisy warnings or unavailable counts.
+	// Flush the refusal counter window with a 404 track-not-found on an unlisted track.
+	dot := strings.LastIndexByte(pgsID, '.')
+	wantRefused(t, "flush counter window", fetch(t, deploy.base, bitmapLinkForTrack(manifestPath, pgsID[:dot+1]+"99"), nil),
+		http.StatusNotFound, "track-not-found", "reload")
+	waitForLog := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for !strings.Contains(logsNow(), want) {
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %q in logs:\n%s", want, logsNow())
+			}
+			<-ticker.C
+		}
+	}
+	waitForLog("with reason track-not-found in the last minute.")
+	if out := logsNow(); strings.Contains(out, "subtitle-preparing") || strings.Contains(out, "with reason unavailable in the last minute.") ||
+		strings.Contains(out, "a selected subtitle could not be read") || strings.Contains(out, "a picture subtitle's cues could not be read") {
+		t.Fatalf("unexpected warnings or unavailable counts during active subtitle-preparing:\n%s", out)
+	}
+
+	// Phase 2: Expired lease on bitmap job -> 503 unavailable without Retry-After.
+	setJob(bitmapKey, pgsIdx, "running", "now() - interval '10 seconds'", "")
+	assertUnavailableNoRetry("bitmap manifest expired lease", manifestPath)
+	assertUnavailableNoRetry("bitmap window expired lease", windowPath)
+
+	// Phase 3: Transient failed jobs -> 503 unavailable without Retry-After.
+	setJob(passKey, srtIdx, "failed", "", "store blip")
+	setJob(ocrKey, pgsIdx, "failed", "", "ocr blip")
+	setJob(bitmapKey, pgsIdx, "failed", "", "bitmap blip")
+	assertUnavailableNoRetry("embedded text failed", textPath)
+	assertUnavailableNoRetry("derived OCR failed", ocrPath)
+	assertUnavailableNoRetry("bitmap manifest failed", manifestPath)
+	assertUnavailableNoRetry("bitmap window failed", windowPath)
+
+	// Phase 4: Missing live worker -> 503 unavailable without Retry-After.
+	setWorkerAlive(false)
+	setJob(bitmapKey, pgsIdx, "queued", "", "")
+	assertUnavailableNoRetry("bitmap manifest no worker", manifestPath)
+	assertUnavailableNoRetry("bitmap window no worker", windowPath)
 }

@@ -7,7 +7,7 @@
   },
   "body": {
     "service": "jellyscale",
-    "reason": "unavailable",
+    "reason": "subtitle-preparing",
     "action": "retry"
   },
   "app": "Show no subtitle yet and ask again after one second, for as long as the app is willing to wait in all. An app's own fetch timeout bounds one request, not this wait: the server answers at once and does not hold the request open."

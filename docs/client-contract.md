@@ -55,6 +55,7 @@ Generated documentation of the published contract: every reason, action and oper
 | request-timed-out | 408 | retry | The request took too long to arrive. Try again. |
 | sign-in-ended | 401 | sign-in | The sign-in took too long, was already used, or doesn't match (including any mismatch when finishing a web sign-in). Start it again. |
 | stream-moved | 409 | reload-playlist | The active stream moved to a new rendition. On a media link, HTTP 409 means only that the active stream moved; reload main.m3u8 and resume from the current position. |
+| subtitle-preparing | 503 | retry | A live worker is actively extracting this subtitle. Retry after the interval in Retry-After. |
 | title-not-found | 404 | reload | No title in the collection has that id. It may have gone: read the list again. |
 | too-busy | 429 | retry | Too many requests are in progress or were sent recently. Try again shortly. |
 | too-many-codes | 429 | retry | Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again. |
@@ -101,14 +102,14 @@ Generated documentation of the published contract: every reason, action and oper
 | getCollection | GET | /api/{version}/collections/{collectionId} | signed-in-device | collection-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | getLanguagePreferences | GET | /api/{version}/preferences/languages | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | getPicture | GET | /api/stream/{version}/pictures/{titleId}/{kind}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed |
-| getPlaybackBitmapManifest | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found |
-| getPlaybackBitmapWindow | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/windows/{window}.pack | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable, track-not-found, invalid-request |
+| getPlaybackBitmapManifest | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json | playback-link | playback-ended, not-offered, version-not-served, too-busy, subtitle-preparing, unavailable, failed, track-unavailable, track-not-found |
+| getPlaybackBitmapWindow | GET | /api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/windows/{window}.pack | playback-link | playback-ended, not-offered, version-not-served, too-busy, subtitle-preparing, unavailable, failed, track-unavailable, track-not-found, invalid-request |
 | getPlaybackDelivery | GET | /api/{version}/playbacks/{playbackId}/delivery | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | getPlaybackFile | GET | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed |
 | getPlaybackPlaylist | GET | /api/stream/{version}/playbacks/{link}/main.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed |
 | getPlaybackSegment | GET | /api/stream/{version}/playbacks/{link}/{stream}/{segment}.mp4 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed |
 | getPlaybackStreamPlaylist | GET | /api/stream/{version}/playbacks/{link}/{stream}/index.m3u8 | playback-link | stream-moved, playback-ended, not-offered, version-not-served, too-busy, unavailable, failed |
-| getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable |
+| getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, subtitle-preparing, unavailable, failed, track-unavailable |
 | getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | getTitleMatch | GET | /api/{version}/titles/{titleId}/match | signed-in-operator | title-not-found, not-signed-in, operator-required, wrong-origin, version-not-served, unavailable, failed |
 | getTitleMatchSuggestionPoster | GET | /api/{version}/titles/match/posters/{posterToken} | signed-in-operator | picture-not-found, not-signed-in, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed |

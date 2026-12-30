@@ -197,6 +197,17 @@
         "reason": "stream-moved",
         "action": "reload-playlist"
       }
+    },
+    "subtitle-preparing": {
+      "status": 503,
+      "action": "retry",
+      "owner": "Playback",
+      "meaning": "A live worker is actively extracting this subtitle. Retry after the interval in Retry-After.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "subtitle-preparing",
+        "action": "retry"
+      }
     }
   },
   "paths": {
@@ -206,7 +217,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is permission for just the selected track, while the playback lives and its device is signed in. No sign-in credential is read.",
         "x-served-by": "stream",
-        "description": "The selected text subtitle when its delivery is webvtt. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; while it is still being read, the server answers 503 unavailable with Retry-After: 1 so the app asks again then. A 503 without Retry-After may not pass soon, so the app backs off and bounds its own total wait. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "description": "The selected text subtitle when its delivery is webvtt. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; while a live leased worker is actively extracting it, the server answers 503 subtitle-preparing with Retry-After: 1 so the app asks again then. On genuine worker, database, or store failures, the server answers 503 unavailable without Retry-After, so the app backs off and bounds its own total wait. Sent with Cache-Control: private, no-store, and never a cookie.",
         "parameters": [
           {
             "name": "version",
@@ -232,6 +243,7 @@
           "not-offered",
           "version-not-served",
           "too-busy",
+          "subtitle-preparing",
           "unavailable",
           "failed",
           "track-unavailable"
@@ -320,16 +332,27 @@
             }
           },
           "503": {
-            "description": "unavailable",
+            "description": "subtitle-preparing (with Retry-After: 1) or unavailable (without Retry-After)",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Refusal"
                 },
-                "example": {
-                  "service": "jellyscale",
-                  "reason": "unavailable",
-                  "action": "retry"
+                "examples": {
+                  "subtitle-preparing": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "subtitle-preparing",
+                      "action": "retry"
+                    }
+                  },
+                  "unavailable": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "unavailable",
+                      "action": "retry"
+                    }
+                  }
                 }
               }
             },
@@ -338,7 +361,7 @@
                 "schema": {
                   "type": "integer"
                 },
-                "description": "Sent when the wait will pass: ask again then."
+                "description": "Sent with subtitle-preparing while a live leased worker is actively extracting: ask again after this interval. Omitted on unavailable failures."
               }
             }
           },

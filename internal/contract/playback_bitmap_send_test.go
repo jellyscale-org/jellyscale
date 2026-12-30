@@ -98,3 +98,55 @@ func TestACancelledBitmapSendBeforeHeadersIsRefused(t *testing.T) {
 		t.Errorf("the refusal is %+v, want jellyscale playback-ended", refusal)
 	}
 }
+
+func TestRefuseBitmapDistinguishesPreparingFromUnavailable(t *testing.T) {
+	var logged lockedBuffer
+	captureLog(t, &logged)
+	server := readyServer(t)
+	server.counter = newEventCounter(countWindow, nil)
+
+	prepRec := httptest.NewRecorder()
+	server.refuseBitmap(prepRec, "getPlaybackBitmapManifest", playback.SubtitlePending)
+	if prepRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("pending status = %d, want 503", prepRec.Code)
+	}
+	if got := prepRec.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("pending Retry-After = %q, want 1", got)
+	}
+	var prepBody struct {
+		Service string `json:"service"`
+		Reason  string `json:"reason"`
+		Action  string `json:"action"`
+	}
+	if err := json.Unmarshal(prepRec.Body.Bytes(), &prepBody); err != nil {
+		t.Fatalf("decode pending body %q: %v", prepRec.Body.String(), err)
+	}
+	if prepBody.Service != "jellyscale" || prepBody.Reason != "subtitle-preparing" || prepBody.Action != "retry" {
+		t.Fatalf("pending body = %+v, want jellyscale subtitle-preparing retry", prepBody)
+	}
+
+	failRec := httptest.NewRecorder()
+	server.refuseBitmap(failRec, "getPlaybackBitmapWindow", playback.WaitAgain)
+	if failRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("failure status = %d, want 503", failRec.Code)
+	}
+	if got := failRec.Header().Values("Retry-After"); len(got) != 0 {
+		t.Fatalf("failure Retry-After = %v, want omitted", got)
+	}
+	var failBody struct {
+		Service string `json:"service"`
+		Reason  string `json:"reason"`
+		Action  string `json:"action"`
+	}
+	if err := json.Unmarshal(failRec.Body.Bytes(), &failBody); err != nil {
+		t.Fatalf("decode failure body %q: %v", failRec.Body.String(), err)
+	}
+	if failBody.Service != "jellyscale" || failBody.Reason != "unavailable" || failBody.Action != "retry" {
+		t.Fatalf("failure body = %+v, want jellyscale unavailable retry", failBody)
+	}
+
+	awaitLogLine(t, &logged, "with reason unavailable in the last minute.")
+	if out := logged.String(); strings.Contains(out, "subtitle-preparing") || strings.Count(out, "Refused 1 with reason unavailable in the last minute.") != 1 {
+		t.Fatalf("unexpected refusal log counts: %q", out)
+	}
+}
