@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
 	subs "jellyscale/internal/subtitles"
@@ -94,10 +95,14 @@ func audioEncodeArgs(found playback.Spec) []string {
 // the run opens early enough to read that packet (cueStart), and drops the
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
 func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode) (*exec.Cmd, error) {
-	return commandWithCache(ctx, input, spec, start, dir, ass, image, enc, decode, nil, probeKey{})
+	return commandWithSource(ctx, input, spec, start, dir, ass, image, enc, decode, nil, probeKey{}, nil)
 }
 
 func commandWithCache(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode, cache *probeCache, pkey probeKey) (*exec.Cmd, error) {
+	return commandWithSource(ctx, input, spec, start, dir, ass, image, enc, decode, cache, pkey, nil)
+}
+
+func commandWithSource(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode, cache *probeCache, pkey probeKey, src *media.Source) (*exec.Cmd, error) {
 	if spec.HDRReencode() {
 		if spec.Subtitle != nil {
 			return nil, errors.New("burning subtitles into a 10-bit HDR re-encode is not supported")
@@ -133,7 +138,9 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 	var base, frameDuration float64
 	if start > 0 || burn || external {
 		var err error
-		if base, frameDuration, err = cache.timing(pkey, func() (float64, float64, error) {
+		if pBase, pFrame, ok := persistedTiming(src); ok {
+			base, frameDuration = pBase, pFrame
+		} else if base, frameDuration, err = cache.timing(pkey, func() (float64, float64, error) {
 			return sourceTiming(ctx, input, confined...)
 		}); err != nil {
 			return nil, err
@@ -148,10 +155,14 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 	early := math.Inf(1)      // The start of the earliest cue still showing at the cut, when there is one
 	decodeFrom := math.Inf(1) // Where a TS must be opened to decode the restart's first frame
 	if start > 0 {
-		first, anyPacket, err := cache.start(pkey, func() (float64, bool, error) {
+		var first float64
+		var anyPacket bool
+		var err error
+		if pFirst, pAny, ok := persistedStart(src); ok {
+			first, anyPacket = pFirst, pAny
+		} else if first, anyPacket, err = cache.start(pkey, func() (float64, bool, error) {
 			return filmStart(ctx, input, confined...)
-		})
-		if err != nil {
+		}); err != nil {
 			return nil, err
 		}
 		// The run from the start counts its frames from its first one, and keyframesAt puts its segment's first
@@ -796,7 +807,7 @@ var copyReadRate = "5"
 // and the audio is warm and whole by then, with no need to know which packet
 // the muxer will cut at. What comes before segment N is dropped.
 func CopyCommand(ctx context.Context, input string, spec playback.Spec, codec string, video, audio float64, dir string) (*exec.Cmd, error) {
-	return fragmentCommand(ctx, input, spec, codec, video, audio, dir, nil, -1)
+	return fragmentCommand(ctx, input, spec, codec, video, audio, dir, nil, -1, nil)
 }
 
 // RecodeCommand is CopyCommand for the video of a copy whose index was found wrong (spec.Recode): the
@@ -810,11 +821,11 @@ func RecodeCommand(ctx context.Context, input string, spec playback.Spec, codec 
 	if _, err := recodeArgs(codec, spec); err != nil {
 		return nil, err
 	}
-	return fragmentCommand(ctx, input, spec, codec, video, audio, dir, cuts, sent)
+	return fragmentCommand(ctx, input, spec, codec, video, audio, dir, cuts, sent, nil)
 }
 
 // fragmentCommand is the run that writes a copy's fragments, with the video as it is (cuts nil) or encoded.
-func fragmentCommand(ctx context.Context, input string, spec playback.Spec, codec string, video, audio float64, dir string, cuts []float64, sent float64) (*exec.Cmd, error) {
+func fragmentCommand(ctx context.Context, input string, spec playback.Spec, codec string, video, audio float64, dir string, cuts []float64, sent float64, src *media.Source) (*exec.Cmd, error) {
 	hasAudio := spec.AudioIndex >= 0
 	recode := spec.Recode != ""
 	// Every tool of the run reads only the film it was given, as a reading does.
@@ -822,7 +833,9 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	var base, frame float64
 	if video >= 0 {
 		var err error
-		if base, frame, err = sourceTiming(ctx, input, confined...); err != nil {
+		if pBase, pFrame, ok := persistedTiming(src); ok {
+			base, frame = pBase, pFrame
+		} else if base, frame, err = sourceTiming(ctx, input, confined...); err != nil {
 			return nil, err
 		}
 	}
@@ -1019,6 +1032,69 @@ func recodeArgs(codec string, spec playback.Spec) ([]string, error) {
 
 func seconds(v float64) string { return strconv.FormatFloat(v, 'f', 6, 64) }
 
+func parseFrameDuration(raw string) (float64, bool) {
+	numerator, denominator, found := strings.Cut(raw, "/")
+	if !found {
+		return 0, false
+	}
+	n, err1 := strconv.ParseFloat(numerator, 64)
+	d, err2 := strconv.ParseFloat(denominator, 64)
+	if err1 != nil || err2 != nil || math.IsNaN(n) || math.IsInf(n, 0) || math.IsNaN(d) || math.IsInf(d, 0) || n <= 0 || d <= 0 {
+		return 0, false
+	}
+	dur := d / n
+	if math.IsNaN(dur) || math.IsInf(dur, 0) || dur <= 0 {
+		return 0, false
+	}
+	return dur, true
+}
+
+func firstVideoStream(src *media.Source) (media.MediaStream, bool) {
+	if src == nil {
+		return media.MediaStream{}, false
+	}
+	for _, st := range src.Streams {
+		if st.Type == "Video" {
+			return st, true
+		}
+	}
+	return media.MediaStream{}, false
+}
+
+func persistedBase(src *media.Source) (base float64, ok bool) {
+	if src == nil || src.StartTicks == nil {
+		return 0, false
+	}
+	return float64(*src.StartTicks) / ticksPerSecond, true
+}
+
+func persistedTiming(src *media.Source) (base, frameDuration float64, ok bool) {
+	base, ok = persistedBase(src)
+	if !ok {
+		return 0, 0, false
+	}
+	vs, found := firstVideoStream(src)
+	if !found {
+		return 0, 0, false
+	}
+	frameDuration, ok = parseFrameDuration(vs.RFrameRate)
+	if !ok {
+		return 0, 0, false
+	}
+	return base, frameDuration, true
+}
+
+func persistedStart(src *media.Source) (first float64, anyPacket, ok bool) {
+	if src == nil || src.Container == "" {
+		return 0, false, false
+	}
+	vs, found := firstVideoStream(src)
+	if !found || vs.StartTicks == nil {
+		return 0, false, false
+	}
+	return float64(*vs.StartTicks) / ticksPerSecond, isMPEGTSFormat(src.Container), true
+}
+
 // sourceTiming returns the source's start time and the duration of one video
 // frame.
 func sourceTiming(ctx context.Context, input string, before ...string) (base, frameDuration float64, err error) {
@@ -1038,13 +1114,11 @@ func sourceTiming(ctx context.Context, input string, before ...string) (base, fr
 		return 0, 0, errors.New("ffprobe found no video stream")
 	}
 	base, _ = strconv.ParseFloat(parsed.Format.StartTime, 64)
-	numerator, denominator, _ := strings.Cut(parsed.Streams[0].RFrameRate, "/")
-	n, _ := strconv.ParseFloat(numerator, 64)
-	d, _ := strconv.ParseFloat(denominator, 64)
-	if n <= 0 || d <= 0 {
+	frameDuration, ok := parseFrameDuration(parsed.Streams[0].RFrameRate)
+	if !ok {
 		return 0, 0, fmt.Errorf("source frame rate %q", parsed.Streams[0].RFrameRate)
 	}
-	return base, d / n, nil
+	return base, frameDuration, nil
 }
 
 // filmStart is the time of the first frame a run from the film's start encodes, however long after the file's start
