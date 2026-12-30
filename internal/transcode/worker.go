@@ -147,6 +147,8 @@ type Worker struct {
 	liveMu  sync.Mutex
 	live    map[int64]liveJob
 	endedAt time.Time
+	// probeCache caches invariant per-(source, etag) probe results across chunk restarts.
+	probeCache probeCache
 	// capacity is what the worker has learned of its own (capacity_sampler.go).
 	capacity capacityLearning
 	// freed wakes Run when a job ends, which frees cores for the next claim.
@@ -465,6 +467,10 @@ type claimed struct {
 	Prepare bool
 	// Shared says the helper is charged only its share of its cost, as admission counts it.
 	Shared bool
+	// sharedPair is true when a non-helper viewer job was claimed via the shared-pair branch.
+	sharedPair bool
+	// handoff records the next segment/layout when a shared chunk finishes so run queues the next helper after marking done.
+	handoff *chunkHandoff
 	// Admitted is the unchanged-worker capacity baseline carried by a replacement job.
 	Admitted *AdmittedBasis
 	// lockEpoch is the worker's liveness-lock epoch when the job began, so a
@@ -482,6 +488,12 @@ func (c claimed) outputVersion() int {
 		return c.OutputVersion
 	}
 	return playback.OutputVersion
+}
+
+type chunkHandoff struct {
+	ready  bool
+	next   int
+	layout playback.Layout
 }
 
 // defaultLease is the lease a job gets unless the worker is told another, and
@@ -716,7 +728,11 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	}
 	fallbackRating := selfNode.admits("")
 	for _, queued := range jobs {
-		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mineFor(queued), nodes, jobs, queued) {
+		if queued.Worker != "" || queued.Reserved {
+			continue
+		}
+		take, claimedShared := w.claimDecision(mineFor(queued), nodes, jobs, queued)
+		if !take {
 			continue
 		}
 		var raw, admittedRaw []byte
@@ -760,6 +776,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			return job, false, err
 		}
 		job.Shared = queued.Share && job.Helper
+		job.sharedPair = !job.Helper && (claimedShared || queued.Shared)
 		job.Admitted = unmarshalAdmittedBasis(admittedRaw)
 		if err := json.Unmarshal(raw, &job.Spec); err != nil {
 			// No worker could run it, and its lease would only lapse: end it here, and go on to the next.
@@ -877,18 +894,23 @@ func (w *Worker) claimOthers(nodes []capNode, jobs []capJob, queued capJob, with
 // A worker that cannot hold a job never takes it from one that can, whichever looks first. What rehearsals and unproven
 // starts say against a job comes first (cautiousClaim).
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
+	take, _ := w.claimDecision(mine, nodes, jobs, queued)
+	return take
+}
+
+func (w *Worker) claimDecision(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) (take, shared bool) {
 	if queued.Prepare {
 		if !mine.fits(w.ID, queued) {
-			return false
+			return false, false
 		}
 		// A prepare job runs only on an idle worker: if placing queued viewer
 		// jobs (reserved included) or helpers uses this worker, leave it for them.
 		others := newLedger(nodes, jobs, func(capJob) bool { return true })
 		others.placeQueued(jobs, func(j capJob) bool { return !j.Prepare })
-		return others.fits(w.ID, queued)
+		return others.fits(w.ID, queued), false
 	}
-	if take, held := w.cautiousClaim(mine, nodes, jobs, queued); held {
-		return take
+	if take, shared, held := w.cautiousClaim(mine, nodes, jobs, queued); held {
+		return take, shared
 	}
 	// No worker or pair has room without that doubt: the figures alone say who has, so no admitted job is stranded.
 	reserved := w.reservedLedger(nodes, jobs, queued, false)
@@ -896,26 +918,27 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 		reserved = waiveOwnAudio(reserved, w.ID, jobs, queued, true)
 	}
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
-		return true
+		return true, false
 	}
 	if queued.Helper || !queued.shareable() || w.NoHelpers {
-		return false
+		return false, false
 	}
 	share, helper := sharedPair(queued)
 	if !mine.fits(w.ID, share) || (reserved != nil && !reserved.fits(w.ID, share)) {
-		return false
+		return false, false
 	}
 	others := w.claimOthers(nodes, jobs, queued, reserved != nil, false)
 	if slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, queued) }) {
-		return false // That worker holds the job alone.
+		return false, false // That worker holds the job alone.
 	}
-	return slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, helper) })
+	return slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, helper) }), true
 }
 
 // cautiousClaim is mayClaim with what rehearsals and unproven starts say counted: held, a worker or a pair of workers
-// still has room for the job; take, this worker is the one. Each worker is read as it reads itself, with every job it
-// runs, so held leaves no job to a worker that will not take it, and with nothing doubted take is as mayClaim's own.
-func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) (take, held bool) {
+// still has room for the job; take, this worker is the one; shared, whether it claimed a viewer job as a shared pair.
+// Each worker is read as it reads itself, with every job it runs, so held leaves no job to a worker that will not take
+// it, and with nothing doubted take is as mayClaim's own.
+func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) (take, shared, held bool) {
 	cautious := func(l *ledger) *ledger {
 		c := *l
 		c.cautious = true
@@ -944,11 +967,11 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 		return !barred && room(id, queued)
 	}
 	if alone(w.ID) {
-		return true, true
+		return true, false, true
 	}
 	held = slices.ContainsFunc(nodes, func(n capNode) bool { return alone(n.ID) })
 	if queued.Helper || !queued.shareable() {
-		return false, held
+		return false, false, held
 	}
 	share, helper := sharedPair(queued)
 	partnered := func(host string) bool {
@@ -957,7 +980,7 @@ func (w *Worker) cautiousClaim(mine *ledger, nodes []capNode, jobs []capJob, que
 	held = held || hasPair(nodes, func(n capNode) bool { return room(n.ID, share) }, func(n capNode) bool { return others.fits(n.ID, helper) })
 	// A host yields to a worker that holds the job alone beside the play's own helpers, as mayClaim does.
 	yields := slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID != w.ID && others.fits(n.ID, queued) })
-	return !w.NoHelpers && !yields && room(w.ID, share) && partnered(w.ID), held
+	return !w.NoHelpers && !yields && room(w.ID, share) && partnered(w.ID), true, held
 }
 
 // warnMismatched logs each newly observed queued job whose spec hash disagrees
@@ -1026,6 +1049,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// the job's every stage, a fetch or a call that hangs included, ends with it.
 	job.lockEpoch = w.lockEpoch.Load()
 	job.uploads = newUploadWatch()
+	job.handoff = &chunkHandoff{}
 	jobCtx, cancelJob := context.WithCancelCause(ctx)
 	defer cancelJob(nil)
 	w.setJobCancel(job.ID, cancelJob)
@@ -1146,6 +1170,18 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		w.preparationFailed(finish, job, reason, log)
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
+	// On a shared pair's chunk finish, release local tracking and queue the next
+	// chunk on its own bounded context so slow store checks or lock contention
+	// never starve promotePrepared/Notify(segmentHint), and this worker's own
+	// jobHint wakeup sees its cores free immediately.
+	if err == nil && state == "done" && tag.RowsAffected() > 0 && job.handoff.ready && !w.NoHelpers && !w.isDraining() && jobCtx.Err() == nil {
+		w.untrack(job.ID)
+		handoffCtx, cancelHandoff := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelHandoff()
+		if _, _, _, hErr := w.startHelperFrom(handoffCtx, job, job.handoff.next, job.handoff.next/w.chunkSize(), job.handoff.layout); hErr != nil && handoffCtx.Err() == nil {
+			log.Warn("starting the next shared helper chunk failed", "next", job.handoff.next, "error", hErr)
+		}
+	}
 }
 
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,
@@ -1394,6 +1430,14 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	unbounded := limit >= layout.Count()
 	limitAt := time.Now()
 	chunked, size := w.chunked(job) && !job.Prepare, w.chunkSize()
+	// A shared play needs its partner right away; queue the first helper before
+	// starting ffmpeg so the partner warms up in parallel instead of waiting
+	// for the primary worker to fall below HelpBelow.
+	if !job.Helper && job.sharedPair && chunked && !w.NoHelpers && !w.isDraining() {
+		if _, _, _, hErr := w.startHelper(setupCtx, job, job.Start, layout); hErr != nil && setupCtx.Err() == nil {
+			log.Warn("starting the eager shared helper chunk failed", "start", job.Start, "error", hErr)
+		}
+	}
 	// A track inside the film that is stored: a run that begins mid-film
 	// draws the cue showing at its cut from the stored file, read as a second
 	// input, and opens the film at its cut and no earlier. The read of the file
@@ -1441,6 +1485,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 
 	// run is the job's ffmpeg, from segment begin, with the decode chosen for it.
 	run := func(begin int, decode gpuDecode) (err error) {
+		if job.handoff != nil {
+			*job.handoff = chunkHandoff{}
+		}
 		var cmd *exec.Cmd
 		var gather *gatherer
 		if fragments {
@@ -1465,7 +1512,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
 				os.Remove(stale)
 			}
-			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, encoderForWorker(job.Spec, w.kernel().Allotment()), decode)
+			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, encoderForWorker(job.Spec, w.kernel().Allotment()), decode, &w.probeCache, probeKey{
+				source:   source.ID,
+				etag:     source.ETag,
+				confined: job.Spec.Level > 0 || job.Spec.HDRReencode(),
+			})
 		}
 		if err != nil {
 			return err
@@ -1648,6 +1699,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				// the generation so every segment and init.mp4 are freshly written in one run
 				// and prepared_renditions.made advances without stopping on each stored piece.
 				if !job.Prepare && w.stored(ctx, job.Hash, job.Generation, next) {
+					if job.handoff != nil && chunked && (job.sharedPair || job.Shared) && next < layout.Count() {
+						job.handoff.ready, job.handoff.next, job.handoff.layout = true, next, layout
+					}
 					w.recordStoredRun(ctx, job, log, next, layout.Count())
 					return true, nil
 				}
@@ -1660,6 +1714,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						return false, err
 					}
 					chunkDone = !free
+					if chunkDone && job.handoff != nil && (job.sharedPair || job.Shared) && next < layout.Count() {
+						job.handoff.ready, job.handoff.next, job.handoff.layout = true, next, layout
+					}
 					if chunkDone || !final {
 						return false, nil
 					}
