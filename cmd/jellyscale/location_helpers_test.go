@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,11 @@ func locationEnv(extra ...string) []string {
 // baseLines are the listen and database keys every role's shape checks need. A
 // location check reaches no database, so the values only have to be well formed.
 func baseLines() []string {
+	return baseLinesWithIssuer("http://127.0.0.1:9")
+}
+
+// baseLinesWithIssuer is baseLines with identity.issuer set to issuer.
+func baseLinesWithIssuer(issuer string) []string {
 	return []string{
 		"listen = 127.0.0.1:0",
 		"database.host = 127.0.0.1",
@@ -42,10 +48,34 @@ func baseLines() []string {
 		"database.user = jellyscale",
 		"database.tls = disable",
 		"publicAddress = http://127.0.0.1:9",
-		"identity.issuer = http://127.0.0.1:9",
+		"identity.issuer = " + issuer,
 		"identity.clientId = jellyscale",
 		"identity.operatorGroup = operators",
 	}
+}
+
+// fakeIdentityProvider starts a loopback OIDC discovery server that answers
+// /.well-known/openid-configuration with matching issuer and required endpoints.
+func fakeIdentityProvider(t *testing.T) (issuer string, carried *requestLog) {
+	t.Helper()
+	carried = &requestLog{}
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		carried.add(request)
+		if request.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(writer).Encode(map[string]any{
+			"issuer":                 server.URL,
+			"authorization_endpoint": server.URL + "/authorize",
+			"token_endpoint":         server.URL + "/token",
+			"jwks_uri":               server.URL + "/jwks",
+		})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, carried
 }
 
 // diskLines declares a disk location called name, at folder.

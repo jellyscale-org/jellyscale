@@ -270,7 +270,7 @@ func (service *Service) logFallback(stream PlanStream, playbackID string, info f
 
 func isSoundReason(code string) bool {
 	switch code {
-	case "sound-did-not-start", "sound-not-played", "fewer-channels":
+	case soundDidNotStart, "sound-not-played", streamCannotCarrySound, "fewer-channels":
 		return true
 	}
 	return false

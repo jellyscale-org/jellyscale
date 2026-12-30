@@ -61,6 +61,10 @@ Secrets come from the environment only:
 
 `location.<name>.watch` is optional, on a films location only: `auto` (default when unset), `on`, or `off`. Under `auto`, Linux workers watch locally watchable filesystems (`ext4`, `xfs`, `btrfs`, `zfs`, `tmpfs`, `overlayfs`, `f2fs`, `bcachefs`) with `inotify` and fall back cleanly on `nfs`, `cifs`/`smb`, `smb2`, `9p`, `ceph`, `fuse`, unknown filesystem types, and `kind = s3`. `on` explicitly opts in a disk location (such as single-host `mergerfs`) and is refused for `kind = s3`. `off` disables watching for that location. Setting `location.<name>.watch` does not change worker location fingerprints. Every role and command refuses unknown values, so upgrade all roles before adding `location.<name>.watch`, and remove it before rolling back ([Local disk watching](collection.md#local-disk-watching)).
 
+### Checking configuration
+
+`jellyscale location check --config FILE` validates the configuration file and required environment variables, checks that every declared location answers, and fetches and validates the identity provider's OpenID Connect discovery document (`/.well-known/openid-configuration`) using the same HTTPS, redirect, issuer, and required-endpoint (`authorization_endpoint`, `token_endpoint`, `jwks_uri`, and optional `userinfo_endpoint`) rules as `api`. It writes nothing, prints no secrets or provider response bodies, and exits `0` only when all checks pass.
+
 ## Roles
 
 Each is a Deployment of the same image.

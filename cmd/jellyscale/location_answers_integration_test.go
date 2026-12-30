@@ -30,7 +30,8 @@ func TestLocationCheckAnswersALocalFolderAndBothObjectStores(t *testing.T) {
 		t.Fatalf("the integration tier started %d object stores; want seaweedfs and garage", len(stores))
 	}
 	prefix := fmt.Sprintf("location-check-%d", time.Now().UnixNano())
-	lines := append(baseLines(), diskLines("films", t.TempDir())...)
+	issuer, _ := fakeIdentityProvider(t)
+	lines := append(baseLinesWithIssuer(issuer), diskLines("films", t.TempDir())...)
 	lines = append(lines,
 		"location.seaweedfs.kind = s3",
 		"location.seaweedfs.endpoint = "+seaweed.Query().Get("endpoint"),
@@ -66,7 +67,8 @@ func TestLocationCheckAnswersALocalFolderAndBothObjectStores(t *testing.T) {
 // seconds, so it runs in the integration tier.
 func TestALocationThatNeverAnswersIsNamedWithItsReasonAndEndsTheCheck(t *testing.T) {
 	silent, _ := fakeObjectStore(t, true)
-	lines := append(baseLines(), s3Lines("films", silent)...)
+	issuer, _ := fakeIdentityProvider(t)
+	lines := append(baseLinesWithIssuer(issuer), s3Lines("films", silent)...)
 	lines = append(lines, diskLines("made", t.TempDir())...)
 	lines = append(lines, "made.location = made")
 	env := locationEnv(
