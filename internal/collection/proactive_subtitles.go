@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -35,6 +36,8 @@ const (
 	SubtitlePrepOff = "off"
 
 	subtitlePriorityProactive = 10
+	subtitlePriorityBackfill  = 20
+	proactiveTransientRetry   = 30 * time.Second
 	subtitleNotifyChannel     = "jellyscale_transcode"
 	subtitleNotifyPayload     = "subtitle"
 )
@@ -411,38 +414,63 @@ func enqueueOneBesideProactiveTx(ctx context.Context, tx pgx.Tx, locationName, s
 	if err != nil {
 		return false, err
 	}
+	key, idx, ok := besideSubtitleKey(locationName, sourceID, etag, numbers, rawTracks)
+	if !ok {
+		return false, nil
+	}
+	return insertProactiveJobTx(ctx, tx, key, "track", itemID, sourceID, idx, locationName)
+}
+
+func besideSubtitleKey(locationName, sourceID, etag string, numbers []int32, rawTracks []byte) (key string, idx int, ok bool) {
 	var reading media.Reading
 	if err := json.Unmarshal(rawTracks, &reading); err != nil {
 		slog.Warn("skipping proactive beside subtitle enqueue: reading tracks unreadable", "location", locationName, "copy", sourceID, "error", err)
-		return false, nil
+		return "", 0, false
 	}
 	if len(reading.Tracks) == 0 || len(numbers) == 0 {
-		return false, nil
+		return "", 0, false
 	}
 	track := reading.Tracks[0]
 	if track.Kind != "subtitle" || !track.Text || track.Unreadable {
-		return false, nil
+		return "", 0, false
 	}
 	stream := track.Stream()
 	stream.Index = int(numbers[0])
 	src := media.Source{ID: sourceID, ETag: etag, StoreURI: locationName, Streams: []media.MediaStream{stream}}
-	return insertProactiveJobTx(ctx, tx, subtitles.Key(src, stream.Index), "track", itemID, sourceID, stream.Index, locationName)
+	return subtitles.Key(src, stream.Index), stream.Index, true
 }
 
 // insertProactiveJobTx inserts a proactive subtitle job at priority 10. It never
-// duplicates or downgrades an existing queued/running job, never re-runs a done
-// or permanently failed job, and only retries a transient failure after 30 s.
+// downgrades an existing queued/running job, promotes a queued/running backfill
+// job via LEAST without resetting its state, never re-runs a done or
+// permanently failed job, and only retries a transient failure after 30 s.
 func insertProactiveJobTx(ctx context.Context, tx pgx.Tx, key, kind, itemID, sourceID string, index int, location string) (bool, error) {
+	return insertSubtitleJobTx(ctx, tx, key, kind, itemID, sourceID, index, subtitlePriorityProactive, location, proactiveTransientRetry)
+}
+
+// insertSubtitleJobTx inserts a speculative subtitle job at priority. Existing
+// live jobs are only promoted (via LEAST) without touching lease/attempt state;
+// done and permanently failed jobs are left alone; transient failures retry
+// only after retryAfter has elapsed.
+func insertSubtitleJobTx(ctx context.Context, tx pgx.Tx, key, kind, itemID, sourceID string, index int, priority int16, location string, retryAfter time.Duration) (bool, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (key) DO UPDATE SET
-			state = 'queued', worker = NULL, attempts = 0, error = NULL, permanent = false,
-			ended_at = NULL, lease_expires_at = NULL, created_at = now(), skipped = '{}',
-			priority = LEAST(subtitle_jobs.priority, EXCLUDED.priority),
+			state = CASE WHEN subtitle_jobs.state = 'failed' THEN 'queued' ELSE subtitle_jobs.state END,
+			worker = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.worker END,
+			attempts = CASE WHEN subtitle_jobs.state = 'failed' THEN 0 ELSE subtitle_jobs.attempts END,
+			error = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.error END,
+			permanent = CASE WHEN subtitle_jobs.state = 'failed' THEN false ELSE subtitle_jobs.permanent END,
+			ended_at = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.ended_at END,
+			lease_expires_at = CASE WHEN subtitle_jobs.state = 'failed' THEN NULL ELSE subtitle_jobs.lease_expires_at END,
+			created_at = CASE WHEN subtitle_jobs.state = 'failed' THEN now() ELSE subtitle_jobs.created_at END,
+			skipped = CASE WHEN subtitle_jobs.state = 'failed' THEN '{}' ELSE subtitle_jobs.skipped END,
+			priority = CASE WHEN subtitle_jobs.state = 'failed' THEN EXCLUDED.priority ELSE LEAST(subtitle_jobs.priority, EXCLUDED.priority) END,
 			location = COALESCE(NULLIF(EXCLUDED.location, ''), subtitle_jobs.location)
-		WHERE subtitle_jobs.state = 'failed' AND NOT subtitle_jobs.permanent
-			AND subtitle_jobs.ended_at < now() - interval '30 seconds'`,
-		key, kind, itemID, sourceID, index, subtitlePriorityProactive, location)
+		WHERE (subtitle_jobs.state = 'failed' AND NOT subtitle_jobs.permanent
+		       AND subtitle_jobs.ended_at < now() - make_interval(secs => $8))
+		   OR (subtitle_jobs.state IN ('queued', 'running') AND EXCLUDED.priority < subtitle_jobs.priority)`,
+		key, kind, itemID, sourceID, index, priority, location, retryAfter.Seconds())
 	if err != nil {
 		return false, err
 	}

@@ -68,6 +68,7 @@ func (reader *Reader) Run(ctx context.Context) {
 	// A scan reads a whole film, so one reader of its own takes them, one at a
 	// time: no check or first read ever waits behind one.
 	workers.Go(func() { reader.scans(ctx) })
+	workers.Go(func() { reader.backfillSubtitles(ctx) })
 	workers.Wait()
 }
 

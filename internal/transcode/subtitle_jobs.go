@@ -994,7 +994,7 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	if updErr != nil {
 		log.Error("recording the end of a subtitle job failed", "error", updErr)
 	} else if tag.RowsAffected() > 0 {
-		if watermark != nil && (state == "done" || (state == "failed" && permanent && watermark.kind != "text")) {
+		if watermark != nil && (state == "done" || (state == "failed" && permanent)) {
 			w.recordSubtitleWatermark(finish, *watermark, log)
 		}
 		if job.Priority > 0 {
