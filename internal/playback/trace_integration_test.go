@@ -173,7 +173,9 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 // Play is refused for a version that does not exist, and the failure record
 // names none resolved.
 func TestARawRequestedVersionReachesNoSharedLogOrRecord(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Trace Tracks (2004).mkv": subtitled(t)})
+	deploy := started(t, map[string][]byte{"Trace Tracks (2004).mkv": subtitled(t)}, func(deploy *rig) {
+		deploy.lines = append(deploy.lines, "location.films.prepareSubtitles = off")
+	})
 	titleID := deploy.filmID("Trace Tracks")
 	const raw = "Trace Tracks (2004) raw device words"
 	before := deploy.logs()

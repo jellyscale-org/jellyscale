@@ -222,7 +222,7 @@ func enqueueProactiveSubtitlesTx(ctx context.Context, tx pgx.Tx, locationName st
 // enqueueProactiveForReadingTx queues proactive subtitle jobs inside tx for
 // every checked, present copy attached to readingID in the given locations.
 func enqueueProactiveForReadingTx(ctx context.Context, tx pgx.Tx, readingID string, locationNames []string, policies map[string]prepPolicy) (bool, error) {
-	type copyLoc struct{ id, location string }
+	type copyLoc struct{ ID, Location string }
 	rows, err := tx.Query(ctx, `SELECT id::text, location FROM checked_sources
 		WHERE reading_id = $1::uuid AND state = 'present' AND reading_state = 'read' AND location = ANY($2)`,
 		readingID, locationNames)
@@ -235,7 +235,7 @@ func enqueueProactiveForReadingTx(ctx context.Context, tx pgx.Tx, readingID stri
 	}
 	queued := false
 	for _, c := range copies {
-		q, err := enqueueProactiveSubtitlesTx(ctx, tx, c.location, policies[c.location], c.id)
+		q, err := enqueueProactiveSubtitlesTx(ctx, tx, c.Location, policies[c.Location], c.ID)
 		if err != nil {
 			return false, err
 		}

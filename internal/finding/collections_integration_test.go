@@ -316,10 +316,10 @@ func TestPersonalCollectionsLifecycleAcrossDevicesAndMediaUntouched(t *testing.T
 	env := newCollectionEnv(t)
 	_ = testenv.DatabaseURL(t)
 
-	// Migration must remain strictly additive: minimum_revision stays below current revision.
+	// Migration 0059 is additive; later migrations may raise minimum_revision up to revision.
 	rev, minRev := servertest.Mark(t, env.db.Name)
-	if rev < 59 || minRev >= rev {
-		t.Fatalf("schema mark = (revision=%d, minimum_revision=%d), want additive revision >= 59 with minimum_revision < revision", rev, minRev)
+	if rev < 59 || minRev > rev {
+		t.Fatalf("schema mark = (revision=%d, minimum_revision=%d), want revision >= 59 with minimum_revision <= revision", rev, minRev)
 	}
 
 	accountID, profileID := env.addAccount("alpha")
