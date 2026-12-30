@@ -358,7 +358,7 @@ func softPicks(request Request, each *candidate) {
 func softPicksConverted(request Request, each *candidate) {
 	trial := *each
 	if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
-		if track, ok := preferredConvertedAudio(request.Device, trial.version, request.PreferredAudioLanguage); ok {
+		if track, ok := preferredConvertedAudio(request.Device, trial.version, trial.copy, request.PreferredAudioLanguage); ok {
 			picks := trial.picks
 			picks.audio = track
 			if picks.bind(trial.copy) {
@@ -391,7 +391,7 @@ func softPicksConverted(request Request, each *candidate) {
 	*each = trial
 }
 
-func preferredConvertedAudio(device Device, version collection.Version, wanted string) (collection.Track, bool) {
+func preferredConvertedAudio(device Device, version collection.Version, copy collection.Copy, wanted string) (collection.Track, bool) {
 	best, bestPriority, bestPlayable := -1, 0, false
 	for index, track := range version.Tracks {
 		if track.Kind != "audio" || specialSound(track) || track.Beside {
@@ -401,15 +401,23 @@ func preferredConvertedAudio(device Device, version collection.Version, wanted s
 		if !matches || device.cannot(version.ID, track.ID) {
 			continue
 		}
-		playable := device.playsOverHLS(track)
+		stream, ok := copyTrack(copy, track)
+		playable := ok && device.canCopyAudioOverHLS(stream.Stream(), track)
 		if best < 0 || priority < bestPriority {
 			best, bestPriority, bestPlayable = index, priority, playable
 			continue
 		}
-		if priority == bestPriority && playable && !bestPlayable {
-			_, wantChannels, _ := device.convertedSound(version.Tracks[best])
-			if track.Channels >= min(version.Tracks[best].Channels, wantChannels) {
-				best, bestPriority, bestPlayable = index, priority, playable
+		if priority == bestPriority {
+			switch {
+			case playable && !bestPlayable:
+				_, wantChannels, _ := device.convertedSound(version.Tracks[best])
+				if track.Channels >= min(version.Tracks[best].Channels, wantChannels) {
+					best, bestPriority, bestPlayable = index, priority, playable
+				}
+			case playable && bestPlayable:
+				if betterSound(track, version.Tracks[best]) {
+					best, bestPriority, bestPlayable = index, priority, playable
+				}
 			}
 		}
 	}

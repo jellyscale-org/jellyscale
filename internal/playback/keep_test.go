@@ -92,7 +92,7 @@ func describe(steps []soundChoice) []string {
 // order, and to nothing the device would not play.
 func TestASoundStepsDownOnlyToWhatTheDevicePlays(t *testing.T) {
 	surround := collection.Track{ID: "t.0", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng", Default: true}
-	stereo := collection.Track{ID: "t.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}
+	stereo := collection.Track{ID: "t.0", Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, Language: "eng", Default: true}
 	for _, c := range []struct {
 		name   string
 		tracks []collection.Track
