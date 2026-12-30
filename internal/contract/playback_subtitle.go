@@ -101,7 +101,10 @@ func (server *Server) sendTextSubtitle(writer http.ResponseWriter, request *http
 		server.refuse(writer, string(playback.TrackUnavailable), "")
 		return
 	case errors.Is(err, playback.SubtitlePending):
-		server.askAgainWith(writer, false)
+		server.subtitlePreparing(writer)
+		return
+	case errors.Is(err, playback.WaitAgain):
+		server.subtitleUnavailable(writer)
 		return
 	case err != nil:
 		server.refuseStream(writer, operation, err, nil)

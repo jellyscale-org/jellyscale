@@ -112,6 +112,7 @@ func TestTextSubtitleSendStaysOutOfMediaCapAndMapsResponses(t *testing.T) {
 	server.reasons["track-unavailable"] = reason{Status: http.StatusUnprocessableEntity, Action: "choose-another"}
 	server.reasons["not-offered"] = reason{Status: http.StatusNotFound, Action: "ask-operator"}
 	server.reasons["unavailable"] = reason{Status: http.StatusServiceUnavailable, Action: "retry"}
+	server.reasons["subtitle-preparing"] = reason{Status: http.StatusServiceUnavailable, Action: "retry"}
 
 	playbackID := "playback-with-four-sends"
 	var active []*mediaWriter
@@ -150,20 +151,29 @@ func TestTextSubtitleSendStaysOutOfMediaCapAndMapsResponses(t *testing.T) {
 		name       string
 		err        error
 		wantStatus int
+		wantReason string
 		wantRetry  string
 	}{
-		{"track not found", playback.TrackNotFound, http.StatusNotFound, ""},
-		{"track unavailable", playback.TrackUnavailable, http.StatusUnprocessableEntity, ""},
-		{"not offered", playback.NotOffered, http.StatusNotFound, ""},
-		{"pending", playback.SubtitlePending, http.StatusServiceUnavailable, "1"},
+		{"track not found", playback.TrackNotFound, http.StatusNotFound, "track-not-found", ""},
+		{"track unavailable", playback.TrackUnavailable, http.StatusUnprocessableEntity, "track-unavailable", ""},
+		{"not offered", playback.NotOffered, http.StatusNotFound, "not-offered", ""},
+		{"pending", playback.SubtitlePending, http.StatusServiceUnavailable, "subtitle-preparing", "1"},
+		{"wait again", playback.WaitAgain, http.StatusServiceUnavailable, "unavailable", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodGet, "/text.vtt", nil)
 			server.sendTextSubtitle(w, r, "getPlaybackTextSubtitle", "secret",
 				func(context.Context) (io.ReadCloser, error) { return nil, tc.err })
-			if w.Code != tc.wantStatus || w.Header().Get("Retry-After") != tc.wantRetry {
-				t.Errorf("got status %d Retry-After %q, want %d %q", w.Code, w.Header().Get("Retry-After"), tc.wantStatus, tc.wantRetry)
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode body %q: %v", w.Body.String(), err)
+			}
+			if w.Code != tc.wantStatus || body.Reason != tc.wantReason || w.Header().Get("Retry-After") != tc.wantRetry {
+				t.Errorf("got status %d reason %q Retry-After %q, want %d %q %q",
+					w.Code, body.Reason, w.Header().Get("Retry-After"), tc.wantStatus, tc.wantReason, tc.wantRetry)
 			}
 		})
 	}

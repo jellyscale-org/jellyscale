@@ -2,10 +2,13 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"io"
 	"slices"
+	"time"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/transcode"
 )
 
 // TextSubtitle names the stream index (or side-file number) of a subtitle track
@@ -113,12 +116,25 @@ func (service *Service) TextSubtitle(ctx context.Context, link Link, trackID str
 		return nil, err
 	}
 	open := service.Making.OpenWebVTT
+	kind := "webvtt"
 	if target.Derived {
 		open = service.Making.OpenDerivedWebVTT
+		kind = "derived"
 	}
+	started := time.Now()
 	waiting, cancel := context.WithTimeout(ctx, service.hold())
 	body, err := open(waiting, ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, target.Index)
 	cancel()
+	if ctx.Err() == nil {
+		outcome := "served"
+		switch {
+		case errors.Is(err, transcode.ErrNotYetRead):
+			outcome = "pending"
+		case err != nil:
+			outcome = "failed"
+		}
+		transcode.ObserveSubtitleWait(kind, outcome, time.Since(started))
+	}
 	return service.subtitleResult(ctx, body, err)
 }
 
