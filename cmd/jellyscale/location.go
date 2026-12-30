@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/config"
+	"jellyscale/internal/people"
 	"jellyscale/internal/store"
 )
 
@@ -16,8 +17,9 @@ type answering interface {
 	Check(ctx context.Context) string
 }
 
-// runLocationCheck runs every start check of every role, and asks each
-// location whether it answers. It writes nothing.
+// runLocationCheck runs every start check of every role, asks each location
+// whether it answers, and verifies the identity provider's discovery document.
+// It writes nothing.
 func runLocationCheck(args []string) {
 	path := configFlag(args)
 	cfg := readConfig(path)
@@ -32,9 +34,23 @@ func runLocationCheck(args []string) {
 	if problems = append(problems, unusable...); len(problems) > 0 {
 		refuse(problems...)
 	}
-	if _, allAnswer := askLocations(cfg, credentials); !allAnswer {
+	_, locationsAnswer := askLocations(cfg, credentials)
+	identityAnswers := askIdentity(context.Background(), cfg)
+	if !locationsAnswer || !identityAnswers {
 		os.Exit(1)
 	}
+}
+
+// askIdentity checks the configured identity provider's OpenID Connect
+// discovery document and reports the result without any secret.
+func askIdentity(ctx context.Context, cfg config.Config) bool {
+	reason := people.CheckProvider(ctx, cfg.Identity.Issuer, people.ProviderCheckOptions{})
+	if reason == "" {
+		fmt.Println("Identity provider answers.")
+		return true
+	}
+	fmt.Printf("Identity provider does not answer: %s. Check identity.issuer and confirm the provider serves /.well-known/openid-configuration with a valid TLS certificate and matching issuer.\n", reason)
+	return false
 }
 
 // checkLocations are the checks a role that uses locations makes before it
