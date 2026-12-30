@@ -448,6 +448,7 @@ func subtitleHistogramCount(t *testing.T, vec *prometheus.HistogramVec, labels .
 
 func TestBitmapDeliveryReadinessWarmingVsColdAndWaitHistogram(t *testing.T) {
 	r := newRig(t, nil)
+	newDirectSubtitleWorker(t, r, nil)
 	ctx := context.Background()
 	source, assets := r.track(t)
 	j := r.jobs(t)

@@ -217,7 +217,9 @@ func TestSelectedSubtitlePendingDoesNotWarnOrCountRefusals(t *testing.T) {
 }
 
 func TestBitmapAndEmbeddedSubtitlePreparingAndFailures(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Pictured Harbor (2004).mkv": pictured(t)}, withOptions(rigOptions{
+	deploy := started(t, map[string][]byte{"Pictured Harbor (2004).mkv": pictured(t)}, func(deploy *rig) {
+		deploy.lines = append(deploy.lines, "location.films.prepareSubtitles = off")
+	}, withOptions(rigOptions{
 		segmentHold: 150 * time.Millisecond,
 		countWindow: 50 * time.Millisecond,
 	}))
