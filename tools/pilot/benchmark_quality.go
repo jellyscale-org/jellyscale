@@ -1,7 +1,8 @@
 // Picture-quality and media verification helpers for `tools/pilot benchmark`.
-// Always probes fetched segment bytes with ffprobe when available; computes
-// SSIM, PSNR, and (when libvmaf is compiled into local ffmpeg) VMAF against a
-// bounded source window when --source-dir or --source-map provides the source.
+// Always probes fetched segment bytes with ffprobe when available, checks HDR
+// preservation tags separately from SDR quality scores, tone-maps HDR sources
+// to a common SDR reference before SSIM/PSNR/VMAF comparison, and validates
+// temporal alignment and compared frame counts so degenerate clips never pass.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,22 +25,43 @@ type mediaProbeInfo struct {
 	Width          int     `json:"width"`
 	Height         int     `json:"height"`
 	PixFmt         string  `json:"pixFmt,omitempty"`
+	BitDepth       int     `json:"bitDepth,omitempty"`
 	ColorSpace     string  `json:"colorSpace,omitempty"`
 	ColorTransfer  string  `json:"colorTransfer,omitempty"`
 	ColorPrimaries string  `json:"colorPrimaries,omitempty"`
 	BitRateBps     int64   `json:"bitRateBps,omitempty"`
 	DurationSec    float64 `json:"durationSec,omitempty"`
+	FrameCount     int     `json:"frameCount,omitempty"`
+}
+
+// hdrPreservationCheck validates probed color/bit-depth metadata against the
+// declared shown range (e.g., hdr10, hlg, sdr).
+type hdrPreservationCheck struct {
+	ExpectedRange  string   `json:"expectedRange"`
+	ActualRange    string   `json:"actualRange"`
+	BitDepth       int      `json:"bitDepth,omitempty"`
+	ColorPrimaries string   `json:"colorPrimaries,omitempty"`
+	ColorTransfer  string   `json:"colorTransfer,omitempty"`
+	ColorSpace     string   `json:"colorSpace,omitempty"`
+	Passed         bool     `json:"passed"`
+	Mismatches     []string `json:"mismatches,omitempty"`
 }
 
 type qualityMetrics struct {
-	Probe         *mediaProbeInfo `json:"probe,omitempty"`
-	Measured      bool            `json:"measured"`
-	WindowSeconds int             `json:"windowSeconds,omitempty"`
-	SSIM          float64         `json:"ssim,omitempty"`
-	PSNR          float64         `json:"psnr,omitempty"`
-	VMAF          *float64        `json:"vmaf,omitempty"`
-	LibVMAFUsed   bool            `json:"libvmafUsed,omitempty"`
-	Note          string          `json:"note,omitempty"`
+	Probe               *mediaProbeInfo       `json:"probe,omitempty"`
+	HDRCheck            *hdrPreservationCheck `json:"hdrCheck,omitempty"`
+	Measured            bool                  `json:"measured"`
+	WindowSeconds       int                   `json:"windowSeconds,omitempty"`
+	ToneMappedReference bool                  `json:"toneMappedReference,omitempty"`
+	AlignedOffsetSec    float64               `json:"alignedOffsetSec,omitempty"`
+	RefFrames           int                   `json:"refFrames,omitempty"`
+	DistFrames          int                   `json:"distFrames,omitempty"`
+	FramesCompared      int                   `json:"framesCompared,omitempty"`
+	SSIM                float64               `json:"ssim,omitempty"`
+	PSNR                float64               `json:"psnr,omitempty"`
+	VMAF                *float64              `json:"vmaf,omitempty"`
+	LibVMAFUsed         bool                  `json:"libvmafUsed,omitempty"`
+	Note                string                `json:"note,omitempty"`
 }
 
 // detectLibVMAF checks whether the local ffmpeg binary includes the libvmaf filter.
@@ -55,6 +78,100 @@ func detectLibVMAF(ctx context.Context) (bool, string) {
 		return true, "libvmaf available; SSIM, PSNR, and VMAF enabled when source media is supplied"
 	}
 	return false, "libvmaf not present in local ffmpeg; falling back to SSIM and PSNR when source media is supplied"
+}
+
+func detectTonemapFilters(ctx context.Context) bool {
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return false
+	}
+	out, err := exec.CommandContext(ctx, bin, "-hide_banner", "-filters").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	text := string(out)
+	return strings.Contains(text, " zscale ") && strings.Contains(text, " tonemap ")
+}
+
+func bitDepthFromPixFmt(pixFmt string) int {
+	switch {
+	case strings.Contains(pixFmt, "12"):
+		return 12
+	case strings.Contains(pixFmt, "10"), strings.Contains(pixFmt, "p010"):
+		return 10
+	case pixFmt != "":
+		return 8
+	default:
+		return 0
+	}
+}
+
+func isHDRTransfer(transfer string) bool {
+	switch strings.ToLower(transfer) {
+	case "smpte2084", "arib-std-b67":
+		return true
+	default:
+		return false
+	}
+}
+
+// evaluateHDRPreservation checks probed color tags and bit depth against the
+// range the server claimed to show (pb.How.Picture.Shown).
+func evaluateHDRPreservation(probe *mediaProbeInfo, expectedShown string) *hdrPreservationCheck {
+	if probe == nil {
+		return nil
+	}
+	exp := strings.ToLower(strings.TrimSpace(expectedShown))
+	if exp == "" {
+		exp = "unknown"
+	}
+	actual := "sdr"
+	switch strings.ToLower(probe.ColorTransfer) {
+	case "smpte2084":
+		actual = "hdr10"
+	case "arib-std-b67":
+		actual = "hlg"
+	}
+	chk := &hdrPreservationCheck{
+		ExpectedRange:  exp,
+		ActualRange:    actual,
+		BitDepth:       probe.BitDepth,
+		ColorPrimaries: probe.ColorPrimaries,
+		ColorTransfer:  probe.ColorTransfer,
+		ColorSpace:     probe.ColorSpace,
+		Passed:         true,
+	}
+	switch exp {
+	case "hdr10", "hdr10-plus", "dolby-vision":
+		if probe.ColorTransfer != "smpte2084" {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("color_transfer=%q (want smpte2084)", probe.ColorTransfer))
+		}
+		if probe.ColorPrimaries != "bt2020" {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("color_primaries=%q (want bt2020)", probe.ColorPrimaries))
+		}
+		if probe.ColorSpace != "bt2020nc" && probe.ColorSpace != "bt2020c" {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("color_space=%q (want bt2020nc)", probe.ColorSpace))
+		}
+		if probe.BitDepth < 10 {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("bit_depth=%d (want >= 10)", probe.BitDepth))
+		}
+	case "hlg":
+		if probe.ColorTransfer != "arib-std-b67" {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("color_transfer=%q (want arib-std-b67)", probe.ColorTransfer))
+		}
+		if probe.ColorPrimaries != "bt2020" {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("color_primaries=%q (want bt2020)", probe.ColorPrimaries))
+		}
+		if probe.BitDepth < 10 {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("bit_depth=%d (want >= 10)", probe.BitDepth))
+		}
+	case "sdr":
+		if isHDRTransfer(probe.ColorTransfer) {
+			chk.Mismatches = append(chk.Mismatches, fmt.Sprintf("expected SDR but got HDR color_transfer=%q", probe.ColorTransfer))
+		}
+	}
+	chk.Passed = len(chk.Mismatches) == 0
+	return chk
 }
 
 // parseFFProbeOutput parses `ffprobe -print_format json -show_format -show_streams` output.
@@ -76,6 +193,8 @@ func parseFFProbeOutput(data []byte) (*mediaProbeInfo, error) {
 			ColorPrimaries string `json:"color_primaries"`
 			BitRate        string `json:"bit_rate"`
 			Duration       string `json:"duration"`
+			NbReadFrames   string `json:"nb_read_frames"`
+			NbFrames       string `json:"nb_frames"`
 		} `json:"streams"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
@@ -91,6 +210,7 @@ func parseFFProbeOutput(data []byte) (*mediaProbeInfo, error) {
 			Width:          s.Width,
 			Height:         s.Height,
 			PixFmt:         s.PixFmt,
+			BitDepth:       bitDepthFromPixFmt(s.PixFmt),
 			ColorSpace:     s.ColorSpace,
 			ColorTransfer:  s.ColorTransfer,
 			ColorPrimaries: s.ColorPrimaries,
@@ -105,6 +225,11 @@ func parseFFProbeOutput(data []byte) (*mediaProbeInfo, error) {
 		} else if d, err := strconv.ParseFloat(parsed.Format.Duration, 64); err == nil && d > 0 {
 			info.DurationSec = d
 		}
+		if fc, err := strconv.Atoi(s.NbReadFrames); err == nil && fc > 0 {
+			info.FrameCount = fc
+		} else if fc, err := strconv.Atoi(s.NbFrames); err == nil && fc > 0 {
+			info.FrameCount = fc
+		}
 		return info, nil
 	}
 	return nil, fmt.Errorf("ffprobe output contained no video stream")
@@ -114,6 +239,7 @@ var (
 	ssimAllRe   = regexp.MustCompile(`All:([0-9]+(?:\.[0-9]+)?)`)
 	psnrAvgRe   = regexp.MustCompile(`average:([0-9]+(?:\.[0-9]+)?|inf)`)
 	vmafScoreRe = regexp.MustCompile(`VMAF score:\s*([0-9]+(?:\.[0-9]+)?)`)
+	frameStatRe = regexp.MustCompile(`(?m)^n:([0-9]+)\s`)
 )
 
 // parseSSIMOutput extracts the aggregate SSIM score from ffmpeg's ssim filter output.
@@ -171,13 +297,52 @@ func parseVMAFOutput(text string) (float64, bool) {
 	return val, true
 }
 
-func probeMediaBytes(ctx context.Context, sample []byte, suffix string) (*mediaProbeInfo, error) {
-	if len(sample) == 0 {
-		return nil, fmt.Errorf("no sample bytes captured")
+// validateFrameAlignment checks that both reference and distorted clips decoded
+// enough frames and matched within tolerance so degenerate/misaligned inputs
+// cannot produce a passing picture-quality score.
+func validateFrameAlignment(refFrames, distFrames, minFrames int) error {
+	if minFrames <= 0 {
+		minFrames = 2
 	}
+	if refFrames == 0 || distFrames == 0 {
+		return fmt.Errorf("frame count check failed: ref=%d dist=%d (both must be > 0)", refFrames, distFrames)
+	}
+	if refFrames < minFrames || distFrames < minFrames {
+		return fmt.Errorf("insufficient frames for quality check: ref=%d dist=%d (want >= %d)", refFrames, distFrames, minFrames)
+	}
+	diff := int(math.Abs(float64(refFrames - distFrames)))
+	maxDiff := max(2, int(math.Ceil(0.05*float64(max(refFrames, distFrames)))))
+	if diff > maxDiff {
+		return fmt.Errorf("temporal alignment / frame count mismatch: ref=%d dist=%d (diff=%d > allowed=%d)", refFrames, distFrames, diff, maxDiff)
+	}
+	return nil
+}
+
+func probeMediaFile(ctx context.Context, path string, countFrames bool) (*mediaProbeInfo, error) {
 	bin, err := exec.LookPath("ffprobe")
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe not found on PATH")
+	}
+	args := []string{
+		"-v", "error",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+	}
+	if countFrames {
+		args = append(args, "-select_streams", "v:0", "-count_frames")
+	}
+	args = append(args, path)
+	out, err := exec.CommandContext(ctx, bin, args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("ffprobe failed: %w", err)
+	}
+	return parseFFProbeOutput(out)
+}
+
+func probeMediaBytes(ctx context.Context, sample []byte, suffix string) (*mediaProbeInfo, error) {
+	if len(sample) == 0 {
+		return nil, fmt.Errorf("no sample bytes captured")
 	}
 	tmp, err := os.CreateTemp("", "jellyscale-probe-*"+suffix)
 	if err != nil {
@@ -192,17 +357,7 @@ func probeMediaBytes(ctx context.Context, sample []byte, suffix string) (*mediaP
 	if err := tmp.Close(); err != nil {
 		return nil, err
 	}
-	out, err := exec.CommandContext(ctx, bin,
-		"-v", "error",
-		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
-		tmpPath,
-	).Output()
-	if err != nil {
-		return nil, fmt.Errorf("ffprobe failed: %w", err)
-	}
-	return parseFFProbeOutput(out)
+	return probeMediaFile(ctx, tmpPath, false)
 }
 
 func resolveSourceFile(opt benchmarkOptions, titleName string) string {
@@ -212,10 +367,15 @@ func resolveSourceFile(opt benchmarkOptions, titleName string) string {
 				if _, err := os.Stat(mapped); err == nil {
 					return mapped
 				}
-			} else if opt.SourceDir != "" {
-				candidate := filepath.Join(opt.SourceDir, mapped)
-				if _, err := os.Stat(candidate); err == nil {
-					return candidate
+			} else {
+				if opt.SourceDir != "" {
+					candidate := filepath.Join(opt.SourceDir, mapped)
+					if _, err := os.Stat(candidate); err == nil {
+						return candidate
+					}
+				}
+				if _, err := os.Stat(mapped); err == nil {
+					return mapped
 				}
 			}
 		}
@@ -225,6 +385,7 @@ func resolveSourceFile(opt benchmarkOptions, titleName string) string {
 	}
 	lower := strings.ToLower(titleName)
 	var found string
+	wordRe := regexp.MustCompile(`(^|[^a-z0-9])` + regexp.QuoteMeta(lower) + `([^a-z0-9]|$)`)
 	_ = filepath.WalkDir(opt.SourceDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || found != "" {
 			return nil
@@ -236,7 +397,7 @@ func resolveSourceFile(opt benchmarkOptions, titleName string) string {
 			return nil
 		}
 		base := strings.ToLower(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
-		if base == lower || strings.Contains(base, lower) {
+		if base == lower || wordRe.MatchString(base) {
 			found = path
 		}
 		return nil
@@ -244,33 +405,32 @@ func resolveSourceFile(opt benchmarkOptions, titleName string) string {
 	return found
 }
 
-// evaluateQuality probes captured media bytes and, when a matching source file is
-// accessible locally, computes SSIM, PSNR, and (if available) VMAF over a bounded window.
-func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, titleName string, captured []byte, suffix string, startOffsetSec float64) *qualityMetrics {
+// buildQualityFilterGraph constructs the ffmpeg filtergraph comparing distorted
+// input [0:v] against reference input [1:v]. When toneMapRef is true, the HDR
+// reference is mapped into linear light and Hable-tonemapped to BT.709 SDR so
+// HDR-to-SDR transcodes are compared against a common SDR reference.
+func buildQualityFilterGraph(width, height int, toneMapRef, hasVMAF bool) string {
+	refPrep := ""
+	if width > 0 && height > 0 {
+		refPrep += fmt.Sprintf("scale=%d:%d:flags=bicubic,", width, height)
+	}
+	if toneMapRef {
+		refPrep += "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"
+	}
+	if hasVMAF {
+		return fmt.Sprintf("[0:v]setpts=PTS-STARTPTS,split=3[d1][d2][d3];[1:v]%ssetpts=PTS-STARTPTS,split=3[r1][r2][r3];[d1][r1]ssim=eof_action=endall:shortest=1[os];[d2][r2]psnr=eof_action=endall:shortest=1[op];[d3][r3]libvmaf=shortest=1[ov]", refPrep)
+	}
+	return fmt.Sprintf("[0:v]setpts=PTS-STARTPTS,split=2[d1][d2];[1:v]%ssetpts=PTS-STARTPTS,split=2[r1][r2];[d1][r1]ssim=eof_action=endall:shortest=1[os];[d2][r2]psnr=eof_action=endall:shortest=1[op]", refPrep)
+}
+
+// evaluateQuality probes captured media bytes, verifies HDR preservation tags,
+// and when a matching source file is accessible locally, validates frame count
+// and alignment before computing SSIM, PSNR, and (if available) VMAF.
+func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, titleName, expectedShown string, captured []byte, suffix string, startOffsetSec float64) *qualityMetrics {
 	if len(captured) == 0 {
 		return &qualityMetrics{Note: "no media bytes captured for quality inspection"}
 	}
-	qm := &qualityMetrics{}
-	if probe, err := probeMediaBytes(ctx, captured, suffix); err == nil {
-		qm.Probe = probe
-	} else {
-		qm.Note = err.Error()
-		return qm
-	}
-	srcPath := resolveSourceFile(opt, titleName)
-	if srcPath == "" {
-		if opt.SourceDir != "" || len(opt.SourceMap) > 0 {
-			qm.Note = "matching source file not found under --source-dir/--source-map; skipped SSIM/PSNR/VMAF"
-		} else {
-			qm.Note = "probe only (--source-dir not supplied; SSIM/PSNR/VMAF skipped)"
-		}
-		return qm
-	}
-	bin, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		qm.Note = "ffmpeg not found on PATH; skipped SSIM/PSNR/VMAF"
-		return qm
-	}
+	qm := &qualityMetrics{AlignedOffsetSec: startOffsetSec}
 	tmp, err := os.CreateTemp("", "jellyscale-distorted-*"+suffix)
 	if err != nil {
 		qm.Note = err.Error()
@@ -288,26 +448,130 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 		return qm
 	}
 
+	probe, err := probeMediaFile(ctx, distPath, false)
+	if err != nil {
+		qm.Note = err.Error()
+		return qm
+	}
+	qm.Probe = probe
+	if expectedShown != "" {
+		qm.HDRCheck = evaluateHDRPreservation(probe, expectedShown)
+	}
+
+	srcPath := resolveSourceFile(opt, titleName)
+	if srcPath == "" {
+		if opt.SourceDir != "" || len(opt.SourceMap) > 0 {
+			qm.Note = "matching source file not found under --source-dir/--source-map; skipped SSIM/PSNR/VMAF"
+		} else {
+			qm.Note = "probe only (--source-dir not supplied; SSIM/PSNR/VMAF skipped)"
+		}
+		return qm
+	}
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		qm.Note = "ffmpeg not found on PATH; skipped SSIM/PSNR/VMAF"
+		return qm
+	}
+	srcProbe, err := probeMediaFile(ctx, srcPath, false)
+	if err != nil {
+		qm.Note = fmt.Sprintf("failed to probe source file: %v", err)
+		return qm
+	}
+
 	window := opt.QualitySeconds
 	if window <= 0 {
 		window = 10
 	}
 	qm.WindowSeconds = window
-	wStr := strconv.Itoa(window)
-	scale := ""
-	if qm.Probe.Width > 0 && qm.Probe.Height > 0 {
-		scale = fmt.Sprintf("scale=%d:%d:flags=bicubic,", qm.Probe.Width, qm.Probe.Height)
+
+	// Extract bounded reference clip so frame counting and alignment match the exact window.
+	refTmp, err := os.CreateTemp("", "jellyscale-ref-*.mp4")
+	if err != nil {
+		qm.Note = err.Error()
+		return qm
 	}
-	var filterGraph string
-	if hasVMAF {
-		filterGraph = fmt.Sprintf("[0:v]setpts=PTS-STARTPTS,split=3[d1][d2][d3];[1:v]%ssetpts=PTS-STARTPTS,split=3[r1][r2][r3];[d1][r1]ssim[os];[d2][r2]psnr[op];[d3][r3]libvmaf[ov]", scale)
-	} else {
-		filterGraph = fmt.Sprintf("[0:v]setpts=PTS-STARTPTS,split=2[d1][d2];[1:v]%ssetpts=PTS-STARTPTS,split=2[r1][r2];[d1][r1]ssim[os];[d2][r2]psnr[op]", scale)
+	refPath := refTmp.Name()
+	refTmp.Close()
+	defer os.Remove(refPath)
+
+	extractArgs := []string{
+		"-y", "-hide_banner", "-v", "error",
 	}
+	if startOffsetSec > 0 {
+		extractArgs = append(extractArgs, "-ss", fmt.Sprintf("%.3f", startOffsetSec))
+	}
+	extractArgs = append(extractArgs,
+		"-t", strconv.Itoa(window),
+		"-i", srcPath,
+		"-map", "0:v:0",
+		"-c", "copy",
+		refPath,
+	)
+	if out, extErr := exec.CommandContext(ctx, bin, extractArgs...).CombinedOutput(); extErr != nil {
+		// Fall back to raw source path when stream copy extraction fails.
+		_ = out
+		refPath = srcPath
+	}
+
+	distWinTmp, err := os.CreateTemp("", "jellyscale-distwin-*.mp4")
+	if err != nil {
+		qm.Note = err.Error()
+		return qm
+	}
+	distWinPath := distWinTmp.Name()
+	distWinTmp.Close()
+	defer os.Remove(distWinPath)
+
+	distTrimArgs := []string{
+		"-y", "-hide_banner", "-v", "error",
+		"-t", strconv.Itoa(window),
+		"-i", distPath,
+		"-map", "0:v:0",
+		"-c", "copy",
+		distWinPath,
+	}
+	if out, trimErr := exec.CommandContext(ctx, bin, distTrimArgs...).CombinedOutput(); trimErr != nil {
+		_ = out
+		distWinPath = distPath
+	}
+
+	distInfo, _ := probeMediaFile(ctx, distWinPath, true)
+	refInfo, _ := probeMediaFile(ctx, refPath, true)
+	if distInfo != nil {
+		qm.DistFrames = distInfo.FrameCount
+	}
+	if refInfo != nil {
+		qm.RefFrames = refInfo.FrameCount
+	}
+	if err := validateFrameAlignment(qm.RefFrames, qm.DistFrames, 2); err != nil {
+		qm.Note = err.Error()
+		return qm
+	}
+
+	toneMapRef := isHDRTransfer(srcProbe.ColorTransfer) && !isHDRTransfer(probe.ColorTransfer)
+	if toneMapRef {
+		if !detectTonemapFilters(ctx) {
+			qm.Note = "HDR source to SDR output requires ffmpeg zscale+tonemap filters for a common SDR reference; skipped raw HDR-vs-SDR score"
+			return qm
+		}
+		qm.ToneMappedReference = true
+	}
+
+	statsFile, err := os.CreateTemp("", "jellyscale-ssim-*.stats")
+	if err != nil {
+		qm.Note = err.Error()
+		return qm
+	}
+	statsPath := statsFile.Name()
+	statsFile.Close()
+	defer os.Remove(statsPath)
+
+	filterGraph := buildQualityFilterGraph(probe.Width, probe.Height, toneMapRef, hasVMAF)
+	filterGraph = strings.Replace(filterGraph, "ssim=eof_action=endall:shortest=1[os]", fmt.Sprintf("ssim=stats_file=%s:eof_action=endall:shortest=1[os]", escapeFilterPath(statsPath)), 1)
 	args := []string{
 		"-hide_banner", "-nostats",
-		"-t", wStr, "-i", distPath,
-		"-ss", fmt.Sprintf("%.3f", startOffsetSec), "-t", wStr, "-i", srcPath,
+		"-t", strconv.Itoa(window), "-i", distWinPath,
+		"-t", strconv.Itoa(window), "-i", refPath,
 		"-filter_complex", filterGraph,
 		"-map", "[os]", "-f", "null", "-",
 		"-map", "[op]", "-f", "null", "-",
@@ -329,6 +593,13 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 		qm.Note = "ffmpeg completed without SSIM/PSNR summary lines"
 		return qm
 	}
+	if statsBytes, rErr := os.ReadFile(statsPath); rErr == nil {
+		qm.FramesCompared = len(frameStatRe.FindAll(statsBytes, -1))
+	}
+	if qm.FramesCompared < 2 {
+		qm.Note = fmt.Sprintf("degenerate quality comparison: only %d frame(s) compared", qm.FramesCompared)
+		return qm
+	}
 	qm.SSIM = ssim
 	qm.PSNR = psnr
 	qm.Measured = true
@@ -343,4 +614,9 @@ func evaluateQuality(ctx context.Context, opt benchmarkOptions, hasVMAF bool, ti
 		qm.Note = "libvmaf unavailable in local ffmpeg; recorded SSIM and PSNR"
 	}
 	return qm
+}
+
+func escapeFilterPath(path string) string {
+	r := strings.NewReplacer(`\`, `\\`, `:`, `\:`, `'`, `\'`)
+	return r.Replace(path)
 }

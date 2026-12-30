@@ -1,7 +1,9 @@
 // Pure-Go HTTP v1 playback consumer for `tools/pilot benchmark`:
-// parses HLS multivariant and media playlists, paces real-time segment or
-// direct-file range fetches, tracks wait percentiles, stalls, HTTP status
-// codes, retries, heartbeats, and subtitle polling (`503 subtitle-preparing`).
+// parses HLS multivariant and media playlists, models a bounded forward
+// playback buffer distinguishing downloaded media from consumed media,
+// measures true TTFB separately from response completion, bounds every retry
+// loop with explicit max attempts and deadline, tracks wait percentiles,
+// stalls, HTTP status codes, heartbeats, and strict subtitle/pack polling.
 package main
 
 import (
@@ -110,6 +112,24 @@ func (p playResponse) summary() *playbackSummary {
 	}
 }
 
+// retryPolicy bounds every retry loop by both attempt count and wall-clock deadline.
+type retryPolicy struct {
+	MaxAttempts int
+	Budget      time.Duration
+}
+
+func (r *benchmarkRunner) retryPolicy() retryPolicy {
+	maxA := r.opt.MaxRetries
+	if maxA <= 0 {
+		maxA = 5
+	}
+	budget := r.opt.RetryBudget
+	if budget <= 0 {
+		budget = 30 * time.Second
+	}
+	return retryPolicy{MaxAttempts: maxA, Budget: budget}
+}
+
 // startPlayFull calls POST /api/v1/playbacks directly and parses the full Playback JSON.
 func (r *benchmarkRunner) startPlayFull(ctx context.Context, token string, payload map[string]any) (playResponse, time.Duration, int, string, error) {
 	return r.startPlayWithClient(ctx, r.api, token, payload)
@@ -154,8 +174,10 @@ func resolveMediaURL(base, ref string) (string, error) {
 
 // hlsMultivariant holds parsed entries from main.m3u8.
 type hlsMultivariant struct {
-	VideoURI string
-	Audio    []hlsAudioRendition
+	VideoURI       string
+	StartOffsetSec float64
+	HasStartOffset bool
+	Audio          []hlsAudioRendition
 }
 
 type hlsAudioRendition struct {
@@ -172,6 +194,8 @@ type hlsAudioRendition struct {
 type hlsMediaPlaylist struct {
 	TargetDuration float64
 	MediaSequence  int
+	StartOffsetSec float64
+	HasStartOffset bool
 	MapURI         string
 	Segments       []hlsSegment
 	EndList        bool
@@ -207,6 +231,12 @@ func parseHLSMultivariant(text string) hlsMultivariant {
 			continue
 		}
 		switch {
+		case strings.HasPrefix(line, "#EXT-X-START:"):
+			attrs := parseHLSAttrs(strings.TrimPrefix(line, "#EXT-X-START:"))
+			if off, err := strconv.ParseFloat(attrs["TIME-OFFSET"], 64); err == nil {
+				mv.StartOffsetSec = off
+				mv.HasStartOffset = true
+			}
 		case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
 			attrs := parseHLSAttrs(strings.TrimPrefix(line, "#EXT-X-MEDIA:"))
 			if attrs["TYPE"] == "AUDIO" {
@@ -245,6 +275,12 @@ func parseHLSMediaPlaylist(text string) hlsMediaPlaylist {
 			continue
 		}
 		switch {
+		case strings.HasPrefix(line, "#EXT-X-START:"):
+			attrs := parseHLSAttrs(strings.TrimPrefix(line, "#EXT-X-START:"))
+			if off, err := strconv.ParseFloat(attrs["TIME-OFFSET"], 64); err == nil {
+				pl.StartOffsetSec = off
+				pl.HasStartOffset = true
+			}
 		case strings.HasPrefix(line, "#EXT-X-TARGETDURATION:"):
 			v, _ := strconv.ParseFloat(strings.TrimPrefix(line, "#EXT-X-TARGETDURATION:"), 64)
 			pl.TargetDuration = v
@@ -312,7 +348,7 @@ func (sc *statusCounter) snapshot() map[string]int {
 	return out
 }
 
-// computeWaitPercentiles calculates p50, p95, p99, and max over measured waits.
+// computeWaitPercentiles calculates p50, p95, p99, and max over raw measured waits.
 func computeWaitPercentiles(samples []time.Duration) waitPercentiles {
 	if len(samples) == 0 {
 		return waitPercentiles{}
@@ -326,31 +362,127 @@ func computeWaitPercentiles(samples []time.Duration) waitPercentiles {
 	}
 }
 
-// stallTracker records real-time playback stalls when media delivery falls behind
-// the real-time playback clock (bufferAhead <= 0).
-type stallTracker struct {
-	count   int
-	totalMs int64
-	maxMs   int64
+// playbackBuffer models a realistic bounded forward media buffer separating
+// downloaded media from consumed playback time on a 1x real-time clock.
+type playbackBuffer struct {
+	capSec        float64
+	downloadedSec float64
+	consumedSec   float64
+	playing       bool
+	stalled       bool
+	stallStart    time.Time
+	lastTick      time.Time
+	stallCount    int
+	stallTotalMs  int64
+	stallMaxMs    int64
+	minAheadSec   float64
+	hasMinAhead   bool
 }
 
-func (st *stallTracker) record(bufferAhead time.Duration) {
-	if bufferAhead >= 0 {
+func newPlaybackBuffer(capSec float64) *playbackBuffer {
+	if capSec <= 0 {
+		capSec = 10.0
+	}
+	return &playbackBuffer{capSec: capSec}
+}
+
+// advance advances the playback clock from lastTick to now, consuming buffered
+// media at 1x real time and recording stalls whenever the buffer empties.
+func (pb *playbackBuffer) advance(now time.Time) {
+	if !pb.playing {
+		pb.lastTick = now
 		return
 	}
-	deficitMs := (-bufferAhead).Milliseconds()
-	if deficitMs <= 0 {
+	dt := now.Sub(pb.lastTick).Seconds()
+	pb.lastTick = now
+	if dt < 0 {
+		dt = 0
+	}
+	avail := pb.downloadedSec - pb.consumedSec
+	if avail <= 0 {
+		if !pb.stalled {
+			pb.stalled = true
+			pb.stallStart = now
+			pb.stallCount++
+		}
+		pb.recordAhead(0)
 		return
 	}
-	st.count++
-	st.totalMs += deficitMs
-	if deficitMs > st.maxMs {
-		st.maxMs = deficitMs
+	if avail >= dt {
+		pb.consumedSec += dt
+		if pb.stalled {
+			pb.closeStall(now)
+		}
+	} else {
+		// Partially drained then hit empty.
+		pb.consumedSec = pb.downloadedSec
+		if !pb.stalled {
+			pb.stalled = true
+			pb.stallStart = now.Add(-time.Duration((dt - avail) * float64(time.Second)))
+			pb.stallCount++
+		}
+	}
+	pb.recordAhead(pb.downloadedSec - pb.consumedSec)
+}
+
+func (pb *playbackBuffer) addMedia(durSec float64, now time.Time) {
+	pb.advance(now)
+	if durSec > 0 {
+		pb.downloadedSec += durSec
+	}
+	if !pb.playing && pb.downloadedSec > 0 {
+		pb.playing = true
+		pb.lastTick = now
+	}
+	if pb.stalled && pb.downloadedSec > pb.consumedSec {
+		pb.closeStall(now)
+	}
+	pb.recordAhead(pb.downloadedSec - pb.consumedSec)
+}
+
+func (pb *playbackBuffer) closeStall(now time.Time) {
+	durMs := now.Sub(pb.stallStart).Milliseconds()
+	if durMs < 0 {
+		durMs = 0
+	}
+	pb.stallTotalMs += durMs
+	if durMs > pb.stallMaxMs {
+		pb.stallMaxMs = durMs
+	}
+	pb.stalled = false
+}
+
+func (pb *playbackBuffer) finish(now time.Time) {
+	pb.advance(now)
+	if pb.stalled {
+		pb.closeStall(now)
 	}
 }
 
-func (st *stallTracker) metrics() stallMetrics {
-	return stallMetrics{Count: st.count, TotalMs: st.totalMs, MaxMs: st.maxMs}
+func (pb *playbackBuffer) recordAhead(ahead float64) {
+	if ahead < 0 {
+		ahead = 0
+	}
+	if !pb.hasMinAhead || ahead < pb.minAheadSec {
+		pb.minAheadSec = ahead
+		pb.hasMinAhead = true
+	}
+}
+
+func (pb *playbackBuffer) aheadSec() float64 {
+	a := pb.downloadedSec - pb.consumedSec
+	if a < 0 {
+		return 0
+	}
+	return a
+}
+
+func (pb *playbackBuffer) shouldPauseFetch() bool {
+	return pb.playing && pb.aheadSec() >= pb.capSec
+}
+
+func (pb *playbackBuffer) stallMetrics() stallMetrics {
+	return stallMetrics{Count: pb.stallCount, TotalMs: pb.stallTotalMs, MaxMs: pb.stallMaxMs}
 }
 
 // parseRetryAfterSeconds parses an integer Retry-After header, clamped to [1, 10]s.
@@ -364,12 +496,49 @@ func parseRetryAfterSeconds(raw string) time.Duration {
 	return time.Second
 }
 
-func (r *benchmarkRunner) fetchURL(ctx context.Context, targetURL string, headers map[string]string, sc *statusCounter) (body []byte, status int, retryAfter string, latency time.Duration, err error) {
+// parseContentRange parses HTTP Content-Range ("bytes start-end/total").
+func parseContentRange(header string) (start, end, total int64, ok bool) {
+	h := strings.TrimSpace(header)
+	if !strings.HasPrefix(h, "bytes ") {
+		return 0, 0, 0, false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(h, "bytes "), "/", 2)
+	if len(parts) != 2 {
+		return 0, 0, 0, false
+	}
+	totalVal, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+	if err != nil || totalVal <= 0 {
+		return 0, 0, 0, false
+	}
+	span := strings.SplitN(strings.TrimSpace(parts[0]), "-", 2)
+	if len(span) != 2 {
+		return 0, 0, totalVal, false
+	}
+	sVal, err1 := strconv.ParseInt(strings.TrimSpace(span[0]), 10, 64)
+	eVal, err2 := strconv.ParseInt(strings.TrimSpace(span[1]), 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, totalVal, false
+	}
+	return sVal, eVal, totalVal, true
+}
+
+// fetchResult carries response bytes alongside separate TTFB and full latency measurements.
+type fetchResult struct {
+	Body         []byte
+	Status       int
+	RetryAfter   string
+	ContentRange string
+	TTFB         time.Duration
+	Latency      time.Duration
+	Err          error
+}
+
+func (r *benchmarkRunner) fetchURLFull(ctx context.Context, targetURL string, headers map[string]string, sc *statusCounter) fetchResult {
 	reqCtx, cancel := context.WithTimeout(ctx, r.opt.RequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, 0, "", 0, plainRequestError(err)
+		return fetchResult{Err: plainRequestError(err)}
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -377,47 +546,102 @@ func (r *benchmarkRunner) fetchURL(ctx context.Context, targetURL string, header
 	started := time.Now()
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
-		return nil, 0, "", time.Since(started), plainRequestError(err)
+		elapsed := time.Since(started)
+		return fetchResult{TTFB: elapsed, Latency: elapsed, Err: plainRequestError(err)}
 	}
 	defer resp.Body.Close()
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	latency = time.Since(started)
-	sc.add(resp.StatusCode)
-	if readErr != nil {
-		return nil, resp.StatusCode, resp.Header.Get("Retry-After"), latency, plainRequestError(readErr)
+
+	// Measure true TTFB on the first body byte (or headers if body is empty).
+	var first [1]byte
+	n, firstErr := resp.Body.Read(first[:])
+	ttfb := time.Since(started)
+	var data []byte
+	var readErr error
+	if n > 0 {
+		data = append(data, first[0])
 	}
-	return data, resp.StatusCode, resp.Header.Get("Retry-After"), latency, nil
+	if firstErr == nil {
+		rest, rErr := io.ReadAll(io.LimitReader(resp.Body, (32<<20)-int64(len(data))))
+		data = append(data, rest...)
+		readErr = rErr
+	} else if firstErr != io.EOF {
+		readErr = firstErr
+	}
+	latency := time.Since(started)
+	sc.add(resp.StatusCode)
+	fr := fetchResult{
+		Body:         data,
+		Status:       resp.StatusCode,
+		RetryAfter:   resp.Header.Get("Retry-After"),
+		ContentRange: resp.Header.Get("Content-Range"),
+		TTFB:         ttfb,
+		Latency:      latency,
+	}
+	if readErr != nil {
+		fr.Err = plainRequestError(readErr)
+	}
+	return fr
+}
+
+// fetchURL preserves the concise helper shape used by subtitle/audio-switch helpers.
+func (r *benchmarkRunner) fetchURL(ctx context.Context, targetURL string, headers map[string]string, sc *statusCounter) (body []byte, status int, retryAfter string, latency time.Duration, err error) {
+	fr := r.fetchURLFull(ctx, targetURL, headers, sc)
+	return fr.Body, fr.Status, fr.RetryAfter, fr.Latency, fr.Err
 }
 
 // consumeResult holds everything collected from sustaining one playback stream.
 type consumeResult struct {
-	Startup       startupMetrics
-	Sustained     sustainedMetrics
-	Waits         waitPercentiles
-	Stalls        stallMetrics
-	Statuses      map[string]int
-	CapturedMedia []byte
-	CaptureSuffix string
-	DroppedSegs   int
-	RetriedReqs   int
-	FatalErr      error
-	Multivariant  *hlsMultivariant
-	PlaylistURL   string
-	ActiveAudioID string
+	Startup               startupMetrics
+	Sustained             sustainedMetrics
+	Waits                 waitPercentiles
+	TTFBWaits             waitPercentiles
+	RawWaits              []time.Duration
+	RawTTFBs              []time.Duration
+	Stalls                stallMetrics
+	Statuses              map[string]int
+	CapturedMedia         []byte
+	CaptureSuffix         string
+	DroppedSegs           int
+	RetriedReqs           int
+	FatalErr              error
+	Multivariant          *hlsMultivariant
+	PlaylistURL           string
+	StreamURL             string
+	ActiveAudioID         string
+	FirstSeq              int
+	LastSeq               int
+	LandedOffsetSec       float64
+	TargetDurationSec     float64
+	FileRangeStart        int64
+	FileTotalBytes        int64
+	DisruptionObserved    bool
+	DisruptionSignal      string
+	PreKillLastSeq        int
+	PreKillBufferAheadSec float64
+	PostKillRecoveryMs    int64
+	BeyondPreKillBuffer   bool
 }
 
 type consumeHooks struct {
-	// OnAfterFirstSegment runs once immediately after the first media segment
-	// succeeds (used by worker-loss to trigger the kill mid-stream).
-	OnAfterFirstSegment func()
+	// OnAfterFirstSegment runs once immediately after the first media segment succeeds.
+	OnAfterFirstSegment func(lastSeq int, bufferAheadSec float64)
 	// MaxDuration overrides opt.SustainDuration when > 0.
 	MaxDuration time.Duration
 	// MaxCaptureBytes caps captured fMP4/file bytes kept for ffprobe/quality.
 	MaxCaptureBytes int
+	// StartOffsetBytes sets initial byte offset for direct-file seek probes.
+	StartOffsetBytes int64
 	// SkipReport disables background playback heartbeats.
 	SkipReport bool
-	// PaceRealtime waits to match real-time playback rate if ahead of clock.
+	// PaceRealtime pauses fetching while the bounded forward buffer is full.
 	PaceRealtime bool
+	// StopAfterFirstSegment stops right after the first media chunk/segment (used by seek probes).
+	StopAfterFirstSegment bool
+	// WaitBeyondPreKill keeps fetching after OnAfterFirstSegment until sequence advances
+	// strictly past preKillLastSeq + 1 and beyond pre-kill buffer ahead.
+	WaitBeyondPreKill bool
+	// DisruptionTime returns the wall-clock time the kill was issued (zero before kill).
+	DisruptionTime func() time.Time
 }
 
 func (r *benchmarkRunner) consumePlayback(ctx context.Context, token string, pb playResponse, playTime time.Time, playRespMs int64, hooks consumeHooks) consumeResult {
@@ -453,63 +677,101 @@ func (r *benchmarkRunner) consumeDirectFile(ctx context.Context, api *client, to
 	}
 
 	var waits []time.Duration
-	var stalls stallTracker
+	var ttfbs []time.Duration
+	buf := newPlaybackBuffer(r.opt.BufferSeconds)
 	const chunkSize int64 = 1 << 20 // 1 MiB byte-range chunks
-	var offset int64
+	offset := hooks.StartOffsetBytes
 	var totalBytes int64
+	var bytesPerSec float64
+	bitrateKnown := false
 	chunks := 0
 	reportsSent, reportFails := 0, 0
 	startConsume := time.Now()
 	deadline := startConsume.Add(duration)
 	nextReport := startConsume.Add(reportInterval(pb.ReportEveryMs))
-	// Assume ~8 Mbps nominal rate for pacing direct byte-range reads.
-	const assumedBytesPerSec float64 = 1 << 20
+	firstByteRecorded := false
 
 	for {
 		if ctx.Err() != nil {
 			break
 		}
+		if hooks.PaceRealtime && bitrateKnown && buf.shouldPauseFetch() {
+			wait := time.Duration((buf.aheadSec() - buf.capSec + 1.0) * float64(time.Second))
+			if wait <= 0 {
+				wait = 50 * time.Millisecond
+			}
+			if rem := time.Until(deadline); rem > 0 && wait > rem {
+				wait = rem
+			}
+			sleepCtx(ctx, wait)
+			buf.advance(time.Now())
+			if time.Now().After(deadline) {
+				break
+			}
+			continue
+		}
 		rng := fmt.Sprintf("bytes=%d-%d", offset, offset+chunkSize-1)
-		body, status, _, wait, fetchErr := r.fetchURL(ctx, mediaURL, map[string]string{"Range": rng}, sc)
-		waits = append(waits, wait)
-		if fetchErr != nil {
+		fr := r.fetchURLFull(ctx, mediaURL, map[string]string{"Range": rng}, sc)
+		waits = append(waits, fr.Latency)
+		ttfbs = append(ttfbs, fr.TTFB)
+		if fr.Err != nil {
 			res.DroppedSegs++
-			res.FatalErr = fetchErr
+			res.FatalErr = fr.Err
 			break
 		}
-		if status == http.StatusRequestedRangeNotSatisfiable {
+		if fr.Status == http.StatusRequestedRangeNotSatisfiable {
 			break
 		}
-		if status != http.StatusOK && status != http.StatusPartialContent {
+		if fr.Status != http.StatusOK && fr.Status != http.StatusPartialContent {
 			res.DroppedSegs++
-			res.FatalErr = fmt.Errorf("direct file fetch returned HTTP %d", status)
+			res.FatalErr = fmt.Errorf("direct file fetch returned HTTP %d", fr.Status)
 			break
 		}
 		if chunks == 0 {
-			res.Startup.FirstByteMs = time.Since(playTime).Milliseconds()
-			res.Startup.FirstSegmentMs = res.Startup.FirstByteMs
+			if s, _, total, ok := parseContentRange(fr.ContentRange); ok {
+				res.FileRangeStart = s
+				res.FileTotalBytes = total
+				if pb.LengthMs > 0 {
+					bytesPerSec = float64(total) / (float64(pb.LengthMs) / 1000.0)
+					if bytesPerSec > 0 {
+						bitrateKnown = true
+					}
+				}
+			}
+			if !firstByteRecorded {
+				res.Startup.FirstByteMs = time.Since(playTime).Milliseconds() - (fr.Latency - fr.TTFB).Milliseconds()
+				if res.Startup.FirstByteMs < playRespMs {
+					res.Startup.FirstByteMs = playRespMs
+				}
+				firstByteRecorded = true
+			}
+			res.Startup.FirstSegmentMs = time.Since(playTime).Milliseconds()
 			if hooks.OnAfterFirstSegment != nil {
-				hooks.OnAfterFirstSegment()
+				hooks.OnAfterFirstSegment(chunks, buf.aheadSec())
 			}
 		}
 		if len(res.CapturedMedia) < maxCap {
 			need := maxCap - len(res.CapturedMedia)
-			if need > len(body) {
-				need = len(body)
+			if need > len(fr.Body) {
+				need = len(fr.Body)
 			}
-			res.CapturedMedia = append(res.CapturedMedia, body[:need]...)
+			res.CapturedMedia = append(res.CapturedMedia, fr.Body[:need]...)
 		}
-		totalBytes += int64(len(body))
-		offset += int64(len(body))
+		totalBytes += int64(len(fr.Body))
+		offset += int64(len(fr.Body))
 		chunks++
 
-		elapsed := time.Since(startConsume)
-		estFilmSec := float64(totalBytes) / assumedBytesPerSec
-		ahead := time.Duration((estFilmSec - elapsed.Seconds()) * float64(time.Second))
-		stalls.record(ahead)
-
+		if bitrateKnown {
+			buf.addMedia(float64(len(fr.Body))/bytesPerSec, time.Now())
+		}
+		if hooks.StopAfterFirstSegment {
+			break
+		}
 		if !hooks.SkipReport && time.Now().After(nextReport) {
-			posMs := pb.StartMs + int64(estFilmSec*1000)
+			posMs := pb.StartMs
+			if bitrateKnown {
+				posMs = pb.StartMs + int64(buf.consumedSec*1000)
+			}
 			if _, st, repErr := api.Report(ctx, token, pb.ID, posMs, false); repErr == nil && st == http.StatusNoContent {
 				reportsSent++
 			} else {
@@ -517,43 +779,63 @@ func (r *benchmarkRunner) consumeDirectFile(ctx context.Context, api *client, to
 			}
 			nextReport = time.Now().Add(reportInterval(pb.ReportEveryMs))
 		}
-		if len(body) < int(chunkSize) || time.Now().After(deadline) {
+		if len(fr.Body) < int(chunkSize) || time.Now().After(deadline) {
 			break
-		}
-		if hooks.PaceRealtime && ahead > 200*time.Millisecond {
-			sleepCtx(ctx, min(ahead, 250*time.Millisecond))
 		}
 	}
 
-	elapsed := time.Since(startConsume)
-	filmMs := int64((float64(totalBytes) / assumedBytesPerSec) * 1000)
+	now := time.Now()
+	if bitrateKnown {
+		buf.finish(now)
+	}
+	elapsed := now.Sub(startConsume)
+	filmMs := int64(buf.downloadedSec * 1000)
+	consumedMs := int64(buf.consumedSec * 1000)
 	ratio := 0.0
 	kbps := 0.0
 	if elapsed > 0 {
-		ratio = (float64(filmMs) / 1000.0) / elapsed.Seconds()
 		kbps = (float64(totalBytes) * 8.0 / 1000.0) / elapsed.Seconds()
+		if bitrateKnown {
+			ratio = buf.downloadedSec / elapsed.Seconds()
+		}
+	}
+	minAhead := 0.0
+	if buf.hasMinAhead {
+		minAhead = buf.minAheadSec
 	}
 	res.Sustained = sustainedMetrics{
-		ElapsedMs:      elapsed.Milliseconds(),
-		FilmDurationMs: filmMs,
-		DeliveryRatio:  ratio,
-		EffectiveKbps:  kbps,
-		BytesFetched:   totalBytes,
-		SegmentCount:   chunks,
-		ReportsSent:    reportsSent,
-		ReportFailures: reportFails,
+		ElapsedMs:          elapsed.Milliseconds(),
+		FilmDurationMs:     filmMs,
+		DownloadedMs:       filmMs,
+		ConsumedMs:         consumedMs,
+		BufferCapSec:       buf.capSec,
+		BitrateEstimated:   bitrateKnown,
+		DeliveryRatio:      ratio,
+		EffectiveKbps:      kbps,
+		BytesFetched:       totalBytes,
+		SegmentCount:       chunks,
+		ReportsSent:        reportsSent,
+		ReportFailures:     reportFails,
+		MinBufferAheadSec:  minAhead,
+		LastBufferAheadSec: buf.aheadSec(),
 	}
+	res.RawWaits = waits
+	res.RawTTFBs = ttfbs
 	res.Waits = computeWaitPercentiles(waits)
-	res.Stalls = stalls.metrics()
+	res.TTFBWaits = computeWaitPercentiles(ttfbs)
+	res.Stalls = buf.stallMetrics()
 	res.Statuses = sc.snapshot()
 	return res
 }
 
 func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token string, pb playResponse, playTime time.Time, playRespMs int64, hooks consumeHooks) consumeResult {
 	sc := newStatusCounter()
+	policy := r.retryPolicy()
 	res := consumeResult{
 		Startup:       startupMetrics{PlayResponseMs: playRespMs},
 		CaptureSuffix: ".mp4",
+		FirstSeq:      -1,
+		LastSeq:       -1,
 	}
 	duration := hooks.MaxDuration
 	if duration <= 0 {
@@ -573,36 +855,53 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 	res.PlaylistURL = mainURL
 
 	var waits []time.Duration
-	var stalls stallTracker
+	var ttfbs []time.Duration
+	buf := newPlaybackBuffer(r.opt.BufferSeconds)
 	playlistFetches := 0
 	retried := 0
 	dropped := 0
 	streamMoves := 0
 
+	noteDisruption := func(signal string) {
+		if hooks.DisruptionTime != nil && !hooks.DisruptionTime().IsZero() && !res.DisruptionObserved {
+			res.DisruptionObserved = true
+			res.DisruptionSignal = signal
+		}
+	}
+
 	loadMain := func() (hlsMultivariant, string, error) {
-		for attempt := 0; attempt < 5; attempt++ {
-			body, status, retryHdr, wait, fetchErr := r.fetchURL(ctx, mainURL, nil, sc)
-			waits = append(waits, wait)
+		retryDeadline := time.Now().Add(policy.Budget)
+		for attempt := 0; attempt < policy.MaxAttempts; attempt++ {
+			if ctx.Err() != nil {
+				return hlsMultivariant{}, "", ctx.Err()
+			}
+			fr := r.fetchURLFull(ctx, mainURL, nil, sc)
+			waits = append(waits, fr.Latency)
+			ttfbs = append(ttfbs, fr.TTFB)
 			playlistFetches++
-			if fetchErr != nil {
-				if attempt == 4 {
-					return hlsMultivariant{}, "", fetchErr
+			if fr.Err != nil {
+				noteDisruption("main-playlist-error")
+				if attempt == policy.MaxAttempts-1 || time.Now().After(retryDeadline) {
+					return hlsMultivariant{}, "", fr.Err
 				}
 				retried++
 				sleepCtx(ctx, 300*time.Millisecond)
 				continue
 			}
-			if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
+			if fr.Status == http.StatusServiceUnavailable || fr.Status == http.StatusTooManyRequests {
+				noteDisruption(fmt.Sprintf("main-playlist-http-%d", fr.Status))
+				if attempt == policy.MaxAttempts-1 || time.Now().After(retryDeadline) {
+					return hlsMultivariant{}, "", fmt.Errorf("main playlist returned HTTP %d after %d attempts", fr.Status, attempt+1)
+				}
 				retried++
-				sleepCtx(ctx, parseRetryAfterSeconds(retryHdr))
+				sleepCtx(ctx, parseRetryAfterSeconds(fr.RetryAfter))
 				continue
 			}
-			if status != http.StatusOK {
-				return hlsMultivariant{}, "", fmt.Errorf("main playlist returned HTTP %d", status)
+			if fr.Status != http.StatusOK {
+				return hlsMultivariant{}, "", fmt.Errorf("main playlist returned HTTP %d", fr.Status)
 			}
-			mv := parseHLSMultivariant(string(body))
+			mv := parseHLSMultivariant(string(fr.Body))
 			if mv.VideoURI == "" {
-				// Direct media playlist (no multivariant wrapper).
 				return mv, mainURL, nil
 			}
 			streamURL, resErr := resolveMediaURL(mainURL, mv.VideoURI)
@@ -618,11 +917,15 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 	if err != nil {
 		res.FatalErr = err
 		res.RetriedReqs = retried
+		res.RawWaits = waits
+		res.RawTTFBs = ttfbs
 		res.Waits = computeWaitPercentiles(waits)
+		res.TTFBWaits = computeWaitPercentiles(ttfbs)
 		res.Statuses = sc.snapshot()
 		return res
 	}
 	res.Multivariant = &mv
+	res.StreamURL = streamURL
 	for _, a := range mv.Audio {
 		if a.Default && a.StableRenditionID != "" {
 			res.ActiveAudioID = a.StableRenditionID
@@ -632,36 +935,65 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 	res.Startup.PlaylistMs = time.Since(playTime).Milliseconds()
 
 	var totalBytes, initBytes int64
-	var filmSec float64
 	segCount := 0
 	seenInit := ""
 	nextSeq := -1
-	minAhead := 1e9
-	lastAhead := 0.0
 	reportsSent, reportFails := 0, 0
 	startConsume := time.Now()
 	deadline := startConsume.Add(duration)
 	nextReport := startConsume.Add(reportInterval(pb.ReportEveryMs))
 	firstSegHookFired := false
+	firstByteRecorded := false
+	postKillRecovered := false
+	idleRetries := 0
+	idleDeadline := time.Now().Add(policy.Budget)
+	playlistRetries := 0
+	playlistRetryDeadline := time.Now().Add(policy.Budget)
+	moveCount := 0
 
 	for {
 		if ctx.Err() != nil {
 			break
 		}
-		body, status, retryHdr, wait, fetchErr := r.fetchURL(ctx, streamURL, nil, sc)
-		waits = append(waits, wait)
-		playlistFetches++
-		if fetchErr != nil {
-			dropped++
+		if hooks.PaceRealtime && buf.shouldPauseFetch() {
+			wait := time.Duration((buf.aheadSec() - buf.capSec + 1.0) * float64(time.Second))
+			if wait <= 0 {
+				wait = 50 * time.Millisecond
+			}
+			if rem := time.Until(deadline); rem > 0 && wait > rem {
+				wait = rem
+			}
+			sleepCtx(ctx, wait)
+			buf.advance(time.Now())
 			if time.Now().After(deadline) {
+				break
+			}
+			continue
+		}
+		fr := r.fetchURLFull(ctx, streamURL, nil, sc)
+		waits = append(waits, fr.Latency)
+		ttfbs = append(ttfbs, fr.TTFB)
+		playlistFetches++
+		if fr.Err != nil {
+			dropped++
+			noteDisruption("playlist-error")
+			playlistRetries++
+			if playlistRetries >= policy.MaxAttempts || time.Now().After(playlistRetryDeadline) || time.Now().After(deadline) {
+				res.FatalErr = fr.Err
 				break
 			}
 			retried++
 			sleepCtx(ctx, 300*time.Millisecond)
 			continue
 		}
-		if status == http.StatusConflict {
+		if fr.Status == http.StatusConflict {
 			streamMoves++
+			moveCount++
+			noteDisruption("playlist-stream-moved")
+			if moveCount >= policy.MaxAttempts || time.Now().After(playlistRetryDeadline) {
+				res.FatalErr = fmt.Errorf("exceeded stream-moved retry bound (%d)", moveCount)
+				break
+			}
 			retried++
 			newMV, newStream, mvErr := loadMain()
 			if mvErr != nil {
@@ -671,61 +1003,106 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 			mv = newMV
 			res.Multivariant = &mv
 			streamURL = newStream
+			res.StreamURL = streamURL
 			seenInit = ""
 			continue
 		}
-		if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
+		if fr.Status == http.StatusServiceUnavailable || fr.Status == http.StatusTooManyRequests {
+			noteDisruption(fmt.Sprintf("playlist-http-%d", fr.Status))
+			playlistRetries++
+			if playlistRetries >= policy.MaxAttempts || time.Now().After(playlistRetryDeadline) {
+				res.FatalErr = fmt.Errorf("media playlist returned HTTP %d after %d retries", fr.Status, playlistRetries)
+				break
+			}
 			retried++
-			sleepCtx(ctx, parseRetryAfterSeconds(retryHdr))
+			sleepCtx(ctx, parseRetryAfterSeconds(fr.RetryAfter))
 			continue
 		}
-		if status != http.StatusOK {
-			res.FatalErr = fmt.Errorf("media playlist returned HTTP %d", status)
+		if fr.Status != http.StatusOK {
+			res.FatalErr = fmt.Errorf("media playlist returned HTTP %d", fr.Status)
 			break
 		}
-		pl := parseHLSMediaPlaylist(string(body))
+		playlistRetries = 0
+		playlistRetryDeadline = time.Now().Add(policy.Budget)
+
+		pl := parseHLSMediaPlaylist(string(fr.Body))
+		if pl.TargetDuration > res.TargetDurationSec {
+			res.TargetDurationSec = pl.TargetDuration
+		}
 		if pl.MapURI != "" && pl.MapURI != seenInit {
 			initURL, initErr := resolveMediaURL(streamURL, pl.MapURI)
 			if initErr != nil {
 				res.FatalErr = initErr
 				break
 			}
-			initBody, initStatus, initRetry, initWait, initFetchErr := r.fetchURL(ctx, initURL, nil, sc)
-			waits = append(waits, initWait)
-			if initFetchErr == nil && initStatus == http.StatusServiceUnavailable {
-				retried++
-				sleepCtx(ctx, parseRetryAfterSeconds(initRetry))
-				continue
-			}
-			if initFetchErr == nil && initStatus == http.StatusConflict {
+			initFR, initOK := r.fetchWithRetryBounded(ctx, initURL, sc, &waits, &ttfbs, &retried, &dropped, policy, noteDisruption)
+			if initFR.Status == http.StatusConflict {
 				streamMoves++
-				retried++
+				moveCount++
+				noteDisruption("init-stream-moved")
+				if moveCount >= policy.MaxAttempts {
+					res.FatalErr = fmt.Errorf("exceeded stream-moved retry bound on init segment")
+					break
+				}
 				if newMV, newStream, mvErr := loadMain(); mvErr == nil {
 					mv = newMV
 					res.Multivariant = &mv
 					streamURL = newStream
+					res.StreamURL = streamURL
 				}
 				seenInit = ""
 				continue
 			}
-			if initFetchErr != nil || initStatus != http.StatusOK {
-				dropped++
-				if initFetchErr != nil {
-					res.FatalErr = initFetchErr
+			if !initOK {
+				if initFR.Err != nil {
+					res.FatalErr = initFR.Err
 				} else {
-					res.FatalErr = fmt.Errorf("init segment returned HTTP %d", initStatus)
+					res.FatalErr = fmt.Errorf("init segment returned HTTP %d", initFR.Status)
 				}
 				break
 			}
 			seenInit = pl.MapURI
-			initBytes += int64(len(initBody))
-			totalBytes += int64(len(initBody))
-			if len(res.CapturedMedia) < maxCap {
-				need := maxCap - len(res.CapturedMedia)
-				if need > len(initBody) {
-					need = len(initBody)
+			initBytes += int64(len(initFR.Body))
+			totalBytes += int64(len(initFR.Body))
+			// Append whole fMP4 init segment only; never slice mid-box.
+			if len(res.CapturedMedia)+len(initFR.Body) <= maxCap {
+				res.CapturedMedia = append(res.CapturedMedia, initFR.Body...)
+			}
+		}
+
+		// Determine initial segment offset from #EXT-X-START or (startMs - streamStartMs).
+		if nextSeq < 0 {
+			seekOffsetSec := 0.0
+			switch {
+			case pl.HasStartOffset && pl.StartOffsetSec > 0:
+				seekOffsetSec = pl.StartOffsetSec
+			case mv.HasStartOffset && mv.StartOffsetSec > 0:
+				seekOffsetSec = mv.StartOffsetSec
+			case pb.StartMs > pb.StreamStartMs:
+				seekOffsetSec = float64(pb.StartMs-pb.StreamStartMs) / 1000.0
+			}
+			if seekOffsetSec > 0 && len(pl.Segments) > 0 {
+				var accum float64
+				for _, s := range pl.Segments {
+					dur := s.Duration
+					if dur <= 0 {
+						dur = pl.TargetDuration
+					}
+					if dur <= 0 {
+						dur = 2.0
+					}
+					if accum+dur > seekOffsetSec {
+						nextSeq = s.Sequence
+						res.LandedOffsetSec = accum
+						break
+					}
+					accum += dur
 				}
-				res.CapturedMedia = append(res.CapturedMedia, initBody[:need]...)
+				if nextSeq < 0 {
+					last := pl.Segments[len(pl.Segments)-1]
+					nextSeq = last.Sequence
+					res.LandedOffsetSec = accum
+				}
 			}
 		}
 
@@ -739,45 +1116,49 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 				res.FatalErr = segErr
 				break
 			}
-			segBody, segStatus, segRetry, segFetchErr := r.fetchSegmentWithRetry(ctx, segURL, sc, &waits, &retried, &dropped)
-			if segStatus == http.StatusConflict {
+			segFR, segOK := r.fetchWithRetryBounded(ctx, segURL, sc, &waits, &ttfbs, &retried, &dropped, policy, noteDisruption)
+			if segFR.Status == http.StatusConflict {
 				streamMoves++
+				moveCount++
+				noteDisruption("segment-stream-moved")
+				if moveCount >= policy.MaxAttempts {
+					res.FatalErr = fmt.Errorf("exceeded stream-moved retry bound on segment %d", seg.Sequence)
+					break
+				}
 				if newMV, newStream, mvErr := loadMain(); mvErr == nil {
 					mv = newMV
 					res.Multivariant = &mv
 					streamURL = newStream
+					res.StreamURL = streamURL
 				}
 				seenInit = ""
 				progressed = true
 				break
 			}
-			if segFetchErr != nil {
-				if time.Now().After(deadline) {
-					break
+			if !segOK {
+				if segFR.Err != nil {
+					res.FatalErr = segFR.Err
+				} else {
+					res.FatalErr = fmt.Errorf("segment %d returned HTTP %d", seg.Sequence, segFR.Status)
 				}
-				res.FatalErr = segFetchErr
-				break
-			}
-			if segStatus == http.StatusServiceUnavailable || segStatus == http.StatusTooManyRequests {
-				sleepCtx(ctx, parseRetryAfterSeconds(segRetry))
-				continue
-			}
-			if segStatus != http.StatusOK {
-				dropped++
-				res.FatalErr = fmt.Errorf("segment %d returned HTTP %d", seg.Sequence, segStatus)
 				break
 			}
 			if segCount == 0 {
-				res.Startup.FirstSegmentMs = time.Since(playTime).Milliseconds()
-				res.Startup.FirstByteMs = res.Startup.FirstSegmentMs
-			}
-			totalBytes += int64(len(segBody))
-			if len(res.CapturedMedia) < maxCap {
-				need := maxCap - len(res.CapturedMedia)
-				if need > len(segBody) {
-					need = len(segBody)
+				res.FirstSeq = seg.Sequence
+				if !firstByteRecorded {
+					res.Startup.FirstByteMs = time.Since(playTime).Milliseconds() - (segFR.Latency - segFR.TTFB).Milliseconds()
+					if res.Startup.FirstByteMs < res.Startup.PlaylistMs {
+						res.Startup.FirstByteMs = res.Startup.PlaylistMs
+					}
+					firstByteRecorded = true
 				}
-				res.CapturedMedia = append(res.CapturedMedia, segBody[:need]...)
+				res.Startup.FirstSegmentMs = time.Since(playTime).Milliseconds()
+			}
+			res.LastSeq = seg.Sequence
+			totalBytes += int64(len(segFR.Body))
+			// Append whole fMP4 media segment only; never slice mid-box.
+			if len(res.CapturedMedia)+len(segFR.Body) <= maxCap {
+				res.CapturedMedia = append(res.CapturedMedia, segFR.Body...)
 			}
 			segDur := seg.Duration
 			if segDur <= 0 {
@@ -786,25 +1167,35 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 			if segDur <= 0 {
 				segDur = 2.0
 			}
-			filmSec += segDur
+			buf.addMedia(segDur, time.Now())
 			segCount++
 			nextSeq = seg.Sequence + 1
 			progressed = true
 
-			elapsed := time.Since(startConsume)
-			ahead := filmSec - elapsed.Seconds()
-			if ahead < minAhead {
-				minAhead = ahead
+			if firstSegHookFired && hooks.DisruptionTime != nil {
+				kt := hooks.DisruptionTime()
+				if !kt.IsZero() && res.DisruptionObserved && !postKillRecovered {
+					res.PostKillRecoveryMs = time.Since(kt).Milliseconds()
+					postKillRecovered = true
+				}
+				if seg.Sequence > res.PreKillLastSeq+1 {
+					res.BeyondPreKillBuffer = true
+				}
 			}
-			lastAhead = ahead
-			stalls.record(time.Duration(ahead * float64(time.Second)))
 
 			if !firstSegHookFired && hooks.OnAfterFirstSegment != nil {
 				firstSegHookFired = true
-				hooks.OnAfterFirstSegment()
+				res.PreKillLastSeq = seg.Sequence
+				res.PreKillBufferAheadSec = buf.aheadSec()
+				hooks.OnAfterFirstSegment(seg.Sequence, buf.aheadSec())
+				// Start post-kill observation window from when the kill was issued.
+				deadline = time.Now().Add(duration)
+			}
+			if hooks.StopAfterFirstSegment {
+				break
 			}
 			if !hooks.SkipReport && time.Now().After(nextReport) {
-				posMs := pb.StreamStartMs + int64(filmSec*1000)
+				posMs := pb.StreamStartMs + int64(buf.consumedSec*1000)
 				payload := map[string]any{"positionMs": posMs, "paused": false}
 				if res.ActiveAudioID != "" {
 					payload["hlsRenditionId"] = res.ActiveAudioID
@@ -817,37 +1208,54 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 				nextReport = time.Now().Add(reportInterval(pb.ReportEveryMs))
 			}
 			if time.Now().After(deadline) {
-				break
-			}
-			if hooks.PaceRealtime && ahead > 2.0 {
-				sleepCtx(ctx, min(time.Duration((ahead-2.0)*float64(time.Second)), 500*time.Millisecond))
+				if !hooks.WaitBeyondPreKill || res.BeyondPreKillBuffer {
+					break
+				}
 			}
 		}
 
-		if res.FatalErr != nil || time.Now().After(deadline) {
+		if res.FatalErr != nil || hooks.StopAfterFirstSegment {
+			break
+		}
+		if time.Now().After(deadline) && (!hooks.WaitBeyondPreKill || res.BeyondPreKillBuffer) {
 			break
 		}
 		if pl.EndList && !progressed {
 			break
 		}
 		if !progressed {
+			idleRetries++
+			if idleRetries >= policy.MaxAttempts || time.Now().After(idleDeadline) {
+				res.FatalErr = fmt.Errorf("playlist produced no new segments after %d polls", idleRetries)
+				break
+			}
 			sleepCtx(ctx, 250*time.Millisecond)
+		} else {
+			idleRetries = 0
+			idleDeadline = time.Now().Add(policy.Budget)
 		}
 	}
 
-	elapsed := time.Since(startConsume)
-	if minAhead == 1e9 {
-		minAhead = 0
+	now := time.Now()
+	buf.finish(now)
+	elapsed := now.Sub(startConsume)
+	minAhead := 0.0
+	if buf.hasMinAhead {
+		minAhead = buf.minAheadSec
 	}
 	ratio := 0.0
 	kbps := 0.0
 	if elapsed > 0 {
-		ratio = filmSec / elapsed.Seconds()
+		ratio = buf.downloadedSec / elapsed.Seconds()
 		kbps = (float64(totalBytes) * 8.0 / 1000.0) / elapsed.Seconds()
 	}
 	res.Sustained = sustainedMetrics{
 		ElapsedMs:          elapsed.Milliseconds(),
-		FilmDurationMs:     int64(filmSec * 1000),
+		FilmDurationMs:     int64(buf.downloadedSec * 1000),
+		DownloadedMs:       int64(buf.downloadedSec * 1000),
+		ConsumedMs:         int64(buf.consumedSec * 1000),
+		BufferCapSec:       buf.capSec,
+		BitrateEstimated:   true,
 		DeliveryRatio:      ratio,
 		EffectiveKbps:      kbps,
 		BytesFetched:       totalBytes,
@@ -858,41 +1266,64 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 		ReportsSent:        reportsSent,
 		ReportFailures:     reportFails,
 		MinBufferAheadSec:  minAhead,
-		LastBufferAheadSec: lastAhead,
+		LastBufferAheadSec: buf.aheadSec(),
 	}
+	res.RawWaits = waits
+	res.RawTTFBs = ttfbs
 	res.Waits = computeWaitPercentiles(waits)
-	res.Stalls = stalls.metrics()
+	res.TTFBWaits = computeWaitPercentiles(ttfbs)
+	res.Stalls = buf.stallMetrics()
 	res.Statuses = sc.snapshot()
 	res.DroppedSegs = dropped
 	res.RetriedReqs = retried
 	return res
 }
 
-func (r *benchmarkRunner) fetchSegmentWithRetry(ctx context.Context, segURL string, sc *statusCounter, waits *[]time.Duration, retried, dropped *int) (body []byte, status int, retryHdr string, err error) {
-	const maxAttempts = 5
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		b, st, rh, w, fetchErr := r.fetchURL(ctx, segURL, nil, sc)
-		*waits = append(*waits, w)
-		if fetchErr != nil {
+func (r *benchmarkRunner) fetchWithRetryBounded(ctx context.Context, targetURL string, sc *statusCounter, waits, ttfbs *[]time.Duration, retried, dropped *int, policy retryPolicy, onDisrupt func(string)) (fetchResult, bool) {
+	deadline := time.Now().Add(policy.Budget)
+	for attempt := 0; attempt < policy.MaxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return fetchResult{Err: ctx.Err()}, false
+		}
+		fr := r.fetchURLFull(ctx, targetURL, nil, sc)
+		*waits = append(*waits, fr.Latency)
+		*ttfbs = append(*ttfbs, fr.TTFB)
+		if fr.Status == http.StatusConflict {
+			return fr, false
+		}
+		if fr.Err != nil {
 			*dropped++
-			if attempt == maxAttempts-1 {
-				return nil, 0, "", fetchErr
+			if onDisrupt != nil {
+				onDisrupt("segment-fetch-error")
+			}
+			if attempt == policy.MaxAttempts-1 || time.Now().After(deadline) {
+				return fr, false
 			}
 			*retried++
 			sleepCtx(ctx, 300*time.Millisecond)
 			continue
 		}
-		if st == http.StatusServiceUnavailable || st == http.StatusTooManyRequests {
-			*retried++
-			if attempt == maxAttempts-1 {
-				return nil, st, rh, nil
+		if fr.Status == http.StatusServiceUnavailable || fr.Status == http.StatusTooManyRequests {
+			if onDisrupt != nil {
+				onDisrupt(fmt.Sprintf("segment-http-%d", fr.Status))
 			}
-			sleepCtx(ctx, parseRetryAfterSeconds(rh))
+			if attempt == policy.MaxAttempts-1 || time.Now().After(deadline) {
+				return fr, false
+			}
+			*retried++
+			sleepCtx(ctx, parseRetryAfterSeconds(fr.RetryAfter))
 			continue
 		}
-		return b, st, rh, nil
+		if fr.Status != http.StatusOK {
+			*dropped++
+			if onDisrupt != nil {
+				onDisrupt(fmt.Sprintf("segment-http-%d", fr.Status))
+			}
+			return fr, false
+		}
+		return fr, true
 	}
-	return nil, 0, "", fmt.Errorf("segment fetch exhausted retries")
+	return fetchResult{Err: fmt.Errorf("fetch exhausted retries")}, false
 }
 
 func reportInterval(reportEveryMs int64) time.Duration {
@@ -922,11 +1353,15 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 }
 
 // pollSubtitle fetches a WebVTT or bitmap-cues subtitle link until ready (200),
-// handling 503 subtitle-preparing (with Retry-After) and 503 unavailable backoff.
+// bounded by both maxRetries and budget, validating payload bytes and bitmap packs.
 func (r *benchmarkRunner) pollSubtitle(ctx context.Context, trackID, delivery, link string, budget time.Duration, sc *statusCounter) (subtitleMetrics, error) {
 	sm := subtitleMetrics{
 		TrackID:  trackID,
 		Delivery: delivery,
+	}
+	policy := r.retryPolicy()
+	if budget > 0 {
+		policy.Budget = budget
 	}
 	subURL, err := resolveMediaURL(r.opt.Target, link)
 	if err != nil {
@@ -934,34 +1369,41 @@ func (r *benchmarkRunner) pollSubtitle(ctx context.Context, trackID, delivery, l
 		return sm, err
 	}
 	started := time.Now()
-	deadline := started.Add(budget)
+	deadline := started.Add(policy.Budget)
 	firstRecorded := false
 
-	for {
-		body, status, retryHdr, _, fetchErr := r.fetchURL(ctx, subURL, nil, sc)
+	for attempt := 0; attempt < policy.MaxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			sm.CacheState = "failed"
+			return sm, ctx.Err()
+		}
+		fr := r.fetchURLFull(ctx, subURL, nil, sc)
 		if !firstRecorded {
-			sm.FirstResponseMs = time.Since(started).Milliseconds()
+			sm.FirstResponseMs = fr.TTFB.Milliseconds()
 			firstRecorded = true
 		}
-		if fetchErr != nil {
+		if fr.Err != nil {
 			sm.Retries++
-			if time.Now().After(deadline) {
+			if attempt == policy.MaxAttempts-1 || time.Now().After(deadline) {
 				sm.CacheState = "failed"
-				return sm, fetchErr
+				return sm, fr.Err
 			}
 			sleepCtx(ctx, 500*time.Millisecond)
 			continue
 		}
-		if status == http.StatusOK {
-			sm.TimeToReadyMs = time.Since(started).Milliseconds()
-			sm.Bytes = int64(len(body))
-			if sm.SubtitlePreparing > 0 || sm.UnavailableRetries > 0 {
-				sm.CacheState = "cold"
-			} else {
-				sm.CacheState = "warm-cache"
+		if fr.Status == http.StatusOK {
+			if len(fr.Body) == 0 {
+				sm.CacheState = "failed"
+				return sm, fmt.Errorf("subtitle response body was empty")
 			}
+			sm.Bytes = int64(len(fr.Body))
 			if delivery == "webvtt" {
-				sm.CueCount = countVTTCues(string(body))
+				text := string(fr.Body)
+				if !strings.HasPrefix(strings.TrimSpace(text), "WEBVTT") {
+					sm.CacheState = "failed"
+					return sm, fmt.Errorf("webvtt response missing WEBVTT header")
+				}
+				sm.CueCount = countVTTCues(text)
 			} else if delivery == "bitmap-cues" {
 				var manifest struct {
 					WindowCount int `json:"windowCount"`
@@ -969,47 +1411,81 @@ func (r *benchmarkRunner) pollSubtitle(ctx context.Context, trackID, delivery, l
 						StartMs int64 `json:"startMs"`
 					} `json:"cues"`
 				}
-				if json.Unmarshal(body, &manifest) == nil {
-					sm.WindowCount = manifest.WindowCount
-					sm.CueCount = len(manifest.Cues)
+				if err := json.Unmarshal(fr.Body, &manifest); err != nil {
+					sm.CacheState = "failed"
+					return sm, fmt.Errorf("invalid bitmap-cues manifest JSON: %w", err)
 				}
+				sm.WindowCount = manifest.WindowCount
+				sm.CueCount = len(manifest.Cues)
 				if manifest.WindowCount > 0 {
 					packURL, pErr := resolveMediaURL(subURL, "windows/0.pack")
-					if pErr == nil {
-						packBody, pStatus, pRetry, _, pFetchErr := r.fetchURL(ctx, packURL, nil, sc)
-						for pFetchErr == nil && pStatus == http.StatusServiceUnavailable && time.Now().Before(deadline) {
-							if isSubtitlePreparing(packBody) {
-								sm.FirstPackPreparing++
+					if pErr != nil {
+						sm.CacheState = "failed"
+						return sm, pErr
+					}
+					packOK := false
+					for pAttempt := 0; pAttempt < policy.MaxAttempts; pAttempt++ {
+						if time.Now().After(deadline) {
+							break
+						}
+						pFR := r.fetchURLFull(ctx, packURL, nil, sc)
+						if pFR.Err == nil && pFR.Status == http.StatusOK {
+							if len(pFR.Body) == 0 {
+								sm.CacheState = "failed"
+								return sm, fmt.Errorf("bitmap pack windows/0.pack returned empty body")
 							}
-							sleepCtx(ctx, parseRetryAfterSeconds(pRetry))
-							packBody, pStatus, pRetry, _, pFetchErr = r.fetchURL(ctx, packURL, nil, sc)
-						}
-						if pFetchErr == nil && pStatus == http.StatusOK {
 							sm.FirstPackFetched = true
-							sm.FirstPackBytes = int64(len(packBody))
+							sm.FirstPackBytes = int64(len(pFR.Body))
+							packOK = true
+							break
 						}
+						if pFR.Err == nil && pFR.Status == http.StatusServiceUnavailable {
+							if isSubtitlePreparing(pFR.Body) {
+								sm.FirstPackPreparing++
+							} else {
+								sm.UnavailableRetries++
+							}
+							if pAttempt == policy.MaxAttempts-1 || time.Now().After(deadline) {
+								break
+							}
+							sleepCtx(ctx, parseRetryAfterSeconds(pFR.RetryAfter))
+							continue
+						}
+						break
+					}
+					if !packOK {
+						sm.CacheState = "failed"
+						return sm, fmt.Errorf("bitmap pack windows/0.pack was not delivered successfully")
 					}
 				}
 			}
+			sm.TimeToReadyMs = time.Since(started).Milliseconds()
+			if sm.SubtitlePreparing > 0 || sm.FirstPackPreparing > 0 || sm.UnavailableRetries > 0 {
+				sm.CacheState = "cold"
+			} else {
+				sm.CacheState = "served-immediately"
+			}
 			return sm, nil
 		}
-		if status == http.StatusServiceUnavailable {
+		if fr.Status == http.StatusServiceUnavailable {
 			sm.Retries++
-			if isSubtitlePreparing(body) {
+			if isSubtitlePreparing(fr.Body) {
 				sm.SubtitlePreparing++
 			} else {
 				sm.UnavailableRetries++
 			}
-			if time.Now().After(deadline) {
+			if attempt == policy.MaxAttempts-1 || time.Now().After(deadline) {
 				sm.CacheState = "failed"
-				return sm, fmt.Errorf("subtitle polling timed out after %v (%d retries)", budget, sm.Retries)
+				return sm, fmt.Errorf("subtitle polling exhausted after %d attempts (%d retries)", attempt+1, sm.Retries)
 			}
-			sleepCtx(ctx, parseRetryAfterSeconds(retryHdr))
+			sleepCtx(ctx, parseRetryAfterSeconds(fr.RetryAfter))
 			continue
 		}
 		sm.CacheState = "failed"
-		return sm, fmt.Errorf("subtitle request returned HTTP %d", status)
+		return sm, fmt.Errorf("subtitle request returned HTTP %d", fr.Status)
 	}
+	sm.CacheState = "failed"
+	return sm, fmt.Errorf("subtitle polling exhausted %d max attempts", policy.MaxAttempts)
 }
 
 func isSubtitlePreparing(body []byte) bool {

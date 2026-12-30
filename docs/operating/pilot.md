@@ -542,13 +542,32 @@ or discovers a matching ready title from the deployment library.
 
 - **Clear outcome states:** every scenario reports `pass`, `fail`,
   `not-available`, or `skipped` with an exact reason. `gpu-transcode` reports
-  `not-available` when `--metrics-urls` is omitted or no worker exposes
-  `jellyscale_worker_gpu_decode_profile` / VAAPI encode metrics; `worker-loss`
-  reports `skipped` when `--kill-command` is omitted.
-- **Sustained delivery & latency:** records time to `Play`, playlist, and first
-  segment/byte; sustained real-time delivery ratio and effective bitrate over
-  `--sustain-duration`; segment/playlist wait percentiles (`p50`, `p95`, `p99`,
-  `max`); real-time stalls; HTTP status breakdowns; and retry/recovery behavior.
+  `not-available` when `--metrics-urls` is omitted or no worker exposes VAAPI
+  encode capability (decode-only `jellyscale_worker_gpu_decode_profile` does
+  not qualify encode; pass `--gpu-encode-capable` on a known GPU encode
+  cluster whose counter starts at `0`, and the scenario still requires an
+  observed VAAPI encode counter delta `> 0`). `cpu-transcode` and `prepared`
+  likewise require `--metrics-urls` to verify CPU-only execution and zero new
+  video encoding respectively. `worker-loss` reports `skipped` when
+  `--kill-command` is omitted.
+- **Dedicated benchmark profile:** run `tools/pilot benchmark` under a
+  dedicated benchmark profile (with its own device token file) so repeated
+  seeks, playback reports, and scenario runs do not pollute household viewing
+  history, watched status, or Continue Watching.
+- **Acceptance criteria & pacing:** models a bounded forward playback buffer
+  (`--buffer-seconds`) separating downloaded media from consumed time, measures
+  TTFB separately from full segment completion, derives direct-file pacing from
+  actual `Content-Range` size and `lengthMs` rather than an assumed bitrate,
+  and enforces configurable thresholds (`--min-sustain-duration`,
+  `--min-segments`, `--min-delivery-ratio`, `--max-stalls`, `--max-stall-ms`,
+  `--max-startup-ms`, `--max-recovery-ms`, `--max-seek-error-ms`,
+  `--max-retries`, `--retry-budget`).
+- **Sustained delivery & latency:** records time to `Play`, playlist, TTFB, and
+  first completed segment; sustained real-time delivery ratio and effective
+  bitrate over `--sustain-duration`; raw wait and TTFB percentiles (`p50`,
+  `p95`, `p99`, `max`); real-time stalls; HTTP status breakdowns; and
+  retry/recovery behavior (requiring verified disruption and continuation
+  beyond the pre-kill buffer for `worker-loss`).
 - **Picture quality:** probes fetched media bytes with `ffprobe` for codec,
   resolution, bitrate, pixel format, and color/transfer tags. When
   `--source-dir` or `--source-map` supplies the source file, decodes a bounded

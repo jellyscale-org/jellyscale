@@ -67,7 +67,19 @@ type benchmarkOptions struct {
 	ConcurrentMode     string // "mixed" or "transcode"
 	Concurrency        int
 	SustainDuration    time.Duration
+	MinSustainDuration time.Duration
+	MinSegments        int
+	MinDeliveryRatio   float64
+	MaxStalls          int
+	MaxStallMs         int64
+	MaxStartupMs       int64
+	MaxRecoveryMs      int64
+	BufferSeconds      float64
 	SeekCount          int
+	SeekModes          []string
+	MaxSeekErrorMs     int64
+	MaxRetries         int
+	RetryBudget        time.Duration
 	RequestTimeout     time.Duration
 	SubtitleTimeout    time.Duration
 	KillCommand        string
@@ -81,6 +93,7 @@ type benchmarkOptions struct {
 	ResourceCommand    string
 	CommitSHA          string
 	HardwareNote       string
+	GPUEncodeCapable   bool
 	RequireAllMeasured bool
 }
 
@@ -97,8 +110,35 @@ func (opt *benchmarkOptions) defaults() {
 	if opt.SustainDuration == 0 {
 		opt.SustainDuration = 30 * time.Second
 	}
+	if opt.MinSustainDuration == 0 {
+		opt.MinSustainDuration = opt.SustainDuration
+	}
+	if opt.MinSegments == 0 {
+		opt.MinSegments = 3
+	}
+	if opt.MinDeliveryRatio == 0 {
+		opt.MinDeliveryRatio = 1.0
+	}
+	if opt.MaxRecoveryMs == 0 {
+		opt.MaxRecoveryMs = 15000
+	}
+	if opt.BufferSeconds == 0 {
+		opt.BufferSeconds = 10.0
+	}
 	if opt.SeekCount == 0 {
 		opt.SeekCount = 5
+	}
+	if len(opt.SeekModes) == 0 {
+		opt.SeekModes = []string{"direct-play", "remux", "cpu-transcode", "prepared"}
+	}
+	if opt.MaxSeekErrorMs == 0 {
+		opt.MaxSeekErrorMs = 15000
+	}
+	if opt.MaxRetries == 0 {
+		opt.MaxRetries = 5
+	}
+	if opt.RetryBudget == 0 {
+		opt.RetryBudget = 30 * time.Second
 	}
 	if opt.RequestTimeout == 0 {
 		opt.RequestTimeout = 30 * time.Second
@@ -156,11 +196,41 @@ func (opt benchmarkOptions) validate() error {
 	if opt.Concurrency < 1 {
 		return fmt.Errorf("--concurrency is %d, want at least 1", opt.Concurrency)
 	}
+	maxConcurrent := 8 * (1 + len(opt.ExtraTokenFiles))
+	if opt.Concurrency > maxConcurrent {
+		return fmt.Errorf("--concurrency %d exceeds per-device limit (%d streams across %d token file(s)); supply --extra-token-files", opt.Concurrency, maxConcurrent, 1+len(opt.ExtraTokenFiles))
+	}
 	if opt.ConcurrentMode != "mixed" && opt.ConcurrentMode != "transcode" {
 		return fmt.Errorf("--concurrent-mode is %q, want mixed or transcode", opt.ConcurrentMode)
 	}
 	if opt.SustainDuration <= 0 {
 		return fmt.Errorf("--sustain-duration must be positive")
+	}
+	if opt.MinSustainDuration < 0 {
+		return fmt.Errorf("--min-sustain-duration cannot be negative")
+	}
+	if opt.MinSegments < 2 {
+		return fmt.Errorf("--min-segments is %d, want at least 2 so a single segment cannot pass sustained playback", opt.MinSegments)
+	}
+	if opt.MinDeliveryRatio < 0 {
+		return fmt.Errorf("--min-delivery-ratio cannot be negative")
+	}
+	if opt.MaxStalls < 0 || opt.MaxStallMs < 0 || opt.MaxStartupMs < 0 || opt.MaxRecoveryMs < 0 || opt.MaxSeekErrorMs < 0 {
+		return fmt.Errorf("threshold flags (--max-stalls, --max-stall-ms, --max-startup-ms, --max-recovery-ms, --max-seek-error-ms) cannot be negative")
+	}
+	if opt.BufferSeconds <= 0 {
+		return fmt.Errorf("--buffer-seconds must be positive")
+	}
+	if opt.MaxRetries < 1 || opt.RetryBudget <= 0 {
+		return fmt.Errorf("--max-retries must be >= 1 and --retry-budget must be positive")
+	}
+	validSeekModes := map[string]bool{
+		"direct-play": true, "remux": true, "cpu-transcode": true, "gpu-transcode": true, "prepared": true,
+	}
+	for _, sm := range opt.SeekModes {
+		if !validSeekModes[sm] {
+			return fmt.Errorf("unknown --seek-modes entry %q", sm)
+		}
 	}
 	if opt.SeekCount < 1 {
 		return fmt.Errorf("--seek-count must be at least 1")
@@ -228,7 +298,7 @@ func apiVersion(api *client) string {
 func benchmarkCmd(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("benchmark", flag.ContinueOnError)
 	var opt benchmarkOptions
-	var scenariosText, concurrentTitlesText, extraTokensText, metricsText, sourceMapText string
+	var scenariosText, concurrentTitlesText, extraTokensText, metricsText, sourceMapText, seekModesText string
 	var logs stringList
 
 	flags.StringVar(&opt.Target, "target", "", "the deployment URL, e.g. http://localhost:8420 (required)")
@@ -253,7 +323,19 @@ func benchmarkCmd(ctx context.Context, args []string) error {
 	flags.IntVar(&opt.Concurrency, "concurrency", 3, "number of concurrent streams for the concurrent scenario")
 
 	flags.DurationVar(&opt.SustainDuration, "sustain-duration", 30*time.Second, "sustained real-time playback window per scenario")
-	flags.IntVar(&opt.SeekCount, "seek-count", 5, "number of forward/backward seeks for the seek scenario")
+	flags.DurationVar(&opt.MinSustainDuration, "min-sustain-duration", 0, "minimum elapsed sustained playback required to pass (defaults to --sustain-duration)")
+	flags.IntVar(&opt.MinSegments, "min-segments", 3, "minimum media segments/chunks required to pass sustained playback (>= 2)")
+	flags.Float64Var(&opt.MinDeliveryRatio, "min-delivery-ratio", 1.0, "minimum consumed/downloaded real-time delivery ratio required to pass")
+	flags.IntVar(&opt.MaxStalls, "max-stalls", 0, "maximum allowed real-time stalls per sustained scenario")
+	flags.Int64Var(&opt.MaxStallMs, "max-stall-ms", 0, "maximum allowed total stall duration in ms (0 disables when --max-stalls > 0)")
+	flags.Int64Var(&opt.MaxStartupMs, "max-startup-ms", 0, "optional maximum allowed time to first media segment in ms (0 disables)")
+	flags.Int64Var(&opt.MaxRecoveryMs, "max-recovery-ms", 15000, "maximum allowed worker-loss recovery latency in ms")
+	flags.Float64Var(&opt.BufferSeconds, "buffer-seconds", 10.0, "bounded player forward buffer size in seconds")
+	flags.IntVar(&opt.SeekCount, "seek-count", 5, "number of forward/backward seeks per seek mode")
+	flags.StringVar(&seekModesText, "seek-modes", "", "comma-separated seek modes: direct-play,remux,cpu-transcode,gpu-transcode,prepared")
+	flags.Int64Var(&opt.MaxSeekErrorMs, "max-seek-error-ms", 15000, "maximum allowed offset between requested seek target and delivered media start")
+	flags.IntVar(&opt.MaxRetries, "max-retries", 5, "maximum retry attempts per playlist/segment/subtitle fetch")
+	flags.DurationVar(&opt.RetryBudget, "retry-budget", 30*time.Second, "maximum elapsed retry deadline per fetch loop")
 	flags.DurationVar(&opt.RequestTimeout, "request-timeout", 30*time.Second, "HTTP timeout for individual segment and API requests")
 	flags.DurationVar(&opt.SubtitleTimeout, "subtitle-timeout", 90*time.Second, "total polling budget for cold subtitle extraction")
 	flags.StringVar(&opt.KillCommand, "kill-command", "", "operator shell command for worker-loss (supports {worker}, {job}, {playback}, {pod})")
@@ -268,6 +350,7 @@ func benchmarkCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&opt.ResourceCommand, "resource-command", "", "optional shell command capturing resource stats before/during/after each scenario")
 	flags.StringVar(&opt.CommitSHA, "commit-sha", "", "optional deployment commit SHA recorded in the report")
 	flags.StringVar(&opt.HardwareNote, "hardware-note", "", "optional deployment hardware summary recorded in the report")
+	flags.BoolVar(&opt.GPUEncodeCapable, "gpu-encode-capable", false, "declare that target cluster includes a qualified VAAPI hardware encode worker (gpu-transcode still requires observed vaapi encode counter delta > 0)")
 	flags.BoolVar(&opt.RequireAllMeasured, "require-all-measured", false, "exit non-zero if any requested scenario is skipped or not-available")
 
 	if err := flags.Parse(args); err != nil {
@@ -281,6 +364,9 @@ func benchmarkCmd(ctx context.Context, args []string) error {
 	}
 	if scenariosText != "" {
 		opt.Scenarios = splitComma(scenariosText)
+	}
+	if seekModesText != "" {
+		opt.SeekModes = splitComma(seekModesText)
 	}
 	if concurrentTitlesText != "" {
 		opt.ConcurrentTitles = splitComma(concurrentTitlesText)
@@ -339,6 +425,7 @@ type benchmarkScenarioResult struct {
 	Startup      *startupMetrics   `json:"startup,omitempty"`
 	Sustained    *sustainedMetrics `json:"sustained,omitempty"`
 	Waits        *waitPercentiles  `json:"waits,omitempty"`
+	TTFBWaits    *waitPercentiles  `json:"ttfbWaits,omitempty"`
 	Stalls       *stallMetrics     `json:"stalls,omitempty"`
 	Recovery     *recoveryMetrics  `json:"recovery,omitempty"`
 	Subtitle     *subtitleMetrics  `json:"subtitle,omitempty"`
@@ -388,6 +475,10 @@ type startupMetrics struct {
 type sustainedMetrics struct {
 	ElapsedMs          int64   `json:"elapsedMs"`
 	FilmDurationMs     int64   `json:"filmDurationMs"`
+	DownloadedMs       int64   `json:"downloadedDurationMs"`
+	ConsumedMs         int64   `json:"consumedDurationMs"`
+	BufferCapSec       float64 `json:"bufferCapSeconds"`
+	BitrateEstimated   bool    `json:"bitrateEstimated"`
 	DeliveryRatio      float64 `json:"deliveryRatio"`
 	EffectiveKbps      float64 `json:"effectiveKbps"`
 	BytesFetched       int64   `json:"bytesFetched"`
@@ -419,31 +510,41 @@ type stallMetrics struct {
 }
 
 type seekHop struct {
-	TargetMs      int64  `json:"targetMs"`
-	PlayMs        int64  `json:"playMs"`
-	FirstSegMs    int64  `json:"firstSegmentMs"`
-	TotalMs       int64  `json:"totalMs"`
-	Stalled       bool   `json:"stalled"`
-	Delivery      string `json:"delivery"`
-	Error         string `json:"error,omitempty"`
-	PostSeekSegs  int    `json:"postSeekSegments"`
-	PostSeekBytes int64  `json:"postSeekBytes"`
+	Mode           string `json:"mode"`
+	TargetMs       int64  `json:"targetMs"`
+	LandedMs       int64  `json:"landedMs"`
+	LandingErrorMs int64  `json:"landingErrorMs"`
+	PlayMs         int64  `json:"playMs"`
+	FirstByteMs    int64  `json:"firstByteMs"`
+	FirstSegMs     int64  `json:"firstSegmentMs"`
+	TotalMs        int64  `json:"totalMs"`
+	Stalled        bool   `json:"stalled"`
+	Delivery       string `json:"delivery"`
+	Error          string `json:"error,omitempty"`
+	PostSeekSegs   int    `json:"postSeekSegments"`
+	PostSeekBytes  int64  `json:"postSeekBytes"`
 }
 
 type recoveryMetrics struct {
-	Kind             string    `json:"kind"` // seek or worker-loss
-	RecoveryMs       int64     `json:"recoveryMs,omitempty"`
-	DroppedSegments  int       `json:"droppedSegments,omitempty"`
-	RetriedRequests  int       `json:"retriedRequests"`
-	Survived         bool      `json:"survived"`
-	KillCommandRan   bool      `json:"killCommandRan,omitempty"`
-	KillError        string    `json:"killError,omitempty"`
-	WorkerID         string    `json:"workerId,omitempty"`
-	JobID            string    `json:"jobId,omitempty"`
-	SeekHops         []seekHop `json:"seekHops,omitempty"`
-	SeekLatencyP50Ms int64     `json:"seekLatencyP50Ms,omitempty"`
-	SeekLatencyP95Ms int64     `json:"seekLatencyP95Ms,omitempty"`
-	SeekLatencyMaxMs int64     `json:"seekLatencyMaxMs,omitempty"`
+	Kind                  string    `json:"kind"` // seek or worker-loss
+	RecoveryMs            int64     `json:"recoveryMs,omitempty"`
+	DroppedSegments       int       `json:"droppedSegments,omitempty"`
+	RetriedRequests       int       `json:"retriedRequests"`
+	Survived              bool      `json:"survived"`
+	DisruptionObserved    bool      `json:"disruptionObserved,omitempty"`
+	DisruptionSignal      string    `json:"disruptionSignal,omitempty"`
+	PreKillLastSeq        int       `json:"preKillLastSeq,omitempty"`
+	PostKillLastSeq       int       `json:"postKillLastSeq,omitempty"`
+	PreKillBufferAheadSec float64   `json:"preKillBufferAheadSeconds,omitempty"`
+	BeyondPreKillBuffer   bool      `json:"beyondPreKillBuffer,omitempty"`
+	KillCommandRan        bool      `json:"killCommandRan,omitempty"`
+	KillError             string    `json:"killError,omitempty"`
+	WorkerID              string    `json:"workerId,omitempty"`
+	JobID                 string    `json:"jobId,omitempty"`
+	SeekHops              []seekHop `json:"seekHops,omitempty"`
+	SeekLatencyP50Ms      int64     `json:"seekLatencyP50Ms,omitempty"`
+	SeekLatencyP95Ms      int64     `json:"seekLatencyP95Ms,omitempty"`
+	SeekLatencyMaxMs      int64     `json:"seekLatencyMaxMs,omitempty"`
 }
 
 type subtitleMetrics struct {
@@ -465,10 +566,13 @@ type subtitleMetrics struct {
 
 type preparedMetrics struct {
 	SeparateAudio          bool   `json:"separateAudio"`
+	NoNewVideoEncode       bool   `json:"noNewVideoEncode"`
 	InitialRenditionID     string `json:"initialRenditionId,omitempty"`
 	SwitchedRenditionID    string `json:"switchedRenditionId,omitempty"`
+	ExpectedAudioTrackID   string `json:"expectedAudioTrackId,omitempty"`
 	SwitchAttempted        bool   `json:"switchAttempted"`
 	SwitchVerified         bool   `json:"switchVerified"`
+	VideoContinued         bool   `json:"videoContinuedAfterSwitch"`
 	SwitchedSegmentBytes   int64  `json:"switchedSegmentBytes,omitempty"`
 	SwitchedSegmentLatency int64  `json:"switchedSegmentLatencyMs,omitempty"`
 	DeliveryCheckStatus    int    `json:"deliveryCheckStatus,omitempty"`
@@ -490,6 +594,9 @@ type gpuCPUComparison struct {
 	GPUPSNR           float64  `json:"gpuPsnr,omitempty"`
 	GPUWorkerProfiles []string `json:"gpuWorkerProfiles,omitempty"`
 	GPUHardwareDelta  int64    `json:"gpuHardwareEncodeDelta"`
+	CPUEncodeDelta    int64    `json:"cpuEncodeDelta"`
+	TitleLabel        string   `json:"titleLabel,omitempty"`
+	VersionID         string   `json:"versionId,omitempty"`
 }
 
 type streamResult struct {
@@ -616,6 +723,20 @@ func runBenchmark(ctx context.Context, opt benchmarkOptions) error {
 		Timeout:       opt.RequestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	// Populate contract version from GET /api when published; default to v1.
+	if idGot, idErr := api.Send(ctx, http.MethodGet, "/api", "", nil); idErr == nil && idGot.Status == http.StatusOK {
+		var ident struct {
+			Versions []string `json:"versions"`
+			Version  string   `json:"version"`
+		}
+		if json.Unmarshal(idGot.Body, &ident) == nil {
+			if ident.Version != "" {
+				api.Version = ident.Version
+			} else if len(ident.Versions) > 0 && ident.Versions[len(ident.Versions)-1] != "" {
+				api.Version = ident.Versions[len(ident.Versions)-1]
+			}
+		}
+	}
 	if vocab, err := readRefusals(ctx, opt.Target); err == nil {
 		refusalVocabulary = vocab
 	} else {
@@ -639,7 +760,8 @@ func runBenchmark(ctx context.Context, opt benchmarkOptions) error {
 		tokens = append(tokens, extraTok)
 	}
 
-	library, err := discoverBenchmarkLibrary(ctx, api, token)
+	wantedTitles, onlyWanted := explicitTitlesFor(opt)
+	library, err := discoverBenchmarkLibrary(ctx, api, token, wantedTitles, onlyWanted)
 	if err != nil {
 		return fmt.Errorf("discovering deployment library: %w", err)
 	}
@@ -704,7 +826,55 @@ func runBenchmark(ctx context.Context, opt benchmarkOptions) error {
 	return nil
 }
 
-func discoverBenchmarkLibrary(ctx context.Context, api *client, token string) ([]discoveredTitle, error) {
+func explicitTitlesFor(opt benchmarkOptions) (map[string]bool, bool) {
+	wanted := map[string]bool{}
+	allExplicit := true
+	add := func(raw string) {
+		sel := parseTitleSelector(raw)
+		if sel.Title == "" {
+			allExplicit = false
+			return
+		}
+		wanted[sel.Title] = true
+	}
+	for _, sc := range opt.Scenarios {
+		switch sc {
+		case "direct-play":
+			add(opt.DirectTitle)
+		case "remux":
+			add(opt.RemuxTitle)
+		case "audio-convert":
+			add(opt.AudioConvertTitle)
+		case "cpu-transcode":
+			add(opt.CPUTranscodeTitle)
+		case "gpu-transcode":
+			if opt.GPUTranscodeTitle != "" {
+				add(opt.GPUTranscodeTitle)
+			} else {
+				add(opt.CPUTranscodeTitle)
+			}
+		case "prepared":
+			add(opt.PreparedTitle)
+		case "seek":
+			add(opt.SeekTitle)
+		case "worker-loss":
+			add(opt.WorkerLossTitle)
+		case "cold-subtitle":
+			add(opt.ColdSubtitleTitle)
+		case "concurrent":
+			if len(opt.ConcurrentTitles) == 0 {
+				allExplicit = false
+			} else {
+				for _, raw := range opt.ConcurrentTitles {
+					add(raw)
+				}
+			}
+		}
+	}
+	return wanted, allExplicit
+}
+
+func discoverBenchmarkLibrary(ctx context.Context, api *client, token string, wanted map[string]bool, onlyWanted bool) ([]discoveredTitle, error) {
 	films, err := api.Films(ctx, token)
 	if err != nil {
 		return nil, err
@@ -717,6 +887,9 @@ func discoverBenchmarkLibrary(ctx context.Context, api *client, token string) ([
 	})
 	out := make([]discoveredTitle, 0, len(films))
 	for i, film := range films {
+		if onlyWanted && !wanted[film.Name] && !wanted[film.ID] {
+			continue
+		}
 		path := strings.ReplaceAll("/api/"+apiVersion(api)+"/titles/{titleId}", "{titleId}", film.ID)
 		got, err := api.Send(ctx, http.MethodGet, path, token, nil)
 		if err != nil {
@@ -880,18 +1053,27 @@ func (rep benchmarkReport) markdown() string {
 		}
 		if s.Quality != nil {
 			if s.Quality.Probe != nil {
-				fmt.Fprintf(&b, "- Media probe: codec=`%s`, %dx%d, pix_fmt=`%s`, color=`%s/%s/%s`, bitrate=%d bps\n",
+				fmt.Fprintf(&b, "- Media probe: codec=`%s`, %dx%d, pix_fmt=`%s` (%d-bit), color=`%s/%s/%s`, bitrate=%d bps\n",
 					s.Quality.Probe.Codec, s.Quality.Probe.Width, s.Quality.Probe.Height,
-					s.Quality.Probe.PixFmt, s.Quality.Probe.ColorSpace, s.Quality.Probe.ColorTransfer,
+					s.Quality.Probe.PixFmt, s.Quality.Probe.BitDepth, s.Quality.Probe.ColorSpace, s.Quality.Probe.ColorTransfer,
 					s.Quality.Probe.ColorPrimaries, s.Quality.Probe.BitRateBps)
+			}
+			if s.Quality.HDRCheck != nil {
+				fmt.Fprintf(&b, "- HDR preservation: expected=`%s`, actual=`%s`, passed=%v",
+					s.Quality.HDRCheck.ExpectedRange, s.Quality.HDRCheck.ActualRange, s.Quality.HDRCheck.Passed)
+				if len(s.Quality.HDRCheck.Mismatches) > 0 {
+					fmt.Fprintf(&b, " (%s)", strings.Join(s.Quality.HDRCheck.Mismatches, "; "))
+				}
+				b.WriteString("\n")
 			}
 			if s.Quality.Measured {
 				vmafText := "unavailable"
 				if s.Quality.VMAF != nil {
 					vmafText = fmt.Sprintf("%.2f", *s.Quality.VMAF)
 				}
-				fmt.Fprintf(&b, "- Picture quality (%ds window): SSIM=%.4f, PSNR=%.2f dB, VMAF=%s\n",
-					s.Quality.WindowSeconds, s.Quality.SSIM, s.Quality.PSNR, vmafText)
+				fmt.Fprintf(&b, "- Picture quality (%ds window, frames=%d, ref=%d, dist=%d, toneMappedRef=%v): SSIM=%.4f, PSNR=%.2f dB, VMAF=%s\n",
+					s.Quality.WindowSeconds, s.Quality.FramesCompared, s.Quality.RefFrames, s.Quality.DistFrames,
+					s.Quality.ToneMappedReference, s.Quality.SSIM, s.Quality.PSNR, vmafText)
 			} else if s.Quality.Note != "" {
 				fmt.Fprintf(&b, "- Picture quality note: %s\n", s.Quality.Note)
 			}
@@ -903,9 +1085,29 @@ func (rep benchmarkReport) markdown() string {
 				s.Comparison.GPUHardwareDelta)
 		}
 		if s.Resources != nil && len(s.Resources.Endpoints) > 0 {
-			fmt.Fprintf(&b, "- Resources: CPU delta=%.2fs, memPeak=%d bytes, activeJobsDuring=%d, stallsDelta=%d, refusalsDelta=%d, storeBytes=%d\n",
+			fmt.Fprintf(&b, "- Resources: CPU delta=%.2fs, memPeak=%d bytes, activeJobsDuring=%d, stallsDelta=%d, refusalsDelta=%d, storeBytes=%d, cpuEncDelta=%d, vaapiEncDelta=%d\n",
 				s.Resources.CPUSecondsDelta, s.Resources.MemoryPeakBytes, s.Resources.ActiveJobsDuring,
-				s.Resources.SegmentStallsDelta, s.Resources.RefusalsDelta, s.Resources.StoreBytesAfter)
+				s.Resources.SegmentStallsDelta, s.Resources.RefusalsDelta, s.Resources.StoreBytesAfter,
+				s.Resources.CPUEncodeDelta, s.Resources.VAAPIEncodeDelta)
+			if len(s.Resources.ScrapeErrors) > 0 {
+				fmt.Fprintf(&b, "- Scrape errors: %s\n", strings.Join(s.Resources.ScrapeErrors, "; "))
+			}
+		}
+		if s.Resources != nil {
+			for _, pair := range []struct {
+				label string
+				snap  *resourceSnapshot
+			}{{"before", s.Resources.Before}, {"during", s.Resources.During}, {"after", s.Resources.After}} {
+				if pair.snap == nil {
+					continue
+				}
+				if pair.snap.CommandOut != "" {
+					fmt.Fprintf(&b, "- Resource command (%s): `%s`\n", pair.label, strings.ReplaceAll(pair.snap.CommandOut, "\n", " | "))
+				}
+				if pair.snap.CommandErr != "" {
+					fmt.Fprintf(&b, "- Resource command error (%s): %s\n", pair.label, pair.snap.CommandErr)
+				}
+			}
 		}
 		if len(s.Assertions) > 0 {
 			b.WriteString("- Assertions:\n")

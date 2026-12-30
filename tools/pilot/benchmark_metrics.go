@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os/exec"
 	"sort"
@@ -32,47 +33,64 @@ type resourceSnapshot struct {
 }
 
 type endpointMetrics struct {
-	Label           string           `json:"label"`
-	Error           string           `json:"error,omitempty"`
-	CPUSeconds      float64          `json:"cpuSeconds"`
-	MemoryBytes     int64            `json:"memoryBytes"`
-	TranscodeCores  float64          `json:"transcodeCores"`
-	CoresBusy       float64          `json:"coresBusy"`
-	MemBusyBytes    int64            `json:"transcodeMemoryBusyBytes"`
-	MemBudgetBytes  int64            `json:"transcodeMemoryBudgetBytes"`
-	StoreBytes      int64            `json:"storeBytes"`
-	QueueDepth      int64            `json:"queueDepth"`
-	ActiveJobs      int64            `json:"activeJobs"`
-	SegmentStalls   int64            `json:"segmentStallsTotal"`
-	PlayRefusals    int64            `json:"playRefusalsTotal"`
-	SegmentRefusals int64            `json:"segmentRefusalsTotal"`
-	GPUProfiles     []string         `json:"gpuProfiles,omitempty"`
-	VAAPIEncodeJobs int64            `json:"vaapiEncodeJobsTotal"`
-	VAAPIDecodeJobs int64            `json:"vaapiDecodeJobsTotal"`
-	CPUEncodeJobs   int64            `json:"cpuEncodeJobsTotal"`
-	HardwareRunning map[string]int64 `json:"hardwareRunning,omitempty"`
-	Draining        bool             `json:"draining,omitempty"`
+	Label                string           `json:"label"`
+	Error                string           `json:"error,omitempty"`
+	CPUSeconds           float64          `json:"cpuSeconds"`
+	MemoryBytes          int64            `json:"memoryBytes"`
+	TranscodeCores       float64          `json:"transcodeCores"`
+	CoresBusy            float64          `json:"coresBusy"`
+	MemBusyBytes         int64            `json:"transcodeMemoryBusyBytes"`
+	MemBudgetBytes       int64            `json:"transcodeMemoryBudgetBytes"`
+	StoreBytes           int64            `json:"storeBytes"`
+	QueueDepth           int64            `json:"queueDepth"`
+	ActiveJobs           int64            `json:"activeJobs"`
+	ActiveReencodeJobs   int64            `json:"activeReencodeJobs"`
+	JobsStartedTotal     int64            `json:"jobsStartedTotal"`
+	ReapedTotal          int64            `json:"reapedTotal"`
+	SegmentStalls        int64            `json:"segmentStallsTotal"`
+	PlayRefusals         int64            `json:"playRefusalsTotal"`
+	SegmentRefusals      int64            `json:"segmentRefusalsTotal"`
+	SubtitlePrepared     int64            `json:"subtitlePreparedTotal"`
+	SubtitleWarming      int64            `json:"subtitleWarmingTotal"`
+	SubtitleCold         int64            `json:"subtitleColdTotal"`
+	GPUProfiles          []string         `json:"gpuProfiles,omitempty"`
+	VAAPIEncodeJobs      int64            `json:"vaapiEncodeJobsTotal"`
+	VAAPIDecodeJobs      int64            `json:"vaapiDecodeJobsTotal"`
+	CPUEncodeJobs        int64            `json:"cpuEncodeJobsTotal"`
+	HardwareRunning      map[string]int64 `json:"hardwareRunning,omitempty"`
+	Draining             bool             `json:"draining,omitempty"`
+	ProcessStartTimeSecs float64          `json:"processStartTimeSeconds,omitempty"`
 }
 
 // resourceDelta summarizes before/during/after resource snapshots.
 type resourceDelta struct {
-	Endpoints          []string          `json:"endpoints"`
-	CPUSecondsDelta    float64           `json:"cpuSecondsDelta"`
-	MemoryPeakBytes    int64             `json:"memoryPeakBytes"`
-	TranscodeMemPeak   int64             `json:"transcodeMemoryPeakBytes"`
-	ActiveJobsDuring   int64             `json:"activeJobsDuring"`
-	QueueDepthPeak     int64             `json:"queueDepthPeak"`
-	SegmentStallsDelta int64             `json:"segmentStallsDelta"`
-	RefusalsDelta      int64             `json:"refusalsDelta"`
-	StoreBytesBefore   int64             `json:"storeBytesBefore"`
-	StoreBytesAfter    int64             `json:"storeBytesAfter"`
-	GPUProfiles        []string          `json:"gpuProfiles,omitempty"`
-	VAAPIEncodeDelta   int64             `json:"vaapiEncodeDelta"`
-	VAAPIDecodeDelta   int64             `json:"vaapiDecodeDelta"`
-	CPUEncodeDelta     int64             `json:"cpuEncodeDelta"`
-	Before             *resourceSnapshot `json:"before,omitempty"`
-	During             *resourceSnapshot `json:"during,omitempty"`
-	After              *resourceSnapshot `json:"after,omitempty"`
+	Endpoints             []string          `json:"endpoints"`
+	CPUSecondsDelta       float64           `json:"cpuSecondsDelta"`
+	MemoryPeakBytes       int64             `json:"memoryPeakBytes"`
+	TranscodeMemPeak      int64             `json:"transcodeMemoryPeakBytes"`
+	ActiveJobsBefore      int64             `json:"activeJobsBefore"`
+	ActiveReencodeBefore  int64             `json:"activeReencodeBefore"`
+	ActiveJobsDuring      int64             `json:"activeJobsDuring"`
+	QueueDepthPeak        int64             `json:"queueDepthPeak"`
+	JobsStartedDelta      int64             `json:"jobsStartedDelta"`
+	ReapedDelta           int64             `json:"reapedDelta"`
+	SegmentStallsDelta    int64             `json:"segmentStallsDelta"`
+	RefusalsDelta         int64             `json:"refusalsDelta"`
+	SubtitlePreparedDelta int64             `json:"subtitlePreparedDelta"`
+	SubtitleWarmingDelta  int64             `json:"subtitleWarmingDelta"`
+	SubtitleColdDelta     int64             `json:"subtitleColdDelta"`
+	StoreBytesBefore      int64             `json:"storeBytesBefore"`
+	StoreBytesAfter       int64             `json:"storeBytesAfter"`
+	GPUProfiles           []string          `json:"gpuProfiles,omitempty"`
+	VAAPIEncodeDelta      int64             `json:"vaapiEncodeDelta"`
+	VAAPIDecodeDelta      int64             `json:"vaapiDecodeDelta"`
+	CPUEncodeDelta        int64             `json:"cpuEncodeDelta"`
+	DrainingObserved      bool              `json:"drainingObserved,omitempty"`
+	RestartObserved       bool              `json:"restartObserved,omitempty"`
+	ScrapeErrors          []string          `json:"scrapeErrors,omitempty"`
+	Before                *resourceSnapshot `json:"before,omitempty"`
+	During                *resourceSnapshot `json:"during,omitempty"`
+	After                 *resourceSnapshot `json:"after,omitempty"`
 }
 
 // parsePrometheusText parses Prometheus text exposition lines into samples.
@@ -94,7 +112,6 @@ func parsePrometheusText(body string) []promSample {
 }
 
 func parsePromLine(line string) (promSample, bool) {
-	// Split metric name + optional {labels} from value (+ optional timestamp).
 	var namePart, rest string
 	if brace := strings.IndexByte(line, '{'); brace >= 0 {
 		closeBrace := findClosingBrace(line, brace)
@@ -109,7 +126,7 @@ func parsePromLine(line string) (promSample, bool) {
 			return promSample{}, false
 		}
 		val, err := strconv.ParseFloat(fields[0], 64)
-		if err != nil {
+		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 			return promSample{}, false
 		}
 		return promSample{
@@ -123,7 +140,7 @@ func parsePromLine(line string) (promSample, bool) {
 		return promSample{}, false
 	}
 	val, err := strconv.ParseFloat(fields[1], 64)
-	if err != nil {
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 		return promSample{}, false
 	}
 	return promSample{Name: fields[0], Value: val}, true
@@ -209,6 +226,8 @@ func summarizeEndpointMetrics(label string, samples []promSample) endpointMetric
 			m.CPUSeconds += s.Value
 		case "process_resident_memory_bytes":
 			m.MemoryBytes = max(m.MemoryBytes, int64(s.Value))
+		case "process_start_time_seconds":
+			m.ProcessStartTimeSecs = s.Value
 		case "jellyscale_transcode_cores":
 			m.TranscodeCores = s.Value
 		case "jellyscale_transcode_cores_busy":
@@ -221,14 +240,30 @@ func summarizeEndpointMetrics(label string, samples []promSample) endpointMetric
 			m.StoreBytes = max(m.StoreBytes, int64(s.Value))
 		case "jellyscale_transcode_queue_depth":
 			m.QueueDepth = max(m.QueueDepth, int64(s.Value))
+		case "jellyscale_transcode_jobs_started_total":
+			m.JobsStartedTotal += int64(s.Value)
+		case "jellyscale_transcode_reaped_total":
+			m.ReapedTotal += int64(s.Value)
 		case "jellyscale_transcode_jobs_running":
 			m.ActiveJobs += int64(s.Value)
+			if s.Labels["kind"] == "reencode" {
+				m.ActiveReencodeJobs += int64(s.Value)
+			}
 		case "jellyscale_segment_stalls_total":
 			m.SegmentStalls += int64(s.Value)
 		case "jellyscale_play_refusals_total":
 			m.PlayRefusals += int64(s.Value)
 		case "jellyscale_segment_requests_refused_total":
 			m.SegmentRefusals += int64(s.Value)
+		case "jellyscale_subtitle_delivery_total":
+			switch s.Labels["readiness"] {
+			case "prepared":
+				m.SubtitlePrepared += int64(s.Value)
+			case "warming":
+				m.SubtitleWarming += int64(s.Value)
+			case "cold":
+				m.SubtitleCold += int64(s.Value)
+			}
 		case "jellyscale_worker_draining":
 			if s.Value >= 1 {
 				m.Draining = true
@@ -330,7 +365,7 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 	d := &resourceDelta{Before: before, During: during, After: after}
 	profileSet := map[string]bool{}
 	seenLabels := map[string]bool{}
-	addSnap := func(s *resourceSnapshot) {
+	addSnap := func(phase string, s *resourceSnapshot) {
 		if s == nil {
 			return
 		}
@@ -338,6 +373,12 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 			if !seenLabels[ep.Label] {
 				seenLabels[ep.Label] = true
 				d.Endpoints = append(d.Endpoints, ep.Label)
+			}
+			if ep.Error != "" {
+				d.ScrapeErrors = append(d.ScrapeErrors, fmt.Sprintf("%s/%s: %s", phase, ep.Label, ep.Error))
+			}
+			if ep.Draining {
+				d.DrainingObserved = true
 			}
 			d.MemoryPeakBytes = max(d.MemoryPeakBytes, ep.MemoryBytes)
 			d.TranscodeMemPeak = max(d.TranscodeMemPeak, ep.MemBusyBytes)
@@ -347,12 +388,22 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 			}
 		}
 	}
-	addSnap(before)
-	addSnap(during)
-	addSnap(after)
+	addSnap("before", before)
+	addSnap("during", during)
+	addSnap("after", after)
+	if before != nil {
+		for _, ep := range before.Endpoints {
+			if ep.Error == "" {
+				d.ActiveJobsBefore += ep.ActiveJobs
+				d.ActiveReencodeBefore += ep.ActiveReencodeJobs
+			}
+		}
+	}
 	if during != nil {
 		for _, ep := range during.Endpoints {
-			d.ActiveJobsDuring += ep.ActiveJobs
+			if ep.Error == "" {
+				d.ActiveJobsDuring += ep.ActiveJobs
+			}
 		}
 	}
 	if before != nil && after != nil {
@@ -367,8 +418,19 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 			if !ok || prev.Error != "" || ep.Error != "" {
 				continue
 			}
+			if ep.ProcessStartTimeSecs > 0 && prev.ProcessStartTimeSecs > 0 && ep.ProcessStartTimeSecs != prev.ProcessStartTimeSecs {
+				d.RestartObserved = true
+			} else if ep.CPUSeconds < prev.CPUSeconds {
+				d.RestartObserved = true
+			}
 			if ep.CPUSeconds >= prev.CPUSeconds {
 				d.CPUSecondsDelta += ep.CPUSeconds - prev.CPUSeconds
+			}
+			if ep.JobsStartedTotal >= prev.JobsStartedTotal {
+				d.JobsStartedDelta += ep.JobsStartedTotal - prev.JobsStartedTotal
+			}
+			if ep.ReapedTotal >= prev.ReapedTotal {
+				d.ReapedDelta += ep.ReapedTotal - prev.ReapedTotal
 			}
 			if ep.SegmentStalls >= prev.SegmentStalls {
 				d.SegmentStallsDelta += ep.SegmentStalls - prev.SegmentStalls
@@ -378,6 +440,15 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 			}
 			if ep.SegmentRefusals >= prev.SegmentRefusals {
 				d.RefusalsDelta += ep.SegmentRefusals - prev.SegmentRefusals
+			}
+			if ep.SubtitlePrepared >= prev.SubtitlePrepared {
+				d.SubtitlePreparedDelta += ep.SubtitlePrepared - prev.SubtitlePrepared
+			}
+			if ep.SubtitleWarming >= prev.SubtitleWarming {
+				d.SubtitleWarmingDelta += ep.SubtitleWarming - prev.SubtitleWarming
+			}
+			if ep.SubtitleCold >= prev.SubtitleCold {
+				d.SubtitleColdDelta += ep.SubtitleCold - prev.SubtitleCold
 			}
 			if ep.VAAPIEncodeJobs >= prev.VAAPIEncodeJobs {
 				d.VAAPIEncodeDelta += ep.VAAPIEncodeJobs - prev.VAAPIEncodeJobs
@@ -398,26 +469,30 @@ func computeResourceDelta(before, during, after *resourceSnapshot) *resourceDelt
 	return d
 }
 
-// hasQualifiedGPU returns true when a snapshot shows a live worker advertising
-// VAAPI decode profiles or already reporting VAAPI encode jobs.
-func hasQualifiedGPU(snap *resourceSnapshot) (bool, []string) {
+// hasQualifiedGPU reports whether a snapshot shows active or prior VAAPI
+// hardware *encode* activity (or operator explicitly declared encode capability).
+// Decode-only profiles (jellyscale_worker_gpu_decode_profile) are NOT treated
+// as GPU encode qualification, though they are returned for diagnostic reporting.
+func hasQualifiedGPU(snap *resourceSnapshot, operatorDeclared bool) (bool, []string) {
 	if snap == nil {
 		return false, nil
 	}
 	profiles := map[string]bool{}
-	found := false
+	encodeSeen := false
 	for _, ep := range snap.Endpoints {
 		if ep.Error != "" {
 			continue
 		}
-		if len(ep.GPUProfiles) > 0 {
-			found = true
-			for _, p := range ep.GPUProfiles {
-				profiles[p] = true
-			}
+		for _, p := range ep.GPUProfiles {
+			profiles[p] = true
 		}
 		if ep.VAAPIEncodeJobs > 0 {
-			found = true
+			encodeSeen = true
+		}
+		for key, val := range ep.HardwareRunning {
+			if strings.HasSuffix(key, "/vaapi") && val > 0 {
+				encodeSeen = true
+			}
 		}
 	}
 	var out []string
@@ -425,5 +500,5 @@ func hasQualifiedGPU(snap *resourceSnapshot) (bool, []string) {
 		out = append(out, p)
 	}
 	sort.Strings(out)
-	return found, out
+	return encodeSeen || operatorDeclared, out
 }

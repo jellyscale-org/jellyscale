@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,9 +43,13 @@ func TestBenchmarkOptionsValidationAndSelectors(t *testing.T) {
 		{"out-in-repo", func(o *benchmarkOptions) { o.Out = "bench-out" }},
 		{"unknown-scenario", func(o *benchmarkOptions) { o.Scenarios = []string{"direct-play", "bogus"} }},
 		{"zero-concurrency", func(o *benchmarkOptions) { o.Concurrency = 0 }},
+		{"over-device-concurrency", func(o *benchmarkOptions) { o.Concurrency = 9 }},
 		{"bad-concurrent-mode", func(o *benchmarkOptions) { o.ConcurrentMode = "invalid" }},
 		{"zero-sustain", func(o *benchmarkOptions) { o.SustainDuration = 0 }},
-		{"bad-metrics-url", func(o *benchmarkOptions) { o.MetricsURLs = []string{"ftp://example.invalid/metrics"} }},
+		{"one-segment-min", func(o *benchmarkOptions) { o.MinSegments = 1 }},
+		{"bad-seek-mode", func(o *benchmarkOptions) { o.SeekModes = []string{"bogus"} }},
+		{"zero-retries", func(o *benchmarkOptions) { o.MaxRetries = 0 }},
+		{"bad-metrics-url", func(o *benchmarkOptions) { o.MetricsURLs = []string{"ftp://bench.example.test/metrics"} }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +81,7 @@ func TestBenchmarkOptionsValidationAndSelectors(t *testing.T) {
 	}
 }
 
-func TestWaitPercentilesAndStallTracker(t *testing.T) {
+func TestWaitPercentilesAndPlaybackBuffer(t *testing.T) {
 	samples := make([]time.Duration, 0, 100)
 	for i := 1; i <= 100; i++ {
 		samples = append(samples, time.Duration(i*10)*time.Millisecond)
@@ -88,32 +91,58 @@ func TestWaitPercentilesAndStallTracker(t *testing.T) {
 		t.Fatalf("unexpected percentiles: %+v", wp)
 	}
 
-	var st stallTracker
-	st.record(500 * time.Millisecond)  // Ahead of clock: not a stall.
-	st.record(-250 * time.Millisecond) // Behind 250ms.
-	st.record(-800 * time.Millisecond) // Behind 800ms.
-	sm := st.metrics()
-	if sm.Count != 2 || sm.TotalMs != 1050 || sm.MaxMs != 800 {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	buf := newPlaybackBuffer(4.0)
+	// Before first segment arrives, clock must not stall.
+	buf.advance(t0.Add(2 * time.Second))
+	if buf.stallMetrics().Count != 0 {
+		t.Fatalf("expected 0 stalls before first media, got %+v", buf.stallMetrics())
+	}
+	// First 2s segment arrives -> playback begins at t0+2s.
+	buf.addMedia(2.0, t0.Add(2*time.Second))
+	if buf.aheadSec() != 2.0 {
+		t.Fatalf("ahead = %v, want 2.0", buf.aheadSec())
+	}
+	// Add 2s more instantly -> buffer hits cap (4s), backpressure pauses fetch.
+	buf.addMedia(2.0, t0.Add(2*time.Second))
+	if !buf.shouldPauseFetch() {
+		t.Fatalf("expected shouldPauseFetch at capSec=4.0, ahead=%v", buf.aheadSec())
+	}
+	// Advance 5s -> consumes 4s and opens a single 1s stall (not double-counted).
+	buf.advance(t0.Add(7 * time.Second))
+	buf.advance(t0.Add(8 * time.Second))
+	if buf.stallMetrics().Count != 1 {
+		t.Fatalf("expected 1 open stall across consecutive ticks, got %+v", buf.stallMetrics())
+	}
+	// Deliver new segment at t0+9s -> closes stall at 3000ms.
+	buf.addMedia(2.0, t0.Add(9*time.Second))
+	sm := buf.stallMetrics()
+	if sm.Count != 1 || sm.TotalMs != 3000 || sm.MaxMs != 3000 {
 		t.Fatalf("unexpected stall metrics: %+v", sm)
+	}
+	if buf.downloadedSec != 6.0 || buf.consumedSec != 4.0 {
+		t.Fatalf("downloaded/consumed = %v/%v, want 6.0/4.0", buf.downloadedSec, buf.consumedSec)
 	}
 }
 
-func TestHLSPlaylistParsers(t *testing.T) {
+func TestHLSPlaylistParsersIncludingStartOffset(t *testing.T) {
 	master := `#EXTM3U
+#EXT-X-START:TIME-OFFSET=24.5
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-aac",NAME="English",LANGUAGE="eng",STABLE-RENDITION-ID="trk.0.aac",DEFAULT=YES,AUTOSELECT=YES,URI="a0/index.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-aac",NAME="Spanish",LANGUAGE="spa",STABLE-RENDITION-ID="trk.1.aac",DEFAULT=NO,AUTOSELECT=YES,URI="a1/index.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="audio-aac"
 v/index.m3u8
 `
 	mv := parseHLSMultivariant(master)
-	if mv.VideoURI != "v/index.m3u8" {
-		t.Fatalf("video URI = %q, want v/index.m3u8", mv.VideoURI)
+	if mv.VideoURI != "v/index.m3u8" || !mv.HasStartOffset || mv.StartOffsetSec != 24.5 {
+		t.Fatalf("unexpected multivariant: %+v", mv)
 	}
 	if len(mv.Audio) != 2 || mv.Audio[0].StableRenditionID != "trk.0.aac" || !mv.Audio[0].Default || mv.Audio[1].URI != "a1/index.m3u8" {
 		t.Fatalf("unexpected audio renditions: %+v", mv.Audio)
 	}
 
 	media := `#EXTM3U
+#EXT-X-START:TIME-OFFSET=12.0
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:10
 #EXT-X-MAP:URI="init.mp4"
@@ -124,29 +153,33 @@ seg11.mp4
 #EXT-X-ENDLIST
 `
 	pl := parseHLSMediaPlaylist(media)
-	if pl.TargetDuration != 4 || pl.MediaSequence != 10 || pl.MapURI != "init.mp4" || !pl.EndList {
+	if pl.TargetDuration != 4 || pl.MediaSequence != 10 || pl.MapURI != "init.mp4" || !pl.EndList || !pl.HasStartOffset || pl.StartOffsetSec != 12.0 {
 		t.Fatalf("unexpected playlist header: %+v", pl)
 	}
 	if len(pl.Segments) != 2 || pl.Segments[0].Sequence != 10 || pl.Segments[1].Sequence != 11 || pl.Segments[1].Duration != 3.5 {
 		t.Fatalf("unexpected segments: %+v", pl.Segments)
 	}
+
+	if s, e, total, ok := parseContentRange("bytes 1024-2047/100000"); !ok || s != 1024 || e != 2047 || total != 100000 {
+		t.Fatalf("unexpected parseContentRange: %d %d %d %v", s, e, total, ok)
+	}
 }
 
-func TestQualityOutputParsers(t *testing.T) {
+func TestQualityOutputParsersHDRCheckAndAlignment(t *testing.T) {
 	probeJSON := `{
 		"format": {"bit_rate": "5200000", "duration": "10.0"},
 		"streams": [
 			{"codec_type": "audio", "codec_name": "aac"},
 			{
 				"codec_type": "video",
-				"codec_name": "h264",
-				"profile": "High",
-				"width": 1920,
-				"height": 1080,
-				"pix_fmt": "yuv420p",
-				"color_space": "bt709",
-				"color_transfer": "bt709",
-				"color_primaries": "bt709",
+				"codec_name": "hevc",
+				"profile": "Main 10",
+				"width": 3840,
+				"height": 2160,
+				"pix_fmt": "yuv420p10le",
+				"color_space": "bt2020nc",
+				"color_transfer": "smpte2084",
+				"color_primaries": "bt2020",
 				"bit_rate": "4800000",
 				"duration": "10.0"
 			}
@@ -156,8 +189,30 @@ func TestQualityOutputParsers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseFFProbeOutput failed: %v", err)
 	}
-	if info.Codec != "h264" || info.Width != 1920 || info.Height != 1080 || info.ColorTransfer != "bt709" || info.BitRateBps != 4800000 {
+	if info.Codec != "hevc" || info.BitDepth != 10 || info.ColorTransfer != "smpte2084" {
 		t.Fatalf("unexpected probe info: %+v", info)
+	}
+	hdrOK := evaluateHDRPreservation(info, "hdr10")
+	if !hdrOK.Passed || hdrOK.ActualRange != "hdr10" {
+		t.Fatalf("expected HDR10 preservation pass, got %+v", hdrOK)
+	}
+	hdrBad := evaluateHDRPreservation(info, "sdr")
+	if hdrBad.Passed || len(hdrBad.Mismatches) == 0 {
+		t.Fatalf("expected HDR-claimed-as-SDR mismatch failure, got %+v", hdrBad)
+	}
+	sdrProbe := &mediaProbeInfo{Codec: "h264", BitDepth: 8, ColorTransfer: "bt709", ColorPrimaries: "bt709", ColorSpace: "bt709"}
+	if chk := evaluateHDRPreservation(sdrProbe, "hdr10"); chk.Passed || len(chk.Mismatches) < 3 {
+		t.Fatalf("expected SDR-claimed-as-HDR10 mismatch failure, got %+v", chk)
+	}
+
+	if err := validateFrameAlignment(24, 24, 2); err != nil {
+		t.Fatalf("matching frame counts rejected: %v", err)
+	}
+	if err := validateFrameAlignment(24, 1, 2); err == nil {
+		t.Fatalf("expected degenerate 1-frame mismatch rejected")
+	}
+	if err := validateFrameAlignment(100, 80, 2); err == nil {
+		t.Fatalf("expected large frame mismatch rejected")
 	}
 
 	ssimText := "[Parsed_ssim_0 @ 0x1] SSIM Y:0.985123 (18.27) U:0.992000 V:0.993000 All:0.987654 (19.09)\n"
@@ -181,14 +236,20 @@ func TestQualityOutputParsers(t *testing.T) {
 	}
 }
 
-func TestPrometheusParserAndDelta(t *testing.T) {
+func TestPrometheusParserRejectsNaNInfAndTracksDeltas(t *testing.T) {
+	if _, ok := parsePromLine("some_metric NaN"); ok {
+		t.Fatalf("expected NaN rejected")
+	}
+	if _, ok := parsePromLine("some_metric +Inf"); ok {
+		t.Fatalf("expected +Inf rejected")
+	}
+	if _, ok := parsePromLine(`some_metric{k="v"} -Inf`); ok {
+		t.Fatalf("expected -Inf rejected")
+	}
+
 	beforeText := `
-# HELP process_cpu_seconds_total Total CPU time.
 process_cpu_seconds_total 12.5
 process_resident_memory_bytes 268435456
-jellyscale_transcode_cores 4.0
-jellyscale_transcode_cores_busy 0.0
-jellyscale_transcode_memory_busy_bytes 0
 jellyscale_transcode_store_bytes 104857600
 jellyscale_transcode_queue_depth 0
 jellyscale_transcode_jobs_running{kind="reencode"} 0
@@ -196,12 +257,19 @@ jellyscale_segment_stalls_total{kind="reencode"} 1
 jellyscale_play_refusals_total{reason="machines-busy",cause="workers_busy"} 2
 jellyscale_segment_requests_refused_total{reason="busy"} 0
 jellyscale_worker_gpu_decode_profile{profile="hevc10"} 1
-jellyscale_worker_gpu_decode_profile{profile="h264"} 1
-jellyscale_transcode_jobs_hardware_total{kind="reencode",decode="vaapi",encode="vaapi"} 3
+jellyscale_transcode_jobs_hardware_total{kind="reencode",decode="vaapi",encode="vaapi"} 0
+jellyscale_transcode_jobs_hardware_total{kind="reencode",decode="cpu",encode="cpu"} 1
+jellyscale_subtitle_delivery_total{kind="webvtt",readiness="cold"} 2
 `
-	duringText := strings.ReplaceAll(beforeText, `jellyscale_transcode_jobs_running{kind="reencode"} 0`, `jellyscale_transcode_jobs_running{kind="reencode"} 2`)
-	duringText = strings.ReplaceAll(duringText, `jellyscale_transcode_queue_depth 0`, `jellyscale_transcode_queue_depth 1`)
-	duringText = strings.ReplaceAll(duringText, `process_resident_memory_bytes 268435456`, `process_resident_memory_bytes 536870912`)
+	b := &resourceSnapshot{Endpoints: []endpointMetrics{summarizeEndpointMetrics("endpoint-1", parsePrometheusText(beforeText))}}
+	// Decode-only profile with encode counter 0 must NOT qualify as GPU encode.
+	if gpuOK, profiles := hasQualifiedGPU(b, false); gpuOK || len(profiles) != 1 || profiles[0] != "hevc10" {
+		t.Fatalf("decode-only profile must not qualify GPU encode: ok=%v profiles=%v", gpuOK, profiles)
+	}
+	// Explicit operator declaration qualifies encode while still reporting decode profile.
+	if gpuOK, _ := hasQualifiedGPU(b, true); !gpuOK {
+		t.Fatalf("expected operator-declared GPU encode capability to qualify")
+	}
 
 	afterText := `
 process_cpu_seconds_total 19.0
@@ -211,47 +279,37 @@ jellyscale_transcode_jobs_running{kind="reencode"} 0
 jellyscale_segment_stalls_total{kind="reencode"} 3
 jellyscale_play_refusals_total{reason="machines-busy",cause="workers_busy"} 3
 jellyscale_segment_requests_refused_total{reason="busy"} 1
-jellyscale_worker_gpu_decode_profile{profile="hevc10"} 1
-jellyscale_transcode_jobs_hardware_total{kind="reencode",decode="vaapi",encode="vaapi"} 5
+jellyscale_transcode_jobs_hardware_total{kind="reencode",decode="vaapi",encode="vaapi"} 2
+jellyscale_transcode_jobs_hardware_total{kind="reencode",decode="cpu",encode="cpu"} 3
+jellyscale_subtitle_delivery_total{kind="webvtt",readiness="cold"} 3
+jellyscale_worker_draining 1
 `
-	b := &resourceSnapshot{Endpoints: []endpointMetrics{summarizeEndpointMetrics("endpoint-1", parsePrometheusText(beforeText))}}
-	d := &resourceSnapshot{Endpoints: []endpointMetrics{summarizeEndpointMetrics("endpoint-1", parsePrometheusText(duringText))}}
 	a := &resourceSnapshot{Endpoints: []endpointMetrics{summarizeEndpointMetrics("endpoint-1", parsePrometheusText(afterText))}}
-
-	gpuOK, profiles := hasQualifiedGPU(b)
-	if !gpuOK || len(profiles) != 2 || profiles[0] != "h264" || profiles[1] != "hevc10" {
-		t.Fatalf("hasQualifiedGPU = %v %v, want true [h264 hevc10]", gpuOK, profiles)
+	delta := computeResourceDelta(b, nil, a)
+	if delta.CPUSecondsDelta != 6.5 || delta.VAAPIEncodeDelta != 2 || delta.CPUEncodeDelta != 2 {
+		t.Fatalf("unexpected deltas: cpu=%v vaapi=%d cpuEnc=%d", delta.CPUSecondsDelta, delta.VAAPIEncodeDelta, delta.CPUEncodeDelta)
 	}
-	delta := computeResourceDelta(b, d, a)
-	if delta.CPUSecondsDelta != 6.5 {
-		t.Errorf("CPUSecondsDelta = %v, want 6.5", delta.CPUSecondsDelta)
-	}
-	if delta.MemoryPeakBytes != 536870912 {
-		t.Errorf("MemoryPeakBytes = %d, want 536870912", delta.MemoryPeakBytes)
-	}
-	if delta.ActiveJobsDuring != 2 || delta.QueueDepthPeak != 1 {
-		t.Errorf("active/queue = %d/%d, want 2/1", delta.ActiveJobsDuring, delta.QueueDepthPeak)
-	}
-	if delta.SegmentStallsDelta != 2 || delta.RefusalsDelta != 2 {
-		t.Errorf("stalls/refusals delta = %d/%d, want 2/2", delta.SegmentStallsDelta, delta.RefusalsDelta)
-	}
-	if delta.StoreBytesAfter != 115343360 || delta.VAAPIEncodeDelta != 2 {
-		t.Errorf("store/vaapi = %d/%d, want 115343360/2", delta.StoreBytesAfter, delta.VAAPIEncodeDelta)
+	if delta.SubtitleColdDelta != 1 || !delta.DrainingObserved {
+		t.Fatalf("expected subtitleColdDelta=1 and drainingObserved=true, got %+v", delta)
 	}
 }
 
 func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
-	var mu sync.Mutex
-	var gpuMetricsOn atomic.Bool
+	var gpuEncodeMode atomic.Bool
+	var cpuEncCount atomic.Int64
 	var vaapiEncCount atomic.Int64
 	var subPollCount atomic.Int32
 	var segFailOnce atomic.Bool
 	var pbCounter atomic.Int64
 	var failPBID atomic.Value
 	failPBID.Store("")
+	var activeReencodeBefore atomic.Int64
 
-	var serverURL string
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"service":"jellyscale","versions":["v1"]}`))
+	})
 	mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(servedContract))
@@ -285,6 +343,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 			TitleID         string         `json:"titleId"`
 			VersionID       string         `json:"versionId"`
 			StartMs         int64          `json:"startMs"`
+			AudioTrackID    string         `json:"audioTrackId"`
 			SubtitleTrackID string         `json:"subtitleTrackId"`
 			Device          map[string]any `json:"device"`
 		}
@@ -312,7 +371,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 			resp = map[string]any{
 				"id": id, "titleId": req.TitleID, "versionId": req.VersionID,
 				"delivery": "hls", "link": "/api/stream/v1/playbacks/" + id + "/main.m3u8",
-				"lengthMs": 120000, "streamStartMs": req.StartMs, "reportEveryMs": 5000,
+				"lengthMs": 120000, "streamStartMs": req.StartMs, "startMs": req.StartMs, "reportEveryMs": 5000,
 				"renditionId": "original",
 				"how": map[string]any{
 					"as":      "converted",
@@ -341,7 +400,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 			resp = map[string]any{
 				"id": id, "titleId": req.TitleID, "versionId": req.VersionID,
 				"delivery": "hls", "link": "/api/stream/v1/playbacks/" + id + "/sep-main.m3u8",
-				"lengthMs": 120000, "streamStartMs": req.StartMs, "reportEveryMs": 5000,
+				"lengthMs": 120000, "streamStartMs": req.StartMs, "startMs": req.StartMs, "reportEveryMs": 5000,
 				"renditionId": "prepared-1080p",
 				"how": map[string]any{
 					"as":      "converted",
@@ -358,7 +417,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 			resp = map[string]any{
 				"id": id, "titleId": req.TitleID, "versionId": req.VersionID,
 				"delivery": "hls", "link": "/api/stream/v1/playbacks/" + id + "/main.m3u8",
-				"lengthMs": 120000, "streamStartMs": req.StartMs, "reportEveryMs": 5000,
+				"lengthMs": 120000, "streamStartMs": req.StartMs, "startMs": req.StartMs, "reportEveryMs": 5000,
 				"renditionId": "original",
 				"how": map[string]any{
 					"as":      "converted",
@@ -371,7 +430,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 			resp = map[string]any{
 				"id": id, "titleId": req.TitleID, "versionId": req.VersionID,
 				"delivery": "hls", "link": "/api/stream/v1/playbacks/" + id + "/main.m3u8",
-				"lengthMs": 120000, "streamStartMs": req.StartMs, "reportEveryMs": 5000,
+				"lengthMs": 120000, "streamStartMs": req.StartMs, "startMs": req.StartMs, "reportEveryMs": 5000,
 				"renditionId": "original",
 				"how": map[string]any{
 					"as":      "converted",
@@ -381,13 +440,15 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 				},
 			}
 		default:
-			if gpuMetricsOn.Load() {
+			if gpuEncodeMode.Load() {
 				vaapiEncCount.Add(1)
+			} else {
+				cpuEncCount.Add(1)
 			}
 			resp = map[string]any{
 				"id": id, "titleId": req.TitleID, "versionId": req.VersionID,
 				"delivery": "hls", "link": "/api/stream/v1/playbacks/" + id + "/main.m3u8",
-				"lengthMs": 120000, "streamStartMs": req.StartMs, "reportEveryMs": 5000,
+				"lengthMs": 120000, "streamStartMs": req.StartMs, "startMs": req.StartMs, "reportEveryMs": 5000,
 				"renditionId": "re-encoded-1920x1080",
 				"how": map[string]any{
 					"as":      "converted",
@@ -418,9 +479,28 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 		p := r.URL.Path
 		switch {
 		case strings.HasSuffix(p, "/movie.mp4"):
+			// 480 MiB over 120s = 4 MiB/s (32 Mbps 4K remux), so 1 MiB chunks = 0.25s each.
+			const totalSize int64 = 480 * 1024 * 1024
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", totalSize))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			var start, end int64
+			if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+				fmt.Sscanf(strings.TrimPrefix(rng, "bytes="), "%d-%d", &start, &end)
+			}
+			chunkLen := int64(1 << 20)
+			if end >= start && end-start+1 < chunkLen {
+				chunkLen = end - start + 1
+			}
+			if start+chunkLen > totalSize {
+				chunkLen = totalSize - start
+			}
 			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+chunkLen-1, totalSize))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(make([]byte, 64*1024))
+			_, _ = w.Write(make([]byte, chunkLen))
 		case strings.HasSuffix(p, "/sep-main.m3u8"):
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",STABLE-RENDITION-ID=\"trk.0.eac3\",DEFAULT=YES,URI=\"a0/index.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Spanish\",STABLE-RENDITION-ID=\"trk.1.aac\",DEFAULT=NO,URI=\"a1/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv/index.m3u8\n"))
@@ -429,7 +509,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv/index.m3u8\n"))
 		case strings.HasSuffix(p, "/index.m3u8"):
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\nseg0.mp4\n#EXTINF:2.0,\nseg1.mp4\n#EXT-X-ENDLIST\n"))
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:0.2,\nseg0.mp4\n#EXTINF:0.2,\nseg1.mp4\n#EXTINF:0.2,\nseg2.mp4\n#EXTINF:0.2,\nseg3.mp4\n#EXTINF:0.2,\nseg4.mp4\n#EXTINF:0.2,\nseg5.mp4\n#EXT-X-ENDLIST\n"))
 		case strings.HasSuffix(p, "/init.mp4"):
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write([]byte("init-bytes"))
@@ -456,23 +536,21 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
 		var b strings.Builder
 		fmt.Fprintf(&b, "process_cpu_seconds_total 4.5\n")
 		fmt.Fprintf(&b, "process_resident_memory_bytes 104857600\n")
-		fmt.Fprintf(&b, "jellyscale_transcode_jobs_running{kind=\"reencode\"} 1\n")
+		fmt.Fprintf(&b, "jellyscale_transcode_jobs_running{kind=\"reencode\"} %d\n", activeReencodeBefore.Load())
 		fmt.Fprintf(&b, "jellyscale_transcode_store_bytes 2097152\n")
-		if gpuMetricsOn.Load() {
+		fmt.Fprintf(&b, "jellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"cpu\",encode=\"cpu\"} %d\n", cpuEncCount.Load())
+		fmt.Fprintf(&b, "jellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"vaapi\",encode=\"vaapi\"} %d\n", vaapiEncCount.Load())
+		if gpuEncodeMode.Load() {
 			fmt.Fprintf(&b, "jellyscale_worker_gpu_decode_profile{profile=\"hevc10\"} 1\n")
-			fmt.Fprintf(&b, "jellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"vaapi\",encode=\"vaapi\"} %d\n", vaapiEncCount.Load())
 		}
 		_, _ = w.Write([]byte(b.String()))
 	})
 
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	serverURL = srv.URL
 
 	outDir := t.TempDir()
 	tokPath := filepath.Join(outDir, "tv.token")
@@ -480,23 +558,27 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pass 1: run full suite without GPU metrics or kill command.
+	// Pass 1: full suite without GPU encode capability or kill command.
 	// Expect gpu-transcode=not-available, worker-loss=skipped, remaining 8=pass.
 	opt1 := benchmarkOptions{
-		Target:          serverURL,
-		TokenFile:       tokPath,
-		Out:             filepath.Join(outDir, "no-gpu"),
-		SustainDuration: 500 * time.Millisecond,
-		SeekCount:       3,
-		Concurrency:     3,
-		ConcurrentMode:  "mixed",
-		SubtitleTimeout: 5 * time.Second,
-		MetricsURLs:     []string{serverURL + "/metrics"},
+		Target:             srv.URL,
+		TokenFile:          tokPath,
+		Out:                filepath.Join(outDir, "no-gpu"),
+		SustainDuration:    400 * time.Millisecond,
+		MinSustainDuration: 100 * time.Millisecond,
+		MinSegments:        2,
+		MinDeliveryRatio:   0.5,
+		BufferSeconds:      0.5,
+		SeekCount:          2,
+		SeekModes:          []string{"direct-play", "remux", "cpu-transcode", "prepared"},
+		Concurrency:        3,
+		ConcurrentMode:     "mixed",
+		SubtitleTimeout:    5 * time.Second,
+		MetricsURLs:        []string{srv.URL + "/metrics"},
 	}
 	if err := runBenchmark(context.Background(), opt1); err != nil {
 		t.Fatalf("runBenchmark (no gpu) failed: %v", err)
 	}
-
 	var rep1 benchmarkReport
 	raw1, err := os.ReadFile(filepath.Join(opt1.Out, "benchmark.json"))
 	if err != nil {
@@ -511,15 +593,6 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 	if strings.Contains(string(raw1), "Meridian") {
 		t.Errorf("benchmark.json leaked raw title name")
 	}
-	mdBytes, err := os.ReadFile(filepath.Join(opt1.Out, "benchmark.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	md := string(mdBytes)
-	if !strings.Contains(md, "not-available") || !strings.Contains(md, "skipped") || strings.Contains(md, "Meridian") {
-		t.Errorf("unexpected benchmark.md contents:\n%s", md)
-	}
-
 	byName := map[string]benchmarkScenarioResult{}
 	for _, s := range rep1.Scenarios {
 		byName[s.Name] = s
@@ -530,31 +603,52 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 	if byName["worker-loss"].Status != benchSkipped {
 		t.Errorf("worker-loss status = %s, want skipped", byName["worker-loss"].Status)
 	}
-	if byName["cold-subtitle"].Subtitle == nil || byName["cold-subtitle"].Subtitle.CacheState != "cold" || byName["cold-subtitle"].Subtitle.SubtitlePreparing != 1 || byName["cold-subtitle"].Subtitle.CueCount != 2 {
+	if byName["cold-subtitle"].Subtitle == nil || byName["cold-subtitle"].Subtitle.CacheState != "cold" || byName["cold-subtitle"].Subtitle.CueCount != 2 {
 		t.Errorf("unexpected cold-subtitle metrics: %+v", byName["cold-subtitle"].Subtitle)
 	}
-	if byName["prepared"].Prepared == nil || !byName["prepared"].Prepared.SwitchVerified || byName["prepared"].Prepared.DeliveryAudioTrackID != "trk.1" {
+	if byName["prepared"].Prepared == nil || !byName["prepared"].Prepared.SwitchVerified || !byName["prepared"].Prepared.VideoContinued || !byName["prepared"].Prepared.NoNewVideoEncode {
 		t.Errorf("unexpected prepared metrics: %+v", byName["prepared"].Prepared)
 	}
 
-	// Pass 2: enable GPU metrics + kill command + transient segment 503 on worker-loss playback.
-	// In pass 2, cpu-transcode and gpu-transcode run first, so worker-loss is pbCounter+3.
-	gpuMetricsOn.Store(true)
-	segFailOnce.Store(true)
-	failPBID.Store(fmt.Sprintf("pb-%d", pbCounter.Load()+3))
+	// Pass 2: clean CPU baseline, then GPU transcode with --gpu-encode-capable, then worker-loss with disruption + continuation past pre-kill buffer.
 	killMarker := filepath.Join(outDir, "killed.txt")
+	opt2CPU := benchmarkOptions{
+		Target:             srv.URL,
+		TokenFile:          tokPath,
+		Out:                filepath.Join(outDir, "cpu-only"),
+		Scenarios:          []string{"cpu-transcode"},
+		SustainDuration:    300 * time.Millisecond,
+		MinSustainDuration: 50 * time.Millisecond,
+		MinSegments:        2,
+		MinDeliveryRatio:   0.5,
+		BufferSeconds:      0.5,
+		MetricsURLs:        []string{srv.URL + "/metrics"},
+	}
+	if err := runBenchmark(context.Background(), opt2CPU); err != nil {
+		t.Fatalf("clean cpu-transcode failed: %v", err)
+	}
+
+	gpuEncodeMode.Store(true)
+	segFailOnce.Store(true)
+	failPBID.Store(fmt.Sprintf("pb-%d", pbCounter.Load()+2))
 	opt2 := benchmarkOptions{
-		Target:          serverURL,
-		TokenFile:       tokPath,
-		Out:             filepath.Join(outDir, "with-gpu"),
-		Scenarios:       []string{"cpu-transcode", "gpu-transcode", "worker-loss"},
-		SustainDuration: 500 * time.Millisecond,
-		WorkerLossWait:  3 * time.Second,
-		KillCommand:     fmt.Sprintf("printf '%%s' \"$PILOT_PLAYBACK\" > %s", killMarker),
-		MetricsURLs:     []string{serverURL + "/metrics"},
+		Target:             srv.URL,
+		TokenFile:          tokPath,
+		Out:                filepath.Join(outDir, "with-gpu"),
+		Scenarios:          []string{"gpu-transcode", "worker-loss"},
+		GPUEncodeCapable:   true,
+		SustainDuration:    300 * time.Millisecond,
+		MinSustainDuration: 50 * time.Millisecond,
+		MinSegments:        2,
+		MinDeliveryRatio:   0.5,
+		BufferSeconds:      0.5,
+		WorkerLossWait:     3 * time.Second,
+		MaxRecoveryMs:      5000,
+		KillCommand:        fmt.Sprintf("printf '%%s' \"$PILOT_PLAYBACK\" > %s", killMarker),
+		MetricsURLs:        []string{srv.URL + "/metrics"},
 	}
 	if err := runBenchmark(context.Background(), opt2); err != nil {
-		t.Fatalf("runBenchmark (with gpu + kill) failed: %v", err)
+		t.Fatalf("runBenchmark (with gpu + worker-loss) failed: %v", err)
 	}
 	var rep2 benchmarkReport
 	raw2, err := os.ReadFile(filepath.Join(opt2.Out, "benchmark.json"))
@@ -564,18 +658,164 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 	if err := json.Unmarshal(raw2, &rep2); err != nil {
 		t.Fatal(err)
 	}
-	if rep2.Summary.Passed != 3 || rep2.Summary.Failed != 0 {
+	if rep2.Summary.Passed != 2 || rep2.Summary.Failed != 0 {
 		t.Fatalf("unexpected pass 2 summary: %+v", rep2.Summary)
 	}
-	if rep2.Scenarios[1].Comparison == nil || rep2.Scenarios[1].Comparison.GPUHardwareDelta <= 0 {
-		t.Errorf("expected gpu-transcode CPU/GPU comparison with vaapi delta, got %+v", rep2.Scenarios[1].Comparison)
+	rec := rep2.Scenarios[1].Recovery
+	if !rec.Survived || !rec.DisruptionObserved || !rec.BeyondPreKillBuffer || rec.RetriedRequests < 1 {
+		t.Fatalf("expected verified worker-loss recovery, got %+v", rec)
 	}
-	if !rep2.Scenarios[2].Recovery.Survived || rep2.Scenarios[2].Recovery.RetriedRequests < 1 {
-		t.Errorf("expected worker-loss recovery with retry, got %+v", rep2.Scenarios[2].Recovery)
+}
+
+func TestNegativeScenariosNeverFalsePass(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("cpu-contaminated")
+	var vaapiEnc atomic.Int64
+	var cpuEnc atomic.Int64
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"versions":["v1"]}`))
+	})
+	mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(servedContract))
+	})
+	mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"u1"}`))
+	})
+	mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Caldera"}],"next":null}`))
+	})
+	mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":120000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"aac","channels":2,"default":true},{"id":"trk.2","kind":"subtitle","codec":"subrip","text":true},{"id":"trk.3","kind":"subtitle","codec":"subrip","text":true}]}]}`))
+	})
+	mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, _ *http.Request) {
+		m := mode.Load().(string)
+		switch m {
+		case "cpu-contaminated":
+			vaapiEnc.Add(1) // Contaminate CPU baseline with GPU encode!
+		case "prepared-reencode":
+			cpuEnc.Add(1) // Contaminate prepared reuse with new CPU encode!
+		case "gpu-cpu-fallback":
+			cpuEnc.Add(1) // GPU silently fell back to CPU encode!
+		}
+		if m == "sub-substitute" {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"how":{"as":"converted","picture":{"sent":"as-it-is"},"sound":{"sent":"as-it-is"}},"subtitles":[{"trackId":"trk.3","delivery":"webvtt","link":"/s/other.vtt"}]}`))
+			return
+		}
+		startMs := 0
+		if m == "wrong-seek" {
+			startMs = 99999 // Wildly off from requested target!
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"id":"pb-1","titleId":"t-1","versionId":"v-1","delivery":"hls","link":"/s/main.m3u8","lengthMs":120000,"streamStartMs":%d,"startMs":%d,"how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1280,"height":720,"shown":"sdr"},"sound":{"sent":"converted","codec":"aac","channels":2}}}`, startMs, startMs)
+	})
+	mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/s/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		m := mode.Load().(string)
+		switch m {
+		case "one-seg", "worker-no-disrupt-short":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.mp4\n#EXT-X-ENDLIST\n"))
+		default:
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.mp4\n#EXTINF:2.0,\nseg1.mp4\n#EXTINF:2.0,\nseg2.mp4\n#EXT-X-ENDLIST\n"))
+		}
+	})
+	mux.HandleFunc("/s/seg1.mp4", func(w http.ResponseWriter, _ *http.Request) {
+		if mode.Load().(string) == "seg-perm-503" {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"reason":"unavailable","action":"retry"}`))
+			return
+		}
+		_, _ = w.Write([]byte("seg1"))
+	})
+	mux.HandleFunc("/s/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("seg"))
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, "jellyscale_transcode_jobs_running{kind=\"reencode\"} 0\n")
+		fmt.Fprintf(w, "jellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"cpu\",encode=\"cpu\"} %d\n", cpuEnc.Load())
+		fmt.Fprintf(w, "jellyscale_transcode_jobs_hardware_total{kind=\"reencode\",decode=\"vaapi\",encode=\"vaapi\"} %d\n", vaapiEnc.Load())
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "tv.token")
+	if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	killedData, err := os.ReadFile(killMarker)
-	if err != nil || len(killedData) == 0 {
-		t.Errorf("expected kill command marker file written, err=%v data=%q", err, killedData)
+
+	cases := []struct {
+		name     string
+		mode     string
+		scenario string
+		mutate   func(*benchmarkOptions)
+		wantErr  bool
+		wantStat string
+	}{
+		{"gpu-contaminates-cpu-baseline", "cpu-contaminated", "cpu-transcode", nil, true, benchFail},
+		{"cached-rendition-during-cpu", "cached-cpu", "cpu-transcode", nil, true, benchFail},
+		{"gpu-fallback-to-cpu", "gpu-cpu-fallback", "gpu-transcode", func(o *benchmarkOptions) { o.GPUEncodeCapable = true }, true, benchFail},
+		{"prepared-triggers-reencode", "prepared-reencode", "prepared", nil, true, benchFail},
+		{"one-segment-not-sustained", "one-seg", "cpu-transcode", func(o *benchmarkOptions) { o.MinSegments = 2 }, true, benchFail},
+		{"worker-loss-no-disruption", "worker-no-disrupt-short", "worker-loss", func(o *benchmarkOptions) { o.KillCommand = "true"; o.WorkerLossWait = 500 * time.Millisecond }, true, benchFail},
+		{"worker-loss-perm-503-never-skips", "seg-perm-503", "worker-loss", func(o *benchmarkOptions) {
+			o.KillCommand = "true"
+			o.MaxRetries = 2
+			o.RetryBudget = 2 * time.Second
+			o.WorkerLossWait = 500 * time.Millisecond
+		}, true, benchFail},
+		{"subtitle-no-silent-substitution", "sub-substitute", "cold-subtitle", func(o *benchmarkOptions) { o.ColdSubtitleTrack = "trk.2" }, true, benchFail},
+		{"wrong-seek-landing", "wrong-seek", "seek", func(o *benchmarkOptions) {
+			o.SeekModes = []string{"remux"}
+			o.SeekCount = 1
+			o.MaxSeekErrorMs = 1000
+		}, true, benchFail},
+		{"audio-convert-only-stereo-aac", "cached-cpu", "audio-convert", nil, false, benchNotAvailable},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mode.Store(tc.mode)
+			out := filepath.Join(dir, tc.name)
+			opt := benchmarkOptions{
+				Target:             srv.URL,
+				TokenFile:          tok,
+				Out:                out,
+				Scenarios:          []string{tc.scenario},
+				SustainDuration:    150 * time.Millisecond,
+				MinSustainDuration: 50 * time.Millisecond,
+				MinSegments:        2,
+				MinDeliveryRatio:   0.1,
+				MetricsURLs:        []string{srv.URL + "/metrics"},
+			}
+			if tc.mutate != nil {
+				tc.mutate(&opt)
+			}
+			err := runBenchmark(context.Background(), opt)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected failure for %s, got nil", tc.name)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %s: %v", tc.name, err)
+			}
+			var rep benchmarkReport
+			raw, rErr := os.ReadFile(filepath.Join(out, "benchmark.json"))
+			if rErr != nil {
+				t.Fatal(rErr)
+			}
+			if uErr := json.Unmarshal(raw, &rep); uErr != nil {
+				t.Fatal(uErr)
+			}
+			if len(rep.Scenarios) != 1 || rep.Scenarios[0].Status != tc.wantStat {
+				t.Fatalf("status = %+v, want %s", rep.Scenarios, tc.wantStat)
+			}
+		})
 	}
 }
 
@@ -600,116 +840,54 @@ func TestEvaluateQualityWithRealFFmpeg(t *testing.T) {
 	}
 	hasVMAF, _ := detectLibVMAF(context.Background())
 	opt := benchmarkOptions{SourceDir: dir, QualitySeconds: 1}
-	qm := evaluateQuality(context.Background(), opt, hasVMAF, "Vespera", data, ".mp4", 0)
+	qm := evaluateQuality(context.Background(), opt, hasVMAF, "Vespera", "sdr", data, ".mp4", 0)
 	if qm.Probe == nil || qm.Probe.Codec != "h264" || qm.Probe.Width != 160 || qm.Probe.Height != 90 {
 		t.Fatalf("unexpected probe: %+v", qm.Probe)
 	}
-	if !qm.Measured || qm.SSIM < 0.99 || qm.PSNR < 40 {
-		t.Fatalf("expected identical clip high SSIM/PSNR, got %+v (note=%s)", qm, qm.Note)
+	if qm.HDRCheck == nil || !qm.HDRCheck.Passed {
+		t.Fatalf("expected SDR check pass, got %+v", qm.HDRCheck)
+	}
+	if !qm.Measured || qm.FramesCompared < 8 || qm.SSIM < 0.99 || qm.PSNR < 40 {
+		t.Fatalf("expected identical clip high SSIM/PSNR with >=8 frames, got %+v (note=%s)", qm, qm.Note)
 	}
 }
 
-func TestSubtitlePollingWarmAndBitmapAndDirectPlayFailure(t *testing.T) {
-	var bitmapManifestCalls, bitmapPackCalls atomic.Int32
+func TestBitmapSubtitlePackRequiredAndWarmCache(t *testing.T) {
+	var failPack atomic.Bool
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/contract", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(servedContract))
-	})
-	mux.HandleFunc("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"user-1"}`))
-	})
-	mux.HandleFunc("/api/v1/films", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"films":[{"id":"t-1","name":"Caldera"}],"next":null}`))
-	})
-	mux.HandleFunc("/api/v1/titles/t-1", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"versions":[{"id":"v-1","state":"ready","lengthMs":60000,"picture":{"codec":"h264","width":1920,"height":1080,"hdr":"sdr"},"tracks":[{"id":"trk.0","kind":"audio","codec":"aac","channels":2,"default":true}]}]}`))
-	})
-	mux.HandleFunc("/api/v1/playbacks", func(w http.ResponseWriter, _ *http.Request) {
-		// Deliberately return HLS when direct-play expects file/as-it-is.
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{
-			"id":"pb-bad","titleId":"t-1","versionId":"v-1","delivery":"hls",
-			"link":"/api/stream/v1/playbacks/pb-bad/main.m3u8","lengthMs":60000,"reportEveryMs":5000,
-			"how":{"as":"converted","picture":{"sent":"re-encoded","codec":"h264","width":1280,"height":720},"sound":{"sent":"as-it-is","codec":"aac","channels":2},"why":["fewer-lines"]}
-		}`))
-	})
-	mux.HandleFunc("/api/v1/playbacks/", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("/api/stream/v1/playbacks/pb-bad/main.m3u8", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.mp4\n#EXT-X-ENDLIST\n"))
-	})
-	mux.HandleFunc("/api/stream/v1/playbacks/pb-bad/seg0.mp4", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("bytes"))
-	})
 	mux.HandleFunc("/sub/warm.vtt", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("WEBVTT\n\n00:00.000 --> 00:01.000\nReady.\n"))
 	})
 	mux.HandleFunc("/sub/bitmap/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
-		bitmapManifestCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"windowCount":1,"cues":[{"startMs":1000}]}`))
 	})
 	mux.HandleFunc("/sub/bitmap/windows/0.pack", func(w http.ResponseWriter, _ *http.Request) {
-		if bitmapPackCalls.Add(1) == 1 {
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"reason":"subtitle-preparing","action":"retry"}`))
+		if failPack.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		_, _ = w.Write([]byte("png-pack-bytes"))
 	})
-
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	runner := &benchmarkRunner{
-		opt:        benchmarkOptions{Target: srv.URL, RequestTimeout: 5 * time.Second},
+		opt:        benchmarkOptions{Target: srv.URL, RequestTimeout: 5 * time.Second, MaxRetries: 2, RetryBudget: 2 * time.Second},
 		httpClient: srv.Client(),
 	}
 	sc := newStatusCounter()
 	warm, err := runner.pollSubtitle(context.Background(), "trk.2", "webvtt", "/sub/warm.vtt", 5*time.Second, sc)
-	if err != nil || warm.CacheState != "warm-cache" || warm.Retries != 0 || warm.CueCount != 1 {
+	if err != nil || warm.CacheState != "served-immediately" || warm.CueCount != 1 {
 		t.Fatalf("unexpected warm subtitle result: %+v err=%v", warm, err)
 	}
-	bm, err := runner.pollSubtitle(context.Background(), "trk.3", "bitmap-cues", "/sub/bitmap/manifest.json", 5*time.Second, sc)
-	if err != nil || !bm.FirstPackFetched || bm.FirstPackPreparing != 1 || bm.WindowCount != 1 || bm.CueCount != 1 {
-		t.Fatalf("unexpected bitmap subtitle result: %+v err=%v", bm, err)
+	failPack.Store(true)
+	if bm, err := runner.pollSubtitle(context.Background(), "trk.3", "bitmap-cues", "/sub/bitmap/manifest.json", 5*time.Second, sc); err == nil || bm.CacheState != "failed" {
+		t.Fatalf("expected failed bitmap subtitle when windows/0.pack fails, got %+v err=%v", bm, err)
 	}
-	if bitmapManifestCalls.Load() != 1 || bitmapPackCalls.Load() != 2 {
-		t.Fatalf("unexpected bitmap calls: manifest=%d pack=%d", bitmapManifestCalls.Load(), bitmapPackCalls.Load())
-	}
-
-	outDir := t.TempDir()
-	tok := filepath.Join(outDir, "tv.token")
-	if err := os.WriteFile(tok, []byte("mock-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err = runBenchmark(context.Background(), benchmarkOptions{
-		Target:          srv.URL,
-		TokenFile:       tok,
-		Out:             filepath.Join(outDir, "fail-direct"),
-		Scenarios:       []string{"direct-play"},
-		SustainDuration: 200 * time.Millisecond,
-	})
-	if err == nil {
-		t.Fatalf("expected direct-play assertion failure when server serves hls instead of file")
-	}
-	var rep benchmarkReport
-	raw, readErr := os.ReadFile(filepath.Join(outDir, "fail-direct", "benchmark.json"))
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if unErr := json.Unmarshal(raw, &rep); unErr != nil {
-		t.Fatal(unErr)
-	}
-	if rep.Summary.Failed != 1 || rep.Scenarios[0].Status != benchFail {
-		t.Fatalf("expected failed direct-play in report, got %+v", rep.Summary)
+	failPack.Store(false)
+	bmOK, err := runner.pollSubtitle(context.Background(), "trk.3", "bitmap-cues", "/sub/bitmap/manifest.json", 5*time.Second, sc)
+	if err != nil || !bmOK.FirstPackFetched || bmOK.FirstPackBytes == 0 {
+		t.Fatalf("expected bitmap pack success, got %+v err=%v", bmOK, err)
 	}
 }
