@@ -21,7 +21,9 @@ func TestSelectedSubtitlePendingDoesNotWarnOrCountRefusals(t *testing.T) {
 	for name, data := range subtitleFilesBeside("Quiet Harbor (2004)") {
 		films[name] = data
 	}
-	deploy := started(t, films, withOptions(rigOptions{
+	deploy := started(t, films, func(deploy *rig) {
+		deploy.lines = append(deploy.lines, "location.films.prepareSubtitles = off")
+	}, withOptions(rigOptions{
 		segmentHold: 150 * time.Millisecond,
 		countWindow: 50 * time.Millisecond,
 	}))

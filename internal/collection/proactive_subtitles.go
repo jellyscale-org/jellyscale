@@ -452,5 +452,7 @@ func insertProactiveJobTx(ctx context.Context, tx pgx.Tx, key, kind, itemID, sou
 func notifySubtitleHint(ctx context.Context, pool interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }) {
-	_, _ = pool.Exec(ctx, "SELECT pg_notify($1, $2)", subtitleNotifyChannel, subtitleNotifyPayload)
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordBound)
+	defer cancel()
+	_, _ = pool.Exec(bounded, "SELECT pg_notify($1, $2)", subtitleNotifyChannel, subtitleNotifyPayload)
 }
