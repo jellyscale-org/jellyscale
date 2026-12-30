@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"jellyscale/internal/library"
 )
 
 // A scan lists the files beside each film from its own listing. It unchecks
@@ -40,12 +41,12 @@ type storedBeside struct {
 }
 
 // besideChange attaches one listed file to its copy, or forgets one that is no
-// longer there.
-type besideChange func(context.Context, pgx.Tx) error
+// longer there. It reports whether a proactive subtitle job was enqueued.
+type besideChange func(context.Context, pgx.Tx) (bool, error)
 
 // besideChanges compares the files listed beside each listed copy with what is
 // held of them. An unchanged one is not written.
-func (known *catalogue) besideChanges(held []storedBeside) []besideChange {
+func (known *catalogue) besideChanges(held []storedBeside, policies map[string]prepPolicy) []besideChange {
 	holding := map[string]map[string]storedBeside{}
 	for _, each := range held {
 		if holding[each.sourceID] == nil {
@@ -59,14 +60,21 @@ func (known *catalogue) besideChanges(held []storedBeside) []besideChange {
 			continue
 		}
 		before := holding[copied.ID]
+		policy := policies[copied.Location]
 		for _, listed := range copied.file.beside {
 			had, was := before[listed.File.Key]
 			delete(before, listed.File.Key)
 			if was && had.checked == listed.Token() && had.partner == listed.Partner.Key {
 				continue
 			}
-			changes = append(changes, func(ctx context.Context, tx pgx.Tx) error {
-				return attachBeside(ctx, tx, copied.ID, listed)
+			changes = append(changes, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				if err := attachBeside(ctx, tx, copied.ID, listed); err != nil {
+					return false, err
+				}
+				if library.IsTextBeside(listed.File.Key) {
+					return enqueueProactiveBesideTx(ctx, tx, copied.Location, policy, copied.ID, listed.File.Key)
+				}
+				return false, nil
 			})
 		}
 		for _, gone := range before {
@@ -74,9 +82,9 @@ func (known *catalogue) besideChanges(held []storedBeside) []besideChange {
 			if known.found.isUntouched(copied.Location, gone.key) {
 				continue
 			}
-			changes = append(changes, func(ctx context.Context, tx pgx.Tx) error {
+			changes = append(changes, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				_, err := tx.Exec(ctx, "DELETE FROM side_files WHERE media_source_id = $1::uuid AND key = $2", gone.sourceID, gone.key)
-				return err
+				return false, err
 			})
 		}
 	}
@@ -85,7 +93,7 @@ func (known *catalogue) besideChanges(held []storedBeside) []besideChange {
 
 // writeBeside brings what is held of the files beside the listed copies up to
 // date, in batches under the scan's lease, once the copies are written.
-func (known *catalogue) writeBeside(ctx context.Context, held lease) (bool, error) {
+func (known *catalogue) writeBeside(ctx context.Context, held lease, policies map[string]prepPolicy) (bool, error) {
 	rows, err := held.pool.Query(ctx, "SELECT media_source_id::text, key, partner_key, COALESCE(checked_token, '') FROM side_files")
 	if err != nil {
 		return false, err
@@ -97,18 +105,24 @@ func (known *catalogue) writeBeside(ctx context.Context, held lease) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	changes := known.besideChanges(stored)
+	changes := known.besideChanges(stored, policies)
 	for batch := range slices.Chunk(changes, batchFiles) {
+		queued := false
 		err := held.transaction(ctx, func(tx pgx.Tx) error {
 			for _, change := range batch {
-				if err := change(ctx, tx); err != nil {
+				q, err := change(ctx, tx)
+				if err != nil {
 					return err
 				}
+				queued = queued || q
 			}
 			return nil
 		})
 		if err != nil {
 			return false, err
+		}
+		if queued {
+			notifySubtitleHint(ctx, held.pool)
 		}
 	}
 	return len(changes) > 0, nil

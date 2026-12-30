@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"time"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/transcode"
@@ -19,7 +20,18 @@ func (service *Service) BitmapManifest(ctx context.Context, link Link, trackID s
 	if err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	body, err := service.Making.OpenBitmapManifestAt(ctx, link.TitleID, link.Plan.CopyID, link.Plan.Token, stream, link.PositionMs)
+	if ctx.Err() == nil {
+		outcome := "served"
+		switch {
+		case errors.Is(err, transcode.ErrNotYetRead):
+			outcome = "pending"
+		case err != nil:
+			outcome = "failed"
+		}
+		transcode.ObserveSubtitleWait("bitmap", outcome, time.Since(started))
+	}
 	return body, bitmapRefusal(ctx, err)
 }
 
@@ -41,7 +53,7 @@ func (service *Service) bitmapStream(link Link, trackID string) (int, error) {
 	if _, _, _, ok := collection.ParseTrackID(trackID); !ok {
 		return 0, TrackNotFound
 	}
-	if link.Plan.Revision < bitmapPlanRevision {
+	if !link.Plan.bitmapOffered() {
 		return 0, NotOffered
 	}
 	if !slices.Contains(link.Plan.SubtitleTracks, trackID) {
@@ -56,6 +68,19 @@ func (service *Service) bitmapStream(link Link, trackID string) (int, error) {
 		return 0, NotOffered
 	}
 	return stream, nil
+}
+
+// bitmapOffered reports whether bitmap cues were offered on this playback,
+// preserving backward compatibility for stored revision 9-11 plans while
+// preventing revision 12+ plans without bitmap-cues-png from claiming offer.
+func (plan Plan) bitmapOffered() bool {
+	if plan.BitmapOffered {
+		return true
+	}
+	if plan.Revision < bitmapPlanRevision {
+		return false
+	}
+	return plan.Revision < textSubtitleLinksPlanRevision && plan.SubtitleTracks != nil
 }
 
 // bitmapRefusal is what a link is answered when its cues could not be opened. What is not

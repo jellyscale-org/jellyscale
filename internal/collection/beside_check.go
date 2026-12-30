@@ -108,20 +108,34 @@ func (reader *Reader) checkBeside(ctx context.Context, job besideJob) {
 	case err != nil:
 		reader.finishBesideFault(record, job, cmp.Or(storeReason(err), "read-failed"))
 	default:
-		reader.commitBesideCheck(record, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
-			return attachBeside(ctx, tx, job.sourceID, seen)
-		})
+		policy := reader.prepPolicyFor(job.location)
+		queued := false
+		if reader.commitBesideCheck(record, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
+			if err := attachBeside(ctx, tx, job.sourceID, seen); err != nil {
+				return err
+			}
+			if library.IsTextBeside(job.key) {
+				var err error
+				queued, err = enqueueProactiveBesideTx(ctx, tx, job.location, policy, job.sourceID, job.key)
+				return err
+			}
+			return nil
+		}) && queued {
+			notifySubtitleHint(record, reader.Pool)
+		}
 	}
 }
 
 // commitBesideCheck records the end of a check in one transaction, if it holds
 // the lease and nothing has been seen of the file since it was claimed. record
 // gets the reason the file held. A commit the database refuses ends the check as
-// a fault of our own, which is recorded against nothing.
-func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, record func(context.Context, pgx.Tx, string) error) {
+// a fault of our own, which is recorded against nothing. It reports whether
+// record's transaction committed.
+func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, record func(context.Context, pgx.Tx, string) error) bool {
 	giveBack := ctx
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
+	recorded := false
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT id FROM media_sources WHERE id = $1::uuid FOR UPDATE", job.sourceID); err != nil {
 			return err
@@ -138,13 +152,19 @@ func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, reco
 		if err != nil {
 			return err
 		}
-		return record(ctx, tx, reason)
+		if err := record(ctx, tx, reason); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
 	})
 	if err != nil {
 		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", err)
 		// A database that refuses the record is given the same minute as a refused read.
 		reader.releaseBesideCheck(giveBack, job, readerRetry)
+		return false
 	}
+	return recorded
 }
 
 func leaveBesideToScan(ctx context.Context, tx pgx.Tx, job besideJob, reason string) error {

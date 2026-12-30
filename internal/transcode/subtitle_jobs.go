@@ -53,7 +53,23 @@ const (
 	// takes no subtitle slot either: a few burnt films must not hold up a viewer's
 	// text track.
 	imageSlots = 2
+	// proactiveSlots is how many speculative subtitle prep jobs a worker runs
+	// at once when idle.
+	proactiveSlots = 1
 )
+
+// Priority levels on subtitle_jobs. Lower numbers are claimed first;
+// viewer-requested work (0) always preempts speculative work (> 0).
+const (
+	SubtitlePriorityViewer    int16 = 0
+	SubtitlePriorityProactive int16 = 10
+	SubtitlePriorityBackfill  int16 = 20
+)
+
+// errProactiveYield cancels a running speculative subtitle preparation job
+// when a live viewer playback, transcode, or viewer subtitle extraction needs
+// resources or I/O. The job is requeued with its priority intact.
+var errProactiveYield = errors.New("proactive subtitle preparation yielded to live work")
 
 var (
 	// ErrNoSubtitleWorker means no worker is running to extract the track.
@@ -98,7 +114,7 @@ func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets sto
 	if subtitles.Unreadable(src, index) {
 		return subtitles.Track{}, fmt.Errorf("%w: ffmpeg could not extract it", ErrUnreadable)
 	}
-	job := subtitleJob{Key: key, Kind: "track", Item: itemID, Source: src.ID, Index: index}
+	job := subtitleJob{Key: key, Kind: "track", Item: itemID, Source: src.ID, Index: index, Priority: SubtitlePriorityViewer, Location: src.StoreURI}
 	if _, beside := subtitles.External(src, index); !beside && slices.Contains(subtitles.TextTracks(src), index) {
 		job.Key = subtitles.PassKey(src)
 	}
@@ -136,11 +152,15 @@ func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, 
 		return nil, ErrUnreadable
 	}
 	body, err := jobs.openStoredWebVTT(waiting, sending, source, index)
-	if !errors.Is(err, store.ErrNotFound) {
-		return body, err
+	if err == nil {
+		CountSubtitleDelivery("webvtt", "prepared")
+		return body, nil
 	}
-	job := subtitleJob{Key: subtitles.PassKey(source), Kind: "track", Item: titleID, Source: source.ID, Index: index}
-	if err := awaitSubtitleJob(waiting, jobs.Pool, jobs.Hub, job, true); err != nil {
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	job := subtitleJob{Key: subtitles.PassKey(source), Kind: "track", Item: titleID, Source: source.ID, Index: index, Priority: SubtitlePriorityViewer, Location: source.StoreURI}
+	if err := awaitSubtitleJobWithCold(waiting, jobs.Pool, jobs.Hub, job, true, "webvtt"); err != nil {
 		return nil, err
 	}
 	body, _, err = jobs.Segments.Open(sending, subtitles.WebVTTKey(source, index), 0, "")
@@ -156,14 +176,18 @@ func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, 
 // no fault of the file, and the job runs again once it is old enough (enqueueJob).
 func (jobs *Jobs) openBesideWebVTT(waiting, sending context.Context, titleID string, source media.Source, index int) (io.ReadCloser, error) {
 	body, err := jobs.openStoredWebVTT(waiting, sending, source, index)
+	if err == nil {
+		CountSubtitleDelivery("webvtt", "prepared")
+		return body, nil
+	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return body, err
+		return nil, err
 	}
 	if subtitles.Unreadable(source, index) {
 		return nil, fmt.Errorf("%w: ffmpeg could not extract it", ErrUnreadable)
 	}
-	job := subtitleJob{Key: subtitles.Key(source, index), Kind: "track", Item: titleID, Source: source.ID, Index: index}
-	if err := awaitSubtitleJob(waiting, jobs.Pool, jobs.Hub, job, true); err != nil {
+	job := subtitleJob{Key: subtitles.Key(source, index), Kind: "track", Item: titleID, Source: source.ID, Index: index, Priority: SubtitlePriorityViewer, Location: source.StoreURI}
+	if err := awaitSubtitleJobWithCold(waiting, jobs.Pool, jobs.Hub, job, true, "webvtt"); err != nil {
 		return nil, err
 	}
 	body, err = jobs.openStoredWebVTT(waiting, sending, source, index)
@@ -230,7 +254,7 @@ func FetchSup(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.St
 	if subtitles.Exists(ctx, assets, key) {
 		return key, nil
 	}
-	if err := awaitJob(ctx, pool, hub, subtitleJob{Key: key, Kind: "sup", Item: itemID, Source: src.ID, Index: index}); err != nil {
+	if err := awaitJob(ctx, pool, hub, subtitleJob{Key: key, Kind: "sup", Item: itemID, Source: src.ID, Index: index, Priority: SubtitlePriorityViewer, Location: src.StoreURI}); err != nil {
 		return "", err
 	}
 	if !subtitles.Exists(ctx, assets, key) {
@@ -247,7 +271,7 @@ func FetchFonts(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.
 	if fonts, found, err := subtitles.ReadFonts(ctx, assets, src); found || err != nil {
 		return fonts, fromStore(src.AssetStoreURI, err)
 	}
-	err := awaitJob(ctx, pool, hub, subtitleJob{Key: subtitles.FontsKey(src.ID, src.ETag), Kind: "fonts", Item: itemID, Source: src.ID})
+	err := awaitJob(ctx, pool, hub, subtitleJob{Key: subtitles.FontsKey(src.ID, src.ETag), Kind: "fonts", Item: itemID, Source: src.ID, Priority: SubtitlePriorityViewer, Location: src.StoreURI})
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +295,7 @@ func StartFonts(ctx context.Context, pool *pgxpool.Pool, assets store.Store, ite
 	if lost {
 		memory = 0
 	}
-	if err := enqueueJob(ctx, pool, subtitleJob{Key: subtitles.FontsKey(src.ID, src.ETag), Kind: "fonts", Item: itemID, Source: src.ID}, memory); err != nil {
+	if err := enqueueJob(ctx, pool, subtitleJob{Key: subtitles.FontsKey(src.ID, src.ETag), Kind: "fonts", Item: itemID, Source: src.ID, Priority: SubtitlePriorityViewer, Location: src.StoreURI}, memory); err != nil {
 		return err
 	}
 	Notify(ctx, pool, subtitleHint)
@@ -323,28 +347,70 @@ func StartImageTracks(ctx context.Context, pool *pgxpool.Pool, assets store.Stor
 			return nil
 		}
 	}
-	if err := enqueueJob(ctx, pool, subtitleJob{Key: key, Kind: "images", Item: itemID, Source: src.ID}, failureMemory); err != nil {
+	if err := enqueueJob(ctx, pool, subtitleJob{Key: key, Kind: "images", Item: itemID, Source: src.ID, Priority: SubtitlePriorityViewer, Location: src.StoreURI}, failureMemory); err != nil {
 		return err
 	}
 	Notify(ctx, pool, subtitleHint)
 	return nil
 }
 
-// enqueueJob queues job unless one is live. A finished or failed row is
-// replaced only once it is older than memory, so the object that has just been
-// put, and a failure that has just been reported, are found and not run again.
+type enqueueResult int
+
+const (
+	enqueueExisting enqueueResult = iota
+	enqueuePromoted
+	enqueueFresh
+)
+
+// enqueueJob queues job unless one is live. If a live (queued or running) job
+// exists with a lower urgency (higher numeric priority), its priority is
+// promoted via LEAST without duplicating or interrupting the job. A viewer
+// request (priority 0) immediately retries a transient failure from a
+// speculative job (priority > 0) instead of waiting failureMemory.
 func enqueueJob(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, memory time.Duration) error {
-	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (key) DO UPDATE SET state = 'queued', worker = NULL, attempts = 0, error = NULL, permanent = false, ended_at = NULL,
-			lease_expires_at = NULL, created_at = now(), skipped = '{}'
-		WHERE subtitle_jobs.state IN ('done', 'failed') AND subtitle_jobs.ended_at < now() - make_interval(secs => $6)`,
-		job.Key, job.Kind, job.Item, job.Source, job.Index, memory.Seconds())
-	return fromPool(err)
+	_, err := enqueueJobResult(ctx, pool, job, memory)
+	return err
+}
+
+// enqueueJobResult is enqueueJob reporting whether the call created/reset a job
+// (enqueueFresh), promoted an active speculative job (enqueuePromoted), or left
+// an existing job unchanged (enqueueExisting).
+func enqueueJobResult(ctx context.Context, pool *pgxpool.Pool, job subtitleJob, memory time.Duration) (enqueueResult, error) {
+	var code int
+	err := pool.QueryRow(ctx, `WITH prev AS (SELECT state, priority FROM subtitle_jobs WHERE key = $1)
+		INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (key) DO UPDATE SET
+			state = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN 'queued' ELSE subtitle_jobs.state END,
+			worker = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN NULL ELSE subtitle_jobs.worker END,
+			attempts = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN 0 ELSE subtitle_jobs.attempts END,
+			error = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN NULL ELSE subtitle_jobs.error END,
+			permanent = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN false ELSE subtitle_jobs.permanent END,
+			ended_at = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN NULL ELSE subtitle_jobs.ended_at END,
+			lease_expires_at = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN NULL ELSE subtitle_jobs.lease_expires_at END,
+			created_at = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN now() ELSE subtitle_jobs.created_at END,
+			skipped = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN '{}' ELSE subtitle_jobs.skipped END,
+			priority = CASE WHEN subtitle_jobs.state IN ('done', 'failed') THEN EXCLUDED.priority ELSE LEAST(subtitle_jobs.priority, EXCLUDED.priority) END,
+			location = COALESCE(NULLIF(EXCLUDED.location, ''), subtitle_jobs.location)
+		WHERE (subtitle_jobs.state IN ('done', 'failed') AND subtitle_jobs.ended_at < now() - make_interval(secs => $8))
+		   OR (subtitle_jobs.state = 'failed' AND NOT subtitle_jobs.permanent AND subtitle_jobs.priority > 0 AND EXCLUDED.priority = 0)
+		   OR (subtitle_jobs.state IN ('queued', 'running') AND EXCLUDED.priority < subtitle_jobs.priority)
+		RETURNING CASE
+			WHEN COALESCE((SELECT state FROM prev) IN ('queued', 'running'), false)
+			     AND COALESCE((SELECT priority FROM prev), 0) > $6
+				THEN 1
+			ELSE 2
+		END`,
+		job.Key, job.Kind, job.Item, job.Source, job.Index, job.Priority, job.Location, memory.Seconds()).Scan(&code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return enqueueExisting, nil
+	}
+	return enqueueResult(code), fromPool(err)
 }
 
 // awaitJob queues job unless one is live and waits for it to be done.
 func awaitJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob) error {
-	return awaitSubtitleJob(ctx, pool, hub, job, false)
+	return awaitSubtitleJobWithCold(ctx, pool, hub, job, false, "")
 }
 
 // awaitSubtitleJob is awaitJob with pendingOK allowing a caller whose own wait
@@ -352,11 +418,29 @@ func awaitJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob
 // extracting another viewer's subtitle job) to receive ErrNotYetRead instead
 // of context.DeadlineExceeded.
 func awaitSubtitleJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob, pendingOK bool) error {
+	return awaitSubtitleJobWithCold(ctx, pool, hub, job, pendingOK, "")
+}
+
+// awaitSubtitleJobWithCold is awaitSubtitleJob recording a single "cold"
+// delivery metric when coldKind is non-empty and enqueueJobFresh starts a new
+// extraction (avoiding double counts on repeated 503 polls of an active job).
+func awaitSubtitleJobWithCold(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob, pendingOK bool, coldKind string) error {
 	waitCtx, cancel := context.WithTimeout(ctx, subtitleWaitLimit)
 	defer cancel()
 	wake, unsubscribe := hub.Subscribe(subtitleHint)
 	defer unsubscribe()
-	enqueue := func() error { return enqueueJob(waitCtx, pool, job, failureMemory) }
+	enqueue := func() error {
+		res, err := enqueueJobResult(waitCtx, pool, job, failureMemory)
+		if err == nil && coldKind != "" {
+			switch res {
+			case enqueueFresh:
+				CountSubtitleDelivery(coldKind, "cold")
+			case enqueuePromoted:
+				CountSubtitleDelivery(coldKind, "warming")
+			}
+		}
+		return err
+	}
 	if err := enqueue(); err != nil {
 		return err
 	}
@@ -423,18 +507,36 @@ func awaitSubtitleJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job sub
 type subtitleJob struct {
 	Key, Kind, Item, Source string
 	Index                   int
+	Priority                int16
+	Location                string
+}
+
+// subtitleWatermark describes the durable completion watermark to stamp once a
+// subtitle job reaches its final state while still holding its lease.
+type subtitleWatermark struct {
+	kind      string // "text", "images", or "beside"
+	sourceID  string
+	etag      string
+	sideKey   string
+	sideToken string
+	sideIndex int
 }
 
 // RunSubtitles claims subtitle jobs until ctx ends, up to four at a time,
 // separately from the transcode slots, and waits for its extractions to end.
-// The film's image tracks are claimed here too, but on imageSlots of
-// their own.
+// The film's image tracks are claimed here too, on imageSlots of their own, and
+// speculative proactive preparation (priority > 0) runs in a separate
+// idle-yielding slot so live viewer work is never starved.
 func (w *Worker) RunSubtitles(ctx context.Context) {
 	var running sync.WaitGroup
-	running.Add(1)
+	running.Add(2)
 	go func() {
 		defer running.Done()
 		w.runJobs(ctx, "images", imageSlots)
+	}()
+	go func() {
+		defer running.Done()
+		w.runJobs(ctx, "proactive", proactiveSlots)
 	}()
 	w.runJobs(ctx, "viewer", subtitleSlots)
 	running.Wait()
@@ -446,14 +548,14 @@ func (w *Worker) RunChapterImages(ctx context.Context) {
 	w.runJobs(ctx, "chapters", chapterSlots)
 }
 
-// runJobs claims the jobs of one queue: "chapters", "images" or "viewer", the
-// kinds a viewer's request waits on.
+// runJobs claims the jobs of one queue: "chapters", "images", "proactive", or
+// "viewer" (the viewer-requested kinds a request waits on).
 func (w *Worker) runJobs(ctx context.Context, queue string, n int) {
 	w.setID()
 	slots := make(chan struct{}, n)
 	var running sync.WaitGroup
 	defer running.Wait()
-	kind := map[string]string{"viewer": "subtitles", "chapters": "chapter_images", "images": "image_tracks"}[queue]
+	kind := map[string]string{"viewer": "subtitles", "chapters": "chapter_images", "images": "image_tracks", "proactive": "proactive_subtitles"}[queue]
 	wake, unsubscribe := w.Hub.Subscribe(subtitleHint)
 	defer unsubscribe()
 	ticker := time.NewTicker(time.Second)
@@ -465,13 +567,20 @@ func (w *Worker) runJobs(ctx context.Context, queue string, n int) {
 			var job subtitleJob
 			var ok bool
 			var err error
-			if held {
-				job, ok, err = w.claimSubtitle(ctx, queue, session)
+			if held && !w.isDraining() {
+				if queue == "proactive" {
+					job, ok, err = w.claimProactiveSubtitle(ctx, session)
+				} else {
+					job, ok, err = w.claimSubtitle(ctx, queue, session)
+				}
 			}
 			if err != nil && ctx.Err() == nil {
 				w.Log.Error("claiming a subtitle job failed", "error", err)
 			}
 			if ok {
+				if queue == "viewer" || queue == "images" {
+					w.yieldProactive(errProactiveYield)
+				}
 				running.Add(1)
 				go func() {
 					defer running.Done()
@@ -525,25 +634,259 @@ func (w *Worker) subtitleContext(ctx context.Context) (jobCtx context.Context, s
 }
 
 // claimSubtitle takes a queued job, or one whose worker stopped renewing its
-// lease. A job whose lease has been lost subtitleAttempts times is failed
-// instead, since whatever it does is killing its workers. Chapter-image jobs,
-// image-track jobs and the others are claimed apart, so none waits behind another.
+// lease, ordered by priority then FIFO. A job whose lease has been lost
+// subtitleAttempts times is failed instead, since whatever it does is killing
+// its workers. Chapter-image jobs, image-track jobs and viewer jobs are
+// claimed apart and exclude speculative proactive work (priority > 0), so
+// live viewer requests always preempt speculative work.
 func (w *Worker) claimSubtitle(ctx context.Context, queue string, session string) (subtitleJob, bool, error) {
-	if _, err := w.Pool.Exec(ctx, `UPDATE subtitle_jobs SET state = 'failed', permanent = true, error = 'the worker stopped renewing its lease', ended_at = now()
-		WHERE state = 'running' AND lease_expires_at <= now() AND attempts >= $1`, subtitleAttempts); err != nil {
+	if err := w.failLostSubtitleJobs(ctx); err != nil {
 		return subtitleJob{}, false, err
 	}
 	var job subtitleJob
 	err := w.Pool.QueryRow(ctx, `UPDATE subtitle_jobs SET state = 'running', worker = $1, attempts = attempts + 1,
 			lease_expires_at = now() + make_interval(secs => $2)
 		WHERE `+registeredIn("$1", "$4::text")+` AND key = (SELECT key FROM subtitle_jobs WHERE (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+				AND priority = 0
 				AND (CASE WHEN kind IN ('chapters', 'images') THEN kind ELSE 'viewer' END) = $3
-			ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-		RETURNING key, kind, item_id, source_id, idx`, w.ID, w.lease().Seconds(), queue, session).Scan(&job.Key, &job.Kind, &job.Item, &job.Source, &job.Index)
+			ORDER BY priority, created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+		RETURNING key, kind, item_id, source_id, idx, priority, location`, w.ID, w.lease().Seconds(), queue, session).
+		Scan(&job.Key, &job.Kind, &job.Item, &job.Source, &job.Index, &job.Priority, &job.Location)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return job, false, nil
 	}
 	return job, err == nil, err
+}
+
+func (w *Worker) failLostSubtitleJobs(ctx context.Context) error {
+	_, err := w.Pool.Exec(ctx, `UPDATE subtitle_jobs SET state = 'failed', permanent = true, error = 'the worker stopped renewing its lease', ended_at = now()
+		WHERE state = 'running' AND lease_expires_at <= now() AND attempts >= $1`, subtitleAttempts)
+	return err
+}
+
+func (w *Worker) hasLiveTranscode() bool {
+	w.liveMu.Lock()
+	defer w.liveMu.Unlock()
+	for _, job := range w.live {
+		if !job.prepare {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *Worker) isNASLocation(location string) bool {
+	return location != "" && w.StorageClasses[location] == "nas"
+}
+
+func (w *Worker) nasLocations() []string {
+	names := []string{}
+	for name, class := range w.StorageClasses {
+		if class == "nas" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func isFullFileSubtitleKey(kind, key string) bool {
+	return kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
+}
+
+// claimProactiveSubtitle claims one speculative subtitle preparation job
+// (priority > 0) when this worker is idle. Blocked NAS locations (active
+// unpaused playback or an already-running full-file read on that location) are
+// filtered directly in SQL so ready local and beside-text jobs are never
+// starved behind blocked NAS work. A non-blocking pg_try_advisory_xact_lock
+// serializes NAS full-file claims per location without risking AB-BA deadlocks.
+func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (subtitleJob, bool, error) {
+	if w.isDraining() || w.hasLiveTranscode() {
+		return subtitleJob{}, false, nil
+	}
+	if err := w.failLostSubtitleJobs(ctx); err != nil {
+		return subtitleJob{}, false, err
+	}
+	nasLocs := w.nasLocations()
+	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
+	var viewerBusy, playing bool
+	if err := w.Pool.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM subtitle_jobs
+			WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
+		OR EXISTS (SELECT 1 FROM transcode_jobs
+			WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
+		$1::boolean AND EXISTS (SELECT 1 FROM playbacks
+			WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')`,
+		len(nasLocs) > 0).Scan(&viewerBusy, &playing); err != nil {
+		return subtitleJob{}, false, err
+	}
+	if viewerBusy {
+		return subtitleJob{}, false, nil
+	}
+	var job subtitleJob
+	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT j.key, j.kind, j.item_id, j.source_id, j.idx, j.priority, j.location
+			FROM subtitle_jobs j
+			WHERE (j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()))
+				AND j.priority > 0 AND j.kind <> 'chapters'
+				AND NOT (
+					COALESCE(j.location = ANY($1::text[]), false)
+					AND (j.kind IN ('images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
+					AND (
+						$2::boolean
+						OR EXISTS (
+							SELECT 1 FROM subtitle_jobs other
+							WHERE other.state = 'running' AND other.lease_expires_at > now()
+								AND other.location = j.location
+								AND (other.kind IN ('images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images')
+						)
+					)
+				)
+			ORDER BY j.priority, j.created_at
+			LIMIT 32`, nasLocs, playing)
+		if err != nil {
+			return err
+		}
+		candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (subtitleJob, error) {
+			var c subtitleJob
+			err := row.Scan(&c.Key, &c.Kind, &c.Item, &c.Source, &c.Index, &c.Priority, &c.Location)
+			return c, err
+		})
+		if err != nil {
+			return err
+		}
+		skipNAS := map[string]bool{}
+		for _, cand := range candidates {
+			nasFull := w.isNASLocation(cand.Location) && isFullFileSubtitleKey(cand.Kind, cand.Key)
+			if nasFull {
+				if skipNAS[cand.Location] {
+					continue
+				}
+				var locked bool
+				if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('proactive-subtitle:nas:' || $1, 0))`, cand.Location).Scan(&locked); err != nil {
+					return err
+				}
+				if !locked {
+					skipNAS[cand.Location] = true
+					continue
+				}
+				var busy bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subtitle_jobs other
+					WHERE other.state = 'running' AND other.lease_expires_at > now()
+						AND other.location = $1
+						AND (other.kind IN ('images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images'))`,
+					cand.Location).Scan(&busy); err != nil {
+					return err
+				}
+				if busy {
+					skipNAS[cand.Location] = true
+					continue
+				}
+			}
+			var claimed subtitleJob
+			err := tx.QueryRow(ctx, `UPDATE subtitle_jobs SET state = 'running', worker = $1, attempts = attempts + 1,
+					lease_expires_at = now() + make_interval(secs => $2)
+				WHERE `+registeredIn("$1", "$3::text")+` AND key = $4
+					AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+					AND priority > 0
+				RETURNING key, kind, item_id, source_id, idx, priority, location`,
+				w.ID, w.lease().Seconds(), session, cand.Key).
+				Scan(&claimed.Key, &claimed.Kind, &claimed.Item, &claimed.Source, &claimed.Index, &claimed.Priority, &claimed.Location)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			job = claimed
+			return nil
+		}
+		return pgx.ErrNoRows
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return subtitleJob{}, false, nil
+	}
+	return job, err == nil, err
+}
+
+func (w *Worker) registerProactiveCancel(key string, cancel context.CancelCauseFunc) {
+	w.proactiveMu.Lock()
+	if w.proactiveCancels == nil {
+		w.proactiveCancels = map[string]context.CancelCauseFunc{}
+	}
+	w.proactiveCancels[key] = cancel
+	w.proactiveMu.Unlock()
+	// Re-check after registration so a drain or live transcode that raced
+	// between claim and registration never drops the yield signal.
+	if w.isDraining() {
+		cancel(errDraining)
+	} else if w.hasLiveTranscode() {
+		w.yieldProactive(errProactiveYield)
+	}
+}
+
+func (w *Worker) shouldYieldProactiveCluster(ctx context.Context, job subtitleJob) bool {
+	if w.Pool == nil {
+		return false
+	}
+	checkNASPlayback := w.isNASLocation(job.Location) && isFullFileSubtitleKey(job.Kind, job.Key)
+	var yield bool
+	err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT priority > 0 FROM subtitle_jobs WHERE key = $1 AND worker = $2 AND state = 'running'), false)
+		AND (
+			EXISTS (SELECT 1 FROM subtitle_jobs WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
+			OR EXISTS (SELECT 1 FROM transcode_jobs WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
+			OR ($3::boolean AND EXISTS (SELECT 1 FROM playbacks WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes'))
+		)`, job.Key, w.ID, checkNASPlayback).Scan(&yield)
+	return err == nil && yield
+}
+
+func (w *Worker) unregisterProactiveCancel(key string) {
+	w.proactiveMu.Lock()
+	delete(w.proactiveCancels, key)
+	w.proactiveMu.Unlock()
+}
+
+// yieldProactive cancels running speculative subtitle jobs so drain or live
+// viewer work gets priority. For non-drain yields, a job that a viewer promoted
+// to priority 0 while running is left alone to finish for the viewer.
+func (w *Worker) yieldProactive(reason error) {
+	w.proactiveMu.Lock()
+	if len(w.proactiveCancels) == 0 {
+		w.proactiveMu.Unlock()
+		return
+	}
+	type entry struct {
+		key    string
+		cancel context.CancelCauseFunc
+	}
+	entries := make([]entry, 0, len(w.proactiveCancels))
+	for k, c := range w.proactiveCancels {
+		entries = append(entries, entry{key: k, cancel: c})
+	}
+	w.proactiveMu.Unlock()
+	for _, e := range entries {
+		if !errors.Is(reason, errDraining) && w.Pool != nil {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			var stillSpeculative bool
+			err := w.Pool.QueryRow(checkCtx, `SELECT priority > 0 FROM subtitle_jobs WHERE key = $1 AND worker = $2 AND state = 'running'`, e.key, w.ID).Scan(&stillSpeculative)
+			cancel()
+			if err == nil && !stillSpeculative {
+				continue
+			}
+		}
+		e.cancel(reason)
+	}
+}
+
+func proactiveMetricKind(job subtitleJob) string {
+	switch {
+	case job.Kind == "images" || strings.HasSuffix(job.Key, "/images"):
+		return "images"
+	case strings.HasSuffix(job.Key, "/text"):
+		return "text"
+	default:
+		return "beside"
+	}
 }
 
 // runSubtitle extracts one track, renewing the lease meanwhile, and records how
@@ -553,13 +896,50 @@ func (w *Worker) claimSubtitle(ctx context.Context, queue string, session string
 // ends with the worker's session.
 func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	log := w.Log.With("subtitle", job.Key)
+	runCtx := jobCtx
+	if job.Priority > 0 {
+		var cancelProactive context.CancelCauseFunc
+		runCtx, cancelProactive = context.WithCancelCause(jobCtx)
+		w.registerProactiveCancel(job.Key, cancelProactive)
+		defer func() {
+			w.unregisterProactiveCancel(job.Key)
+			cancelProactive(nil)
+		}()
+		// Periodically check cluster-wide live playbacks (for NAS full-file reads),
+		// live transcodes on peer workers, and queued/running viewer subtitle work.
+		watchDone := make(chan struct{})
+		defer func() {
+			cancelProactive(nil)
+			<-watchDone
+		}()
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(w.heartbeat())
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					checkCtx, cancelCheck := context.WithTimeout(runCtx, 2*time.Second)
+					shouldYield := w.shouldYieldProactiveCluster(checkCtx, job)
+					cancelCheck()
+					if shouldYield {
+						cancelProactive(errProactiveYield)
+						return
+					}
+				}
+			}
+		}()
+	}
 	// The lease keeper cancels extractCtx when the lease can no longer be trusted,
 	// the cutMargin before it lapses, so that a file is never read by two workers at
 	// once, and when it was taken from this worker.
-	extractCtx, lease := w.keepSubtitleLease(jobCtx, job)
+	extractCtx, lease := w.keepSubtitleLease(runCtx, job)
 	defer lease.stop()
-	err := w.extractTrack(extractCtx, job, log)
-	if err != nil && extractCtx.Err() != nil && ctx.Err() == nil {
+	watermark, err := w.extractTrack(extractCtx, job, log)
+	yielded := errors.Is(context.Cause(runCtx), errProactiveYield) || errors.Is(context.Cause(runCtx), errDraining)
+	if err != nil && extractCtx.Err() != nil && ctx.Err() == nil && !yielded {
 		if errors.Is(context.Cause(extractCtx), errUnrenewed) {
 			log.Warn("stopped a subtitle extraction: the database is out of reach and the lease is running out")
 		} else {
@@ -579,8 +959,8 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	permanent := errors.Is(err, subtitles.ErrBadFile) || (job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow))
 	switch {
 	case err == nil:
-	case ctx.Err() != nil:
-		// The worker is going away, which isn't the track's fault.
+	case yielded || ctx.Err() != nil:
+		// The worker is yielding or going away, which isn't the track's fault.
 		state = "queued"
 	case job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow):
 		// The operator's only sight of it: the film's viewers are told nothing.
@@ -602,25 +982,62 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	// Waiting on the images job is not a failure: its row is made old enough for
 	// the next ask to queue it at once (enqueueJob's failureMemory).
 	imagesPending := errors.Is(err, errImagesPending)
-	if _, err := w.Pool.Exec(finish, `UPDATE subtitle_jobs SET state = $2, error = NULLIF(left($3, 500), ''), permanent = $5,
+	tag, updErr := w.Pool.Exec(finish, `UPDATE subtitle_jobs SET state = $2, error = NULLIF(left($3, 500), ''), permanent = $5,
 			-- Refresh created_at on graceful requeue so rolling handoff does not appear stale past queueTimeout.
 			created_at = CASE WHEN $2 = 'queued' THEN now() ELSE created_at END,
 			ended_at = CASE WHEN $2 = 'queued' THEN NULL
 				WHEN $6 THEN now() - make_interval(secs => $7)
 				ELSE now() END,
 			worker = CASE WHEN $2 = 'queued' THEN NULL ELSE worker END,
-			attempts = CASE WHEN $2 = 'queued' THEN attempts - 1 ELSE attempts END
-		WHERE key = $1 AND worker = $4 AND state = 'running'`, job.Key, state, reason, w.ID, state == "failed" && permanent, imagesPending, (failureMemory + time.Second).Seconds()); err != nil {
-		log.Error("recording the end of a subtitle job failed", "error", err)
+			attempts = CASE WHEN $2 = 'queued' THEN GREATEST(attempts - 1, 0) ELSE attempts END
+		WHERE key = $1 AND worker = $4 AND state = 'running'`, job.Key, state, reason, w.ID, state == "failed" && permanent, imagesPending, (failureMemory + time.Second).Seconds())
+	if updErr != nil {
+		log.Error("recording the end of a subtitle job failed", "error", updErr)
+	} else if tag.RowsAffected() > 0 {
+		if watermark != nil && (state == "done" || (state == "failed" && permanent && watermark.kind != "text")) {
+			w.recordSubtitleWatermark(finish, *watermark, log)
+		}
+		if job.Priority > 0 {
+			result := "completed"
+			switch state {
+			case "failed":
+				result = "failed"
+			case "queued":
+				result = "yielded"
+			}
+			proactiveSubtitleJobs.WithLabelValues(proactiveMetricKind(job), result).Inc()
+		}
 	}
 	Notify(finish, w.Pool, subtitleHint)
+}
+
+func (w *Worker) recordSubtitleWatermark(ctx context.Context, wm subtitleWatermark, log *slog.Logger) {
+	var err error
+	switch wm.kind {
+	case "text":
+		_, err = w.Pool.Exec(ctx, `UPDATE media_sources SET subtitles_prepared_etag = $2
+			WHERE id = $1::uuid AND object_etag = $2`, wm.sourceID, wm.etag)
+	case "images":
+		_, err = w.Pool.Exec(ctx, `UPDATE media_sources SET images_prepared_etag = $2
+			WHERE id = $1::uuid AND object_etag = $2`, wm.sourceID, wm.etag)
+	case "beside":
+		_, err = w.Pool.Exec(ctx, `UPDATE side_files s SET prepared_token = s.checked_token, prepared_etag = m.object_etag
+			FROM media_sources m
+			WHERE m.id = $1::uuid AND m.object_etag = $2
+				AND s.media_source_id = m.id AND s.key = $3
+				AND s.checked_token = $4 AND $5 = ANY(s.numbers)`,
+			wm.sourceID, wm.etag, wm.sideKey, wm.sideToken, int32(wm.sideIndex))
+	}
+	if err != nil {
+		log.Warn("recording subtitle preparation watermark failed", "kind", wm.kind, "source", wm.sourceID, "error", err)
+	}
 }
 
 // extractTrack makes what the job asks for. A subtitle file that can't be read
 // for good is hidden from the film until the file changes (library.MarkUnreadable),
 // so that it costs one job and not one for every request and every scan; any
 // other failure, a store that didn't answer or a timeout, is only the job's.
-func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) (ended error) {
+func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) (wm *subtitleWatermark, ended error) {
 	if job.Kind == "chapters" {
 		// Before the source is looked up: a removed source has no row, and its
 		// pictures are still to be deleted.
@@ -629,37 +1046,38 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		if errors.As(err, &pinned) {
 			w.fileChanged(ctx, pinned.Source, pinned.Version, pinned.Err)
 		}
-		return err
+		return nil, err
 	}
 	source, found, err := w.Sources.Source(ctx, job.Item, job.Source)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !found {
-		return errors.New("the source file is gone")
+		return nil, errors.New("the source file is gone")
 	}
 	defer func() { w.fileChanged(ctx, source.ID, source.ETag, ended) }()
 	films, err := w.Media(source.StoreURI)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	assets, err := w.leasedAssets(source.AssetStoreURI, job.Key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if job.Kind == "fonts" {
 		if subtitles.FontsKey(source.ID, source.ETag) != job.Key {
-			return errors.New("the source file has changed or is gone")
+			return nil, errors.New("the source file has changed or is gone")
 		}
-		return subtitles.FillFonts(ctx, source, films, assets, w.SubtitleTimeout, log)
+		return nil, subtitles.FillFonts(ctx, source, films, assets, w.SubtitleTimeout, log)
 	}
 	if job.Kind == "images" {
 		if subtitles.ImagesKey(source) != job.Key {
-			return errors.New("the source file has changed or is gone")
+			return nil, errors.New("the source file has changed or is gone")
 		}
+		wm = &subtitleWatermark{kind: "images", sourceID: source.ID, etag: source.ETag}
 		left, err := subtitles.FillImages(ctx, source, films, assets, w.SubtitleTimeout, log)
 		if err != nil {
-			return err
+			return wm, err
 		}
 		// What the film can't give is not asked for again until the file changes.
 		leftOut := make([]int32, len(left))
@@ -667,21 +1085,22 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 			leftOut[i] = int32(index)
 		}
 		_, err = w.Pool.Exec(ctx, "UPDATE subtitle_jobs SET skipped = $3 WHERE key = $1 AND worker = $2", job.Key, w.ID, leftOut)
-		return fromPool(err)
+		return wm, fromPool(err)
 	}
 	if job.Kind == "sup" {
 		if subtitles.SupKey(source, job.Index) != job.Key {
-			return errors.New("the source file has changed or is gone")
+			return nil, errors.New("the source file has changed or is gone")
 		}
-		return subtitles.FillSup(ctx, source, films, assets, job.Index, w.SubtitleTimeout, log)
+		return nil, subtitles.FillSup(ctx, source, films, assets, job.Index, w.SubtitleTimeout, log)
 	}
 	if job.Key == subtitles.DerivedKey(source, job.Index) {
-		return w.deriveText(ctx, source, films, assets, job.Index, log)
+		return nil, w.deriveText(ctx, source, films, assets, job.Index, log)
 	}
 	if job.Key == subtitles.BitmapManifestKey(source, job.Index) {
-		return w.storeBitmapCues(ctx, source, films, assets, job, log)
+		return nil, w.storeBitmapCues(ctx, source, films, assets, job, log)
 	}
 	if job.Key == subtitles.PassKey(source) {
+		wm = &subtitleWatermark{kind: "text", sourceID: source.ID, etag: source.ETag}
 		if err := subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log); err != nil {
 			// The tracks ffmpeg's decoder refused are marked although the pass
 			// failed, so no ask reads the film for them again.
@@ -692,11 +1111,11 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 				for _, index := range refused.Tracks {
 					log.Warn("track not listed: ffmpeg can't decode it", "track", index)
 					if markErr := library.MarkUnreadable(marked, w.Pool, source, index, ""); markErr != nil {
-						return markErr
+						return wm, markErr
 					}
 				}
 			}
-			return err
+			return wm, err
 		}
 		// A track the pass left out is hidden until a scan sees the file change,
 		// as a subtitle file beside the film is. Done before the job ends, so no
@@ -706,23 +1125,26 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		for _, index := range subtitles.TextTracks(source) {
 			missing, err := subtitles.Missing(ctx, assets, subtitles.Key(source, index))
 			if err != nil {
-				return err
+				return wm, err
 			}
 			if !missing {
 				continue
 			}
 			log.Warn("track not listed: ffmpeg can't extract it", "track", index)
 			if err := library.MarkUnreadable(marked, w.Pool, source, index, ""); err != nil {
-				return err
+				return wm, err
 			}
 		}
-		return nil
+		return wm, nil
 	}
 	if subtitles.Key(source, job.Index) != job.Key {
-		return errors.New("the source file has changed or is gone")
+		return nil, errors.New("the source file has changed or is gone")
+	}
+	file, beside := subtitles.External(source, job.Index)
+	if beside && file.IsTextSubtitleStream {
+		wm = &subtitleWatermark{kind: "beside", sourceID: source.ID, etag: source.ETag, sideKey: file.Path, sideToken: file.FileETag, sideIndex: job.Index}
 	}
 	err = subtitles.Fill(ctx, source, films, assets, job.Index, w.SubtitleTimeout, log)
-	file, beside := subtitles.External(source, job.Index)
 	if beside && errors.Is(err, subtitles.ErrBadFile) {
 		log.Warn("subtitle file not listed: it can't be read", "file", file.Path, "error", err)
 		// Not the job's context, which ends with the job.
@@ -732,5 +1154,5 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 			err = errors.Join(err, markErr)
 		}
 	}
-	return err
+	return wm, err
 }

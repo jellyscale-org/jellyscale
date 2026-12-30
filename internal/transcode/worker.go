@@ -129,6 +129,10 @@ type Worker struct {
 	// SubtitleStall is how long a text-track extraction may make no progress
 	// before it is ended; zero is a minute.
 	SubtitleStall time.Duration
+	// StorageClasses maps each declared films location name to its storage class
+	// ("local", "nas", or "s3"). NAS locations enforce strictly one full-file
+	// proactive subtitle read per location cluster-wide and idle-only claiming.
+	StorageClasses map[string]string
 	// Pictures reads the text of a picture subtitle track's cues; nil is Tesseract, which
 	// the worker image holds.
 	Pictures subtitles.PictureReader
@@ -210,6 +214,11 @@ type Worker struct {
 	regOnce      sync.Once
 	regCloseOnce sync.Once
 	regCh        chan struct{}
+
+	// proactiveMu guards cancel functions for running speculative subtitle
+	// preparation jobs (priority > 0) so drain or live playback can yield them.
+	proactiveMu      sync.Mutex
+	proactiveCancels map[string]context.CancelCauseFunc
 }
 
 func (w *Worker) initRegisteredCh() chan struct{} {
@@ -343,6 +352,7 @@ func (w *Worker) BeginDrain(ctx context.Context) error {
 	for _, cancel := range cancels {
 		cancel(errDraining)
 	}
+	w.yieldProactive(errDraining)
 	if w.Pool == nil {
 		return nil
 	}

@@ -25,11 +25,12 @@ type heldReading struct {
 // still commit: it holds the lease, and the copy is the one it started from,
 // with nothing seen of it since. An overtaken attempt only gives up its lease.
 // A commit the database refuses ends the attempt as a fault of our own, which
-// is recorded against nothing.
-func (reader *Reader) commit(ctx context.Context, job readingJob, record func(context.Context, pgx.Tx, heldReading) error) {
+// is recorded against nothing. It reports whether record's transaction committed.
+func (reader *Reader) commit(ctx context.Context, job readingJob, record func(context.Context, pgx.Tx, heldReading) error) bool {
 	giveBack := ctx
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
+	recorded := false
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		// The copies are locked before the reading, the order a scan writes
 		// them in.
@@ -61,12 +62,18 @@ func (reader *Reader) commit(ctx context.Context, job readingJob, record func(co
 		if !unchanged {
 			return dropOvertaken(ctx, tx, job)
 		}
-		return record(ctx, tx, held)
+		if err := record(ctx, tx, held); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
 	})
 	if err != nil {
 		slog.Warn("recording the end of a film reading failed", "location", job.location, "reading", job.readingID, "error", err)
 		reader.abandon(giveBack, job)
+		return false
 	}
+	return recorded
 }
 
 // dropOvertaken gives up the lease of an attempt that must not commit. A new
@@ -79,14 +86,25 @@ func dropOvertaken(ctx context.Context, tx pgx.Tx, job readingJob) error {
 	return err
 }
 
-// finishRead stores everything the attempt read, at once.
+// finishRead stores everything the attempt read, at once, and enqueues
+// proactive subtitle preparation atomically in the same transaction.
 func (reader *Reader) finishRead(ctx context.Context, job readingJob, probe library.Probe) {
-	reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
+	locNames := reader.locationNames()
+	policies := storagePolicies(reader.Locations)
+	queued := false
+	if reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
 		if err := storeFacts(ctx, tx, job.readingID, held, probe); err != nil {
 			return err
 		}
-		return clearCopyFault(ctx, tx, job)
-	})
+		if err := clearCopyFault(ctx, tx, job); err != nil {
+			return err
+		}
+		var err error
+		queued, err = enqueueProactiveForReadingTx(ctx, tx, job.readingID, locNames, policies)
+		return err
+	}) && queued {
+		notifySubtitleHint(context.WithoutCancel(ctx), reader.Pool)
+	}
 }
 
 // finishFailed records why an attempt read nothing.

@@ -18,7 +18,7 @@ func TestAPlayLinksATrackDeliveredAsBitmapCuesToItsManifest(t *testing.T) {
 			readFixture(t, c.Answer, &want)
 			_, afterPlaybacks, _ := strings.Cut(want.Link, "/playbacks/")
 			secret, _, _ := strings.Cut(afterPlaybacks, "/")
-			started := playback.Started{Secret: secret}
+			started := playback.Started{Secret: secret, SelectedSubtitleTrackID: want.SelectedSubtitleTrackID}
 			for _, track := range want.Subtitles {
 				sent := playback.TrackSent{TrackID: track.TrackID, Delivery: track.Delivery, FileOrder: track.FileOrder}
 				if track.Reason != nil {

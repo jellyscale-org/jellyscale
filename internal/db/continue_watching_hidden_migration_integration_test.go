@@ -93,7 +93,18 @@ func TestContinueWatchingHiddenMigrationIsAdditive(t *testing.T) {
 	}
 	pool.Close()
 
-	migrationSource = original
+	target := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() >= "0063" {
+			continue
+		}
+		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target["migrations/"+entry.Name()] = &fstest.MapFile{Data: body}
+	}
+	migrationSource = target
 	pool, err = Open(ctx, settings)
 	if err != nil {
 		t.Fatalf("open after migration 0062: %v", err)

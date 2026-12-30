@@ -68,6 +68,16 @@ var (
 	earlyStarts = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_early_starts_total",
 		Help: "Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer."})
+	subtitleDelivery = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_subtitle_delivery_total",
+		Help: "Subtitle delivery lookups by kind (webvtt, derived, or bitmap) and readiness (prepared: deliverable asset served immediately without extraction wait; warming: promoted an active proactive job or began rendering a bitmap manifest from already-indexed cues or a stored image track; cold: started a fresh full-source extraction, excluding refused tracks and repeated 503 polls)."}, []string{"kind", "readiness"})
+	subtitleWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "jellyscale_subtitle_wait_seconds",
+		Help:    "Viewer wait time for subtitle delivery requests on stream, by kind (webvtt, derived, or bitmap) and outcome (served, pending, or failed).",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}}, []string{"kind", "outcome"})
+	proactiveSubtitleJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_proactive_subtitle_jobs_total",
+		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, or images) and result (completed, failed, or yielded). Pre-initialized to 0 for all nine combinations on worker startup."}, []string{"kind", "result"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -104,7 +114,20 @@ var (
 
 // Collectors are the shared event metrics registered on every role.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes, textDerivations, textDerivationFilmBytes, earlyStarts, subtitleDelivery}
+}
+
+// CountSubtitleDelivery records a subtitle delivery readiness outcome:
+// "prepared", "warming", or "cold".
+func CountSubtitleDelivery(kind, readiness string) {
+	subtitleDelivery.WithLabelValues(kind, readiness).Inc()
+}
+
+// ObserveSubtitleWait records viewer wait duration for a subtitle delivery
+// request by kind ("webvtt", "derived", or "bitmap") and outcome ("served",
+// "pending", or "failed").
+func ObserveSubtitleWait(kind, outcome string, d time.Duration) {
+	subtitleWait.WithLabelValues(kind, outcome).Observe(d.Seconds())
 }
 
 // StreamCollectors are the metrics served only on the stream role. It
@@ -114,17 +137,22 @@ func StreamCollectors() []prometheus.Collector {
 	for _, reason := range segmentRefusalReasons {
 		segmentRefused.WithLabelValues(reason)
 	}
-	return []prometheus.Collector{segmentRefused}
+	return []prometheus.Collector{segmentRefused, subtitleWait}
 }
 
 // WorkerCollectors are the metrics served only on the worker role. It
-// pre-initializes all bounded hardware job series at 0 so Prometheus
-// increase()/rate() sees 0 -> 1 on the first run after a rollout.
+// pre-initializes all bounded hardware job and proactive subtitle series at 0
+// so Prometheus increase()/rate() sees 0 -> 1 on the first run after a rollout.
 func WorkerCollectors() []prometheus.Collector {
 	for _, series := range jobHardwareSeries {
 		jobsHardware.WithLabelValues(series.kind, series.decode, series.encode)
 	}
-	return []prometheus.Collector{jobsHardware}
+	for _, kind := range []string{"text", "beside", "images"} {
+		for _, result := range []string{"completed", "failed", "yielded"} {
+			proactiveSubtitleJobs.WithLabelValues(kind, result)
+		}
+	}
+	return []prometheus.Collector{jobsHardware, proactiveSubtitleJobs}
 }
 
 type segmentRefusalKey struct{}
@@ -401,7 +429,6 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	cost := w.liveCost(job, decode)
 	w.liveMu.Lock()
-	defer w.liveMu.Unlock()
 	if w.live == nil {
 		w.live = map[int64]liveJob{}
 	}
@@ -409,6 +436,10 @@ func (w *Worker) track(job claimed) *progress {
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
 	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
+	w.liveMu.Unlock()
+	if !job.Prepare {
+		w.yieldProactive(errProactiveYield)
+	}
 	return p
 }
 

@@ -29,6 +29,9 @@ type Location struct {
 	// Watch controls local filesystem watching for a films location ("auto", "on", or "off");
 	// "" defaults to "auto".
 	Watch string
+	// PrepareSubtitles controls proactive background subtitle preparation for a
+	// films location ("auto", "on", or "off"); "" defaults to "auto".
+	PrepareSubtitles string
 }
 
 // Credentials are the key pair of one object-storage location, which is sent
@@ -56,6 +59,7 @@ var locationAttributes = []struct {
 	{name: "region", kind: "s3", rule: "1 to 32 lowercase letters, digits or -", valid: regionName.MatchString},
 	{name: "prefix", kind: "s3", optional: true, rule: "parts joined by /, none empty, . or ..; no leading or trailing /", valid: validPrefix},
 	{name: "prepare", optional: true, rule: "1080p, 4k-hdr, or both separated by a comma with no spaces", valid: validPrepare},
+	{name: "prepareSubtitles", optional: true, rule: "auto, on or off", valid: validWatch},
 	{name: "watch", optional: true, rule: "auto, on or off", valid: validWatch},
 }
 
@@ -98,6 +102,15 @@ func (location Location) EffectiveWatch() string {
 		return "auto"
 	}
 	return location.Watch
+}
+
+// EffectivePrepareSubtitles returns the location's configured proactive subtitle
+// preparation mode ("auto", "on", or "off").
+func (location Location) EffectivePrepareSubtitles() string {
+	if location.PrepareSubtitles == "" {
+		return "auto"
+	}
+	return location.PrepareSubtitles
 }
 
 // PreparesTarget reports whether location opts in to preparing target ("1080p" or "4k-hdr").
@@ -178,7 +191,7 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 		locations = append(locations, Location{
 			Name: name, Kind: kind, Path: values[prefix+"path"], Endpoint: values[prefix+"endpoint"],
 			Bucket: values[prefix+"bucket"], Region: values[prefix+"region"], Prefix: values[prefix+"prefix"],
-			Prepare: values[prefix+"prepare"], Watch: values[prefix+"watch"],
+			Prepare: values[prefix+"prepare"], Watch: values[prefix+"watch"], PrepareSubtitles: values[prefix+"prepareSubtitles"],
 		})
 		if kind == "s3" && values[prefix+"watch"] == "on" {
 			problems = append(problems, fmt.Sprintf("Not started: setting %swatch at line %d of %s cannot be on for an s3 location.", prefix, seen[prefix+"watch"], path))
@@ -202,6 +215,10 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 	if line, set := seen[locationPrefix+made+".watch"]; set && made != "" {
 		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s applies only to a location for films, and %s is the made location.",
 			locationPrefix+made+".watch", line, path, made))
+	}
+	if line, set := seen[locationPrefix+made+".prepareSubtitles"]; set && made != "" {
+		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s applies only to a location for films, and %s is the made location.",
+			locationPrefix+made+".prepareSubtitles", line, path, made))
 	}
 	if slices.ContainsFunc(locations, func(loc Location) bool { return loc.Name != made && loc.Prepare != "" }) {
 		if _, hasBudget := seen[madeBudgetKey]; !hasBudget {

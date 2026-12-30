@@ -643,8 +643,10 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 
 	// Commit transaction: serialized against full-scan claims and protected
 	// against stale concurrent hint workers.
+	policies := storagePolicies(scanner.Locations)
 	committedSomething := false
 	retryingExternal := false
+	queuedSubtitle := false
 	err = pgx.BeginFunc(ctx, scanner.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", scanSerializeLock); err != nil {
 			return err
@@ -682,7 +684,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 			return errHintSuperseded
 		}
 
-		woke, wrote, err := scanner.applyTargetedTx(ctx, tx, h, folder, found, identities, missingOnDisk, showDirMoved, existingPics, wideSizes, transientErr)
+		woke, wrote, err := scanner.applyTargetedTx(ctx, tx, h, folder, found, identities, missingOnDisk, showDirMoved, existingPics, wideSizes, transientErr, policies, &queuedSubtitle)
 		if err != nil {
 			return err
 		}
@@ -742,6 +744,9 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 	})
 	if err != nil {
 		return false, false, err
+	}
+	if queuedSubtitle {
+		notifySubtitleHint(ctx, scanner.Pool)
 	}
 	progressed = committedSomething || (len(nextPending) == 0 && !transientErr && !retryingExternal)
 	return progressed, wakeRead, nil
@@ -1028,7 +1033,8 @@ func (scanner *Scanner) measureWideImages(ctx context.Context, files store.Store
 
 func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRow, folder string, found *listing,
 	identities []string, missingOnDisk map[string]bool, showDirMoved map[string]bool,
-	existingPics map[string]pictureStatus, wideSizes map[string]measuredWide, transientErr bool) (wakeRead bool, wrote bool, err error) {
+	existingPics map[string]pictureStatus, wideSizes map[string]measuredWide, transientErr bool,
+	policies map[string]prepPolicy, queuedSubtitle *bool) (wakeRead bool, wrote bool, err error) {
 	var started time.Time
 	if scanner.Now != nil {
 		started = scanner.Now()
@@ -1260,12 +1266,15 @@ func (scanner *Scanner) applyTargetedTx(ctx context.Context, tx pgx.Tx, h hintRo
 	}
 
 	if len(presentRows) > 0 {
-		wokeBeside, wroteBeside, err := applyTargetedBeside(ctx, tx, presentRows)
+		wokeBeside, wroteBeside, subBeside, err := applyTargetedBeside(ctx, tx, presentRows, policies)
 		if err != nil {
 			return false, false, err
 		}
 		wakeRead = wakeRead || wokeBeside
 		wrote = wrote || wroteBeside
+		if queuedSubtitle != nil && subBeside {
+			*queuedSubtitle = true
+		}
 	}
 
 	if len(found.images[h.location]) > 0 {
@@ -1519,7 +1528,7 @@ func (known *catalogue) hasWaitingRow(owner *title) bool {
 	return false
 }
 
-func applyTargetedBeside(ctx context.Context, tx pgx.Tx, presentRows []*row) (wakeRead bool, wrote bool, err error) {
+func applyTargetedBeside(ctx context.Context, tx pgx.Tx, presentRows []*row, policies map[string]prepPolicy) (wakeRead bool, wrote bool, queuedSubtitle bool, err error) {
 	sourceIDs := make([]string, len(presentRows))
 	var files []*foundFile
 	for i, r := range presentRows {
@@ -1529,19 +1538,19 @@ func applyTargetedBeside(ctx context.Context, tx pgx.Tx, presentRows []*row) (wa
 		}
 	}
 	if _, err := uncheckListedBeside(ctx, tx, files); err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	rows, err := tx.Query(ctx, `SELECT media_source_id::text, key, partner_key, COALESCE(checked_token, '')
 		FROM side_files WHERE media_source_id = ANY($1::uuid[])`, sourceIDs)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	holding := map[string]map[string]storedBeside{}
 	for rows.Next() {
 		var b storedBeside
 		if err := rows.Scan(&b.sourceID, &b.key, &b.partner, &b.checked); err != nil {
 			rows.Close()
-			return false, false, err
+			return false, false, false, err
 		}
 		if holding[b.sourceID] == nil {
 			holding[b.sourceID] = map[string]storedBeside{}
@@ -1550,28 +1559,35 @@ func applyTargetedBeside(ctx context.Context, tx pgx.Tx, presentRows []*row) (wa
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	for _, copied := range presentRows {
 		if copied.file == nil {
 			continue
 		}
 		before := holding[copied.ID]
+		policy := policies[copied.Location]
 		for _, listed := range copied.file.beside {
 			had, was := before[listed.File.Key]
 			if was && had.checked == listed.Token() && had.partner == listed.Partner.Key {
 				continue
 			}
 			if err := attachBeside(ctx, tx, copied.ID, listed); err != nil {
-				return false, false, err
+				return false, false, false, err
 			}
 			wrote = true
-			if !library.IsTextBeside(listed.File.Key) {
+			if library.IsTextBeside(listed.File.Key) {
+				q, err := enqueueProactiveBesideTx(ctx, tx, copied.Location, policy, copied.ID, listed.File.Key)
+				if err != nil {
+					return false, false, false, err
+				}
+				queuedSubtitle = queuedSubtitle || q
+			} else {
 				wakeRead = true
 			}
 		}
 	}
-	return wakeRead, wrote, nil
+	return wakeRead, wrote, queuedSubtitle, nil
 }
 
 func pictureStillExistsOutside(location, folder, curLoc, curKey string, existingPics map[string]pictureStatus) bool {
