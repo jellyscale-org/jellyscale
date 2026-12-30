@@ -53,6 +53,7 @@ func TestGPUCapabilitiesRoundTripAndMixedClusterPlacement(t *testing.T) {
 	}
 
 	// Atomically replacing gpu_* via publishGPUProfiles preserves capacity ratings.
+	w.GPU.mu.Lock()
 	w.GPU.Caps = GPUCapabilities{
 		EncodeFamily: encodeFamilyH264VAAPI,
 		Entrypoint:   EntrypointEncSlice,
@@ -60,6 +61,7 @@ func TestGPUCapabilitiesRoundTripAndMixedClusterPlacement(t *testing.T) {
 		VPPScale:     true,
 		VPPToneMap:   true,
 	}
+	w.GPU.mu.Unlock()
 	if err := w.publishGPUProfiles(context.Background(), r.pool); err != nil {
 		t.Fatalf("publishGPUProfiles failed: %v", err)
 	}

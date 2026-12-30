@@ -1,14 +1,17 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	playback "jellyscale/internal/spec"
 )
@@ -35,8 +38,21 @@ func TestDiscoverGPUProbesEncodeRateControlAndVPP(t *testing.T) {
 	t.Run("full EncSlice with VBR CBR CQP and both VPP filters", func(t *testing.T) {
 		cmd := scriptedFFmpeg(t, `
 case " $* " in
-  *"h264_vaapi -low_power 0"*)
+  *"h264_vaapi -low_power 0 -rc_mode VBR"*)
     echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] Driver does not support some wanted packed headers (wanted 0xd, found 0x1)." >&2
+    echo "[h264_vaapi] Driver does not support BLBRC." >&2
+    echo "[h264_vaapi] RC mode: VBR." >&2
+    exit 0
+    ;;
+  *"h264_vaapi -low_power 0 -rc_mode CBR"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: CBR." >&2
+    exit 0
+    ;;
+  *"h264_vaapi -low_power 0 -rc_mode CQP"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: CQP." >&2
     exit 0
     ;;
   *"scale_vaapi"*|*"tonemap_vaapi"*|*"-hwaccel vaapi"*)
@@ -67,14 +83,16 @@ exit 1
 		cmd := scriptedFFmpeg(t, `
 case " $* " in
   *"h264_vaapi -low_power 0"*)
+    echo "[h264_vaapi] No usable encoding entrypoint found for profile VAProfileH264High (7)." >&2
     exit 1
     ;;
   *"h264_vaapi -low_power 1 -rc_mode CQP"*)
     echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSliceLP (8)." >&2
+    echo "[h264_vaapi] RC mode: CQP." >&2
     exit 0
     ;;
   *"h264_vaapi -low_power 1"*)
-    echo "Driver does not support VBR/CBR RC mode" >&2
+    echo "Driver does not support VBR RC mode" >&2
     exit 1
     ;;
   *"tonemap_vaapi"*)
@@ -108,15 +126,16 @@ exit 1
 		cmd := scriptedFFmpeg(t, `
 case " $* " in
   *"h264_vaapi -low_power 0 -rc_mode VBR"*)
-    echo "Driver does not support VBR RC mode; falling back to CQP" >&2
+    echo "Driver does not support VBR RC mode; assuming CQP only" >&2
     exit 0
     ;;
   *"h264_vaapi -low_power 0 -rc_mode CBR"*)
-    echo "using CQP rate control" >&2
+    echo "[h264_vaapi] RC mode: CQP." >&2
     exit 0
     ;;
   *"h264_vaapi -low_power 0 -rc_mode CQP"*)
     echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSliceLP (8)." >&2
+    echo "[h264_vaapi] RC mode: CQP." >&2
     exit 0
     ;;
   *"-hwaccel vaapi"*)
@@ -131,6 +150,71 @@ exit 1
 		}
 		if !got.Caps.IsCQPOnly() || got.Caps.SupportsBitrateControl() {
 			t.Fatalf("silent fallback must be rejected as CQP-only, got %+v", got.Caps)
+		}
+	})
+
+	t.Run("skips redundant RC probes when entrypoint is absent", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		cmd := scriptedFFmpeg(t, `
+echo "$*" >> `+shellQuote(callLog)+`
+case " $* " in
+  *"h264_vaapi -low_power 0"*)
+    echo "[h264_vaapi] No usable encoding entrypoint found for profile VAProfileH264High (7)." >&2
+    exit 1
+    ;;
+  *"h264_vaapi -low_power 1"*)
+    echo "[h264_vaapi] Function not implemented" >&2
+    exit 1
+    ;;
+  *"-hwaccel vaapi"*)
+    exit 0
+    ;;
+esac
+exit 1
+`)
+		got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Open: func(string) error { return nil }, Command: cmd})
+		if got.Caps.EncodeFamily != "" {
+			t.Fatalf("expected no encode family, got %+v", got.Caps)
+		}
+		raw, err := os.ReadFile(callLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		lp0, lp1 := 0, 0
+		for _, l := range lines {
+			if strings.Contains(l, "-low_power 0") {
+				lp0++
+			}
+			if strings.Contains(l, "-low_power 1") {
+				lp1++
+			}
+		}
+		if lp0 != 1 || lp1 != 1 {
+			t.Fatalf("expected 1 probe per absent entrypoint, got lp0=%d lp1=%d", lp0, lp1)
+		}
+	})
+
+	t.Run("logs warning when capability probe times out", func(t *testing.T) {
+		cmd := scriptedFFmpeg(t, `
+case " $* " in
+  *"h264_vaapi"*)
+    exec sleep 30
+    ;;
+  *"-hwaccel vaapi"*)
+    exit 0
+    ;;
+esac
+exit 1
+`)
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 120 * time.Millisecond, Log: log, Open: func(string) error { return nil }, Command: cmd})
+		if got.Device != node {
+			t.Fatalf("expected device %q to remain discovered after decode succeeded, got %q", node, got.Device)
+		}
+		if !strings.Contains(buf.String(), "GPU capability probe timed out") {
+			t.Fatalf("expected capability timeout warning, got: %s", buf.String())
 		}
 	})
 

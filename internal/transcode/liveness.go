@@ -766,7 +766,7 @@ func (w *Worker) publishGPUProfiles(ctx context.Context, conn execer) error {
 		return err
 	}
 	_, err = conn.Exec(ctx, `UPDATE transcode_nodes SET seen_at = now(), gpu_decode_profiles = $2,
-		class_cores = COALESCE((SELECT jsonb_object_agg(k, v) FROM jsonb_each(class_cores) AS e(k, v) WHERE k NOT LIKE 'gpu_%'), '{}'::jsonb) || $3::jsonb
+		class_cores = COALESCE((SELECT jsonb_object_agg(k, v) FROM jsonb_each(class_cores) AS e(k, v) WHERE NOT starts_with(k, 'gpu_')), '{}'::jsonb) || $3::jsonb
 		WHERE id = $1`, w.ID, w.gpuProfiles(), string(raw))
 	return err
 }

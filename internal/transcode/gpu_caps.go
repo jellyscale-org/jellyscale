@@ -3,9 +3,11 @@ package transcode
 import (
 	"context"
 	"encoding/base64"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -209,9 +211,11 @@ func writeProbeSample(shape decodeProfile, dir string) (string, bool) {
 
 // probeCapabilities probes hardware encode (h264_vaapi full EncSlice vs LP
 // EncSliceLP), rate-control modes (VBR, CBR, CQP), and VPP filters
-// (scale_vaapi, tonemap_vaapi) on device using synthetic frames.
-func probeCapabilities(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device, dir string) GPUCapabilities {
+// (scale_vaapi, tonemap_vaapi) on device using synthetic frames. It returns
+// timedOut=true when ctx expired before probing completed.
+func probeCapabilities(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device, dir string, log *slog.Logger) (GPUCapabilities, bool) {
 	var caps GPUCapabilities
+	timedOut := false
 	h264Shape := profileShape(DecodeH264)
 	h264File, h264OK := writeProbeSample(h264Shape, dir)
 	if h264OK && ctx.Err() == nil {
@@ -238,8 +242,31 @@ func probeCapabilities(ctx context.Context, command func(context.Context, string
 			caps.VPPToneMap = probeVPPToneMap(ctx, command, device, hevc10Shape, hevc10File)
 		}
 	}
-	return caps
+	if ctx.Err() != nil {
+		timedOut = true
+		if log != nil {
+			log.Warn("GPU capability probe timed out; advertising partial capabilities",
+				"device", device,
+				"encode", caps.EncodeFamily,
+				"entrypoint", string(caps.Entrypoint),
+				"rate_control", caps.RateControlNames(),
+				"vpp", caps.VPPNames())
+		}
+	}
+	return caps, timedOut
 }
+
+var (
+	rcModeRe            = regexp.MustCompile(`(?i)rc mode:\s*([a-z]+)`)
+	entrypointFatalList = []string{
+		"no usable encoding entrypoint",
+		"function not implemented",
+		"failed to initialise vaapi",
+		"failed to initialize vaapi",
+		"no vaapi device",
+		"device creation failed",
+	}
+)
 
 func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device string, shape decodeProfile, file string, requested EncodeEntrypoint) GPUCapabilities {
 	var result GPUCapabilities
@@ -258,8 +285,12 @@ func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, st
 		if ctx.Err() != nil {
 			break
 		}
-		actual, ok := probeEncodeMode(ctx, command, device, shape, file, requested, lowPower, rc.mode, rc.arg)
+		actual, fatalEntrypoint, ok := probeEncodeMode(ctx, command, device, shape, file, requested, lowPower, rc.mode, rc.arg)
 		if !ok {
+			// Skip redundant RC probes when the entrypoint itself is absent.
+			if fatalEntrypoint {
+				break
+			}
 			continue
 		}
 		if result.EncodeFamily == "" {
@@ -273,7 +304,7 @@ func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, st
 	return result
 }
 
-func probeEncodeMode(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device string, shape decodeProfile, file string, requested EncodeEntrypoint, lowPower string, mode RateControlMode, rcArg string) (EncodeEntrypoint, bool) {
+func probeEncodeMode(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device string, shape decodeProfile, file string, requested EncodeEntrypoint, lowPower string, mode RateControlMode, rcArg string) (entrypoint EncodeEntrypoint, fatalEntrypoint bool, ok bool) {
 	args := []string{
 		"-nostdin", "-v", "verbose",
 		"-init_hw_device", "vaapi=va:" + device, "-filter_hw_device", "va",
@@ -288,27 +319,35 @@ func probeEncodeMode(ctx context.Context, command func(context.Context, string, 
 	}
 	args = append(args, "-frames:v", "1", "-f", "null", "-")
 	out, err := command(ctx, "ffmpeg", args...).CombinedOutput()
-	if err != nil {
-		return EntrypointNone, false
-	}
 	said := strings.ToLower(string(out))
-	// Reject bitrate-control probes if the driver logged a fallback to CQP or
-	// reported the requested RC mode unsupported despite exiting 0.
+	if err != nil {
+		return EntrypointNone, hasMarker(said, entrypointFatalList), false
+	}
+	// Verify FFmpeg's reported rate-control mode and reject explicit CQP
+	// fallbacks. Benign lines like "Driver does not support some wanted packed
+	// headers" or "Driver does not support BLBRC." must never reject a healthy
+	// bitrate-controlled encoder.
+	if match := rcModeRe.FindStringSubmatch(said); len(match) == 2 {
+		if !strings.EqualFold(match[1], rcArg) {
+			return EntrypointNone, false, false
+		}
+	}
 	if mode != RateControlCQP {
-		if strings.Contains(said, "does not support") ||
-			strings.Contains(said, "falling back") ||
-			strings.Contains(said, "using cqp") ||
-			strings.Contains(said, "constant qp") {
-			return EntrypointNone, false
+		unsupportedRC := "does not support " + strings.ToLower(rcArg) + " rc mode"
+		if strings.Contains(said, "assuming cqp only") ||
+			strings.Contains(said, unsupportedRC) ||
+			strings.Contains(said, "falling back to cqp") ||
+			strings.Contains(said, "using cqp") {
+			return EntrypointNone, false, false
 		}
 	}
 	switch {
 	case strings.Contains(said, "vaentrypointencslicelp"):
-		return EntrypointEncSliceLP, true
+		return EntrypointEncSliceLP, false, true
 	case strings.Contains(said, "vaentrypointencslice"):
-		return EntrypointEncSlice, true
+		return EntrypointEncSlice, false, true
 	default:
-		return requested, true
+		return requested, false, true
 	}
 }
 

@@ -589,7 +589,11 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 		}
 		if len(profiles) > 0 {
 			logDenied(false)
-			caps := probeCapabilities(bounded, command, node, scratch)
+			// Give encode/RC/VPP capability probing its own bounded budget so
+			// decode probing cannot silently truncate capability discovery.
+			capCtx, capCancel := context.WithTimeout(ctx, timeout)
+			caps, _ := probeCapabilities(capCtx, command, node, scratch, log)
+			capCancel()
 			return &GPUDecode{Device: node, Profiles: profiles, Caps: caps}
 		}
 	}

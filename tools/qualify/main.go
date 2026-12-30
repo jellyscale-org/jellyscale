@@ -28,7 +28,7 @@ func main() {
 	flag.IntVar(&cfg.DurationSec, "duration", 12, "Duration in seconds for generated clips (minimum 8)")
 	flag.IntVar(&cfg.Width, "width", 1920, "Target output width (0 keeps source width up to 1920)")
 	flag.IntVar(&cfg.Height, "height", 1080, "Target output height (0 keeps source height up to 1080)")
-	flag.Int64Var(&cfg.BitrateCap, "max-bitrate", 0, "Target bitrate cap in bps (0 uses Jellyscale's 6 * width * height SDR ceiling)")
+	flag.Int64Var(&cfg.BitrateCap, "max-bitrate", 0, "Encoder bitrate ceiling in bps (0 uses Jellyscale's 6 * width * height SDR ceiling; CapHolds is evaluated against 1.25x viewer cap)")
 	flag.StringVar(&cfg.RCMode, "rc-mode", "VBR", "VAAPI rate-control mode: VBR, CBR, CQP, or QVBR")
 	flag.BoolVar(&cfg.LowPower, "low-power", false, "Use VAAPI low-power entrypoint (EncSliceLP)")
 	flag.IntVar(&cfg.QP, "qp", 24, "Constant QP value when -rc-mode=CQP")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"strings"
@@ -29,24 +30,57 @@ func TestParsePlaylistAndSegmentAlignment(t *testing.T) {
 }
 
 func TestCheckBitrateCapUsesPlaybackCapHolds(t *testing.T) {
-	// Jellyscale CapHolds requires 25% headroom: at 10 Mbps cap, max rate is 8 Mbps.
-	const capBps int64 = 10_000_000
-	within := []SegmentMetric{
-		{Index: 0, DurationSec: 4, Bytes: 3_500_000, BitrateBps: 7_000_000},
-		{Index: 1, DurationSec: 4, Bytes: 3_900_000, BitrateBps: 7_800_000},
+	// With an encoder ceiling of 8 Mbps, Jellyscale's 1.25x viewer cap is 10 Mbps.
+	// Compliant VBR/CBR outputs at 81-100% of the ceiling must pass CapHolds.
+	const encoderCeiling int64 = 8_000_000
+	viewerCap := viewerCapForCeiling(encoderCeiling)
+	if viewerCap != 10_000_000 {
+		t.Fatalf("viewerCapForCeiling(%d) = %d, want 10000000", encoderCeiling, viewerCap)
 	}
-	avg, peak, avgOK, peakOK := checkBitrateCap(capBps, within)
-	if !avgOK || !peakOK || avg != 7_400_000 || peak != 7_800_000 {
-		t.Fatalf("within cap got (avg=%d peak=%d avgOK=%t peakOK=%t)", avg, peak, avgOK, peakOK)
+	within := []SegmentMetric{
+		{Index: 0, DurationSec: 4, Bytes: 3_800_000, BitrateBps: 7_600_000},
+		{Index: 1, DurationSec: 4, Bytes: 3_950_000, BitrateBps: 7_900_000},
+	}
+	avg, peak, avgOK, peakOK := checkBitrateCap(viewerCap, within)
+	if !avgOK || !peakOK || avg != 7_750_000 || peak != 7_900_000 {
+		t.Fatalf("within ceiling got (avg=%d peak=%d avgOK=%t peakOK=%t)", avg, peak, avgOK, peakOK)
 	}
 
 	overshoot := []SegmentMetric{
 		{Index: 0, DurationSec: 4, Bytes: 3_000_000, BitrateBps: 6_000_000},
 		{Index: 1, DurationSec: 4, Bytes: 4_500_000, BitrateBps: 9_000_000},
 	}
-	avg, peak, avgOK, peakOK = checkBitrateCap(capBps, overshoot)
+	avg, peak, avgOK, peakOK = checkBitrateCap(viewerCap, overshoot)
 	if !avgOK || peakOK || avg != 7_500_000 || peak != 9_000_000 {
 		t.Fatalf("peak overshoot got (avg=%d peak=%d avgOK=%t peakOK=%t), want avgOK=true peakOK=false", avg, peak, avgOK, peakOK)
+	}
+}
+
+func TestQualityFilterSplitAndInfinitePSNRSerialization(t *testing.T) {
+	noVMAF := buildQualityFilter(false)
+	for _, want := range []string{"split=2[d1][d2]", "split=2[r1][r2]", "[d1][r1]ssim;[d2][r2]psnr"} {
+		if !strings.Contains(noVMAF, want) {
+			t.Fatalf("non-libvmaf filter missing %q: %s", want, noVMAF)
+		}
+	}
+	withVMAF := buildQualityFilter(true)
+	for _, want := range []string{"split=3[d1][d2][d3]", "split=3[r1][r2][r3]", "libvmaf=log_fmt=json:log_path=vmaf.json:n_subsample=5"} {
+		if !strings.Contains(withVMAF, want) {
+			t.Fatalf("libvmaf filter missing %q: %s", want, withVMAF)
+		}
+	}
+
+	psnr, ok := parsePSNRLine("[Parsed_psnr_2 @ 0x1] PSNR y:inf u:inf v:inf average:inf min:inf max:inf")
+	if !ok || !math.IsInf(psnr, 1) {
+		t.Fatalf("expected +Inf parse, got (%v, %t)", psnr, ok)
+	}
+	res := PipelineResult{Name: "cpu-libx264", PSNR: psnr, SSIM: math.NaN()}
+	sanitizeMetrics(&res)
+	if !res.PSNRInfinite || res.PSNR != 0 || res.SSIM != 0 {
+		t.Fatalf("sanitizeMetrics did not guard non-finite metrics: %+v", res)
+	}
+	if _, err := json.MarshalIndent(res, "", "  "); err != nil {
+		t.Fatalf("json.MarshalIndent failed after sanitizeMetrics: %v", err)
 	}
 }
 

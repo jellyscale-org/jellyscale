@@ -1201,15 +1201,21 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
+		empty := l.checkRoom(n.ID, n.emptyRoom(), job)
+		if empty.gpuCaps {
+			anyNodeWithGPUCaps = true
+		}
+		// Exclude GPU-ineligible workers from capacity refusal maxes so a
+		// CQP-only or decode-only node never inflates the reported ceiling
+		// for a bitrate-capped hardware-encode job.
+		if !empty.gpuCaps {
+			continue
+		}
 		capacity := l.emptyCapacityFor(n.ID, job)
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		atAudioBound = atAudioBound && l.audio[n.ID] >= audioBound
-		empty := l.checkRoom(n.ID, n.emptyRoom(), job)
-		if empty.gpuCaps {
-			anyNodeWithGPUCaps = true
-		}
 		label := fmt.Sprintf("%g", capacity)
 		if empty.tooSlow {
 			speed, _ := n.rehearsalAt(job, l.rehearseRestart)
@@ -1221,7 +1227,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		caps = append(caps, label)
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		if !empty.tooSlow && empty.gpuCaps && empty.cores {
+		if !empty.tooSlow && empty.cores {
 			anyNodeWithCores = true
 			mostMemoryWithCores = max(mostMemoryWithCores, n.Memory)
 			if empty.memory {
@@ -1235,11 +1241,11 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		// Only workers that could hold the job empty count toward temporary
 		// busy-memory/scratch checks so a mixed cluster's small-RAM worker
 		// cannot misclassify a busy large worker or a permanent shortage.
-		if !empty.memory || !empty.scratch || !empty.gpuCaps {
+		if !empty.memory || !empty.scratch {
 			continue
 		}
 		now := l.checkRoom(n.ID, l.roomOf(n.ID), job)
-		cores := !now.tooSlow && now.gpuCaps && now.cores && now.copies && now.audio
+		cores := !now.tooSlow && now.cores && now.copies && now.audio
 		coresFit = coresFit || cores
 		if cores {
 			freeMemory = max(freeMemory, l.memory[n.ID])

@@ -98,6 +98,7 @@ type PipelineResult struct {
 	AvgBitrateBps         int64           `json:"avgBitrateBps"`
 	PeakSegmentBitrateBps int64           `json:"peakSegmentBitrateBps"`
 	BitrateCapBps         int64           `json:"bitrateCapBps"`
+	ViewerCapBps          int64           `json:"viewerCapBps"`
 	CapHoldsAvg           bool            `json:"capHoldsAvg"`
 	CapHoldsPeak          bool            `json:"capHoldsPeak"`
 	Segments              []SegmentMetric `json:"segments"`
@@ -114,7 +115,9 @@ type PipelineResult struct {
 	VMAFP05               float64         `json:"vmafP05,omitempty"`
 	SSIM                  float64         `json:"ssim,omitempty"`
 	PSNR                  float64         `json:"psnr,omitempty"`
+	PSNRInfinite          bool            `json:"psnrInfinite,omitempty"`
 	MeanLuma              float64         `json:"meanLuma,omitempty"`
+	QualityError          string          `json:"qualityError,omitempty"`
 	Error                 string          `json:"error,omitempty"`
 }
 
@@ -137,6 +140,7 @@ type Report struct {
 	TargetW    int                 `json:"targetWidth"`
 	TargetH    int                 `json:"targetHeight"`
 	BitrateCap int64               `json:"bitrateCapBps"`
+	ViewerCap  int64               `json:"viewerCapBps"`
 	RCMode     string              `json:"rcMode"`
 	LowPower   bool                `json:"lowPower"`
 	GPUToneMap bool                `json:"gpuToneMap"`
@@ -176,19 +180,17 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 		cfg.QP = 24
 	}
 
-	scratch := cfg.ScratchDir
-	createdScratch := false
-	if scratch == "" {
-		var err error
-		scratch, err = os.MkdirTemp("", "jellyscale-qualify-")
-		if err != nil {
+	scratchBase := cfg.ScratchDir
+	if scratchBase != "" {
+		if err := os.MkdirAll(scratchBase, 0o755); err != nil {
 			return Report{}, err
 		}
-		createdScratch = true
-	} else if err := os.MkdirAll(scratch, 0o755); err != nil {
+	}
+	scratch, err := os.MkdirTemp(scratchBase, "jellyscale-qualify-")
+	if err != nil {
 		return Report{}, err
 	}
-	if createdScratch && !cfg.KeepScratch {
+	if !cfg.KeepScratch {
 		defer os.RemoveAll(scratch)
 	}
 
@@ -212,6 +214,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 	if bitrateCap <= 0 {
 		bitrateCap = int64(targetW) * int64(targetH) * playback.SDRBitsPerPixel
 	}
+	viewerCap := viewerCapForCeiling(bitrateCap)
 
 	report := Report{
 		Timestamp:  time.Now().UTC(),
@@ -219,6 +222,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 		TargetW:    targetW,
 		TargetH:    targetH,
 		BitrateCap: bitrateCap,
+		ViewerCap:  viewerCap,
 		RCMode:     cfg.RCMode,
 		LowPower:   cfg.LowPower,
 		GPUToneMap: cfg.GPUToneMap,
@@ -239,12 +243,26 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 	if !cfg.SkipVAAPI {
 		device := cfg.Device
 		var devCaps *DeviceCapabilities
-		if device == "" {
-			gpu := transcode.DiscoverGPU(ctx, transcode.GPUProbe{})
-			device = gpu.Device
+		probeDir := ""
+		if device != "" {
+			if symDir, err := os.MkdirTemp(scratch, "device-probe-"); err == nil {
+				base := filepath.Base(device)
+				if !strings.HasPrefix(base, "renderD") {
+					base = "renderD0"
+				}
+				if err := os.Symlink(device, filepath.Join(symDir, base)); err == nil {
+					probeDir = symDir
+				}
+			}
+		}
+		if device == "" || probeDir != "" {
+			gpu := transcode.DiscoverGPU(ctx, transcode.GPUProbe{Dir: probeDir})
+			if device == "" {
+				device = gpu.Device
+			}
 			if gpu.Device != "" {
 				devCaps = &DeviceCapabilities{
-					Device:      gpu.Device,
+					Device:      device,
 					Decode:      gpu.ProfileNames(),
 					Encode:      gpu.Caps.EncodeFamily,
 					Entrypoint:  string(gpu.Caps.Entrypoint),
@@ -259,6 +277,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 			report.Pipelines = append(report.Pipelines, PipelineResult{
 				Name:          "vaapi-h264",
 				BitrateCapBps: bitrateCap,
+				ViewerCapBps:  viewerCap,
 				Error:         "no usable VAAPI render device discovered",
 			})
 		} else {
@@ -494,9 +513,11 @@ func hlsOutputArgs(startNum int, outDir string) []string {
 }
 
 func runEncodePipeline(ctx context.Context, cfg Config, clip ClipInfo, targetW, targetH int, bitrateCap int64, name, device string, vaapi bool, refY4M string, hasVMAF bool, dir string) PipelineResult {
+	viewerCap := viewerCapForCeiling(bitrateCap)
 	res := PipelineResult{
 		Name:            name,
 		BitrateCapBps:   bitrateCap,
+		ViewerCapBps:    viewerCap,
 		FilmDurationSec: clip.DurationSec,
 		HasVMAF:         hasVMAF,
 	}
@@ -567,7 +588,7 @@ func runEncodePipeline(ctx context.Context, cfg Config, clip ClipInfo, targetW, 
 			FirstPTS:    pts,
 		})
 	}
-	res.AvgBitrateBps, res.PeakSegmentBitrateBps, res.CapHoldsAvg, res.CapHoldsPeak = checkBitrateCap(bitrateCap, res.Segments)
+	res.AvgBitrateBps, res.PeakSegmentBitrateBps, res.CapHoldsAvg, res.CapHoldsPeak = checkBitrateCap(viewerCap, res.Segments)
 	res.SegmentAlignmentOK, res.MaxSegmentDriftSec = checkSegmentAlignment(durations, float64(segmentSeconds), segmentAlignTolSec)
 
 	initHash, err := fileSHA256(filepath.Join(fullDir, "init.mp4"))
@@ -611,6 +632,7 @@ func runEncodePipeline(ctx context.Context, cfg Config, clip ClipInfo, targetW, 
 	}
 
 	measureQuality(ctx, cfg, fullDir, refY4M, hasVMAF, &res)
+	sanitizeMetrics(&res)
 	return res
 }
 
@@ -658,14 +680,18 @@ func probeReorderFrames(ctx context.Context, ffprobe, initPath, segPath, tmpDir 
 	return parseHasBFrames(string(out))
 }
 
+func buildQualityFilter(hasVMAF bool) string {
+	if hasVMAF {
+		return "[0:v]setpts=PTS-STARTPTS,signalstats,metadata=mode=print:file=-,split=3[d1][d2][d3];[1:v]setpts=PTS-STARTPTS,split=3[r1][r2][r3];[d1][r1]ssim;[d2][r2]psnr;[d3][r3]libvmaf=log_fmt=json:log_path=vmaf.json:n_subsample=5"
+	}
+	return "[0:v]setpts=PTS-STARTPTS,signalstats,metadata=mode=print:file=-,split=2[d1][d2];[1:v]setpts=PTS-STARTPTS,split=2[r1][r2];[d1][r1]ssim;[d2][r2]psnr"
+}
+
 func measureQuality(ctx context.Context, cfg Config, hlsDir, refY4M string, hasVMAF bool, res *PipelineResult) {
 	playlist := filepath.Join(hlsDir, "index.m3u8")
 	vmafPath := filepath.Join(hlsDir, "vmaf.json")
 
-	filter := "[0:v]setpts=PTS-STARTPTS,signalstats,metadata=mode=print:file=-[dist];[1:v]setpts=PTS-STARTPTS[ref];[dist][ref]ssim;[dist][ref]psnr"
-	if hasVMAF {
-		filter = "[0:v]setpts=PTS-STARTPTS,signalstats,metadata=mode=print:file=-,split=3[d1][d2][d3];[1:v]setpts=PTS-STARTPTS,split=3[r1][r2][r3];[d1][r1]ssim;[d2][r2]psnr;[d3][r3]libvmaf=log_fmt=json:log_path=vmaf.json:n_subsample=5"
-	}
+	filter := buildQualityFilter(hasVMAF)
 	cmd := exec.CommandContext(ctx, cfg.FFmpeg,
 		"-nostdin", "-hide_banner", "-v", "info",
 		"-allowed_extensions", "ALL",
@@ -679,6 +705,7 @@ func measureQuality(ctx context.Context, cfg Config, hlsDir, refY4M string, hasV
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		res.QualityError = fmt.Sprintf("quality measurement failed: %v: %s", err, strings.TrimSpace(stderr.String()))
 		return
 	}
 	if ssim, ok := parseSSIMLine(stderr.String()); ok {
@@ -695,8 +722,33 @@ func measureQuality(ctx context.Context, cfg Config, hlsDir, refY4M string, hasV
 			if mean, p05, perr := parseVMAFJSON(raw); perr == nil {
 				res.VMAFMean = mean
 				res.VMAFP05 = p05
+			} else {
+				res.QualityError = fmt.Sprintf("parse vmaf JSON: %v", perr)
 			}
+		} else {
+			res.QualityError = fmt.Sprintf("read vmaf JSON: %v", err)
 		}
+	}
+}
+
+func sanitizeMetrics(res *PipelineResult) {
+	if math.IsInf(res.PSNR, 0) || math.IsNaN(res.PSNR) {
+		if math.IsInf(res.PSNR, 1) {
+			res.PSNRInfinite = true
+		}
+		res.PSNR = 0
+	}
+	if math.IsInf(res.SSIM, 0) || math.IsNaN(res.SSIM) {
+		res.SSIM = 0
+	}
+	if math.IsInf(res.MeanLuma, 0) || math.IsNaN(res.MeanLuma) {
+		res.MeanLuma = 0
+	}
+	if math.IsInf(res.VMAFMean, 0) || math.IsNaN(res.VMAFMean) {
+		res.VMAFMean = 0
+	}
+	if math.IsInf(res.VMAFP05, 0) || math.IsNaN(res.VMAFP05) {
+		res.VMAFP05 = 0
 	}
 }
 
@@ -759,7 +811,14 @@ func checkSegmentAlignment(durations []float64, targetSec, tolSec float64) (bool
 	return maxDrift <= tolSec, maxDrift
 }
 
-func checkBitrateCap(maxBitrate int64, segments []SegmentMetric) (avg, peak int64, avgOK, peakOK bool) {
+// viewerCapForCeiling returns the viewer bitrate cap that holds an encoder
+// ceiling with Jellyscale's 25% CapHolds headroom (matching internal/spec).
+func viewerCapForCeiling(ceiling int64) int64 {
+	ceiling = min(ceiling, playback.Unlimited)
+	return (ceiling*125 + 99) / 100
+}
+
+func checkBitrateCap(viewerCap int64, segments []SegmentMetric) (avg, peak int64, avgOK, peakOK bool) {
 	var totalBytes int64
 	var totalDur float64
 	for _, seg := range segments {
@@ -772,7 +831,7 @@ func checkBitrateCap(maxBitrate int64, segments []SegmentMetric) (avg, peak int6
 	if totalDur > 0 {
 		avg = int64(math.Round(float64(totalBytes*8) / totalDur))
 	}
-	return avg, peak, playback.CapHolds(maxBitrate, avg), playback.CapHolds(maxBitrate, peak)
+	return avg, peak, playback.CapHolds(viewerCap, avg), playback.CapHolds(viewerCap, peak)
 }
 
 func parseVMAFJSON(data []byte) (mean, p05 float64, err error) {
@@ -886,8 +945,8 @@ func formatSummary(r Report) string {
 	fmt.Fprintf(&b, "Qualification report (%s)\n", r.Timestamp.Format(time.RFC3339))
 	fmt.Fprintf(&b, "Clip: %s (%dx%d %.2ffps %.2fs hdr=%t synthetic=%t)\n",
 		r.Clip.Path, r.Clip.Width, r.Clip.Height, r.Clip.FPS, r.Clip.DurationSec, r.Clip.HDR, r.Clip.Synthetic)
-	fmt.Fprintf(&b, "Target: %dx%d cap=%.2f Mbps rc=%s low_power=%t gpu_tonemap=%t\n",
-		r.TargetW, r.TargetH, float64(r.BitrateCap)/1e6, r.RCMode, r.LowPower, r.GPUToneMap)
+	fmt.Fprintf(&b, "Target: %dx%d ceiling=%.2f Mbps viewerCap=%.2f Mbps rc=%s low_power=%t gpu_tonemap=%t\n",
+		r.TargetW, r.TargetH, float64(r.BitrateCap)/1e6, float64(r.ViewerCap)/1e6, r.RCMode, r.LowPower, r.GPUToneMap)
 	if r.Device != nil {
 		fmt.Fprintf(&b, "Device: %s decode=%v encode=%s entrypoint=%s rc=%v vpp=%v\n",
 			r.Device.Device, r.Device.Decode, r.Device.Encode, r.Device.Entrypoint, r.Device.RateControl, r.Device.VPP)
@@ -908,12 +967,18 @@ func formatSummary(r Report) string {
 			len(p.Segments), p.SegmentAlignmentOK, p.MaxSegmentDriftSec, p.ReorderFrames)
 		fmt.Fprintf(&b, "  spliceOK=%t initParity=%t ptsDrift=%.3fms\n",
 			p.SpliceOK, p.InitParity, p.SplicePTSDriftMs)
-		if p.HasVMAF {
-			fmt.Fprintf(&b, "  quality vmaf=%.2f (p05=%.2f) ssim=%.4f psnr=%.2f meanLuma=%.2f\n",
-				p.VMAFMean, p.VMAFP05, p.SSIM, p.PSNR, p.MeanLuma)
+		psnrStr := fmt.Sprintf("%.2f", p.PSNR)
+		if p.PSNRInfinite {
+			psnrStr = "inf"
+		}
+		if p.QualityError != "" {
+			fmt.Fprintf(&b, "  quality ERROR: %s\n", p.QualityError)
+		} else if p.HasVMAF {
+			fmt.Fprintf(&b, "  quality vmaf=%.2f (p05=%.2f) ssim=%.4f psnr=%s meanLuma=%.2f\n",
+				p.VMAFMean, p.VMAFP05, p.SSIM, psnrStr, p.MeanLuma)
 		} else {
-			fmt.Fprintf(&b, "  quality ssim=%.4f psnr=%.2f meanLuma=%.2f (libvmaf unavailable)\n",
-				p.SSIM, p.PSNR, p.MeanLuma)
+			fmt.Fprintf(&b, "  quality ssim=%.4f psnr=%s meanLuma=%.2f (libvmaf unavailable)\n",
+				p.SSIM, psnrStr, p.MeanLuma)
 		}
 	}
 	return b.String()
