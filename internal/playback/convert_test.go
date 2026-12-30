@@ -554,20 +554,41 @@ func TestAndroidTVHLSFallbackCopiesEAC3AtmosOverTrueHD(t *testing.T) {
 	})
 
 	t.Run("language hint copies E-AC-3 Atmos over TrueHD and plain E-AC-3", func(t *testing.T) {
+		atmosFirst := atmos
+		atmosFirst.ID = "tl.1"
+		plainSecond := plain
+		plainSecond.ID = "tl.2"
 		for _, tc := range []struct {
-			name   string
-			tracks []collection.Track
-			wantID string
+			name      string
+			tracks    []collection.Track
+			wantID    string
+			wantIndex int
 		}{
-			{"plain before atmos", []collection.Track{def, plain, atmos}, atmos.ID},
-			{"atmos before plain", []collection.Track{def, atmos, plain}, atmos.ID},
+			{"plain before atmos", []collection.Track{def, plain, atmos}, "tl.2", 3},
+			{"atmos before plain", []collection.Track{def, atmosFirst, plainSecond}, "tl.1", 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				v, f, _ := soundFixture(tc.tracks...)
+				v, f, s := soundFixture(tc.tracks...)
 				f.TrackList = "tl"
 				picked, ok := preferredConvertedAudio(device, v, f, "eng")
-				if !ok || picked.ID != tc.wantID {
-					t.Fatalf("preferredConvertedAudio = (%q, %v), want (%q, true)", picked.ID, ok, tc.wantID)
+				if !ok || picked.ID != tc.wantID || picked.Codec != "eac3" || picked.Profile != atmos.Profile {
+					t.Fatalf("preferredConvertedAudio = (%+v, %v), want E-AC-3 Atmos %q", picked, ok, tc.wantID)
+				}
+				picks := trackPicks{audio: picked}
+				if !picks.bind(f) || picks.audioIndex != tc.wantIndex {
+					t.Fatalf("bind(%s) = index %d, want stream %d", picked.ID, picks.audioIndex, tc.wantIndex)
+				}
+				choice := device.soundToSend(v, f, picks, s.DefaultAudio(), 0)
+				if choice.track.ID != tc.wantID || choice.index != tc.wantIndex || !choice.copied {
+					t.Fatalf("soundToSend = %+v, want E-AC-3 Atmos %s copied from stream %d", choice, tc.wantID, tc.wantIndex)
+				}
+				converted, err := cutOf(t, s).conversion(device, v, f, choice, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if converted.made.AudioCopy != "eac3" || converted.made.AudioIndex != tc.wantIndex || converted.soundID != tc.wantID || converted.sound.Sent != "as-it-is" {
+					t.Errorf("conversion = {audioCopy:%q audioIndex:%d soundID:%q sent:%+v}, want copied eac3 stream %d (%s)",
+						converted.made.AudioCopy, converted.made.AudioIndex, converted.soundID, converted.sound, tc.wantIndex, tc.wantID)
 				}
 			})
 		}
