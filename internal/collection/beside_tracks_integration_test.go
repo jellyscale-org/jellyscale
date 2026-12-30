@@ -74,6 +74,13 @@ func TestATrackBesideAFilmIsItsOwnFilesAndIsRefusedOnceThatChanges(t *testing.T)
 		t.Fatalf("looking up the listed track: %+v, %v", found, err)
 	}
 
+	// Wait for the initial reader work and proactive subtitle watermark before
+	// snapshotting xmin so an unchanged rescan is not blamed for startup writes.
+	deploy.awaitReadersAtRest()
+	deploy.awaitNumber("beside subtitle prepared", 1, `SELECT count(*) FROM side_files s
+		JOIN media_sources m ON m.id = s.media_source_id
+		WHERE s.key = 'sides/Sided (2001).en.srt'
+			AND s.prepared_token = s.checked_token AND s.prepared_etag = m.object_etag`)
 	before := deploy.besideStates()
 	deploy.scan(worker)
 	if after := deploy.besideStates(); after != before {
