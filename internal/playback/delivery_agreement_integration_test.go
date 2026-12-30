@@ -430,17 +430,17 @@ func TestPreviewAndPlayAgreeWhereAPreparedRenditionExpiresAfterThePreview(t *tes
 	deploy := started(t, map[string][]byte{
 		"Kept Film (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, sweepEvery: 300 * time.Millisecond}), preparing)
-	deploy.waitForPrepared(1)
+	deploy.waitForPrepared(2)
 	// No copy of the film can be cut, so what is delivered is made: ahead of time or live.
 	deploy.sql("UPDATE readings SET keyframes = NULL")
 	titleID := deploy.filmID("Kept Film")
 	versionID := deploy.onlyVersion(titleID).ID
-	device := hlsHDRDevice(
+	device := separate(hlsHDRDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	)
+	))
 	prepared := func(playbackID string) bool {
-		return deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, playbackID) == 1
+		return deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND `+preparedStreamSQL, playbackID) == 1
 	}
 
 	preview := deploy.previewOf(titleID, versionID, device)
@@ -461,8 +461,8 @@ func TestPreviewAndPlayAgreeWhereAPreparedRenditionExpiresAfterThePreview(t *tes
 
 	// The film is not watched for as long as a rendition is kept, and the sweep takes it away.
 	deploy.sql(`UPDATE prepared_renditions SET kept_at = now() - interval '31 days'`)
-	servertest.WaitUntil(t, "the sweep to evict the prepared rendition", func() bool {
-		return deploy.count(`SELECT count(*) FROM prepared_renditions WHERE evicted_at IS NOT NULL`) == 1
+	servertest.WaitUntil(t, "the sweep to evict the prepared renditions", func() bool {
+		return deploy.count(`SELECT count(*) FROM prepared_renditions WHERE evicted_at IS NOT NULL`) == 2
 	})
 	same(t, "the preview after the eviction", deploy.previewOf(titleID, versionID, device), asJSON(t, preview))
 	expired := deploy.delivered(map[string]any{"titleId": titleID, "device": device})

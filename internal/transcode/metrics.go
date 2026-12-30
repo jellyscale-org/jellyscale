@@ -58,7 +58,7 @@ var (
 		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine or store)."}, []string{"cause"})
 	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_prepared_outcomes_total",
-		Help: "Prepared rendition outcomes on this worker: queued, ready, failed or preempted (once per job or completion), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
+		Help: "Prepared rendition outcomes on this worker: queued, ready, failed, preempted, evicted or regenerated (once per job, completion, eviction or regeneration), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
 	textDerivations = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_text_derivations_total",
 		Help: "Text derivations of a picture subtitle track that ended, by path (ranged: the film's cue points led to the track, fallback: ffmpeg copied it out, none: the run ended before the film was read) and result (stored, refused for the film's own sake, canceled or failed)."}, []string{"path", "result"})

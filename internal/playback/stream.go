@@ -299,6 +299,9 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 // init). It never writes live-preset bytes under the prepared hash, and
 // prepends the live stream's init segment so decoders switch cleanly.
 func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, bool, error) {
+	if stream.Spec.AudioOnly {
+		return nil, stream, false, nil
+	}
 	live := stream.Spec
 	live.Prepared = false
 	adm, err := service.Making.LookAt(ctx, stream.Spec, start, viewer.UserID, viewer.DeviceID)

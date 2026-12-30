@@ -417,13 +417,15 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 			made.GPUToneMap = gpuChoice.VPPToneMap
 		}
 	}
-	if prepared {
-		// The whole prepared rendition carries the selected track (the explicit pick,
-		// else the original track when known, else the default), as stereo AAC: copied
-		// if already that and converted otherwise. Report that track and its actual
-		// sound rather than a compatibility track soundToSend may have picked. An
-		// on-demand candidate derives its own sound below, leaving the live fallback's
-		// sound untouched.
+	preparedVideo := option.separateVideo
+	if prepared && !preparedVideo {
+		// The whole legacy combined prepared rendition carries the selected track
+		// (the explicit pick, else the original track when known, else the default),
+		// as stereo AAC: copied if already that and converted otherwise. Report that
+		// track and its actual sound rather than a compatibility track soundToSend
+		// may have picked. A separate video-only prepared rendition preserves the
+		// device's chosen audio track and codec; an on-demand candidate derives its
+		// own sound below, leaving the live fallback's sound untouched.
 		sound, _, hasSound = selectedAudio(version, found, picks, source.DefaultAudio())
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
@@ -431,7 +433,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		boundedFallback: !target.hdr() && failures.withholdHDR && device.hasHDRReencode(*picture),
 		lengthMs:        made.LengthMs, estimated: estimated,
 		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID,
-		prepared: prepared, preparedHash: option.preparedHash,
+		prepared: prepared, preparedVideo: preparedVideo && prepared, preparedHash: option.preparedHash,
 		picture: PictureSent{Codec: target.codec, Width: width, Height: height, HDR: picture.HDR(), Shown: target.shown,
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
@@ -476,22 +478,38 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	if !hasSound {
 		converted.sound = SoundSent{Sent: "as-it-is"}
 	} else {
-		converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
-		converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, capWidth, prepared, device, version)
+		soundPrepared := prepared && !preparedVideo
+		converted.sound = soundSentOf(sound, made.AudioCopy, choice.encodeCodec, choice.encodeChannels)
+		if soundPrepared {
+			converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
+		}
+		converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, capWidth, soundPrepared, device, version)
 	}
 	if option.offered {
-		// Play makes the prepared spec itself while the viewer watches. Its plan and answer report that spec and the
-		// selected track's stereo AAC; the live conversion stays as the fallback a slow worker forces us to use.
+		// Play makes the prepared spec itself while the viewer watches. For a
+		// separate-audio client on 1080p SDR, candidate.made keeps its audio
+		// fields (Prepared = false) while preparedVideo = true lets
+		// planSeparateAudio derive the Prepared video-only spec and keep combined
+		// fallback playable if separate admission refuses. For legacy combined
+		// prepared specs, plan and answer report the combined spec and stereo AAC.
 		candidate := *converted
-		candidate.made = option.onDemand
-		candidate.variant = spec.StreamInf(option.onDemand, source)
 		candidate.prepared = false
-		candidate.why = slices.Clone(pictureWhy)
-		candidate.sound, candidate.soundID = SoundSent{Sent: "as-it-is"}, ""
-		if selectedSound, _, has := selectedAudio(version, found, picks, source.DefaultAudio()); has {
-			candidate.sound = soundSentOf(selectedSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
-			candidate.soundID = selectedSound.ID
-			candidate.why = soundWhy(candidate.why, choice.silent, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
+		candidate.preparedVideo = option.separateVideo
+		candidate.onDemand = nil
+		if option.separateVideo {
+			candidate.made = option.onDemand
+			candidate.made.Prepared = false
+			candidate.variant = spec.StreamInf(candidate.made, source)
+		} else {
+			candidate.made = option.onDemand
+			candidate.variant = spec.StreamInf(option.onDemand, source)
+			candidate.why = slices.Clone(pictureWhy)
+			candidate.sound, candidate.soundID = SoundSent{Sent: "as-it-is"}, ""
+			if selectedSound, _, has := selectedAudio(version, found, picks, source.DefaultAudio()); has {
+				candidate.sound = soundSentOf(selectedSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
+				candidate.soundID = selectedSound.ID
+				candidate.why = soundWhy(candidate.why, choice.silent, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
+			}
 		}
 		converted.onDemand = &candidate
 	}
@@ -558,27 +576,96 @@ func soundWhy(why []string, silent bool, sound collection.Track, audioCopy strin
 // preparedOption is how a version's prepared rendition plays: a whole current one selected, an eligible but unready
 // one Play makes on demand while the viewer watches, or neither.
 type preparedOption struct {
-	whole        bool
-	onDemand     spec.Spec
-	offered      bool
-	preparedHash string
+	whole         bool
+	separateVideo bool // whole or on-demand video-only 1080p SDR rendition paired with separate audio
+	onDemand      spec.Spec
+	offered       bool
+	preparedHash  string
+}
+
+// separatePreparedEligible reports whether device's planned sound for version
+// can pair with a prepared separate video-only 1080p SDR rendition.
+func separatePreparedEligible(device Device, version collection.Version, found collection.Copy, picks trackPicks, maxBitrate int64) (soundBitrate int64, ok bool) {
+	if maxBitrate > 0 {
+		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+			return 0, false
+		}
+		return convertedAudioBitrate, true
+	}
+	choice := device.soundToSend(version, found, picks, (spec.Source{Streams: found.Reading.Streams()}).DefaultAudio(), 0)
+	if choice.track.ID == "" {
+		return 0, true
+	}
+	codec := choice.encodeCodec
+	if choice.copied {
+		codec = choice.track.Codec
+	}
+	if !isSupportedSeparateAudioCodec(codec) {
+		return 0, false
+	}
+	if !choice.copied && !device.playsOverHLS(collection.Track{Codec: codec, Channels: choice.encodeChannels}) {
+		return 0, false
+	}
+	return choice.encodeBitrate, true
+}
+
+func (service *Service) checkPreparedWhole(ctx context.Context, hash string) (bool, error) {
+	if isDryRun(ctx) || service.Making == nil || service.Making.Segments == nil {
+		return transcode.PreparedWhole(ctx, service.Pool, hash)
+	}
+	return service.Making.CheckPrepared(ctx, hash)
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
-// subtitle match, the data cap, if one is set, holds the rendition's rate, and the device plays stereo AAC over HLS. The rendition is of the selected
-// in-file audio track: the explicit pick when there is one, else the default. A device that would otherwise copy
-// AC-3 or E-AC-3 (such as Safari or Android TV) still selects the prepared stereo-AAC rendition rather than
-// falling back to a live re-encode, and how.sound reports that track's stereo AAC truthfully. Only a rendition made
-// whole from the copy's current version and that track is selected; an explicit pick never selects another track's
-// rendition. Selecting it keeps it 30 days more. A version that is eligible but not whole is offered as an
-// on-demand job whenever its location opted in; Play then makes the rendition itself and promotes it once complete,
-// leaving budget admission to the sweep and the background preparer.
+// subtitle match, and the data cap, if one is set, holds the rendition's rate. For separate-audio clients on 1080p SDR,
+// it prefers the shared separate video-only rendition (reusing it across audio tracks and codecs without forcing stereo
+// AAC), falling back to an existing whole combined rendition so legacy combined files keep playing and expire naturally.
+// For combined-only clients (and 4k-hdr), it checks the combined prepared rendition directly.
 func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, maxBitrate int64) (preparedOption, error) {
 	var option preparedOption
+	isHDR := made.HDRReencode()
+	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, picks, -1)
+
+	// Prefer the shared separate video-only 1080p SDR rendition for clients
+	// that support separate audio so one video serves every audio track.
+	var sepVideo spec.Spec
+	sepEligible := false
+	if device.SeparateAudio() && !isHDR {
+		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
+			if soundBitrate, soundOK := separatePreparedEligible(device, version, found, picks, maxBitrate); soundOK {
+				capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate+soundBitrate)
+				asked := *made
+				asked.Prepared = true
+				// Prepared renditions remain CPU-encoded so live GPU encoder selection
+				// always reuses the single prepared copy instead of duplicating across
+				// encoder families.
+				asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
+				asked.GPUVPPScale, asked.GPUToneMap = false, false
+				asked.AudioIndex = -1
+				asked.AudioBitrate = 0
+				asked.AudioCopy = ""
+				asked.AudioEncode = ""
+				asked.AudioEncodeChannels = 0
+				if capOK && asked.Hash() == videoRend.Hash() {
+					sepVideo = videoRend
+					sepEligible = true
+					option.preparedHash = videoRend.Hash()
+					whole, err := service.checkPreparedWhole(ctx, videoRend.Hash())
+					if err != nil {
+						return option, err
+					}
+					if whole {
+						option.whole = true
+						option.separateVideo = true
+						return option, nil
+					}
+				}
+			}
+		}
+	}
+
 	var rendition spec.Spec
 	var ok bool
-	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, picks, -1)
-	isHDR := made.HDRReencode()
 	switch {
 	case isHDR && selectedIndex >= 0:
 		rendition, ok = transcode.PreparedHDRSpecForAudio(version.ID, found, lengthTicks, measured, selectedIndex, made.VideoCodec)
@@ -595,57 +682,68 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	default:
 		rendition, ok = transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
 	}
-	if !ok {
-		return option, nil
+	if ok {
+		if rendition.AudioIndex >= 0 {
+			if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+				ok = false
+			} else if hasSelected && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
+				ok = false
+			}
+		}
+		if ok && maxBitrate > 0 && !spec.CapHolds(maxBitrate, rendition.VideoBitrate+rendition.SoundBitrate()) {
+			ok = false
+		}
 	}
-	if rendition.AudioIndex >= 0 {
-		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+	if ok {
+		asked := *made
+		asked.Prepared = true
+		// Prepared renditions remain CPU-encoded so live GPU encoder selection
+		// always reuses the single prepared copy instead of duplicating across
+		// encoder families.
+		asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
+		asked.GPUVPPScale, asked.GPUToneMap = false, false
+		asked.AudioIndex = rendition.AudioIndex
+		asked.AudioCopy = rendition.AudioCopy
+		asked.AudioBitrate = rendition.AudioBitrate
+		asked.AudioEncode = rendition.AudioEncode
+		asked.AudioEncodeChannels = rendition.AudioEncodeChannels
+		if asked.Hash() != rendition.Hash() {
+			ok = false
+		}
+	}
+	if ok {
+		if !sepEligible {
+			option.preparedHash = rendition.Hash()
+		}
+		whole, err := service.checkPreparedWhole(ctx, rendition.Hash())
+		if err != nil {
+			return option, err
+		}
+		if whole {
+			*made = rendition
+			option.whole = true
+			option.preparedHash = rendition.Hash()
 			return option, nil
 		}
-		if hasSelected && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
-			return option, nil
-		}
-	}
-	// A rendition is made under its own pixels' ceiling and its sound's rate, which is all it takes of a cap.
-	if maxBitrate > 0 && !spec.CapHolds(maxBitrate, rendition.VideoBitrate+rendition.SoundBitrate()) {
-		return option, nil
-	}
-	asked := *made
-	asked.Prepared = true
-	// Prepared renditions remain CPU-encoded so live GPU encoder selection
-	// always reuses the single prepared copy instead of duplicating across
-	// encoder families.
-	asked.Encoder, asked.EncodeRC = "", ""
-	asked.GPUVPPScale, asked.GPUToneMap = false, false
-	asked.AudioIndex = rendition.AudioIndex
-	asked.AudioCopy = rendition.AudioCopy
-	asked.AudioBitrate = rendition.AudioBitrate
-	asked.AudioEncode = rendition.AudioEncode
-	asked.AudioEncodeChannels = rendition.AudioEncodeChannels
-	if asked.Hash() != rendition.Hash() {
-		return option, nil
-	}
-	option.preparedHash = rendition.Hash()
-	var whole bool
-	var err error
-	if isDryRun(ctx) || service.Making == nil || service.Making.Segments == nil {
-		whole, err = transcode.PreparedWhole(ctx, service.Pool, rendition.Hash())
-	} else {
-		whole, err = service.Making.CheckPrepared(ctx, rendition.Hash())
-	}
-	if err != nil {
-		return option, err
-	}
-	if whole {
-		*made = rendition
-		option.whole = true
-		return option, nil
 	}
 	optedIn := service.Prepare
 	if isHDR {
 		optedIn = service.PrepareHDR
 	}
 	if !slices.Contains(optedIn, found.Location) {
+		return option, nil
+	}
+	// When no whole rendition exists yet, separate-audio clients on 1080p SDR
+	// create the shared separate video-only rendition on demand instead of a
+	// combined video+audio file.
+	if sepEligible && hasSelected {
+		option.onDemand = *made
+		option.separateVideo = true
+		option.offered = true
+		option.preparedHash = sepVideo.Hash()
+		return option, nil
+	}
+	if !ok {
 		return option, nil
 	}
 	option.onDemand, option.offered = rendition, true

@@ -103,7 +103,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	if !device.SeparateAudio() {
 		return nil, "not-declared"
 	}
-	if converted.prepared || converted.made.Prepared {
+	if (converted.prepared || converted.made.Prepared) && !converted.preparedVideo {
 		return nil, "prepared-rendition"
 	}
 	if converted.made.AudioIndex < 0 {
@@ -137,7 +137,10 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 		return nil, "no-audio"
 	}
 	selectedTrack := version.Tracks[selectedPos]
-	if converted.made.AudioCopy != "" && !audioTrackAligned(found, selectedPos, selectedTrack, videoStartTicks) {
+	// For a prepared separate video-only rendition, keep reusing the prepared
+	// video by encoding a misaligned or unknown-start audio track onto the
+	// shared regular grid instead of abandoning the video for combined delivery.
+	if converted.made.AudioCopy != "" && !converted.preparedVideo && !audioTrackAligned(found, selectedPos, selectedTrack, videoStartTicks) {
 		return nil, "audio-start-offset"
 	}
 
@@ -231,6 +234,9 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	// Build video-only spec: AudioIndex=-1, zero audio fields so audio changes
 	// never alter video identity.
 	videoSpec := converted.made
+	if converted.preparedVideo {
+		videoSpec.Prepared = true
+	}
 	videoSpec.AudioIndex = -1
 	videoSpec.AudioCopy = ""
 	videoSpec.AudioEncode = ""
@@ -468,6 +474,28 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 func setFallback(ps PlanStream, fb spec.Spec, source *media.Picture) PlanStream {
 	ps.Fallback = &PlanFallback{Spec: fb, Hash: fb.Hash(), Source: source}
 	return ps
+}
+
+// syncPreparedVideoSound keeps how.sound truthful when planSeparateAudio
+// encodes a misaligned or unknown-start audio track beside a prepared
+// separate video-only rendition rather than copying it.
+func syncPreparedVideoSound(converted *conversion) {
+	if converted == nil || !converted.preparedVideo || converted.separate == nil {
+		return
+	}
+	if converted.made.AudioCopy == "" {
+		return
+	}
+	primary, ok := converted.separate.streams[converted.separate.selectedStream]
+	if !ok || primary.Spec.AudioCopy != "" || primary.Spec.AudioEncode == "" {
+		return
+	}
+	converted.sound.Sent = "converted"
+	converted.sound.Codec = primary.Spec.AudioEncode
+	converted.sound.Channels = primary.Spec.AudioEncodeChannels
+	if converted.sound.Channels < converted.sound.FilmChannels && !slices.Contains(converted.why, "fewer-channels") {
+		converted.why = append(converted.why, "fewer-channels")
+	}
 }
 
 func chooseAudioGroupCodecs(device Device, members []separateAudioMember, converted *conversion, maxBitrate int64) []string {

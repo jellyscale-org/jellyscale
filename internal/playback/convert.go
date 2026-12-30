@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -248,6 +249,11 @@ type conversion struct {
 	// prepared says the re-encode is a prepared rendition, made whole before Play: its segments are sent as they
 	// are stored, and no job is asked for.
 	prepared bool
+	// preparedVideo says the conversion uses a separate video-only 1080p SDR
+	// prepared rendition paired with independent audio streams (preparedHash
+	// names the video-only spec hash). made retains the audio-bearing live spec
+	// so combined fallback remains playable if separate admission refuses.
+	preparedVideo bool
 	// preparedHash is the matching prepared rendition's spec hash when one applies,
 	// so committing a live fallback can clear an expiry/budget tombstone without
 	// planning-time writes touching abandoned candidates.
@@ -412,11 +418,13 @@ func (device Device) canCopyAudioOverHLS(stream spec.Stream, track collection.Tr
 // plan and answer describe the spec actually reserved, not the one first offered.
 // A dry one only looks: nothing is locked or reserved, and onAdmit has no
 // transaction.
+var errPreparedVideoLost = errors.New("prepared video rendition is no longer whole")
+
 func (service *Service) reserve(ctx context.Context, who Who, titleID string, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget, dry bool) (string, Refusal, cause, *admissionInputs, bool, error) {
-	if converted.prepared && dry {
+	if converted.prepared && converted.separate == nil && dry {
 		return transcode.DeliveryMade, "", cause{}, nil, false, onAdmit(nil, converted)
 	}
-	if converted.prepared {
+	if converted.prepared && converted.separate == nil {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
 		// Lock shared and refresh kept_at in the same transaction as the playback insert so
 		// abandoned candidates never touch kept_at and a concurrent sweep cannot evict it mid-commit.
@@ -436,6 +444,49 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return "", WaitAgain, cause{}, nil, false, WaitAgain
 		}
 		return transcode.DeliveryMade, "", cause{}, nil, false, nil
+	}
+	if converted.prepared && converted.preparedVideo && converted.separate != nil {
+		videoSt := converted.separate.streams[videoStream]
+		audioSt := converted.separate.streams[converted.separate.selectedStream]
+		if dry {
+			videoWhole, err := transcode.PreparedWhole(ctx, service.Pool, videoSt.Hash)
+			if err != nil {
+				return "", "", cause{}, nil, false, err
+			}
+			if !videoWhole {
+				return "", WaitAgain, cause{}, nil, false, WaitAgain
+			}
+			audioWhole, err := transcode.PreparedWhole(ctx, service.Pool, audioSt.Hash)
+			if err != nil {
+				return "", "", cause{}, nil, false, err
+			}
+			if audioWhole {
+				return transcode.DeliveryMade, "", cause{}, nil, false, onAdmit(nil, converted)
+			}
+		} else {
+			videoKept, bothKept := false, false
+			err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+				var err error
+				videoKept, err = transcode.SelectPreparedIn(ctx, tx, videoSt.Hash)
+				if err != nil || !videoKept {
+					return err
+				}
+				bothKept, err = transcode.SelectPreparedIn(ctx, tx, audioSt.Hash)
+				if err != nil || !bothKept {
+					return err
+				}
+				return onAdmit(tx, converted)
+			})
+			if err != nil {
+				return "", "", cause{}, nil, false, err
+			}
+			if !videoKept {
+				return "", WaitAgain, cause{}, nil, false, WaitAgain
+			}
+			if bothKept {
+				return transcode.DeliveryMade, "", cause{}, nil, false, nil
+			}
+		}
 	}
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
@@ -457,6 +508,52 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		}
 		if candidate.separate != nil {
 			audioStream := candidate.separate.streams[candidate.separate.selectedStream]
+			audioReq := transcode.Reservation{
+				Spec:        audioStream.Spec,
+				Start:       start,
+				Segments:    candidate.layout.Count(),
+				Viewer:      viewer,
+				UserID:      who.ProfileID,
+				Replacement: audioReplacementFor(live),
+				GraceUntil:  join.grace,
+			}
+			if candidate.prepared && candidate.preparedVideo {
+				// Video is already stored whole in prepared_renditions: reserve
+				// only the audio job and keep the shared prepared lock on video
+				// until commit so a concurrent sweep cannot evict it mid-commit.
+				videoSt := candidate.separate.streams[videoStream]
+				reqs := []transcode.Reservation{audioReq}
+				if dry {
+					all, err := service.Making.LookAtBatch(ctx, reqs)
+					if err != nil {
+						return transcode.Admission{}, err
+					}
+					if all[0].Reason != "" {
+						return all[0], nil
+					}
+					return all[0], onAdmit(nil, candidate)
+				}
+				all, err := service.Making.ReserveBatch(ctx, reqs, func(tx pgx.Tx, admissions []transcode.Admission) error {
+					kept, err := transcode.SelectPreparedIn(ctx, tx, videoSt.Hash)
+					if err != nil {
+						return err
+					}
+					if !kept {
+						return errPreparedVideoLost
+					}
+					admitted := *candidate
+					sep := *candidate.separate
+					sep.videoAdmitted = nil
+					sep.audioAdmitted = admissions[0].Admitted
+					admitted.separate = &sep
+					admitted.admitted = nil
+					return onAdmit(tx, &admitted)
+				})
+				if err != nil {
+					return transcode.Admission{}, err
+				}
+				return all[0], nil
+			}
 			reqs := []transcode.Reservation{
 				{
 					Spec:        candidate.separate.videoSpec,
@@ -467,15 +564,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 					Replacement: replacementFor(live, candidate.separate.videoSpec),
 					GraceUntil:  join.grace,
 				},
-				{
-					Spec:        audioStream.Spec,
-					Start:       start,
-					Segments:    candidate.layout.Count(),
-					Viewer:      viewer,
-					UserID:      who.ProfileID,
-					Replacement: audioReplacementFor(live),
-					GraceUntil:  join.grace,
-				},
+				audioReq,
 			}
 			if dry {
 				all, err := service.Making.LookAtBatch(ctx, reqs)
@@ -498,6 +587,9 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 				admitted.admitted = admissions[0].Admitted
 				if err := onAdmit(tx, &admitted); err != nil {
 					return err
+				}
+				if candidate != converted && candidate.preparedVideo {
+					return transcode.TrackPrepared(ctx, tx, candidate.separate.videoSpec.Hash(), candidate.separate.videoSpec.Source, candidate.layout.Count())
 				}
 				if candidate.preparedHash != "" {
 					return transcode.DemandPreparedIn(ctx, tx, candidate.preparedHash)
@@ -553,11 +645,21 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			if err != nil || adm.Reason == "" || c.separate == nil {
 				return adm, err
 			}
+			// On an unready on-demand prepared video rendition, let a final
+			// slow-worker refusal fall back to live separate-audio first rather
+			// than downgrading immediately to combined delivery.
+			if c != converted && c.preparedVideo && !c.prepared &&
+				((adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal) ||
+					(!adm.Joining && adm.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(c.separate.videoSpec, c.made))) {
+				return adm, nil
+			}
 			// Declaring separateAudio permits separate delivery without requiring it:
 			// when only the separate batch is refused (for example at the audio bound
 			// or on a tight worker), serve combined delivery instead.
 			combined := *c
 			combined.separate = nil
+			combined.prepared = false
+			combined.preparedVideo = false
 			combined.combinedReason = "separate-admission-refused"
 			combAdm, combErr := ask(&combined)
 			if combErr == nil && combAdm.Reason == "" {
@@ -571,23 +673,33 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		candidate = converted.onDemand
 	}
 	admission, err := service.admission(ctx, join, askWithFallback(candidate))
+	if errors.Is(err, errPreparedVideoLost) {
+		return "", WaitAgain, cause{}, nil, false, WaitAgain
+	}
 	if err != nil {
 		return "", "", cause{}, nil, false, err
 	}
+	candidateVideoSpec := candidate.made
+	if candidate.preparedVideo && candidate.separate != nil {
+		candidateVideoSpec = candidate.separate.videoSpec
+	}
 	if fallsBackToLive(admission, candidate != converted) ||
-		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidate.made, converted.made)) {
+		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidateVideoSpec, converted.made)) {
 		// No machine or pair can hold the prepared spec even empty: the slow-worker case (or a prepared HDR
 		// encoder preset that needs more memory than the live preset). Capacity that is merely busy or joining
 		// is told truthfully instead of being silently downgraded. Stream the ordinary live conversion and leave
 		// the 30-day rendition to the background preparer; its segments are never promoted.
-		if candidate.made.HDRReencode() {
-			slog.Info("no worker can hold a prepared HDR rendition; Play streams the ordinary live HDR conversion", "spec", candidate.made.Hash(), "cost", admission.Cost, "memory", admission.Memory)
+		if candidateVideoSpec.HDRReencode() {
+			slog.Info("no worker can hold a prepared HDR rendition; Play streams the ordinary live HDR conversion", "spec", candidateVideoSpec.Hash(), "cost", admission.Cost, "memory", admission.Memory)
 		} else {
-			slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidate.made.Hash(), "cost", admission.Cost)
+			slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidateVideoSpec.Hash(), "cost", admission.Cost)
 		}
 		passedOver(ctx, converted.readingID, "prepared", admissionCause(admission.Reason).code)
 		candidate = converted
 		admission, err = service.admission(ctx, join, askWithFallback(candidate))
+		if errors.Is(err, errPreparedVideoLost) {
+			return "", WaitAgain, cause{}, nil, false, WaitAgain
+		}
 		if err != nil {
 			return "", "", cause{}, nil, false, err
 		}

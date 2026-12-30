@@ -1605,9 +1605,15 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, target, request.MaxBitrate); sep != nil {
 			target.separate = sep
 			target.combinedReason = ""
+			syncPreparedVideoSound(target)
 		} else {
 			target.separate = nil
 			target.combinedReason = reason
+			if target.preparedVideo {
+				target.prepared = false
+				target.preparedVideo = false
+				target.made.Prepared = false
+			}
 		}
 		if target != each.conversion && each.conversion.separate == nil {
 			// Also populate the live fallback's separate plan in case on-demand

@@ -400,6 +400,7 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 	}
 	if len(spec.objects) > 0 {
 		var left int
+		var evicted bool
 		ok, err := locked(func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
 				ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1,
@@ -410,28 +411,37 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 			if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions (spec_hash, generation) VALUES ($1, $2) ON CONFLICT DO NOTHING", spec.hash, left); err != nil {
 				return err
 			}
-			if err := evictPrepared(ctx, tx, spec.hash); err != nil {
+			var err error
+			if evicted, err = evictPrepared(ctx, tx, spec.hash); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
+			_, err = tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
 				WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, spec.hash)
 			return err
 		})
 		if err != nil || !ok {
 			return 0, false, err
 		}
+		if evicted {
+			preparedOutcomes.WithLabelValues("evicted").Inc()
+		}
 		if freed, err = w.deleteGenerations(ctx, spec, left); err != nil {
 			return freed, false, err
 		}
 	}
 	if ageOnly {
+		var evicted bool
 		ok, err := locked(func(tx pgx.Tx) error {
-			if err := evictPrepared(ctx, tx, spec.hash); err != nil {
+			var err error
+			if evicted, err = evictPrepared(ctx, tx, spec.hash); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, "DELETE FROM transcode_viewers WHERE spec_hash = $1", spec.hash)
+			_, err = tx.Exec(ctx, "DELETE FROM transcode_viewers WHERE spec_hash = $1", spec.hash)
 			return err
 		})
+		if err == nil && ok && evicted {
+			preparedOutcomes.WithLabelValues("evicted").Inc()
+		}
 		return freed, ok, err
 	}
 	return freed, true, nil
@@ -439,13 +449,13 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 
 // evictPrepared removes a gone file version's prepared_renditions row (kept_at = '-infinity') and tombstones an
 // expired or budget-evicted rendition so the preparer does not immediately re-encode an unwatched film.
-func evictPrepared(ctx context.Context, tx pgx.Tx, hash string) error {
+func evictPrepared(ctx context.Context, tx pgx.Tx, hash string) (bool, error) {
 	if _, err := tx.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1 AND kept_at = '-infinity'`, hash); err != nil {
-		return err
+		return false, err
 	}
-	_, err := tx.Exec(ctx, `UPDATE prepared_renditions SET made = 0, ready_at = NULL, evicted_at = now()
+	tag, err := tx.Exec(ctx, `UPDATE prepared_renditions SET made = 0, ready_at = NULL, evicted_at = now()
 		WHERE spec_hash = $1 AND evicted_at IS NULL`, hash)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
 // sweepLostPrepared resets any ready (completed before listBegan) or partial

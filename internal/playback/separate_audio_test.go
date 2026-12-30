@@ -502,3 +502,79 @@ func TestApplyReportedAudio(t *testing.T) {
 		t.Fatal("repeating active track should not bump revision")
 	}
 }
+
+func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T) {
+	zero := int64(0)
+	late := int64(500_000) // 50 ms offset
+	version, found := separateTestFixture(0, []*int64{&zero, &zero, &late, &zero, &zero}, nil)
+	dev := Device{
+		Delivery: []string{"hls"},
+		HLS: &HLSCapability{
+			SeparateAudio: true,
+			Audio: []AudioCapability{
+				{Codec: "eac3", MaxChannels: 6},
+				{Codec: "aac", MaxChannels: 2},
+			},
+		},
+	}
+
+	makePrepVideo := func(trackIdx int, codec string, ch int, copied bool) *conversion {
+		c := testCopyConversion(version, found, trackIdx, codec, ch, copied, 0)
+		c.reencoded = true
+		c.prepared = true
+		c.preparedVideo = true
+		c.made.Copy = false
+		c.made.Prepared = false
+		c.made.Level = 41
+		c.made.Width, c.made.Height = 1920, 1080
+		c.made.VideoBitrate = 1920 * 1080 * spec.SDRBitsPerPixel
+		c.made.LengthMs = 600_000
+		return c
+	}
+
+	conv0 := makePrepVideo(0, "eac3", 6, true)
+	sep0, reason0 := planSeparateAudio(dev, version, found, conv0, 0)
+	if sep0 == nil || reason0 != "" {
+		t.Fatalf("prepared video track 0 failed: %q", reason0)
+	}
+	if !sep0.videoSpec.Prepared || sep0.videoSpec.AudioIndex != -1 || sep0.videoSpec.AudioBitrate != 0 {
+		t.Fatalf("unexpected prepared video spec: %+v", sep0.videoSpec)
+	}
+
+	conv1 := makePrepVideo(1, "eac3", 6, true)
+	sep1, reason1 := planSeparateAudio(dev, version, found, conv1, 0)
+	if sep1 == nil || reason1 != "" {
+		t.Fatalf("prepared video track 1 failed: %q", reason1)
+	}
+	if sep0.videoSpec.Hash() != sep1.videoSpec.Hash() {
+		t.Fatalf("prepared video hash changed across audio tracks: %s vs %s", sep0.videoSpec.Hash(), sep1.videoSpec.Hash())
+	}
+
+	// Misaligned audio on a prepared separate video-only rendition encodes
+	// audio on the shared regular grid instead of abandoning the prepared video.
+	convLate := makePrepVideo(2, "eac3", 6, true)
+	sepLate, reasonLate := planSeparateAudio(dev, version, found, convLate, 0)
+	if sepLate == nil || reasonLate != "" {
+		t.Fatalf("prepared video misaligned track failed: %q", reasonLate)
+	}
+	if sepLate.videoSpec.Hash() != sep0.videoSpec.Hash() {
+		t.Fatal("misaligned track changed prepared video hash")
+	}
+	convLate.separate = sepLate
+	syncPreparedVideoSound(convLate)
+	if convLate.sound.Sent != "converted" || convLate.sound.Codec != "eac3" || convLate.sound.Channels != 6 {
+		t.Fatalf("syncPreparedVideoSound = %+v, want converted eac3 6ch", convLate.sound)
+	}
+
+	// Non-group audio copy codec (FLAC) is rejected so fidelity stays combined.
+	flacV, flacF := separateTestFixture(0, []*int64{&zero}, nil)
+	flacV.Tracks[0].Codec = "flac"
+	flacF.Reading.Tracks[0].Codec = "flac"
+	flacDev := Device{
+		Delivery: []string{"hls"},
+		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+	}
+	if _, ok := separatePreparedEligible(flacDev, flacV, flacF, trackPicks{}, 0); ok {
+		t.Fatal("separatePreparedEligible accepted FLAC copy codec; expected false to keep combined")
+	}
+}

@@ -182,11 +182,11 @@ func TestAPreparedPlayIgnoresAJoiningWorker(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Prepared Join (2004).mp4": uhd(t, "teal", 9, false),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond, joinTicks: clock}), preparing)
-	deploy.waitForPrepared(1)
+	deploy.waitForPrepared(2)
 	deploy.worker.Terminate()
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
-	deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Prepared Join"), "device": mp4Browser()})
+	deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Prepared Join"), "device": separate(mp4Browser())})
 	if jobs := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare"); jobs != 0 {
 		t.Errorf("%d viewer jobs for a prepared Play, want none", jobs)
 	}

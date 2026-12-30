@@ -172,7 +172,9 @@ type KeptCopy struct {
 // where that copy is kept in one of the locations.
 func CopiesIn(ctx context.Context, pool *pgxpool.Pool, locations []string) ([]KeptCopy, error) {
 	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size,
-			COALESCE(container, ''), COALESCE(start_ms, 0), tracks, length_ms
+			COALESCE(container, ''), COALESCE(start_ms, 0),
+			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = played.reading_id), 0),
+			tracks, length_ms
 		FROM (SELECT DISTINCT ON (reading_id) * FROM checked_sources WHERE state = 'present' AND reading_state = 'read'
 			ORDER BY reading_id, added_at, id) AS played
 		WHERE location = ANY($1) ORDER BY added_at, id`, locations)
@@ -183,7 +185,7 @@ func CopiesIn(ctx context.Context, pool *pgxpool.Pool, locations []string) ([]Ke
 	var found KeptCopy
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size,
-		&found.Container, &found.StartMs, &tracks, &found.LengthMs}, func() error {
+		&found.Container, &found.StartMs, &found.PictureStartMs, &tracks, &found.LengthMs}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)

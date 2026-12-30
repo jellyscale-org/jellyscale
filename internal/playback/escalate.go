@@ -481,6 +481,14 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		if candReq.PreferredAudioLanguage != "" || candReq.PreferredSubtitleLanguage != "" {
 			softPicksConverted(candReq, &hinted)
 		}
+		// Escalation moves to a combined muxed stream (p1, ...), so evaluate
+		// candidates without separateAudio to avoid selecting a video-only
+		// prepared rendition.
+		if candReq.Device.HLS != nil && candReq.Device.HLS.SeparateAudio {
+			hls := *candReq.Device.HLS
+			hls.SeparateAudio = false
+			candReq.Device.HLS = &hls
+		}
 		for _, opt := range opts {
 			var hdrFallback Refusal
 			if current.Reencoded && opt.target == sdrTarget && !strings.EqualFold(each.copy.Reading.Picture.HDR(), "sdr") {
