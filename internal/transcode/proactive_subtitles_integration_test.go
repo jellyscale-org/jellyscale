@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +21,7 @@ import (
 	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
+	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 )
 
@@ -421,19 +424,21 @@ func TestViewerRetriesTransientProactiveFailureImmediatelyAndNoDuplicateCold(t *
 		t.Fatalf("polling active viewer job: res=%v err=%v, want enqueueExisting", res, err)
 	}
 
-	// Transient failure on a speculative job must be immediately retried by a viewer.
-	r.exec(t, `UPDATE subtitle_jobs SET state = 'failed', permanent = false, priority = $2, ended_at = now() WHERE key = $1`, key, SubtitlePriorityProactive)
+	// Transient failure on a speculative job (even at high attempt count) must be
+	// immediately retried by a viewer, resetting attempts to 0 and priority to 0.
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'failed', permanent = false, attempts = 3, priority = $2, ended_at = now() WHERE key = $1`, key, SubtitlePriorityBackfill)
 	res, err = enqueueJobResult(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "films"}, failureMemory)
 	if err != nil || res != enqueueFresh {
 		t.Fatalf("viewer retry after transient proactive failure: res=%v err=%v, want enqueueFresh", res, err)
 	}
 	var state string
 	var priority int16
-	if err := r.pool.QueryRow(ctx, `SELECT state, priority FROM subtitle_jobs WHERE key = $1`, key).Scan(&state, &priority); err != nil {
+	var attempts int
+	if err := r.pool.QueryRow(ctx, `SELECT state, priority, attempts FROM subtitle_jobs WHERE key = $1`, key).Scan(&state, &priority, &attempts); err != nil {
 		t.Fatal(err)
 	}
-	if state != "queued" || priority != SubtitlePriorityViewer {
-		t.Fatalf("retried job state=%q priority=%d, want queued and 0", state, priority)
+	if state != "queued" || priority != SubtitlePriorityViewer || attempts != 0 {
+		t.Fatalf("retried job state=%q priority=%d attempts=%d, want queued, 0, and 0", state, priority, attempts)
 	}
 }
 
@@ -515,5 +520,114 @@ func TestBitmapDeliveryReadinessWarmingVsColdAndWaitHistogram(t *testing.T) {
 	ObserveSubtitleWait("bitmap", "pending", 120*time.Millisecond)
 	if got := subtitleHistogramCount(t, subtitleWait, "bitmap", "pending"); got != beforeHist+1 {
 		t.Fatalf("subtitle_wait_seconds count went %d -> %d, want +1", beforeHist, got)
+	}
+}
+
+func TestViewerPromotesBackfillJobAndNASBackfillIsStrictlyOne(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w1 := newDirectSubtitleWorker(t, r, map[string]string{"nas": "nas"})
+	w2 := newDirectSubtitleWorker(t, r, map[string]string{"nas": "nas"})
+
+	// Queue a backfill job (priority 20) and promote it via viewer request (priority 0).
+	promotedKey := "subtitles/" + uuid.NewString() + "/bf/text"
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: promotedKey, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityBackfill, Location: "nas"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	res, err := enqueueJobResult(ctx, r.pool, subtitleJob{Key: promotedKey, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityViewer, Location: "nas"}, failureMemory)
+	if err != nil || res != enqueuePromoted {
+		t.Fatalf("viewer promoting backfill job: res=%v err=%v, want enqueuePromoted", res, err)
+	}
+	var count int
+	var priority int16
+	if err := r.pool.QueryRow(ctx, `SELECT count(*), min(priority) FROM subtitle_jobs WHERE key = $1`, promotedKey).Scan(&count, &priority); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || priority != SubtitlePriorityViewer {
+		t.Fatalf("promoted backfill count=%d priority=%d, want 1 and 0", count, priority)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done', ended_at = now() WHERE key = $1`, promotedKey)
+
+	// Two workers racing to claim NAS backfill full-file jobs allow strictly one.
+	k1 := "subtitles/" + uuid.NewString() + "/bf1/text"
+	k2 := "subtitles/" + uuid.NewString() + "/bf2/text"
+	for _, key := range []string{k1, k2} {
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: "s", Index: 2, Priority: SubtitlePriorityBackfill, Location: "nas"}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	start := make(chan struct{})
+	for _, w := range []*Worker{w1, w2} {
+		wg.Add(1)
+		go func(worker *Worker) {
+			defer wg.Done()
+			<-start
+			_, ok, err := worker.claimProactiveSubtitle(ctx, "")
+			if err != nil {
+				t.Errorf("claimProactiveSubtitle: %v", err)
+				return
+			}
+			if ok {
+				won.Add(1)
+			}
+		}(w)
+	}
+	close(start)
+	wg.Wait()
+	if got := won.Load(); got != 1 {
+		t.Fatalf("%d workers claimed NAS backfill full-file jobs simultaneously, want strictly 1", got)
+	}
+}
+
+func TestPermanentTextFailureStampsWatermarkAndSurvivesSweep(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	source, _ := r.track(t)
+	passKey := subtitles.PassKey(source)
+	w := newDirectSubtitleWorker(t, r, nil)
+
+	// Replace the media file with unreadable garbage matching its declared ETag
+	// so the real runSubtitle + FillTextStalling path fails with subtitles.ErrBadFile.
+	dir := t.TempDir()
+	garbage := []byte("not a valid media container")
+	if err := os.WriteFile(filepath.Join(dir, source.Key), garbage, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	disk := store.NewPosix(dir)
+	obj, err := disk.Stat(ctx, source.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE readings SET token = $2 WHERE id = $1::uuid`, source.ReadingID, obj.ETag)
+	r.exec(t, `UPDATE media_sources SET size = $2, object_etag = $3, checked_token = $3 WHERE id = $1::uuid`, source.ID, obj.Size, obj.ETag)
+	source.ETag = obj.ETag
+	source.Size = obj.Size
+	passKey = subtitles.PassKey(source)
+	w.Media = func(string) (store.Store, error) { return disk, nil }
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: passKey, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityBackfill, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || job.Key != passKey {
+		t.Fatalf("claimProactiveSubtitle: (%+v, %v, %v)", job, ok, err)
+	}
+	w.runSubtitle(ctx, ctx, job)
+
+	var state string
+	var permanent bool
+	if err := r.pool.QueryRow(ctx, `SELECT state, permanent FROM subtitle_jobs WHERE key = $1`, passKey).Scan(&state, &permanent); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || !permanent {
+		t.Fatalf("job state=%q permanent=%v, want failed and true", state, permanent)
+	}
+	var preparedETag *string
+	if err := r.pool.QueryRow(ctx, `SELECT subtitles_prepared_etag FROM media_sources WHERE id = $1::uuid`, source.ID).Scan(&preparedETag); err != nil {
+		t.Fatal(err)
+	}
+	if preparedETag == nil || *preparedETag != source.ETag {
+		t.Fatalf("subtitles_prepared_etag = %v after permanent text failure, want %q", preparedETag, source.ETag)
 	}
 }
