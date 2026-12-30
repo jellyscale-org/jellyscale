@@ -491,10 +491,14 @@ func TestUpgradeConvertsStoredReadingNamesAndPreservesIdentities(t *testing.T) {
 		var gotTrackList, gotTracks string
 		var gotChapters *string
 		var tracksEqual, chaptersEqual bool
-		// Strip additive audio startTicks before comparing against the legacy
-		// migrated snapshot, which predates per-track audio origin probing.
+		// Strip additive timing facts (reading/picture/track startTicks and
+		// picture rFrameRate) before comparing against the legacy migrated
+		// snapshot, which predates those fields.
 		err := pool.QueryRow(ctx, `SELECT track_list_id::text, tracks::text, chapters::text,
-				jsonb_set(tracks, '{tracks}', COALESCE((
+				(CASE WHEN jsonb_typeof(tracks->'picture') = 'object'
+					THEN jsonb_set(tracks - 'startTicks', '{picture}', (tracks->'picture') - 'rFrameRate' - 'startTicks')
+					ELSE tracks - 'startTicks'
+				END) #- '{tracks}' || jsonb_build_object('tracks', COALESCE((
 					SELECT jsonb_agg(elem - 'startTicks' ORDER BY ord)
 					FROM jsonb_array_elements(tracks->'tracks') WITH ORDINALITY AS t(elem, ord)
 				), '[]'::jsonb)) = $2::jsonb,

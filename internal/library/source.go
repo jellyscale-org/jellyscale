@@ -58,6 +58,7 @@ func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string
 	if err := json.Unmarshal([]byte(streams.String), &reading); err != nil {
 		return media.Source{}, false, err
 	}
+	source.StartTicks = reading.StartTicks
 	besideStreams, _ := beside.Streams()
 	source.Streams = append(reading.Streams(), besideStreams...)
 	return source, true, nil
