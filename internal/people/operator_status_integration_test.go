@@ -100,6 +100,7 @@ func TestALaterAnswerOnAnOlderSignInWins(t *testing.T) {
 	t.Parallel()
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
+	deploy.answerGrace = 10 * time.Second
 	_, setup := deploy.serve()
 	first := issuer.signInAsSubject(t, deploy.publicAddress, "retried", "first", operators)
 	setup.Kill()
