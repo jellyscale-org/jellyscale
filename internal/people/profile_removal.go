@@ -14,16 +14,13 @@ import (
 const storedPeopleFactor = 4
 
 // actingProfileSQL is the person a device acts as: the one it chose, or when
-// that person was removed, the account's earliest remaining limited person (or
-// earliest remaining person if none is limited). A removal moves its devices
-// itself; this keeps any device still pointing at a removed person acting as
-// someone the account lists, without silently landing on a protected profile.
-// It is the device's own row if the account lists no one at all, which an
-// account never does.
+// that person was removed, the account's earliest remaining limited person when
+// PIN protection is enabled (or earliest remaining person otherwise). Every
+// query embedding it joins accounts.
 const actingProfileSQL = `COALESCE(
-	(SELECT own.id FROM profiles AS own WHERE own.id = devices.profile_id AND own.hidden_at IS NULL),
-	(SELECT earliest.id FROM profiles AS earliest WHERE earliest.account_id = devices.account_id AND earliest.hidden_at IS NULL
-		ORDER BY earliest.limited DESC, earliest.created_at, earliest.id LIMIT 1),
+	(SELECT o.id FROM profiles o WHERE o.id = devices.profile_id AND o.hidden_at IS NULL),
+	(SELECT e.id FROM profiles e WHERE e.account_id = devices.account_id AND e.hidden_at IS NULL
+		ORDER BY (e.limited AND accounts.pin_hash IS NOT NULL) DESC, e.created_at, e.id LIMIT 1),
 	devices.profile_id)`
 
 // listed is the people an account shows its devices: those not removed.
@@ -57,7 +54,7 @@ func (service *Service) RemoveProfile(ctx context.Context, viewer Viewer, profil
 		return NotAllowed
 	}
 	var movedDevices []string
-	var requirePin bool
+	var endPlaybacks bool
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The account is held before the people are counted, so removals that
 		// run together cannot each leave the other as the one remaining.
@@ -79,8 +76,14 @@ func (service *Service) RemoveProfile(ctx context.Context, viewer Viewer, profil
 		}
 		removed := people[at]
 		people = slices.Delete(people, at, at+1)
+		// Never remove the last unrestricted profile, or management and operator
+		// powers would become permanently unreachable.
+		if !removed.Limited && !slices.ContainsFunc(people, func(p Profile) bool { return !p.Limited }) {
+			return NotAllowed
+		}
 		fallback := fallbackProfile(people, pinEnabled)
-		requirePin = pinEnabled && !fallback.Limited
+		requirePin := pinEnabled && !fallback.Limited
+		endPlaybacks = requirePin || (!removed.Limited && fallback.Limited)
 		if _, err := tx.Exec(ctx, `UPDATE profiles SET hidden_at = now() WHERE id = $1::uuid`, removed.ID); err != nil {
 			return err
 		}
@@ -100,7 +103,7 @@ func (service *Service) RemoveProfile(ctx context.Context, viewer Viewer, profil
 	if err != nil {
 		return err
 	}
-	if requirePin {
+	if endPlaybacks {
 		for _, deviceID := range movedDevices {
 			service.endDevicePlaybacks(ctx, deviceID, accessChangedReason)
 		}

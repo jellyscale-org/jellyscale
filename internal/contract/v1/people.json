@@ -142,7 +142,7 @@
         "responses": {
           "201": {
             "description": "The web device as created. Sets the HttpOnly session cookie and clears the web pending cookie, or keeps it for a sign-in started with proveFor; no credential appears in the body. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WebDevice" }, "example": { "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "web", "name": "Firefox on Android", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-28T18:02:11Z", "current": true } } } }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WebDevice" }, "example": { "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "web", "name": "Firefox on Android", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-28T18:02:11Z", "current": true, "shared": false, "pinRequired": false } } } }
           },
           "400": {
             "description": "invalid-request",
@@ -257,7 +257,7 @@
         "responses": {
           "201": {
             "description": "The device's credential, sent once, and the device as applied. Sent with Cache-Control: no-store.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" }, "example": { "credential": "Q2hhbmdlbWUtdGhpcy1pcy1vbmx5LWFuLWV4YW1wbGU", "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-mobile", "name": "Pixel 8", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-28T18:02:11Z", "current": true } } } }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" }, "example": { "credential": "Q2hhbmdlbWUtdGhpcy1pcy1vbmx5LWFuLWV4YW1wbGU", "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-mobile", "name": "Pixel 8", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-28T18:02:11Z", "current": true, "shared": false, "pinRequired": false } } } }
           },
           "400": {
             "description": "invalid-request",
@@ -299,11 +299,11 @@
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
         "description": "Every device signed in as this person, newest sign-in first. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
-        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["not-signed-in", "wrong-origin", "limited-profile", "pin-required", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The person's signed-in devices.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeviceList" }, "example": { "devices": [{ "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-mobile", "name": "Pixel 8", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-29T07:41:00Z", "current": true }] } } }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeviceList" }, "example": { "devices": [{ "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-mobile", "name": "Pixel 8", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-29T07:41:00Z", "current": true, "shared": false, "pinRequired": false }] } } }
           },
           "401": {
             "description": "not-signed-in",
@@ -530,6 +530,11 @@
             "description": "request-timed-out",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
           },
+          "429": {
+            "description": "pin-rate-limited, with Retry-After in seconds (capped at 300).",
+            "headers": { "Retry-After": { "schema": { "type": "integer" }, "example": 60 } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "pin-rate-limited", "action": "retry" } } }
+          },
           "503": {
             "description": "unavailable",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
@@ -691,7 +696,7 @@
             }
           }
         },
-        "x-refusals": ["invalid-request", "pin-required", "pin-invalid", "pin-rate-limited", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The profile's kept preferences.",
@@ -788,7 +793,7 @@
             }
           }
         },
-        "x-refusals": ["invalid-request", "pin-required", "pin-invalid", "pin-rate-limited", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The profile's kept track picks.",
@@ -928,7 +933,7 @@
         "responses": {
           "201": {
             "description": "Approved: the TV's credential, sent once, and the device as made.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" }, "example": { "credential": "Q2hhbmdlbWUtdGhpcy1pcy1vbmx5LWFuLWV4YW1wbGU", "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-tv", "name": "Shield TV", "signedInAt": "2026-12-04T18:04:11Z", "lastUsedAt": "2026-12-04T18:04:11Z", "current": true } } } }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" }, "example": { "credential": "Q2hhbmdlbWUtdGhpcy1pcy1vbmx5LWFuLWV4YW1wbGU", "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-tv", "name": "Shield TV", "signedInAt": "2026-12-04T18:04:11Z", "lastUsedAt": "2026-12-04T18:04:11Z", "current": true, "shared": false, "pinRequired": false } } } }
           },
           "202": {
             "description": "Not approved yet: ask again after pollAfter seconds.",

@@ -281,9 +281,33 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("endedDevices = %v, want [%s:access-changed]", got, phoneDeviceID)
 	}
 
-	// Operator endpoint refuses pin_required device.
-	wantRefusal(t, "operator endpoint while pinRequired", send(t, appClient, http.MethodGet, env.base+"/api/v1/titles/00000000-0000-0000-0000-000000000001/match", bearer(phone), nil),
-		http.StatusForbidden, "pin-required", "enter-pin")
+	// Operator and protected signed-in-device endpoints refuse pin_required device.
+	for _, blocked := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/titles/00000000-0000-0000-0000-000000000001/match", nil},
+		{http.MethodGet, "/api/v1/films", nil},
+		{http.MethodGet, "/api/v1/preferences/languages", nil},
+		{http.MethodPut, "/api/v1/preferences/languages", map[string]any{"audioMode": "original", "subtitleMode": "off"}},
+		{http.MethodGet, "/api/v1/titles/00000000-0000-0000-0000-000000000001/track-picks", nil},
+		{http.MethodPut, "/api/v1/titles/00000000-0000-0000-0000-000000000001/track-picks", map[string]any{}},
+		{http.MethodGet, "/api/v1/continue-watching", nil},
+		{http.MethodGet, "/api/v1/devices", nil},
+		{http.MethodPost, "/api/v1/collections", map[string]any{"name": "Blocked"}},
+	} {
+		wantRefusal(t, blocked.method+" "+blocked.path+" while pinRequired",
+			send(t, appClient, blocked.method, env.base+blocked.path, bearer(phone), blocked.body),
+			http.StatusForbidden, "pin-required", "enter-pin")
+	}
+	// Safe session/profile endpoints remain reachable while pinRequired.
+	if res := me(t, env.base, phone); res.status != http.StatusOK {
+		t.Fatalf("me while pinRequired: %d %s", res.status, res.body)
+	}
+	if res := send(t, appClient, http.MethodGet, env.base+"/api/v1/profiles", bearer(phone), nil); res.status != http.StatusOK {
+		t.Fatalf("listProfiles while pinRequired: %d %s", res.status, res.body)
+	}
 
 	// 5. Verify PIN unlocks the phone.
 	if res := send(t, appClient, http.MethodPost, env.base+"/api/v1/protection/pin/verify", bearer(phone), map[string]any{"pin": "4829"}); res.status != http.StatusNoContent {
@@ -305,6 +329,8 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	wantRefusal(t, "limited operator route", send(t, appClient, http.MethodGet, env.base+"/api/v1/titles/00000000-0000-0000-0000-000000000001/match", bearer(phone), nil),
 		http.StatusForbidden, "limited-profile", "enter-pin")
 	wantRefusal(t, "limited createProfile", send(t, appClient, http.MethodPost, env.base+"/api/v1/profiles", bearer(phone), map[string]any{"name": "Sneaky"}),
+		http.StatusForbidden, "limited-profile", "enter-pin")
+	wantRefusal(t, "limited listDevices", send(t, appClient, http.MethodGet, env.base+"/api/v1/devices", bearer(phone), nil),
 		http.StatusForbidden, "limited-profile", "enter-pin")
 
 	// 7. New sign-in with PIN enabled lands on limited profile, never protected.
@@ -393,9 +419,16 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 		t.Fatalf("tv2 approved with PIN should be unlocked on parent: %v", tv2Prot)
 	}
 
-	// 12. Tightening a profile to limited ends its live playbacks.
+	// 12. Last unrestricted profile cannot be removed or limited; removing an
+	// extra unrestricted profile falling back to limited ends its playbacks.
 	if openRes := env.openManagement(tab); openRes.status != http.StatusOK {
 		t.Fatalf("reopen management: %d %s", openRes.status, openRes.body)
+	}
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+parentID+"/limits", map[string]any{"limited": true}); res.status != http.StatusForbidden || !strings.Contains(string(res.body), "not-allowed") {
+		t.Fatalf("limiting last unrestricted profile: %d %s, want 403 not-allowed", res.status, res.body)
+	}
+	if res := tab.request(http.MethodDelete, "/api/v1/profiles/"+parentID); res.status != http.StatusForbidden || !strings.Contains(string(res.body), "not-allowed") {
+		t.Fatalf("removing last unrestricted profile: %d %s, want 403 not-allowed", res.status, res.body)
 	}
 	createdSecond := tab.json(http.MethodPost, "/api/v1/profiles", map[string]any{"name": "Second Parent"})
 	var secondObj map[string]any
@@ -404,12 +437,56 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+secondParent+"/limits", map[string]any{"limited": false}); res.status != http.StatusOK {
 		t.Fatalf("promote second parent: %d %s", res.status, res.body)
 	}
-	env.resetEndings()
-	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+secondParent+"/limits", map[string]any{"limited": true}); res.status != http.StatusOK {
-		t.Fatalf("tighten second parent to limited: %d %s", res.status, res.body)
+	// Move phone onto secondParent, then remove secondParent so phone falls back
+	// to kids (limited) and its live playbacks are ended.
+	if res := send(t, appClient, http.MethodPut, env.base+"/api/v1/profiles/selected", bearer(phone), map[string]any{"profileId": secondParent, "pin": "4829"}); res.status != http.StatusNoContent {
+		t.Fatalf("select second parent: %d %s", res.status, res.body)
 	}
-	if got := env.takeEndedProfiles(); len(got) != 1 || got[0] != secondParent+":access-changed" {
-		t.Fatalf("endedProfiles = %v, want [%s:access-changed]", got, secondParent)
+	env.resetEndings()
+	if res := tab.request(http.MethodDelete, "/api/v1/profiles/"+secondParent); res.status != http.StatusNoContent {
+		t.Fatalf("remove second parent: %d %s", res.status, res.body)
+	}
+	if got := env.takeEndedDevices(); len(got) != 1 || got[0] != phoneDeviceID+":access-changed" {
+		t.Fatalf("removing unrestricted profile endedDevices = %v, want [%s:access-changed]", got, phoneDeviceID)
+	}
+	// Rotating the PIN also locks other unlocked devices on protected profiles.
+	if res := send(t, appClient, http.MethodPut, env.base+"/api/v1/profiles/selected", bearer(phone), map[string]any{"profileId": parentID, "pin": "4829"}); res.status != http.StatusNoContent {
+		t.Fatalf("unlock phone on parent before rotation: %d %s", res.status, res.body)
+	}
+	env.resetEndings()
+	if res := tab.json(http.MethodPut, "/api/v1/protection/pin", map[string]any{"pin": "9137"}); res.status != http.StatusNoContent {
+		t.Fatalf("rotate PIN: %d %s", res.status, res.body)
+	}
+	phoneAfterRotate := send(t, appClient, http.MethodGet, env.base+"/api/v1/protection", bearer(phone), nil).object(t)
+	if phoneAfterRotate["pinRequired"] != true {
+		t.Fatalf("phone should be pinRequired after PIN rotation: %v", phoneAfterRotate)
+	}
+	tv2DeviceID := env.deviceID(tv2Cred)
+	if got := env.takeEndedDevices(); len(got) != 2 {
+		t.Fatalf("PIN rotation endedDevices = %v, want both %s and %s ended", got, phoneDeviceID, tv2DeviceID)
+	} else {
+		wantPhone, wantTV2 := phoneDeviceID+":access-changed", tv2DeviceID+":access-changed"
+		if (got[0] != wantPhone || got[1] != wantTV2) && (got[0] != wantTV2 || got[1] != wantPhone) {
+			t.Fatalf("PIN rotation endedDevices = %v, want {%s, %s}", got, wantPhone, wantTV2)
+		}
+	}
+	if res := send(t, appClient, http.MethodPost, env.base+"/api/v1/protection/pin/verify", bearer(phone), map[string]any{"pin": "9137"}); res.status != http.StatusNoContent {
+		t.Fatalf("verify rotated PIN: %d %s", res.status, res.body)
+	}
+	// Tightening a profile to limited ends its live playbacks.
+	createdThird := tab.json(http.MethodPost, "/api/v1/profiles", map[string]any{"name": "Third Parent"})
+	var thirdObj map[string]any
+	_ = json.Unmarshal(createdThird.body, &thirdObj)
+	thirdParent := thirdObj["id"].(string)
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+thirdParent+"/limits", map[string]any{"limited": false}); res.status != http.StatusOK {
+		t.Fatalf("promote third parent: %d %s", res.status, res.body)
+	}
+	env.resetEndings()
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+thirdParent+"/limits", map[string]any{"limited": true}); res.status != http.StatusOK {
+		t.Fatalf("tighten third parent to limited: %d %s", res.status, res.body)
+	}
+	if got := env.takeEndedProfiles(); len(got) != 1 || got[0] != thirdParent+":access-changed" {
+		t.Fatalf("endedProfiles = %v, want [%s:access-changed]", got, thirdParent)
 	}
 
 	// 13. Profile switch ends browser management period.
@@ -431,5 +508,12 @@ func TestProfileProtectionPinGuardLifecycle(t *testing.T) {
 	_ = json.Unmarshal(tab.request(http.MethodGet, "/api/v1/protection").body, &afterRemove)
 	if afterRemove["pinEnabled"] != false {
 		t.Fatalf("PIN still enabled after recovery removal: %v", afterRemove)
+	}
+	// Even without a PIN enabled, the last unrestricted profile cannot be limited.
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/selected", map[string]any{"profileId": parentID}); res.status != http.StatusNoContent {
+		t.Fatalf("switch tab back to parent without PIN: %d %s", res.status, res.body)
+	}
+	if res := tab.json(http.MethodPut, "/api/v1/profiles/"+parentID+"/limits", map[string]any{"limited": true}); res.status != http.StatusForbidden || !strings.Contains(string(res.body), "not-allowed") {
+		t.Fatalf("limiting last unrestricted profile without PIN: %d %s, want 403 not-allowed", res.status, res.body)
 	}
 }

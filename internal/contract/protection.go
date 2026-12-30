@@ -18,6 +18,16 @@ func init() {
 	registerIn("people.json", "setDeviceShared", (*Server).setDeviceShared)
 }
 
+func allowedWhilePinRequired(operationID string) bool {
+	switch operationID {
+	case "me", "listProfiles", "selectProfile", "getProtection",
+		"verifyProtectionPin", "openManagementSession", "removeProtectionPin",
+		"signOut", "endPlayback":
+		return true
+	}
+	return false
+}
+
 func (server *Server) recordUserActivity(operationID string, request *http.Request) {
 	if server.deps == nil || server.deps.People == nil {
 		return

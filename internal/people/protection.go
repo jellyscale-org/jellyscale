@@ -437,8 +437,7 @@ func (service *Service) SetProtectionPin(ctx context.Context, viewer Viewer, pin
 	}
 	var lockedDevices []string
 	err = inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		wasEnabled, err := service.requireManagement(ctx, tx, viewer, true)
-		if err != nil {
+		if _, err := service.requireManagement(ctx, tx, viewer, true); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE accounts
@@ -447,31 +446,26 @@ func (service *Service) SetProtectionPin(ctx context.Context, viewer Viewer, pin
 			return err
 		}
 		// Force every other device currently on an unrestricted profile to enter
-		// the PIN, and invalidate any other session's management window.
-		if !wasEnabled {
-			rows, err := tx.Query(ctx, `UPDATE devices SET pin_required = true, management_until = NULL
-				FROM profiles
-				WHERE devices.account_id = $1::uuid
-					AND devices.id <> $2::uuid
-					AND profiles.id = (`+actingProfileSQL+`)
-					AND NOT profiles.limited
-				RETURNING devices.id::text`, viewer.AccountID, viewer.DeviceID)
-			if err != nil {
-				return err
-			}
-			lockedDevices, err = pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `UPDATE tv_sign_ins SET approved_pin_verified = false
-				WHERE approved_account = $1::uuid`, viewer.AccountID); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `UPDATE devices SET management_until = NULL
-				WHERE account_id = $1::uuid AND id <> $2::uuid`, viewer.AccountID, viewer.DeviceID); err != nil {
-				return err
-			}
+		// the new PIN (both when enabling protection and on PIN rotation), clear
+		// their management windows, and clear pending TV approval verification.
+		rows, err := tx.Query(ctx, `UPDATE devices SET pin_required = true, management_until = NULL
+			FROM accounts, profiles
+			WHERE devices.account_id = $1::uuid
+				AND accounts.id = devices.account_id
+				AND devices.id <> $2::uuid
+				AND profiles.id = (`+actingProfileSQL+`)
+				AND NOT profiles.limited
+			RETURNING devices.id::text`, viewer.AccountID, viewer.DeviceID)
+		if err != nil {
+			return err
+		}
+		lockedDevices, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tv_sign_ins SET approved_pin_verified = false
+			WHERE approved_account = $1::uuid`, viewer.AccountID); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -709,7 +703,7 @@ func (service *Service) SetProfileLimits(ctx context.Context, viewer Viewer, pro
 		if target == nil {
 			return NotAllowed
 		}
-		if limited && pinEnabled && !target.Limited {
+		if limited && !target.Limited {
 			unrestricted := 0
 			for _, p := range people {
 				if !p.Limited {

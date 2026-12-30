@@ -186,17 +186,14 @@ func (service *Service) FinishWebSignIn(ctx context.Context, pending Pending, co
 		if err := resetPinLockout(ctx, tx, accountID); err != nil {
 			return err
 		}
-		var managementUntil *time.Time
-		if !pinEnabled {
-			until := time.Now().Add(service.settings.managementPeriod())
-			managementUntil = &until
-		}
 		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, page_key_hash, name, pin_required, management_until)
-			SELECT account_id, id, $2, $3, $4, $5, $6, $7, ($8 AND NOT limited), $9 FROM profiles
+			SELECT account_id, id, $2, $3, $4, $5, $6, $7, ($8 AND NOT limited),
+				CASE WHEN $8 THEN NULL ELSE clock_timestamp() + $9::interval END
+			FROM profiles
 			WHERE account_id = $1 AND hidden_at IS NULL
 			ORDER BY (CASE WHEN $8 THEN limited ELSE false END) DESC, created_at, id LIMIT 1
 			RETURNING devices.id, devices.created_at, devices.last_used_at, devices.shared, (devices.pin_required AND $8)`,
-			accountID, WebApp, service.settings.Issuer, service.settings.ClientID, webCookieHash(sessionCookie), pageKeyHash, device.Name, pinEnabled, managementUntil).
+			accountID, WebApp, service.settings.Issuer, service.settings.ClientID, webCookieHash(sessionCookie), pageKeyHash, device.Name, pinEnabled, service.settings.managementPeriod()).
 			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt, &device.Shared, &device.PinRequired)
 		if err != nil {
 			return err
@@ -233,15 +230,15 @@ func (service *Service) readWebViewer(ctx context.Context, cookie, pageKey strin
 	var issuer, subject string
 	var groups []string
 	var recordUse, shouldDrop bool
-	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, `+actingProfileSQL+`, devices.page_key_hash,
+	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, a.id, devices.page_key_hash,
 		accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes',
-		accounts.pin_hash IS NOT NULL, profiles.limited, devices.pin_required, devices.shared,
-		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT profiles.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
-		FROM devices
+		accounts.pin_hash IS NOT NULL, p.limited, devices.pin_required, devices.shared,
+		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT p.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
+		FROM (SELECT * FROM devices WHERE credential_hash = $1 AND app = 'web') devices
 		JOIN accounts ON `+signedInPredicate+`
-		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
-		WHERE devices.credential_hash = $1 AND devices.app = 'web'`, webCookieHash(cookie), service.settings.sharedIdleLimit()).
+		JOIN LATERAL (SELECT `+actingProfileSQL+` AS id) a ON true
+		JOIN profiles p ON p.id = a.id`, webCookieHash(cookie), service.settings.sharedIdleLimit()).
 		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &pageKeyHash, &issuer, &subject, &groups, &recordUse,
 			&viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &shouldDrop)
 	if errors.Is(err, pgx.ErrNoRows) {

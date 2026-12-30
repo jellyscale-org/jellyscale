@@ -72,14 +72,14 @@ func (service *Service) readNativeViewer(ctx context.Context, credential string)
 	var issuer, subject string
 	var groups []string
 	var recordUse, shouldDrop bool
-	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, `+actingProfileSQL+`, devices.app, accounts.issuer, accounts.subject, accounts.groups,
+	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, a.id, devices.app, accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes',
-		accounts.pin_hash IS NOT NULL, profiles.limited, devices.pin_required, devices.shared,
-		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT profiles.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
-		FROM devices
+		accounts.pin_hash IS NOT NULL, p.limited, devices.pin_required, devices.shared,
+		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT p.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
+		FROM (SELECT * FROM devices WHERE credential_hash = $1 AND app <> 'web') devices
 		JOIN accounts ON `+signedInPredicate+`
-		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
-		WHERE devices.credential_hash = $1 AND devices.app <> 'web'`, hashOf(credential), service.settings.sharedIdleLimit()).
+		JOIN LATERAL (SELECT `+actingProfileSQL+` AS id) a ON true
+		JOIN profiles p ON p.id = a.id`, hashOf(credential), service.settings.sharedIdleLimit()).
 		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &viewer.App, &issuer, &subject, &groups, &recordUse,
 			&viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &shouldDrop)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -125,9 +125,30 @@ func deviceSignedIn(ctx context.Context, from rowQuerier, deviceID string) (bool
 }
 
 // ListDevices lists every device of the viewer's account, newest sign-in first.
+// Limited profiles cannot list other household devices.
 func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
+	var limited, pinRequired bool
+	err := service.pool.QueryRow(ctx, `SELECT p.limited, (devices.pin_required AND accounts.pin_hash IS NOT NULL)
+		FROM devices
+		JOIN accounts ON `+signedInPredicate+`
+		JOIN LATERAL (SELECT `+actingProfileSQL+` AS id) a ON true
+		JOIN profiles p ON p.id = a.id
+		WHERE devices.id = $1::uuid AND devices.account_id = $2::uuid`,
+		viewer.DeviceID, viewer.AccountID).Scan(&limited, &pinRequired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, NotSignedIn
+	}
+	if err != nil {
+		return nil, err
+	}
+	if limited {
+		return nil, LimitedProfile
+	}
+	if pinRequired {
+		return nil, PinRequired
+	}
 	return listDevices(ctx, service.pool, viewer.AccountID, viewer.DeviceID)
 }
 

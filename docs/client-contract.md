@@ -130,7 +130,7 @@ Generated documentation of the published contract: every reason, action and oper
 | identity | GET | /api | anyone-with-address | unavailable, failed |
 | listCollections | GET | /api/{version}/collections | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
-| listDevices | GET | /api/{version}/devices | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| listDevices | GET | /api/{version}/devices | signed-in-device | not-signed-in, wrong-origin, limited-profile, pin-required, version-not-served, unavailable, failed |
 | listFilmFilters | GET | /api/{version}/films/filters | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listFilmLetters | GET | /api/{version}/films/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | listFilms | GET | /api/{version}/films | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
@@ -152,11 +152,11 @@ Generated documentation of the published contract: every reason, action and oper
 | searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
 | selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, pin-required, pin-invalid, pin-rate-limited, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | setDeviceShared | PUT | /api/{version}/devices/{id}/shared | signed-in-device | invalid-request, device-not-found, limited-profile, pin-required, management-required, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
-| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, pin-required, pin-invalid, pin-rate-limited, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | setProfileLimits | PUT | /api/{version}/profiles/{profileId}/limits | signed-in-device | invalid-request, not-allowed, limited-profile, pin-required, management-required, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | setProtectionPin | PUT | /api/{version}/protection/pin | signed-in-device | invalid-request, pin-not-valid, limited-profile, pin-required, management-required, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | setTitleWatched | PUT | /api/{version}/titles/{titleId}/watched | signed-in-device | invalid-request, title-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
-| setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, pin-required, pin-invalid, pin-rate-limited, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
+| setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | signIn | GET | /api/{version}/sign-in | anyone-with-address | invalid-request, provider-unavailable, version-not-served, unavailable, failed |
 | signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed |
 | signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
