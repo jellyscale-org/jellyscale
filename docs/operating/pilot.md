@@ -514,3 +514,48 @@ a fixed code vocabulary.
 - **Refusal cap:** any cap below the server's published
   `minimums.startPlayback.maxBitrate` (1,006,800 bps by default) is labelled as
   a refusal probe. Caps between 1 and 999 bps are rejected as likely unit typos.
+
+## Playback benchmark (`benchmark`)
+
+`tools/pilot benchmark` runs repeatable, client-independent server-side playback
+scenarios against any live deployment using only the published `v1` HTTP
+playback contract (no browser or client application required). It writes
+`benchmark.json` and `benchmark.md` to `--out` (outside the repository),
+publishing anonymized title labels (`title-01`, `title-02`, …) rather than raw
+film names.
+
+```sh
+go run ./tools/pilot benchmark \
+  --target http://localhost:8420 \
+  --token-file ~/.config/jellyscale-pilot/tv.token \
+  --metrics-urls http://worker-1:9091/metrics,http://stream:9091/metrics \
+  --source-dir /path/to/source-media \
+  --out ~/pilot-benchmark-results
+```
+
+All ten scenarios can be run together or selected with `--scenarios`:
+`direct-play`, `remux`, `audio-convert`, `cpu-transcode`, `gpu-transcode`,
+`concurrent`, `seek`, `worker-loss`, `cold-subtitle`, and `prepared`.
+Each scenario accepts an explicit `TITLE` or `TITLE@VERSION` selector (for
+example `--direct-title`, `--cpu-transcode-title`, `--cold-subtitle-title`),
+or discovers a matching ready title from the deployment library.
+
+- **Clear outcome states:** every scenario reports `pass`, `fail`,
+  `not-available`, or `skipped` with an exact reason. `gpu-transcode` reports
+  `not-available` when `--metrics-urls` is omitted or no worker exposes
+  `jellyscale_worker_gpu_decode_profile` / VAAPI encode metrics; `worker-loss`
+  reports `skipped` when `--kill-command` is omitted.
+- **Sustained delivery & latency:** records time to `Play`, playlist, and first
+  segment/byte; sustained real-time delivery ratio and effective bitrate over
+  `--sustain-duration`; segment/playlist wait percentiles (`p50`, `p95`, `p99`,
+  `max`); real-time stalls; HTTP status breakdowns; and retry/recovery behavior.
+- **Picture quality:** probes fetched media bytes with `ffprobe` for codec,
+  resolution, bitrate, pixel format, and color/transfer tags. When
+  `--source-dir` or `--source-map` supplies the source file, decodes a bounded
+  window (`--quality-seconds`) with local `ffmpeg` to compute SSIM, PSNR, and
+  (when `libvmaf` is compiled in) VMAF, falling back to SSIM and PSNR with an
+  explicit note when `libvmaf` is absent.
+- **Resources:** `--metrics-urls` snapshots Prometheus `/metrics` endpoints
+  before, during, and after each scenario (CPU, RAM, active jobs, queue depth,
+  stalls, refusals, `made` store bytes, and GPU encode/decode counters).
+  `--resource-command` captures optional shell command output alongside.
