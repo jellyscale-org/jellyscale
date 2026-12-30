@@ -354,19 +354,19 @@ func TestAutomaticReencodeOptionsOrderingCapsAndFailures(t *testing.T) {
 		return out
 	}
 
-	// Both AV1 and HEVC on a 4K device: 4K -> 1440p -> 1080p, AV1 before HEVC at equal size, then SDR.
+	// Both AV1 and HEVC on a 4K device: 4K -> 1440p -> 1080p, AV1 before HEVC at equal size, then SDR 1080p -> 720p.
 	both := renditionDevice(hevcHDR, av1HDR, h264SDR)
 	if got, want := describe(automaticReencodeOptions(both, pq4k, 0, reencodeFailures{})),
 		[]string{
 			"re-encoded-av1-hdr10-3840x2160", "re-encoded-hevc-hdr10-3840x2160",
 			"re-encoded-av1-hdr10-2560x1440", "re-encoded-hevc-hdr10-2560x1440",
 			"re-encoded-av1-hdr10-1920x1080", "re-encoded-hevc-hdr10-1920x1080",
-			"re-encoded-1920x1080",
+			"re-encoded-1920x1080", "re-encoded-1280x720",
 		}; !slicesEqual(got, want) {
 		t.Errorf("both equal size = %v, want %v", got, want)
 	}
 
-	// Scope 4K (3840x1600) keeps aspect ratio without letterboxing across 4K -> 1440p -> 1080p.
+	// Scope 4K (3840x1600) keeps aspect ratio without letterboxing across 4K -> 1440p -> 1080p and SDR 1080p -> 720p.
 	pqScope := pq4k
 	pqScope.Height = 1600
 	if got, want := describe(automaticReencodeOptions(renditionDevice(av1HDR, h264SDR), pqScope, 0, reencodeFailures{})),
@@ -375,52 +375,53 @@ func TestAutomaticReencodeOptionsOrderingCapsAndFailures(t *testing.T) {
 			"re-encoded-av1-hdr10-2560x1066",
 			"re-encoded-av1-hdr10-1920x800",
 			"re-encoded-1920x800",
+			"re-encoded-1280x532",
 		}; !slicesEqual(got, want) {
 		t.Errorf("scope 4K step-down = %v, want %v", got, want)
 	}
 
-	// HLG film selects HLG range with 4K -> 1440p -> 1080p, AV1 before HEVC before SDR.
+	// HLG film selects HLG range with 4K -> 1440p -> 1080p, AV1 before HEVC before SDR 1080p -> 720p.
 	if got, want := describe(automaticReencodeOptions(both, hlg4k, 0, reencodeFailures{})),
 		[]string{
 			"re-encoded-av1-hlg-3840x2160", "re-encoded-hevc-hlg-3840x2160",
 			"re-encoded-av1-hlg-2560x1440", "re-encoded-hevc-hlg-2560x1440",
 			"re-encoded-av1-hlg-1920x1080", "re-encoded-hevc-hlg-1920x1080",
-			"re-encoded-1920x1080",
+			"re-encoded-1920x1080", "re-encoded-1280x720",
 		}; !slicesEqual(got, want) {
 		t.Errorf("HLG both equal size = %v, want %v", got, want)
 	}
 
-	// Larger HDR codec (HEVC 4K/1440p/1080p) outranks smaller HDR codec (AV1 720p), all before SDR.
+	// Larger HDR codec (HEVC 4K/1440p/1080p) outranks smaller HDR codec (AV1 720p), all before SDR 1080p -> 720p.
 	av1720 := renditionVideo("av1", []string{"main"}, 13, 1280, 720, "hdr10")
 	if got, want := describe(automaticReencodeOptions(renditionDevice(av1720, hevcHDR, h264SDR), pq4k, 0, reencodeFailures{})),
 		[]string{
 			"re-encoded-hevc-hdr10-3840x2160", "re-encoded-hevc-hdr10-2560x1440",
 			"re-encoded-hevc-hdr10-1920x1080", "re-encoded-av1-hdr10-1280x720",
-			"re-encoded-1920x1080",
+			"re-encoded-1920x1080", "re-encoded-1280x720",
 		}; !slicesEqual(got, want) {
 		t.Errorf("HEVC 4K vs AV1 720p = %v, want %v", got, want)
 	}
 
-	// Tight MaxLevel (HEVC L5.0 = 150 on a 4K entry) steps down to 1440p -> 1080p HDR.
+	// Tight MaxLevel (HEVC L5.0 = 150 on a 4K entry) steps down to 1440p -> 1080p HDR, then SDR 1080p -> 720p.
 	hevcL50 := renditionVideo("hevc", []string{"main-10"}, 150, 3840, 2160, "hdr10")
 	if got, want := describe(automaticReencodeOptions(renditionDevice(hevcL50, h264SDR), pq4k, 0, reencodeFailures{})),
-		[]string{"re-encoded-hevc-hdr10-2560x1440", "re-encoded-hevc-hdr10-1920x1080", "re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		[]string{"re-encoded-hevc-hdr10-2560x1440", "re-encoded-hevc-hdr10-1920x1080", "re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
 		t.Errorf("HEVC L5.0 step-down = %v, want %v", got, want)
 	}
 
 	// Tight MaxLevel (HEVC L3.1 = 93 on a 1080p entry) steps down to 720p HDR and still outranks 1080p SDR.
 	hevcL31 := renditionVideo("hevc", []string{"main-10"}, 93, 1920, 1080, "hdr10")
 	if got, want := describe(automaticReencodeOptions(renditionDevice(hevcL31, h264SDR), pq4k, 0, reencodeFailures{})),
-		[]string{"re-encoded-hevc-hdr10-1280x720", "re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		[]string{"re-encoded-hevc-hdr10-1280x720", "re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
 		t.Errorf("HEVC L3.1 step-down = %v, want %v", got, want)
 	}
 
-	// Capped at 20 Mbps: HDR fits 1440p (18,672,000) -> 1080p, SDR fits 1080p (15,792,000).
+	// Capped at 20 Mbps: HDR fits 1440p (18,672,000) -> 1080p, SDR fits 1080p (15,792,000) -> 720p.
 	if got, want := describe(automaticReencodeOptions(both, pq4k, 20_000_000, reencodeFailures{})),
 		[]string{
 			"re-encoded-av1-hdr10-2560x1440", "re-encoded-hevc-hdr10-2560x1440",
 			"re-encoded-av1-hdr10-1920x1080", "re-encoded-hevc-hdr10-1920x1080",
-			"re-encoded-1920x1080",
+			"re-encoded-1920x1080", "re-encoded-1280x720",
 		}; !slicesEqual(got, want) {
 		t.Errorf("capped 20 Mbps = %v, want %v", got, want)
 	}
@@ -431,24 +432,24 @@ func TestAutomaticReencodeOptionsOrderingCapsAndFailures(t *testing.T) {
 		t.Errorf("capped 5 Mbps = %v, want %v", got, want)
 	}
 
-	// Capped at 16 Mbps with HEVC 720p + H.264 1080p: smaller 720p HDR still outranks 1080p SDR.
+	// Capped at 16 Mbps with HEVC 720p + H.264 1080p: smaller 720p HDR still outranks 1080p SDR -> 720p SDR.
 	hevc720 := renditionVideo("hevc", []string{"main-10"}, 153, 1280, 720, "hdr10")
 	if got, want := describe(automaticReencodeOptions(renditionDevice(hevc720, h264SDR), pq4k, 16_000_000, reencodeFailures{})),
-		[]string{"re-encoded-hevc-hdr10-1280x720", "re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		[]string{"re-encoded-hevc-hdr10-1280x720", "re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
 		t.Errorf("capped smaller HDR vs larger SDR = %v, want %v", got, want)
 	}
 
-	// Failure memory cascades AV1 -> HEVC -> SDR, and expired bare report withholds HDR keeps.
+	// Failure memory cascades AV1 -> HEVC -> SDR 1080p -> 720p, and expired bare report withholds HDR keeps.
 	if got, want := describe(automaticReencodeOptions(both, pq4k, 0, reencodeFailures{failed: map[string]bool{"av1:hdr10": true}})),
-		[]string{"re-encoded-hevc-hdr10-3840x2160", "re-encoded-hevc-hdr10-2560x1440", "re-encoded-hevc-hdr10-1920x1080", "re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		[]string{"re-encoded-hevc-hdr10-3840x2160", "re-encoded-hevc-hdr10-2560x1440", "re-encoded-hevc-hdr10-1920x1080", "re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
 		t.Errorf("AV1 withheld = %v, want %v", got, want)
 	}
 	if got, want := describe(automaticReencodeOptions(both, pq4k, 0, reencodeFailures{failed: map[string]bool{"av1:hdr10": true, "hevc:hdr10": true}})),
-		[]string{"re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		[]string{"re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
 		t.Errorf("both HDR withheld = %v, want %v", got, want)
 	}
 	if got, want := describe(automaticReencodeOptions(both, pq4k, 0, reencodeFailures{withholdHDR: true})),
-		[]string{"re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		[]string{"re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
 		t.Errorf("expired bare withholdHDR = %v, want %v", got, want)
 	}
 	if got, want := describe(automaticReencodeOptions(both, pq4k, 0, reencodeFailures{failed: map[string]bool{"h264:sdr": true}})),
@@ -458,6 +459,24 @@ func TestAutomaticReencodeOptionsOrderingCapsAndFailures(t *testing.T) {
 			"re-encoded-av1-hdr10-1920x1080", "re-encoded-hevc-hdr10-1920x1080",
 		}; !slicesEqual(got, want) {
 		t.Errorf("SDR withheld = %v, want %v", got, want)
+	}
+
+	// SDR-only device on 4K HDR gets 1080p -> 720p step-down; 1080p HDR and 720p device stay single-option.
+	sdrOnly := renditionDevice(h264SDR)
+	if got, want := describe(automaticReencodeOptions(sdrOnly, pq4k, 0, reencodeFailures{})),
+		[]string{"re-encoded-1920x1080", "re-encoded-1280x720"}; !slicesEqual(got, want) {
+		t.Errorf("SDR-only 4K HDR = %v, want %v", got, want)
+	}
+	pq1080 := pq4k
+	pq1080.Width, pq1080.Height = 1920, 1080
+	if got, want := describe(automaticReencodeOptions(sdrOnly, pq1080, 0, reencodeFailures{})),
+		[]string{"re-encoded-1920x1080"}; !slicesEqual(got, want) {
+		t.Errorf("SDR-only 1080p HDR = %v, want %v", got, want)
+	}
+	h264720 := renditionVideo("h264", []string{"high"}, 41, 1280, 720, "sdr")
+	if got, want := describe(automaticReencodeOptions(renditionDevice(h264720), pq4k, 0, reencodeFailures{})),
+		[]string{"re-encoded-1280x720"}; !slicesEqual(got, want) {
+		t.Errorf("SDR-only 720p device on 4K HDR = %v, want %v", got, want)
 	}
 
 	// Excluded sources: 10-bit SDR and DV 8.2 get SDR only; DV 5 gets nothing.

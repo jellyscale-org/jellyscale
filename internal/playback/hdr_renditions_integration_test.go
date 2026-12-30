@@ -1655,15 +1655,38 @@ func TestSharedPairHDRHEVC4KFallbackToSDRToneMap(t *testing.T) {
 		deploy.end(deploy.credential, got.ID)
 	})
 
-	t.Run("2.0 and 2.0 pair refuses both", func(t *testing.T) {
+	t.Run("2.0 and 2.0 pair steps down to 720p SDR", func(t *testing.T) {
 		deploy := started(t, map[string][]byte{
 			"Shared Slow (2020).mp4": hdr4k(t, "pq", 2),
 		}, withOptions(rigOptions{workerCores: 2.0, workerMemory: 8 << 30, maxProcs: 8}))
 		deploy.anotherWorker(workerOptions{cores: 2.0, memory: 8 << 30, maxProcs: 8})
 		deploy.sql("UPDATE readings SET keyframes = NULL")
 
-		wantRefused(t, "2.0+2.0 pair refuses both HDR10 and SDR tone-map", deploy.play(deploy.credential, map[string]any{
+		var got deliveryPlay
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": deploy.filmID("Shared Slow"), "device": hevcDevice,
+		}), http.StatusCreated, &got)
+		if got.RenditionID != "re-encoded-1280x720" ||
+			got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
+			t.Errorf("2.0+2.0 pair = %v %v, want h264 sdr 1280x720", got.RenditionID, got.How.Picture)
+		}
+		for _, wantWhy := range []string{"fewer-lines", "standard-range", "machines-too-slow"} {
+			if !slices.Contains(got.How.Why, wantWhy) {
+				t.Errorf("2.0+2.0 pair fallback why = %v, missing %q", got.How.Why, wantWhy)
+			}
+		}
+		deploy.end(deploy.credential, got.ID)
+	})
+
+	t.Run("1.5 and 1.5 pair refuses both", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Shared Too Slow (2020).mp4": hdr4k(t, "pq", 2),
+		}, withOptions(rigOptions{workerCores: 1.5, workerMemory: 8 << 30, maxProcs: 8}))
+		deploy.anotherWorker(workerOptions{cores: 1.5, memory: 8 << 30, maxProcs: 8})
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		wantRefused(t, "1.5+1.5 pair refuses both HDR10 and SDR tone-map", deploy.play(deploy.credential, map[string]any{
+			"titleId": deploy.filmID("Shared Too Slow"), "device": hevcDevice,
 		}), http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 	})
 

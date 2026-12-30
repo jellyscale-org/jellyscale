@@ -51,7 +51,8 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | Re-encode of a 1080p SDR H.264 or HEVC source | 1.4 |
 | Re-encode of a 4K SDR H.264 or HEVC source | 1.6 |
 | Re-encode of a 1080p HDR H.264 or HEVC source, tone mapped | 2.0 |
-| Re-encode of a 4K HDR H.264 or HEVC source, tone mapped | 3.6 |
+| Re-encode of a 4K HDR H.264 or HEVC source, tone mapped to 1080p SDR | 3.6 |
+| Re-encode of a 4K HDR H.264 or HEVC source, tone mapped to ≤1280×720 SDR | 2.8, derived (non-teaching) |
 | Re-encode of another codec (AV1, VP9, MPEG-2, VC-1, MPEG-4 ASP), 1080p or less | 3.2, provisional |
 | Re-encode of another codec, above 1080p | 4.8, provisional |
 | HEVC fallback of a copy, 1080p / 4K | 3.2 / 4.0 |

@@ -298,8 +298,30 @@ func (s Spec) audioEncodeCost() float64 {
 	return 0
 }
 
+// sdrToneMap4K720Cost is the conservative derived core price for software
+// tone-mapping a 4K HDR source down to at most 1280×720 SDR. Software
+// downscaling runs before zscale/tonemap/x264, which scale linearly with output
+// pixel area while 4K HEVC decode and initial scaling stay fixed (~54% of the
+// reference hard-film breakdown, and 40% on a 22.6 Mbps synthetic clip). On
+// pinned FFmpeg 9.1 (Ryzen 7 7800X3D, one SMT pair), 4K HDR10 -> 720p SDR used
+// 1.46 cores vs 2.16 at 1080p (-32% total, SSIM 0.9845 / PSNR 37.75 dB vs
+// 1080p->tonemap->720p). Pricing at 2.8 assumes 60% fixed decode+scale on a
+// hard 3.6-core film: 3.6 * (0.60 + 0.40 * (720/1080)^2) = 2.80.
+const sdrToneMap4K720Cost = 2.8
+
+// DerivedPrice reports whether the job uses a conservatively derived price
+// rather than a saturated real-film measurement, so admission still enforces
+// its capacity class and rehearsal guard while samples of its speed never
+// settle or raise capacity ratings or clear the 1080p tone-map rehearsal guard.
+func (s Spec) DerivedPrice() bool {
+	return !s.AudioOnly && !s.Copy && s.Recode == "" && s.Encoder == "" && !s.HDRReencode() &&
+		s.ToneMap != "" && max(s.SourceHeight, s.Height) > fourKFrom &&
+		s.Width > 0 && s.Width <= 1280 && s.Height > 0 && s.Height <= 720
+}
+
 func (s Spec) encodeCost() float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
+	hd720Out := s.Width > 0 && s.Width <= 1280 && s.Height > 0 && s.Height <= 720
 	// A re-encode made for a device is priced from its own film, in reference
 	// cores: 1.36 cores for a hard 1080p SDR H.264 or HEVC film, and a hard 4K
 	// HDR film tone mapped, saturated (docs/engine/workers.md), 3.43 to 3.57. A
@@ -313,6 +335,8 @@ func (s Spec) encodeCost() float64 {
 			return 3.2
 		}
 		switch {
+		case s.ToneMap != "" && fourK && hd720Out:
+			return sdrToneMap4K720Cost
 		case s.ToneMap != "" && fourK:
 			return 3.6
 		case s.ToneMap != "":
@@ -323,6 +347,8 @@ func (s Spec) encodeCost() float64 {
 		return 1.4
 	}
 	switch {
+	case s.ToneMap != "" && fourK && hd720Out:
+		return sdrToneMap4K720Cost
 	case s.ToneMap != "" && fourK:
 		return 3.6
 	case s.ToneMap != "":

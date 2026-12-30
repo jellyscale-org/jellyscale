@@ -885,6 +885,8 @@ func (w *Worker) prepare(ctx context.Context) error {
 	// targets ("4k-hdr") never queue speculative copies with no viewer demand;
 	// they complete or refresh only renditions that already have a
 	// prepared_renditions row.
+	// Prioritize existing unready, interrupted, generation-rolled, or re-demanded
+	// rows ahead of fresh unwatched bulk films, keeping discovery order among ties.
 	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[], $2::boolean[]) WITH ORDINALITY AS h(hash, bulk, at)
 		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
 		WHERE ((h.bulk AND p.spec_hash IS NULL)
@@ -892,7 +894,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 					OR (p.ready_at IS NULL AND p.attempts < $3))))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
-		ORDER BY h.at`, dueHashes, dueBulk, preparedAttempts)
+		ORDER BY (p.spec_hash IS NOT NULL) DESC, h.at`, dueHashes, dueBulk, preparedAttempts)
 	if err != nil {
 		return err
 	}

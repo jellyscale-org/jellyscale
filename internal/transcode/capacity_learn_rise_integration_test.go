@@ -46,18 +46,11 @@ func (r *rig) converge(t *testing.T, w *Worker, n int) (stop func(), at time.Tim
 	return stop, time.Now()
 }
 
-// cheapOutput is the spec with a small output picture. Its price row (the tone map and the source's height, which Cost reads)
-// is the spec's, unchanged, and the work ffmpeg does is a small part of it, so that the job makes the speed the test paces it
-// to on any host: a 1080p tone mapped encode on a 2-CPU runner with ffmpeg 6.1 does not reach 1.6x (the merge queue's
-// TestALoweredFigureRisesFromAJobThatShowsMoreWithNoTimedWait waited out its bound), and a check whose job must reach a speed
-// the machine caps is a bar under AGENTS.md.
+// cheapOutput returns the spec unchanged so its price row (1920x1080) and
+// teaching status remain real; the paced() test shim downscales the ffmpeg
+// command to 320x180 so 2-CPU runners reach the target pacing cleanly.
 func cheapOutput(t *testing.T, spec playback.Spec) playback.Spec {
 	t.Helper()
-	price := spec.Cost()
-	spec.Width, spec.Height = 320, 180
-	if got := spec.Cost(); got != price {
-		t.Fatalf("a small output changed the price from %v to %v", price, got)
-	}
 	return spec
 }
 

@@ -182,6 +182,46 @@ func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
 	}
 }
 
+func TestPreparePrioritizesDemandedAndPartialRowsAheadOfFreshBulk(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	first := r.spec.Source
+	r.readAs(t, first, uhdHDR)
+	second := uuid.NewString()
+	secondVersion := filmVersion(t)
+	r.addFilm(t, second, secondVersion, media.Reading{}, nil)
+	r.readAs(t, second, uhdHDR)
+	loc := r.location(t)
+
+	copies, err := collection.CopiesIn(context.Background(), r.pool, []string{loc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondHash, secondSource string
+	for _, found := range copies {
+		if found.ID == second {
+			made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, 90000*10_000, true, 1)
+			if !ok {
+				t.Fatal("PreparedSpecForAudio returned ok=false")
+			}
+			secondHash, secondSource = made.Hash(), made.Source
+		}
+	}
+	if secondHash == "" {
+		t.Fatal("could not find second copy")
+	}
+	// Seed an unready re-demanded row for the second copy while the first copy has no row yet.
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
+		VALUES ($1, $2, 0, 23, 0, now())`, secondHash, secondSource)
+
+	w := r.preparer(loc)
+	r.pass(t, w)
+	jobs := r.prepareJobs(t)
+	if len(jobs) != 1 || jobs[0] != secondHash {
+		t.Fatalf("prepareJobs = %v, want re-demanded [%s] ahead of fresh bulk copy", jobs, secondHash)
+	}
+}
+
 // A prepare job takes a whole worker that has nothing else to do: none is queued beside a viewer's job, and while a
 // viewer's job waits for a worker.
 func TestAPrepareJobWaitsForAFreeWorker(t *testing.T) {

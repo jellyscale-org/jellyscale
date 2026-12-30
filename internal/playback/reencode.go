@@ -140,6 +140,13 @@ func defaultReencodeFailures(device Device, versionID string) reencodeFailures {
 // automatic Play when no worker can hold the larger HDR size even empty.
 var hdrStepBoxes = []spec.Box{{Width: 2560, Height: 1440}, {Width: 1920, Height: 1080}}
 
+// sdrStepBoxes is the sustainable software step-down box below 1080p for a 4K
+// HDR source when no worker can hold the 1080p SDR tone map even empty.
+// Downscale runs before zscale/tonemap/x264, saving ~32% CPU on pinned FFmpeg
+// 9.1 (2.16 -> 1.46 cores on a synthetic clip; priced conservatively at 2.8 vs
+// 3.6 on a hard film). Never used as a machines-busy overload rung.
+var sdrStepBoxes = []spec.Box{{Width: 1280, Height: 720}}
+
 // automaticReencodeOptions orders the automatic re-encode choices for picture
 // on device under maxBitrate (0 for uncapped) and failures: 10-bit HDR keeps
 // from largest sustainable box down (4K -> 1440p -> 1080p, preferring AV1
@@ -217,6 +224,22 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 					width:     width,
 					height:    height,
 				})
+				if _, _, isHDR := hdrReencodeTarget(picture); isHDR && picture.Height > 1088 && (width > 1280 || height > 720) {
+					for _, step := range sdrStepBoxes {
+						limW, limH := tighter(capW, step.Width), tighter(capH, step.Height)
+						sw, sh, _, ok := device.reencodeFrameFor(picture, limW, limH, "h264", "sdr")
+						if ok && (sw != width || sh != height) &&
+							(maxBitrate == 0 || spec.CapHolds(maxBitrate, int64(sw)*int64(sh)*spec.BitsPerPixel("h264")+convertedAudioBitrate)) {
+							options = append(options, reencodeOption{
+								target:    sdrTarget,
+								boxWidth:  limW,
+								boxHeight: limH,
+								width:     sw,
+								height:    sh,
+							})
+						}
+					}
+				}
 			}
 		}
 	}
