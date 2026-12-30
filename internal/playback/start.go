@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path"
 	"slices"
 	"strings"
@@ -326,8 +327,12 @@ type candidate struct {
 	conversion  *conversion
 	fallbacks   []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow or MachinesBusy.
 	hdrFallback Refusal          // Refusal that stepped an automatic HDR keep down (MachinesTooSlow or MachinesBusy).
-	joining     bool             // Admission reported capacity joining on the last refusal.
-	picks       trackPicks
+	// demandPreparedHash carries an opted-in 1080p prepared rendition hash
+	// across a machines-too-slow step-down or refusal so an evicted tombstone
+	// is cleared for background preparation without inserting new rows.
+	demandPreparedHash string
+	joining            bool // Admission reported capacity joining on the last refusal.
+	picks              trackPicks
 	// unavailableAudio and unavailableSubtitle name the server-resolved picked
 	// track(s) refused with TrackUnavailable, for the operator's log and trace.
 	unavailableAudio    string
@@ -1257,6 +1262,9 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			return candidate{}, Started{}, "", MachinesBusy
 		}
 		if request.hasPicks() {
+			if asked.refusal == MachinesTooSlow {
+				service.demandRefusedPrepared(ctx, request, []candidate{*asked})
+			}
 			return candidate{}, Started{}, "", asked.refusal
 		}
 	}
@@ -1309,10 +1317,16 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 	}
 	if asked != nil {
+		if asked.refusal == MachinesTooSlow {
+			service.demandRefusedPrepared(ctx, request, candidates)
+		}
 		return candidate{}, Started{}, "", asked.refusal
 	}
 	for _, refusal := range refusalOrder {
 		if slices.ContainsFunc(candidates, func(each candidate) bool { return each.refusal == refusal }) {
+			if refusal == MachinesTooSlow {
+				service.demandRefusedPrepared(ctx, request, candidates)
+			}
 			return candidate{}, Started{}, "", refusal
 		}
 	}
@@ -1477,8 +1491,12 @@ func (service *Service) advanceBusySDR(ctx context.Context, who Who, request Req
 // admission refused because no current worker (or pair) can hold it even empty
 // with no capacity joining, clearing each.refusal so ranking can re-weigh it.
 func (service *Service) advanceFallback(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
-	if each.refusal == MachinesTooSlow && each.conversion != nil && each.conversion.made.HDRReencode() {
-		each.hdrFallback = MachinesTooSlow
+	if each.refusal == MachinesTooSlow && each.conversion != nil {
+		if each.conversion.made.HDRReencode() {
+			each.hdrFallback = MachinesTooSlow
+		} else if each.conversion.onDemand != nil && each.conversion.preparedHash != "" {
+			each.demandPreparedHash = each.conversion.preparedHash
+		}
 	}
 	noteRefused(ctx, *each)
 	noteCapacityRefused(ctx, request.Device, *each)
@@ -1496,6 +1514,9 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 		}
 		if converted == nil {
 			continue
+		}
+		if each.demandPreparedHash != "" && converted.preparedHash == "" {
+			converted.preparedHash = each.demandPreparedHash
 		}
 		probe := *each
 		if !converted.prepared {
@@ -1522,6 +1543,33 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 		noteRefused(ctx, probe)
 	}
 	return false, nil
+}
+
+// demandRefusedPrepared clears an evicted tombstone on any opted-in 1080p
+// prepared rendition whose Play was refused machines-too-slow so background
+// preparation remakes it on an idle pass. It inserts no row and never runs for
+// dry-run Simulate calls.
+func (service *Service) demandRefusedPrepared(ctx context.Context, request Request, candidates []candidate) {
+	if request.dry || service.Pool == nil {
+		return
+	}
+	for _, each := range candidates {
+		if each.refusal != MachinesTooSlow {
+			continue
+		}
+		hash := each.demandPreparedHash
+		if hash == "" && each.conversion != nil && each.conversion.onDemand != nil && !each.conversion.made.HDRReencode() {
+			hash = each.conversion.preparedHash
+		}
+		if hash == "" {
+			continue
+		}
+		if err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+			return transcode.DemandPreparedIn(ctx, tx, hash)
+		}); err != nil {
+			slog.Warn("clearing evicted prepared rendition tombstone after refusal failed", "spec", hash, "error", err)
+		}
+	}
 }
 
 // noteRefused notes why the conversion the candidate holds is not the one sent:

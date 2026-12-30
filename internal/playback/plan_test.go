@@ -332,7 +332,7 @@ func TestAPlanSaysWhatItPermitsAndWhyItRulesOutTheRest(t *testing.T) {
 	const surround, dts = "HDR10 4K HEVC with surround", "HDR10 4K HEVC with DTS sound"
 	// A 4K HDR10 picture is re-encoded at its own size first, then stepped down
 	// through the sizes below it, then to H.264 SDR.
-	ladder := []string{"live hevc hdr10 3840x2160", "live hevc hdr10 2560x1440", "live hevc hdr10 1920x1080", "live h264 sdr 1920x1080"}
+	ladder := []string{"live hevc hdr10 3840x2160", "live hevc hdr10 2560x1440", "live hevc hdr10 1920x1080", "live h264 sdr 1920x1080", "live h264 sdr 1280x720"}
 	for _, c := range []struct {
 		name, player, film string
 		failures           reencodeFailures
@@ -381,8 +381,8 @@ func TestAPlanSaysWhatItPermitsAndWhyItRulesOutTheRest(t *testing.T) {
 			rejected: []string{"file: sound-not-played", "live av1 hdr10: no-box-fits", "live h264 sdr: withheld-after-failure"}, ranked: "picture-copied"},
 		{name: "HDR is withheld where the re-encode failed", player: "failed on the film's re-encode", film: surround,
 			failures: reencodeFailures{withholdHDR: true},
-			options:  []string{"live h264 sdr 1920x1080"},
-			rejected: []string{"file: failed-on-device", "remux: failed-on-device", "live av1 hdr10: withheld-after-failure", "live hevc hdr10: withheld-after-failure"}, ranked: "only-option"},
+			options:  []string{"live h264 sdr 1920x1080", "live h264 sdr 1280x720"},
+			rejected: []string{"file: failed-on-device", "remux: failed-on-device", "live av1 hdr10: withheld-after-failure", "live hevc hdr10: withheld-after-failure"}, ranked: "larger-picture"},
 		{name: "HDR ranks before SDR", player: "failed on the film's re-encode", film: "HDR10 1080p HEVC",
 			options:  []string{"live hevc hdr10 1920x1080", "live h264 sdr 1920x1080"},
 			rejected: []string{"file: failed-on-device", "remux: failed-on-device", "live av1 hdr10: no-box-fits"}, ranked: "hdr-before-sdr"},
@@ -391,7 +391,7 @@ func TestAPlanSaysWhatItPermitsAndWhyItRulesOutTheRest(t *testing.T) {
 			rejected: []string{"file: failed-on-device", "remux: failed-on-device", "live av1 hdr10: no-box-fits"}, ranked: "larger-picture"},
 		{name: "AV1 stands before HEVC where they tie", player: "file and hls, HEVC and AV1 HDR", film: surround + ", no keyframe index",
 			options: []string{"live av1 hdr10 3840x2160", "live hevc hdr10 3840x2160", "live av1 hdr10 2560x1440", "live hevc hdr10 2560x1440",
-				"live av1 hdr10 1920x1080", "live hevc hdr10 1920x1080", "live h264 sdr 1920x1080"},
+				"live av1 hdr10 1920x1080", "live hevc hdr10 1920x1080", "live h264 sdr 1920x1080", "live h264 sdr 1280x720"},
 			rejected: []string{"file: sound-not-played", "remux: no-keyframe-index"}, ranked: "listed-first"},
 		{name: "a sound the player stopped on is converted", player: "silent on the film's sound", film: "SDR 1080p",
 			options: []string{"audio-conversion sdr 1920x1080", "live h264 sdr 1920x1080"}, rejected: []string{"file: sound-not-played"}, ranked: "picture-copied"},
