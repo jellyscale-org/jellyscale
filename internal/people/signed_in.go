@@ -38,8 +38,7 @@ func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, pl
 	defer cancel()
 	var allowed bool
 	err := pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM devices
-		JOIN accounts ON `+signedInPredicate+`
+		SELECT 1 FROM devices JOIN accounts ON `+signedInPredicate+`
 		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
 		WHERE devices.id = $1::uuid
 			AND NOT (accounts.pin_hash IS NOT NULL AND devices.pin_required)
