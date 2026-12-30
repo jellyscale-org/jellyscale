@@ -28,8 +28,8 @@ func originalFixture() (Request, collection.Version, collection.Copy) {
 		Reading: media.Reading{
 			Picture: &media.Picture{Codec: "h264", Width: 1280, Height: 720, FrameRate: 24},
 			Tracks: []media.Track{
-				{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true, Original: &isDub},
-				{Index: 2, Kind: "audio", Codec: "aac", Channels: 2, Language: "jpn", Original: &isOrig},
+				{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, Language: "eng", Default: true, Original: &isDub},
+				{Index: 2, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, Language: "jpn", Original: &isOrig},
 				{Index: 3, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
 			},
 		},
@@ -838,10 +838,10 @@ func TestPreferredAudioHintNeverTurnsPlayableFilmIntoRefusal(t *testing.T) {
 		isDub := false
 		request, version, found := engAC3Fixture()
 		version.Tracks = append(version.Tracks, collection.Track{
-			ID: "list.3", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Original: &isDub, OriginalSource: "file",
+			ID: "list.3", Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, Language: "eng", Original: &isDub, OriginalSource: "file",
 		})
 		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
-			Index: 4, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Original: &isDub,
+			Index: 4, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, Language: "eng", Original: &isDub,
 		})
 		each := assess(request, version, []collection.Copy{found})
 		each.refusal = ""

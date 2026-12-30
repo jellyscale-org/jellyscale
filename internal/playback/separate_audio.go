@@ -538,15 +538,7 @@ func encodeTargetForGroup(device Device, codec string, sourceChannels int) (int,
 }
 
 func canCopySeparateAudio(device Device, stream spec.Stream, track collection.Track, maxBitrate int64) bool {
-	if maxBitrate > 0 || !device.playsOverHLS(track) {
-		return false
-	}
-	params := spec.Params{
-		AudioCodecs:      []string{track.Codec},
-		MaxAudioChannels: track.Channels,
-		VideoBitrate:     spec.Unlimited,
-	}
-	return spec.CanCopyAudio(stream, params)
+	return maxBitrate <= 0 && device.canCopyAudioOverHLS(stream, track)
 }
 
 func isSupportedSeparateAudioCodec(codec string) bool {

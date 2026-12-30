@@ -180,6 +180,8 @@ func TestAReportOnTheTrackPassedOverMakesTheConversionSilent(t *testing.T) {
 	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
 	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
 	alt2 := collection.Track{ID: "tl.2", Kind: "audio", Codec: "ac3", Channels: 6, Language: "eng"}
+	copiedDef := collection.Track{ID: "tl.0", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng", Default: true}
+	copiedAlt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "ac3", Channels: 6, Language: "eng"}
 	commentary := collection.Track{ID: "tl.3", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng", Commentary: true}
 	french := collection.Track{ID: "tl.4", Kind: "audio", Codec: "eac3", Channels: 6, Language: "fra"}
 	const reason = "sound-did-not-start"
@@ -209,8 +211,8 @@ func TestAReportOnTheTrackPassedOverMakesTheConversionSilent(t *testing.T) {
 			[]AudioCapability{{"eac3", 6}, {"aac", 2}}, []collection.Track{commentary}, reason, def, false, false},
 		{"another language was reported", []collection.Track{def, french},
 			[]AudioCapability{{"eac3", 6}, {"aac", 2}}, []collection.Track{french}, reason, def, false, false},
-		{"the default plays as it is", []collection.Track{def, alt},
-			[]AudioCapability{{"truehd", 8}, {"aac", 2}}, []collection.Track{alt}, reason, def, true, false},
+		{"the default plays as it is", []collection.Track{copiedDef, copiedAlt},
+			[]AudioCapability{{"eac3", 6}, {"aac", 2}}, []collection.Track{copiedAlt}, reason, copiedDef, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			version, found, source := soundFixture(row.tracks...)
