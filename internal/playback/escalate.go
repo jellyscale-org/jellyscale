@@ -430,8 +430,13 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		if each.copy.ID == "" {
 			continue
 		}
-		if each.conversion != nil && escalationAllowed(each, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
-			out = append(out, each)
+		if each.conversion != nil {
+			if blocked["hls:"+each.conversion.made.Hash()] && each.conversion.cpuFallback != nil && !blocked["hls:"+each.conversion.cpuFallback.made.Hash()] {
+				each.conversion = each.conversion.cpuFallback
+			}
+			if escalationAllowed(each, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {
+				out = append(out, each)
+			}
 		} else if each.conversion == nil && each.refusal == "" {
 			// A Direct Play candidate cannot replace an HLS link directly, so
 			// also consider its HLS copy when allowed.
@@ -532,6 +537,10 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 			}
 			if conv.onDemand != nil && blocked["hls:"+conv.onDemand.made.Hash()] {
 				conv.onDemand = nil
+			}
+			if blocked["hls:"+conv.made.Hash()] && conv.cpuFallback != nil && !blocked["hls:"+conv.cpuFallback.made.Hash()] {
+				conv = conv.cpuFallback
+				trial.conversion = conv
 			}
 			hash := conv.made.Hash()
 			if seen[hash] || !escalationAllowed(trial, currentPlan, current, currentDurationMs, currentLangs, bottleneck, esc, blocked) {

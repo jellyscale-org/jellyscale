@@ -12,11 +12,14 @@ const (
 	DecodeHEVC10 DecodeProfile = "hevc10"
 )
 
-// Hardware encoder family and rate-control mode names stored in Spec.
+// Hardware encoder family, entrypoint, and rate-control mode names stored in Spec.
 const (
-	EncoderH264VAAPI = "h264_vaapi"
-	EncodeRCVBR      = "vbr"
-	EncodeRCCQP      = "cqp"
+	EncoderH264VAAPI     = "h264_vaapi"
+	EncodeEntrypointFull = "full"
+	EncodeEntrypointLP   = "lp"
+	EncodeRCVBR          = "vbr"
+	EncodeRCCBR          = "cbr"
+	EncodeRCCQP          = "cqp"
 )
 
 // DecodeProfile is the profile of the source's video stream, or "" when it is

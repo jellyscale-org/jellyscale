@@ -128,28 +128,120 @@ func (n capNode) canHWEncode(encodeFamily string, capped bool) bool {
 	return caps.SupportsBitrateControl() || caps.HasRateControl(RateControlCQP)
 }
 
-// satisfiesGPU reports whether this worker meets job's verified hardware
-// encode, rate-control, and VPP requirements. CPU and copy jobs leave these
-// fields empty and always return true.
-func (n capNode) satisfiesGPU(job capJob) bool {
-	if !n.canHWEncode(job.HWEncode, job.BitrateCapped) {
+func encodeEntrypointName(ep EncodeEntrypoint) string {
+	switch ep {
+	case EntrypointEncSlice:
+		return playback.EncodeEntrypointFull
+	case EntrypointEncSliceLP:
+		return playback.EncodeEntrypointLP
+	default:
+		return ""
+	}
+}
+
+// gpuCapsSatisfySpec reports whether caps satisfies every hardware encode,
+// entrypoint, rate-control, and VPP requirement of spec.
+func gpuCapsSatisfySpec(caps GPUCapabilities, spec playback.Spec) bool {
+	if spec.Encoder == "" {
+		return true
+	}
+	if caps.EncodeFamily != spec.Encoder {
 		return false
 	}
-	if job.HWEncode != "" && !job.BitrateCapped && job.EncodeRC == playback.EncodeRCCQP {
-		if !n.GPUCapabilities().HasRateControl(RateControlCQP) {
+	wantEP := spec.EncodeEntrypoint
+	if wantEP == "" {
+		wantEP = playback.EncodeEntrypointFull
+	}
+	if encodeEntrypointName(caps.Entrypoint) != wantEP {
+		return false
+	}
+	wantRC := spec.EncodeRC
+	if wantRC == "" {
+		// Fail closed: empty EncodeRC requires verified VBR bitrate control.
+		wantRC = playback.EncodeRCVBR
+	}
+	switch wantRC {
+	case playback.EncodeRCVBR:
+		if !caps.HasRateControl(RateControlVBR) {
 			return false
 		}
+	case playback.EncodeRCCBR:
+		if !caps.HasRateControl(RateControlCBR) {
+			return false
+		}
+	case playback.EncodeRCCQP:
+		if !caps.HasRateControl(RateControlCQP) {
+			return false
+		}
+	default:
+		return false
 	}
-	if job.RequireVPPScale || job.RequireVPPToneMap {
-		caps := n.GPUCapabilities()
+	if spec.GPUVPPScale && !caps.VPPScale {
+		return false
+	}
+	if spec.GPUToneMap && !caps.VPPToneMap {
+		return false
+	}
+	return true
+}
+
+// eligibleEncodeModes returns the "encoder:entrypoint:rc" keys that caps
+// satisfies for SQL priority gating in claim.
+func eligibleEncodeModes(caps GPUCapabilities) []string {
+	ep := encodeEntrypointName(caps.Entrypoint)
+	if caps.EncodeFamily == "" || ep == "" {
+		return []string{}
+	}
+	out := make([]string, 0, len(caps.RateControl))
+	for _, rc := range caps.RateControl {
+		out = append(out, caps.EncodeFamily+":"+ep+":"+string(rc))
+	}
+	return out
+}
+
+// satisfiesGPU reports whether this worker meets job's verified hardware
+// encode, entrypoint, rate-control, and VPP requirements. CPU and copy jobs
+// leave these fields empty and always return true.
+func (n capNode) satisfiesGPU(job capJob) bool {
+	if job.HWEncode == "" {
+		if job.RequireVPPScale || job.RequireVPPToneMap {
+			caps := n.GPUCapabilities()
+			if job.RequireVPPScale && !caps.VPPScale {
+				return false
+			}
+			if job.RequireVPPToneMap && !caps.VPPToneMap {
+				return false
+			}
+		}
+		return true
+	}
+	caps := n.GPUCapabilities()
+	// When neither entrypoint nor rate-control mode is pinned on an uncapped
+	// synthetic capJob, keep the family + rate-control gate from capability
+	// placement; real Specs always populate EncodeEntrypoint via applySpec and
+	// enforce strict exact entrypoint and rate-control matching below.
+	if job.EncodeEntrypoint == "" && job.EncodeRC == "" && !job.BitrateCapped {
+		if !n.canHWEncode(job.HWEncode, false) {
+			return false
+		}
 		if job.RequireVPPScale && !caps.VPPScale {
 			return false
 		}
 		if job.RequireVPPToneMap && !caps.VPPToneMap {
 			return false
 		}
+		return true
 	}
-	return true
+	if job.BitrateCapped && !caps.SupportsBitrateControl() {
+		return false
+	}
+	return gpuCapsSatisfySpec(caps, playback.Spec{
+		Encoder:          job.HWEncode,
+		EncodeEntrypoint: job.EncodeEntrypoint,
+		EncodeRC:         job.EncodeRC,
+		GPUVPPScale:      job.RequireVPPScale,
+		GPUToneMap:       job.RequireVPPToneMap,
+	})
 }
 
 // GPUEncodeChoice describes the verified live H.264 hardware encode pipeline
@@ -157,6 +249,7 @@ func (n capNode) satisfiesGPU(job capJob) bool {
 // libx264.
 type GPUEncodeChoice struct {
 	Encoder    string
+	Entrypoint string
 	RCMode     string
 	VPPScale   bool
 	VPPToneMap bool
@@ -166,9 +259,11 @@ type GPUEncodeChoice struct {
 // selectGPUEncodeFromNodes picks the best verified live H.264 GPU encode
 // pipeline supported by at least one worker in nodes. When capped is true,
 // CQP-only workers are strictly rejected so a viewer's data cap is never
-// silently relaxed. When toneMap is true, full GPU tone-map+scale is preferred
-// over software tone-map+GPU encode (and software tone-map skips scale_vaapi
-// so 4K frames are downscaled on CPU before zscale/tonemap).
+// silently relaxed. Only verified rate-control modes are selected (VBR, then
+// CBR, then CQP when uncapped) so an unverified -rc_mode is never passed to
+// FFmpeg. When toneMap is true, full GPU tone-map+scale is preferred over
+// software tone-map+GPU encode (and software tone-map skips scale_vaapi so 4K
+// frames are downscaled on CPU before zscale/tonemap).
 func selectGPUEncodeFromNodes(nodes []capNode, toneMap, capped bool) GPUEncodeChoice {
 	var best GPUEncodeChoice
 	bestScore := 0
@@ -177,17 +272,28 @@ func selectGPUEncodeFromNodes(nodes []capNode, toneMap, capped bool) GPUEncodeCh
 		if caps.EncodeFamily != playback.EncoderH264VAAPI {
 			continue
 		}
+		ep := encodeEntrypointName(caps.Entrypoint)
+		if ep == "" {
+			continue
+		}
 		var rc string
 		rcScore := 0
 		switch {
-		case caps.SupportsBitrateControl():
+		case caps.HasRateControl(RateControlVBR):
 			rc = playback.EncodeRCVBR
-			rcScore = 2
+			rcScore = 6
+		case caps.HasRateControl(RateControlCBR):
+			rc = playback.EncodeRCCBR
+			rcScore = 4
 		case !capped && caps.HasRateControl(RateControlCQP):
 			rc = playback.EncodeRCCQP
-			rcScore = 1
+			rcScore = 2
 		default:
 			continue
+		}
+		epScore := 0
+		if ep == playback.EncodeEntrypointFull {
+			epScore = 1
 		}
 		vppScale := caps.VPPScale
 		vppToneMap := false
@@ -210,11 +316,12 @@ func selectGPUEncodeFromNodes(nodes []capNode, toneMap, capped bool) GPUEncodeCh
 				pipeScore = 10
 			}
 		}
-		score := pipeScore + rcScore
+		score := pipeScore + rcScore + epScore
 		if score > bestScore {
 			bestScore = score
 			best = GPUEncodeChoice{
 				Encoder:    playback.EncoderH264VAAPI,
+				Entrypoint: ep,
 				RCMode:     rc,
 				VPPScale:   vppScale,
 				VPPToneMap: vppToneMap,
@@ -507,6 +614,7 @@ type capJob struct {
 	// BitrateCapped is true, CQP-only workers are ineligible so a viewer's
 	// bitrate cap is never silently relaxed.
 	HWEncode          string
+	EncodeEntrypoint  string
 	EncodeRC          string
 	BitrateCapped     bool
 	RequireVPPScale   bool
@@ -759,15 +867,20 @@ func keepHelpers(ctx context.Context, q interface {
 func (j *capJob) applySpec(spec playback.Spec) {
 	j.Class = spec.CapacityClass()
 	j.HWEncode = spec.Encoder
+	j.EncodeEntrypoint = spec.EncodeEntrypoint
 	j.EncodeRC = spec.EncodeRC
 	if spec.Encoder != "" {
-		// Fail closed: empty EncodeRC defaults to bitrate-capped (VBR/CBR required).
+		// Fail closed: empty EncodeRC defaults to bitrate-capped (VBR required).
+		if j.EncodeEntrypoint == "" {
+			j.EncodeEntrypoint = playback.EncodeEntrypointFull
+		}
 		j.BitrateCapped = spec.EncodeRC != playback.EncodeRCCQP
 		j.RequireVPPScale = spec.GPUVPPScale
 		j.RequireVPPToneMap = spec.GPUToneMap
 		j.GPUEncUnits = spec.GPUEncodeUnits()
 		j.SoftwareToneMap4K = spec.ToneMap != "" && !spec.GPUToneMap && max(spec.SourceHeight, spec.Height) > 1088
 	} else {
+		j.EncodeEntrypoint = ""
 		j.BitrateCapped = false
 		j.RequireVPPScale = false
 		j.RequireVPPToneMap = false

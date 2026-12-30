@@ -76,6 +76,26 @@ func TestSelectGPUEncodeFromNodes(t *testing.T) {
 	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("old", 4, GPUCapabilities{}, nil)}, true, false); got.Encoder != "" {
 		t.Fatalf("decode-only node returned %+v, want CPU fallback", got)
 	}
+	// CBR-only worker selects "cbr" honestly (never unverified "vbr").
+	cbrOnly := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSlice,
+		RateControl:  []RateControlMode{RateControlCBR},
+		VPPScale:     true,
+	}
+	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("cbr", 4, cbrOnly, nil)}, false, true); got.Encoder != playback.EncoderH264VAAPI || got.Entrypoint != playback.EncodeEntrypointFull || got.RCMode != playback.EncodeRCCBR || !got.VPPScale {
+		t.Fatalf("CBR-only node = %+v, want h264_vaapi full cbr + scale", got)
+	}
+	// Full entrypoint is preferred over LP on tie.
+	lpVBR := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSliceLP,
+		RateControl:  []RateControlMode{RateControlVBR},
+		VPPScale:     true,
+	}
+	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("lp", 8, lpVBR, nil), testGPUNode("full", 4, scaleOnlyVBR, nil)}, false, true); got.Entrypoint != playback.EncodeEntrypointFull {
+		t.Fatalf("mixed full+LP cluster picked entrypoint %q, want full", got.Entrypoint)
+	}
 }
 
 func TestGPUEncodeAdmissionRehearsalAndSessionBudget(t *testing.T) {
@@ -192,6 +212,7 @@ func TestGPUEncodeAdmissionRehearsalAndSessionBudget(t *testing.T) {
 
 	// Explicit CQP spec rejects VBR-only node without verified CQP.
 	cqpSpec := hdSDR
+	cqpSpec.EncodeEntrypoint = playback.EncodeEntrypointLP
 	cqpSpec.EncodeRC = playback.EncodeRCCQP
 	cqpJob, _ := capOf(cqpSpec)
 	vbrNodeNoCQP := testGPUNode("vbr-nocqp", 8, vbrOnlyNoCQP, nil)
@@ -199,8 +220,43 @@ func TestGPUEncodeAdmissionRehearsalAndSessionBudget(t *testing.T) {
 		t.Fatal("VBR-only worker without CQP must reject EncodeRC=cqp job")
 	}
 	if !cqpNode.satisfiesGPU(cqpJob) {
-		t.Fatal("CQP-only worker must accept uncapped EncodeRC=cqp job")
+		t.Fatal("CQP-only LP worker must accept uncapped LP EncodeRC=cqp job")
 	}
+	// Entrypoint isolation: full job must reject LP node and LP job must reject full node.
+	fullJob, _ := capOf(hdSDR)
+	if cqpNode.satisfiesGPU(fullJob) {
+		t.Fatal("LP worker must reject full EncSlice job")
+	}
+	lpCQPJobSpec := hdSDR
+	lpCQPJobSpec.EncodeEntrypoint = playback.EncodeEntrypointLP
+	if vbrNodeNoCQP.satisfiesGPU(mustCapOf(t, lpCQPJobSpec)) {
+		t.Fatal("full EncSlice worker must reject EncSliceLP job")
+	}
+	// CBR-only worker must reject VBR job and accept CBR job.
+	cbrOnly := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSlice,
+		RateControl:  []RateControlMode{RateControlCBR},
+		VPPScale:     true,
+	}
+	cbrNode := testGPUNode("cbr-only", 4, cbrOnly, nil)
+	if cbrNode.satisfiesGPU(fullJob) {
+		t.Fatal("CBR-only worker must reject VBR job")
+	}
+	cbrSpec := hdSDR
+	cbrSpec.EncodeRC = playback.EncodeRCCBR
+	if !cbrNode.satisfiesGPU(mustCapOf(t, cbrSpec)) {
+		t.Fatal("CBR-only worker must accept CBR job")
+	}
+}
+
+func mustCapOf(t *testing.T, s playback.Spec) capJob {
+	t.Helper()
+	j, err := capOf(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
 }
 
 func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
@@ -239,7 +295,7 @@ func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
 	for _, want := range []string{
 		"-init_hw_device vaapi=va:/dev/dri/renderD128",
 		"-hwaccel vaapi",
-		"tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=1920:h=1080:format=nv12",
+		"tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=1920:h=1080:format=nv12,setsar=1",
 		"-c:v h264_vaapi",
 		"-low_power 0",
 		"-level 40",
@@ -252,10 +308,24 @@ func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
 			t.Errorf("full GPU command missing %q:\n%s", want, joined)
 		}
 	}
-	for _, forbid := range []string{"hwdownload", "setparams", "setsar", "yadif", "-colorspace", "-threads", "-qp"} {
+	for _, forbid := range []string{"hwdownload", "setparams", "yadif", "-colorspace", "-threads", "-qp"} {
 		if strings.Contains(joined, forbid) {
 			t.Errorf("zero-copy GPU command unexpectedly contains %q:\n%s", forbid, joined)
 		}
+	}
+	// SDR scale_vaapi also keeps setsar=1 so anamorphic sources render square pixels.
+	sdrVPPSpec := hdrSpec
+	sdrVPPSpec.ToneMap = ""
+	sdrVPPSpec.GPUToneMap = false
+	vfSDR := vaapiVideoFilter(sdrVPPSpec, gpuDecode{device: "/dev/dri/renderD128", profile: DecodeH264}, "", "", "", false)
+	if !strings.Contains(vfSDR, "scale_vaapi=w=1920:h=1080:format=nv12,setsar=1") {
+		t.Fatalf("SDR scale_vaapi filter missing setsar=1: %s", vfSDR)
+	}
+	// CBR mode emits -rc_mode CBR.
+	cbrSpec := sdrVPPSpec
+	cbrSpec.EncodeRC = playback.EncodeRCCBR
+	if got := h264VAAPI(cbrSpec, "/dev/dri/renderD128", false); got.rcMode != "CBR" {
+		t.Fatalf("CBR h264VAAPI rcMode = %q, want CBR", got.rcMode)
 	}
 
 	// CPU decode uploads once before tonemap_vaapi.
@@ -317,7 +387,7 @@ func TestGPUEncodeCooldownAndFaultClassification(t *testing.T) {
 		want     string
 	}{
 		{"tonemap", ffmpegExit{err: exitErr, said: "tonemap_vaapi: Failed to create output surface"}, true, "tonemap"},
-		{"no-mastering-display", ffmpegExit{err: exitErr, said: "[Parsed_tonemap_vaapi_3] No mastering display data from input"}, true, ""},
+		{"no-mastering-display", ffmpegExit{err: exitErr, said: "[Parsed_tonemap_vaapi_3] No mastering display data from input"}, true, "no_mastering_display"},
 		{"scale", ffmpegExit{err: exitErr, said: "scale_vaapi: Impossible to convert"}, true, "scale"},
 		{"encode", ffmpegExit{err: exitErr, said: "[h264_vaapi] Failed to encode frame"}, true, "encode"},
 		{"decode-only", ffmpegExit{err: exitErr, said: "hwaccel initialisation returned error"}, true, "encode"},

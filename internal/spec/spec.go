@@ -131,10 +131,15 @@ type Spec struct {
 	// Because fMP4 cannot splice across encoder families, it is part of the
 	// hash.
 	Encoder string `json:",omitempty"`
-	// EncodeRC selects the rate-control mode ("vbr" or "cqp") for a hardware
-	// encoder. Empty defaults to "vbr" (bitrate-capped) so a viewer's data cap
-	// is never silently relaxed onto a CQP-only worker. Part of the hash so
-	// VBR and CQP outputs never mix inside one rendition.
+	// EncodeEntrypoint selects the verified hardware encode entrypoint ("full"
+	// for EncSlice with B-frames, "lp" for EncSliceLP without B-frames). Empty
+	// defaults to "full". Part of the hash so EncSlice and EncSliceLP outputs
+	// with different reorderFrames never mix inside one rendition.
+	EncodeEntrypoint string `json:",omitempty"`
+	// EncodeRC selects the verified rate-control mode ("vbr", "cbr", or "cqp")
+	// for a hardware encoder. Empty defaults to "vbr" (bitrate-capped) so a
+	// viewer's data cap is never silently relaxed onto a CQP-only worker. Part
+	// of the hash so rate-control modes never mix inside one rendition.
 	EncodeRC string `json:",omitempty"`
 	// GPUVPPScale requests GPU-resident VPP scaling (scale_vaapi) when using a
 	// hardware encoder. Part of the hash so software-scaled and VPP-scaled
@@ -397,6 +402,9 @@ func (s Spec) Hash() string {
 		text += "|prepared"
 	}
 	if s.Encoder != "" {
+		if s.EncodeEntrypoint != "" {
+			text += "|ep" + s.EncodeEntrypoint
+		}
 		if s.EncodeRC != "" {
 			text += "|rc" + s.EncodeRC
 		}

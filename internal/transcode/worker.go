@@ -715,6 +715,21 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return waiveOwnAudio(mine, w.ID, jobs, queued, false)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
+	selfCaps := selfNode.GPUCapabilities()
+	encModes := eligibleEncodeModes(selfCaps)
+	// Exclude queued jobs that this worker cannot claim (incompatible GPU
+	// capabilities or exceeding its GPU encode session budget) from the SQL
+	// priority NOT EXISTS checks so CPU-only workers never starve behind queued
+	// GPU viewer jobs.
+	ineligible := slices.Clone(mismatched)
+	for _, q := range jobs {
+		if q.Worker != "" {
+			continue
+		}
+		if !selfNode.satisfiesGPU(q) || (q.GPUEncUnits > 0 && mine.gpuEnc[w.ID]+q.GPUEncUnits > gpuEncodeBudget) {
+			ineligible = append(ineligible, q.ID)
+		}
+	}
 	// Each queued job's guard threshold is this worker's rating for its own
 	// class, not the claimed job's class; a job inserted after the read falls
 	// back to the overall figure, the highest a classed job can be admitted at.
@@ -757,8 +772,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- whatever this worker read earlier. Reserved rows are already protected on the capacity ledger in mayClaim, so they do not
 				-- delay a live playback's helper on a worker that has room for both.
 				-- Queued audio jobs do not hold back muxed helpers when this worker is already at audioBound.
+				-- Queued jobs whose GPU encode/entrypoint/RC/VPP requirements this worker does not meet never hold it back.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.kind = ANY($11) AND (q.kind <> 'audio' OR $13) AND NOT q.id = ANY($12)
+					AND (COALESCE(q.spec->>'Encoder', '') = ''
+						OR ((COALESCE(q.spec->>'Encoder', '') || ':' || COALESCE(NULLIF(q.spec->>'EncodeEntrypoint', ''), 'full') || ':' || COALESCE(NULLIF(q.spec->>'EncodeRC', ''), 'vbr')) = ANY($14)
+							AND (NOT COALESCE((q.spec->>'GPUVPPScale')::boolean, false) OR $15)
+							AND (NOT COALESCE((q.spec->>'GPUToneMap')::boolean, false) OR $16)))
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -766,6 +786,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- An independent audio job waits while a claimable muxed viewer job is queued so audio never delays video startup.
 				AND (kind <> 'audio' OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.kind = 'muxed' AND NOT q.id = ANY($12)
+					AND (COALESCE(q.spec->>'Encoder', '') = ''
+						OR ((COALESCE(q.spec->>'Encoder', '') || ':' || COALESCE(NULLIF(q.spec->>'EncodeEntrypoint', ''), 'full') || ':' || COALESCE(NULLIF(q.spec->>'EncodeRC', ''), 'vbr')) = ANY($14)
+							AND (NOT COALESCE((q.spec->>'GPUVPPScale')::boolean, false) OR $15)
+							AND (NOT COALESCE((q.spec->>'GPUToneMap')::boolean, false) OR $16)))
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
@@ -774,11 +798,15 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 						AND q.kind = ANY($11) AND NOT q.id = ANY($12)
+						AND (COALESCE(q.spec->>'Encoder', '') = ''
+							OR ((COALESCE(q.spec->>'Encoder', '') || ':' || COALESCE(NULLIF(q.spec->>'EncodeEntrypoint', ''), 'full') || ':' || COALESCE(NULLIF(q.spec->>'EncodeRC', ''), 'vbr')) = ANY($14)
+								AND (NOT COALESCE((q.spec->>'GPUVPPScale')::boolean, false) OR $15)
+								AND (NOT COALESCE((q.spec->>'GPUToneMap')::boolean, false) OR $16)))
 						AND q.created_at > now() - make_interval(secs => $4)
 						AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10) OR q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10))
 						AND q.memory <= $8 AND q.scratch <= $9)))
 			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare, admitted, kind`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, string(thresholdJSON), shareFraction,
-			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, mismatched, canTakeAudio).
+			budgetMemory, budgetScratch, fallbackRating, knownJobKinds, ineligible, canTakeAudio, encModes, selfCaps.VPPScale, selfCaps.VPPToneMap).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare, &admittedRaw, &job.Kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
@@ -1532,10 +1560,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					return &workerFault{err: errors.New("GPU H.264 encode requested but this worker has no usable VAAPI render device")}
 				}
 				caps := w.GPU.encodeCapabilities()
-				if caps.EncodeFamily != playback.EncoderH264VAAPI {
-					return &workerFault{err: errors.New("GPU H.264 encode is not currently usable on this worker")}
+				if !gpuCapsSatisfySpec(caps, job.Spec) {
+					return &workerFault{err: fmt.Errorf("GPU H.264 encode capabilities (%s, %s, rc=%v, scale=%t, tonemap=%t) do not satisfy job spec (ep=%s, rc=%s, scale=%t, tonemap=%t)",
+						caps.EncodeFamily, caps.Entrypoint, caps.RateControlNames(), caps.VPPScale, caps.VPPToneMap,
+						job.Spec.EncodeEntrypoint, job.Spec.EncodeRC, job.Spec.GPUVPPScale, job.Spec.GPUToneMap)}
 				}
-				enc = h264VAAPI(job.Spec, w.GPU.Device, caps.Entrypoint == EntrypointEncSliceLP)
+				enc = h264VAAPI(job.Spec, w.GPU.Device, job.Spec.EncodeEntrypoint == playback.EncodeEntrypointLP)
 			}
 			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, enc, decode, &w.probeCache, probeKey{
 				source:   source.ID,
@@ -2105,11 +2135,19 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					}
 					err = retryErr
 					if err != nil {
-						if encStage := classifyGPUEncodeFault(err, false); encStage != "" {
+						switch encStage := classifyGPUEncodeFault(err, false); encStage {
+						case "no_mastering_display":
+							err = errors.New("tonemap_vaapi requires mastering display metadata missing from this source")
+						case "tonemap", "scale", "encode":
 							w.disableGPUEncodeStage(encStage, log)
 							err = &workerFault{err: err}
 						}
 					}
+				case "no_mastering_display":
+					// Do not disable the healthy GPU or poison copy_failures:
+					// fail only this GPU spec hash so Play and escalation fall
+					// back to software tone-mapping.
+					err = errors.New("tonemap_vaapi requires mastering display metadata missing from this source")
 				case "tonemap", "scale", "encode":
 					w.disableGPUEncodeStage(stage, log)
 					err = &workerFault{err: err}

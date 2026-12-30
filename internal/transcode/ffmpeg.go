@@ -532,7 +532,7 @@ type encoder struct {
 	reorderFrames  int
 	threads        int    // Encoder frame threads when the worker caps them; 0 leaves ffmpeg's default
 	device         string // VAAPI render device for hardware encoders
-	rcMode         string // "VBR" or "CQP" for h264_vaapi
+	rcMode         string // "VBR", "CBR", or "CQP" for h264_vaapi
 	lowPower       bool   // true for EncSliceLP
 	bframes        int    // B-frame count for h264_vaapi
 }
@@ -604,8 +604,11 @@ func encoderFor(spec playback.Spec) encoder {
 // has_b_frames=1 (reorderFrames=1), keeping exact splice PTS alignment.
 func h264VAAPI(spec playback.Spec, device string, lowPower bool) encoder {
 	rcMode := "VBR"
-	if spec.EncodeRC == playback.EncodeRCCQP {
+	switch spec.EncodeRC {
+	case playback.EncodeRCCQP:
 		rcMode = "CQP"
+	case playback.EncodeRCCBR:
+		rcMode = "CBR"
 	}
 	bframes, reorder := 2, 1
 	if lowPower {
@@ -635,14 +638,16 @@ func vaapiVideoFilter(spec playback.Spec, decode gpuDecode, trim, softwarePictur
 	var chain string
 	switch {
 	case spec.ToneMap != "" && spec.GPUToneMap && spec.GPUVPPScale:
-		// Do not place setsar=1 after scale_vaapi: FFmpeg 9.1 fails format
-		// negotiation trying to insert auto_scale_0 on VAAPI surfaces.
+		// Append setsar=1 so anamorphic sources render square pixels; output
+		// -colorspace flags remain omitted on this path because tonemap_vaapi
+		// already tags bt709/tv on VAAPI surfaces and FFmpeg 9.1 fails
+		// negotiation when output color flags are also passed.
 		if decode.on() {
-			chain = fmt.Sprintf("%stonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12",
-				trim, spec.Width, spec.Height)
+			chain = fmt.Sprintf("%stonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12%s",
+				trim, spec.Width, spec.Height, sar)
 		} else {
-			chain = fmt.Sprintf("%sformat=p010le,setparams=color_primaries=bt2020:color_trc=%s:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12",
-				trim, spec.ToneMap, spec.Width, spec.Height)
+			chain = fmt.Sprintf("%sformat=p010le,setparams=color_primaries=bt2020:color_trc=%s:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12%s",
+				trim, spec.ToneMap, spec.Width, spec.Height, sar)
 		}
 		if needCPU {
 			chain += ",hwdownload,format=nv12,format=yuv420p" + subtitles
@@ -669,9 +674,9 @@ func vaapiVideoFilter(spec playback.Spec, decode gpuDecode, trim, softwarePictur
 		return chain + ",format=nv12,hwupload"
 	case spec.ToneMap == "" && spec.GPUVPPScale:
 		if decode.on() {
-			chain = fmt.Sprintf("%sscale_vaapi=w=%d:h=%d:format=nv12", trim, spec.Width, spec.Height)
+			chain = fmt.Sprintf("%sscale_vaapi=w=%d:h=%d:format=nv12%s", trim, spec.Width, spec.Height, sar)
 		} else {
-			chain = fmt.Sprintf("%sformat=nv12,hwupload,scale_vaapi=w=%d:h=%d:format=nv12", trim, spec.Width, spec.Height)
+			chain = fmt.Sprintf("%sformat=nv12,hwupload,scale_vaapi=w=%d:h=%d:format=nv12%s", trim, spec.Width, spec.Height, sar)
 		}
 		if needCPU {
 			chain += ",hwdownload,format=nv12,format=yuv420p" + subtitles

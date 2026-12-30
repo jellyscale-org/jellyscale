@@ -52,4 +52,24 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 	) latest WHERE enc = ''`, titleID); n != 1 {
 		t.Fatalf("expected capped Play on CQP-only worker to use CPU libx264 (empty Encoder)")
 	}
+
+	// Missing mastering display metadata SEI: a failed GPU job (fault IS NULL,
+	// again=false, no copy_failures row) causes subsequent Play to fall back
+	// cleanly to CPU libx264 without poisoning the healthy GPU node.
+	deploy.sql(`UPDATE transcode_nodes SET cores = 4, slots = 4, start_cores = 4,
+		class_cores = '{"live-tonemap-4k": 4, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb
+		WHERE roles = 'worker'`)
+	deploy.sql(`UPDATE transcode_jobs SET state = 'failed', fault = NULL, again = false,
+		error = 'tonemap_vaapi requires mastering display metadata missing from this source', ended_at = now()
+		WHERE spec->>'Encoder' = 'h264_vaapi'`)
+	fbPlay := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
+	if fbPlay.status != http.StatusCreated {
+		t.Fatalf("Play after missing mastering display failure returned %d: %s", fbPlay.status, fbPlay.body)
+	}
+	if n := deploy.count(`SELECT count(*) FROM (
+		SELECT COALESCE(plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'p')->'spec'->>'Encoder', '') AS enc
+		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
+	) latest WHERE enc = ''`, titleID); n != 1 {
+		t.Fatalf("expected Play after missing mastering display failure to fall back to CPU libx264")
+	}
 }

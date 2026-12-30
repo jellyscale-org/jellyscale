@@ -411,6 +411,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		}
 		if gpuChoice.Encoder != "" {
 			made.Encoder = gpuChoice.Encoder
+			made.EncodeEntrypoint = gpuChoice.Entrypoint
 			made.EncodeRC = gpuChoice.RCMode
 			made.GPUVPPScale = gpuChoice.VPPScale
 			made.GPUToneMap = gpuChoice.VPPToneMap

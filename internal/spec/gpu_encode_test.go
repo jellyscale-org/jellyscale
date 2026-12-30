@@ -22,7 +22,14 @@ func TestGPUEncodeHashIsolation(t *testing.T) {
 
 	vaapiVBR := base
 	vaapiVBR.Encoder = EncoderH264VAAPI
+	vaapiVBR.EncodeEntrypoint = EncodeEntrypointFull
 	vaapiVBR.EncodeRC = EncodeRCVBR
+
+	vaapiLP := vaapiVBR
+	vaapiLP.EncodeEntrypoint = EncodeEntrypointLP
+
+	vaapiCBR := vaapiVBR
+	vaapiCBR.EncodeRC = EncodeRCCBR
 
 	vaapiCQP := vaapiVBR
 	vaapiCQP.EncodeRC = EncodeRCCQP
@@ -46,10 +53,12 @@ func TestGPUEncodeHashIsolation(t *testing.T) {
 		name string
 		spec Spec
 	}{
-		{"vaapi-vbr-soft", vaapiVBR},
-		{"vaapi-cqp-soft", vaapiCQP},
-		{"vaapi-vbr-vpp", vaapiVPP},
-		{"vaapi-vbr-full", vaapiFull},
+		{"vaapi-full-vbr-soft", vaapiVBR},
+		{"vaapi-lp-vbr-soft", vaapiLP},
+		{"vaapi-full-cbr-soft", vaapiCBR},
+		{"vaapi-full-cqp-soft", vaapiCQP},
+		{"vaapi-full-vbr-vpp", vaapiVPP},
+		{"vaapi-full-vbr-full", vaapiFull},
 		{"cpu-prepared", vaapiPrepared},
 	} {
 		h := tc.spec.Hash()

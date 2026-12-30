@@ -139,8 +139,9 @@ func TestGPUEncodeCQPOnlyAndRollingUpgradeHashMismatch(t *testing.T) {
 		t.Fatalf("VBR GPU spec on CQP-only node = %+v, err=%v; want NoWorkerHoldsIt", adm, err)
 	}
 
-	// Uncapped CQP GPU spec is admitted on CQP-only node.
+	// Uncapped CQP GPU spec is admitted on CQP-only LP node.
 	cqpSpec := vbrSpec
+	cqpSpec.EncodeEntrypoint = playback.EncodeEntrypointLP
 	cqpSpec.EncodeRC = playback.EncodeRCCQP
 	if adm, err := jobs.LookAt(context.Background(), cqpSpec, 0, "", ""); err != nil || adm.Reason != "" || adm.How != AdmittedOnOneWorker {
 		t.Fatalf("uncapped CQP GPU spec on CQP-only node = %+v, err=%v; want admitted", adm, err)
@@ -192,5 +193,121 @@ func TestGPUEncodeCQPOnlyAndRollingUpgradeHashMismatch(t *testing.T) {
 	}
 	if prep.Encoder != "" || prep.EncodeRC != "" || prep.GPUVPPScale || prep.GPUToneMap {
 		t.Fatalf("prepared 1080p spec must remain CPU libx264, got %+v", prep)
+	}
+}
+
+func TestGPUEncodeEntrypointIsolationAndCPUWorkerNotStarved(t *testing.T) {
+	r := newRig(t, nil)
+
+	// One full EncSlice VBR worker, one EncSliceLP VBR worker, and one CPU-only worker.
+	r.addNode(t, "gpu-full", 4, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, memory_budget = $1, scratch_budget = $1,
+		gpu_decode_profiles = '{h264,hevc10}',
+		class_cores = '{"live-tonemap-4k": 4, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb
+		WHERE id = 'gpu-full'`, 8*playback.GiB)
+	r.addNode(t, "gpu-lp", 4, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, memory_budget = $1, scratch_budget = $1,
+		gpu_decode_profiles = '{h264,hevc10}',
+		class_cores = '{"live-tonemap-4k": 4, "gpu_enc_h264_vaapi_lp": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb
+		WHERE id = 'gpu-lp'`, 8*playback.GiB)
+	r.addNode(t, "cpu-only", 4, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, memory_budget = $1, scratch_budget = $1,
+		gpu_decode_profiles = '{}',
+		class_cores = '{"live-tonemap-4k": 4}'::jsonb
+		WHERE id = 'cpu-only'`, 8*playback.GiB)
+
+	fullGPU := playback.Spec{
+		Item: "itemep", Source: "srcep", ETag: "etag1", AudioIndex: 1,
+		VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+		Width: 1920, Height: 1080, Level: 40,
+		SourceCodec: "hevc", SourceHeight: 2160, ToneMap: playback.PQ,
+		Encoder: playback.EncoderH264VAAPI, EncodeEntrypoint: playback.EncodeEntrypointFull,
+		EncodeRC: playback.EncodeRCVBR, GPUVPPScale: true, GPUToneMap: true,
+	}
+	fullJSON, _ := json.Marshal(fullGPU)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, kind, cost, memory, scratch, created_at)
+		VALUES ($1, $2, 'owner-full', 0, 0, $3, 'queued', 'muxed', $4, $5, $6, now())`,
+		fullGPU.Hash(), fullJSON, playback.OutputVersion, fullGPU.Cost(), 1900*playback.MiB, 100*playback.MiB)
+
+	// EncSliceLP worker must NOT claim a full EncSlice job (different reorderFrames / init.mp4).
+	lpWorker := &Worker{ID: "gpu-lp", Pool: r.pool, GPU: &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Caps: GPUCapabilities{
+			EncodeFamily: encodeFamilyH264VAAPI,
+			Entrypoint:   EntrypointEncSliceLP,
+			RateControl:  []RateControlMode{RateControlVBR},
+			VPPScale:     true,
+			VPPToneMap:   true,
+		},
+	}}
+	if _, ok, err := lpWorker.claim(context.Background()); err != nil || ok {
+		t.Fatalf("EncSliceLP worker claimed EncSlice full job: ok=%v err=%v", ok, err)
+	}
+
+	// Queue an audio job, a CPU helper job, and a prepare job beside the queued GPU viewer job.
+	audioSpec := playback.Spec{
+		Item: "itema", Source: "srca", ETag: "etaga", AudioIndex: 1,
+		AudioBitrate: 192_000, AudioOnly: true, AudioLayout: "layout-1",
+	}
+	audioJSON, _ := json.Marshal(audioSpec)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, kind, cost, memory, scratch, created_at)
+		VALUES ($1, $2, 'owner-audio', 0, 0, $3, 'queued', 'audio', $4, $5, $6, now())`,
+		audioSpec.Hash(), audioJSON, playback.OutputVersion, 0.05, 100*playback.MiB, 10*playback.MiB)
+
+	cpuHelperSpec := playback.Spec{
+		Item: "itemh", Source: "srch", ETag: "etagh", AudioIndex: 1,
+		VideoBitrate: 6_000_000, AudioBitrate: 192_000,
+		Width: 1280, Height: 720, Level: 31,
+		SourceCodec: "h264", SourceHeight: 1080,
+	}
+	cpuHelperJSON, _ := json.Marshal(cpuHelperSpec)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, state, kind, cost, memory, scratch, created_at)
+		VALUES ($1, $2, 'owner-helper', 4, 4, true, $3, 'queued', 'muxed', $4, $5, $6, now())`,
+		cpuHelperSpec.Hash(), cpuHelperJSON, playback.OutputVersion, cpuHelperSpec.Cost(), 850*playback.MiB, 100*playback.MiB)
+
+	prepSpec := cpuHelperSpec
+	prepSpec.Prepared = true
+	prepJSON, _ := json.Marshal(prepSpec)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version, state, kind, cost, memory, scratch, created_at)
+		VALUES ($1, $2, 'owner-prep', 0, 0, true, true, $3, 'queued', 'muxed', $4, $5, $6, now())`,
+		prepSpec.Hash(), prepJSON, playback.OutputVersion, prepSpec.Cost(), 850*playback.MiB, 100*playback.MiB)
+
+	// Idle CPU-only worker MUST NOT starve behind the queued GPU viewer job:
+	// it must claim the audio job, CPU helper, and prepare job in priority order.
+	cpuWorker := &Worker{ID: "cpu-only", Pool: r.pool}
+	first, ok, err := cpuWorker.claim(context.Background())
+	if err != nil || !ok || first.Kind != jobKindAudio {
+		t.Fatalf("CPU-only worker 1st claim = %+v ok=%v err=%v, want audio job", first, ok, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done', ended_at = now() WHERE id = $1", first.ID)
+
+	second, ok, err := cpuWorker.claim(context.Background())
+	if err != nil || !ok || !second.Helper || second.Prepare {
+		t.Fatalf("CPU-only worker 2nd claim = %+v ok=%v err=%v, want CPU helper", second, ok, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done', ended_at = now() WHERE id = $1", second.ID)
+
+	third, ok, err := cpuWorker.claim(context.Background())
+	if err != nil || !ok || !third.Prepare {
+		t.Fatalf("CPU-only worker 3rd claim = %+v ok=%v err=%v, want prepare job", third, ok, err)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done', ended_at = now() WHERE id = $1", third.ID)
+
+	// Full EncSlice GPU worker DOES claim the queued full EncSlice job.
+	fullWorker := &Worker{ID: "gpu-full", Pool: r.pool, GPU: &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Caps: GPUCapabilities{
+			EncodeFamily: encodeFamilyH264VAAPI,
+			Entrypoint:   EntrypointEncSlice,
+			RateControl:  []RateControlMode{RateControlVBR},
+			VPPScale:     true,
+			VPPToneMap:   true,
+		},
+	}}
+	gotFull, ok, err := fullWorker.claim(context.Background())
+	if err != nil || !ok || gotFull.Hash != fullGPU.Hash() {
+		t.Fatalf("full EncSlice worker claim = %+v ok=%v err=%v, want full GPU job", gotFull, ok, err)
 	}
 }

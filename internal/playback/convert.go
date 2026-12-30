@@ -593,12 +593,12 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		}
 	}
 	if admission.Reason != "" && candidate.cpuFallback != nil {
-		cpuAdm, cpuErr := askWithFallback(candidate.cpuFallback)()
+		cpuAdm, cpuErr := service.admission(ctx, join, askWithFallback(candidate.cpuFallback))
 		if cpuErr == nil && cpuAdm.Reason == "" {
 			slog.Info("GPU H.264 encode unavailable; falling back to CPU libx264", "spec", candidate.made.Hash(), "reason", admission.Reason, "cpu_spec", candidate.cpuFallback.made.Hash())
 			candidate = candidate.cpuFallback
 			admission = cpuAdm
-		} else if cpuErr == nil && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && !admission.UnconfirmedRehearsal {
+		} else if cpuErr == nil && (admission.Reason == spec.RememberedFailure || (admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && !admission.UnconfirmedRehearsal)) {
 			candidate = candidate.cpuFallback
 			admission = cpuAdm
 		}

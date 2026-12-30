@@ -567,8 +567,10 @@ func classifyGPUEncodeFault(err error, decodeOn bool) string {
 	}
 	switch {
 	case strings.Contains(said, "no mastering display"):
-		// Missing source HDR metadata must not disable a healthy GPU VPP filter.
-		return ""
+		// Missing source HDR metadata must not disable a healthy GPU VPP filter;
+		// signal it separately so the job fails cleanly on this GPU spec hash
+		// without touching copy_failures and Play/escalation fall back to CPU.
+		return "no_mastering_display"
 	case strings.Contains(said, "tonemap_vaapi"):
 		return "tonemap"
 	case strings.Contains(said, "scale_vaapi"):
