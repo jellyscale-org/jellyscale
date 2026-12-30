@@ -225,7 +225,7 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 		Delivery: started.Delivery, Link: link,
 		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StreamStartMs: started.StreamStartMs, StartMs: started.StartMs,
 		How:   playback.HowOf(started),
-		Audio: tracksAsked(started.Audio, folder), Subtitles: tracksAsked(started.Subtitles, folder),
+		Audio: tracksAsked(started.Audio, "", folder), Subtitles: tracksAsked(started.Subtitles, started.SelectedSubtitleTrackID, folder),
 		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
 		RenditionID:   started.Rendition.ID,
 		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
@@ -236,7 +236,7 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 	return answer
 }
 
-func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
+func tracksAsked(tracks []playback.TrackSent, selectedSubtitleTrackID, folder string) []trackAsked {
 	asked := make([]trackAsked, len(tracks))
 	for index, track := range tracks {
 		asked[index] = trackAsked{
@@ -258,7 +258,11 @@ func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 		}
 		switch track.Delivery {
 		case "webvtt":
-			asked[index].Link = folder + selectedSubtitlePath
+			if track.TrackID == selectedSubtitleTrackID {
+				asked[index].Link = folder + selectedSubtitlePath
+			} else {
+				asked[index].Link = folder + "/subtitles/" + track.TrackID + textSubtitleSuffix
+			}
 		case "bitmap-cues":
 			asked[index].Link = folder + "/subtitles/" + track.TrackID + bitmapManifestSuffix
 		}

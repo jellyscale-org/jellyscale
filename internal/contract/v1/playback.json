@@ -211,6 +211,184 @@
     }
   },
   "paths": {
+    "/api/stream/{version}/playbacks/{link}/subtitles/{trackId}/text.vtt": {
+      "get": {
+        "operationId": "getPlaybackTextSubtitle",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is permission for just this playback's subtitle tracks, while the playback lives and its device is signed in. No sign-in credential is read.",
+        "x-served-by": "stream",
+        "description": "A deliverable text subtitle (embedded text, a text file beside the film, or OCR-derived text read from an embedded picture subtitle) at its per-track link, offered when the device declares unselectedText true alongside webvtt in device.subtitles.externalText. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; while it is still being read, the server answers 503 unavailable with Retry-After: 1 so the app asks again then. A 503 without Retry-After may not pass soon, so the app backs off and bounds its own total wait. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          },
+          {
+            "name": "trackId",
+            "in": "path",
+            "required": true,
+            "description": "The track's id exactly as the playback answer's subtitles[].trackId gives it: a track-list UUID, a dot and a position, a whole number from 0 with no sign or leading zero, optionally followed by .ocr for a derived text track. An app takes it from the answer and never builds one.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "not-offered",
+          "version-not-served",
+          "too-busy",
+          "unavailable",
+          "failed",
+          "track-unavailable",
+          "track-not-found"
+        ],
+        "responses": {
+          "200": {
+            "description": "The text subtitle.",
+            "content": {
+              "text/vtt": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "WEBVTT\n\n00:01.000 --> 00:03.000\nA cue.\n"
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered, version-not-served or track-not-found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "track-not-found": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "track-not-found",
+                      "action": "reload"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "track-unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "track-unavailable",
+                  "action": "choose-another"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Sent when the wait will pass: ask again then."
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stream/{version}/playbacks/{link}/subtitles/selected.vtt": {
       "get": {
         "operationId": "getPlaybackSubtitle",
@@ -1023,6 +1201,88 @@
                           "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
                           "delivery": "webvtt",
                           "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
+                          "fileOrder": null,
+                          "reason": null
+                        }
+                      ],
+                      "reportEveryMs": 10000,
+                      "endsAfterSilenceMs": 120000
+                    }
+                  },
+                  "hls-unselected-text-subtitles": {
+                    "summary": "An app declaring unselectedText true alongside webvtt receives per-track WebVTT links for unselected deliverable text subtitles (embedded, beside, and OCR-derived) so the viewer can turn one on or switch without a new Play.",
+                    "value": {
+                      "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "chosen": null,
+                      "delivery": "hls",
+                      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+                      "mimeType": "application/vnd.apple.mpegurl",
+                      "lengthMs": 5712000,
+                      "fileStartMs": 0,
+                      "streamStartMs": 42,
+                      "startMs": 2712000,
+                      "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "renditionId": "original",
+                      "how": {
+                        "as": "converted",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10",
+                          "rangePreservation": "full-preservation"
+                        },
+                        "sound": {
+                          "sent": "converted",
+                          "codec": "aac",
+                          "channels": 2,
+                          "filmCodec": "dts",
+                          "filmChannels": 6
+                        },
+                        "why": [
+                          "container-not-played",
+                          "sound-not-played",
+                          "fewer-channels"
+                        ]
+                      },
+                      "audio": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                          "delivery": "in-stream",
+                          "fileOrder": null,
+                          "reason": null
+                        }
+                      ],
+                      "subtitles": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                          "delivery": "webvtt",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
+                          "fileOrder": null,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        },
+                        {
+                          "trackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
+                          "delivery": "webvtt",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0/text.vtt",
+                          "fileOrder": null,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4.ocr",
+                          "delivery": "webvtt",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4.ocr/text.vtt",
                           "fileOrder": null,
                           "reason": null
                         }
@@ -2962,7 +3222,7 @@
           },
           "subtitles": {
             "type": "object",
-            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Omitting device.subtitles means the player draws no external subtitles. What it lists is what the app is given: a text track as WebVTT when webvtt is in externalText, a picture track as bitmap-cues when bitmap-cues-png is in externalBitmap, and a format it does not list is never delivered. On file delivery, an embedded picture track whose format is also listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder and carries no bitmap-cues link. A track the app has not picked is never WebVTT; if it is a picture track and the app listed bitmap-cues-png (and it is not delivered in-file), it may carry a bitmap-cues link as an offer. Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
+            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Omitting device.subtitles means the player draws no external subtitles. What it lists is what the app is given: a text track as WebVTT when webvtt is in externalText, a picture track as bitmap-cues when bitmap-cues-png is in externalBitmap, and a format it does not list is never delivered. On file delivery, an embedded picture or text track whose format is also listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder and carries no link. An unselected text track is never WebVTT unless unselectedText is true alongside webvtt in externalText, in which case unselected deliverable text tracks (embedded, beside, and OCR-derived) carry per-track /subtitles/{trackId}/text.vtt links as offers; an unselected picture track may carry a bitmap-cues link as an offer when bitmap-cues-png is listed (and it is not delivered in-file). Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
             "properties": {
               "externalText": {
                 "type": "array",
@@ -2977,6 +3237,10 @@
                   "type": "string"
                 },
                 "description": "The picture subtitle formats the player draws from a link: bitmap-cues-png, timed PNG cues the app draws over the picture (TrackDelivery delivery bitmap-cues). On file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder instead. A missing list means none: an app that does not list bitmap-cues-png is never given bitmap-cues. Open: a value the server doesn't know is ignored."
+              },
+              "unselectedText": {
+                "type": "boolean",
+                "description": "Optional capability opt-in (default false). true tells the server the player accepts delivery webvtt with per-track /subtitles/{trackId}/text.vtt links on unselected deliverable text subtitles (embedded text, text files beside the film, and OCR-derived text read from embedded PGS tracks) so the viewer can turn one on or switch without a new Play. Requires webvtt in externalText; omitted or false keeps unselected text tracks unlinked so older apps behave identically."
               }
             }
           }
@@ -3286,11 +3550,11 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, listed in hlsRenditions; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the combined stream's sound; separate-stream: with separate video and audio HLS delivery (only when device.hls.separateAudio is true), the audio track is delivered as its own EXT-X-MEDIA TYPE=AUDIO stream listed in main.m3u8, listed in hlsRenditions; webvtt: the selected text subtitle (at selected.vtt), or an unselected deliverable text subtitle (embedded, beside, or OCR-derived, at /subtitles/{trackId}/text.vtt) when the app declares unselectedText true alongside webvtt in device.subtitles.externalText, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to (on file delivery, an embedded picture track whose format is listed for the file's container in device.file.subtitlesByContainer and not named in cannotPlay stays in-file with its fileOrder instead); unavailable: reason says why (including not-yet for playable tracks requiring a new Play, which are excluded from main.m3u8). Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "link": {
             "type": "string",
-            "description": "Only with webvtt or bitmap-cues: the playback-scoped path of the track's subtitle, for bitmap-cues its manifest, whose window packs are beside it under windows/. A picture track that is not selected may have one too, with bitmap-cues when bitmap-cues-png is declared, as an offer to switch to it without a new Play, and a track that is not selected is never webvtt: an app fetches only the link of the selected track and of the one it switches to, never the others, and never waits for one before it starts playing. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
+            "description": "Only with webvtt or bitmap-cues: the playback-scoped path of the track's subtitle, for the selected webvtt track selected.vtt, for an unselected webvtt track /subtitles/{trackId}/text.vtt (only when unselectedText is true alongside webvtt in device.subtitles.externalText), and for bitmap-cues its manifest, whose window packs are beside it under windows/. A picture track that is not selected may have one too, with bitmap-cues when bitmap-cues-png is declared, as an offer to switch to it without a new Play. An app fetches only the link of the selected track and of the one it switches to, never the others, and never waits for one before it starts playing. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
             "example": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"
           },
           "fileOrder": {

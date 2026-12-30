@@ -17,6 +17,10 @@ const PlanRevision = planRevision
 // BitmapPlanRevision is bitmapPlanRevision, for checks verifying bitmap cue plan gating.
 const BitmapPlanRevision = bitmapPlanRevision
 
+// TextSubtitleLinksPlanRevision is textSubtitleLinksPlanRevision, for checks
+// verifying per-track unselected text subtitle link plan gating.
+const TextSubtitleLinksPlanRevision = textSubtitleLinksPlanRevision
+
 // DerivedPlanRevision is derivedPlanRevision, for the checks that read the plan
 // a derived text track is stored in.
 const DerivedPlanRevision = derivedPlanRevision

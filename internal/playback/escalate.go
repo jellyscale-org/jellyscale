@@ -212,13 +212,20 @@ func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationM
 	if !maps.Equal(currentPlan.Bitmap, cand.bitmap) {
 		return false
 	}
-	if currentPlan.SubtitleTracks != nil {
+	if currentPlan.SubtitleTracks != nil || currentPlan.TextSubtitles != nil {
 		_, subs := tracksInStream(cand.version, cand.picks, conv.soundID)
-		candSubs := make([]string, len(subs))
-		for i, s := range subs {
-			candSubs[i] = s.TrackID
+		markCues(subs, cand.bitmap)
+		subs = markTextSubtitles(subs, cand.textSubtitles, cand.version)
+		if currentPlan.SubtitleTracks != nil {
+			candSubs := make([]string, len(subs))
+			for i, s := range subs {
+				candSubs[i] = s.TrackID
+			}
+			if !slices.Equal(currentPlan.SubtitleTracks, candSubs) {
+				return false
+			}
 		}
-		if !slices.Equal(currentPlan.SubtitleTracks, candSubs) {
+		if !maps.Equal(currentPlan.TextSubtitles, deliveredTextTracks(subs, cand.textSubtitles)) {
 			return false
 		}
 	}
@@ -850,6 +857,7 @@ func (service *Service) commitEscalationTx(
 	merged.WebVTT = nextPlan.WebVTT
 	merged.Derived = nextPlan.Derived
 	merged.Bitmap = nextPlan.Bitmap
+	merged.TextSubtitles = nextPlan.TextSubtitles
 	merged.SubtitleTracks = nextPlan.SubtitleTracks
 	merged.Reencoded = nextPlan.Reencoded
 	merged.BoundedFallback = nextPlan.BoundedFallback
