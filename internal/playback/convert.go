@@ -258,6 +258,10 @@ type conversion struct {
 	// so committing a live fallback can clear an expiry/budget tombstone without
 	// planning-time writes touching abandoned candidates.
 	preparedHash string
+	// demandPrepared says the copy's location opts in to preparing preparedHash
+	// and no whole rendition is ready yet, even when live GPU encoding suppresses
+	// an on-demand CPU prepared job.
+	demandPrepared bool
 	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
 	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
 	onDemand *conversion

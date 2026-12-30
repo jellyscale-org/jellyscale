@@ -9,5 +9,8 @@ type Source struct {
 	ID, ReadingID, Key, ETag, Container, StoreURI string
 	AssetStoreURI                                 string
 	Size, RunTimeTicks, StartMs                   int64
-	Streams                                       []MediaStream
+	// StartTicks is the container's format.start_time in 100 ns ticks when known;
+	// nil on pre-upgrade readings so callers fall back to probing.
+	StartTicks *int64
+	Streams    []MediaStream
 }

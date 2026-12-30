@@ -1545,11 +1545,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						return err
 					}
 				}
-				cmd, err = RecodeCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, recodeCuts(film.Keyframes, layout, begin), sent, dir)
+				if _, err = recodeArgs(film.VideoCodec(), job.Spec); err == nil {
+					cmd, err = fragmentCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir, recodeCuts(film.Keyframes, layout, begin), sent, &source)
+				}
 				gather.slack = recodeSlack
 			} else {
 				video, audio := copyStart(film.Keyframes, layout, begin)
-				cmd, err = CopyCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir)
+				cmd, err = fragmentCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir, nil, -1, &source)
 			}
 		} else {
 			next = begin
@@ -1569,11 +1571,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				enc = h264VAAPI(job.Spec, w.GPU.Device, job.Spec.EncodeEntrypoint == playback.EncodeEntrypointLP)
 			}
-			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, enc, decode, &w.probeCache, probeKey{
+			cmd, err = commandWithSource(ctx, input, job.Spec, next, dir, ass, image, enc, decode, &w.probeCache, probeKey{
 				source:   source.ID,
 				etag:     source.ETag,
 				confined: job.Spec.Level > 0 || job.Spec.HDRReencode(),
-			})
+			}, &source)
 		}
 		if err != nil {
 			return err

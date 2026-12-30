@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 )
 
@@ -194,6 +195,145 @@ func TestCommandWithCacheSkipsRedundantProbes(t *testing.T) {
 	third := asked(t, log)[len(first)+len(second):]
 	if !slices.Contains(third, "ffprobe timing") || !slices.Contains(third, "ffprobe start") || !slices.Contains(third, "ffmpeg grid") {
 		t.Fatalf("new etag restart probes = %v, want timing, start, frame, and grid", third)
+	}
+}
+
+func TestCommandWithSourceSkipsPersistedTimingAndStartProbes(t *testing.T) {
+	log := probes{start: "0.000000", fps: "24/1", first: "16.000000", later: "16.041667", grid: "0"}.shim(t)
+	spec := playback.Spec{
+		Item: "item-1", Source: "src-1", ETag: "etag-1",
+		Width: 1280, Height: 720, VideoBitrate: 4_000_000, Level: 41,
+		AudioIndex: 1, AudioBitrate: 128_000,
+	}
+	dir := t.TempDir()
+	zero := int64(0)
+	src := &media.Source{
+		ID:         "src-1",
+		ETag:       "etag-1",
+		Container:  "mkv",
+		StartTicks: &zero,
+		Streams: []media.MediaStream{
+			{Type: "Video", Index: 0, RFrameRate: "24/1", StartTicks: &zero},
+			{Type: "Audio", Index: 1, SampleRate: 48000, StartTicks: &zero},
+		},
+	}
+
+	// Cold probeCache with full persisted source facts: neither timing nor start runs ffprobe.
+	if _, err := commandWithSource(context.Background(), "/media/film.mkv", spec, 4, dir, "", nil, x264, gpuDecode{}, &probeCache{}, probeKey{source: "src-1", etag: "etag-1", confined: true}, src); err != nil {
+		t.Fatal(err)
+	}
+	calls := asked(t, log)
+	if slices.Contains(calls, "ffprobe timing") || slices.Contains(calls, "ffprobe start") {
+		t.Fatalf("persisted source should skip timing and start ffprobe calls, got %v", calls)
+	}
+	if !slices.Contains(calls, "ffmpeg grid") {
+		t.Fatalf("expected ffmpeg grid call, got %v", calls)
+	}
+
+	// Pre-upgrade source missing StartTicks and invalid RFrameRate falls back cleanly.
+	legacy := &media.Source{
+		ID:        "src-1",
+		ETag:      "etag-1",
+		Container: "mkv",
+		Streams: []media.MediaStream{
+			{Type: "Video", Index: 0, RFrameRate: "0/0"},
+		},
+	}
+	if _, err := commandWithSource(context.Background(), "/media/film.mkv", spec, 4, dir, "", nil, x264, gpuDecode{}, &probeCache{}, probeKey{source: "src-1", etag: "etag-1", confined: true}, legacy); err != nil {
+		t.Fatal(err)
+	}
+	fallback := asked(t, log)[len(calls):]
+	if !slices.Contains(fallback, "ffprobe timing") || !slices.Contains(fallback, "ffprobe start") {
+		t.Fatalf("legacy source must fall back to timing and start probes, got %v", fallback)
+	}
+
+	// Copy restart with persisted timing skips ffprobe timing.
+	copySpec := playback.Spec{Item: "item-1", Source: "src-1", ETag: "etag-1", Copy: true, AudioIndex: 1, AudioCopy: "aac"}
+	if _, err := fragmentCommand(context.Background(), "/media/film.mkv", copySpec, "h264", 8.0, 6.0, dir, nil, -1, src); err != nil {
+		t.Fatal(err)
+	}
+	if copyCalls := asked(t, log)[len(calls)+len(fallback):]; len(copyCalls) != 0 {
+		t.Fatalf("fragmentCommand with persisted timing ran probes %v", copyCalls)
+	}
+}
+
+func TestParseFrameDurationRejectsNonFiniteAndNonPositive(t *testing.T) {
+	for _, raw := range []string{"", "24", "0/0", "0/1", "24/0", "-24/1", "NaN/1", "Inf/1", "1/NaN", "1/Inf", "1e-308/1e308"} {
+		if got, ok := parseFrameDuration(raw); ok || got != 0 {
+			t.Errorf("parseFrameDuration(%q) = (%v, %v), want (0, false)", raw, got, ok)
+		}
+	}
+	if got, ok := parseFrameDuration("24000/1001"); !ok || got <= 0.041 || got >= 0.042 {
+		t.Errorf("parseFrameDuration(24000/1001) = (%v, %v), want (~0.0417, true)", got, ok)
+	}
+}
+
+func TestAudioCommandWithSourceReusesPersistedFacts(t *testing.T) {
+	log := probes{start: "0.000000", fps: "24/1", first: "16.000000", later: "16.041667", grid: "0"}.shim(t)
+	layout := playback.Layout{Starts: []int64{0, 40_000_000, 80_000_000}, End: 120_000_000}
+	spec := playback.Spec{
+		Item: "item-1", Source: "src-1", ETag: "etag-1",
+		AudioOnly: true, AudioIndex: 1, AudioCopy: "aac", AudioBitrate: 128_000,
+	}
+	zero := int64(0)
+	tsSrc := &media.Source{
+		ID:         "src-1",
+		ETag:       "etag-1",
+		Container:  "ts",
+		StartTicks: &zero,
+		Streams: []media.MediaStream{
+			{Type: "Video", Index: 0, RFrameRate: "24/1", StartTicks: &zero},
+			{Type: "Audio", Index: 1, SampleRate: 48000, StartTicks: &zero},
+		},
+	}
+
+	cmd, err := audioCommandWithSource(context.Background(), "/media/film.ts", spec, layout, 0, 1, tsSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := asked(t, log); len(calls) != 0 {
+		t.Fatalf("audioCommandWithSource with persisted facts ran probes %v", calls)
+	}
+	if !slices.Contains(cmd.Args, "aac_adtstoasc") && !func() bool {
+		for _, arg := range cmd.Args {
+			if len(arg) >= len("aac_adtstoasc") && arg[len(arg)-len("aac_adtstoasc"):] == "aac_adtstoasc" {
+				return true
+			}
+		}
+		return false
+	}() {
+		t.Fatalf("MPEG-TS AAC copy must include aac_adtstoasc bsf, got %v", cmd.Args)
+	}
+
+	// Misaligned persisted audio still fails closed with ErrAudioCopyMisaligned.
+	late := int64(5_000_000) // 0.5s
+	misaligned := &media.Source{
+		ID:         "src-1",
+		ETag:       "etag-1",
+		Container:  "mkv",
+		StartTicks: &zero,
+		Streams: []media.MediaStream{
+			{Type: "Audio", Index: 1, SampleRate: 48000, StartTicks: &late},
+		},
+	}
+	if _, err := audioCommandWithSource(context.Background(), "/media/film.mkv", spec, layout, 0, 0, misaligned); !errors.Is(err, ErrAudioCopyMisaligned) {
+		t.Fatalf("misaligned copied audio err = %v, want ErrAudioCopyMisaligned", err)
+	}
+
+	// Pre-upgrade reading lacking container startTicks still falls back to sourceTiming on start > 0.
+	noBase := &media.Source{
+		ID:        "src-1",
+		ETag:      "etag-1",
+		Container: "mkv",
+		Streams: []media.MediaStream{
+			{Type: "Audio", Index: 1, SampleRate: 48000, StartTicks: &zero},
+		},
+	}
+	if _, err := audioCommandWithSource(context.Background(), "/media/film.mkv", spec, layout, 0, 1, noBase); err != nil {
+		t.Fatal(err)
+	}
+	if calls := asked(t, log); !slices.Contains(calls, "ffprobe timing") {
+		t.Fatalf("expected fallback ffprobe timing when source.StartTicks is nil, got %v", calls)
 	}
 }
 

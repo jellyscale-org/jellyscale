@@ -1494,7 +1494,7 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 	if each.refusal == MachinesTooSlow && each.conversion != nil {
 		if each.conversion.made.HDRReencode() {
 			each.hdrFallback = MachinesTooSlow
-		} else if each.conversion.onDemand != nil && each.conversion.preparedHash != "" {
+		} else if each.conversion.demandPrepared && each.conversion.preparedHash != "" {
 			each.demandPreparedHash = each.conversion.preparedHash
 		}
 	}
@@ -1563,7 +1563,7 @@ func (service *Service) demandRefusedPrepared(ctx context.Context, request Reque
 			continue
 		}
 		hash := each.demandPreparedHash
-		if hash == "" && each.conversion != nil && each.conversion.onDemand != nil && !each.conversion.made.HDRReencode() {
+		if hash == "" && each.conversion != nil && each.conversion.demandPrepared && !each.conversion.made.HDRReencode() {
 			hash = each.conversion.preparedHash
 		}
 		if hash == "" {
