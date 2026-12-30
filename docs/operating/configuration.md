@@ -112,7 +112,7 @@ On the one address: `/api/stream/` to `stream`, the rest of `/api` to `api`, and
 
 ## The server image
 
-Every role runs the one image the repository's `Dockerfile` builds, published for `linux/amd64` and `linux/arm64` to `ghcr.io/jellyscale-org/jellyscale`; the Intel VAAPI driver is in the `linux/amd64` image only ([GPU decode](scaling-and-gpu.md#gpu-decode-optional)). Pin deployments by digest, never by tag, so every node runs the bytes you checked.
+Every role runs the one image the repository's `Dockerfile` builds, published for `linux/amd64` and `linux/arm64` to `ghcr.io/jellyscale-org/jellyscale`; the non-free Intel VAAPI driver (`intel-media-va-driver-non-free`) is in the `linux/amd64` image only ([GPU decode](scaling-and-gpu.md#gpu-decode-optional)). Pin deployments by digest, never by tag, so every node runs the bytes you checked.
 
 | Tag | Meaning |
 |---|---|

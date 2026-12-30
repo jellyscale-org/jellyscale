@@ -48,6 +48,53 @@ func TestDiscoverWorkerGPUStartupLogs(t *testing.T) {
 		}
 	})
 
+	t.Run("CQP-only LP encode logs actionable HuC diagnostic in one line", func(t *testing.T) {
+		dir := t.TempDir()
+		node := filepath.Join(dir, "renderD128")
+		if err := os.WriteFile(node, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		shim := filepath.Join(bin, "ffmpeg")
+		script := `#!/bin/sh
+case " $* " in
+  *"h264_vaapi -low_power 0"*) exit 1 ;;
+  *"h264_vaapi -low_power 1 -rc_mode CQP"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSliceLP (8)." >&2
+    exit 0 ;;
+  *"h264_vaapi -low_power 1"*) exit 1 ;;
+  *"tonemap_vaapi"*) exit 1 ;;
+  *"scale_vaapi"*|*"-hwaccel vaapi"*) exit 0 ;;
+esac
+exit 1
+`
+		if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		gpu := discoverWorkerGPU(context.Background(), transcode.GPUProbe{
+			Dir:  dir,
+			Log:  log,
+			Open: func(string) error { return nil },
+			Command: func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				return exec.CommandContext(ctx, shim, args...)
+			},
+		})
+		if gpu.Device != node || !gpu.Caps.IsCQPOnly() {
+			t.Fatalf("expected CQP-only caps on %s, got device=%q caps=%+v", node, gpu.Device, gpu.Caps)
+		}
+		out := strings.TrimSpace(buf.String())
+		if lines := strings.Count(out, "\n") + 1; out == "" || lines != 1 {
+			t.Fatalf("expected 1 startup line, got %d: %s", lines, out)
+		}
+		for _, want := range []string{"GPU decode discovered", "h264_vaapi", "EncSliceLP", "cqp", "CQP-only", "HuC", "scale_vaapi", "tonemap_vaapi unavailable"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected %q in startup log, got: %s", want, out)
+			}
+		}
+	})
+
 	t.Run("missing render device logs one clear CPU fallback line", func(t *testing.T) {
 		var buf bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))

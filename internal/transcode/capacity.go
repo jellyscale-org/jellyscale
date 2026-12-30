@@ -98,6 +98,51 @@ func (n capNode) canDecode(profile playback.DecodeProfile) bool {
 	return profile != "" && slices.Contains(n.GPU, string(profile))
 }
 
+// GPUCapabilities returns the verified hardware encode, VPP, and rate-control
+// capabilities advertised in class_cores. Old workers that publish no gpu_*
+// keys return the zero value (decode-only / CPU encode).
+func (n capNode) GPUCapabilities() GPUCapabilities {
+	return gpuCapabilitiesFromClasses(n.Classes)
+}
+
+// canHWEncode reports whether this worker advertises verified hardware encode
+// capability for encodeFamily and rate-control requirements. When capped is
+// true, the worker must advertise verified bitrate-controlled rate control
+// (VBR or CBR); a CQP-only worker is always rejected so a viewer's bitrate cap
+// is never silently relaxed.
+func (n capNode) canHWEncode(encodeFamily string, capped bool) bool {
+	if encodeFamily == "" {
+		return true
+	}
+	caps := n.GPUCapabilities()
+	if caps.EncodeFamily != encodeFamily {
+		return false
+	}
+	if capped {
+		return caps.SupportsBitrateControl()
+	}
+	return caps.SupportsBitrateControl() || caps.HasRateControl(RateControlCQP)
+}
+
+// satisfiesGPU reports whether this worker meets job's verified hardware
+// encode, rate-control, and VPP requirements. CPU and copy jobs leave these
+// fields empty and always return true.
+func (n capNode) satisfiesGPU(job capJob) bool {
+	if !n.canHWEncode(job.HWEncode, job.BitrateCapped) {
+		return false
+	}
+	if job.RequireVPPScale || job.RequireVPPToneMap {
+		caps := n.GPUCapabilities()
+		if job.RequireVPPScale && !caps.VPPScale {
+			return false
+		}
+		if job.RequireVPPToneMap && !caps.VPPToneMap {
+			return false
+		}
+	}
+	return true
+}
+
 // admits is the figure a job of class is held against. A figure that moved off the worker's start is known only to
 // deadBand, so a shortfall inside it refuses nothing, and it never counts past the start it fell from. A figure at its
 // start is what the worker was given.
@@ -350,6 +395,14 @@ type capJob struct {
 	Decode         playback.DecodeProfile
 	GPUCost        float64
 	RestartGPUCost float64
+	// HWEncode names a required hardware encode family (for example
+	// "h264_vaapi"); empty leaves the job on the CPU/copy path. When
+	// BitrateCapped is true, CQP-only workers are ineligible so a viewer's
+	// bitrate cap is never silently relaxed.
+	HWEncode          string
+	BitrateCapped     bool
+	RequireVPPScale   bool
+	RequireVPPToneMap bool
 	// Kept: a helper a live viewer's next fall-behind window depends on, which no
 	// new viewer takes the room of.
 	Kept bool
@@ -665,6 +718,7 @@ func (n capNode) emptyRoom() workerRoom {
 // fitCheck is the outcome of checking whether a job fits a worker's room.
 type fitCheck struct {
 	tooSlow bool
+	gpuCaps bool
 	cores   bool
 	copies  bool
 	audio   bool
@@ -673,7 +727,7 @@ type fitCheck struct {
 }
 
 func (f fitCheck) ok() bool {
-	return !f.tooSlow && f.cores && f.copies && f.audio && f.memory && f.scratch
+	return !f.tooSlow && f.gpuCaps && f.cores && f.copies && f.audio && f.memory && f.scratch
 }
 
 // sharedPair returns the host and partner variants of a shareable job. A
@@ -890,6 +944,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 	hostOK := !job.Share || job.Helper || !n.NoHelpers
 	return fitCheck{
 		tooSlow: l.cautious && n.tooSlowAt(job, l.rehearseRestart),
+		gpuCaps: n.satisfiesGPU(job),
 		cores:   prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
 		copies:  !job.Copy || r.copies < copyBound,
 		audio:   !job.Audio || r.audio < audioBound,
@@ -1093,7 +1148,7 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	share, helper := sharedPair(job)
 	meets := func(n capNode, target capJob) bool {
 		f := l.checkRoom(n.ID, n.emptyRoom(), target)
-		return !f.tooSlow && f.cores && (!needMemory || f.memory) && (!needScratch || f.scratch)
+		return !f.tooSlow && f.gpuCaps && f.cores && (!needMemory || f.memory) && (!needScratch || f.scratch)
 	}
 	return hasPair(l.nodes, func(n capNode) bool { return meets(n, share) }, func(n capNode) bool { return meets(n, helper) })
 }
@@ -1142,7 +1197,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 	}
 	mostCores, mostFree, atBound, atAudioBound := 0.0, 0.0, true, true
 	var mostMemory, mostScratch, mostMemoryWithCores, mostScratchWithCores, freeMemory, freeScratch int64
-	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory bool
+	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory, anyNodeWithGPUCaps bool
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
@@ -1152,6 +1207,9 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		atAudioBound = atAudioBound && l.audio[n.ID] >= audioBound
 		empty := l.checkRoom(n.ID, n.emptyRoom(), job)
+		if empty.gpuCaps {
+			anyNodeWithGPUCaps = true
+		}
 		label := fmt.Sprintf("%g", capacity)
 		if empty.tooSlow {
 			speed, _ := n.rehearsalAt(job, l.rehearseRestart)
@@ -1163,7 +1221,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		caps = append(caps, label)
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		if !empty.tooSlow && empty.cores {
+		if !empty.tooSlow && empty.gpuCaps && empty.cores {
 			anyNodeWithCores = true
 			mostMemoryWithCores = max(mostMemoryWithCores, n.Memory)
 			if empty.memory {
@@ -1177,11 +1235,11 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		// Only workers that could hold the job empty count toward temporary
 		// busy-memory/scratch checks so a mixed cluster's small-RAM worker
 		// cannot misclassify a busy large worker or a permanent shortage.
-		if !empty.memory || !empty.scratch {
+		if !empty.memory || !empty.scratch || !empty.gpuCaps {
 			continue
 		}
 		now := l.checkRoom(n.ID, l.roomOf(n.ID), job)
-		cores := !now.tooSlow && now.cores && now.copies && now.audio
+		cores := !now.tooSlow && now.gpuCaps && now.cores && now.copies && now.audio
 		coresFit = coresFit || cores
 		if cores {
 			freeMemory = max(freeMemory, l.memory[n.ID])
@@ -1192,6 +1250,10 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		}
 	}
 	if !anyNodeCouldHold && !l.pairCouldHold(job) {
+		if !anyNodeWithGPUCaps && (job.HWEncode != "" || job.RequireVPPScale || job.RequireVPPToneMap) {
+			return playback.NoWorkerHoldsIt, fmt.Sprintf("no worker advertises the verified GPU capabilities for this job (encode=%s bitrate_capped=%t scale_vaapi=%t tonemap_vaapi=%t; output version %d)",
+				job.HWEncode, job.BitrateCapped, job.RequireVPPScale, job.RequireVPPToneMap, playback.OutputVersion), false
+		}
 		if l.heldWithoutUnconfirmedRehearsal(job) {
 			if job.shareable() {
 				return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores (%.2f per worker shared) and an unconfirmed start-up rehearsal holds it back (workers: %s; most: %g; output version %d)",
@@ -1368,7 +1430,7 @@ func sharedSpec(nodes []capNode, jobs []capJob, job capJob) bool {
 	// memory/scratch budgets (callers may omit them) or the replacement waiver.
 	alone := func(n capNode) bool {
 		f := l.checkRoomWith(n.ID, n.emptyRoom(), viewer, false)
-		return !f.tooSlow && f.cores
+		return !f.tooSlow && f.gpuCaps && f.cores
 	}
 	if viewer.Worker != "" {
 		return !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == viewer.Worker && alone(n) })

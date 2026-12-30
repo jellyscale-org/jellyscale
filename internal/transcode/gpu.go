@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
@@ -332,6 +331,7 @@ func (w *Worker) retryGPUOnCPU(ctx context.Context, job claimed, decode gpuDecod
 type GPUDecode struct {
 	Device        string
 	Profiles      map[DecodeProfile]bool
+	Caps          GPUCapabilities
 	Cooldown      time.Duration
 	Now           func() time.Time
 	mu            sync.Mutex
@@ -378,13 +378,25 @@ func (w *Worker) gpuProfiles() []string {
 	return w.GPU.ProfileNames()
 }
 
-// liveGPUProfiles replaces this worker's row profiles with what is usable now,
-// so a profile that failed since the last row refresh is not priced at the GPU
-// rate in its own claim, even before the next refresh publishes it.
+// liveGPUProfiles replaces this worker's row profiles and GPU capability flags
+// with what is usable now, so a profile that failed since the last row refresh
+// is not priced at the GPU rate in its own claim, even before the next refresh
+// publishes it.
 func (w *Worker) liveGPUProfiles(nodes []capNode) {
+	flags := w.gpuCapabilityFlags()
 	for index := range nodes {
 		if nodes[index].ID == w.ID {
 			nodes[index].GPU = w.gpuProfiles()
+			classes := make(map[string]float64, len(nodes[index].Classes)+len(flags))
+			for k, v := range nodes[index].Classes {
+				if !strings.HasPrefix(k, gpuCapKeyPrefix) {
+					classes[k] = v
+				}
+			}
+			for k, v := range flags {
+				classes[k] = v
+			}
+			nodes[index].Classes = classes
 		}
 	}
 }
@@ -483,7 +495,7 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 	}
 	timeout := probe.Timeout
 	if timeout <= 0 {
-		timeout = 3 * time.Second
+		timeout = 5 * time.Second
 	}
 	bounded, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -577,7 +589,8 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 		}
 		if len(profiles) > 0 {
 			logDenied(false)
-			return &GPUDecode{Device: node, Profiles: profiles}
+			caps := probeCapabilities(bounded, command, node, scratch)
+			return &GPUDecode{Device: node, Profiles: profiles, Caps: caps}
 		}
 	}
 	if ctx.Err() == nil {
@@ -604,12 +617,8 @@ func DiscoverGPU(ctx context.Context, probe GPUProbe) *GPUDecode {
 // probeDecode writes one sample and asks ffmpeg to decode a frame from it on
 // the device through the same hwdownload and format pair a job would use.
 func probeDecode(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device string, shape decodeProfile, dir string) bool {
-	sample, err := base64.StdEncoding.DecodeString(shape.sample)
-	if err != nil {
-		return false
-	}
-	file := filepath.Join(dir, string(shape.name)+"."+shape.format)
-	if err := os.WriteFile(file, sample, 0o600); err != nil {
+	file, ok := writeProbeSample(shape, dir)
+	if !ok {
 		return false
 	}
 	args := []string{"-nostdin", "-v", "error",

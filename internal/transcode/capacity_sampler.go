@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,14 +249,20 @@ func (w *Worker) heldCapacity() (float64, string) {
 	return w.capacity.held, w.capacity.source
 }
 
-// heldClassCores is the per-class figures the worker's row holds.
+// heldClassCores is the per-class figures (and verified GPU capability flags)
+// the worker's row holds.
 func (w *Worker) heldClassCores() map[string]float64 {
 	w.setID()
 	w.capacity.mu.Lock()
-	defer w.capacity.mu.Unlock()
 	classes := make(map[string]float64, len(w.capacity.heldClasses))
 	for class, figure := range w.capacity.heldClasses {
-		classes[class] = figure
+		if !strings.HasPrefix(class, gpuCapKeyPrefix) {
+			classes[class] = figure
+		}
+	}
+	w.capacity.mu.Unlock()
+	for k, v := range w.gpuCapabilityFlags() {
+		classes[k] = v
 	}
 	return classes
 }
@@ -670,10 +677,12 @@ func (w *Worker) publishCapacityWith(ctx context.Context, now time.Time, updateS
 	}
 }
 
-// classFigures is every class estimator's current figure, and beside them what still restricts admission: the cores an
-// unproven start is held to, and a rehearsal that could not keep a 4K tone map until a real one has said otherwise.
+// classFigures is every class estimator's current figure, and beside them what still restricts admission (the cores an
+// unproven start is held to, and a rehearsal that could not keep a 4K tone map until a real one has said otherwise)
+// and any verified GPU encode, VPP, and rate-control capability flags.
 func (w *Worker) classFigures() map[string]float64 {
-	figures := make(map[string]float64, len(w.capacity.estimators)+2)
+	gpuFlags := w.gpuCapabilityFlags()
+	figures := make(map[string]float64, len(w.capacity.estimators)+2+len(gpuFlags))
 	for class, estimator := range w.capacity.estimators {
 		figures[class] = estimator.Figure()
 	}
@@ -685,6 +694,9 @@ func (w *Worker) classFigures() map[string]float64 {
 		if !w.capacity.rehearsalConfirmed {
 			figures[rehearsalUnconfirmedKey] = 1
 		}
+	}
+	for k, v := range gpuFlags {
+		figures[k] = v
 	}
 	return figures
 }

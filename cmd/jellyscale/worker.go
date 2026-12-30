@@ -327,7 +327,18 @@ func discoverWorkerGPU(ctx context.Context, probe transcode.GPUProbe) *transcode
 		if log == nil {
 			log = slog.Default()
 		}
-		log.Info("GPU decode discovered", "device", gpu.Device, "profiles", gpu.ProfileNames())
+		attrs := []any{
+			"device", gpu.Device,
+			"profiles", gpu.ProfileNames(),
+			"encode", gpu.Caps.EncodeFamily,
+			"entrypoint", string(gpu.Caps.Entrypoint),
+			"rate_control", gpu.Caps.RateControlNames(),
+			"vpp", gpu.Caps.VPPNames(),
+		}
+		if note := gpu.Caps.DiagnosticNote(); note != "" {
+			attrs = append(attrs, "note", note)
+		}
+		log.Info("GPU decode discovered", attrs...)
 	}
 	return gpu
 }
