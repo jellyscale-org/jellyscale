@@ -255,6 +255,10 @@ type conversion struct {
 	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
 	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
 	onDemand *conversion
+	// cpuFallback is the live CPU libx264 counterpart of a GPU-encoded live
+	// H.264 conversion, tried if GPU admission is refused (with a distinct
+	// Spec.Hash so encoders never mix inside one rendition).
+	cpuFallback *conversion
 	// admitted is the unchanged-worker capacity baseline returned by Making
 	// when this conversion was admitted.
 	admitted *transcode.AdmittedBasis
@@ -586,6 +590,17 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		admission, err = service.admission(ctx, join, askWithFallback(candidate))
 		if err != nil {
 			return "", "", cause{}, nil, false, err
+		}
+	}
+	if admission.Reason != "" && candidate.cpuFallback != nil {
+		cpuAdm, cpuErr := askWithFallback(candidate.cpuFallback)()
+		if cpuErr == nil && cpuAdm.Reason == "" {
+			slog.Info("GPU H.264 encode unavailable; falling back to CPU libx264", "spec", candidate.made.Hash(), "reason", admission.Reason, "cpu_spec", candidate.cpuFallback.made.Hash())
+			candidate = candidate.cpuFallback
+			admission = cpuAdm
+		} else if cpuErr == nil && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && !admission.UnconfirmedRehearsal {
+			candidate = candidate.cpuFallback
+			admission = cpuAdm
 		}
 	}
 	if admission.Reason == "" {

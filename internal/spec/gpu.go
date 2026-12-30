@@ -12,6 +12,13 @@ const (
 	DecodeHEVC10 DecodeProfile = "hevc10"
 )
 
+// Hardware encoder family and rate-control mode names stored in Spec.
+const (
+	EncoderH264VAAPI = "h264_vaapi"
+	EncodeRCVBR      = "vbr"
+	EncodeRCCQP      = "cqp"
+)
+
 // DecodeProfile is the profile of the source's video stream, or "" when it is
 // not one of the proved shapes. It changes no bytes and is no part of a spec's
 // hash: it says how the picture is decoded, not what is made.

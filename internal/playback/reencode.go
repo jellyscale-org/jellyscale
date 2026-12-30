@@ -399,6 +399,23 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		}
 	}
 	prepared := option.whole
+	// Save the CPU libx264 spec before optionally switching live H.264 encode
+	// to a qualified GPU worker so admission can fall back cleanly without ever
+	// mixing encoders inside one rendition.
+	cpuMade := made
+	var gpuChoice transcode.GPUEncodeChoice
+	if !prepared && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG && service.Making != nil {
+		gpuChoice, err = service.Making.SelectGPUEncode(ctx, spec.OutputVersion, made.ToneMap != "", capped)
+		if err != nil {
+			return nil, err
+		}
+		if gpuChoice.Encoder != "" {
+			made.Encoder = gpuChoice.Encoder
+			made.EncodeRC = gpuChoice.RCMode
+			made.GPUVPPScale = gpuChoice.VPPScale
+			made.GPUToneMap = gpuChoice.VPPToneMap
+		}
+	}
 	if prepared {
 		// The whole prepared rendition carries the selected track (the explicit pick,
 		// else the original track when known, else the default), as stereo AAC: copied
@@ -482,6 +499,14 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	}
 	if converted.onDemand != nil && len(converted.onDemand.why) == 0 {
 		converted.onDemand.why = []string{"picture-not-kept"}
+	}
+	if gpuChoice.Encoder != "" {
+		cpuFallback := *converted
+		cpuFallback.made = cpuMade
+		cpuFallback.variant = spec.StreamInf(cpuMade, source)
+		cpuFallback.onDemand = nil
+		cpuFallback.cpuFallback = nil
+		converted.cpuFallback = &cpuFallback
 	}
 	return converted, nil
 }
@@ -586,6 +611,11 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	}
 	asked := *made
 	asked.Prepared = true
+	// Prepared renditions remain CPU-encoded so live GPU encoder selection
+	// always reuses the single prepared copy instead of duplicating across
+	// encoder families.
+	asked.Encoder, asked.EncodeRC = "", ""
+	asked.GPUVPPScale, asked.GPUToneMap = false, false
 	asked.AudioIndex = rendition.AudioIndex
 	asked.AudioCopy = rendition.AudioCopy
 	asked.AudioBitrate = rendition.AudioBitrate

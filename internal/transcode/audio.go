@@ -370,7 +370,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	if err := mediatool.Start(cmd); err != nil {
 		return err
 	}
-	countJobHardwareRun("audio", gpuDecode{}, job.Spec.AudioCopy != "")
+	countJobHardwareRun("audio", gpuDecode{}, job.Spec.AudioCopy != "", false)
 	job.progress.setPID(cmd.Process.Pid)
 
 	// One goroutine runs coalesce then cmd.Wait and delivers a single result so

@@ -326,16 +326,20 @@ func (w *Worker) retryGPUOnCPU(ctx context.Context, job claimed, decode gpuDecod
 }
 
 // GPUDecode is what a worker found at start. The zero value is the CPU path.
-// mu guards profile cooldowns: a genuine GPU decode fault disables a profile
-// for Cooldown (defaulting to defaultGPUCooldown) before it recovers.
+// mu guards profile and encode/VPP cooldowns: a genuine GPU fault disables the
+// affected capability for Cooldown (defaulting to defaultGPUCooldown) before it
+// recovers.
 type GPUDecode struct {
-	Device        string
-	Profiles      map[DecodeProfile]bool
-	Caps          GPUCapabilities
-	Cooldown      time.Duration
-	Now           func() time.Time
-	mu            sync.Mutex
-	disabledUntil map[DecodeProfile]time.Time
+	Device                  string
+	Profiles                map[DecodeProfile]bool
+	Caps                    GPUCapabilities
+	Cooldown                time.Duration
+	Now                     func() time.Time
+	mu                      sync.Mutex
+	disabledUntil           map[DecodeProfile]time.Time
+	encodeDisabledUntil     time.Time
+	vppScaleDisabledUntil   time.Time
+	vppToneMapDisabledUntil time.Time
 }
 
 func (g *GPUDecode) now() time.Time {
@@ -447,6 +451,159 @@ func (g *GPUDecode) disable(profile DecodeProfile) bool {
 	}
 	g.disabledUntil[profile] = now.Add(g.cooldown())
 	return true
+}
+
+// encodeCapabilities returns the verified encode, rate-control, and VPP
+// capabilities currently usable on this worker, omitting any temporarily
+// disabled by a GPU fault cooldown.
+func (g *GPUDecode) encodeCapabilities() GPUCapabilities {
+	if g == nil || g.Device == "" {
+		return GPUCapabilities{}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	caps := g.Caps
+	if !g.encodeDisabledUntil.IsZero() && now.Before(g.encodeDisabledUntil) {
+		caps.EncodeFamily = ""
+		caps.Entrypoint = EntrypointNone
+		caps.RateControl = nil
+	} else if !g.encodeDisabledUntil.IsZero() {
+		g.encodeDisabledUntil = time.Time{}
+	}
+	if !g.vppScaleDisabledUntil.IsZero() && now.Before(g.vppScaleDisabledUntil) {
+		caps.VPPScale = false
+	} else if !g.vppScaleDisabledUntil.IsZero() {
+		g.vppScaleDisabledUntil = time.Time{}
+	}
+	if !g.vppToneMapDisabledUntil.IsZero() && now.Before(g.vppToneMapDisabledUntil) {
+		caps.VPPToneMap = false
+	} else if !g.vppToneMapDisabledUntil.IsZero() {
+		g.vppToneMapDisabledUntil = time.Time{}
+	}
+	return caps
+}
+
+func (g *GPUDecode) disableEncode() bool {
+	if g == nil || g.Device == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if g.Caps.EncodeFamily == "" || (!g.encodeDisabledUntil.IsZero() && now.Before(g.encodeDisabledUntil)) {
+		return false
+	}
+	g.encodeDisabledUntil = now.Add(g.cooldown())
+	return true
+}
+
+func (g *GPUDecode) disableVPPScale() bool {
+	if g == nil || g.Device == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if !g.Caps.VPPScale || (!g.vppScaleDisabledUntil.IsZero() && now.Before(g.vppScaleDisabledUntil)) {
+		return false
+	}
+	g.vppScaleDisabledUntil = now.Add(g.cooldown())
+	return true
+}
+
+func (g *GPUDecode) disableVPPToneMap() bool {
+	if g == nil || g.Device == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if !g.Caps.VPPToneMap || (!g.vppToneMapDisabledUntil.IsZero() && now.Before(g.vppToneMapDisabledUntil)) {
+		return false
+	}
+	g.vppToneMapDisabledUntil = now.Add(g.cooldown())
+	return true
+}
+
+// gpuEncodeFaultMarkers match ffmpeg stderr from VAAPI encode, VPP, or
+// hwupload failures.
+var gpuEncodeFaultMarkers = []string{
+	"h264_vaapi",
+	"vaentrypoint",
+	"no usable encoding",
+	"failed to encode",
+	"error encoding",
+	"hwupload",
+	"failed to upload",
+	"tonemap_vaapi",
+	"scale_vaapi",
+}
+
+// classifyGPUEncodeFault reports whether err on a GPU-encoded job is a genuine
+// GPU fault (rather than corrupt input, store, or cancellation) and names the
+// failing stage ("tonemap", "scale", "encode", "decode", or "").
+func classifyGPUEncodeFault(err error, decodeOn bool) string {
+	if err == nil || isNonGPUStop(err) || isStoreFailure(err) {
+		return ""
+	}
+	var stalled *stallFault
+	if errors.As(err, &stalled) {
+		if stalled.nonGPU {
+			return ""
+		}
+		return "encode"
+	}
+	var exit ffmpegExit
+	if !errors.As(err, &exit) {
+		return ""
+	}
+	if exitStatus(exit.err) == invalidData || strings.Contains(exit.said, notAFilm) {
+		return ""
+	}
+	said := strings.ToLower(exit.said)
+	if isLocalFSFault(said) {
+		return ""
+	}
+	switch {
+	case strings.Contains(said, "no mastering display"):
+		// Missing source HDR metadata must not disable a healthy GPU VPP filter.
+		return ""
+	case strings.Contains(said, "tonemap_vaapi"):
+		return "tonemap"
+	case strings.Contains(said, "scale_vaapi"):
+		return "scale"
+	case hasMarker(said, gpuEncodeFaultMarkers), hasMarker(said, gpuInitFaultMarkers):
+		return "encode"
+	case decodeOn && hasMarker(said, gpuFaultMarkers):
+		if exitStatus(exit.err) == decodeMaxErrors || isCorruptInputSaid(said) {
+			return ""
+		}
+		return "decode"
+	}
+	return ""
+}
+
+// disableGPUEncodeStage cools down the GPU capability matching stage and
+// returns true when it transitioned from usable to disabled.
+func (w *Worker) disableGPUEncodeStage(stage string, log *slog.Logger) {
+	if w.GPU == nil {
+		return
+	}
+	switch stage {
+	case "tonemap":
+		if w.GPU.disableVPPToneMap() {
+			log.Warn("GPU VPP tone-map temporarily disabled after fault", "device", w.GPU.Device, "cooldown", w.GPU.cooldown())
+		}
+	case "scale":
+		if w.GPU.disableVPPScale() {
+			log.Warn("GPU VPP scale temporarily disabled after fault", "device", w.GPU.Device, "cooldown", w.GPU.cooldown())
+		}
+	case "encode":
+		if w.GPU.disableEncode() {
+			log.Warn("GPU H.264 encode temporarily disabled after fault", "device", w.GPU.Device, "cooldown", w.GPU.cooldown())
+		}
+	}
 }
 
 // GPUProbe holds the seams of start-up discovery. Zero values read /dev/dri,

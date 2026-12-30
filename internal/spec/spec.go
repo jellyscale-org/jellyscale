@@ -126,6 +126,24 @@ type Spec struct {
 	// the job on the GPU, and therefore what the job costs there. A spec stored
 	// before it was recorded has none, and keeps the CPU price.
 	GPUDecode DecodeProfile `json:",omitempty"`
+	// Encoder selects the video encoder family for H.264 re-encodes when set
+	// (for example EncoderH264VAAPI); empty keeps the CPU libx264 default.
+	// Because fMP4 cannot splice across encoder families, it is part of the
+	// hash.
+	Encoder string `json:",omitempty"`
+	// EncodeRC selects the rate-control mode ("vbr" or "cqp") for a hardware
+	// encoder. Empty defaults to "vbr" (bitrate-capped) so a viewer's data cap
+	// is never silently relaxed onto a CQP-only worker. Part of the hash so
+	// VBR and CQP outputs never mix inside one rendition.
+	EncodeRC string `json:",omitempty"`
+	// GPUVPPScale requests GPU-resident VPP scaling (scale_vaapi) when using a
+	// hardware encoder. Part of the hash so software-scaled and VPP-scaled
+	// outputs never mix inside one rendition.
+	GPUVPPScale bool `json:",omitempty"`
+	// GPUToneMap requests GPU-resident tone mapping (tonemap_vaapi) when using
+	// a hardware encoder on an HDR source. Part of the hash so software
+	// zscale/hable and tonemap_vaapi outputs never mix inside one rendition.
+	GPUToneMap bool `json:",omitempty"`
 	// Recode is the codec ("h264", "hevc" or "av1") of a copy whose keyframe index was found wrong, made again as an
 	// encode of that codec, cut on the copy's own layout (CopyLayout of the index the playlist was
 	// cut from), so that the player goes on with the playlist it holds. It is no
@@ -289,12 +307,15 @@ func (s Spec) AboveHD() bool {
 }
 
 // encoderFamily is the encoder family segment of the spec hash. Existing specs
-// (VideoCodec == "") keep Family so their hash shape changes only by the
-// OutputVersion prefix; live-grid HDR specs carry their own encoder family so
-// two encoders never share segments.
+// (VideoCodec == "" and Encoder == "") keep Family so their hash is unchanged;
+// hardware-encoded H.264 and live-grid HDR specs carry their own encoder family
+// so two encoders never share segments.
 func (s Spec) encoderFamily() string {
 	switch s.VideoCodec {
 	case "":
+		if s.Encoder == EncoderH264VAAPI {
+			return EncoderH264VAAPI
+		}
 		return Family
 	case "hevc":
 		return "x265"
@@ -374,6 +395,17 @@ func (s Spec) Hash() string {
 	}
 	if s.Prepared {
 		text += "|prepared"
+	}
+	if s.Encoder != "" {
+		if s.EncodeRC != "" {
+			text += "|rc" + s.EncodeRC
+		}
+		if s.GPUVPPScale {
+			text += "|gpuvpp"
+		}
+		if s.GPUToneMap {
+			text += "|gputm"
+		}
 	}
 	sum := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", sum[:16])

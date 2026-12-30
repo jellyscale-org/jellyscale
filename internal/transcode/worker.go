@@ -680,11 +680,12 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, audio, memory, scratch, live := w.holding()
+	local, copies, audio, gpuEnc, memory, scratch, live := w.holding()
 	mine.used[w.ID] = max(mine.used[w.ID], local)
 	mine.free[w.ID] = mine.cores[w.ID] - mine.used[w.ID]
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
 	mine.audio[w.ID] = max(mine.audio[w.ID], audio)
+	mine.gpuEnc[w.ID] = max(mine.gpuEnc[w.ID], gpuEnc)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	var selfNode capNode
@@ -1525,7 +1526,18 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
 				os.Remove(stale)
 			}
-			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, encoderForWorker(job.Spec, w.kernel().Allotment()), decode, &w.probeCache, probeKey{
+			enc := encoderForWorker(job.Spec, w.kernel().Allotment())
+			if job.Spec.Encoder == playback.EncoderH264VAAPI {
+				if w.GPU == nil || w.GPU.Device == "" {
+					return &workerFault{err: errors.New("GPU H.264 encode requested but this worker has no usable VAAPI render device")}
+				}
+				caps := w.GPU.encodeCapabilities()
+				if caps.EncodeFamily != playback.EncoderH264VAAPI {
+					return &workerFault{err: errors.New("GPU H.264 encode is not currently usable on this worker")}
+				}
+				enc = h264VAAPI(job.Spec, w.GPU.Device, caps.Entrypoint == EntrypointEncSliceLP)
+			}
+			cmd, err = commandWithCache(ctx, input, job.Spec, next, dir, ass, image, enc, decode, &w.probeCache, probeKey{
 				source:   source.ID,
 				etag:     source.ETag,
 				confined: job.Spec.Level > 0 || job.Spec.HDRReencode(),
@@ -1545,7 +1557,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if err := mediatool.Start(cmd); err != nil {
 			return err
 		}
-		countJobHardwareRun(jobMetricKindFromClaimed(job), decode, jobCopied(job.Spec))
+		countJobHardwareRun(jobMetricKindFromClaimed(job), decode, jobCopied(job.Spec), jobVAAPIEncoded(job.Spec))
 		job.progress.setPID(cmd.Process.Pid)
 		// A stored track that can't be read ends the run, whatever ffmpeg made meanwhile.
 		var trackFailed <-chan struct{}
@@ -2073,14 +2085,40 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	w.setLiveCost(job, decode)
 	err = run(job.Start, decode)
-	if decode.on() && err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errHelperLeft) && !errors.Is(err, errInterrupted) {
 		if w.isDraining() {
 			return errDraining
 		}
 		if read.failure() == nil {
-			err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
-				return run(job.Start, gpuDecode{})
-			})
+			if job.Spec.Encoder == playback.EncoderH264VAAPI {
+				// Never mix CPU libx264 segments into an h264_vaapi rendition.
+				// A decode-only fault retries once with CPU decode + the same
+				// GPU encoder; an encode/VPP fault cools down the affected GPU
+				// capability and fails as a worker fault so the film is never
+				// blamed and the next Play starts a fresh CPU rendition.
+				switch stage := classifyGPUEncodeFault(err, decode.on()); stage {
+				case "decode":
+					log.Warn("GPU decode failed on GPU-encoded job; retrying with CPU decode and the same GPU encoder", "profile", decode.profile, "device", decode.device, "error", err)
+					retryErr := run(job.Start, gpuDecode{})
+					if retryErr == nil {
+						w.disableGPUProfile(decode, log)
+					}
+					err = retryErr
+					if err != nil {
+						if encStage := classifyGPUEncodeFault(err, false); encStage != "" {
+							w.disableGPUEncodeStage(encStage, log)
+							err = &workerFault{err: err}
+						}
+					}
+				case "tonemap", "scale", "encode":
+					w.disableGPUEncodeStage(stage, log)
+					err = &workerFault{err: err}
+				}
+			} else if decode.on() {
+				err = w.retryGPUOnCPU(ctx, job, decode, err, log, func() error {
+					return run(job.Start, gpuDecode{})
+				})
+			}
 		}
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {

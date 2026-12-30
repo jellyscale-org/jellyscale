@@ -219,6 +219,9 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 	args = append(args, confined...)
 	// The decode options belong to the film input alone: a second input of the
 	// same file is the sound, which is never decoded on the device.
+	if enc.codec == playback.EncoderH264VAAPI && enc.device != "" {
+		args = append(args, "-init_hw_device", "vaapi=va:"+enc.device, "-filter_hw_device", "va")
+	}
 	args = append(args, decode.input()...)
 	args = append(args, "-i", input)
 	inputs := 1
@@ -291,9 +294,19 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 	}
 	// A GPU-decoded frame arrives in device memory: bring it back and put it in
 	// the format the unchanged filter chain expects before trim or yadif sees it.
-	videoPrefix := decode.filters() + trim
+	var videoChain string
+	if enc.codec == playback.EncoderH264VAAPI {
+		videoChain = vaapiVideoFilter(spec, decode, trim, picture, subtitles, image != nil)
+	} else {
+		videoPrefix := decode.filters() + trim
+		if image == nil {
+			videoChain = videoPrefix + picture + subtitles + "," + pixelFormat
+		} else {
+			videoChain = videoPrefix + picture
+		}
+	}
 	if image == nil {
-		args = append(args, "-vf", videoPrefix+picture+subtitles+","+pixelFormat)
+		args = append(args, "-vf", videoChain)
 	} else {
 		// eof_action=pass lets the video go on when the track's packets end,
 		// as they do before the film does. fast_bilinear avoids libswscale's
@@ -303,8 +316,12 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 		if external || stored {
 			track = fmt.Sprintf("%d:0", inputs)
 		}
-		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,%s[o]",
-			videoPrefix, picture, track, spec.Width, spec.Height, pixelFormat), "-map", "[o]")
+		tail := pixelFormat
+		if enc.codec == playback.EncoderH264VAAPI {
+			tail = "format=nv12,hwupload"
+		}
+		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,%s[o]",
+			videoChain, track, spec.Width, spec.Height, tail), "-map", "[o]")
 	}
 	// An output option: it follows the inputs and filters and comes before the
 	// codec, so it caps the encoder's threads. In ffmpeg 9.1 a manual -threads
@@ -346,6 +363,22 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 			"-level", playback.AV1LevelFlag(spec.Level),
 			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
 		)
+	case playback.EncoderH264VAAPI:
+		lowPower := "0"
+		if enc.lowPower {
+			lowPower = "1"
+		}
+		args = append(args, "-c:v", playback.EncoderH264VAAPI, "-low_power", lowPower, "-profile:v", "high")
+		if spec.Level > 0 {
+			args = append(args, "-level", strconv.Itoa(spec.Level))
+		}
+		args = append(args, "-bf", strconv.Itoa(enc.bframes), "-idr_interval", "0", "-rc_mode", enc.rcMode)
+		if enc.rcMode == "CQP" {
+			args = append(args, "-qp", "24")
+		} else {
+			args = append(args, "-b:v", vb, "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10))
+		}
+		args = append(args, "-force_key_frames", keyframesAt(start, framesBefore, frameDuration))
 	default:
 		videoArgs, crf := videoArgsAtLevel(enc.videoArgs, spec.Level), "23"
 		if spec.Prepared {
@@ -359,9 +392,11 @@ func commandWithCache(ctx context.Context, input string, spec playback.Spec, sta
 			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
 		)
 	}
-	if spec.ToneMap != "" {
+	if spec.ToneMap != "" && !(enc.codec == playback.EncoderH264VAAPI && spec.GPUToneMap && spec.GPUVPPScale) {
 		// The stream says what the picture now is; a player would otherwise guess
-		// from its size.
+		// from its size. For zero-copy tonemap_vaapi+scale_vaapi, tonemap_vaapi
+		// already tags bt709/tv on the VAAPI surfaces, and FFmpeg 9.1 tries to
+		// insert a CPU format converter if output color flags are also passed.
 		args = append(args, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
 	}
 	if hasAudio && copied {
@@ -489,13 +524,17 @@ func audioGrid(ctx context.Context, input string, spec playback.Spec, before ...
 // prepared preset and CRF (when configured), and how many frames it holds back
 // before a keyframe, which is tied to its B-frames.
 type encoder struct {
-	codec          string   // "" for x264, "hevc" for x265, "av1" for SVT-AV1
+	codec          string   // "" for x264, "hevc" for x265, "av1" for SVT-AV1, "h264_vaapi" for VAAPI H.264
 	videoArgs      []string // From -c:v through the fixed encoder flags
 	params         string   // Encoder-specific parameter string (-x264-params, -x265-params base, or -svtav1-params)
 	preparedPreset string   // Preset used when spec.Prepared is set
 	preparedCRF    string   // CRF used when spec.Prepared is set
 	reorderFrames  int
-	threads        int // Encoder frame threads when the worker caps them; 0 leaves ffmpeg's default
+	threads        int    // Encoder frame threads when the worker caps them; 0 leaves ffmpeg's default
+	device         string // VAAPI render device for hardware encoders
+	rcMode         string // "VBR" or "CQP" for h264_vaapi
+	lowPower       bool   // true for EncSliceLP
+	bframes        int    // B-frame count for h264_vaapi
 }
 
 // Bounded encoder parallelism for 10-bit HDR re-encodes, fixed by spec geometry
@@ -560,13 +599,105 @@ func encoderFor(spec playback.Spec) encoder {
 	return x264
 }
 
+// h264VAAPI builds the VAAPI H.264 live-grid encoder matching spec and the
+// worker's verified entrypoint. Intel full EncSlice with -bf 2 outputs
+// has_b_frames=1 (reorderFrames=1), keeping exact splice PTS alignment.
+func h264VAAPI(spec playback.Spec, device string, lowPower bool) encoder {
+	rcMode := "VBR"
+	if spec.EncodeRC == playback.EncodeRCCQP {
+		rcMode = "CQP"
+	}
+	bframes, reorder := 2, 1
+	if lowPower {
+		bframes, reorder = 0, 0
+	}
+	return encoder{
+		codec:         playback.EncoderH264VAAPI,
+		device:        device,
+		rcMode:        rcMode,
+		lowPower:      lowPower,
+		bframes:       bframes,
+		reorderFrames: reorder,
+	}
+}
+
+// vaapiVideoFilter builds the video filter graph feeding h264_vaapi.
+// When GPUVPPScale and/or GPUToneMap are set and frames are already VAAPI
+// surfaces from hardware decode, filtering stays GPU-resident with zero
+// round-trip downloads. Software filters fall back cleanly to nv12+hwupload.
+func vaapiVideoFilter(spec playback.Spec, decode gpuDecode, trim, softwarePicture, subtitles string, hasImage bool) string {
+	// Burned text or bitmap subtitles require CPU memory frames.
+	needCPU := subtitles != "" || hasImage
+	sar := ""
+	if spec.Level > 0 {
+		sar = ",setsar=1"
+	}
+	var chain string
+	switch {
+	case spec.ToneMap != "" && spec.GPUToneMap && spec.GPUVPPScale:
+		// Do not place setsar=1 after scale_vaapi: FFmpeg 9.1 fails format
+		// negotiation trying to insert auto_scale_0 on VAAPI surfaces.
+		if decode.on() {
+			chain = fmt.Sprintf("%stonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12",
+				trim, spec.Width, spec.Height)
+		} else {
+			chain = fmt.Sprintf("%sformat=p010le,setparams=color_primaries=bt2020:color_trc=%s:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12",
+				trim, spec.ToneMap, spec.Width, spec.Height)
+		}
+		if needCPU {
+			chain += ",hwdownload,format=nv12,format=yuv420p" + subtitles
+			if !hasImage {
+				chain += ",format=nv12,hwupload"
+			}
+		}
+		return chain
+	case spec.ToneMap != "" && spec.GPUToneMap:
+		if decode.on() {
+			chain = fmt.Sprintf("%stonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,hwdownload,format=nv12,scale=%d:%d:flags=bicubic%s",
+				trim, spec.Width, spec.Height, sar)
+		} else {
+			chain = fmt.Sprintf("%sformat=p010le,setparams=color_primaries=bt2020:color_trc=%s:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,hwdownload,format=nv12,scale=%d:%d:flags=bicubic%s",
+				trim, spec.ToneMap, spec.Width, spec.Height, sar)
+		}
+		if needCPU {
+			chain += ",format=yuv420p" + subtitles
+			if !hasImage {
+				chain += ",format=nv12,hwupload"
+			}
+			return chain
+		}
+		return chain + ",format=nv12,hwupload"
+	case spec.ToneMap == "" && spec.GPUVPPScale:
+		if decode.on() {
+			chain = fmt.Sprintf("%sscale_vaapi=w=%d:h=%d:format=nv12", trim, spec.Width, spec.Height)
+		} else {
+			chain = fmt.Sprintf("%sformat=nv12,hwupload,scale_vaapi=w=%d:h=%d:format=nv12", trim, spec.Width, spec.Height)
+		}
+		if needCPU {
+			chain += ",hwdownload,format=nv12,format=yuv420p" + subtitles
+			if !hasImage {
+				chain += ",format=nv12,hwupload"
+			}
+		}
+		return chain
+	default:
+		// Software filter chain (including software tone-map at output resolution)
+		// followed by upload to the VAAPI encoder.
+		chain = decode.filters() + trim + softwarePicture + subtitles
+		if hasImage {
+			return chain
+		}
+		return chain + ",format=nv12,hwupload"
+	}
+}
+
 // encoderForWorker is encoderFor with the tone-map re-encodes Command builds
 // capped to 1.25 times the worker's CPUs. x264's automatic 1.5 times the
 // process CPU count oversubscribed quota-bound workers and ran a 4K tone map
 // at 0.77–0.82 times real time where this cap ran 0.91–0.96 times.
 func encoderForWorker(spec playback.Spec, cpus float64) encoder {
 	enc := encoderFor(spec)
-	if spec.ToneMap != "" && cpus > 0 {
+	if spec.Encoder != playback.EncoderH264VAAPI && enc.codec != playback.EncoderH264VAAPI && spec.ToneMap != "" && cpus > 0 {
 		enc.threads = int(math.Ceil(cpus * 1.25))
 	}
 	return enc
