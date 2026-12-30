@@ -4,9 +4,9 @@ Optional configuration for the Helm chart (`deploy/helm/jellyscale/`) and Kustom
 
 ## GPU decode (optional)
 
-The default install requests no GPU and requires no vendor CRDs or device plugins. Each worker probes `/dev/dri/renderD*` at start and uses GPU **decode only** for the profiles that pass a real decode test ([workers.md](../engine/workers.md)); encoding and tone-mapping stay on the CPU. With no usable device or matching driver, the worker logs one line and falls back to the CPU path automatically. A job decoded on the GPU is priced at the measured saving so admission counts what that worker really holds; a worker without a usable GPU keeps the CPU price.
+The default install requests no GPU and requires no vendor CRDs or device plugins. Each worker probes `/dev/dri/renderD*` at start and uses GPU **decode only** for the profiles that pass a real decode test ([workers.md](../engine/workers.md)); live encoding and tone-mapping stay on the CPU until hardware encode passes reproducible qualification (`tools/qualify`). Workers also probe and advertise verified hardware encode (`h264_vaapi` `EncSlice` vs `EncSliceLP`), rate-control modes (`vbr`, `cbr`, `cqp`), and VPP filters (`scale_vaapi`, `tonemap_vaapi`) in `transcode_nodes.class_cores` as numeric flags (backward-compatible with older replicas). Placement never assigns a bitrate-capped hardware-encode job to a CQP-only node; a node without verified bitrate control (for example when Intel HuC firmware is absent) remains eligible for hardware decode and uncapped/CPU encode. With no usable device or matching driver, the worker logs one line and falls back to the CPU path automatically. A job decoded on the GPU is priced at the measured saving so admission counts what that worker really holds; a worker without a usable GPU keeps the CPU price.
 
-The server image includes `intel-media-va-driver` on `linux/amd64` only. Any Linux node with a `/dev/dri/renderD*` device accessible read-write by UID `1000` (render nodes are opened `O_RDWR`, so do not mount `/dev/dri` read-only) and matching driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
+The server image includes `intel-media-va-driver-non-free` on `linux/amd64` only (AMD and NVIDIA drivers remain out of the default image). Any Linux node with a `/dev/dri/renderD*` device accessible read-write by UID `1000` (render nodes are opened `O_RDWR`, so do not mount `/dev/dri` read-only) and matching driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
 
 ### Generic Kubernetes (`hostPath` `/dev/dri`, no device plugin)
 
@@ -45,7 +45,7 @@ components:
 
 Use a device plugin when you want Kubernetes scheduling for GPU nodes or `restricted` Pod Security Standards (no `hostPath` volume). Jellyscale never reads the resource name; it probes `/dev/dri/renderD*` inside the container.
 
-- **Intel VAAPI:** `gpu.intel.com/i915` (driver included in the `linux/amd64` image).
+- **Intel VAAPI:** `gpu.intel.com/i915` (`intel-media-va-driver-non-free` included in the `linux/amd64` image; Intel HuC firmware is an optional host boost discovered automatically, with no kernel changes or privileged containers required).
 - **AMD VAAPI:** `amd.com/gpu` (requires rebuilding the image with the AMD VAAPI driver).
 - **NVIDIA:** `nvidia.com/gpu` (requires rebuilding the image with the NVIDIA driver).
 
@@ -79,7 +79,7 @@ kubectl -n jellyscale logs -l app.kubernetes.io/component=worker --prefix | grep
 
 Each worker logs one clear outcome:
 
-- **Usable:** `GPU decode discovered` with `device` (for example `/dev/dri/renderD128`) and usable `profiles` (`h264`, `hevc`, `hevc10`).
+- **Usable:** `GPU decode discovered` with `device` (for example `/dev/dri/renderD128`), usable decode `profiles` (`h264`, `hevc`, `hevc10`), verified `encode` family (`h264_vaapi`), `entrypoint` (`EncSlice` or `EncSliceLP`), `rate_control` (`vbr`, `cbr`, `cqp`), `vpp` (`scale_vaapi`, `tonemap_vaapi`), and an actionable `note` when encode is absent, CQP-only (for example Intel HuC firmware missing or unloaded), or lacks VPP filters.
 - **Missing device:** `no GPU render device directory found; using the CPU path` or `no GPU render device found; using the CPU path`.
 - **Permission denied:** `GPU render device permission denied; check supplementalGroups, render group permissions, or device plugin; using the CPU path`.
 
