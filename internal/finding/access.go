@@ -105,6 +105,9 @@ type accessQuerier interface {
 // limitedness from shared storage. It fails closed when neither DeviceID nor
 // ProfileID is supplied.
 func resolveAccess(ctx context.Context, q accessQuerier, viewer Viewer) (people.AccessState, error) {
+	if viewer.Access != nil {
+		return *viewer.Access, nil
+	}
 	if viewer.DeviceID != "" {
 		return people.ActingAccess(ctx, q, viewer.DeviceID)
 	}

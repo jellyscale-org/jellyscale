@@ -125,7 +125,7 @@ func (deploy *deployment) operate(args ...string) (string, int) {
 }
 
 // accountColumns are the columns `account list` prints, in the order the design gives them.
-var accountColumns = []string{"id", "issuer", "subject", "name", "email", "state", "isOperator", "devices", "check"}
+var accountColumns = []string{"id", "issuer", "subject", "name", "email", "state", "approved", "isOperator", "devices", "check"}
 
 // parseAccountList reads the operator's list as the design words it: a header line
 // with exactly the column names, then one line per account, with the columns

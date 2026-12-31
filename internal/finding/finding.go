@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/people"
 	"jellyscale/internal/place"
 )
 
@@ -26,9 +27,13 @@ var ErrInvalid = errors.New("invalid list request")
 var ErrListChanged = errors.New("the list's order changed")
 
 // Viewer is who titles are read for: an account, the profile whose history
-// is theirs, and the signed-in device making the request. Every read resolves
-// current account approval and profile limits from shared storage.
-type Viewer struct{ AccountID, ProfileID, DeviceID string }
+// is theirs, and the signed-in device making the request. When Access is
+// non-nil it carries the account approval and profile limitedness already read
+// from shared storage for this request, avoiding a redundant lookup.
+type Viewer struct {
+	AccountID, ProfileID, DeviceID string
+	Access                         *people.AccessState
+}
 
 // Kind is what a list holds.
 type Kind string

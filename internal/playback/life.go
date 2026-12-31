@@ -214,10 +214,12 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	} else if err != nil {
 		return out, err
 	}
-	if wasLive {
+	if wasLive && selectedProfile != "" {
 		// Self-heal concurrent startPlayback vs revoke/block/unapprove races
 		// (or transient end-disallowed errors on another replica) without
-		// advancing places or keeping conversion reservations alive.
+		// advancing places or keeping conversion reservations alive. A
+		// concurrent sign-out clears selectedProfile above and keeps the
+		// existing no-place-moved behavior without fabricating access-changed.
 		allowed, err := people.DevicePlaybackAllowedIn(ctx, tx, deviceID, move.ProfileID)
 		if err != nil {
 			return out, err
