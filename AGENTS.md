@@ -25,6 +25,7 @@ test/browser.sh                             # Playwright Chromium and Firefox br
 - Use retrieval-led reasoning with context7 and other tools over training-led reasoning.
 - Keep code simple, legible, and files small; keep the main path in the main body and edge cases in their own branches. Prefer duplication over hasty abstraction, and comment why, not what.
 - Publish capabilities in the contract before serving them, and let nothing fail silently.
+- Until Octave's first public release (a jellyscale release does not end this), only test clients use jellyscale, invited beta users included. A breaking contract change, or removing a legacy API, is allowed once the Octave Product Manager and the Octave Engineering Lead agree to it, change by change; one that would break a beta waits until the beta app has updated. Do not keep old behavior working for its own sake. From that release on, a breaking change is a new version, served beside the old.
 - Use the latest and greatest technology.
 
 ### Documentation and instruction files
