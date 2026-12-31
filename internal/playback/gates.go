@@ -16,15 +16,22 @@ import (
 // it is with the tracks picked (or the version's marked original track when
 // picks allow it), else why it does not.
 func (device Device) fileFor(version collection.Version, found collection.Copy, picks trackPicks) (shown, why string) {
-	shown, why = device.fileFactWith(version, found, picks.audio, !picks.skipOriginal)
+	shown, _, why = device.fileForTransform(version, found, picks)
+	return shown, why
+}
+
+// fileForTransform is fileFor with the selected client-side Dolby Vision
+// transformation label ("" for unmodified native/standard Direct Play).
+func (device Device) fileForTransform(version collection.Version, found collection.Copy, picks trackPicks) (shown, transform, why string) {
+	shown, transform, why = device.fileFactWith(version, found, picks.audio, !picks.skipOriginal)
 	if why != "" || picks.audio.ID == "" {
-		return shown, why
+		return shown, transform, why
 	}
 	played, _ := defaultAudio(version)
 	if because := unavailableBecause(device, version.ID, "", picks.audio, played.ID); because != "" {
-		return "", because
+		return "", "", because
 	}
-	return shown, ""
+	return shown, transform, ""
 }
 
 // fileFact is playsAsItIs with its reason: the range the device shows the copy
@@ -32,19 +39,26 @@ func (device Device) fileFor(version collection.Version, found collection.Copy, 
 // not skipped by a silent default report, else the file's default), else why it
 // does not.
 func (device Device) fileFact(version collection.Version, found collection.Copy, sound collection.Track) (shown, why string) {
+	shown, _, why = device.fileFactTransform(version, found, sound)
+	return shown, why
+}
+
+// fileFactTransform is fileFact with the selected client-side Dolby Vision
+// transformation label ("" for unmodified native/standard Direct Play).
+func (device Device) fileFactTransform(version collection.Version, found collection.Copy, sound collection.Track) (shown, transform, why string) {
 	return device.fileFactWith(version, found, sound, !defaultSkipOriginal(device, version))
 }
 
-func (device Device) fileFactWith(version collection.Version, found collection.Copy, sound collection.Track, useOriginal bool) (shown, why string) {
+func (device Device) fileFactWith(version collection.Version, found collection.Copy, sound collection.Track, useOriginal bool) (shown, transform, why string) {
 	switch {
 	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
-		return "", "container-not-played"
+		return "", "", "container-not-played"
 	case device.cannot(version.ID, ""):
-		return "", "failed-on-device"
+		return "", "", "failed-on-device"
 	case found.Reading.Picture == nil:
-		return "", "no-picture"
+		return "", "", "no-picture"
 	case device.misreads(found):
-		return "", "player-misreads-file"
+		return "", "", "player-misreads-file"
 	}
 	if sound.ID == "" {
 		played, _ := defaultAudio(version)
@@ -53,7 +67,7 @@ func (device Device) fileFactWith(version collection.Version, found collection.C
 				if playable, ok := fileOriginalAudio(device, version, played.ID, orig); ok {
 					sound = playable
 				} else if _, copyWhy := device.copyFact(version, found); copyWhy == "" {
-					return "", "sound-not-played"
+					return "", "", "sound-not-played"
 				}
 			}
 		}
@@ -62,19 +76,12 @@ func (device Device) fileFactWith(version collection.Version, found collection.C
 		}
 	}
 	if sound.ID != "" && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
-		return "", "sound-not-played"
+		return "", "", "sound-not-played"
 	}
-	for _, video := range device.Video {
-		shown, ok := video.shows(*found.Reading.Picture)
-		// A profile 7 file carries Dolby Vision markers, and a client that
-		// cannot show profile 7 may pick a Dolby Vision decoder from them and
-		// show wrong colours. It is sent as a copy with the Dolby Vision layers
-		// removed instead (stripsDolbyVision).
-		if ok && !stripsDolbyVision(*found.Reading.Picture, shown) {
-			return shown, ""
-		}
+	if shown, transform, ok := device.directPlayVideo(version.ID, found.Container, *found.Reading.Picture); ok {
+		return shown, transform, ""
 	}
-	return "", "picture-not-played"
+	return "", "", "picture-not-played"
 }
 
 // copyGate is why the picture is not copied over HLS to the device, whatever the

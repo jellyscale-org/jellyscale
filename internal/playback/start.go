@@ -114,6 +114,10 @@ type PictureSent struct {
 	FilmHeight    int
 	// RangePreservation is what the delivery keeps of the film's own range.
 	RangePreservation string
+	SourceProfile     string
+	EnhancementLayer  string
+	DeliveredProfile  string
+	Transform         string
 }
 
 // TrackSent is how one track of the version reaches the player.
@@ -325,6 +329,7 @@ type candidate struct {
 	refusal     Refusal // "" when it plays.
 	cause       cause   // Why it is refused, for the operator, when its reason alone doesn't say.
 	shown       string
+	transform   string // Client-side Dolby Vision transform label for Direct Play, if any.
 	conversion  *conversion
 	fallbacks   []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow or MachinesBusy.
 	hdrFallback Refusal          // Refusal that stepped an automatic HDR keep down (MachinesTooSlow or MachinesBusy).
@@ -498,8 +503,8 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			}
 			var fallbacks []reencodeOption
 			if converted == nil {
-				if fallback, shown, ok := directPlayWithoutCopy(request, version, each.copy, each.picks); ok {
-					each.refusal, each.cause, each.shown, each.picks = "", cause{}, shown, fallback
+				if fallback, shown, transform, ok := directPlayWithoutCopy(request, version, each.copy, each.picks); ok {
+					each.refusal, each.cause, each.shown, each.transform, each.picks = "", cause{}, shown, transform, fallback
 					played, _ := defaultAudio(version)
 					if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 						each.offerWebVTT()
@@ -641,9 +646,9 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		return err
 	}
 	if !playsUncapped {
-		if fallback, shown, ok := directPlayWithoutCopy(request, each.version, each.copy, each.picks); ok &&
+		if fallback, shown, transform, ok := directPlayWithoutCopy(request, each.version, each.copy, each.picks); ok &&
 			each.copy.Peak.Measured() && spec.CapHolds(request.MaxBitrate, each.copy.Peak.Bps) {
-			each.refusal, each.cause, each.shown, each.picks = "", cause{}, shown, fallback
+			each.refusal, each.cause, each.shown, each.transform, each.picks = "", cause{}, shown, transform, fallback
 			played, _ := defaultAudio(each.version)
 			if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 				each.offerWebVTT()
@@ -651,7 +656,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 			return nil
 		}
 	}
-	each.shown, each.webVTT = "", nil
+	each.shown, each.transform, each.webVTT = "", "", nil
 	hinted := *each
 	hinted.refusal = ""
 	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
@@ -790,10 +795,10 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 	}
 	device := request.Device
 	each.picks.skipOriginal = !shouldUseOriginalWithCopy(request, version, canCopyForAudio(request, version, each.copy))
-	shown, why := fileForRequest(request, version, each.copy, each.picks)
+	shown, transform, why := fileForRequest(request, version, each.copy, each.picks)
 	if why == "sound-not-played" {
-		if fallback, s, ok := directPlayAudioFallback(request, version, each.copy, each.picks); ok {
-			each.picks, shown, why = fallback, s, ""
+		if fallback, s, tr, ok := directPlayAudioFallback(request, version, each.copy, each.picks); ok {
+			each.picks, shown, transform, why = fallback, s, tr, ""
 		}
 	}
 	if why != "" {
@@ -804,7 +809,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, each.copy.Container, picks.subtitle, played.ID) != "" {
 		each.offerWebVTT()
 	}
-	each.shown = shown
+	each.shown, each.transform = shown, transform
 	return each
 }
 
@@ -835,21 +840,21 @@ func (service *Service) withRendition(ctx context.Context, who Who, request Requ
 	return service.reencodedRendition(ctx, who, request, each)
 }
 
-// fileForRequest is device.fileFor, treating an AV1 picture under a data cap
-// as having no HLS copy so a Direct Play that holds the cap stays on the file's
-// default rather than refusing or re-encoding solely for audio.
-func fileForRequest(request Request, version collection.Version, found collection.Copy, picks trackPicks) (shown, why string) {
-	shown, why = request.Device.fileFor(version, found, picks)
+// fileForRequest is device.fileForTransform, treating an AV1 picture under a
+// data cap as having no HLS copy so a Direct Play that holds the cap stays on
+// the file's default rather than refusing or re-encoding solely for audio.
+func fileForRequest(request Request, version collection.Version, found collection.Copy, picks trackPicks) (shown, transform, why string) {
+	shown, transform, why = request.Device.fileForTransform(version, found, picks)
 	if why == "sound-not-played" && request.MaxBitrate > 0 &&
 		found.Reading.Picture != nil && found.Reading.Picture.Codec == "av1" &&
 		picks.audio.ID == "" && !picks.skipOriginal {
 		fallback := picks
 		fallback.skipOriginal = true
-		if s, w := request.Device.fileFor(version, found, fallback); w == "" {
-			return s, ""
+		if s, tr, w := request.Device.fileForTransform(version, found, fallback); w == "" {
+			return s, tr, ""
 		}
 	}
-	return shown, why
+	return shown, transform, why
 }
 
 // canCopyForAudio reports whether the device can copy version's picture over
@@ -866,16 +871,16 @@ func canCopyForAudio(request Request, version collection.Version, found collecti
 // directPlayWithoutCopy tries Direct Play with an unhinted audio selection
 // (marked original when allowed, else file default) when a soft
 // preferredAudioLanguage hint cannot be delivered as-is or via HLS copy.
-func directPlayWithoutCopy(request Request, version collection.Version, found collection.Copy, picks trackPicks) (trackPicks, string, bool) {
+func directPlayWithoutCopy(request Request, version collection.Version, found collection.Copy, picks trackPicks) (trackPicks, string, string, bool) {
 	if request.AudioTrackID != nil || !request.Device.File.ChoosesAudio || request.PreferredAudioLanguage == "" || picks.audio.ID != "" {
-		return picks, "", false
+		return picks, "", "", false
 	}
 	unhinted := picks
 	unhinted.skipOriginal = defaultSkipOriginal(request.Device, version)
-	if shown, why := request.Device.fileFor(version, found, unhinted); why == "" {
-		return unhinted, shown, true
+	if shown, transform, why := request.Device.fileForTransform(version, found, unhinted); why == "" {
+		return unhinted, shown, transform, true
 	}
-	return picks, "", false
+	return picks, "", "", false
 }
 
 // directPlayAudioFallback resolves a Direct Play sound-not-played failure when
@@ -884,9 +889,9 @@ func directPlayWithoutCopy(request Request, version collection.Version, found co
 // channels while an HLS copy is available), and if no HLS copy can be made,
 // falls back to unhinted Direct Play so a soft hint never turns a playable file
 // into a refusal or picture conversion.
-func directPlayAudioFallback(request Request, version collection.Version, found collection.Copy, picks trackPicks) (trackPicks, string, bool) {
+func directPlayAudioFallback(request Request, version collection.Version, found collection.Copy, picks trackPicks) (trackPicks, string, string, bool) {
 	if request.AudioTrackID != nil || !request.Device.File.ChoosesAudio || request.PreferredAudioLanguage == "" || picks.audio.ID != "" {
-		return picks, "", false
+		return picks, "", "", false
 	}
 	copyable := canCopyForAudio(request, version, found)
 	if track, ok := bestAudioHintTrack(request.Device, version, request.PreferredAudioLanguage, copyable, false); ok &&
@@ -894,15 +899,15 @@ func directPlayAudioFallback(request Request, version collection.Version, found 
 		trial := picks
 		trial.audio = track
 		if trial.bind(found) {
-			if shown, why := request.Device.fileFor(version, found, trial); why == "" {
-				return picks, shown, true
+			if shown, transform, why := request.Device.fileForTransform(version, found, trial); why == "" {
+				return picks, shown, transform, true
 			}
 		}
 	}
 	if !copyable {
 		return directPlayWithoutCopy(request, version, found, picks)
 	}
-	return picks, "", false
+	return picks, "", "", false
 }
 
 // readyPreparedFallback checks whether leaving the soft audio hint unmet
@@ -973,14 +978,14 @@ func fallbackToUnhintedDirectPlay(request Request, each *candidate) bool {
 	if each.hintSubtitle {
 		basePicks.subtitle, basePicks.subtitleStream = collection.Track{}, media.Track{}
 	}
-	fallback, shown, ok := directPlayWithoutCopy(request, each.version, each.copy, basePicks)
+	fallback, shown, transform, ok := directPlayWithoutCopy(request, each.version, each.copy, basePicks)
 	if !ok {
 		return false
 	}
 	direct := *each
 	direct.refusal, direct.cause, direct.inputs = "", cause{}, nil
 	direct.conversion, direct.fallbacks = nil, nil
-	direct.shown, direct.picks = shown, fallback
+	direct.shown, direct.transform, direct.picks = shown, transform, fallback
 	direct.hintAudio, direct.webVTT, direct.hintWebVTT, direct.hintSubtitle = false, nil, false, false
 	played, _ := defaultAudio(direct.version)
 	if direct.picks.subtitle.ID != "" && unavailableBecause(request.Device, direct.version.ID, direct.copy.Container, direct.picks.subtitle, played.ID) != "" {
@@ -1002,16 +1007,16 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 	device := request.Device
 	each.picks.skipOriginal = !shouldUseOriginalWithCopy(request, each.version, canCopyForAudio(request, each.version, each.copy))
 	played, _ := defaultAudio(each.version)
-	shown, fileWhy := fileForRequest(request, each.version, each.copy, each.picks)
+	shown, transform, fileWhy := fileForRequest(request, each.version, each.copy, each.picks)
 	if fileWhy == "sound-not-played" {
-		if fallback, s, ok := directPlayAudioFallback(request, each.version, each.copy, each.picks); ok {
-			each.picks, shown, fileWhy = fallback, s, ""
+		if fallback, s, tr, ok := directPlayAudioFallback(request, each.version, each.copy, each.picks); ok {
+			each.picks, shown, transform, fileWhy = fallback, s, tr, ""
 		}
 	}
 	plays := fileWhy == ""
 	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.audio, played.ID) == ""
 	if plays && audioPlayable {
-		each.shown = shown
+		each.shown, each.transform = shown, transform
 		if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 			each.offerWebVTT()
 		}
@@ -1030,8 +1035,8 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		return err
 	}
 	if converted == nil {
-		if fallback, s, ok := directPlayWithoutCopy(request, each.version, each.copy, each.picks); ok {
-			each.picks, each.shown = fallback, s
+		if fallback, s, tr, ok := directPlayWithoutCopy(request, each.version, each.copy, each.picks); ok {
+			each.picks, each.shown, each.transform = fallback, s, tr
 			if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
 				each.offerWebVTT()
 			}
@@ -1889,8 +1894,10 @@ func tracksSeparate(version collection.Version, picks trackPicks, entries map[st
 func pictureSent(device Device, chosen candidate) PictureSent {
 	picture := chosen.copy.Reading.Picture
 	sent := PictureSent{Codec: picture.Codec, Width: picture.Width, Height: picture.Height, HDR: picture.HDR(), Shown: chosen.shown}
+	transform := ""
 	switch converted := chosen.conversion; {
 	case converted == nil:
+		transform = chosen.transform
 	case converted.reencoded:
 		sent = converted.picture
 	default:
@@ -1904,7 +1911,12 @@ func pictureSent(device Device, chosen candidate) PictureSent {
 	// Read from the film's own picture: sent.HDR above can already be the base
 	// layer, which would make a stripped Dolby Vision film look untouched.
 	reencoded := chosen.conversion != nil && chosen.conversion.reencoded
-	sent.RangePreservation = rangePreservation(*picture, sent.Shown, reencoded)
+	sent.RangePreservation = rangePreservationFor(*picture, sent.Shown, reencoded, transform)
+	dv := dvFieldsOf(*picture, sent.Shown, transform)
+	sent.SourceProfile = dv.sourceProfile
+	sent.EnhancementLayer = dv.enhancementLayer
+	sent.DeliveredProfile = dv.deliveredProfile
+	sent.Transform = dv.transform
 	return sent
 }
 

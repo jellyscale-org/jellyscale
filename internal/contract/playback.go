@@ -71,6 +71,10 @@ type renditionPictureAnswer struct {
 	FilmHeight int    `json:"filmHeight,omitempty"`
 
 	RangePreservation string `json:"rangePreservation"`
+	SourceProfile     string `json:"sourceProfile,omitempty"`
+	EnhancementLayer  string `json:"enhancementLayer,omitempty"`
+	DeliveredProfile  string `json:"deliveredProfile,omitempty"`
+	Transform         string `json:"transform,omitempty"`
 }
 
 func renditionOf(rendition playback.Rendition) renditionAnswer {
@@ -78,7 +82,9 @@ func renditionOf(rendition playback.Rendition) renditionAnswer {
 		Picture: renditionPictureAnswer{Sent: rendition.Picture.Sent, Codec: rendition.Picture.Codec,
 			Width: rendition.Picture.Width, Height: rendition.Picture.Height, HDR: rendition.Picture.HDR, Shown: rendition.Picture.Shown,
 			FilmCodec: rendition.Picture.FilmCodec, FilmWidth: rendition.Picture.FilmWidth, FilmHeight: rendition.Picture.FilmHeight,
-			RangePreservation: rendition.Picture.RangePreservation}}
+			RangePreservation: rendition.Picture.RangePreservation,
+			SourceProfile:     rendition.Picture.SourceProfile, EnhancementLayer: rendition.Picture.EnhancementLayer,
+			DeliveredProfile: rendition.Picture.DeliveredProfile, Transform: rendition.Picture.Transform}}
 }
 
 type chosenOne struct {
