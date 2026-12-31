@@ -21,8 +21,10 @@ func TestFrameRateMismatch(t *testing.T) {
 		{"cfr ntsc", "24000/1001", "24000/1001", false},
 		{"cfr pal", "25/1", "25/1", false},
 		{"cfr 60000/1001 mkv", "19001/317", "19001/317", false},
-		{"cfr with dropped frames", "24000/1001", "22500/1001", false},
-		{"vfr 30/24/15 close average", "30/1", "123/5", false},
+		{"cfr with dropped frames", "24000/1001", "22500/1001", true},
+		{"vfr 30/24/15 close average", "30/1", "123/5", true},
+		{"vfr mp4 15/60 ratio 1.176", "60/1", "51/1", true},
+		{"vfr exact 30/24 ratio 1.25", "30/1", "24/1", true},
 		{"missing avg", "120/1", "0/0", false},
 		{"empty avg", "120/1", "", false},
 		{"invalid r", "0/0", "24/1", false},
@@ -60,6 +62,9 @@ func TestParseTimebase(t *testing.T) {
 		{"1/15", "15/1", 1.0 / 15, true},
 		{"1001/24000", "24000/1001", 1001.0 / 24000, true},
 		{"1/120", "120/1", 1.0 / 120, true},
+		{"1/1", "1/1", 1.0, true},
+		{"1001/1000", "", 0, false},
+		{"2/1", "", 0, false},
 		{"1/1000", "", 0, false},
 		{"1/90000", "", 0, false},
 		{"0/24", "", 0, false},
@@ -223,14 +228,55 @@ func TestSourceTimingWithRateAndCommandPin(t *testing.T) {
 		}
 	})
 
-	t.Run("mismatched vfr where ffmpeg picks r_frame_rate omits -r", func(t *testing.T) {
+	t.Run("mismatched vfr where ffmpeg picks r_frame_rate still pins -r", func(t *testing.T) {
 		writeVFRShim(t, "120/1", "23/1", "1/120", "-1024", false)
 		_, fd, pin, err := sourceTimingWithRate(context.Background(), "/media/vfr.mp4")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if math.Abs(fd-1.0/120) > 1e-12 || pin != "" {
-			t.Fatalf("got (%v, %q), want (1/120, \"\")", fd, pin)
+		if math.Abs(fd-1.0/120) > 1e-12 || pin != "120/1" {
+			t.Fatalf("got (%v, %q), want (1/120, 120/1)", fd, pin)
+		}
+	})
+
+	t.Run("start 0 subtitle burn reuses persistedBase on mismatched vfr", func(t *testing.T) {
+		log := writeVFRShim(t, "120/1", "93/4", "1/24", "-1024", false)
+		zero := int64(0)
+		src := &media.Source{
+			StartTicks: &zero,
+			Streams:    []media.MediaStream{{Type: "Video", RFrameRate: "120/1", AverageFrameRate: 23.25}},
+		}
+		sub := 2
+		spec := playback.Spec{AudioIndex: 1, Subtitle: &sub, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 320, Height: 180}
+		if _, err := commandWithSource(context.Background(), "/media/vfr.mp4", spec, 0, t.TempDir(), sampleASS, nil, x264, gpuDecode{}, nil, probeKey{}, src); err != nil {
+			t.Fatal(err)
+		}
+		if raw, _ := os.ReadFile(log); len(raw) > 0 {
+			t.Fatalf("expected zero probes for start=0 burn with persistedBase:\n%s", raw)
+		}
+	})
+
+	t.Run("fragmentCommand caches recode timing probes across restarts", func(t *testing.T) {
+		log := writeVFRShim(t, "120/1", "93/4", "1/24", "-1024", false)
+		var cache probeCache
+		pkey := probeKey{source: "src-vfr", etag: "etag-1", confined: true}
+		spec := playback.Spec{AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 320, Height: 180, Recode: "h264"}
+		for range 2 {
+			cmd, err := fragmentCommand(context.Background(), "/media/vfr.mp4", spec, "h264", 12, 12, t.TempDir(), []float64{12, 16}, -1, nil, &cache, pkey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rIdx := slices.Index(cmd.Args, "-r")
+			if rIdx < 0 || rIdx+1 >= len(cmd.Args) || cmd.Args[rIdx+1] != "24/1" {
+				t.Fatalf("expected -r 24/1 in recode args: %v", cmd.Args)
+			}
+		}
+		raw, _ := os.ReadFile(log)
+		if got := strings.Count(string(raw), "ffprobe timing"); got != 1 {
+			t.Fatalf("expected 1 timing probe across 2 calls, got %d:\n%s", got, raw)
+		}
+		if got := strings.Count(string(raw), "ffmpeg rate"); got != 1 {
+			t.Fatalf("expected 1 output rate probe across 2 calls, got %d:\n%s", got, raw)
 		}
 	})
 

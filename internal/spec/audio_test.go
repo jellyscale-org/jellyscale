@@ -90,15 +90,15 @@ func TestAudioRenditionIdentityIndependence(t *testing.T) {
 }
 
 func TestAudioOutputVersionSlotIsIndependentOfMuxed(t *testing.T) {
-	if OutputVersion != 19 {
-		t.Fatalf("OutputVersion = %d, want 19 unchanged", OutputVersion)
+	if OutputVersion != 20 {
+		t.Fatalf("OutputVersion = %d, want 20", OutputVersion)
 	}
 	if AudioOutputVersion < 1 {
 		t.Fatalf("AudioOutputVersion = %d, want >= 1", AudioOutputVersion)
 	}
 
 	muxed := Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}
-	const wantMuxed = "af74e6a395c018424cf5de9fd69e851a"
+	const wantMuxed = "8aeb0ed41d5744ac824e6d92b6fd68f1"
 	if got := muxed.Hash(); got != wantMuxed {
 		t.Fatalf("muxed hash = %s, want %s", got, wantMuxed)
 	}

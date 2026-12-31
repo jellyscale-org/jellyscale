@@ -269,17 +269,19 @@ func containsRun(args, run []string) bool {
 // 17 rejected prepared HDR specs in Price() and Command().
 // 19 workers cap x264's output threads to 1.25 times their CPUs on tone-map jobs: a worker of 18 used
 // ffmpeg's automatic 1.5 times and produced slower, different bytes.
+// 20 VFR restarts pin ffmpeg's start-of-file output frame rate (and use a 2 ms boundary search slack)
+// so old and new workers cannot mix init.mp4 or restart segments under one spec hash.
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 19 {
-		t.Errorf("OutputVersion is %d, want 19", playback.OutputVersion)
+	if playback.OutputVersion != 20 {
+		t.Errorf("OutputVersion is %d, want 20", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "6d2a3dfa72d8cc2fef93bfc96b24cd1c"; got != want {
+	if got, want := plain.Hash(), "91f9bb280b6228bc410284319e485bf5"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "5b584b6269b512aac865333d4c70ae28"; got != want {
+	if got, want := rich.Hash(), "9b6847b1e4318d71300e649a5e84c4d6"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

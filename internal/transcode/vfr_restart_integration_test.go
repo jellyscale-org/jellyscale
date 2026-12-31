@@ -106,6 +106,21 @@ func TestVFRRestartMatchesContinuousTimeline(t *testing.T) {
 	sparse8 := []vfrSection{
 		{8, "24"}, {8, "30"}, {8, "15"},
 	}
+	ts30to15 := []vfrSection{
+		{8, "30"}, {8, "15"}, {8, "30"},
+	}
+	ts60to30 := []vfrSection{
+		{8, "60"}, {8, "30"}, {8, "60"},
+	}
+	ts24to60 := []vfrSection{
+		{8, "24"}, {8, "60"}, {8, "24"},
+	}
+	mkv15to60 := []vfrSection{
+		{8, "15"}, {8, "60"}, {8, "15"},
+	}
+	mp4_15to60 := []vfrSection{
+		{8, "15"}, {8, "60"}, {8, "15"},
+	}
 
 	cases := []struct {
 		name     string
@@ -136,10 +151,45 @@ func TestVFRRestartMatchesContinuousTimeline(t *testing.T) {
 			enc:      x264,
 		},
 		{
+			name:     "mp4 15-60 concat copy",
+			source:   makeVFRConcatCopy(t, work, "copy15-60", "mp4", mp4_15to60),
+			totalSeg: 6,
+			restarts: []int{3},
+			enc:      x264,
+		},
+		{
+			name:     "mkv 15-60 concat copy",
+			source:   makeVFRConcatCopy(t, work, "copy15-60", "mkv", mkv15to60),
+			totalSeg: 6,
+			restarts: []int{3},
+			enc:      x264,
+		},
+		{
 			name:     "ts 24-30-15 concat copy",
 			source:   makeVFRConcatCopy(t, work, "copy24", "ts", sections),
 			totalSeg: 5,
 			restarts: []int{1, 2, 3},
+			enc:      x264,
+		},
+		{
+			name:     "ts 30-15 concat copy",
+			source:   makeVFRConcatCopy(t, work, "copy30-15", "ts", ts30to15),
+			totalSeg: 6,
+			restarts: []int{3},
+			enc:      x264,
+		},
+		{
+			name:     "ts 60-30 concat copy",
+			source:   makeVFRConcatCopy(t, work, "copy60-30", "ts", ts60to30),
+			totalSeg: 6,
+			restarts: []int{3},
+			enc:      x264,
+		},
+		{
+			name:     "ts 24-60 concat copy",
+			source:   makeVFRConcatCopy(t, work, "copy24-60", "ts", ts24to60),
+			totalSeg: 6,
+			restarts: []int{3},
 			enc:      x264,
 		},
 		{
@@ -275,78 +325,89 @@ func TestVFRPersistedTimingFallsBackAndSplices(t *testing.T) {
 func TestVFRCopyAndRecodeRestartAudioSync(t *testing.T) {
 	testenv.FFmpeg(t)
 	work := t.TempDir()
-	path := makeVFRConcatCopy(t, work, "copy-recode-vfr", "mp4", []vfrSection{
-		{4, "24"}, {4, "30"}, {4, "15"}, {4, "24"}, {4, "30"},
-	})
-	keyframes, err := library.ReadKeyframes(context.Background(), store.NewPosix(work), "copy-recode-vfr.mp4", 1<<40, "mp4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	end, err := library.ReadVideoEnd(context.Background(), path, keyframes[len(keyframes)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe, err := library.ProbeInput(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(probe.Reading())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reading media.Reading
-	if err := json.Unmarshal(raw, &reading); err != nil {
-		t.Fatal(err)
-	}
-	source := playback.Source{RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: reading.Streams()}
+	for _, tc := range []struct {
+		name     string
+		sections []vfrSection
+		restart  int
+	}{
+		{"mp4 24-30-15", []vfrSection{{4, "24"}, {4, "30"}, {4, "15"}, {4, "24"}, {4, "30"}}, 3},
+		{"mp4 15-60", []vfrSection{{8, "15"}, {8, "60"}, {8, "15"}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fileName := strings.ReplaceAll(tc.name, " ", "-") + ".mp4"
+			path := makeVFRConcatCopy(t, work, strings.TrimSuffix(fileName, ".mp4"), "mp4", tc.sections)
+			keyframes, err := library.ReadKeyframes(context.Background(), store.NewPosix(work), fileName, 1<<40, "mp4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, err := library.ReadVideoEnd(context.Background(), path, keyframes[len(keyframes)-1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe, err := library.ProbeInput(context.Background(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(probe.Reading())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reading media.Reading
+			if err := json.Unmarshal(raw, &reading); err != nil {
+				t.Fatal(err)
+			}
+			source := playback.Source{RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: reading.Streams()}
 
-	// Stream copy restarts preserve video MD5, timestamps, and init.mp4.
-	copySpec := playback.Spec{AudioIndex: 1, AudioBitrate: 128_000, Copy: true, Width: 320, Height: 180}
-	wholeCopy, layout := copySegmentsSpec(t, path, source, 0, copySpec)
-	resumedCopy, _ := copySegmentsSpec(t, path, source, 3, copySpec)
-	if !bytes.Equal(readFile(t, filepath.Join(wholeCopy, "init.mp4")), readFile(t, filepath.Join(resumedCopy, "init.mp4"))) {
-		t.Error("copy restart init.mp4 differs")
-	}
-	wantCopySeg := join(t, filepath.Join(wholeCopy, "init.mp4"), filepath.Join(wholeCopy, "3.m4s"))
-	gotCopySeg := join(t, filepath.Join(resumedCopy, "init.mp4"), filepath.Join(resumedCopy, "3.m4s"))
-	if videoMD5(t, wantCopySeg) != videoMD5(t, gotCopySeg) {
-		t.Error("copy restart seg 3 video bytes differ")
-	}
-	compare(t, "copy restart seg 3 video", times(t, wantCopySeg, "v:0", "packet=pts_time"), times(t, gotCopySeg, "v:0", "packet=pts_time"), 0.001)
-	compare(t, "copy restart seg 3 audio", times(t, wantCopySeg, "a:0", "packet=pts_time"), times(t, gotCopySeg, "a:0", "packet=pts_time"), 0.001)
+			// Stream copy restarts preserve video MD5, timestamps, and init.mp4.
+			copySpec := playback.Spec{AudioIndex: 1, AudioBitrate: 128_000, Copy: true, Width: 320, Height: 180}
+			wholeCopy, layout := copySegmentsSpec(t, path, source, 0, copySpec)
+			restart := tc.restart
+			resumedCopy, _ := copySegmentsSpec(t, path, source, restart, copySpec)
+			if !bytes.Equal(readFile(t, filepath.Join(wholeCopy, "init.mp4")), readFile(t, filepath.Join(resumedCopy, "init.mp4"))) {
+				t.Error("copy restart init.mp4 differs")
+			}
+			wantCopySeg := join(t, filepath.Join(wholeCopy, "init.mp4"), filepath.Join(wholeCopy, fmt.Sprintf("%d.m4s", restart)))
+			gotCopySeg := join(t, filepath.Join(resumedCopy, "init.mp4"), filepath.Join(resumedCopy, fmt.Sprintf("%d.m4s", restart)))
+			if videoMD5(t, wantCopySeg) != videoMD5(t, gotCopySeg) {
+				t.Error("copy restart video bytes differ")
+			}
+			compare(t, "copy restart video", times(t, wantCopySeg, "v:0", "packet=pts_time"), times(t, gotCopySeg, "v:0", "packet=pts_time"), 0.001)
+			compare(t, "copy restart audio", times(t, wantCopySeg, "a:0", "packet=pts_time"), times(t, gotCopySeg, "a:0", "packet=pts_time"), 0.001)
 
-	// RecodeCommand fallback restart uses the resolved output frame duration
-	// rather than r_frame_rate (120/1), keeping audio aligned within 1 ms.
-	fallback := copySpec.Recoded("h264", "")
-	runRecode := func(from int) (string, []string) {
-		out := t.TempDir()
-		video, audio := -1.0, -1.0
-		if from > 0 {
-			video, audio = recodeStart(source.Keyframes, layout, from)
-		}
-		cmd, err := RecodeCommand(context.Background(), path, fallback, "h264", video, audio, recodeCuts(source.Keyframes, layout, from), -1, out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var errOut bytes.Buffer
-		cmd.Stderr = &errOut
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("RecodeCommand(from=%d): %v\n%s", from, err, errOut.String())
-		}
-		files, err := filepath.Glob(filepath.Join(out, "g*.m4s"))
-		if err != nil || len(files) == 0 {
-			t.Fatalf("RecodeCommand(from=%d) produced no fragments", from)
-		}
-		sort.Strings(files)
-		return filepath.Join(out, "init.mp4"), files
+			// RecodeCommand fallback restart uses the resolved output frame duration
+			// rather than r_frame_rate, keeping audio aligned within 1 ms.
+			fallback := copySpec.Recoded("h264", "")
+			runRecode := func(from int) (string, []string) {
+				out := t.TempDir()
+				video, audio := -1.0, -1.0
+				if from > 0 {
+					video, audio = recodeStart(source.Keyframes, layout, from)
+				}
+				cmd, err := RecodeCommand(context.Background(), path, fallback, "h264", video, audio, recodeCuts(source.Keyframes, layout, from), -1, out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var errOut bytes.Buffer
+				cmd.Stderr = &errOut
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("RecodeCommand(from=%d): %v\n%s", from, err, errOut.String())
+				}
+				files, err := filepath.Glob(filepath.Join(out, "g*.m4s"))
+				if err != nil || len(files) == 0 {
+					t.Fatalf("RecodeCommand(from=%d) produced no fragments", from)
+				}
+				sort.Strings(files)
+				return filepath.Join(out, "init.mp4"), files
+			}
+			wInit, wFiles := runRecode(0)
+			rInit, rFiles := runRecode(restart)
+			if !bytes.Equal(readFile(t, wInit), readFile(t, rInit)) {
+				t.Error("recode restart init.mp4 differs")
+			}
+			wantR := join(t, wInit, wFiles[restart])
+			gotR := join(t, rInit, rFiles[0])
+			compare(t, "recode restart video", times(t, wantR, "v:0", "frame=pts_time"), times(t, gotR, "v:0", "frame=pts_time"), 0.001)
+			compare(t, "recode restart audio", times(t, wantR, "a:0", "packet=pts_time"), times(t, gotR, "a:0", "packet=pts_time"), 0.001)
+		})
 	}
-	wInit, wFiles := runRecode(0)
-	rInit, rFiles := runRecode(3)
-	if !bytes.Equal(readFile(t, wInit), readFile(t, rInit)) {
-		t.Error("recode restart init.mp4 differs")
-	}
-	wantR := join(t, wInit, wFiles[3])
-	gotR := join(t, rInit, rFiles[0])
-	compare(t, "recode restart seg 3 video", times(t, wantR, "v:0", "frame=pts_time"), times(t, gotR, "v:0", "frame=pts_time"), 0.001)
-	compare(t, "recode restart seg 3 audio", times(t, wantR, "a:0", "packet=pts_time"), times(t, gotR, "a:0", "packet=pts_time"), 0.001)
 }

@@ -159,7 +159,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/beside-image/segment0
 arg ffmpeg
@@ -326,7 +326,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/burned-text/segment0
 arg ffmpeg
@@ -495,7 +495,7 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,First
 Dialogue: 0,0:00:21.00,0:00:23.00,Default,,0,0,0,,Later
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/copied/segment0
 arg ffmpeg
@@ -641,7 +641,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 === at0/embedded-image-cue-began-before-the-cut/segment0
 arg ffmpeg
 arg -nostdin
@@ -802,7 +802,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/embedded-image-cue-began-in-the-first-second/segment1
 arg ffmpeg
@@ -886,7 +886,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 3.983146%5.983146
+probe ffprobe frame 4.002000%6.002000
 probe ffmpeg grid
 === at0/embedded-image-cue-lookup-says-unknown/segment0
 arg ffmpeg
@@ -1048,7 +1048,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/embedded-image-cue-times-unknown/segment0
 arg ffmpeg
@@ -1210,7 +1210,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/embedded-image-no-cue-showing/segment0
 arg ffmpeg
@@ -1372,7 +1372,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/framed/segment0
 arg ffmpeg
@@ -1546,7 +1546,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/noaudio/segment0
 arg ffmpeg
@@ -1674,7 +1674,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 === at0/prepared-svtav1-4k-hdr/segment0
 arg ffmpeg
 arg -nostdin
@@ -2087,7 +2087,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at0/sdr-worker-4cpus/segment0
 arg ffmpeg
@@ -2435,7 +2435,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === at7.5/beside-image-no-canvas/segment0
 arg ffmpeg
@@ -2602,7 +2602,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/beside-image/segment0
 arg ffmpeg
@@ -2773,7 +2773,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/burned-text/segment0
 arg ffmpeg
@@ -2942,7 +2942,7 @@ Dialogue: 0,0:00:08.50,0:00:10.50,Default,,0,0,0,,First
 Dialogue: 0,0:00:28.50,0:00:30.50,Default,,0,0,0,,Later
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/copied/segment0
 arg ffmpeg
@@ -3088,7 +3088,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 === at7.5/embedded-image-cue-began-before-the-cut/segment0
 arg ffmpeg
 arg -nostdin
@@ -3249,7 +3249,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/embedded-image-cue-began-in-the-first-second/segment1
 arg ffmpeg
@@ -3333,7 +3333,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 11.483146%13.483146
+probe ffprobe frame 11.502000%13.502000
 probe ffmpeg grid
 === at7.5/embedded-image-cue-lookup-says-unknown/segment0
 arg ffmpeg
@@ -3495,7 +3495,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/embedded-image-cue-times-unknown/segment0
 arg ffmpeg
@@ -3657,7 +3657,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/embedded-image-no-cue-showing/segment0
 arg ffmpeg
@@ -3819,7 +3819,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/framed/segment0
 arg ffmpeg
@@ -3993,7 +3993,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/noaudio/segment0
 arg ffmpeg
@@ -4121,7 +4121,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 === at7.5/reencoded/segment0
 arg ffmpeg
 arg -nostdin
@@ -4278,7 +4278,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === at7.5/tonemapped/segment0
 arg ffmpeg
@@ -4452,7 +4452,7 @@ arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
 probe ffprobe start
-probe ffprobe frame 27.499146%29.499146
+probe ffprobe frame 27.518000%29.518000
 probe ffmpeg grid
 === atminus0.5/beside-image-no-canvas/segment0
 arg ffmpeg
@@ -4620,7 +4620,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/beside-image/segment0
 arg ffmpeg
@@ -4792,7 +4792,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/burned-text/segment0
 arg ffmpeg
@@ -4962,7 +4962,7 @@ Dialogue: 0,0:00:20.50,0:00:22.50,Default,,0,0,0,,Later
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/copied/segment0
 arg ffmpeg
@@ -5109,7 +5109,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 === atminus0.5/embedded-image-cue-began-before-the-cut/segment0
 arg ffmpeg
 arg -nostdin
@@ -5271,7 +5271,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/embedded-image-cue-began-in-the-first-second/segment1
 arg ffmpeg
@@ -5356,7 +5356,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 3.983146%5.983146
+probe ffprobe frame 4.002000%6.002000
 probe ffmpeg grid
 === atminus0.5/embedded-image-cue-lookup-says-unknown/segment0
 arg ffmpeg
@@ -5519,7 +5519,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/embedded-image-cue-times-unknown/segment0
 arg ffmpeg
@@ -5682,7 +5682,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/embedded-image-no-cue-showing/segment0
 arg ffmpeg
@@ -5845,7 +5845,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/framed/segment0
 arg ffmpeg
@@ -6020,7 +6020,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/noaudio/segment0
 arg ffmpeg
@@ -6149,7 +6149,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 === atminus0.5/reencoded/segment0
 arg ffmpeg
 arg -nostdin
@@ -6307,7 +6307,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === atminus0.5/tonemapped/segment0
 arg ffmpeg
@@ -6482,7 +6482,7 @@ dir
 probe ffprobe timing
 probe ffprobe start
 probe ffprobe frame 0.000000%2.000000
-probe ffprobe frame 19.999146%21.999146
+probe ffprobe frame 20.018000%22.018000
 probe ffmpeg grid
 === copycommand/at0/both/restart
 arg ffmpeg

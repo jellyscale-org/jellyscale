@@ -1547,6 +1547,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if fragments {
 			next = begin
 			gather = newGatherer(dir, layout, film.Keyframes[0])
+			pkey := probeKey{source: source.ID, etag: source.ETag, confined: true}
 			if job.Spec.Recode != "" {
 				video, audio := recodeStart(film.Keyframes, layout, begin)
 				sent := -1.0
@@ -1556,12 +1557,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					}
 				}
 				if _, err = recodeArgs(film.VideoCodec(), job.Spec); err == nil {
-					cmd, err = fragmentCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir, recodeCuts(film.Keyframes, layout, begin), sent, &source)
+					cmd, err = fragmentCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir, recodeCuts(film.Keyframes, layout, begin), sent, &source, &w.probeCache, pkey)
 				}
 				gather.slack = recodeSlack
 			} else {
 				video, audio := copyStart(film.Keyframes, layout, begin)
-				cmd, err = fragmentCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir, nil, -1, &source)
+				cmd, err = fragmentCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, dir, nil, -1, &source, &w.probeCache, pkey)
 			}
 		} else {
 			next = begin
