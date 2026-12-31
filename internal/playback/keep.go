@@ -222,7 +222,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		*each = hinted
 		each.unhintedAudio = unhintedAudio
 		each.refusal, each.conversion = "", copied
-		each.shown, each.webVTT = "", nil
+		each.shown, each.transform, each.webVTT = "", "", nil
 		if hinted.hintWebVTT && hinted.webVTT != nil {
 			each.webVTT, each.hintWebVTT = hinted.webVTT, true
 		}
@@ -298,7 +298,7 @@ func (service *Service) cappedOriginal(ctx context.Context, request Request, eac
 	if fallbackToUnhintedDirectPlay(request, each) {
 		return nil
 	}
-	each.shown, each.webVTT, each.conversion = "", nil, nil
+	each.shown, each.transform, each.webVTT, each.conversion = "", "", nil, nil
 	each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
 	switch each.capReason {
 	case capUnmeasured:

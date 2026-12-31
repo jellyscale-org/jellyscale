@@ -2,6 +2,7 @@ package playback
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"jellyscale/internal/collection"
@@ -11,11 +12,12 @@ import (
 // Device is what a player says it plays. A value it doesn't know is ignored,
 // and a missing list means none.
 type Device struct {
-	Delivery   []string          `json:"delivery"`
-	File       FileCapability    `json:"file"`
-	Video      []VideoCapability `json:"video"`
-	Audio      []AudioCapability `json:"audio"`
-	CannotPlay []CannotPlay      `json:"cannotPlay"`
+	Delivery              []string               `json:"delivery"`
+	File                  FileCapability         `json:"file"`
+	Video                 []VideoCapability      `json:"video"`
+	Audio                 []AudioCapability      `json:"audio"`
+	CannotPlay            []CannotPlay           `json:"cannotPlay"`
+	FailedTransformations []FailedTransformation `json:"failedTransformations,omitempty"`
 	// HLS, when given, is what the player takes over HLS in place of Video and Audio.
 	HLS *HLSCapability `json:"hls"`
 	// Subtitles is what the player draws from links, outside the file and HLS.
@@ -100,15 +102,68 @@ func (device Device) showsFileSubtitle(container, codec string) bool {
 
 // VideoCapability is one kind of picture the player shows.
 type VideoCapability struct {
-	Codec               string   `json:"codec"`
-	Profiles            []string `json:"profiles"`
-	MaxLevel            int      `json:"maxLevel"`
-	MaxWidth            int      `json:"maxWidth"`
-	MaxHeight           int      `json:"maxHeight"`
-	MaxFrameRate        float64  `json:"maxFrameRate"`
-	Interlaced          bool     `json:"interlaced"`
-	Ranges              []string `json:"ranges"`
-	DolbyVisionProfiles []int    `json:"dolbyVisionProfiles"`
+	Codec                      string                      `json:"codec"`
+	Profiles                   []string                    `json:"profiles"`
+	MaxLevel                   int                         `json:"maxLevel"`
+	MaxWidth                   int                         `json:"maxWidth"`
+	MaxHeight                  int                         `json:"maxHeight"`
+	MaxFrameRate               float64                     `json:"maxFrameRate"`
+	Interlaced                 bool                        `json:"interlaced"`
+	Ranges                     []string                    `json:"ranges"`
+	DolbyVisionProfiles        []int                       `json:"dolbyVisionProfiles"`
+	DolbyVisionTransformations []DolbyVisionTransformation `json:"dolbyVisionTransformations,omitempty"`
+}
+
+// DolbyVisionTransformation declares a client-side Dolby Vision transformation
+// the player can apply during Direct Play of an unmodified file.
+type DolbyVisionTransformation struct {
+	From              string   `json:"from"`
+	To                string   `json:"to"`
+	EnhancementLayers []string `json:"enhancementLayers,omitempty"`
+	Containers        []string `json:"containers"`
+}
+
+// FailedTransformation records a client-side Dolby Vision transformation that
+// failed for one version. It excludes only that (from, to) transformation for
+// that version without disqualifying the file itself, blocking other
+// transformations, or affecting copy_failures.
+type FailedTransformation struct {
+	VersionID string `json:"versionId"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+const (
+	dvProfile76       = "7.6"
+	dvProfile81       = "8.1"
+	dvTargetHDR10     = "hdr10"
+	dvTransform76To81 = "7.6->8.1"
+	dvTransform76HDR  = "7.6->hdr10"
+)
+
+// dvProfileID returns "<profile>.<compatibility>" for a Dolby Vision picture,
+// or "" when the picture has no Dolby Vision metadata.
+func dvProfileID(dv *media.DolbyVision) string {
+	if dv == nil {
+		return ""
+	}
+	return strconv.Itoa(dv.Profile) + "." + strconv.Itoa(dv.Compatibility)
+}
+
+// dvEnhancementLayer returns the normalized enhancement layer classification
+// for a Profile 7 picture ("mel", "fel", or "unknown"). Empty or unrecognized
+// values on Profile 7 normalize to "unknown". Non-Profile-7 pictures return "".
+func dvEnhancementLayer(picture media.Picture) string {
+	if picture.DolbyVision == nil || picture.DolbyVision.Profile != 7 {
+		return ""
+	}
+	switch picture.DolbyVision.EnhancementLayer {
+	case media.DolbyVisionMEL, media.DolbyVisionFEL, media.DolbyVisionUnknown:
+		return picture.DolbyVision.EnhancementLayer
+	default:
+		return media.DolbyVisionUnknown
+	}
 }
 
 // AudioCapability is one kind of sound the player plays.
@@ -209,16 +264,100 @@ func (device Device) playsAudio(track collection.Track) bool {
 	})
 }
 
-// shows says whether this kind of picture covers the picture, and the range it
-// is shown in.
-func (video VideoCapability) shows(picture media.Picture) (string, bool) {
-	fits := video.Codec == picture.Codec &&
+// transformationFailed reports whether the device recorded a failure for the
+// given (from, to) client-side Dolby Vision transformation on versionID.
+func (device Device) transformationFailed(versionID, from, to string) bool {
+	return slices.ContainsFunc(device.FailedTransformations, func(failed FailedTransformation) bool {
+		return strings.EqualFold(failed.VersionID, versionID) &&
+			strings.EqualFold(failed.From, from) &&
+			strings.EqualFold(failed.To, to)
+	})
+}
+
+// supportsDVTransform reports whether this VideoCapability declares a matching
+// client-side Dolby Vision transformation for container. Container matching is
+// literal (mkv never covers mp4). For 7.6 -> 8.1, layer must be explicitly
+// listed in EnhancementLayers. For 7.6 -> hdr10, an empty EnhancementLayers
+// list applies to every Profile 7 enhancement layer.
+func (video VideoCapability) supportsDVTransform(from, to, container, layer string) bool {
+	return slices.ContainsFunc(video.DolbyVisionTransformations, func(tr DolbyVisionTransformation) bool {
+		if tr.From != from || tr.To != to || !slices.Contains(tr.Containers, container) {
+			return false
+		}
+		if to == dvProfile81 {
+			return layer != "" && slices.Contains(tr.EnhancementLayers, layer)
+		}
+		return len(tr.EnhancementLayers) == 0 || (layer != "" && slices.Contains(tr.EnhancementLayers, layer))
+	})
+}
+
+// directPlayVideo selects the highest-fidelity Direct Play route for picture
+// on versionID in container:
+//  1. Native decoder support (including native Profile 7, never inferred from
+//     Profile 8 + HDR10).
+//  2. Client-side Profile 7.6 -> 8.1 transformation when declared with "mel"
+//     and matching container, for "mel" or "unknown" sources (never "fel").
+//  3. Client-side Profile 7.6 -> hdr10 base-layer transformation when declared
+//     with matching container, for any Profile 7.6 enhancement layer.
+//
+// It returns the shown range, the client transform label ("" for native), and
+// whether Direct Play is permitted.
+func (device Device) directPlayVideo(versionID, container string, picture media.Picture) (shown, transform string, ok bool) {
+	for _, video := range device.Video {
+		shown, shows := video.shows(picture)
+		// A profile 7 file carries Dolby Vision markers, and a client that
+		// cannot show profile 7 natively may pick a Dolby Vision decoder from
+		// them and show wrong colours unless it declares a client-side transform.
+		if shows && !stripsDolbyVision(picture, shown) {
+			return shown, "", true
+		}
+	}
+	if picture.DolbyVision == nil || picture.DolbyVision.Profile != 7 || picture.DolbyVision.Compatibility != 6 {
+		return "", "", false
+	}
+	layer := dvEnhancementLayer(picture)
+	// Automatic 7.6 -> 8.1 routing is MEL-first: "unknown" is offered so the
+	// client detects MEL vs FEL on frame 1 and falls back to HDR10 in the same
+	// file; "fel" never takes the MEL-only 8.1 route.
+	if (layer == media.DolbyVisionMEL || layer == media.DolbyVisionUnknown) &&
+		!device.transformationFailed(versionID, dvProfile76, dvProfile81) {
+		for _, video := range device.Video {
+			if video.fitsBase(picture) &&
+				slices.Contains(video.Ranges, "dolby-vision") &&
+				slices.Contains(video.DolbyVisionProfiles, 8) &&
+				video.supportsDVTransform(dvProfile76, dvProfile81, container, media.DolbyVisionMEL) {
+				return "dolby-vision", dvTransform76To81, true
+			}
+		}
+	}
+	if !device.transformationFailed(versionID, dvProfile76, dvTargetHDR10) {
+		for _, video := range device.Video {
+			if video.fitsBase(picture) &&
+				slices.Contains(video.Ranges, "hdr10") &&
+				video.supportsDVTransform(dvProfile76, dvTargetHDR10, container, layer) {
+				return "hdr10", dvTransform76HDR, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// fitsBase reports whether this VideoCapability covers the picture's codec,
+// profile, level, dimensions, frame rate, and scan type.
+func (video VideoCapability) fitsBase(picture media.Picture) bool {
+	return video.Codec == picture.Codec &&
 		(picture.Profile == "" || slices.Contains(video.Profiles, profileName(picture.Profile))) &&
 		picture.Level <= video.MaxLevel &&
 		picture.Width <= video.MaxWidth && picture.Height <= video.MaxHeight &&
 		picture.FrameRate <= video.MaxFrameRate+frameRateSlack &&
 		(!picture.Interlaced || video.Interlaced)
-	if !fits {
+}
+
+// shows says whether this kind of picture covers the picture natively, and the
+// range it is shown in. It never consults client-side Dolby Vision
+// transformations, which apply only to Direct Play.
+func (video VideoCapability) shows(picture media.Picture) (string, bool) {
+	if !video.fitsBase(picture) {
 		return "", false
 	}
 	hdr := picture.HDR()

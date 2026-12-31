@@ -11,8 +11,13 @@ import (
 // it in, and it says what the server delivers, never what the screen rendered.
 const (
 	// fullPreservation: the range, its HDR metadata and the layers above the
-	// base all arrive. An SDR film sent as SDR is this, re-encoded or not.
+	// base all arrive unmodified. An SDR film sent as SDR is this, re-encoded
+	// or not.
 	fullPreservation = "full-preservation"
+	// dynamicMetadataPreservation: a client-side Dolby Vision transformation
+	// (such as Profile 7.6 -> 8.1) preserves dynamic metadata while dropping
+	// the Profile 7 enhancement layer. Never full-preservation.
+	dynamicMetadataPreservation = "dynamic-metadata-preservation"
 	// baseLayerPreservation: the film's own base layer arrives, without the HDR
 	// extras above it that the screen does not take.
 	baseLayerPreservation = "base-layer-preservation"
@@ -27,6 +32,20 @@ const (
 // It reads the film's own picture, not the range a stripped Dolby Vision file
 // is named in, which is only its base layer.
 func rangePreservation(picture media.Picture, shown string, reencoded bool) string {
+	return rangePreservationFor(picture, shown, reencoded, "")
+}
+
+// rangePreservationFor is rangePreservation with an optional client-side Dolby
+// Vision transformation label applied during Direct Play of an unmodified file.
+func rangePreservationFor(picture media.Picture, shown string, reencoded bool, transform string) string {
+	if !reencoded {
+		switch {
+		case transform == dvTransform76To81 && shown == "dolby-vision":
+			return dynamicMetadataPreservation
+		case transform == dvTransform76HDR && shown == "hdr10":
+			return baseLayerPreservation
+		}
+	}
 	switch {
 	case reencoded && shown == "sdr" && (spec.Source{Streams: []spec.Stream{picture.Stream()}}).ToneMap() != "":
 		return rangeConversion
@@ -38,6 +57,38 @@ func rangePreservation(picture media.Picture, shown string, reencoded bool) stri
 		return baseLayerPreservation
 	}
 	return unknownPreservation
+}
+
+type dvPictureFields struct {
+	sourceProfile    string
+	enhancementLayer string
+	deliveredProfile string
+	transform        string
+}
+
+// dvFieldsOf reports the Dolby Vision source profile, Profile 7 enhancement
+// layer, delivered profile, and client transform label for a picture so source,
+// delivered, and intended client transform are never conflated.
+func dvFieldsOf(picture media.Picture, shown, transform string) dvPictureFields {
+	if picture.DolbyVision == nil {
+		return dvPictureFields{}
+	}
+	fields := dvPictureFields{
+		sourceProfile:    dvProfileID(picture.DolbyVision),
+		enhancementLayer: dvEnhancementLayer(picture),
+		transform:        transform,
+	}
+	switch {
+	case transform == dvTransform76To81:
+		fields.deliveredProfile = dvProfile81
+	case transform == dvTransform76HDR:
+		fields.deliveredProfile = dvTargetHDR10
+	case shown == "dolby-vision":
+		fields.deliveredProfile = fields.sourceProfile
+	case shown != "":
+		fields.deliveredProfile = shown
+	}
+	return fields
 }
 
 // baseLayerRange is the range of the layer beneath a picture's HDR extras:
