@@ -918,6 +918,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	short := false // a rendition of this pass has no room
 	for i, hash := range due {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
 		cand := candidates[at]
@@ -939,14 +940,23 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		outcome, err := w.queuePrepared(ctx, made, len(due)-i-1)
-		if err != nil || outcome == prepareQueued {
+		outcome, err := w.queuePrepared(ctx, made, len(due)-i-1, short || hash == w.shortOfRoom)
+		if err != nil {
 			return err
 		}
-		if outcome == prepareSkipped {
+		if outcome != prepareNoRoom && hash == w.shortOfRoom {
+			w.shortOfRoom = "" // it had room, so its being short again is news
+		}
+		switch outcome {
+		case prepareSkipped:
+			continue
+		case prepareNoRoom: // it stays due, and a smaller one behind it may fit
+			if !short {
+				short, w.shortOfRoom = true, hash
+			}
 			continue
 		}
-		return nil // The first due rendition waits for room; the ones after it wait behind it.
+		return nil // queued, or no worker is idle
 	}
 	return nil
 }
@@ -957,12 +967,14 @@ const (
 	prepareWait prepareOutcome = iota
 	prepareQueued
 	prepareSkipped
+	prepareNoRoom
 )
 
 // queuePrepared queues a prepare job of the rendition at the first segment it lacks, when an idle worker has room for
 // it and the made location's budget has room for the whole rendition at its bitrate ceiling (beside what it holds now),
-// so that preparing never fills the store only to have the budget remove what was prepared.
-func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingBehind int) (prepareOutcome, error) {
+// so that preparing never fills the store only to have the budget remove what was prepared. A lack of room that was
+// already said is not said or counted again.
+func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, behind int, said bool) (prepareOutcome, error) {
 	if w.Budget <= 0 {
 		return prepareWait, nil
 	}
@@ -974,10 +986,12 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 		return prepareWait, err
 	}
 	if !fits {
-		preparedOutcomes.WithLabelValues("budget_full").Inc()
-		w.Log.Warn("a rendition is not prepared: the made location's budget has no room for it; renditions behind it wait until room frees",
-			"kind", preparedKind(made), "spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_waiting_behind", waitingBehind)
-		return prepareWait, nil
+		if !said {
+			preparedOutcomes.WithLabelValues("budget_full").Inc()
+			w.Log.Warn("a rendition is not prepared: the made location's budget has no room for it; it is tried again on every pass, and smaller ones behind it are prepared meanwhile",
+				"kind", preparedKind(made), "spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_behind", behind)
+		}
+		return prepareNoRoom, nil
 	}
 	priced, err := capOf(made)
 	if err != nil {
@@ -1078,7 +1092,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 		w.Log.Info("a rendition is waiting to be prepared: no idle worker currently holds its memory, scratch, and idle slot",
 			"kind", preparedKind(made), "width", made.Width, "height", made.Height, "codec", made.VideoCodec,
 			"spec", hash, "item", made.Item, "memory_bytes", priced.Memory, "scratch_bytes", priced.Scratch,
-			"due_waiting_behind", waitingBehind)
+			"due_waiting_behind", behind)
 		return outcome, nil
 	}
 	if outcome != prepareQueued {

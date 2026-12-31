@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -266,13 +267,22 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	// By age: the specs of viewers none of whom has asked for Retention, which
 	// may have no objects any more (their rows go too), but a prepared rendition
 	// only once its own keep has passed, whether a viewer ever asked for it or not.
+	// And the specs stored that nothing names: no viewer, no kept rendition and no
+	// job in any state, whose row stays a day after it ended, the grace a playback
+	// that left the spec has to come back.
 	retention := orDefault(w.Retention, 24*time.Hour).Seconds()
 	keep := orDefault(w.PreparedKeep, preparedKeep).Seconds()
 	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM transcode_viewers v GROUP BY spec_hash
 		HAVING max(last_seen_at) < now() - make_interval(secs => $1)
 			AND NOT EXISTS (SELECT 1 FROM prepared_renditions p WHERE p.spec_hash = v.spec_hash AND p.evicted_at IS NULL)
 		UNION
-		SELECT spec_hash FROM prepared_renditions WHERE evicted_at IS NULL AND kept_at < now() - make_interval(secs => $2)`, retention, keep)
+		SELECT spec_hash FROM prepared_renditions WHERE evicted_at IS NULL AND kept_at < now() - make_interval(secs => $2)
+		UNION
+		SELECT h FROM unnest($3::text[]) AS stored(h)
+			WHERE NOT EXISTS (SELECT 1 FROM transcode_viewers WHERE spec_hash = h)
+				AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = h)
+				AND NOT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = h AND evicted_at IS NULL)`,
+		retention, keep, slices.Collect(maps.Keys(specs)))
 	if err != nil {
 		return err
 	}
