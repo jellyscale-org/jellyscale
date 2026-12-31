@@ -118,9 +118,13 @@ func TestOperatorPlaybackReadinessCLI(t *testing.T) {
 		t.Fatalf("--fail-on warn exited %d, want 2", code)
 	}
 
-	// Invalid profile exits 1.
+	// Invalid profile or category exits 1.
 	code, _ = runCommand(t, env, "playback", "readiness", "--config", cfgPath, "--profile", "no-such-profile")
 	if code != 1 {
 		t.Fatalf("unknown profile exited %d, want 1", code)
+	}
+	code, _ = runCommand(t, env, "playback", "readiness", "--config", cfgPath, "--category", "no-such-category")
+	if code != 1 {
+		t.Fatalf("unknown category exited %d, want 1", code)
 	}
 }

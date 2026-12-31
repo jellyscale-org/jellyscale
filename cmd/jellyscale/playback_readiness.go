@@ -111,7 +111,13 @@ func parseReadinessFlags(args []string) (readinessCLIConfig, error) {
 		failOn:      resolvedFailOn,
 	}
 	for _, raw := range categoryFlags {
-		out.categories = append(out.categories, splitCSV(raw)...)
+		for _, cat := range splitCSV(raw) {
+			lc := strings.ToLower(cat)
+			if !playback.IsKnownReadinessCategory(lc) {
+				return out, fmt.Errorf("unknown --category %q (valid: %s)", cat, strings.Join(playback.KnownReadinessCategories(), ", "))
+			}
+			out.categories = append(out.categories, lc)
+		}
 	}
 	return out, nil
 }
@@ -274,8 +280,24 @@ func writeReadinessText(out io.Writer, report playback.ReadinessReport, limit in
 	}
 	fmt.Fprintln(out)
 
-	var libraryFindings, clusterFindings []playback.ReadinessFinding
+	var totalLibrary, totalCluster int
 	for _, f := range report.Findings {
+		if f.Scope == playback.ReadinessScopeCluster {
+			totalCluster++
+		} else {
+			totalLibrary++
+		}
+	}
+
+	shown := report.Findings
+	omitted := 0
+	if limit > 0 && len(report.Findings) > limit {
+		shown = report.Findings[:limit]
+		omitted = len(report.Findings) - limit
+	}
+
+	var libraryFindings, clusterFindings []playback.ReadinessFinding
+	for _, f := range shown {
 		if f.Scope == playback.ReadinessScopeCluster {
 			clusterFindings = append(clusterFindings, f)
 		} else {
@@ -283,23 +305,16 @@ func writeReadinessText(out io.Writer, report playback.ReadinessReport, limit in
 		}
 	}
 
-	remaining := limit
-	unlimited := limit == 0
-	omitted := 0
-
-	fmt.Fprintf(out, "2. Intrinsic File / Container / Track Issues (%d)\n", len(libraryFindings))
+	fmt.Fprintf(out, "2. Intrinsic File / Container / Track Issues (%d)\n", totalLibrary)
 	if len(libraryFindings) == 0 {
-		fmt.Fprintln(out, "   None.")
+		if totalLibrary > 0 {
+			fmt.Fprintln(out, "   Omitted by --limit in favor of higher-severity findings.")
+		} else {
+			fmt.Fprintln(out, "   None.")
+		}
 	} else {
 		for _, f := range libraryFindings {
-			if !unlimited && remaining == 0 {
-				omitted++
-				continue
-			}
 			writeFindingLine(out, f)
-			if !unlimited {
-				remaining--
-			}
 		}
 	}
 	fmt.Fprintln(out)
@@ -311,19 +326,16 @@ func writeReadinessText(out io.Writer, report playback.ReadinessReport, limit in
 			people.Printable(p.Profile), p.DirectPlay, p.Remux, p.AudioConvert,
 			p.PreparedReady, p.LiveReencodeGPU, p.LiveReencodeCPU, p.LiveReencodeBlocked, p.Unplayable)
 	}
-	fmt.Fprintf(out, "   Structural cluster findings (%d):\n", len(clusterFindings))
+	fmt.Fprintf(out, "   Structural cluster findings (%d):\n", totalCluster)
 	if len(clusterFindings) == 0 {
-		fmt.Fprintln(out, "   None.")
+		if totalCluster > 0 {
+			fmt.Fprintln(out, "   Omitted by --limit in favor of higher-severity findings.")
+		} else {
+			fmt.Fprintln(out, "   None.")
+		}
 	} else {
 		for _, f := range clusterFindings {
-			if !unlimited && remaining == 0 {
-				omitted++
-				continue
-			}
 			writeFindingLine(out, f)
-			if !unlimited {
-				remaining--
-			}
 		}
 	}
 	fmt.Fprintln(out)

@@ -192,10 +192,10 @@ func TestReadinessFullTaxonomyAndSuppression(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 5. Remembered copy_failures + unusable side file + cueless bitmap subtitle
+	// 5. Remembered copy_failures + unusable side file + cueless bitmap subtitle (empty points on track 2, valid points on track 3)
 	faultItem := seedReadinessItem(t, pool, "Faulted Sub Film", 2025)
 	faultCopy, _, faultEtag := seedReadinessCopy(t, pool, faultItem, "films", "Faulted Sub Film (2025).mkv", "mkv", "read", "read",
-		lengthMs, 0, nil, kfs, &videoEnd, `{"3":{"codec":"pgs"}}`,
+		lengthMs, 0, nil, kfs, &videoEnd, `{"2":{"codec":"pgs","points":[]},"3":{"codec":"pgs","points":[[0,100,200,0]]}}`,
 		media.Reading{
 			Picture: &media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080, BitDepth: 8, FrameRate: 24, LengthMs: lengthMs},
 			Tracks: []media.Track{
@@ -204,6 +204,40 @@ func TestReadinessFullTaxonomyAndSuppression(t *testing.T) {
 				{Index: 3, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "spa"},
 			},
 		})
+	// 5b. Cueless bitmap subtitle suppressed when images_prepared_etag matches object_etag
+	preppedImgItem := seedReadinessItem(t, pool, "Prepared Bitmap", 2025)
+	preppedImgCopy, _, preppedImgEtag := seedReadinessCopy(t, pool, preppedImgItem, "films", "Prepared Bitmap (2025).mkv", "mkv", "read", "read",
+		lengthMs, 0, nil, kfs, &videoEnd, `{}`,
+		media.Reading{
+			Picture: &media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080, BitDepth: 8, FrameRate: 24, LengthMs: lengthMs},
+			Tracks: []media.Track{
+				{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+				{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true, Language: "eng"},
+			},
+		})
+	if _, err := pool.Exec(ctx, `UPDATE media_sources SET images_prepared_etag = $2, subtitles_prepared_etag = $2 WHERE id = $1`, preppedImgCopy, preppedImgEtag); err != nil {
+		t.Fatal(err)
+	}
+	// 5c. Transient media_sources.reason on already-read copy must not emit file-unreadable
+	transientReasonItem := seedReadinessItem(t, pool, "Transient Copy Fault", 2025)
+	trCopy, _, _ := seedReadinessCopy(t, pool, transientReasonItem, "films", "Transient Copy Fault (2025).mkv", "mkv", "read", "read",
+		lengthMs, 0, nil, kfs, &videoEnd, `{}`,
+		media.Reading{
+			Picture: &media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080, BitDepth: 8, FrameRate: 24, LengthMs: lengthMs},
+			Tracks:  []media.Track{{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}},
+		})
+	if _, err := pool.Exec(ctx, `UPDATE media_sources SET reason = 'store-timeout' WHERE id = $1`, trCopy); err != nil {
+		t.Fatal(err)
+	}
+	// 5d. Pending copy with healthy checked side file must not emit unusable-beside-tracks
+	pendingHealthySideItem := seedReadinessItem(t, pool, "Pending Healthy Side", 2025)
+	phsCopy, phsSideRead := uuid.NewString(), uuid.NewString()
+	if _, err := pool.Exec(ctx, `WITH r AS (INSERT INTO readings (id, kind, media_source_id, token, state, reader) VALUES ($2, 'subtitle', $1, 'se1', 'read', 1)),
+		m AS (INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, read_key, state) VALUES ($1, $3, 'films', 'Pending Healthy Side (2025).mkv', 'e5d', 5000, '', 'present'))
+		INSERT INTO side_files (media_source_id, key, reading_id, checked_token) VALUES ($1, 'Pending Healthy Side (2025).srt', $2, 'se1')`,
+		phsCopy, phsSideRead, pendingHealthySideItem); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO copy_failures (copy_id, token, failure, attempts, failed_at)
 		VALUES ($1, $2, 'decoder fault', $3, now())`, faultCopy, faultEtag, transcode.FilmAttempts); err != nil {
 		t.Fatal(err)
@@ -305,13 +339,16 @@ func TestReadinessFullTaxonomyAndSuppression(t *testing.T) {
 		CatDVNoBaseLayer,
 		CatDVP7Unclassified,
 		CatNoKeyframeIndex,
-		CatClusterTooSlowTonemap,
 		CatPreparedPending,
 	}
 	for _, cat := range wantCategories {
 		if !hasCategory(report.Findings, cat) {
 			t.Errorf("missing expected category %q; got categories: %v", cat, report.Summary.ByCategory)
 		}
+	}
+	// While startup rehearsal is unconfirmed, structural cluster-too-slow-for-tonemap must not fire.
+	if hasCategory(report.Findings, CatClusterTooSlowTonemap) {
+		t.Errorf("unconfirmed rehearsal emitted %s", CatClusterTooSlowTonemap)
 	}
 	if report.Transient.LatestScanID != scanID || report.Transient.LatestScanNotesCount != 2 {
 		t.Errorf("scan transient = (id=%d notes=%d), want (%d, 2)", report.Transient.LatestScanID, report.Transient.LatestScanNotesCount, scanID)
@@ -324,6 +361,62 @@ func TestReadinessFullTaxonomyAndSuppression(t *testing.T) {
 	}
 	if report.Transient.UnconfirmedRehearsalWorkers != 1 {
 		t.Errorf("UnconfirmedRehearsalWorkers = %d, want 1", report.Transient.UnconfirmedRehearsalWorkers)
+	}
+
+	// Confirm the slow tone-map rehearsal: structural cluster-too-slow-for-tonemap must now fire.
+	if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET class_cores = class_cores - 'rehearsal_unconfirmed' WHERE id = 'worker-slow'`); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := Readiness(ctx, pool, ReadinessOptions{
+		Profiles: BuiltinReadinessProfiles(),
+		Scope:    ReadinessScopeAll,
+		Prepare:  []string{"films"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasCategory(confirmed.Findings, CatClusterTooSlowTonemap) {
+		t.Fatalf("confirmed slow rehearsal missing %s; got categories: %v", CatClusterTooSlowTonemap, confirmed.Summary.ByCategory)
+	}
+	for _, f := range report.Findings {
+		if f.ItemID == preppedImgItem && f.Category == CatCuelessBitmapSubtitles {
+			t.Errorf("images_prepared_etag did not suppress %s", CatCuelessBitmapSubtitles)
+		}
+		if f.ItemID == transientReasonItem && f.Category == CatFileUnreadable {
+			t.Errorf("transient copy reason on read copy emitted %s", CatFileUnreadable)
+		}
+		if f.ItemID == pendingHealthySideItem && f.Category == CatUnusableBesideTracks {
+			t.Errorf("pending copy with healthy side file emitted %s", CatUnusableBesideTracks)
+		}
+	}
+	if report.Transient.PendingSubtitleBackfillCopies == 0 {
+		t.Errorf("expected PendingSubtitleBackfillCopies > 0 from keyset loop")
+	}
+
+	// Verify held copy under --location filter stays warn when another location has a present copy.
+	multiLocItem := seedReadinessItem(t, pool, "Multi Location", 2026)
+	seedReadinessCopy(t, pool, multiLocItem, "archive", "Multi Location (2026).mkv", "mkv", "read", "read",
+		lengthMs, 0, nil, kfs, &videoEnd, "{}",
+		media.Reading{
+			Picture: &media.Picture{Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080, BitDepth: 8, FrameRate: 24, LengthMs: lengthMs},
+			Tracks:  []media.Track{{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}},
+		})
+	if _, err := pool.Exec(ctx, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, read_key, state)
+		VALUES ($1, $2, 'films', 'Multi Location (2026).mkv', 'ml-held', 5000, '', 'held')`, uuid.NewString(), multiLocItem); err != nil {
+		t.Fatal(err)
+	}
+	locReport, err := Readiness(ctx, pool, ReadinessOptions{
+		Profiles: BuiltinReadinessProfiles(),
+		Location: "films",
+		Scope:    ReadinessScopeLibrary,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range locReport.Findings {
+		if f.ItemID == multiLocItem && f.Category == CatCopyMissingOrHeld && f.Severity != ReadinessSeverityWarn {
+			t.Errorf("held copy with present copy in another location got severity %q, want warn", f.Severity)
+		}
 	}
 
 	// Verify ready prepared rendition suppresses cluster-too-slow-for-tonemap for dv7Item on web-sdr.
@@ -342,8 +435,21 @@ func TestReadinessFullTaxonomyAndSuppression(t *testing.T) {
 	if !ok {
 		t.Fatal("expected PreparedVideoSpec for 4K DV7")
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at)
-		VALUES ($1, $2, 0, 10, 10, now())`, prepVideo.Hash(), strings.ReplaceAll(strings.ToLower(dv7Copy), "-", "")); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, 10, 10, now(), '-infinity')`, prepVideo.Hash(), strings.ReplaceAll(strings.ToLower(dv7Copy), "-", "")); err != nil {
+		t.Fatal(err)
+	}
+	expiredPrep, err := Readiness(ctx, pool, ReadinessOptions{
+		Profiles: []ReadinessProfile{BuiltinReadinessProfiles()[0]}, // web-sdr
+		Scope:    ReadinessScopeAll,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expiredPrep.Profiles[0].PreparedReady != 0 {
+		t.Fatalf("prepared row with kept_at='-infinity' counted as ready: %+v", expiredPrep.Profiles[0])
+	}
+	if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET kept_at = now() WHERE spec_hash = $1`, prepVideo.Hash()); err != nil {
 		t.Fatal(err)
 	}
 	afterPrep, err := Readiness(ctx, pool, ReadinessOptions{
@@ -495,6 +601,46 @@ func TestReadiness10kKeysetExplainAnalyze(t *testing.T) {
 	}
 	if strings.Contains(plan, "Sort  (") {
 		t.Fatalf("keyset query unexpectedly performed a Sort:\n%s", plan)
+	}
+
+	// Verify EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) on the media_sources batch query uses index scans and zero Seq Scan on media_sources.
+	idRows, err := pool.Query(ctx, `SELECT id::text FROM items ORDER BY id LIMIT 500`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sampleIDs []string
+	for idRows.Next() {
+		var id string
+		if err := idRows.Scan(&id); err != nil {
+			idRows.Close()
+			t.Fatal(err)
+		}
+		sampleIDs = append(sampleIDs, id)
+	}
+	idRows.Close()
+	msRows, err := pool.Query(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+		SELECT m.id::text, m.item_id::text
+		FROM media_sources m
+		LEFT JOIN readings r ON r.id = m.reading_id
+		WHERE m.item_id = ANY($1::uuid[])
+		  AND m.state IN ('present', 'held')
+		ORDER BY m.item_id, m.state = 'held', m.added_at, m.id`, sampleIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msPlanLines []string
+	for msRows.Next() {
+		var line string
+		if err := msRows.Scan(&line); err != nil {
+			msRows.Close()
+			t.Fatal(err)
+		}
+		msPlanLines = append(msPlanLines, line)
+	}
+	msRows.Close()
+	msPlan := strings.Join(msPlanLines, "\n")
+	if strings.Contains(msPlan, "Seq Scan on media_sources") {
+		t.Fatalf("media_sources batch query unexpectedly performed Seq Scan:\n%s", msPlan)
 	}
 
 	// Run full 10k-row readiness audit under a generous hang bound.

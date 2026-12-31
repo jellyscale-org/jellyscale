@@ -175,6 +175,138 @@ func TestReadinessDVProfilesAndLosslessAudioClassification(t *testing.T) {
 			t.Fatalf("withErr FailCode unexpected")
 		}
 	})
+
+	t.Run("lossless audio forced convert suppressed when copyable same-language companion exists", func(t *testing.T) {
+		pic := media.Picture{
+			Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+			BitDepth: 8, FrameRate: 24, LengthMs: lengthMs,
+		}
+		v, c, row := makeCopy("m2ts", pic,
+			media.Track{Index: 1, Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true},
+			media.Track{Index: 2, Kind: "audio", Codec: "eac3", Profile: "Dolby Digital Plus", Channels: 8, Language: "eng", BitRate: 640_000},
+		)
+		report := ReadinessReport{
+			Scope:    ReadinessScopeAll,
+			Profiles: []ReadinessProfileSummary{{Profile: "web-sdr"}, {Profile: "tv-4k-hdr"}, {Profile: "home-theater-earc"}},
+			Summary:  ReadinessSummary{ByCategory: map[string]int{}},
+		}
+		evaluateVersionReadiness(readinessItem{id: "item-1", name: "Companion Sound"}, "Companion Sound", "films", v, c, row, nil, bigWorker, opts, &report)
+		if hasCategory(report.Findings, CatLosslessForcedConvert) {
+			t.Fatalf("unexpected %s when copyable same-language eac3 companion exists: %+v", CatLosslessForcedConvert, report.Findings)
+		}
+	})
+
+	t.Run("unconfirmed startup rehearsal does not emit structural error", func(t *testing.T) {
+		pic := media.Picture{
+			Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+			BitDepth: 10, FrameRate: 24, LengthMs: lengthMs, Transfer: spec.PQ,
+		}
+		v, c, row := makeCopy("mkv", pic, media.Track{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, Default: true})
+		unconfWorker := transcode.ClusterSnapshot{
+			OutputVersion:        spec.OutputVersion,
+			LiveWorkerCount:      1,
+			UnconfirmedRehearsal: 1,
+			Nodes: []transcode.ClusterNode{{
+				ID: "w-unc", Cores: 8, Start: 8, Memory: enoughMem, Scratch: enoughScratch,
+				Classes: map[string]float64{"rehearsal": 0.5, "rehearsal_unconfirmed": 1},
+			}},
+		}
+		report := ReadinessReport{
+			Scope:    ReadinessScopeAll,
+			Profiles: []ReadinessProfileSummary{{Profile: "web-sdr"}},
+			Summary:  ReadinessSummary{ByCategory: map[string]int{}},
+		}
+		evaluateVersionReadiness(readinessItem{id: "item-1", name: "Unconfirmed Node"}, "Unconfirmed Node", "films", v, c, row, nil, unconfWorker, ReadinessOptions{
+			Profiles: []ReadinessProfile{profiles[0]}, Scope: ReadinessScopeAll,
+		}, &report)
+		if hasCategory(report.Findings, CatClusterTooSlowTonemap) || report.Profiles[0].LiveReencodeBlocked != 0 {
+			t.Fatalf("unconfirmed rehearsal emitted structural block: profiles=%+v findings=%+v", report.Profiles, report.Findings)
+		}
+	})
+
+	t.Run("fallback re-encode rung suppresses structural error when top rung is too heavy", func(t *testing.T) {
+		// 4K HDR on a 4.0-core worker: 4K HEVC/AV1 HDR rungs fail, but 1080p SDR tone-map (3.6 cores) fits.
+		pic := media.Picture{
+			Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+			BitDepth: 10, FrameRate: 24, LengthMs: lengthMs, Transfer: spec.PQ,
+		}
+		// Force HLS re-encode on tv-4k-hdr by using an unsupported container and missing keyframes.
+		v, c, row := makeCopy("m2ts", pic, media.Track{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, Default: true})
+		row.keyframeState = "none"
+		row.hasFirstKeyframe = false
+		row.keyframesCuttable = false
+		fourCore := transcode.ClusterSnapshot{
+			OutputVersion:   spec.OutputVersion,
+			LiveWorkerCount: 1,
+			Nodes: []transcode.ClusterNode{{
+				ID: "w-4", Cores: 4, Start: 4, Memory: enoughMem, Scratch: enoughScratch,
+			}},
+		}
+		report := ReadinessReport{
+			Scope:    ReadinessScopeAll,
+			Profiles: []ReadinessProfileSummary{{Profile: "tv-4k-hdr"}},
+			Summary:  ReadinessSummary{ByCategory: map[string]int{}},
+		}
+		evaluateVersionReadiness(readinessItem{id: "item-1", name: "Fallback Rung"}, "Fallback Rung", "films", v, c, row, nil, fourCore, ReadinessOptions{
+			Profiles: []ReadinessProfile{profiles[1]}, Scope: ReadinessScopeAll,
+		}, &report)
+		if hasCategory(report.Findings, CatClusterTooSlowTonemap) || hasCategory(report.Findings, CatClusterTooSlowEncode) {
+			t.Fatalf("expected lower 1080p SDR rung to satisfy admission without structural error, got %+v", report.Findings)
+		}
+		if report.Profiles[0].LiveReencodeCPU != 1 || report.Profiles[0].LiveReencodeBlocked != 0 {
+			t.Fatalf("unexpected profile counts: %+v", report.Profiles[0])
+		}
+	})
+
+	t.Run("keyframe gap over 12 seconds emits no-keyframe-index", func(t *testing.T) {
+		pic := media.Picture{
+			Codec: "h264", Profile: "High", Level: 40, Width: 1920, Height: 1080,
+			BitDepth: 8, FrameRate: 24, LengthMs: lengthMs,
+		}
+		v, c, row := makeCopy("mkv", pic, media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Default: true})
+		row.keyframesCuttable = false
+		report := ReadinessReport{
+			Scope:    ReadinessScopeAll,
+			Profiles: []ReadinessProfileSummary{{Profile: "web-sdr"}},
+			Summary:  ReadinessSummary{ByCategory: map[string]int{}},
+		}
+		evaluateVersionReadiness(readinessItem{id: "item-1", name: "Wide GOP"}, "Wide GOP", "films", v, c, row, nil, bigWorker, ReadinessOptions{
+			Profiles: []ReadinessProfile{profiles[0]}, Scope: ReadinessScopeAll,
+		}, &report)
+		if !hasCategory(report.Findings, CatNoKeyframeIndex) {
+			t.Fatalf("expected %s for non-cuttable keyframe gaps, got %+v", CatNoKeyframeIndex, report.Findings)
+		}
+	})
+
+	t.Run("unknown category is rejected and known category is case-insensitive", func(t *testing.T) {
+		if IsKnownReadinessCategory("not-a-category") {
+			t.Fatal("expected unknown category to return false")
+		}
+		if !IsKnownReadinessCategory("DV-NO-BASE-LAYER") {
+			t.Fatal("expected uppercase known category to return true")
+		}
+	})
+
+	t.Run("preparedCombinedMatches checks audio encoding fields", func(t *testing.T) {
+		base := spec.Spec{
+			Item: "i", Source: "s", ETag: "e", AudioIndex: 1, AudioBitrate: 192_000,
+			VideoBitrate: spec.Unlimited - 192_000, Width: 1920, Height: 1080, Level: 40,
+			SourceCodec: "hevc", SourceHeight: 2160, ToneMap: spec.PQ,
+		}
+		rend := base
+		rend.Prepared = true
+		rend.AudioEncode = "aac"
+		rend.AudioEncodeChannels = 2
+		rend.AudioBitrate = 192_000
+		if !preparedCombinedMatches(base, rend) {
+			t.Fatal("expected preparedCombinedMatches to apply AudioEncode/AudioEncodeChannels/AudioBitrate")
+		}
+		diff := base
+		diff.AudioBitrate = 384_000
+		if !preparedCombinedMatches(diff, rend) {
+			t.Fatal("expected preparedCombinedMatches to override AudioBitrate from rendition")
+		}
+	})
 }
 
 func hasCategory(findings []ReadinessFinding, category string) bool {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -57,6 +58,42 @@ const (
 
 	defaultReadinessBatchSize = 500
 )
+
+var knownReadinessCategories = []string{
+	CatDiscUnsupported,
+	CatFileUnreadable,
+	CatCopyMissingOrHeld,
+	CatRememberedFault,
+	CatDVNoBaseLayer,
+	CatDVP7FEL,
+	CatDVP7Unclassified,
+	CatNoKeyframeIndex,
+	CatKeyframeIndexWithdrawn,
+	CatLosslessForcedConvert,
+	CatCuelessBitmapSubtitles,
+	CatMP4EmptyEditRepackage,
+	CatUnusableBesideTracks,
+	CatReadingPendingUnchecked,
+	CatClusterNoWorker,
+	CatVersionMismatch,
+	CatStoreMismatch,
+	CatClusterTooSlowTonemap,
+	CatClusterTooSlowEncode,
+	CatClusterMemoryShort,
+	CatClusterScratchShort,
+	CatPreparedPending,
+}
+
+// KnownReadinessCategories returns a copy of all valid readiness category codes.
+func KnownReadinessCategories() []string {
+	return slices.Clone(knownReadinessCategories)
+}
+
+// IsKnownReadinessCategory reports whether category is a recognized readiness
+// category code (case-insensitive).
+func IsKnownReadinessCategory(category string) bool {
+	return slices.Contains(knownReadinessCategories, strings.ToLower(strings.TrimSpace(category)))
+}
 
 // ReadinessOptions configures an on-demand library playback-readiness audit.
 type ReadinessOptions struct {
@@ -202,6 +239,9 @@ type readinessRow struct {
 	hasFirstKeyframe  bool
 	cueTrackIDs       []int
 	readingCurrent    bool
+	itemHasPresent    bool
+	subtitlesPrepared bool
+	imagesPrepared    bool
 	tracksRaw         []byte
 }
 
@@ -232,10 +272,21 @@ func Readiness(ctx context.Context, pool *pgxpool.Pool, opts ReadinessOptions) (
 	if opts.Now != nil {
 		now = opts.Now
 	}
+	if len(opts.Categories) > 0 {
+		normalized := make([]string, len(opts.Categories))
+		for i, c := range opts.Categories {
+			lc := strings.ToLower(strings.TrimSpace(c))
+			if !slices.Contains(knownReadinessCategories, lc) {
+				return ReadinessReport{}, fmt.Errorf("unknown category %q", c)
+			}
+			normalized[i] = lc
+		}
+		opts.Categories = normalized
+	}
 	report := ReadinessReport{
 		GeneratedAt: now().UTC(),
 		Scope:       opts.Scope,
-		Location:    opts.Location,
+		Location:    people.Printable(opts.Location),
 		Profiles:    make([]ReadinessProfileSummary, len(opts.Profiles)),
 		Summary:     ReadinessSummary{ByCategory: map[string]int{}},
 		Findings:    []ReadinessFinding{},
@@ -251,7 +302,7 @@ func Readiness(ctx context.Context, pool *pgxpool.Pool, opts ReadinessOptions) (
 		if err != nil {
 			return err
 		}
-		transient, err := readReadinessTransient(ctx, tx, snapshot, opts.Location)
+		transient, err := readReadinessTransient(ctx, tx, snapshot)
 		if err != nil {
 			return err
 		}
@@ -313,13 +364,13 @@ func Readiness(ctx context.Context, pool *pgxpool.Pool, opts ReadinessOptions) (
 	return report, nil
 }
 
-func readReadinessTransient(ctx context.Context, tx pgx.Tx, snap transcode.ClusterSnapshot, location string) (ReadinessTransient, error) {
+func readReadinessTransient(ctx context.Context, tx pgx.Tx, snap transcode.ClusterSnapshot) (ReadinessTransient, error) {
 	tr := ReadinessTransient{
 		OutputVersion:               snap.OutputVersion,
 		LiveWorkers:                 snap.LiveWorkerCount,
 		OtherVersionWorkers:         snap.OtherVersionWorkers,
 		WorkerVersions:              snap.WorkerVersions,
-		StoreMismatch:               snap.StoreMismatch,
+		StoreMismatch:               people.Printable(snap.StoreMismatch),
 		BusyWorkers:                 snap.BusyWorkers,
 		RunningViewerJobs:           snap.RunningViewerJobs,
 		QueuedViewerJobs:            snap.QueuedViewerJobs,
@@ -348,12 +399,6 @@ func readReadinessTransient(ctx context.Context, tx pgx.Tx, snap transcode.Clust
 		Scan(&tr.PendingDVBackfillReadings); err != nil {
 		return tr, err
 	}
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM media_sources
-		WHERE state = 'present' AND subtitles_prepared_etag IS DISTINCT FROM object_etag
-		  AND ($1 = '' OR location = $1)`, location).
-		Scan(&tr.PendingSubtitleBackfillCopies); err != nil {
-		return tr, err
-	}
 	err := tx.QueryRow(ctx, `SELECT s.id, s.state,
 		(SELECT count(*) FROM scan_notes n WHERE n.scan_id = s.id)
 		FROM scans s ORDER BY s.id DESC LIMIT 1`).
@@ -361,6 +406,7 @@ func readReadinessTransient(ctx context.Context, tx pgx.Tx, snap transcode.Clust
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return tr, err
 	}
+	tr.LatestScanState = people.Printable(tr.LatestScanState)
 	return tr, nil
 }
 
@@ -456,11 +502,21 @@ func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessIte
 			ELSE false END,
 			(r.keyframe_state = 'read' AND r.video_end IS NOT NULL AND cardinality(r.keyframes) > 0),
 			CASE WHEN r.cue_state = 'read' AND jsonb_typeof(r.image_cues) = 'object'
-				THEN ARRAY(SELECT k::int FROM jsonb_object_keys(r.image_cues) AS k WHERE k ~ '^[0-9]+$' ORDER BY 1)
+				THEN ARRAY(
+					SELECT k::int
+					FROM jsonb_object_keys(r.image_cues) AS k
+					WHERE k ~ '^[0-9]+$'
+					  AND jsonb_typeof(r.image_cues -> k -> 'points') = 'array'
+					  AND jsonb_array_length(r.image_cues -> k -> 'points') > 0
+					ORDER BY 1
+				)
 				ELSE '{}'::int[] END,
 			COALESCE(m.checked_token = m.object_etag
 				AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
 					ELSE r.media_source_id = m.id AND r.token = m.object_etag END, false),
+			EXISTS (SELECT 1 FROM media_sources p WHERE p.item_id = m.item_id AND p.state = 'present'),
+			COALESCE(m.subtitles_prepared_etag = m.object_etag, false),
+			COALESCE(m.images_prepared_etag = m.object_etag, false),
 			r.tracks
 		FROM media_sources m
 		LEFT JOIN readings r ON r.id = m.reading_id
@@ -486,7 +542,7 @@ func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessIte
 		&r.pictureStartMs, &r.videoEnd, &r.keyframeState,
 		&r.cueState, &r.droppedKeyframes, &r.pictureLate,
 		&r.keyframesCuttable, &r.hasFirstKeyframe, &r.cueTrackIDs,
-		&r.readingCurrent, &r.tracksRaw,
+		&r.readingCurrent, &r.itemHasPresent, &r.subtitlesPrepared, &r.imagesPrepared, &r.tracksRaw,
 	}, func() error {
 		row := r
 		row.cueTrackIDs = slices.Clone(r.cueTrackIDs)
@@ -603,7 +659,7 @@ func readReadinessStalls(ctx context.Context, tx pgx.Tx, copyIDs []string) (map[
 
 func readReadinessPrepared(ctx context.Context, tx pgx.Tx, sourceIDs []string) (map[string]readinessPreparedState, error) {
 	rows, err := tx.Query(ctx, `SELECT p.spec_hash,
-			(p.ready_at IS NOT NULL AND p.evicted_at IS NULL AND p.generation = COALESCE(sg.generation, 0)),
+			(p.ready_at IS NOT NULL AND p.evicted_at IS NULL AND p.kept_at > '-infinity' AND p.generation = COALESCE(sg.generation, 0)),
 			(p.evicted_at IS NOT NULL)
 		FROM prepared_renditions p
 		LEFT JOIN spec_generations sg ON sg.spec_hash = p.spec_hash
@@ -633,7 +689,6 @@ func evaluateItemReadiness(
 	report *ReadinessReport,
 ) {
 	title := people.Printable(it.name)
-	hasPresent := slices.ContainsFunc(rows, func(r readinessRow) bool { return r.state == "present" })
 	seenVersion := map[string]bool{}
 
 	for _, row := range rows {
@@ -641,7 +696,7 @@ func evaluateItemReadiness(
 		key := people.Printable(row.storeKey)
 		if row.state == "held" {
 			sev := ReadinessSeverityWarn
-			if !hasPresent {
+			if !row.itemHasPresent {
 				sev = ReadinessSeverityError
 			}
 			addFinding(report, opts, ReadinessFinding{
@@ -690,25 +745,19 @@ func evaluateItemReadiness(
 		}
 
 		// Unusable side files.
-		if side, ok := sideMap[row.copyID]; ok && side.total > 0 {
-			if side.unusable > 0 || !row.readingCurrent {
-				unusable := side.unusable
-				if !row.readingCurrent {
-					unusable = side.total
-				}
-				addFinding(report, opts, ReadinessFinding{
-					Scope:     ReadinessScopeLibrary,
-					Category:  CatUnusableBesideTracks,
-					Severity:  ReadinessSeverityWarn,
-					ItemID:    it.id,
-					Title:     title,
-					Year:      it.year,
-					VersionID: row.readingID,
-					CopyID:    row.copyID,
-					Location:  loc,
-					Summary:   fmt.Sprintf("%d of %d side file(s) on %s are unchecked or unreadable", unusable, side.total, key),
-				})
-			}
+		if side, ok := sideMap[row.copyID]; ok && side.unusable > 0 {
+			addFinding(report, opts, ReadinessFinding{
+				Scope:     ReadinessScopeLibrary,
+				Category:  CatUnusableBesideTracks,
+				Severity:  ReadinessSeverityWarn,
+				ItemID:    it.id,
+				Title:     title,
+				Year:      it.year,
+				VersionID: row.readingID,
+				CopyID:    row.copyID,
+				Location:  loc,
+				Summary:   fmt.Sprintf("%d of %d side file(s) on %s are unchecked or unreadable", side.unusable, side.total, key),
+			})
 		}
 
 		// Inspection state gates.
@@ -742,7 +791,7 @@ func evaluateItemReadiness(
 			})
 			continue
 		}
-		if row.readingState == "failed" || row.copyReason != "" {
+		if row.readingState == "failed" || (row.copyReason != "" && row.readingState != "read") {
 			why := cmp.Or(row.copyReason, row.readingReason, "read-failed")
 			addFinding(report, opts, ReadinessFinding{
 				Scope:     ReadinessScopeLibrary,
@@ -781,6 +830,13 @@ func evaluateItemReadiness(
 				Summary:   fmt.Sprintf("copy %s has unreadable stored metadata", key),
 			})
 			continue
+		}
+
+		hasEmbeddedImage := slices.ContainsFunc(reading.Tracks, func(t media.Track) bool {
+			return t.Kind == "subtitle" && t.Image && !t.Beside && !t.Unreadable
+		})
+		if !row.subtitlesPrepared || (hasEmbeddedImage && !row.imagesPrepared) {
+			report.Transient.PendingSubtitleBackfillCopies++
 		}
 
 		version := collection.VersionFromReading(row.readingID, row.trackListID, row.lengthMs, reading, "")
@@ -886,10 +942,13 @@ func evaluateVersionReadiness(
 				Location:  loc,
 				Summary:   "keyframe index was withdrawn after a copy failure; HLS falls back to re-encoding",
 			})
-		case !row.hasFirstKeyframe || row.keyframeState == "none" || row.keyframeState == "over-limit":
+		case !row.hasFirstKeyframe || row.keyframeState == "none" || row.keyframeState == "over-limit" || !row.keyframesCuttable:
 			detail := "no usable keyframe index; HLS falls back to re-encoding"
-			if row.keyframeState == "over-limit" {
+			switch {
+			case row.keyframeState == "over-limit":
 				detail = "keyframe index exceeded the reading limit; HLS falls back to re-encoding"
+			case row.hasFirstKeyframe && row.keyframeState == "read" && !row.keyframesCuttable:
+				detail = "keyframe gaps exceed the 12-second copy segment limit; HLS falls back to re-encoding"
 			}
 			addFinding(report, opts, ReadinessFinding{
 				Scope:     ReadinessScopeLibrary,
@@ -906,7 +965,7 @@ func evaluateVersionReadiness(
 		}
 	}
 
-	if copy.Container == "mkv" {
+	if copy.Container == "mkv" && !row.imagesPrepared {
 		cueless := 0
 		for _, t := range copy.Reading.Tracks {
 			if t.Kind != "subtitle" || !t.Image || t.Beside || t.Unreadable {
@@ -986,9 +1045,14 @@ func evaluateVersionReadiness(
 
 		// Lossless audio forced to convert on HLS fallback (lossless profiles only).
 		if profile.Device.declaresLosslessAudio() {
-			if sound, ok := defaultAudio(version); ok && profile.Device.playsAudio(sound) && cannotCarryInStream(sound.Codec) {
-				losslessProfiles = append(losslessProfiles, profile.Name)
-				losslessCodec = sound.Codec
+			src := spec.Source{Streams: copy.Reading.Streams()}
+			defaultIdx := src.DefaultAudio()
+			if selected, _, hasSelected := selectedAudio(version, copy, trackPicks{}, defaultIdx); hasSelected {
+				choice := profile.Device.soundToSend(version, copy, trackPicks{}, defaultIdx, 0)
+				if profile.Device.playsAudio(selected) && !choice.copied && cannotCarryInStream(selected.Codec) {
+					losslessProfiles = append(losslessProfiles, profile.Name)
+					losslessCodec = people.Printable(selected.Codec)
+				}
 			}
 		}
 
@@ -996,15 +1060,40 @@ func evaluateVersionReadiness(
 			continue
 		}
 
-		made, err := buildReadinessSpec(profile.Device, version, copy, top.reencode, lengthTicks, measured)
+		var liveOpts []deliveryOption
+		for _, opt := range plan.options {
+			if opt.kind == deliverLive {
+				liveOpts = append(liveOpts, opt)
+			}
+		}
+		if len(liveOpts) == 0 {
+			continue
+		}
+
+		// Mirror Play's prepared-rendition check: top option first, then equal-pixel-area HDR peers.
+		topMade, err := buildReadinessSpec(profile.Device, version, copy, liveOpts[0].reencode, lengthTicks, measured)
 		if err != nil {
 			summary.LiveReencode++
 			summary.LiveReencodeBlocked++
 			continue
 		}
-
-		// Check current-generation prepared rendition coverage.
-		prepReady, prepPending := readinessPreparedStatus(profile.Device, version, copy, made, lengthTicks, measured, preparedMap, opts)
+		prepReady, prepPending := readinessPreparedStatus(profile.Device, version, copy, topMade, lengthTicks, measured, preparedMap, opts)
+		if !prepReady && liveOpts[0].reencode.target.hdr() {
+			topArea := liveOpts[0].reencode.width * liveOpts[0].reencode.height
+			for _, peer := range liveOpts[1:] {
+				if !peer.reencode.target.hdr() || peer.reencode.width*peer.reencode.height != topArea {
+					break
+				}
+				peerMade, err := buildReadinessSpec(profile.Device, version, copy, peer.reencode, lengthTicks, measured)
+				if err != nil {
+					continue
+				}
+				if peerReady, _ := readinessPreparedStatus(profile.Device, version, copy, peerMade, lengthTicks, measured, preparedMap, opts); peerReady {
+					prepReady = true
+					break
+				}
+			}
+		}
 		if prepReady {
 			summary.PreparedReady++
 			continue
@@ -1019,32 +1108,70 @@ func evaluateVersionReadiness(
 			continue
 		}
 
-		allowGPU := !made.HDRReencode() && !picture.Interlaced && made.ToneMap != spec.HLG
-		adm, gpu := transcode.EvaluateEmptyClusterExplain(snap.Nodes, made, allowGPU)
-		if adm.Reason == "" {
-			if gpu.Encoder != "" {
-				summary.LiveReencodeGPU++
-			} else {
-				summary.LiveReencodeCPU++
+		// Walk Play's structural fallback chain before reporting a structural refusal.
+		admitted := false
+		sawUnconfirmed := false
+		var firstRefusal transcode.Admission
+		var firstMade spec.Spec
+		for idx, opt := range liveOpts {
+			made := topMade
+			if idx > 0 {
+				var buildErr error
+				made, buildErr = buildReadinessSpec(profile.Device, version, copy, opt.reencode, lengthTicks, measured)
+				if buildErr != nil {
+					continue
+				}
+				if optReady, _ := readinessPreparedStatus(profile.Device, version, copy, made, lengthTicks, measured, preparedMap, opts); optReady {
+					summary.LiveReencode--
+					summary.PreparedReady++
+					admitted = true
+					break
+				}
 			}
+			allowGPU := !made.HDRReencode() && !picture.Interlaced && made.ToneMap != spec.HLG
+			adm, gpu := transcode.EvaluateEmptyClusterExplain(snap.Nodes, made, allowGPU)
+			if adm.Reason == "" {
+				if gpu.Encoder != "" {
+					summary.LiveReencodeGPU++
+				} else {
+					summary.LiveReencodeCPU++
+				}
+				admitted = true
+				break
+			}
+			if adm.UnconfirmedRehearsal {
+				sawUnconfirmed = true
+				continue
+			}
+			if firstRefusal.Reason == "" {
+				firstRefusal = adm
+				firstMade = made
+			}
+			if adm.Reason != spec.NoWorkerHoldsIt &&
+				adm.Reason != spec.NoWorkerHasTheMemory &&
+				adm.Reason != spec.NoWorkerHasTheScratch {
+				break
+			}
+		}
+		if admitted || sawUnconfirmed {
 			continue
 		}
 
 		summary.LiveReencodeBlocked++
-		switch adm.Reason {
+		switch firstRefusal.Reason {
 		case spec.NoWorkerHasTheMemory:
 			memShortProfiles = append(memShortProfiles, profile.Name)
-			memShortDetail = adm.Text
+			memShortDetail = firstRefusal.Text
 		case spec.NoWorkerHasTheScratch:
 			scratchShortProfiles = append(scratchShortProfiles, profile.Name)
-			scratchShortDetail = adm.Text
+			scratchShortDetail = firstRefusal.Text
 		case spec.NoWorkerHoldsIt:
-			if made.ToneMap != "" {
+			if firstMade.ToneMap != "" {
 				tooSlowTonemapProfiles = append(tooSlowTonemapProfiles, profile.Name)
-				tooSlowTonemapDetail = adm.Text
+				tooSlowTonemapDetail = firstRefusal.Text
 			} else {
 				tooSlowEncodeProfiles = append(tooSlowEncodeProfiles, profile.Name)
-				tooSlowEncodeDetail = adm.Text
+				tooSlowEncodeDetail = firstRefusal.Text
 			}
 		}
 	}
@@ -1245,19 +1372,22 @@ func readinessPreparedStatus(
 	opts ReadinessOptions,
 ) (ready, pending bool) {
 	isHDR := made.HDRReencode()
-	_, selectedIndex, hasSelected := selectedAudio(version, found, trackPicks{}, -1)
+	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, trackPicks{}, -1)
 	silent := (spec.Source{Streams: found.Reading.Streams()}).DefaultAudio() < 0
 
 	// Check separate video-only 1080p SDR prepared rendition when eligible.
-	if !isHDR && (silent && !hasSelected || (device.SeparateAudio() && hasSelected)) {
+	if !isHDR && silent && !hasSelected && selectedIndex < 0 {
+		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok && preparedVideoMatches(made, videoRend) {
+			if st, exists := preparedMap[videoRend.Hash()]; exists && st.ready {
+				return true, false
+			}
+			if slices.Contains(opts.Prepare, found.Location) {
+				pending = true
+			}
+		}
+	} else if !isHDR && device.SeparateAudio() && hasSelected {
 		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
-			asked := made
-			asked.Prepared = true
-			asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
-			asked.GPUVPPScale, asked.GPUToneMap = false, false
-			asked.AudioIndex, asked.AudioBitrate = -1, 0
-			asked.AudioCopy, asked.AudioEncode, asked.AudioEncodeChannels = "", "", 0
-			if asked.Hash() == videoRend.Hash() {
+			if _, soundOK := separatePreparedEligible(device, version, found, trackPicks{}, 0); soundOK && preparedVideoMatches(made, videoRend) {
 				if st, exists := preparedMap[videoRend.Hash()]; exists && st.ready {
 					return true, false
 				}
@@ -1287,20 +1417,20 @@ func readinessPreparedStatus(
 	default:
 		rendition, ok = transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
 	}
-	if ok {
-		asked := made
-		asked.Prepared = true
-		asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
-		asked.GPUVPPScale, asked.GPUToneMap = false, false
-		asked.AudioIndex, asked.AudioCopy = rendition.AudioIndex, rendition.AudioCopy
-		if asked.Hash() == rendition.Hash() {
-			if st, exists := preparedMap[rendition.Hash()]; exists && st.ready {
-				return true, false
-			}
-			if (isHDR && slices.Contains(opts.PrepareHDR, found.Location)) ||
-				(!isHDR && slices.Contains(opts.Prepare, found.Location)) {
-				pending = true
-			}
+	if ok && rendition.AudioIndex >= 0 {
+		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+			ok = false
+		} else if hasSelected && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
+			ok = false
+		}
+	}
+	if ok && preparedCombinedMatches(made, rendition) {
+		if st, exists := preparedMap[rendition.Hash()]; exists && st.ready {
+			return true, false
+		}
+		if (isHDR && slices.Contains(opts.PrepareHDR, found.Location)) ||
+			(!isHDR && slices.Contains(opts.Prepare, found.Location)) {
+			pending = true
 		}
 	}
 	return false, pending

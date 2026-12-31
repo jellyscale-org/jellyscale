@@ -51,6 +51,7 @@ func TestParseReadinessFlags(t *testing.T) {
 		"bad severity":      {"--config", "a.toml", "--severity", "fatal"},
 		"bad fail-on":       {"--config", "a.toml", "--fail-on", "info"},
 		"negative limit":    {"--config", "a.toml", "--limit", "-1"},
+		"unknown category":  {"--config", "a.toml", "--category", "does-not-exist"},
 		"trailing argument": {"--config", "a.toml", "extra"},
 	} {
 		if _, err := parseReadinessFlags(args); err == nil {
@@ -151,5 +152,28 @@ func TestWriteReadinessReportSanitizesAndTruncates(t *testing.T) {
 	if len(decoded.Findings) != 1 || decoded.OmittedFindings != 1 || decoded.Summary.Total != 2 {
 		t.Fatalf("unexpected JSON truncation: len=%d omitted=%d total=%d",
 			len(decoded.Findings), decoded.OmittedFindings, decoded.Summary.Total)
+	}
+
+	// Verify --limit preserves higher-severity cluster errors ahead of lower-severity library warnings.
+	ordered := report
+	ordered.Findings = []playback.ReadinessFinding{
+		{
+			Scope: playback.ReadinessScopeCluster, Category: playback.CatClusterTooSlowTonemap,
+			Severity: playback.ReadinessSeverityError, Title: "Cluster Error Title", Profiles: []string{"web-sdr"},
+			Summary: "cores are short",
+		},
+		{
+			Scope: playback.ReadinessScopeLibrary, Category: playback.CatNoKeyframeIndex,
+			Severity: playback.ReadinessSeverityWarn, Title: "Library Warn Title",
+			Summary: "no keyframe index",
+		},
+	}
+	var limitBuf bytes.Buffer
+	if err := writeReadinessReport(&limitBuf, ordered, "text", 1); err != nil {
+		t.Fatal(err)
+	}
+	limitText := limitBuf.String()
+	if !strings.Contains(limitText, "Cluster Error Title") || strings.Contains(limitText, "Library Warn Title") {
+		t.Fatalf("text --limit 1 dropped higher-severity cluster error:\n%s", limitText)
 	}
 }
