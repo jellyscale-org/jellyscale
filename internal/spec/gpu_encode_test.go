@@ -1,6 +1,9 @@
 package spec
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestGPUEncodeHashIsolation(t *testing.T) {
 	base := Spec{
@@ -260,5 +263,17 @@ func TestFrameRateScalingAndGPUDecodeUnits(t *testing.T) {
 	}
 	if got := gpu.GPUDecodeUnits(); got != 0 {
 		t.Fatalf("GPU-encoded job decode-only units = %d, want 0", got)
+	}
+
+	// Non-finite frame rates fall back to 1.0x without overflowing GPUEncodeUnits.
+	for _, badFPS := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -24} {
+		bad := gpu
+		bad.SourceFrameRate = badFPS
+		if got := bad.GPUEncodeUnits(); got != 2 {
+			t.Errorf("4K GPU units with SourceFrameRate=%v: got %d, want 2", badFPS, got)
+		}
+		if got := bad.GPUCost(DecodeHEVC10); got != 1.0 {
+			t.Errorf("4K GPU cost with SourceFrameRate=%v: got %v, want 1.0", badFPS, got)
+		}
 	}
 }

@@ -98,12 +98,51 @@ func TestFullPipelineGPUAdmissionAndCalibratedBudgetIntegration(t *testing.T) {
 		t.Fatalf("SelectGPUEncodeCandidates with saturated full nodes = %+v, want LP ranked first", choices)
 	}
 
-	// 3. Single-GPU applySlow cooldown steps Play away from the slow GPU worker.
+	// 3. Single-GPU applySlow cooldown steps Play away from the slow GPU worker,
+	// admits cleanly on a healthy second GPU worker, and prevents the cooled-down
+	// worker from claiming the queued job while the healthy worker claims it.
 	r.exec(t, "DELETE FROM transcode_jobs")
-	r.exec(t, "DELETE FROM transcode_nodes WHERE id IN ('gpu-lp', 'gpu-legacy')")
+	r.exec(t, "DELETE FROM transcode_nodes WHERE id = 'gpu-legacy'")
 	jobs.GPUSlowCooldown = 5 * time.Minute
 	r.exec(t, `INSERT INTO spec_generations (spec_hash, generation, slow_workers, slow_cause, slow_at)
 		VALUES ($1, 0, ARRAY['gpu-full'], 'machine', now())`, gpuSpec.Hash())
+	// With healthy gpu-lp present, Play admits on gpu-lp (skipping cooled-down gpu-full).
+	lpSpec := gpuSpec
+	lpSpec.EncodeEntrypoint = playback.EncodeEntrypointLP
+	if adm, err := jobs.LookAt(ctx, lpSpec, 0, "", ""); err != nil || adm.Reason != "" || len(adm.Workers) == 0 || adm.Workers[0] != "gpu-lp" {
+		t.Fatalf("multi-GPU LookAt with gpu-full cooled down = %+v, err=%v; want admitted on gpu-lp", adm, err)
+	}
+	// A healthy second full-entrypoint GPU worker admits gpuSpec even though gpu-full is cooled down.
+	r.addNode(t, "gpu-full-2", 4, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, memory_budget = $1, scratch_budget = $1,
+		gpu_decode_profiles = '{h264,hevc10}',
+		class_cores = '{"live-tonemap-4k": 4, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1, "gpu_enc_budget": 4}'::jsonb
+		WHERE id = 'gpu-full-2'`, 8*playback.GiB)
+	if adm, err := jobs.LookAt(ctx, gpuSpec, 0, "", ""); err != nil || adm.Reason != "" || len(adm.Workers) == 0 || adm.Workers[0] != "gpu-full-2" {
+		t.Fatalf("multi-GPU LookAt with gpu-full cooled down and gpu-full-2 healthy = %+v, err=%v; want gpu-full-2", adm, err)
+	}
+	// Cooled-down gpu-full skips claiming its own queued slow spec, while healthy gpu-full-2 claims it cleanly.
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, kind, cost, memory, scratch, created_at)
+		VALUES ($1, $2, 'gpu-viewer-cool', 0, 0, $3, 'queued', 'muxed', $4, $5, $6, now())`,
+		gpuSpec.Hash(), rawSpec, playback.OutputVersion, gpuSpec.Cost(), 2*playback.GiB, 100*playback.MiB)
+	coolWorker := &Worker{ID: "gpu-full", Pool: r.pool, GPU: &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Caps:     fullVBR,
+	}}
+	if _, ok, err := coolWorker.claim(ctx); err != nil || ok {
+		t.Fatalf("cooled-down gpu-full claimed its own slow spec: ok=%v err=%v", ok, err)
+	}
+	healthyWorker := &Worker{ID: "gpu-full-2", Pool: r.pool, GPU: &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Caps:     fullVBR,
+	}}
+	if claimed2, ok, err := healthyWorker.claim(ctx); err != nil || !ok || claimed2.Hash != gpuSpec.Hash() {
+		t.Fatalf("healthy gpu-full-2 failed to claim spec cooled down on gpu-full: (%+v, ok=%v, err=%v)", claimed2, ok, err)
+	}
+	r.exec(t, "DELETE FROM transcode_jobs")
+	r.exec(t, "DELETE FROM transcode_nodes WHERE id IN ('gpu-lp', 'gpu-full-2')")
 	if adm, err := jobs.LookAt(ctx, gpuSpec, 0, "", ""); err != nil || adm.Reason != playback.NoWorkerHoldsIt || !adm.SlowPair {
 		t.Fatalf("single-GPU slow cooldown LookAt = %+v, err=%v; want NoWorkerHoldsIt + SlowPair", adm, err)
 	}

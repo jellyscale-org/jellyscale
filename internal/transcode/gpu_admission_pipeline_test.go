@@ -2,12 +2,16 @@ package transcode
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 func TestHybridCPUDecodeVAAPIPricingAndRehearsalGuard(t *testing.T) {
@@ -295,4 +299,223 @@ func TestCalibratedGPUBudgetAndVDBOXSharing(t *testing.T) {
 	if adm := judge([]capNode{cpuOnly}, runningDec, decOnlyCPU); adm.Reason != "" {
 		t.Fatalf("decode-only CPU jobs with no GPU encode running were capped by VDBOX budget: %+v", adm)
 	}
+}
+
+func TestReviewRound1Regressions(t *testing.T) {
+	fullVBR := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSlice,
+		RateControl:  []RateControlMode{RateControlVBR},
+		VPPScale:     true,
+		VPPToneMap:   true,
+	}
+
+	t.Run("empty gpu_enc_budget below job units returns NoWorkerHoldsIt", func(t *testing.T) {
+		node := testGPUNode("tiny-gpu", 8, fullVBR, map[string]float64{gpuEncBudgetKey: 2})
+		fourK60 := mustCapOf(t, playback.Spec{
+			Item: "i", Source: "s", ETag: "e", AudioIndex: 1,
+			VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+			Width: 1920, Height: 1080, Level: 40,
+			SourceCodec: "hevc", SourceHeight: 2160, SourceFrameRate: 60,
+			ToneMap: playback.PQ, GPUDecode: DecodeHEVC10,
+			Encoder: playback.EncoderH264VAAPI, EncodeRC: playback.EncodeRCVBR,
+			GPUVPPScale: true, GPUToneMap: true,
+		})
+		if fourK60.GPUEncUnits != 4 {
+			t.Fatalf("4K60 GPUEncUnits = %d, want 4", fourK60.GPUEncUnits)
+		}
+		adm := judge([]capNode{node}, nil, fourK60)
+		if adm.Reason != playback.NoWorkerHoldsIt || !strings.Contains(adm.Text, "GPU session budget is too small") {
+			t.Fatalf("empty budget=2 for 4-unit 4K60 = %+v, want NoWorkerHoldsIt", adm)
+		}
+	})
+
+	t.Run("ledger.take charges full CPU cost and zero gpuDec when VDBOX saturated", func(t *testing.T) {
+		uhd3 := testGPUNode("uhd3", 8, fullVBR, map[string]float64{gpuEncBudgetKey: 3})
+		gpuEnc := mustCapOf(t, playback.Spec{
+			Item: "g", Source: "s", ETag: "e", AudioIndex: 1,
+			VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+			Width: 1920, Height: 1080, Level: 40,
+			SourceCodec: "hevc", SourceHeight: 2160, ToneMap: playback.PQ,
+			GPUDecode: DecodeHEVC10, Encoder: playback.EncoderH264VAAPI,
+			EncodeRC: playback.EncodeRCVBR, GPUVPPScale: true, GPUToneMap: true,
+		})
+		g1, g2 := gpuEnc, gpuEnc
+		g1.ID, g1.Worker = 1, "uhd3"
+		g2.ID, g2.Worker = 2, "uhd3"
+		cpuFallback := mustCapOf(t, playback.Spec{
+			Item: "c", Source: "s", ETag: "e", AudioIndex: 1,
+			VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+			Width: 1920, Height: 1080, Level: 40,
+			SourceCodec: "hevc", SourceHeight: 2160, ToneMap: playback.PQ,
+			GPUDecode: DecodeHEVC10,
+		})
+		cpuFallback.ID, cpuFallback.Worker = 3, "uhd3"
+		l := newLedger([]capNode{uhd3}, []capJob{g1, g2, cpuFallback}, everyJob)
+		// 1.0 + 1.0 (2x GPU encode) + 3.6 (CPU-decode fallback) = 5.6
+		if math.Abs(l.used["uhd3"]-5.6) > 1e-9 {
+			t.Fatalf("ledger used = %v, want 5.6 (1.0+1.0+3.6)", l.used["uhd3"])
+		}
+		if l.gpuDec["uhd3"] != 0 {
+			t.Fatalf("ledger gpuDec = %d, want 0 for VDBOX-saturated CPU fallback", l.gpuDec["uhd3"])
+		}
+	})
+
+	t.Run("retryGPUEncodeDecodeOnCPU switches live cost to hybrid before retry", func(t *testing.T) {
+		gpu := &GPUDecode{
+			Device:   "/dev/dri/renderD128",
+			Profiles: map[DecodeProfile]bool{DecodeHEVC10: true},
+			Caps:     fullVBR,
+		}
+		w := &Worker{GPU: gpu}
+		gpuSpec := playback.Spec{
+			Item: "i", Source: "s", ETag: "e", AudioIndex: 1,
+			VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+			Width: 1920, Height: 1080, Level: 40,
+			SourceCodec: "hevc", SourceHeight: 2160, ToneMap: playback.PQ,
+			GPUDecode: DecodeHEVC10, Encoder: playback.EncoderH264VAAPI,
+			EncodeRC: playback.EncodeRCVBR, GPUVPPScale: true, GPUToneMap: true,
+		}
+		job := claimed{ID: 99, Spec: gpuSpec}
+		w.track(job)
+		decode := gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC10}
+		log := slog.New(slog.NewTextHandler(io.Discard, nil))
+		var seenPure bool
+		var seenCost float64
+		err := w.retryGPUEncodeDecodeOnCPU(job, decode, errors.New("decode fault"), log, func() error {
+			w.liveMu.Lock()
+			seenPure = w.live[99].gpuPure
+			seenCost = w.live[99].cost
+			w.liveMu.Unlock()
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("retryGPUEncodeDecodeOnCPU returned %v", err)
+		}
+		if seenPure || seenCost != 3.5 {
+			t.Fatalf("during retry: gpuPure=%v cost=%v, want false and 3.5", seenPure, seenCost)
+		}
+		est := newCapacityEstimator(4.0, sourceAssumed, 10*time.Second, time.Now())
+		if void := est.Observe(learnSample{
+			At: time.Now(), Allotment: 4, Quota: true, Demand: 4,
+			Jobs: []learnJob{
+				{Price: 1.4, Speed: 1.2, Age: 30 * time.Second, Class: "live-sdr-hd"},
+				{Price: seenCost, Speed: 1.0, Age: 30 * time.Second, Provisional: true, GPUPure: seenPure},
+			},
+		}); void != voidProvisional {
+			t.Fatalf("during hybrid retry, CPU learning void = %q, want %q", void, voidProvisional)
+		}
+	})
+
+	t.Run("worker.cores ceiling still runs startup and idle GPU rehearsal", func(t *testing.T) {
+		var calls int
+		w := &Worker{
+			ID:       "ceiling-gpu",
+			Cores:    4,
+			Segments: store.NewPosix(t.TempDir()),
+			Kernel:   &fakeKernel{cpus: 8},
+			GPU: &GPUDecode{
+				Device:   "/dev/dri/renderD128",
+				Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+				Caps:     fullVBR,
+				Rehearse: func(context.Context, string, GPUCapabilities) (float64, error) {
+					calls++
+					if calls == 1 {
+						return 0, context.DeadlineExceeded
+					}
+					return 5.0, nil
+				},
+			},
+		}
+		w.initCapacity()
+		if calls != 1 || w.GPU.hasCalibratedBudget() {
+			t.Fatalf("after failed startup rehearsal on sourceCeiling worker: calls=%d calibrated=%v, want 1 and false", calls, w.GPU.hasCalibratedBudget())
+		}
+		// Idle disturbed rehearsal must be discarded.
+		now := time.Now().Add(reprobeConfirm + time.Second)
+		w.endedAt = now.Add(-reprobeIdle - time.Second)
+		changed := w.rehearseGPUIdle(context.Background(), now, func(time.Duration) bool { return false })
+		if !changed || !w.GPU.hasCalibratedBudget() {
+			t.Fatalf("idle GPU rehearsal on sourceCeiling worker failed: changed=%v calibrated=%v", changed, w.GPU.hasCalibratedBudget())
+		}
+		if _, budget := w.GPU.rehearsedBudget(); budget != 4 {
+			t.Fatalf("calibrated budget = %d, want 4", budget)
+		}
+	})
+
+	t.Run("disturbed idle GPU rehearsal is discarded", func(t *testing.T) {
+		w := &Worker{
+			ID:       "disturbed-gpu",
+			Cores:    4,
+			Segments: store.NewPosix(t.TempDir()),
+			Kernel:   &fakeKernel{cpus: 8},
+			GPU: &GPUDecode{
+				Device:   "/dev/dri/renderD128",
+				Profiles: map[DecodeProfile]bool{DecodeH264: true},
+				Caps:     fullVBR,
+			},
+		}
+		now := time.Now()
+		w.endedAt = now.Add(-reprobeIdle - time.Second)
+		w.GPU.Rehearse = func(context.Context, string, GPUCapabilities) (float64, error) {
+			w.liveMu.Lock()
+			w.live = map[int64]liveJob{1: {}}
+			w.liveMu.Unlock()
+			return 10.0, nil
+		}
+		changed := w.rehearseGPUIdle(context.Background(), now, func(time.Duration) bool { return false })
+		if changed || w.GPU.hasCalibratedBudget() {
+			t.Fatalf("disturbed idle GPU rehearsal was committed: changed=%v calibrated=%v", changed, w.GPU.hasCalibratedBudget())
+		}
+	})
+
+	t.Run("multi-GPU cooldown picks healthy idle second GPU worker", func(t *testing.T) {
+		gpu1 := testGPUNode("gpu1", 8, fullVBR, map[string]float64{gpuEncBudgetKey: 4})
+		gpu2 := testGPUNode("gpu2", 4, fullVBR, map[string]float64{gpuEncBudgetKey: 4})
+		job := mustCapOf(t, playback.Spec{
+			Item: "i", Source: "s", ETag: "e", AudioIndex: 1,
+			VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+			Width: 1920, Height: 1080, Level: 40,
+			SourceCodec: "hevc", SourceHeight: 2160, ToneMap: playback.PQ,
+			GPUDecode: DecodeHEVC10, Encoder: playback.EncoderH264VAAPI,
+			EncodeRC: playback.EncodeRCVBR, GPUVPPScale: true, GPUToneMap: true,
+		})
+		job.SlowWorkers = []string{"gpu1"}
+		if adm := judge([]capNode{gpu1, gpu2}, nil, job); adm.Reason != "" || adm.Workers[0] != "gpu2" {
+			t.Fatalf("multi-GPU with gpu1 cooled down = %+v, want admitted on gpu2", adm)
+		}
+		if adm := judge([]capNode{gpu1}, nil, job); adm.Reason != playback.NoWorkerHoldsIt || !adm.SlowPair {
+			t.Fatalf("single-GPU with gpu1 cooled down = %+v, want NoWorkerHoldsIt + SlowPair", adm)
+		}
+	})
+
+	t.Run("gpuEncodeBudget clamps malformed huge float without overflow", func(t *testing.T) {
+		huge := testGPUNode("huge", 4, fullVBR, map[string]float64{gpuEncBudgetKey: 1e30})
+		if got := huge.gpuEncodeBudget(); got != maxGPUEncodeBudget {
+			t.Fatalf("gpuEncodeBudget(1e30) = %d, want %d", got, maxGPUEncodeBudget)
+		}
+		negInf := testGPUNode("neginf", 4, fullVBR, map[string]float64{gpuEncBudgetKey: math.Inf(-1)})
+		if got := negInf.gpuEncodeBudget(); got != gpuEncodeBudgetDefault {
+			t.Fatalf("gpuEncodeBudget(-Inf) = %d, want %d", got, gpuEncodeBudgetDefault)
+		}
+		nanNode := testGPUNode("nan", 4, fullVBR, map[string]float64{gpuEncBudgetKey: math.NaN()})
+		if got := nanNode.gpuEncodeBudget(); got != gpuEncodeBudgetDefault {
+			t.Fatalf("gpuEncodeBudget(NaN) = %d, want %d", got, gpuEncodeBudgetDefault)
+		}
+	})
+
+	t.Run("SelectGPUEncodeCandidates respects SourceCodec for AV1 hybrid pricing", func(t *testing.T) {
+		node := testGPUNode("av1-gpu", 4.0, fullVBR, map[string]float64{gpuEncBudgetKey: 4})
+		lpVBR := fullVBR
+		lpVBR.Entrypoint = EntrypointEncSliceLP
+		bigLP := testGPUNode("av1-lp", 5.0, lpVBR, map[string]float64{gpuEncBudgetKey: 4})
+		// AV1 4K HDR hybrid costs 4.5 (fits bigLP=5.0, does NOT fit av1-gpu=4.0).
+		// If SourceCodec were hardcoded to "hevc" (3.5), av1-gpu would falsely outrank bigLP.
+		choices := selectGPUEncodeCandidatesFromState([]capNode{node, bigLP}, nil, GPUEncodeRequest{
+			ToneMap: true, Capped: true, SourceCodec: "av1", Decode: "", Height: 2160, FrameRate: 24,
+		})
+		if len(choices) != 2 || choices[0].Entrypoint != playback.EncodeEntrypointLP {
+			t.Fatalf("AV1 4K HDR ranking = %+v, want [lp (5.0 cores), full (4.0 cores)]", choices)
+		}
+	})
 }

@@ -736,14 +736,34 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			return "", "", cause{}, nil, false, err
 		}
 	}
+	isTempRefusal := func(a transcode.Admission) bool {
+		if a.Joining || a.UnconfirmedRehearsal {
+			return true
+		}
+		switch a.Reason {
+		case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch:
+			return true
+		}
+		return false
+	}
 	if admission.Reason != "" && len(candidate.gpuFallbacks) > 0 {
 		for _, alt := range candidate.gpuFallbacks {
 			altAdm, altErr := service.admission(ctx, join, askWithFallback(alt))
-			if altErr == nil && altAdm.Reason == "" {
+			if errors.Is(altErr, errPreparedVideoLost) {
+				return "", WaitAgain, cause{}, nil, false, WaitAgain
+			}
+			if altErr != nil {
+				return "", "", cause{}, nil, false, altErr
+			}
+			if altAdm.Reason == "" {
 				slog.Info("primary GPU H.264 encode unavailable; using alternate GPU candidate", "spec", candidate.made.Hash(), "reason", admission.Reason, "alt_spec", alt.made.Hash())
 				candidate = alt
 				admission = altAdm
 				break
+			}
+			if isTempRefusal(altAdm) && !isTempRefusal(admission) {
+				candidate = alt
+				admission = altAdm
 			}
 		}
 	}

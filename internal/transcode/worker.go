@@ -727,7 +727,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if q.Worker != "" {
 			continue
 		}
-		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) {
+		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) {
 			ineligible = append(ineligible, q.ID)
 		}
 	}
@@ -941,6 +941,9 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 }
 
 func (w *Worker) claimDecision(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) (take, shared bool) {
+	if queued.cooledDown(w.ID) {
+		return false, false
+	}
 	if queued.Prepare {
 		if !mine.fits(w.ID, queued) {
 			return false, false
@@ -2151,21 +2154,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				// blamed and the next Play starts a fresh CPU rendition.
 				switch stage := classifyGPUEncodeFault(err, decode.on()); stage {
 				case "decode":
-					log.Warn("GPU decode failed on GPU-encoded job; retrying with CPU decode and the same GPU encoder", "profile", decode.profile, "device", decode.device, "error", err)
-					retryErr := run(job.Start, gpuDecode{})
-					if retryErr == nil {
-						w.disableGPUProfile(decode, log)
-					}
-					err = retryErr
-					if err != nil {
-						switch encStage := classifyGPUEncodeFault(err, false); encStage {
-						case "no_mastering_display":
-							err = errors.New("tonemap_vaapi requires mastering display metadata missing from this source")
-						case "tonemap", "scale", "encode":
-							w.disableGPUEncodeStage(encStage, log)
-							err = &workerFault{err: err}
-						}
-					}
+					err = w.retryGPUEncodeDecodeOnCPU(job, decode, err, log, func() error {
+						return run(job.Start, gpuDecode{})
+					})
 				case "no_mastering_display":
 					// Do not disable the healthy GPU or poison copy_failures:
 					// fail only this GPU spec hash so Play and escalation fall

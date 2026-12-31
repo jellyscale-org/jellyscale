@@ -83,6 +83,9 @@ type capacityLearning struct {
 	voidCount  int
 	voidAt     time.Time
 
+	// gpuRehearsedAt is when the worker last ran an idle GPU pipeline rehearsal
+	// retry (when uncalibrated). The sampler's alone.
+	gpuRehearsedAt time.Time
 	// since is, by job, the ffmpeg process the sampler saw last and its CPU and film when first seen. The sampler's alone.
 	since map[int64]usage
 }
@@ -95,14 +98,14 @@ type usage struct {
 
 // initCapacity sets the start figure, once, as the worker's ID is set.
 func (w *Worker) initCapacity() {
+	initCtx := w.InitContext
+	if initCtx == nil {
+		initCtx = context.Background()
+	}
 	// A worker that transcodes and counts its CPUs probes them once, before its row is written, so that admission never
 	// counts it at the reference speed it may not have.
 	if _, source := w.start(); (source == sourceAssumed || source == sourceDeclared) && w.Segments != nil {
 		w.capacity.probes, w.capacity.probedAt = true, time.Now()
-		initCtx := w.InitContext
-		if initCtx == nil {
-			initCtx = context.Background()
-		}
 		ctx, cancel := context.WithTimeout(initCtx, probeTimeout)
 		w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr = w.kernel().Probe(ctx)
 		cancel()
@@ -119,11 +122,14 @@ func (w *Worker) initCapacity() {
 		w.capacity.probeConfirmed = w.capacity.probeErr == nil && w.capacity.speed >= 1
 		if initCtx.Err() == nil {
 			w.rehearse(initCtx)
-			if w.GPU != nil {
-				w.GPU.rehearsePipeline(initCtx, w.Log)
-			}
 		}
 		w.capacity.rehearsalConfirmed = !w.rehearsalRestricts()
+	}
+	// GPU pipeline rehearsal runs independently of CPU probing so workers with
+	// explicit worker.cores (sourceCeiling) still calibrate gpu_enc_budget.
+	if w.GPU != nil && w.Segments != nil && initCtx.Err() == nil {
+		w.capacity.gpuRehearsedAt = time.Now()
+		w.GPU.rehearsePipeline(initCtx, w.Log)
 	}
 	start, source := w.start()
 	newEstimator := func() *capacityEstimator {
@@ -434,9 +440,47 @@ func (c *capacityLearning) recordProbeReading(score float64, how string) probeRe
 // early pass runs solely to confirm a restricting start-up rehearsal (probeConfirmed is already true), a slower CPU
 // probe is neither adopted nor recorded in the rolling window so transient contention cannot halve the worker's cores
 // or taint later hourly probes. extracting says whether the process ran an extraction within a window (mediatool.Extracting).
+// rehearseGPUIdle retries an uncalibrated GPU pipeline rehearsal while the
+// worker is idle (independent of CPU probing so sourceCeiling workers calibrate
+// too) and ignores readings disturbed by concurrent jobs or extractions.
+func (w *Worker) rehearseGPUIdle(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) bool {
+	if w.GPU == nil || w.Segments == nil || w.GPU.hasCalibratedBudget() {
+		return false
+	}
+	interval := orDefault(w.ReprobeConfirmEvery, reprobeConfirm)
+	if !w.capacity.gpuRehearsedAt.IsZero() && now.Sub(w.capacity.gpuRehearsedAt) < interval {
+		return false
+	}
+	w.liveMu.Lock()
+	idle := len(w.live) == 0 && now.Sub(w.endedAt) >= reprobeIdle
+	w.liveMu.Unlock()
+	if !idle || extracting(speedWindow*time.Second) {
+		return false
+	}
+	w.capacity.gpuRehearsedAt = now
+	speed, budget, err := w.GPU.rehearsePipelineSample(ctx, w.Log)
+	if err != nil || budget <= 0 {
+		return false
+	}
+	w.liveMu.Lock()
+	disturbed := len(w.live) > 0 || w.endedAt.After(now) || extracting(time.Since(now))
+	w.liveMu.Unlock()
+	if disturbed {
+		if w.Log != nil {
+			w.Log.Info("GPU pipeline rehearsal ignored", "speed", speed, "reason", "a job ran beside it")
+		}
+		return false
+	}
+	return w.GPU.commitRehearsal(speed, budget, w.Log)
+}
+
 func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) {
+	gpuChanged := w.rehearseGPUIdle(ctx, now, extracting)
 	interval := w.reprobeInterval()
 	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < interval {
+		if gpuChanged {
+			w.publishCapacityWith(ctx, now, false)
+		}
 		return
 	}
 	early := w.capacity.probeConfirmed && interval < orDefault(w.ReprobeEvery, reprobeEvery)
@@ -444,6 +488,9 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	idle := len(w.live) == 0 && now.Sub(w.endedAt) >= reprobeIdle
 	w.liveMu.Unlock()
 	if !idle || extracting(speedWindow*time.Second) {
+		if gpuChanged {
+			w.publishCapacityWith(ctx, now, false)
+		}
 		return
 	}
 	w.capacity.probedAt = now
@@ -468,10 +515,7 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 		w.Log.Info("transcode capacity probe ignored", "probe", score, "kept", w.capacity.probed, "reason", "a job ran beside it")
 		return
 	}
-	rehearsalChanged := w.confirmRehearsal(ctx, now, extracting)
-	if w.GPU != nil && !w.GPU.hasCalibratedBudget() && w.GPU.rehearsePipeline(ctx, w.Log) {
-		rehearsalChanged = true
-	}
+	rehearsalChanged := w.confirmRehearsal(ctx, now, extracting) || gpuChanged
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept, keptHow := w.capacity.probed, w.capacity.probeHow
 	evidence := w.capacity.estimator.settled

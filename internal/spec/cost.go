@@ -115,9 +115,9 @@ const (
 
 // frameRateFactor scales compute costs proportionally when a source exceeds
 // 30 fps (for example 50 fps -> 1.67x, 60 fps -> 2.0x). Standard rates up to
-// 30 fps (plus small rounding slack) stay at 1.0.
+// 30 fps (plus small rounding slack), NaN, and non-finite values stay at 1.0.
 func (s Spec) frameRateFactor() float64 {
-	if s.SourceFrameRate <= baseFrameRate+frameRateSlack {
+	if !(s.SourceFrameRate > baseFrameRate+frameRateSlack) || math.IsInf(s.SourceFrameRate, 0) {
 		return 1.0
 	}
 	return s.SourceFrameRate / baseFrameRate

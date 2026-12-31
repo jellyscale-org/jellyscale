@@ -120,7 +120,7 @@ func rehearseGPU(parent context.Context, device string, caps GPUCapabilities, ti
 	case parent.Err() != nil:
 		return 0, fmt.Errorf("the GPU pipeline rehearsal was cut off: %w", parent.Err())
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return (film / timeout.Seconds()) * factor, nil
+		return 0, fmt.Errorf("the GPU pipeline rehearsal timed out after %s", timeout)
 	case err != nil:
 		return 0, fmt.Errorf("the GPU pipeline rehearsal's ffmpeg failed: %w", err)
 	}
@@ -153,16 +153,16 @@ func (g *GPUDecode) rehearsedBudget() (speed float64, budget int) {
 	return g.rehearsed4KSpeed, g.encodeBudget
 }
 
-// rehearsePipeline runs the bounded GPU pipeline rehearsal and records the
-// measured 4K-equivalent speed and derived session budget. It is fail-safe:
-// errors leave gpu_enc_budget unset so callers use gpuEncodeBudgetDefault.
-func (g *GPUDecode) rehearsePipeline(ctx context.Context, log *slog.Logger) bool {
+// rehearsePipelineSample runs the bounded GPU pipeline rehearsal and returns
+// the measured 4K-equivalent speed and derived budget without committing them,
+// so idle reprobes can discard readings disturbed by concurrent work.
+func (g *GPUDecode) rehearsePipelineSample(ctx context.Context, log *slog.Logger) (speed float64, budget int, err error) {
 	if g == nil || g.Device == "" {
-		return false
+		return 0, 0, nil
 	}
 	caps := g.encodeCapabilities()
 	if caps.EncodeFamily != encodeFamilyH264VAAPI || caps.Entrypoint == EntrypointNone {
-		return false
+		return 0, 0, nil
 	}
 	fn := g.Rehearse
 	if fn == nil {
@@ -170,17 +170,22 @@ func (g *GPUDecode) rehearsePipeline(ctx context.Context, log *slog.Logger) bool
 			return rehearseGPU(ctx, device, caps, gpuRehearsalTimeout)
 		}
 	}
-	speed, err := fn(ctx, g.Device, caps)
+	speed, err = fn(ctx, g.Device, caps)
 	if err != nil {
 		if log != nil {
 			log.Warn("GPU pipeline rehearsal failed; using conservative default encode budget", "device", g.Device, "default_budget", gpuEncodeBudgetDefault, "error", err)
 		}
+		return 0, 0, err
+	}
+	budget = gpuBudgetFromSpeed(speed)
+	return speed, budget, nil
+}
+
+func (g *GPUDecode) commitRehearsal(speed float64, budget int, log *slog.Logger) bool {
+	if g == nil || budget <= 0 {
 		return false
 	}
-	budget := gpuBudgetFromSpeed(speed)
-	if budget <= 0 {
-		return false
-	}
+	caps := g.encodeCapabilities()
 	g.mu.Lock()
 	changed := speed > g.rehearsed4KSpeed || budget > g.encodeBudget
 	if speed > g.rehearsed4KSpeed {
@@ -197,4 +202,16 @@ func (g *GPUDecode) rehearsePipeline(ctx context.Context, log *slog.Logger) bool
 			"gpu_4k_speed", keptSpeed, "gpu_enc_budget", keptBudget)
 	}
 	return changed
+}
+
+// rehearsePipeline runs the bounded GPU pipeline rehearsal and records the
+// measured 4K-equivalent speed and derived session budget. It is fail-safe:
+// errors and timeouts leave gpu_enc_budget unset so callers use
+// gpuEncodeBudgetDefault and idle reprobes can retry later.
+func (g *GPUDecode) rehearsePipeline(ctx context.Context, log *slog.Logger) bool {
+	speed, budget, err := g.rehearsePipelineSample(ctx, log)
+	if err != nil || budget <= 0 {
+		return false
+	}
+	return g.commitRehearsal(speed, budget, log)
 }

@@ -430,12 +430,13 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	var gpuChoice transcode.GPUEncodeChoice
 	if !prepared && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG && service.Making != nil {
 		gpuChoices, err = service.Making.SelectGPUEncodeCandidates(ctx, transcode.GPUEncodeRequest{
-			Version:   spec.OutputVersion,
-			ToneMap:   made.ToneMap != "",
-			Capped:    capped,
-			Decode:    made.GPUDecode,
-			Height:    max(made.SourceHeight, made.Height),
-			FrameRate: spec.FrameRateOf(picture.Stream()),
+			Version:     spec.OutputVersion,
+			ToneMap:     made.ToneMap != "",
+			Capped:      capped,
+			Decode:      made.GPUDecode,
+			SourceCodec: made.SourceCodec,
+			Height:      max(made.SourceHeight, made.Height),
+			FrameRate:   spec.FrameRateOf(picture.Stream()),
 		})
 		if err != nil {
 			return nil, err

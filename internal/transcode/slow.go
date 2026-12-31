@@ -350,7 +350,16 @@ func (j *Jobs) applySlow(ctx context.Context, q interface {
 		}
 		return admission
 	case "machine":
-		if admission.Reason != "" || len(record.workers) == 0 {
+		if len(record.workers) == 0 {
+			return admission
+		}
+		// When a single-GPU job was cooled down on every eligible GPU worker
+		// (so bestFit returned none), report NoWorkerHoldsIt + SlowPair rather
+		// than busy unless a non-cooled-down GPU worker was merely busy.
+		if isGPU && record.machineActive && admission.Reason == playback.NoWorkerWithFreeCores {
+			return admission
+		}
+		if admission.Reason != "" {
 			return admission
 		}
 		if admission.How != AdmittedShared && !(isGPU && admission.How == AdmittedOnOneWorker && record.machineActive) {

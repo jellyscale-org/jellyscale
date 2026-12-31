@@ -617,6 +617,11 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		if len(extra) > 0 {
 			jobs = append(jobs, extra...)
 		}
+		if job.HWEncode != "" {
+			if rec, recErr := readSlow(ctx, tx, hash, j.storeFailing(), j.gpuSlowCooldown()); recErr == nil && rec.cause == "machine" && rec.machineActive && len(rec.workers) > 0 {
+				job.SlowWorkers = rec.workers
+			}
+		}
 		judged, usedBasis = judgeReplacementAt(nodes, jobs, job, basis, rehearseRestart)
 		judged = j.applySlow(ctx, tx, hash, judged, job.HWEncode != "")
 	}
