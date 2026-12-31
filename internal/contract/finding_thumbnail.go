@@ -815,6 +815,9 @@ func newThumbnailFlights() *thumbnailFlights {
 }
 
 func (f *thumbnailFlights) do(ctx context.Context, key string, fn func(context.Context) (thumbnailEntry, error)) (thumbnailEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return thumbnailEntry{}, err
+	}
 	f.mu.Lock()
 	flight, joined := f.pending[key]
 	if !joined {

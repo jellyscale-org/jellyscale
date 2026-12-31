@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,6 +398,26 @@ func TestThumbnailCacheLRUAndBounds(t *testing.T) {
 	}
 }
 
+func waitForFlightWaiters(t *testing.T, flights *thumbnailFlights, key string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		flights.mu.Lock()
+		got := 0
+		if f, ok := flights.pending[key]; ok {
+			got = f.waiters
+		}
+		flights.mu.Unlock()
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d waiters on %q (last saw %d)", want, key, got)
+		}
+		runtime.Gosched()
+	}
+}
+
 func TestThumbnailFlightsCoalesceAndCancel(t *testing.T) {
 	flights := newThumbnailFlights()
 	started := make(chan struct{})
@@ -421,14 +442,31 @@ func TestThumbnailFlightsCoalesceAndCancel(t *testing.T) {
 		})
 	}
 	<-started
+	waitForFlightWaiters(t, flights, "same", 5)
 
-	// A waiter that cancels leaves immediately without aborting the flight.
-	waitCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := flights.do(waitCtx, "same", func(context.Context) (thumbnailEntry, error) {
-		t.Error("cancelled waiter started a second flight")
+	// An already-cancelled caller returns immediately without disturbing the flight.
+	preCanceled, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	if _, err := flights.do(preCanceled, "same", func(context.Context) (thumbnailEntry, error) {
+		t.Error("already-cancelled caller started a second flight")
 		return thumbnailEntry{}, nil
 	}); !errors.Is(err, context.Canceled) {
+		t.Errorf("already-cancelled caller got %v, want context.Canceled", err)
+	}
+
+	// A live waiter that cancels leaves immediately without aborting the flight.
+	waitCtx, cancel := context.WithCancel(context.Background())
+	waitDone := make(chan error, 1)
+	go func() {
+		_, err := flights.do(waitCtx, "same", func(context.Context) (thumbnailEntry, error) {
+			t.Error("cancelled waiter started a second flight")
+			return thumbnailEntry{}, nil
+		})
+		waitDone <- err
+	}()
+	waitForFlightWaiters(t, flights, "same", 6)
+	cancel()
+	if err := <-waitDone; !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled waiter got %v, want context.Canceled", err)
 	}
 
@@ -457,6 +495,7 @@ func TestThumbnailFlightsPanicRecovery(t *testing.T) {
 		})
 	}
 	<-started
+	waitForFlightWaiters(t, flights, "panic-key", 3)
 	close(proceed)
 	wg.Wait()
 	close(errs)
