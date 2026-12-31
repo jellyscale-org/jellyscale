@@ -17,7 +17,11 @@ import (
 // on a worker that was working and whose input answered, refuse the film at
 // that revision. The count is its own, keyed by the revision of the file and
 // the segment's start, and is apart from a copy's failures.
-const stallAttempts = 3
+const (
+	stallAttempts = 3
+	// StallAttempts is how many counted stalls at one place refuse a film revision.
+	StallAttempts = stallAttempts
+)
 
 // madeEvidence remembers where each spec's stream has been made on this worker,
 // for telling a stall of the film's from the machine's: a film that made one

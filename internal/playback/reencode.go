@@ -681,6 +681,42 @@ func (service *Service) checkPreparedWhole(ctx context.Context, hash string) (bo
 // it prefers the shared separate video-only rendition (reusing it across audio tracks and codecs without forcing stereo
 // AAC), falling back to an existing whole combined rendition so legacy combined files keep playing and expire naturally.
 // For combined-only clients (and 4k-hdr), it checks the combined prepared rendition directly.
+// preparedVideoMatches reports whether made matches the CPU-encoded separate
+// video-only prepared rendition spec.
+func preparedVideoMatches(made, videoRend spec.Spec) bool {
+	asked := made
+	asked.Prepared = true
+	// Prepared renditions remain CPU-encoded so live GPU encoder selection
+	// always reuses the single prepared copy instead of duplicating across
+	// encoder families.
+	asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
+	asked.GPUVPPScale, asked.GPUToneMap = false, false
+	asked.AudioIndex = -1
+	asked.AudioBitrate = 0
+	asked.AudioCopy = ""
+	asked.AudioEncode = ""
+	asked.AudioEncodeChannels = 0
+	return asked.Hash() == videoRend.Hash()
+}
+
+// preparedCombinedMatches reports whether made matches the CPU-encoded combined
+// prepared rendition spec once rendition's audio fields are applied.
+func preparedCombinedMatches(made, rendition spec.Spec) bool {
+	asked := made
+	asked.Prepared = true
+	// Prepared renditions remain CPU-encoded so live GPU encoder selection
+	// always reuses the single prepared copy instead of duplicating across
+	// encoder families.
+	asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
+	asked.GPUVPPScale, asked.GPUToneMap = false, false
+	asked.AudioIndex = rendition.AudioIndex
+	asked.AudioCopy = rendition.AudioCopy
+	asked.AudioBitrate = rendition.AudioBitrate
+	asked.AudioEncode = rendition.AudioEncode
+	asked.AudioEncodeChannels = rendition.AudioEncodeChannels
+	return asked.Hash() == rendition.Hash()
+}
+
 func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, maxBitrate int64) (preparedOption, error) {
 	var option preparedOption
 	isHDR := made.HDRReencode()
@@ -696,19 +732,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if !isHDR && silent && !hasSelected && selectedIndex < 0 {
 		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
 			capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate)
-			asked := *made
-			asked.Prepared = true
-			// Prepared renditions remain CPU-encoded so live GPU encoder selection
-			// always reuses the single prepared copy instead of duplicating across
-			// encoder families.
-			asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
-			asked.GPUVPPScale, asked.GPUToneMap = false, false
-			asked.AudioIndex = -1
-			asked.AudioBitrate = 0
-			asked.AudioCopy = ""
-			asked.AudioEncode = ""
-			asked.AudioEncodeChannels = 0
-			if capOK && asked.Hash() == videoRend.Hash() {
+			if capOK && preparedVideoMatches(*made, videoRend) {
 				sepVideo = videoRend
 				sepEligible = true
 				option.preparedHash = videoRend.Hash()
@@ -728,19 +752,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
 			if soundBitrate, soundOK := separatePreparedEligible(device, version, found, picks, maxBitrate); soundOK {
 				capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate+soundBitrate)
-				asked := *made
-				asked.Prepared = true
-				// Prepared renditions remain CPU-encoded so live GPU encoder selection
-				// always reuses the single prepared copy instead of duplicating across
-				// encoder families.
-				asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
-				asked.GPUVPPScale, asked.GPUToneMap = false, false
-				asked.AudioIndex = -1
-				asked.AudioBitrate = 0
-				asked.AudioCopy = ""
-				asked.AudioEncode = ""
-				asked.AudioEncodeChannels = 0
-				if capOK && asked.Hash() == videoRend.Hash() {
+				if capOK && preparedVideoMatches(*made, videoRend) {
 					sepVideo = videoRend
 					sepEligible = true
 					option.preparedHash = videoRend.Hash()
@@ -788,22 +800,8 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 			ok = false
 		}
 	}
-	if ok {
-		asked := *made
-		asked.Prepared = true
-		// Prepared renditions remain CPU-encoded so live GPU encoder selection
-		// always reuses the single prepared copy instead of duplicating across
-		// encoder families.
-		asked.Encoder, asked.EncodeEntrypoint, asked.EncodeRC = "", "", ""
-		asked.GPUVPPScale, asked.GPUToneMap = false, false
-		asked.AudioIndex = rendition.AudioIndex
-		asked.AudioCopy = rendition.AudioCopy
-		asked.AudioBitrate = rendition.AudioBitrate
-		asked.AudioEncode = rendition.AudioEncode
-		asked.AudioEncodeChannels = rendition.AudioEncodeChannels
-		if asked.Hash() != rendition.Hash() {
-			ok = false
-		}
+	if ok && !preparedCombinedMatches(*made, rendition) {
+		ok = false
 	}
 	if ok {
 		if !sepEligible {

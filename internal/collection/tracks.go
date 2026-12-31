@@ -122,6 +122,17 @@ func readVersion(id, trackList string, length *int64, tracks, chapters []byte) V
 	return readVersionWithOriginal(id, trackList, length, tracks, chapters, "")
 }
 
+// VersionFromReading builds a Version from an already-decoded media.Reading,
+// matching Versions without re-decoding tracks JSON.
+func VersionFromReading(id, trackList string, length *int64, reading media.Reading, providerLanguage string) Version {
+	version := Version{ID: id, State: "read", LengthMs: length}
+	if reading.Picture != nil {
+		version.Picture = pictureOf(*reading.Picture)
+	}
+	version.Tracks = tracksOf(trackList, reading.Tracks, providerLanguage)
+	return version
+}
+
 func readVersionWithOriginal(id, trackList string, length *int64, tracks, chapters []byte, providerLanguage string) Version {
 	reading, found, err := decodeFacts(tracks, chapters)
 	if err != nil {
