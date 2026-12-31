@@ -172,6 +172,14 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 	}
 }
 
+func TestSaturationSaysHowManyMovesItSaw(t *testing.T) {
+	run := cleanSaturationRun()
+	run.stats.Streams[0].Moves, run.stats.Streams[1].Moves = 2, 1
+	if got := run.judge(); got.Status != "fail" || !strings.Contains(got.Detail, "stream moves: 3") {
+		t.Errorf("three moves read %s: %s", got.Status, got.Detail)
+	}
+}
+
 func TestSaturationFailsOnSpeculativeWork(t *testing.T) {
 	cases := map[string]logRecord{
 		"a job no Play queued":           rec("worker-1", msgJobStarted, 50, "job", "9", "worker", "w1", "copy", "false", "helper", "false"),
