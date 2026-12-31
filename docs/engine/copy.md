@@ -14,7 +14,7 @@ All of these must hold:
 - No subtitle is to be drawn into the picture.
 - The file has a keyframe index, and no gap between keyframes, or from the last keyframe to the end, is longer than 12 s.
 
-Not copied: an H.264 film in HDR, which is re-encoded. Dolby Vision with no base layer of its own (profile 5, and AV1 profile 10 with compatibility 0) is neither copied nor re-encoded ([picture.md](picture.md#tone-mapping)): a device that lists its profile and plays the file's container is sent the file as it is, and Play refuses every other.
+Not copied: an H.264 film in HDR, which is re-encoded. Dolby Vision with no base layer of its own (profile 5, and AV1 profile 10 with compatibility 0) is neither copied nor re-encoded ([picture.md](picture.md#tone-mapping)): a device that lists its profile and plays the file's container is sent the file as it is, and Play refuses every other. No Dolby Vision picture with compatibility 0 (including profile 8.0 or any pre-upgrade stored plan carrying a fallback) ever receives a mid-play re-encode fallback; if its keyframe index proves wrong the playback ends cleanly (`conversion-stopped`), and workers refuse any non-copy video job for such a source without running ffmpeg.
 
 A copy is never capped by the spec: with no cap it carries the file's whole bitrate and size, 4K included. A viewer's data cap is held another way ([A copy under a data cap](#a-copy-under-a-data-cap)). A playback's copy is decided at Play (`internal/playback`, from the device's statement and the stored reading) and its spec, hash and output version are stored with the playback; a request names only a stream and a segment, and a name or number the plan doesn't hold is refused.
 

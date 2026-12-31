@@ -180,3 +180,104 @@ func TestCopyOfDolbyVisionProfile10NeedsABaseLayerOfItsOwn(t *testing.T) {
 		})
 	}
 }
+
+func TestNoBaseLayerDolbyVisionGuardsToneMapAndCopyServe(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stream       Stream
+		wantNoBase   bool
+		wantToneMap  string
+		wantCopySpec bool
+	}{
+		{
+			name: "dv profile 5 hevc pq",
+			stream: media.Picture{
+				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
+		},
+		{
+			name: "dv profile 5 h264 pq rejected by canServeCopy",
+			stream: media.Picture{
+				Codec: "h264", Profile: "High 10", Level: 51, Width: 1920, Height: 1080, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
+		},
+		{
+			name: "dv profile 10.0 av1 pq",
+			stream: media.Picture{
+				Codec: "av1", Profile: "Main", Level: 13, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 10, Level: 10, Compatibility: 0},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
+		},
+		{
+			name: "dv profile 10.0 h264 pq rejected by canServeCopy",
+			stream: media.Picture{
+				Codec: "h264", Profile: "High 10", Level: 51, Width: 1920, Height: 1080, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 10, Level: 10, Compatibility: 0},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
+		},
+		{
+			name: "dv profile 8.0 hevc pq never tone maps",
+			stream: media.Picture{
+				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 0},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: true,
+		},
+		{
+			name: "dv profile 5 missing compat id",
+			stream: Stream{
+				Type: "Video", Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				ColorTransfer: media.Ptr(PQ), VideoRangeType: "DOVI", DvProfile: media.Ptr(5),
+			},
+			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
+		},
+		{
+			name: "dv profile 4 compat 0 never tone maps",
+			stream: media.Picture{
+				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: HLG, DolbyVision: &media.DolbyVision{Profile: 4, Level: 6, Compatibility: 0},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: true,
+		},
+		{
+			name: "dv profile 8.1 hevc pq has base layer",
+			stream: media.Picture{
+				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 1},
+			}.Stream(),
+			wantNoBase: false, wantToneMap: PQ, wantCopySpec: true,
+		},
+		{
+			name: "dv profile 7.6 hevc pq has base layer",
+			stream: media.Picture{
+				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6},
+			}.Stream(),
+			wantNoBase: false, wantToneMap: PQ, wantCopySpec: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := copyable("mp4", "aac")
+			source.Streams[0] = tc.stream
+			if got := NoBaseLayerDolbyVision(tc.stream); got != tc.wantNoBase {
+				t.Errorf("NoBaseLayerDolbyVision = %v, want %v", got, tc.wantNoBase)
+			}
+			if got := source.HasNoBaseLayerDolbyVision(); got != tc.wantNoBase {
+				t.Errorf("HasNoBaseLayerDolbyVision = %v, want %v", got, tc.wantNoBase)
+			}
+			if got := source.ToneMap(); got != tc.wantToneMap {
+				t.Errorf("ToneMap = %q, want %q", got, tc.wantToneMap)
+			}
+			_, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, source)
+			if got := err == nil; got != tc.wantCopySpec {
+				t.Errorf("copy NewSpec allowed = %v (err=%v), want %v", got, err, tc.wantCopySpec)
+			}
+		})
+	}
+}
