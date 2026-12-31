@@ -146,7 +146,7 @@ func signsSubtitles(version collection.Version, sound collection.Track) []collec
 		return nil
 	}
 	return rankedSubtitles(version, func(track collection.Track) (int, bool) {
-		if !track.Forced || track.Beside || baseLanguage(track.Language) != baseLanguage(sound.Language) {
+		if !track.Forced || baseLanguage(track.Language) != baseLanguage(sound.Language) {
 			return 0, false
 		}
 		rank := 0
@@ -163,12 +163,13 @@ func signsSubtitles(version collection.Version, sound collection.Track) []collec
 	})
 }
 
-// rankedSubtitles is the version's non-commentary subtitles that rank takes,
-// lowest first; a tie keeps the order declared.
+// rankedSubtitles is the version's subtitles a wish may choose that rank takes,
+// lowest first; a tie keeps the order declared. A wish never chooses a
+// commentary or a file beside the film.
 func rankedSubtitles(version collection.Version, rank func(collection.Track) (int, bool)) []collection.Track {
 	var tracks []collection.Track
 	for _, track := range version.Tracks {
-		if track.Kind != "subtitle" || commentarySubtitle(track) {
+		if track.Kind != "subtitle" || track.Beside || commentarySubtitle(track) {
 			continue
 		}
 		if _, ok := rank(track); ok {
