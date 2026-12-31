@@ -352,6 +352,9 @@ type candidate struct {
 	hintWebVTT      bool // the WebVTT link came from a soft hint, not an explicit pick
 	hintAudio       bool // the audio track was chosen by preferredAudioLanguage
 	hintSubtitle    bool // the subtitle track was chosen by preferredSubtitleLanguage
+	// otherwise is the file this copy replaced for the preferred language, sent
+	// where no worker takes the copy.
+	otherwise *candidate
 	// unhintedAudio is the audio quality the unhinted plan would deliver,
 	// captured before a soft audio hint mutates the candidate so degradesAudio
 	// never changes because of a hint.
@@ -600,6 +603,11 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			}
 		}
 		all = append(all, each)
+	}
+	for index := range all {
+		if err := service.copyForPreferredAudio(ctx, request, &all[index]); err != nil {
+			return nil, err
+		}
 	}
 	if request.hasPicks() && request.VersionID == "" {
 		return all, nil
@@ -971,6 +979,10 @@ func readyPreparedFallback(request Request, hinted candidate,
 // unhinted Direct Play when the copy cannot be served (e.g. cap refusal or
 // missing/busy worker) and the file itself fits any active data cap.
 func fallbackToUnhintedDirectPlay(request Request, each *candidate) bool {
+	if each.otherwise != nil {
+		*each = *each.otherwise
+		return true
+	}
 	if each.conversion == nil || each.conversion.reencoded || !each.hintAudio || request.AudioTrackID != nil {
 		return false
 	}
@@ -1361,6 +1373,9 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 		if err != nil || ok {
 			return started, delivery, ok, err
 		}
+		if asked.refusal == "" {
+			continue // the file, in place of a copy no worker took
+		}
 		if len(asked.fallbacks) == 0 || (ctx.Err() != nil && asked.refusal == MachinesBusy) {
 			return Started{}, "", false, nil
 		}
@@ -1658,7 +1673,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			each.fallbackHintSubtitleWithoutWebVTT(request)
 		} else if noDelivery {
 			if fallbackToUnhintedDirectPlay(request, each) {
-				return service.commitFor(ctx, who, request, each, asked, all, join)
+				return Started{}, "", false, nil // the file, ranked again
 			}
 			*all = []candidate{{version: each.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, "", false, CannotConvertNow
@@ -1812,7 +1827,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 	}
 	if refusal != "" {
 		if fallbackToUnhintedDirectPlay(request, each) {
-			return service.commitFor(ctx, who, request, each, asked, all, join)
+			return Started{}, "", false, nil // the file, ranked again
 		}
 		if each.hdrFallback == MachinesBusy {
 			refusal, why, inputs = MachinesBusy, workersBusy, nil

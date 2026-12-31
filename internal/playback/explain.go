@@ -133,7 +133,13 @@ func (seen *notes) below(request Request, sent, other candidate) string {
 	if sentDelivered.kept && seen.refusedBeating(other.version.ID, sentDelivered) {
 		return "unsustainable-reencode"
 	}
-	return cmp.Or(sentDelivered.decidedBy(deliveredBy(request.Device, other)), "listed-later")
+	otherDelivered := deliveredBy(request.Device, other)
+	// A kept picture no better than one without the language went first for it.
+	if sentDelivered.kept && sentDelivered.audioHintMet && otherDelivered.kept && !otherDelivered.audioHintMet &&
+		sentDelivered.compare(otherDelivered) >= 0 {
+		return "preferred-language"
+	}
+	return cmp.Or(sentDelivered.decidedBy(otherDelivered), "listed-later")
 }
 
 // wayName is the way a version is sent: as the file, or by the conversion.

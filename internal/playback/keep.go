@@ -174,9 +174,8 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	var unhintedAudio *audioQuality
 	if hinted.hintAudio && request.AudioTrackID == nil {
 		// Record what the unhinted copy actually delivers under the cap (including
-		// any audio step-down or engine conversion), and fall back to it (or to a
-		// better-matching default track that fits the cap) if the hinted track
-		// cannot fit or play over HLS.
+		// any audio step-down or engine conversion). A wished track that cannot fit
+		// or play over HLS leaves the file's default sound, else the unhinted one.
 		unhintedSkip := defaultSkipOriginal(request.Device, hinted.version)
 		fallback := hinted
 		fallback.clearHintAudio()
@@ -187,7 +186,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		}
 		if copied == nil || !copied.soundPlays(request.Device) {
 			defTried := false
-			if !unhintedSkip && defaultBeatsOriginalForHint(hinted.version, request.PreferredAudioLanguage) {
+			if !unhintedSkip {
 				defFallback := hinted
 				defFallback.clearHintAudio()
 				defFallback.picks.skipOriginal = true
