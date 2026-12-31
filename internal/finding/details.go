@@ -71,6 +71,9 @@ type Episode struct {
 	ShowName     string
 	Ready        bool
 	Watched      *bool
+	// Read where a season lists the episode, and for its own details.
+	Enrichment collection.Enrichment
+	LengthMs   *int64 // Of the version Play would start, nil when unknown.
 }
 
 // SeasonDetails are a season's own.
@@ -84,9 +87,7 @@ type EpisodeDetails struct {
 	Episode
 	ShowID, SeasonID string
 	PositionMs       int64
-	LengthMs         *int64
 	Versions         []collection.Version
-	Enrichment       collection.Enrichment
 }
 
 // uuid.Parse also takes forms no answer gives.
@@ -302,7 +303,7 @@ func findEpisode(seasons []Season, id string) (Episode, bool) {
 }
 
 // addEpisodes gives each season its listed episodes. All seasons are read at
-// once, and then which episodes are ready and watched.
+// once, and then what is known of their episodes.
 func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, showID, showName string, seasons []Season) error {
 	if len(seasons) == 0 {
 		return nil
@@ -345,11 +346,16 @@ func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 		return err
 	}
 	var ready map[string]bool
+	var lengths map[string]int64
 	if access.Limited {
-		ready, _, err = allowedReadyAndLengths(ctx, pool, access, episodeIDs)
-	} else {
-		ready, err = collection.ReadyTitles(ctx, pool, episodeIDs)
+		ready, lengths, err = allowedReadyAndLengths(ctx, pool, access, episodeIDs)
+	} else if ready, err = collection.ReadyTitles(ctx, pool, episodeIDs); err == nil {
+		lengths, err = collection.StartLengths(ctx, pool, episodeIDs)
 	}
+	if err != nil {
+		return err
+	}
+	enrichments, err := collection.EnrichmentsOf(ctx, pool, episodeIDs)
 	if err != nil {
 		return err
 	}
@@ -363,6 +369,10 @@ func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 	for _, season := range seasons {
 		for index, episode := range season.Episodes {
 			season.Episodes[index].Ready = ready[episode.ID]
+			season.Episodes[index].Enrichment = enrichments[episode.ID]
+			if length, known := lengths[episode.ID]; known {
+				season.Episodes[index].LengthMs = &length
+			}
 			if states != nil {
 				watched := states[strings.ToLower(episode.ID)].Watched
 				season.Episodes[index].Watched = &watched
@@ -429,7 +439,8 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, access people.Acces
 			ID: found.id, Number: found.number, LastNumber: lastNumber(found.number, found.last), Name: nameOf(found.name),
 			SeasonNumber: found.parentSeason, SeasonName: nameOf(found.parentName),
 			ShowName: found.grandparentName, Ready: anyRead(versions), Watched: watched,
+			Enrichment: enrichment, LengthMs: length,
 		},
-		ShowID: found.grandparentID, SeasonID: found.parentID, PositionMs: pos, LengthMs: length, Versions: versions, Enrichment: enrichment,
+		ShowID: found.grandparentID, SeasonID: found.parentID, PositionMs: pos, Versions: versions,
 	}}, nil
 }
