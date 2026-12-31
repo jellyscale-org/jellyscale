@@ -51,9 +51,10 @@ func gpuPriceNode(id string, cores float64, profiles ...playback.DecodeProfile) 
 
 func gpuPriceNear(got, want float64) bool { return got > want-1e-9 && got < want+1e-9 }
 
-// A job that runs from the film's start on a worker that found the decode
-// profile is charged the measured GPU price; the same job elsewhere keeps its
-// CPU price. Admission may only spend the saving where the GPU will be used.
+// A job running from the film's start on a GPU worker is charged its measured
+// from-start price (1.246), while Play admission checks RestartGPUCost (1.4)
+// so a job is never admitted solo at start=0 when it becomes unclaimable solo
+// after a seek.
 func TestGPUPriceIsUsedOnlyOnAWorkerThatCanDecode(t *testing.T) {
 	job := gpuPriceTestJob(t, 0)
 	cpu := gpuPriceNode("cpu", 1.3)
@@ -64,8 +65,8 @@ func TestGPUPriceIsUsedOnlyOnAWorkerThatCanDecode(t *testing.T) {
 	if got := job.costFor(gpu); !gpuPriceNear(got, 1.246) {
 		t.Errorf("a GPU worker priced the job at %v cores, want 1.246", got)
 	}
-	if got := judge([]capNode{gpu}, nil, job); got.Reason != "" || got.How != AdmittedOnOneWorker || !gpuPriceNear(got.Cost, 1.246) {
-		t.Errorf("the GPU worker did not admit at the GPU price: %+v", got)
+	if got := judge([]capNode{gpu}, nil, job); got.Reason == "" {
+		t.Errorf("a 1.3-core GPU worker admitted start=0 solo when restart costs 1.4: %+v", got)
 	}
 	if got := judge([]capNode{cpu}, nil, job); got.Reason == "" {
 		t.Errorf("a CPU worker admitted a job that fits only at the GPU price: %+v", got)
@@ -79,6 +80,19 @@ func TestGPUPriceIsUsedOnlyOnAWorkerThatCanDecode(t *testing.T) {
 	}
 	if got := judge([]capNode{gpu}, nil, restart); got.Reason == "" {
 		t.Errorf("a restart was admitted below the CPU price: %+v", got)
+	}
+
+	// On 4K HDR (CPU 3.6, start 2.628, restart 3.276), a 3.3-core GPU worker
+	// admits both start=0 and restart solo, while a 3.0-core GPU worker
+	// refuses solo so a seek never strands it.
+	gpu33 := gpuPriceNode("gpu33", 3.3, playback.DecodeHEVC10)
+	gpu30 := gpuPriceNode("gpu30", 3.0, playback.DecodeHEVC10)
+	hdrStart := gpuRestartTestJob(t, 0)
+	if got := judge([]capNode{gpu33}, nil, hdrStart); got.Reason != "" || got.How != AdmittedOnOneWorker || !gpuPriceNear(got.Cost, 3.6*0.73) {
+		t.Errorf("a 3.3-core GPU worker did not admit 4K HDR start=0 solo: %+v", got)
+	}
+	if got := judge([]capNode{gpu30}, nil, hdrStart); got.Reason == "" {
+		t.Errorf("a 3.0-core GPU worker admitted 4K HDR start=0 solo when restart costs 3.276: %+v", got)
 	}
 }
 
@@ -156,17 +170,18 @@ func TestWorkerClaimUsesLiveGPUProfiles(t *testing.T) {
 	}
 }
 
-// A job already running on a GPU worker reserves the smaller price, so the
-// next viewer is counted against what that worker really holds.
+// A job already running on a GPU worker reserves the smaller from-start price
+// (1.246), so a second job needing 1.4 at restart fits on 2.65 cores (leaving
+// 1.404 free) on GPU, whereas on CPU (1.4 running, 1.25 free) it does not.
 func TestRunningGPUJobReservesTheGPUPrice(t *testing.T) {
-	gpu := gpuPriceNode("gpu", 2.5, playback.DecodeH264)
+	gpu := gpuPriceNode("gpu", 2.65, playback.DecodeH264)
 	held := gpuPriceTestJob(t, 0)
 	held.ID, held.Worker = 1, "gpu"
 	if got := judge([]capNode{gpu}, []capJob{held}, gpuPriceTestJob(t, 0)); got.Reason != "" {
 		t.Errorf("a second job did not fit beside a GPU job: %+v", got)
 	}
 
-	cpu := gpuPriceNode("cpu", 2.5)
+	cpu := gpuPriceNode("cpu", 2.65)
 	held.Worker = "cpu"
 	if got := judge([]capNode{cpu}, []capJob{held}, gpuPriceTestJob(t, 0)); got.Reason == "" {
 		t.Errorf("a second job fit beside a CPU job at the GPU price: %+v", got)

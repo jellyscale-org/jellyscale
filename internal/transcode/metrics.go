@@ -285,6 +285,20 @@ func jobVAAPIEncoded(spec playback.Spec) bool {
 	return !spec.Copy && !spec.AudioOnly && spec.Recode == "" && spec.Encoder == playback.EncoderH264VAAPI
 }
 
+// isPureVAAPI reports whether spec running with decode uses hardware decode,
+// VPP filtering, and hardware encode without CPU decode, software tone-map,
+// CPU scaling, or burned subtitles. Pure GPU jobs use negligible CPU and are
+// skipped by CPU capacity learning like Copy/Audio jobs.
+func isPureVAAPI(spec playback.Spec, decode gpuDecode) bool {
+	if !jobVAAPIEncoded(spec) || !decode.on() || spec.Subtitle != nil {
+		return false
+	}
+	if spec.ToneMap != "" {
+		return spec.GPUToneMap && spec.GPUVPPScale
+	}
+	return spec.GPUVPPScale
+}
+
 func jobMetricKindFromClaimed(job claimed) string {
 	if job.Kind == jobKindAudio || job.Spec.AudioOnly {
 		return "audio"
@@ -388,7 +402,9 @@ type liveJob struct {
 	audioCopy   bool   // Audio-only job that copies the audio stream without re-encoding.
 	decode      string // "vaapi" or "cpu".
 	vaapiEnc    bool   // Hardware-encoded with h264_vaapi.
+	gpuPure     bool   // Pure hardware decode + VPP + encode (skipped by CPU learning).
 	gpuEncUnits int    // GPU encode session units held while running.
+	gpuDecUnits int    // VDBOX decode-only units held while running beside GPU encode.
 	prepare     bool   // A lowest-class prepare job: its speed is not an admission guard.
 	fallback    bool   // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
 	provisional bool   // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
@@ -420,13 +436,20 @@ func (w *Worker) liveCost(job claimed, decode gpuDecode) float64 {
 	return cost
 }
 
-// setLiveCost updates an already tracked job's core price and decode mode.
+// setLiveCost updates an already tracked job's core price, decode mode, and VDBOX flags.
 func (w *Worker) setLiveCost(job claimed, decode gpuDecode) {
 	cost := w.liveCost(job, decode)
+	gpuPure := isPureVAAPI(job.Spec, decode)
+	gpuDecUnits := 0
+	if decode.on() && !jobVAAPIEncoded(job.Spec) {
+		gpuDecUnits = job.Spec.GPUDecodeUnits()
+	}
 	w.liveMu.Lock()
 	if live, ok := w.live[job.ID]; ok {
 		live.cost = cost
 		live.decode = decodeLabel(decode)
+		live.gpuPure = gpuPure
+		live.gpuDecUnits = gpuDecUnits
 		w.live[job.ID] = live
 	}
 	w.liveMu.Unlock()
@@ -447,7 +470,11 @@ func (w *Worker) track(job claimed) *progress {
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
 	vaapiEnc := jobVAAPIEncoded(job.Spec)
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), vaapiEnc: vaapiEnc, gpuEncUnits: job.Spec.GPUEncodeUnits(), prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Spec.DerivedPrice() || job.Prepare || vaapiEnc, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
+	gpuDecUnits := 0
+	if decode.on() && !vaapiEnc {
+		gpuDecUnits = job.Spec.GPUDecodeUnits()
+	}
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, audio: job.Spec.AudioOnly, audioCopy: job.Spec.AudioOnly && job.Spec.AudioCopy != "", decode: decodeLabel(decode), vaapiEnc: vaapiEnc, gpuPure: isPureVAAPI(job.Spec, decode), gpuEncUnits: job.Spec.GPUEncodeUnits(), gpuDecUnits: gpuDecUnits, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Spec.DerivedPrice() || job.Prepare || vaapiEnc, class: job.Spec.CapacityClass(), cost: cost, shared: job.Shared,
 		memory: memory, scratch: scratch, progress: p}
 	w.liveMu.Unlock()
 	if !job.Prepare {
@@ -456,8 +483,8 @@ func (w *Worker) track(job claimed) *progress {
 	return p
 }
 
-// holding is the cores, the copies, the audio jobs, the GPU encode session units, the memory, the scratch and the count of the jobs the worker runs now.
-func (w *Worker) holding() (cores float64, copies, audio, gpuEnc int, memory, scratch int64, live int) {
+// holding is the cores, the copies, the audio jobs, the GPU encode and decode-only VDBOX session units, the memory, the scratch and the count of the jobs the worker runs now.
+func (w *Worker) holding() (cores float64, copies, audio, gpuEnc, gpuDec int, memory, scratch int64, live int) {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
@@ -469,6 +496,7 @@ func (w *Worker) holding() (cores float64, copies, audio, gpuEnc int, memory, sc
 		memory += job.memory
 		scratch += job.scratch
 		gpuEnc += job.gpuEncUnits
+		gpuDec += job.gpuDecUnits
 		if job.copied {
 			copies++
 		}
@@ -476,7 +504,7 @@ func (w *Worker) holding() (cores float64, copies, audio, gpuEnc int, memory, sc
 			audio++
 		}
 	}
-	return cores, copies, audio, gpuEnc, memory, scratch, len(w.live)
+	return cores, copies, audio, gpuEnc, gpuDec, memory, scratch, len(w.live)
 }
 
 func (w *Worker) untrack(id int64) {
@@ -574,7 +602,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(pausedDesc, prometheus.GaugeValue, job.progress.pausedValue(), name)
 	}
 	w.liveMu.Unlock()
-	busy, _, _, _, memory, scratch, _ := w.holding()
+	busy, _, _, _, _, memory, scratch, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}

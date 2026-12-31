@@ -426,13 +426,23 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	// to a qualified GPU worker so admission can fall back cleanly without ever
 	// mixing encoders inside one rendition.
 	cpuMade := made
+	var gpuChoices []transcode.GPUEncodeChoice
 	var gpuChoice transcode.GPUEncodeChoice
 	if !prepared && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG && service.Making != nil {
-		gpuChoice, err = service.Making.SelectGPUEncode(ctx, spec.OutputVersion, made.ToneMap != "", capped)
+		gpuChoices, err = service.Making.SelectGPUEncodeCandidates(ctx, transcode.GPUEncodeRequest{
+			Version:     spec.OutputVersion,
+			ToneMap:     made.ToneMap != "",
+			Capped:      capped,
+			Decode:      made.GPUDecode,
+			SourceCodec: made.SourceCodec,
+			Height:      max(made.SourceHeight, made.Height),
+			FrameRate:   spec.FrameRateOf(picture.Stream()),
+		})
 		if err != nil {
 			return nil, err
 		}
-		if gpuChoice.Encoder != "" {
+		if len(gpuChoices) > 0 {
+			gpuChoice = gpuChoices[0]
 			made.Encoder = gpuChoice.Encoder
 			made.EncodeEntrypoint = gpuChoice.Entrypoint
 			made.EncodeRC = gpuChoice.RCMode
@@ -550,8 +560,24 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		cpuFallback.made = cpuMade
 		cpuFallback.variant = spec.StreamInf(cpuMade, source)
 		cpuFallback.onDemand = nil
+		cpuFallback.gpuFallbacks = nil
 		cpuFallback.cpuFallback = nil
 		converted.cpuFallback = &cpuFallback
+		for _, alt := range gpuChoices[1:] {
+			altMade := cpuMade
+			altMade.Encoder = alt.Encoder
+			altMade.EncodeEntrypoint = alt.Entrypoint
+			altMade.EncodeRC = alt.RCMode
+			altMade.GPUVPPScale = alt.VPPScale
+			altMade.GPUToneMap = alt.VPPToneMap
+			altConv := *converted
+			altConv.made = altMade
+			altConv.variant = spec.StreamInf(altMade, source)
+			altConv.onDemand = nil
+			altConv.gpuFallbacks = nil
+			altConv.cpuFallback = &cpuFallback
+			converted.gpuFallbacks = append(converted.gpuFallbacks, &altConv)
+		}
 	}
 	return converted, nil
 }

@@ -12,9 +12,9 @@ Facts about GPU discovery, capability gating, live H.264 VAAPI encoding, VPP sca
 
 ## Live `h264_vaapi` pipeline
 
-- **Selection.** For live H.264 SDR or PQ HDR-to-SDR re-encodes without burned subtitles and on progressive sources (`!option.whole && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG`), Play queries live workers via `Jobs.SelectGPUEncode`. (HLG stays on CPU `zscale`/`tonemap` because FFmpeg 9.1's `tonemap_vaapi` rejects inputs without mastering display metadata SEI.) If a worker qualifies:
+- **Selection.** For live H.264 SDR or PQ HDR-to-SDR re-encodes without burned subtitles and on progressive sources (`!option.whole && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG`), Play queries live workers via `Jobs.SelectGPUEncodeCandidates`, passing the source decode profile, height, frame rate, tone-map flag, and cap flag. (HLG stays on CPU `zscale`/`tonemap` because FFmpeg 9.1's `tonemap_vaapi` rejects inputs without mastering display metadata SEI.) Selection is decode- and load-aware: workers with free GPU session budget and CPU headroom rank ahead of saturated workers (so an idle low-power `EncSliceLP` worker outranks a saturated full `EncSlice` worker), and workers that can hardware-decode the source profile rank ahead of hybrid CPU-decode workers. Ranked distinct GPU candidates are tried in order by `reserve` before falling back to CPU `libx264`:
   - **HDR -> SDR with verified `tonemap_vaapi` + `scale_vaapi`:** zero-copy `tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=W:h=H:format=nv12,setsar=1` when VAAPI-decoded, or `format=p010le,setparams=...,hwupload,tonemap_vaapi=...,scale_vaapi=...,setsar=1` when CPU-decoded. `setsar=1` keeps anamorphic sources at square pixels; output `-colorspace`/`-color_primaries`/`-color_trc`/`-color_range` flags are omitted on this zero-copy VAAPI surface path because `tonemap_vaapi` already tags `bt709`/`tv` on the output frames and FFmpeg 9.1 otherwise fails negotiation trying to insert a CPU format converter (`auto_scale_0`). The start-up `tonemap_vaapi` probe uses a synthetic 188-byte HDR10 PQ frame carrying static mastering display SEI, since FFmpeg 9.1's `tonemap_vaapi` rejects frames without it (`No mastering display data from input`).
-  - **HDR -> SDR without verified `tonemap_vaapi`:** keeps scaling on CPU before `zscale`/`tonemap` (`GPUVPPScale = false`) so software tone mapping runs at output size rather than 4K, then uploads `nv12` to `h264_vaapi`.
+  - **HDR -> SDR without verified `tonemap_vaapi` + `scale_vaapi`:** rejected during live GPU selection so Play chooses pure CPU `libx264` instead of slower software tone mapping + `h264_vaapi` (measured `1.09×` CPU vs `0.91×` hybrid). Any pre-existing or direct software tone-map + `h264_vaapi` spec keeps scaling on CPU before `zscale`/`tonemap`, applies the `-threads ceil(1.25 * cpus)` cap whenever `ToneMap != "" && !GPUToneMap` (preserving `enc.threads` across `h264VAAPI`), and is priced at or above the CPU row.
   - **SDR with verified `scale_vaapi`:** zero-copy `scale_vaapi=w=W:h=H:format=nv12,setsar=1` when VAAPI-decoded, or `format=nv12,hwupload,scale_vaapi=...,setsar=1` when CPU-decoded.
   - **Fallback without VPP:** runs the existing CPU filter chain, then `format=nv12,hwupload` into `h264_vaapi`.
 - **Splice and restart continuity.** Full `EncSlice` uses `-low_power 0 -profile:v high -bf 2 -idr_interval 0` with `reorderFrames = 1` (Intel VAAPI outputs `has_b_frames=1` for `-bf 2`, matching `seamPlan`'s audio cut DTS with 0.000 s splice PTS drift). Low-power `EncSliceLP` uses `-low_power 1 -bf 0` with `reorderFrames = 0`. Keyframes follow `keyframesAt` with `-hls_time 0.001`.
@@ -33,21 +33,23 @@ Measured on homelab Intel UHD 630 nodes with `intel-media-va-driver-non-free` (b
 
 ## Pricing and concurrency bounds
 
-| Live `h264_vaapi` job | Core price | GPU session units |
-|---|---|---|
-| 4K HDR -> ≤1080p SDR, GPU tone-map (`GPUToneMap`) | 1.0 | 2 |
-| 1080p HDR -> ≤1080p SDR, GPU tone-map (`GPUToneMap`) | 0.7 | 1 |
-| 4K HDR -> ≤1080p SDR, software tone-map | 3.1 | 2 |
-| 1080p HDR -> ≤1080p SDR, software tone-map | 1.6 | 1 |
-| 4K SDR -> ≤1080p SDR | 0.7 | 2 |
-| 1080p SDR -> ≤1080p SDR | 0.5 | 1 |
+| Live `h264_vaapi` job | Pure GPU core price (HW decode) | Hybrid core price (CPU decode) | Provisional hybrid (AV1/VP9) | GPU session units (≤30 fps) |
+|---|---|---|---|---|
+| 4K HDR -> ≤1080p SDR, GPU tone-map (`GPUToneMap`) | 1.0 | 3.5 | 4.5 | 2 |
+| 1080p HDR -> ≤1080p SDR, GPU tone-map (`GPUToneMap`) | 0.7 | 1.8 | 2.9 | 1 |
+| 4K HDR -> ≤1080p SDR, software tone-map | 3.6 | 3.8 | 4.8 | 2 |
+| 1080p HDR -> ≤1080p SDR, software tone-map | 2.0 | 2.2 | 3.2 | 1 |
+| 4K SDR -> ≤1080p SDR | 0.7 | 2.2 | 4.4 | 2 |
+| 1080p SDR -> ≤1080p SDR | 0.5 | 1.2 | 2.9 | 1 |
 
-- **GPU session budget (`gpuEncodeBudget = 4`).** Caps concurrent hardware-encoded H.264 sessions per worker regardless of CPU count: up to 2 concurrent 4K streams or 4 concurrent 1080p streams per GPU. Exceeding the budget refuses `NoWorkerWithFreeCores` (`machines-busy`), never `machines-too-slow`.
-- **Rehearsal bypass.** The CPU `zscale`/`x264` tone-map rehearsal says nothing about a job with `GPUToneMap = true` and is skipped for it; software tone-map + GPU encode on 4K sources still obeys the CPU rehearsal guard.
-- **CPU capacity learning isolation.** GPU-encoded jobs return `CapacityClass() == ""` and are tracked as `provisional = true` so their speed never pollutes CPU capacity ratings.
-- **No double discount.** `GPUCost` and `RestartGPUCost` return `Cost()` directly for GPU-encoded jobs.
+- **Frame-rate scaling.** Sources above 30 fps (`Spec.SourceFrameRate`, excluded from `Spec.Hash()`) scale compute core prices proportionally (`fps / 30`) and scale GPU session units with `ceil(units * fps / 30)` (for example, 4K60 consumes 4 units and 2× core cost). Audio encoding cost, copies, and audio-only jobs are unaffected.
+- **Calibrated GPU session budget (`gpu_4k_speed`, `gpu_enc_budget`).** At start-up (and on idle reprobe while uncalibrated), each GPU-encode-capable worker runs a bounded, fail-safe 2 s (48-frame, 10 s timeout) GPU pipeline rehearsal using the best available verified pipeline (`4K -> 1080p` `scale_vaapi` + `h264_vaapi`, discounted by `0.85` since generated `testsrc2` omits HDR10 mastering display SEI required by `tonemap_vaapi`; else `1080p` `h264_vaapi` discounted by `0.35`). The measured 4K-equivalent throughput (`gpu_4k_speed`) and derived session unit budget (`gpu_enc_budget = floor(gpu_4k_speed * 0.50 * 2 / 1.2)`, clamped to `[1, 16]`) are published in `transcode_nodes.class_cores` alongside the `gpu_*` capability flags (no DB migration; omitted while encode is in cooldown). Mixed-version workers or failed rehearsals omitting `gpu_enc_budget` use the conservative default `gpuEncodeBudgetDefault = 2` (1 concurrent 4K stream or 2 concurrent 1080p streams). Exceeding the budget refuses `NoWorkerWithFreeCores` (`machines-busy`), never `machines-too-slow`.
+- **VDBOX decode-only sharing.** VAAPI decode-only CPU jobs share the same fixed-function media engine (`1` unit, or `2` units for 4K above 30 fps). On workers running GPU-encoded jobs, active decode-only units count toward `gpu_enc_budget` so new GPU encodes never oversubscribe VDBOX. When a CPU-encoded job arrives on a worker whose VDBOX is already saturated by GPU encode, admission and the worker keep it eligible on CPU decode (charging its full CPU-decode cost) rather than refusing `machines-busy`. On pure CPU-encode workers with no running GPU encode, decode-only jobs are not restricted by `gpu_enc_budget`.
+- **Rehearsal guard.** The CPU `zscale`/`x264` tone-map rehearsal is skipped only when a job uses verified `GPUToneMap` **and** active hardware decode (`n.canDecode(job.Decode)`). Hybrid CPU-decode + VAAPI (for example AV1/VP9 or during `hevc10` decode cooldown) and software tone-map + GPU encode on 4K sources still obey the CPU rehearsal guard.
+- **CPU capacity learning isolation.** GPU-encoded jobs remain `provisional = true` so their speed never teaches CPU ratings. Pure hardware decode + VPP + encode jobs (`isPureVAAPI`) are skipped like `Copy` and `Audio` so concurrent CPU jobs keep teaching CPU capacity; hybrid GPU jobs (CPU decode, software tone-map, CPU scale, or burned subtitles) void concurrent CPU samples as `provisional_price`.
+- **Single-GPU slow cooldown.** When a GPU-encoded job running on a single worker falls behind real time (`slow_cause = 'machine'`), `applySlow` cools down that worker for that spec hash for `defaultGPUCooldown` (5 minutes, configurable via `Jobs.GPUSlowCooldown`), letting Play step down to another GPU worker or CPU `libx264` instead of looping on the same slow worker.
 - **Memory budget.** Existing `Spec.Price()` memory classes remain in force (`1.9 GiB` for 4K source, `850 MiB` for 1080p) until steady-state GPU RSS is separately qualified.
-- **Admission fallback.** If a GPU-encoded live candidate is refused by admission and a CPU `libx264` fallback exists, Play tries the CPU candidate (distinct `Spec.Hash()`). If GPU was merely busy and CPU cannot hold the job, Play preserves `machines-busy`.
+- **Admission fallback.** If a GPU-encoded live candidate is refused by admission, Play tries lower-ranked GPU candidates first and then the CPU `libx264` fallback (each with a distinct `Spec.Hash()`). If GPU was merely busy and CPU cannot hold the job, Play preserves `machines-busy`.
 
 ## Rolling-upgrade note
 

@@ -55,6 +55,9 @@ type learnJob struct {
 	// Provisional: the job's price is a guess for a source nobody measured, so its speed would
 	// teach the worker more than it holds. The sample is void.
 	Provisional bool
+	// GPUPure: a pure hardware decode + VPP + encode job whose CPU use is
+	// negligible; skipped like Copy/Audio so concurrent CPU jobs keep learning.
+	GPUPure bool
 	// Class is the kind of re-encode (playback.Spec.CapacityClass): its speed teaches
 	// that class's rating. Empty for a copy or a kind that has no class.
 	Class string
@@ -268,7 +271,7 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 	}
 	var jobs []learnJob
 	for _, job := range s.Jobs {
-		if !job.Copy && !job.Audio {
+		if !job.Copy && !job.Audio && !job.GPUPure {
 			jobs = append(jobs, job)
 		}
 	}

@@ -5,6 +5,8 @@ package playback_test
 import (
 	"net/http"
 	"testing"
+
+	"jellyscale/internal/spec"
 )
 
 func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
@@ -12,11 +14,16 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 		withOptions(rigOptions{workerCores: 4}))
 	titleID := deploy.filmID("Harbor Fog")
 
+	// Stop the live worker before replacing its row so its heartbeat cannot
+	// clear simulated GPU capabilities or claim h264_vaapi jobs on hosts
+	// without a GPU device.
+	deploy.worker.Terminate()
+	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+	deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget, gpu_decode_profiles, class_cores)
+		VALUES ('gpu-test-worker', 'worker', 3.4, 4, 3.4, now(), $1, 8589934592, 8589934592, '{h264,hevc10}', '{"live-tonemap-4k": 3.4, "rehearsal": 0.59}'::jsonb)`, spec.OutputVersion)
+
 	// Simulate an Intel UHD 630 node whose CPU zscale rehearsal reads 0.59x:
 	// without GPU encode flags, Play refuses machines-too-slow.
-	deploy.sql(`UPDATE transcode_nodes SET cores = 3.4, slots = 4, start_cores = 3.4, memory_budget = 8589934592, scratch_budget = 8589934592,
-		gpu_decode_profiles = '{h264,hevc10}',
-		class_cores = '{"live-tonemap-4k": 3.4, "rehearsal": 0.59}'::jsonb WHERE roles = 'worker'`)
 	got := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
 	wantRefused(t, "CPU-only 0.59x worker", got, http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 

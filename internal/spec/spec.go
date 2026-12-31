@@ -120,6 +120,10 @@ type Spec struct {
 	// on it (Cost), and it is no part of the hash: the segments are the same. A
 	// spec stored before it was recorded has none.
 	SourceHeight int
+	// SourceFrameRate is the picture's frame rate in frames per second (for
+	// example 23.976, 30, 59.94). Used to scale compute costs above 30 fps; it
+	// changes no bytes and is no part of the hash. Zero keeps the 1x base rate.
+	SourceFrameRate float64 `json:",omitempty"`
 	// GPUDecode is the VAAPI decode profile the source's picture can take, or "".
 	// It changes no bytes, so it is no part of the hash. Admission reads it with
 	// the profiles a worker discovered to know whether that worker will decode
@@ -236,8 +240,9 @@ func NewSpec(item string, p Params, source Source) (Spec, error) {
 	return Spec{
 		Item: strings.ReplaceAll(strings.ToLower(item), "-", ""), Source: p.SourceID, ETag: source.ETag,
 		AudioIndex: p.AudioIndex, Subtitle: p.Subtitle, SubtitleFingerprint: subtitleFingerprint, AudioBitrate: audioBitrate, AudioCopy: audioCopy, Width: width, Height: height,
-		SourceHeight: video.Height,
-		GPUDecode:    source.DecodeProfile(),
+		SourceHeight:    video.Height,
+		SourceFrameRate: FrameRateOf(video),
+		GPUDecode:       source.DecodeProfile(),
 		// Six bits per pixel per second is about what 8-bit H.264 needs at its
 		// worst, so a larger cap buys nothing.
 		VideoBitrate: min(p.VideoBitrate, int64(width)*int64(height)*6),

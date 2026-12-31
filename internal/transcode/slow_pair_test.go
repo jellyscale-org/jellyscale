@@ -50,12 +50,13 @@ func TestARetryIsNotRefusedForItsOwnStoppedPlaysRoom(t *testing.T) {
 
 // slowRow is the spec's record of its last playback's end, as readSlow scans it.
 type slowRow struct {
-	workers []string
-	cause   string
+	workers       []string
+	cause         string
+	machineActive bool
 }
 
 func (r slowRow) Scan(dest ...any) error {
-	*dest[0].(*[]string), *dest[1].(*string), *dest[2].(*bool) = r.workers, r.cause, false
+	*dest[0].(*[]string), *dest[1].(*string), *dest[2].(*bool), *dest[3].(*bool) = r.workers, r.cause, false, r.machineActive
 	return nil
 }
 
@@ -68,7 +69,7 @@ func TestTheSlowPairIsRefusedUntilAnotherWorkerCanHelp(t *testing.T) {
 	record := slowRow{workers: []string{"a", "b"}, cause: "machine"}
 	var jobs Jobs
 	pair := []capNode{threeCoreNode("a"), threeCoreNode("b")}
-	refused := jobs.applySlow(context.Background(), record, "film", judge(pair, nil, toneMapped4K("film")))
+	refused := jobs.applySlow(context.Background(), record, "film", judge(pair, nil, toneMapped4K("film")), false)
 	if refused.Reason != playback.NoWorkerHoldsIt {
 		t.Errorf("the slow pair judged %q (%s), want %s", refused.Reason, refused.Text, playback.NoWorkerHoldsIt)
 	}
@@ -76,7 +77,7 @@ func TestTheSlowPairIsRefusedUntilAnotherWorkerCanHelp(t *testing.T) {
 		t.Error("the refusal for the slow pair does not say it comes from the spec's record")
 	}
 	joined := append(pair, threeCoreNode("c"))
-	if a := jobs.applySlow(context.Background(), record, "film", judge(joined, nil, toneMapped4K("film"))); a.Reason != "" || a.SlowPair {
+	if a := jobs.applySlow(context.Background(), record, "film", judge(joined, nil, toneMapped4K("film")), false); a.Reason != "" || a.SlowPair {
 		t.Errorf("with a third worker judged %q (%s), slow pair %v, want admitted", a.Reason, a.Text, a.SlowPair)
 	}
 }
@@ -88,7 +89,7 @@ func TestARefusalForTooFewCoresIsNotTheSlowPair(t *testing.T) {
 	var jobs Jobs
 	small := []capNode{{ID: "a", Cores: 1, Start: 1, Memory: 4 * playback.GiB, Scratch: 4 * playback.GiB}}
 	judged := judge(small, nil, toneMapped4K("film"))
-	refused := jobs.applySlow(context.Background(), slowRow{}, "film", judged)
+	refused := jobs.applySlow(context.Background(), slowRow{}, "film", judged, false)
 	if refused.Reason != playback.NoWorkerHoldsIt || refused.SlowPair {
 		t.Errorf("one core for a 3.2-core job judged %q (%s), slow pair %v, want %s from the cores alone",
 			refused.Reason, refused.Text, refused.SlowPair, playback.NoWorkerHoldsIt)

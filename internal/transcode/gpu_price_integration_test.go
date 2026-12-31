@@ -112,27 +112,36 @@ func TestRestartGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
 }
 
 // Admission on an api replica has no worker's memory: only the row tells it
-// whether the GPU price may be spent. One worker that holds 1.3 cores takes
-// the job at 1.246 only while its row advertises h264.
+// TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow verifies that admission
+// spends the GPU decode price only when the worker row advertises the profile,
+// and respects start=0 vs restart symmetry so solo admission survives a seek.
 func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 	r := newRig(t, nil)
-	film := gpuPriceSpec(t, r)
-	r.addNode(t, "gpu", 1.3, playback.OutputVersion)
-	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = 'gpu'`)
+	film := playback.Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080,
+		ToneMap: playback.PQ, VideoBitrate: 8_000_000, AudioBitrate: 128_000, GPUDecode: playback.DecodeHEVC10}
+	r.addNode(t, "gpu", 3.3, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{hevc10}' WHERE id = 'gpu'`)
 	j := r.jobs(t)
 
 	admission, err := j.LookAt(context.Background(), film, 0, r.user, "gpu-device")
 	if err != nil || admission.Reason != "" || admission.How != AdmittedOnOneWorker {
 		t.Fatalf("the GPU worker refused the job: %+v, %v", admission, err)
 	}
-	if math.Abs(admission.Cost-1.246) > 1e-9 {
-		t.Errorf("admission counted %v cores, want the GPU price 1.246", admission.Cost)
+	if math.Abs(admission.Cost-3.6*0.73) > 1e-9 {
+		t.Errorf("admission counted %v cores, want the GPU price %v", admission.Cost, 3.6*0.73)
 	}
 
 	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{}' WHERE id = 'gpu'`)
 	admission, err = j.LookAt(context.Background(), film, 0, r.user, "cpu-device")
 	if err != nil || admission.Reason == "" {
 		t.Fatalf("a CPU worker admitted the job at the GPU price: %+v, %v", admission, err)
+	}
+
+	// A 3.0-core GPU worker refuses solo start=0 because restart costs 3.276.
+	r.exec(t, `UPDATE transcode_nodes SET cores = 3.0, slots = 3, gpu_decode_profiles = '{hevc10}' WHERE id = 'gpu'`)
+	admission, err = j.LookAt(context.Background(), film, 0, r.user, "gpu-device")
+	if err != nil || admission.Reason == "" {
+		t.Fatalf("a 3.0-core GPU worker admitted start=0 solo when restart costs 3.276: %+v, %v", admission, err)
 	}
 }
 

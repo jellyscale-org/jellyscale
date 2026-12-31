@@ -335,11 +335,14 @@ type GPUDecode struct {
 	Caps                    GPUCapabilities
 	Cooldown                time.Duration
 	Now                     func() time.Time
+	Rehearse                func(ctx context.Context, device string, caps GPUCapabilities) (float64, error)
 	mu                      sync.Mutex
 	disabledUntil           map[DecodeProfile]time.Time
 	encodeDisabledUntil     time.Time
 	vppScaleDisabledUntil   time.Time
 	vppToneMapDisabledUntil time.Time
+	rehearsed4KSpeed        float64
+	encodeBudget            int
 }
 
 func (g *GPUDecode) now() time.Time {
@@ -606,6 +609,28 @@ func (w *Worker) disableGPUEncodeStage(stage string, log *slog.Logger) {
 			log.Warn("GPU H.264 encode temporarily disabled after fault", "device", w.GPU.Device, "cooldown", w.GPU.cooldown())
 		}
 	}
+}
+
+// retryGPUEncodeDecodeOnCPU retries a GPU-encoded job whose hardware decode
+// failed using CPU decode and the same GPU encoder. It switches live cost and
+// pure-GPU learning isolation back to hybrid CPU-decode pricing before runCPU
+// starts so concurrent CPU capacity learning samples are voided during the retry.
+func (w *Worker) retryGPUEncodeDecodeOnCPU(job claimed, decode gpuDecode, err error, log *slog.Logger, runCPU func() error) error {
+	log.Warn("GPU decode failed on GPU-encoded job; retrying with CPU decode and the same GPU encoder", "profile", decode.profile, "device", decode.device, "error", err)
+	w.setLiveCost(job, gpuDecode{})
+	retryErr := runCPU()
+	if retryErr == nil {
+		w.disableGPUProfile(decode, log)
+		return nil
+	}
+	switch encStage := classifyGPUEncodeFault(retryErr, false); encStage {
+	case "no_mastering_display":
+		return errors.New("tonemap_vaapi requires mastering display metadata missing from this source")
+	case "tonemap", "scale", "encode":
+		w.disableGPUEncodeStage(encStage, log)
+		return &workerFault{err: retryErr}
+	}
+	return retryErr
 }
 
 // GPUProbe holds the seams of start-up discovery. Zero values read /dev/dri,

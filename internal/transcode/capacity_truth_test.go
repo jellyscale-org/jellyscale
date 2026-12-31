@@ -173,7 +173,7 @@ func TestARehearsalSteersAJobToAFasterWorkerAndKeepsHelpersOffATooSlowOne(t *tes
 func TestAPlayAGPUWorkerHoldsAloneIsNotCountedAsShared(t *testing.T) {
 	nodes := map[string]capNode{
 		"rehearsed at 0.92x on the CPU price": gpuNode(rehearsed(classNode("a", 4, 4, nil), 0.92)),
-		"with 3 cores":                        gpuNode(classNode("a", 3, 3, nil)),
+		"with 3.3 cores":                      gpuNode(classNode("a", 3.3, 3.3, nil)),
 	}
 	for name, node := range nodes {
 		t.Run(name, func(t *testing.T) {
@@ -193,13 +193,17 @@ func TestAPlayAGPUWorkerHoldsAloneIsNotCountedAsShared(t *testing.T) {
 			}
 		})
 	}
-	// After a seek the GPU price is the restart's, which 3 cores do not hold.
-	viewer := gpuToneMap4K(1, 30)
+	// A 3.0-core GPU worker cannot hold RestartGPUCost (3.276), so Play must
+	// not admit start=0 solo there either (symmetric with a seek).
+	viewer := gpuToneMap4K(1, 0)
 	viewer.Spec, viewer.Worker = "s", "a"
 	helper := viewer
 	helper.ID, helper.Worker, helper.Helper = 2, "", true
+	if got := judge([]capNode{gpuNode(classNode("a", 3, 3, nil))}, nil, viewer); got.Reason == "" {
+		t.Errorf("a 3-core GPU worker admitted start=0 solo when restart costs 3.276: %+v", got)
+	}
 	if !sharedSpec([]capNode{gpuNode(classNode("a", 3, 3, nil))}, []capJob{viewer, helper}, helper) {
-		t.Error("a restarted play past the worker's cores is not counted as shared")
+		t.Error("a play whose worker cannot hold RestartGPUCost is not counted as shared")
 	}
 }
 
