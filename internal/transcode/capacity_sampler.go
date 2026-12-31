@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"strings"
@@ -105,6 +106,9 @@ func (w *Worker) initCapacity() {
 		ctx, cancel := context.WithTimeout(initCtx, probeTimeout)
 		w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr = w.kernel().Probe(ctx)
 		cancel()
+		if w.capacity.probeErr == nil && !validProbeScore(w.capacity.probed) {
+			w.capacity.probeErr = fmt.Errorf("invalid CPU probe score: %v", w.capacity.probed)
+		}
 		if w.capacity.probeErr != nil {
 			w.capacity.probed = 0
 		}
@@ -384,6 +388,12 @@ func (w *Worker) reprobeInterval() time.Duration {
 	return orDefault(w.ReprobeEvery, reprobeEvery)
 }
 
+// validProbeScore rejects non-positive and non-finite scores (NaN, 0, negative, ±Inf)
+// before they can enter the rolling window or affect speed calculations.
+func validProbeScore(score float64) bool {
+	return score > 0 && !math.IsInf(score, 0)
+}
+
 // recordProbeReading appends an undisturbed reading to the rolling window
 // (bounded to probeWindowSize) and returns the median reading by effective
 // score. For a single reading it returns it immediately so boot and recovery
@@ -391,9 +401,12 @@ func (w *Worker) reprobeInterval() time.Duration {
 // first so a single outlier cannot move capacity before a third reading breaks
 // the tie.
 func (c *capacityLearning) recordProbeReading(score float64, how string) probeReading {
-	c.probeWindow = append(c.probeWindow, probeReading{score: score, how: how})
-	if len(c.probeWindow) > probeWindowSize {
-		c.probeWindow = c.probeWindow[len(c.probeWindow)-probeWindowSize:]
+	reading := probeReading{score: score, how: how}
+	if len(c.probeWindow) < probeWindowSize {
+		c.probeWindow = append(c.probeWindow, reading)
+	} else {
+		copy(c.probeWindow, c.probeWindow[1:])
+		c.probeWindow[probeWindowSize-1] = reading
 	}
 	if len(c.probeWindow) < probeWindowSize {
 		return c.probeWindow[0]
@@ -432,6 +445,9 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	}
 	w.capacity.probedAt = now
 	score, how, err := w.kernel().Probe(ctx)
+	if err == nil && !validProbeScore(score) {
+		err = fmt.Errorf("invalid CPU probe score: %v", score)
+	}
 	if err != nil {
 		w.capacity.probeConfirmed = true
 		clearedRehearsal := w.recordFailedRehearsalConfirm()

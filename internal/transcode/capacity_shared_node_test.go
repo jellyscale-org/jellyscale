@@ -164,10 +164,12 @@ func TestASettledFigureIsNotLoweredByASlowerIdleProbe(t *testing.T) {
 	if !w.capacity.estimator.settled || w.capacity.estimator.moved {
 		t.Fatal("clean samples did not settle the start without moving it")
 	}
-	kernel.probe = 1.4 // A busier node's reading, slower than the start's.
-	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
+	kernel.probe = 1.4 // Repeated busier readings shift the median so the settled guard must hold.
+	at := w.capacity.probedAt
+	w.reprobe(t.Context(), at.Add(2*time.Hour), notExtracting)
+	w.reprobe(t.Context(), at.Add(4*time.Hour), notExtracting)
 	if w.capacity.probed != 0.925290625 {
-		t.Errorf("a slower reading lowered a settled figure: kept %v", w.capacity.probed)
+		t.Errorf("slower readings lowered a settled figure: kept %v", w.capacity.probed)
 	}
 	if got := w.capacity.estimator.Figure(); got != figure {
 		t.Errorf("the settled figure moved from %v to %v", figure, got)

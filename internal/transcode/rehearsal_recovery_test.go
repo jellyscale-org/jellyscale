@@ -270,8 +270,8 @@ func TestRehearsalOnlyEarlyPassDoesNotLowerCores(t *testing.T) {
 	kernel.mu.Unlock()
 	at = at.Add(reprobeConfirm)
 	w.reprobe(context.Background(), at, notExtracting)
-	if w.capacity.probed != 0.53 {
-		t.Fatalf("early rehearsal-only pass lowered probed score from 0.53 to %v", w.capacity.probed)
+	if w.capacity.probed != 0.53 || len(w.capacity.probeWindow) != 1 {
+		t.Fatalf("early rehearsal-only pass lowered or recorded slow probe: probed=%v window=%v", w.capacity.probed, w.capacity.probeWindow)
 	}
 	if got := w.capacity.estimator.Figure(); math.Abs(got-4) > 1e-9 {
 		t.Fatalf("early rehearsal-only pass lowered cores from 4 to %v", got)

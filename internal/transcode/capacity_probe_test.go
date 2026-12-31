@@ -2,8 +2,10 @@ package transcode
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -341,8 +343,9 @@ func TestALaterProbeIsComparedAsAFullCoreReadsIt(t *testing.T) {
 func notExtracting(time.Duration) bool { return false }
 
 func TestAWorkerDoesNotProbeAgainBesideAnExtraction(t *testing.T) {
+	var log bytes.Buffer
 	kernel := &fakeKernel{cpus: 3, bound: boundCPUSet, probe: 1.03}
-	w := probedWorker(kernel, &bytes.Buffer{})
+	w := probedWorker(kernel, &log)
 	w.heldCapacity()
 	kernel.probe = 0.65
 	now := w.capacity.probedAt.Add(2 * time.Hour)
@@ -350,13 +353,107 @@ func TestAWorkerDoesNotProbeAgainBesideAnExtraction(t *testing.T) {
 	if w.capacity.probed != 1.03 || !w.capacity.probedAt.Before(now) {
 		t.Errorf("probed beside an extraction: kept %v", w.capacity.probed)
 	}
-	// One that starts while the probe runs voids its reading.
+	// One that starts while the probe runs voids its reading without adding it to the window.
 	extracting := false
 	kernel.during = func() { extracting = true }
 	w.reprobe(t.Context(), now, func(time.Duration) bool { return extracting })
-	if w.capacity.probed != 1.03 {
-		t.Errorf("kept %v from a probe an extraction ran beside, want 1.03", w.capacity.probed)
+	if w.capacity.probed != 1.03 || len(w.capacity.probeWindow) != 1 {
+		t.Errorf("kept %v (window %v) from a probe an extraction ran beside, want 1.03 and window length 1", w.capacity.probed, w.capacity.probeWindow)
 	}
+	if !strings.Contains(log.String(), "transcode capacity probe ignored") {
+		t.Errorf("expected ignored probe log when extraction ran beside it, got: %s", log.String())
+	}
+}
+
+// rawProbeKernel returns its score verbatim, including 0 (which fakeKernel treats as unset).
+type rawProbeKernel struct {
+	*fakeKernel
+	score float64
+}
+
+func (k *rawProbeKernel) Probe(context.Context) (float64, string, error) {
+	return k.score, probePinnedPair, nil
+}
+
+func TestInvalidProbeScoresAreRejectedAsErrors(t *testing.T) {
+	invalid := []struct {
+		name  string
+		score float64
+	}{
+		{"NaN", math.NaN()},
+		{"zero", 0},
+		{"negative", -1},
+		{"posInf", math.Inf(1)},
+		{"negInf", math.Inf(-1)},
+	}
+	const normalScore = probeReference / 0.58
+
+	t.Run("startup probe", func(t *testing.T) {
+		for _, tc := range invalid {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(cpuRequestEnv, "6000")
+				var log bytes.Buffer
+				w := &Worker{
+					Kernel:   &rawProbeKernel{fakeKernel: &fakeKernel{cpus: 12}, score: tc.score},
+					Segments: resettingStore{},
+					Log:      slog.New(slog.NewTextHandler(&log, nil)),
+				}
+				cores, source := w.heldCapacity()
+				if cores != 6 || source != sourceDeclared {
+					t.Fatalf("cores=%v source=%q, want 6 declared", cores, source)
+				}
+				if w.capacity.probeErr == nil || w.capacity.probed != 0 || len(w.capacity.probeWindow) != 0 {
+					t.Fatalf("invalid startup score %v was accepted: err=%v probed=%v window=%v", tc.score, w.capacity.probeErr, w.capacity.probed, w.capacity.probeWindow)
+				}
+				w.SayCapacity()
+				if !strings.Contains(log.String(), "transcode capacity probe failed") {
+					t.Errorf("expected probe failed warning, got: %s", log.String())
+				}
+			})
+		}
+	})
+
+	t.Run("idle reprobe", func(t *testing.T) {
+		for _, tc := range invalid {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(cpuRequestEnv, "6000")
+				var logBuf bytes.Buffer
+				kernel := &rawProbeKernel{fakeKernel: &fakeKernel{cpus: 12}, score: normalScore}
+				w := &Worker{
+					Kernel:   kernel,
+					Segments: resettingStore{},
+					Log:      slog.New(slog.NewTextHandler(&logBuf, nil)),
+				}
+				startCores, _ := w.heldCapacity()
+				at := w.capacity.probedAt
+				for range 2 {
+					at = at.Add(reprobeConfirm)
+					w.reprobe(t.Context(), at, notExtracting)
+				}
+				beforeWindow := append([]probeReading(nil), w.capacity.probeWindow...)
+
+				// Two invalid readings in a row must be rejected without touching the window or capacity.
+				kernel.score = tc.score
+				for range 2 {
+					at = at.Add(reprobeEvery)
+					w.reprobe(t.Context(), at, notExtracting)
+				}
+				if len(w.capacity.probeWindow) != len(beforeWindow) || w.capacity.probeWindow[2] != beforeWindow[2] {
+					t.Fatalf("invalid score %v mutated probe window: %v", tc.score, w.capacity.probeWindow)
+				}
+				wantNear(t, "cores after invalid reprobes", w.capacity.estimator.Figure(), startCores, 1e-9)
+
+				// A normal reading afterward must not emit NaN or inflate capacity.
+				kernel.score = normalScore
+				at = at.Add(reprobeEvery)
+				w.reprobe(t.Context(), at, notExtracting)
+				wantNear(t, "cores after normal reprobe following invalid", w.capacity.estimator.Figure(), startCores, 1e-9)
+				if !strings.Contains(logBuf.String(), "transcode capacity probe failed") {
+					t.Errorf("expected probe failed warning for %s, got: %s", tc.name, logBuf.String())
+				}
+			})
+		}
+	})
 }
 
 func TestRollingMedianProbeRejectsSingleOutliersAndTracksSustainedShifts(t *testing.T) {

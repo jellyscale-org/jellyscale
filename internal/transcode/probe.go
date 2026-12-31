@@ -15,7 +15,7 @@ import (
 // logical CPU of the reference machine, its SMT sibling busy too, since a worker that admission fills is saturated. The
 // probe encodes a synthetic picture on one such pair of the worker's CPUs, a process pinned to each, and is scored in
 // CPU-seconds per film-second. Another tenant's load on the same CPUs makes it read slow (1.03 against 0.65 on i5 CPUs
-// beside a 4K re-encode), so it sets a start and never a ceiling, and the worker keeps the lowest score it has seen.
+// beside a 4K re-encode), so it sets a start and never a ceiling, and the worker smooths idle readings with a rolling median of three.
 const (
 	// probeReference is the probe's CPU-seconds per film-second on a 7800X3D sibling pair, ffmpeg 9.1: 0.497 to 0.570
 	// over six runs, their mean 0.53. Unpinned on the whole machine it read 0.69 at 16 processes (all-core clocks, other
