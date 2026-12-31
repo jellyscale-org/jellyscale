@@ -51,10 +51,13 @@ var posterTypes = map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 
 // PosterLimits are the bounds one stream replica sends posters within.
 type PosterLimits struct {
-	wait    time.Duration
-	lookups chan struct{}
-	sends   chan struct{}
-	reads   chan struct{}
+	wait       time.Duration
+	lookups    chan struct{}
+	sends      chan struct{}
+	reads      chan struct{}
+	transforms chan struct{}
+	cache      *thumbnailCache
+	flights    *thumbnailFlights
 }
 
 // NewPosterLimits bounds the sends at once and how long a request waits for a
@@ -67,10 +70,13 @@ func NewPosterLimits(sends int, wait time.Duration) *PosterLimits {
 		wait = PosterWait
 	}
 	return &PosterLimits{
-		wait:    wait,
-		lookups: make(chan struct{}, posterLookups),
-		sends:   make(chan struct{}, sends),
-		reads:   make(chan struct{}, posterReads),
+		wait:       wait,
+		lookups:    make(chan struct{}, posterLookups),
+		sends:      make(chan struct{}, sends),
+		reads:      make(chan struct{}, posterReads),
+		transforms: make(chan struct{}, thumbnailWorkers),
+		cache:      newThumbnailCache(thumbnailCacheBytes, maxThumbnailCacheEntry),
+		flights:    newThumbnailFlights(),
 	}
 }
 
@@ -88,6 +94,15 @@ func (server *Server) getPicture(writer http.ResponseWriter, request *http.Reque
 	default:
 		// Refused before a lookup slot is taken, so it costs the database nothing.
 		server.refuse(writer, "picture-not-found", "")
+		return
+	}
+	thumb, ok := parseThumbnailQuery(request.URL.RawQuery, request.Header.Get("Accept"))
+	if !ok {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if thumb.requested {
+		server.sendThumbnail(writer, request, "getPicture", params, lookup, thumb)
 		return
 	}
 	server.sendPicture(writer, request, "getPicture", params, lookup)
