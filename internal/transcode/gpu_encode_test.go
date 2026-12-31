@@ -97,6 +97,44 @@ func TestSelectGPUEncodeFromNodes(t *testing.T) {
 	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("lp", 8, lpVBR, nil), testGPUNode("full", 4, scaleOnlyVBR, nil)}, false, true); got.Entrypoint != playback.EncodeEntrypointFull {
 		t.Fatalf("mixed full+LP cluster picked entrypoint %q, want full", got.Entrypoint)
 	}
+	// QVBR is preferred over VBR for both capped and uncapped streams when available.
+	scaleOnlyQVBR := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSlice,
+		RateControl:  []RateControlMode{RateControlQVBR, RateControlVBR, RateControlCBR, RateControlCQP},
+		VPPScale:     true,
+	}
+	for _, capped := range []bool{false, true} {
+		if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("vbr-only", 8, scaleOnlyVBR, nil), testGPUNode("qvbr", 4, scaleOnlyQVBR, nil)}, false, capped); got.RCMode != playback.EncodeRCQVBR {
+			t.Fatalf("mixed vbr+qvbr (capped=%t) picked RCMode %q, want qvbr", capped, got.RCMode)
+		}
+	}
+	// Mixed-version load awareness: saturated QVBR worker yields to idle VBR-only worker.
+	qvbrBusy := testGPUNode("qvbr", 4, scaleOnlyQVBR, map[string]float64{gpuEncBudgetKey: 2})
+	vbrIdle := testGPUNode("vbr-only", 4, scaleOnlyVBR, map[string]float64{gpuEncBudgetKey: 4})
+	busyQVBRJob := capJob{
+		ID: 1, Worker: "qvbr", Cost: 2.2, GPUCost: 0.7, RestartGPUCost: 0.7,
+		Decode: DecodeH264, HWEncode: playback.EncoderH264VAAPI,
+		EncodeEntrypoint: playback.EncodeEntrypointFull, EncodeRC: playback.EncodeRCQVBR,
+		RequireVPPScale: true, GPUEncUnits: 2, Memory: playback.GiB, Scratch: playback.GiB,
+	}
+	rankedMixed := selectGPUEncodeCandidatesFromState([]capNode{qvbrBusy, vbrIdle}, []capJob{busyQVBRJob}, GPUEncodeRequest{
+		Capped: false, Decode: DecodeH264, Height: 1080, FrameRate: 24,
+	})
+	if len(rankedMixed) != 2 || rankedMixed[0].RCMode != playback.EncodeRCVBR || rankedMixed[1].RCMode != playback.EncodeRCQVBR {
+		t.Fatalf("mixed saturated qvbr + idle vbr = %+v, want [vbr, qvbr]", rankedMixed)
+	}
+	// Strict RC matching: VBR-only worker rejects QVBR spec.
+	qvbrSpec := playback.Spec{
+		Encoder: playback.EncoderH264VAAPI, EncodeEntrypoint: playback.EncodeEntrypointFull,
+		EncodeRC: playback.EncodeRCQVBR, GPUVPPScale: true,
+	}
+	if gpuCapsSatisfySpec(scaleOnlyVBR, qvbrSpec) {
+		t.Fatal("VBR-only worker must reject EncodeRC=qvbr job")
+	}
+	if !gpuCapsSatisfySpec(scaleOnlyQVBR, qvbrSpec) {
+		t.Fatal("QVBR worker must accept EncodeRC=qvbr job")
+	}
 }
 
 func TestGPUEncodeAdmissionRehearsalAndSessionBudget(t *testing.T) {
@@ -334,6 +372,39 @@ func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
 	cbrSpec.EncodeRC = playback.EncodeRCCBR
 	if got := h264VAAPI(cbrSpec, "/dev/dri/renderD128", false); got.rcMode != "CBR" {
 		t.Fatalf("CBR h264VAAPI rcMode = %q, want CBR", got.rcMode)
+	}
+
+	// QVBR mode emits -rc_mode QVBR -global_quality 24 -b:v ... -maxrate ... -bufsize ...
+	qvbrSpec := sdrVPPSpec
+	qvbrSpec.EncodeRC = playback.EncodeRCQVBR
+	qvbrEnc := h264VAAPI(qvbrSpec, "/dev/dri/renderD128", false)
+	if qvbrEnc.rcMode != "QVBR" {
+		t.Fatalf("QVBR h264VAAPI rcMode = %q, want QVBR", qvbrEnc.rcMode)
+	}
+	qvbrCmd, err := Command(context.Background(), "/nonexistent.mkv", qvbrSpec, 0, t.TempDir(), "", nil, qvbrEnc, gpuDecode{device: "/dev/dri/renderD128", profile: DecodeH264})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qvbrJoined := strings.Join(qvbrCmd.Args, " ")
+	for _, want := range []string{"-rc_mode QVBR", "-global_quality 24", "-b:v 12441600", "-maxrate 12441600", "-bufsize 12441600"} {
+		if !strings.Contains(qvbrJoined, want) {
+			t.Errorf("QVBR command missing %q:\n%s", want, qvbrJoined)
+		}
+	}
+	if strings.Contains(qvbrJoined, "-bufsize 24883200") {
+		t.Errorf("QVBR command must use 1x ceiling bufsize so 4s bursts stay within CapHolds:\n%s", qvbrJoined)
+	}
+	// Rehearsal fallback uses QVBR with -global_quality and 1x ceiling bufsize when VBR/CBR are absent.
+	qvbrOnlyCaps := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSlice,
+		RateControl:  []RateControlMode{RateControlQVBR},
+		VPPScale:     true,
+	}
+	rArgs, _, rOK := gpuRehearsalArgs("/dev/dri/renderD128", qvbrOnlyCaps)
+	rJoined := strings.Join(rArgs, " ")
+	if !rOK || !strings.Contains(rJoined, "-rc_mode QVBR -global_quality 24 -b:v 8M -maxrate 8M -bufsize 8M") {
+		t.Fatalf("QVBR-only gpuRehearsalArgs = (ok=%v args=%s)", rOK, rJoined)
 	}
 
 	// CPU decode uploads once before tonemap_vaapi.

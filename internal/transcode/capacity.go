@@ -173,6 +173,10 @@ func gpuCapsSatisfySpec(caps GPUCapabilities, spec playback.Spec) bool {
 		wantRC = playback.EncodeRCVBR
 	}
 	switch wantRC {
+	case playback.EncodeRCQVBR:
+		if !caps.HasRateControl(RateControlQVBR) {
+			return false
+		}
 	case playback.EncodeRCVBR:
 		if !caps.HasRateControl(RateControlVBR) {
 			return false
@@ -314,7 +318,7 @@ func selectGPUEncodeFromNodes(nodes []capNode, toneMap, capped bool) GPUEncodeCh
 //     idle LP or less-busy worker outranks a saturated full worker).
 //  2. Workers that can hardware-decode req.Decode (avoiding heavy hybrid
 //     CPU-decode + hwupload when a full-GPU worker is available).
-//  3. Pipeline quality (VPP > non-VPP, VBR > CBR > CQP, full > lp).
+//  3. Pipeline quality (VPP > non-VPP, QVBR > VBR > CBR > CQP, full > lp).
 //  4. Free GPU session units and CPU cores as load-balancing tie-breakers.
 func selectGPUEncodeCandidatesFromState(nodes []capNode, jobs []capJob, req GPUEncodeRequest) []GPUEncodeChoice {
 	l := newLedger(nodes, jobs, viewerJobs)
@@ -352,6 +356,9 @@ func selectGPUEncodeCandidatesFromState(nodes []capNode, jobs []capJob, req GPUE
 		var rc string
 		rcScore := 0
 		switch {
+		case caps.HasRateControl(RateControlQVBR):
+			rc = playback.EncodeRCQVBR
+			rcScore = 8
 		case caps.HasRateControl(RateControlVBR):
 			rc = playback.EncodeRCVBR
 			rcScore = 6

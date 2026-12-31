@@ -69,6 +69,8 @@ func gpuRehearsalArgs(device string, caps GPUCapabilities) (args []string, facto
 		rcArg = "VBR"
 	case caps.HasRateControl(RateControlCBR):
 		rcArg = "CBR"
+	case caps.HasRateControl(RateControlQVBR):
+		rcArg = "QVBR"
 	case caps.HasRateControl(RateControlCQP):
 		rcArg = "CQP"
 	default:
@@ -96,6 +98,8 @@ func gpuRehearsalArgs(device string, caps GPUCapabilities) (args []string, facto
 	}
 	if rcArg == "CQP" {
 		args = append(args, "-qp", "24")
+	} else if rcArg == "QVBR" {
+		args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality), "-b:v", "8M", "-maxrate", "8M", "-bufsize", "8M")
 	} else {
 		args = append(args, "-b:v", "8M", "-maxrate", "8M", "-bufsize", "16M")
 	}

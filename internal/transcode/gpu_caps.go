@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,9 +26,10 @@ const (
 type RateControlMode string
 
 const (
-	RateControlVBR RateControlMode = "vbr"
-	RateControlCBR RateControlMode = "cbr"
-	RateControlCQP RateControlMode = "cqp"
+	RateControlQVBR RateControlMode = "qvbr"
+	RateControlVBR  RateControlMode = "vbr"
+	RateControlCBR  RateControlMode = "cbr"
+	RateControlCQP  RateControlMode = "cqp"
 )
 
 // GPU capability flags stored in transcode_nodes.class_cores alongside the
@@ -38,6 +40,7 @@ const (
 	gpuCapKeyPrefix     = "gpu_"
 	gpuEncH264VAAPIFull = "gpu_enc_h264_vaapi_full"
 	gpuEncH264VAAPILP   = "gpu_enc_h264_vaapi_lp"
+	gpuRCQVBRKey        = "gpu_rc_qvbr"
 	gpuRCVBRKey         = "gpu_rc_vbr"
 	gpuRCCBRKey         = "gpu_rc_cbr"
 	gpuRCCQPKey         = "gpu_rc_cqp"
@@ -65,9 +68,9 @@ func (c GPUCapabilities) HasRateControl(mode RateControlMode) bool {
 }
 
 // SupportsBitrateControl reports whether the node verified a hardware encode
-// entrypoint with bitrate-controlled rate control (VBR or CBR).
+// entrypoint with bitrate-controlled rate control (QVBR, VBR, or CBR).
 func (c GPUCapabilities) SupportsBitrateControl() bool {
-	return c.EncodeFamily != "" && (c.HasRateControl(RateControlVBR) || c.HasRateControl(RateControlCBR))
+	return c.EncodeFamily != "" && (c.HasRateControl(RateControlQVBR) || c.HasRateControl(RateControlVBR) || c.HasRateControl(RateControlCBR))
 }
 
 // IsCQPOnly reports whether hardware encode is available only in CQP mode,
@@ -105,7 +108,7 @@ func (c GPUCapabilities) DiagnosticNote() string {
 	case c.EncodeFamily == "":
 		notes = append(notes, "no verified h264_vaapi encode entrypoint; decode-only and CPU encode")
 	case c.IsCQPOnly():
-		notes = append(notes, "h264_vaapi is CQP-only (no verified VBR/CBR bitrate control; Intel HuC firmware may be missing or unloaded); ineligible for bitrate-capped hardware encode, eligible for decode and uncapped/CPU encode")
+		notes = append(notes, "h264_vaapi is CQP-only (no verified QVBR/VBR/CBR bitrate control; Intel HuC firmware may be missing or unloaded); ineligible for bitrate-capped hardware encode, eligible for decode and uncapped/CPU encode")
 	case !c.SupportsBitrateControl():
 		notes = append(notes, "h264_vaapi has no verified bitrate control; ineligible for bitrate-capped hardware encode")
 	}
@@ -132,6 +135,8 @@ func (c GPUCapabilities) ToFlags() map[string]float64 {
 	}
 	for _, mode := range c.RateControl {
 		switch mode {
+		case RateControlQVBR:
+			flags[gpuRCQVBRKey] = 1
 		case RateControlVBR:
 			flags[gpuRCVBRKey] = 1
 		case RateControlCBR:
@@ -166,6 +171,7 @@ func gpuCapabilitiesFromClasses(classes map[string]float64) GPUCapabilities {
 		key  string
 		mode RateControlMode
 	}{
+		{gpuRCQVBRKey, RateControlQVBR},
 		{gpuRCVBRKey, RateControlVBR},
 		{gpuRCCBRKey, RateControlCBR},
 		{gpuRCCQPKey, RateControlCQP},
@@ -221,7 +227,7 @@ func writeProbeSample(shape decodeProfile, dir string) (string, bool) {
 }
 
 // probeCapabilities probes hardware encode (h264_vaapi full EncSlice vs LP
-// EncSliceLP), rate-control modes (VBR, CBR, CQP), and VPP filters
+// EncSliceLP), rate-control modes (QVBR, VBR, CBR, CQP), and VPP filters
 // (scale_vaapi, tonemap_vaapi) on device using synthetic frames. It returns
 // timedOut=true when ctx expired before probing completed.
 func probeCapabilities(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, device, dir string, log *slog.Logger) (GPUCapabilities, bool) {
@@ -292,6 +298,7 @@ func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, st
 		arg  string
 	}{
 		{RateControlVBR, "VBR"},
+		{RateControlQVBR, "QVBR"},
 		{RateControlCBR, "CBR"},
 		{RateControlCQP, "CQP"},
 	} {
@@ -300,8 +307,10 @@ func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, st
 		}
 		actual, fatalEntrypoint, ok := probeEncodeMode(ctx, command, device, shape, file, requested, lowPower, rc.mode, rc.arg)
 		if !ok {
-			// Skip redundant RC probes when the entrypoint itself is absent.
-			if fatalEntrypoint {
+			// Skip redundant RC probes only when the entrypoint itself is
+			// absent; a mode-specific unimplemented error after another mode
+			// succeeded must not abort probing the remaining modes.
+			if fatalEntrypoint && result.EncodeFamily == "" {
 				break
 			}
 			continue
@@ -327,6 +336,8 @@ func probeEncodeMode(ctx context.Context, command func(context.Context, string, 
 	}
 	if mode == RateControlCQP {
 		args = append(args, "-qp", "24")
+	} else if mode == RateControlQVBR {
+		args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality), "-b:v", "1M", "-maxrate", "1M", "-bufsize", "1M")
 	} else {
 		args = append(args, "-b:v", "1M", "-maxrate", "1M", "-bufsize", "2M")
 	}

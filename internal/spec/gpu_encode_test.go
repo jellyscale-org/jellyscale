@@ -28,6 +28,9 @@ func TestGPUEncodeHashIsolation(t *testing.T) {
 	vaapiVBR.EncodeEntrypoint = EncodeEntrypointFull
 	vaapiVBR.EncodeRC = EncodeRCVBR
 
+	vaapiQVBR := vaapiVBR
+	vaapiQVBR.EncodeRC = EncodeRCQVBR
+
 	vaapiLP := vaapiVBR
 	vaapiLP.EncodeEntrypoint = EncodeEntrypointLP
 
@@ -56,6 +59,7 @@ func TestGPUEncodeHashIsolation(t *testing.T) {
 		name string
 		spec Spec
 	}{
+		{"vaapi-full-qvbr-soft", vaapiQVBR},
 		{"vaapi-full-vbr-soft", vaapiVBR},
 		{"vaapi-lp-vbr-soft", vaapiLP},
 		{"vaapi-full-cbr-soft", vaapiCBR},
