@@ -38,6 +38,10 @@ type HowPicture struct {
 	HDR               string `json:"hdr"`
 	Shown             string `json:"shown"`
 	RangePreservation string `json:"rangePreservation"`
+	SourceProfile     string `json:"sourceProfile,omitempty"`
+	EnhancementLayer  string `json:"enhancementLayer,omitempty"`
+	DeliveredProfile  string `json:"deliveredProfile,omitempty"`
+	Transform         string `json:"transform,omitempty"`
 	FilmCodec         string `json:"filmCodec,omitempty"`
 	FilmWidth         int    `json:"filmWidth,omitempty"`
 	FilmHeight        int    `json:"filmHeight,omitempty"`
@@ -92,6 +96,10 @@ func HowOf(started Started) How {
 			HDR:               started.Picture.HDR,
 			Shown:             started.Picture.Shown,
 			RangePreservation: started.Picture.RangePreservation,
+			SourceProfile:     started.Picture.SourceProfile,
+			EnhancementLayer:  started.Picture.EnhancementLayer,
+			DeliveredProfile:  started.Picture.DeliveredProfile,
+			Transform:         started.Picture.Transform,
 			FilmCodec:         started.Picture.FilmCodec,
 			FilmWidth:         started.Picture.FilmWidth,
 			FilmHeight:        started.Picture.FilmHeight,
@@ -153,6 +161,10 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 		hdr = base.Picture.HDR
 	}
 
+	var dv dvPictureFields
+	if hasSource {
+		dv = dvFieldsOf(source, deliveredRange, "")
+	}
 	picture := HowPicture{
 		Sent:              "re-encoded",
 		Codec:             cmp.Or(fb.Recode, base.Picture.Codec),
@@ -161,6 +173,10 @@ func fallbackDetails(stream PlanStream, planned *How) fallbackInfo {
 		HDR:               hdr,
 		Shown:             deliveredRange,
 		RangePreservation: kept,
+		SourceProfile:     dv.sourceProfile,
+		EnhancementLayer:  dv.enhancementLayer,
+		DeliveredProfile:  dv.deliveredProfile,
+		Transform:         dv.transform,
 		FilmCodec:         cmp.Or(source.Codec, base.Picture.FilmCodec, base.Picture.Codec),
 		FilmWidth:         cmp.Or(source.Width, base.Picture.FilmWidth, base.Picture.Width),
 		FilmHeight:        cmp.Or(source.Height, base.Picture.FilmHeight, base.Picture.Height),

@@ -34,6 +34,10 @@ type RenditionPicture struct {
 	FilmHeight    int
 	// RangePreservation is what the delivery keeps of the film's own range.
 	RangePreservation string
+	SourceProfile     string
+	EnhancementLayer  string
+	DeliveredProfile  string
+	Transform         string
 }
 
 func reencodedRenditionID(codec, shown string, width, height int) string {
@@ -53,22 +57,30 @@ func renditionsForWithFailures(device Device, version collection.Version, found 
 		return nil
 	}
 	var renditions []Rendition
-	shownFile, playsFile := device.playsAsItIs(version, found, collection.Track{})
+	shownFile, transformFile, fileWhy := device.fileFactTransform(version, found, collection.Track{})
+	playsFile := fileWhy == ""
 	cut, notCopied := device.copyFact(version, found)
 	playsHLS := notCopied == ""
 	if playsFile {
+		dv := dvFieldsOf(*picture, shownFile, transformFile)
 		renditions = append(renditions, Rendition{ID: originalRenditionID, Delivery: "file",
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
-				HDR: picture.HDR(), Shown: shownFile, RangePreservation: rangePreservation(*picture, shownFile, false)}})
+				HDR: picture.HDR(), Shown: shownFile,
+				RangePreservation: rangePreservationFor(*picture, shownFile, false, transformFile),
+				SourceProfile:     dv.sourceProfile, EnhancementLayer: dv.enhancementLayer,
+				DeliveredProfile: dv.deliveredProfile, Transform: dv.transform}})
 	} else if playsHLS {
 		shown := cut.shown
 		hdr := picture.HDR()
 		if stripsDolbyVision(*picture, shown) {
 			hdr = shown
 		}
+		dv := dvFieldsOf(*picture, shown, "")
 		renditions = append(renditions, Rendition{ID: originalRenditionID, Delivery: "hls",
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
-				HDR: hdr, Shown: shown, RangePreservation: rangePreservation(*picture, shown, false)}})
+				HDR: hdr, Shown: shown, RangePreservation: rangePreservation(*picture, shown, false),
+				SourceProfile: dv.sourceProfile, EnhancementLayer: dv.enhancementLayer,
+				DeliveredProfile: dv.deliveredProfile}})
 	}
 	if device.reencodeFact(version, found) != "" {
 		return renditions
@@ -83,6 +95,7 @@ func renditionsForWithFailures(device Device, version collection.Version, found 
 			continue
 		}
 		kept := rangePreservation(*picture, target.shown, true)
+		dv := dvFieldsOf(*picture, target.shown, "")
 		for _, box := range device.reencodeBoxesFor(target.codec, target.shown) {
 			width, height, _, ok := device.reencodeFrameInBoxFor(*picture, box, target.codec, target.shown)
 			if !ok {
@@ -99,7 +112,9 @@ func renditionsForWithFailures(device Device, version collection.Version, found 
 			reencoded = append(reencoded, Rendition{ID: id, Delivery: "hls", box: box,
 				Picture: RenditionPicture{Sent: "re-encoded", Codec: target.codec, Width: width, Height: height,
 					HDR: picture.HDR(), Shown: target.shown, RangePreservation: kept,
-					FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}})
+					SourceProfile: dv.sourceProfile, EnhancementLayer: dv.enhancementLayer,
+					DeliveredProfile: dv.deliveredProfile,
+					FilmCodec:        picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}})
 		}
 	}
 	slices.SortStableFunc(reencoded, func(left, right Rendition) int {
@@ -216,10 +231,14 @@ func renditionOfStarted(started Started) Rendition {
 			Picture: RenditionPicture{Sent: "re-encoded", Codec: started.Picture.Codec, Width: started.Picture.Width,
 				Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
 				FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight,
-				RangePreservation: started.Picture.RangePreservation}}
+				RangePreservation: started.Picture.RangePreservation,
+				SourceProfile:     started.Picture.SourceProfile, EnhancementLayer: started.Picture.EnhancementLayer,
+				DeliveredProfile: started.Picture.DeliveredProfile, Transform: started.Picture.Transform}}
 	}
 	return Rendition{ID: originalRenditionID, Delivery: started.Delivery,
 		Picture: RenditionPicture{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
 			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
-			RangePreservation: started.Picture.RangePreservation}}
+			RangePreservation: started.Picture.RangePreservation,
+			SourceProfile:     started.Picture.SourceProfile, EnhancementLayer: started.Picture.EnhancementLayer,
+			DeliveredProfile: started.Picture.DeliveredProfile, Transform: started.Picture.Transform}}
 }
