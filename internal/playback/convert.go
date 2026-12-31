@@ -355,7 +355,7 @@ func (cut *copySource) conversion(device Device, version collection.Version, fou
 	converted := &conversion{made: made, variant: spec.StreamInf(made, cut.source), readingID: version.ID,
 		digest: indexDigest(cut.keyframes, cut.end), streamStartMs: cut.keyframes[0] / ticksPerMs, why: []string{},
 		layout: cut.layout, firstKeyframe: cut.keyframes[0], soundID: sound.ID}
-	if codec := cut.source.VideoCodec(); spec.CanRecode(codec) && compatibility(&cut.picture) != 0 {
+	if codec := cut.source.VideoCodec(); spec.CanRecode(codec) && !cut.picture.HasNoBaseLayerDolbyVision() {
 		fallback := made.Recoded(codec, cut.source.ToneMap())
 		converted.fallback = &fallback
 	}

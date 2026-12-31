@@ -198,6 +198,14 @@ func TestNoBaseLayerDolbyVisionGuardsToneMapAndCopyServe(t *testing.T) {
 			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
 		},
 		{
+			name: "dv profile 5 with non-zero compatibility hevc pq",
+			stream: media.Picture{
+				Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160, BitDepth: 10,
+				Transfer: PQ, DolbyVision: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1},
+			}.Stream(),
+			wantNoBase: true, wantToneMap: "", wantCopySpec: false,
+		},
+		{
 			name: "dv profile 5 h264 pq rejected by canServeCopy",
 			stream: media.Picture{
 				Codec: "h264", Profile: "High 10", Level: 51, Width: 1920, Height: 1080, BitDepth: 10,
@@ -277,6 +285,10 @@ func TestNoBaseLayerDolbyVisionGuardsToneMapAndCopyServe(t *testing.T) {
 			_, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, source)
 			if got := err == nil; got != tc.wantCopySpec {
 				t.Errorf("copy NewSpec allowed = %v (err=%v), want %v", got, err, tc.wantCopySpec)
+			}
+			_, err = NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: 4_000_000, AudioBitrate: 192_000}, source)
+			if got := err == nil; got != !tc.wantNoBase {
+				t.Errorf("reencode NewSpec allowed = %v (err=%v), want %v", got, err, !tc.wantNoBase)
 			}
 		})
 	}

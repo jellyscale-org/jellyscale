@@ -139,16 +139,25 @@ func TestDolbyVisionProfile5StartAndFallbacks(t *testing.T) {
 			wantReason: "rendition-unavailable",
 		},
 		{
-			name: "dv5 client data cap below file peak refused",
+			name: "dv5 client data cap above floor and below file peak refused",
 			req: map[string]any{
 				"titleId":    titleID,
-				"maxBitrate": 100_000,
+				"maxBitrate": playbacks.MaxBitrateFloor + 1_000_000,
 				"device":     dv5Player([]string{"file", "hls"}, []string{"sdr", "hdr10", "dolby-vision"}, []int{5}),
 			},
 			wantReason: "data-cap-not-met",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.wantReason == "data-cap-not-met" {
+				maxCap := playbacks.MaxBitrateFloor + 1_000_000
+				peakBps := maxCap + 5_000_000
+				deploy.sql(`UPDATE readings SET peak_bps = $1, video_peak_bps = $2, peak_exact = true WHERE id = $3::uuid`,
+					peakBps, peakBps-500_000, version.ID)
+				if maxCap <= playbacks.MaxBitrateFloor || maxCap >= peakBps {
+					t.Fatalf("expected cap %d strictly between floor %d and peak %d", maxCap, playbacks.MaxBitrateFloor, peakBps)
+				}
+			}
 			got := deploy.play(deploy.credential, tc.req)
 			wantRefused(t, tc.name, got, http.StatusUnprocessableEntity, tc.wantReason, "choose-another")
 		})
@@ -156,6 +165,31 @@ func TestDolbyVisionProfile5StartAndFallbacks(t *testing.T) {
 
 	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs`); jobs != 0 {
 		t.Fatalf("expected 0 transcode jobs for DV profile 5 across all paths, got %d", jobs)
+	}
+}
+
+func TestDolbyVisionProfile5WithNonZeroCompatibilityIsRefused(t *testing.T) {
+	out := t.TempDir() + "/dv51.mp4"
+	if err := testenv.MakeHDRFilm(out, testenv.HDRFilm{Base: "pq", DVProfile: 5, DVCompat: 1, Seconds: 2}); err != nil {
+		t.Fatal(err)
+	}
+	dv51Bytes, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy := started(t, map[string][]byte{"Ochre Reef (2024).mp4": dv51Bytes})
+	titleID := deploy.filmID("Ochre Reef")
+	version := deploy.onlyVersion(titleID)
+	nonDV5 := dv5Player([]string{"file", "hls"}, []string{"sdr", "hdr10", "dolby-vision"}, []int{8})
+
+	entry := deploy.playability(titleID, nonDV5).entry(t, version.ID)
+	if entry["playable"] != false {
+		t.Fatalf("expected non-DV5 playability false for DV 5.1, got %+v", entry)
+	}
+	got := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": nonDV5})
+	wantRefused(t, "DV 5.1 on non-DV5 client", got, http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs`); jobs != 0 {
+		t.Fatalf("expected 0 transcode jobs for DV 5.1, got %d", jobs)
 	}
 }
 
@@ -207,8 +241,10 @@ func TestNoBaseLayerDolbyVisionMidPlayCopyFallbackEndsCleanly(t *testing.T) {
 		titleName string
 	}{
 		{name: "older plan with dv8.0 fallback source", dv: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 0}, withSrc: true, titleName: "Copper Channel"},
+		{name: "older plan with dv5.1 fallback source", dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1}, withSrc: true, titleName: "Amber Channel"},
 		{name: "older plan with nil fallback source and dv8.0 reading", dv: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 0}, withSrc: false, titleName: "Slate Channel"},
 		{name: "older plan with nil fallback source and dv5 reading", dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0}, withSrc: false, titleName: "Cobalt Channel"},
+		{name: "older plan with nil fallback source and dv5.1 reading", dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1}, withSrc: false, titleName: "Ochre Channel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newDisclosureEnv(t)

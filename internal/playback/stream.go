@@ -54,11 +54,11 @@ func isActiveOrAudioStream(plan Plan, name string, stream PlanStream) bool {
 }
 
 // fallbackAllowed reports whether a stream carries a copy-to-re-encode fallback
-// that is safe to run. A Dolby Vision picture with compatibility 0 has no
-// standard base layer and must never fall back to a re-encode, even on a plan
+// that is safe to run. A Dolby Vision picture with no base layer (profile 5 or
+// compatibility 0) must never fall back to a re-encode, even on a plan
 // recorded by an older replica.
 func fallbackAllowed(stream PlanStream) bool {
-	return stream.Fallback != nil && (stream.Fallback.Source == nil || compatibility(stream.Fallback.Source) != 0)
+	return stream.Fallback != nil && (stream.Fallback.Source == nil || !stream.Fallback.Source.HasNoBaseLayerDolbyVision())
 }
 
 func (service *Service) StreamPlaylist(ctx context.Context, link Link, name string) (string, error) {
@@ -758,6 +758,9 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 // paired video stream) has a fallback to go on with. known is false when
 // neither is that index.
 func (service *Service) index(ctx context.Context, stream PlanStream, allowDropped bool) (cut streamCut, known bool, err error) {
+	if allowDropped && stream.Fallback != nil && !fallbackAllowed(stream) {
+		allowDropped = false
+	}
 	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, stream.ReadingID)
 	if err != nil {
 		return streamCut{}, false, err
@@ -776,7 +779,7 @@ func (service *Service) index(ctx context.Context, stream PlanStream, allowDropp
 			if err := json.Unmarshal(readingRaw, &reading); err != nil {
 				return streamCut{}, false, err
 			}
-			if reading.Picture != nil && compatibility(reading.Picture) == 0 {
+			if reading.Picture != nil && reading.Picture.HasNoBaseLayerDolbyVision() {
 				return streamCut{}, false, nil
 			}
 		}

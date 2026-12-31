@@ -28,6 +28,8 @@ var (
 	hdSDR   = media.Picture{Codec: "h264", Width: 1920, Height: 1080, BitDepth: 8}
 	dvAlone = media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "smpte2084",
 		DolbyVision: &media.DolbyVision{Profile: 5, Compatibility: 0}}
+	dvFiveCompat = media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "smpte2084",
+		DolbyVision: &media.DolbyVision{Profile: 5, Compatibility: 1}}
 )
 
 const tenMinutes = 10 * 60 * 1000 * 10_000
@@ -40,12 +42,13 @@ func TestOnly4KAndHDRVersionsArePrepared(t *testing.T) {
 		measured bool
 		want     bool
 	}{
-		"4K HDR":            {uhdHDR, true, true},
-		"4K SDR":            {uhdSDR, true, true},
-		"1080p HDR":         {hdHDR, true, true},
-		"1080p SDR":         {hdSDR, true, false},
-		"Dolby Vision only": {dvAlone, true, false},
-		"length estimated":  {uhdHDR, false, false},
+		"4K HDR":                         {uhdHDR, true, true},
+		"4K SDR":                         {uhdSDR, true, true},
+		"1080p HDR":                      {hdHDR, true, true},
+		"1080p SDR":                      {hdSDR, true, false},
+		"Dolby Vision only":              {dvAlone, true, false},
+		"Dolby Vision profile 5 compat1": {dvFiveCompat, true, false},
+		"length estimated":               {uhdHDR, false, false},
 	} {
 		made, ok := PreparedSpec("0b7a1c2d-0000-4000-8000-000000000002", copyOf(c.picture), tenMinutes, c.measured)
 		if ok != c.want {

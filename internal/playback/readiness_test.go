@@ -105,6 +105,27 @@ func TestReadinessDVProfilesAndLosslessAudioClassification(t *testing.T) {
 		}
 	})
 
+	t.Run("DV Profile 5 with non-zero compatibility emits dv-no-base-layer and is unplayable on web-sdr", func(t *testing.T) {
+		pic := media.Picture{
+			Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+			BitDepth: 10, FrameRate: 24, LengthMs: lengthMs, Transfer: spec.PQ,
+			DolbyVision: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1},
+		}
+		v, c, row := makeCopy("mp4", pic, media.Track{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, Default: true})
+		report := ReadinessReport{
+			Scope:    ReadinessScopeAll,
+			Profiles: []ReadinessProfileSummary{{Profile: "web-sdr"}, {Profile: "tv-4k-hdr"}, {Profile: "home-theater-earc"}},
+			Summary:  ReadinessSummary{ByCategory: map[string]int{}},
+		}
+		evaluateVersionReadiness(readinessItem{id: "item-1b", name: "Ochre Horizon"}, "Ochre Horizon", "films", v, c, row, nil, bigWorker, opts, &report)
+		if !hasCategory(report.Findings, CatDVNoBaseLayer) {
+			t.Fatalf("expected %s, got %+v", CatDVNoBaseLayer, report.Findings)
+		}
+		if report.Profiles[0].Unplayable != 1 {
+			t.Errorf("web-sdr unplayable = %d, want 1", report.Profiles[0].Unplayable)
+		}
+	})
+
 	t.Run("DV Profile 7.6 FEL emits dv-p7-fel and direct plays via 7.6->hdr10 on tv-4k-hdr", func(t *testing.T) {
 		pic := media.Picture{
 			Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,

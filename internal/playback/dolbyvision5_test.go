@@ -22,6 +22,10 @@ func TestNoBaseLayerDolbyVisionConversionHasNoFallback(t *testing.T) {
 			dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0}, wantFallback: false,
 		},
 		{
+			name: "dv 5.1 has no fallback", codec: "hevc", profileName: "Main 10", level: 153,
+			dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1}, wantFallback: false,
+		},
+		{
 			name: "dv 8.0 has no fallback", codec: "hevc", profileName: "Main 10", level: 153,
 			dv: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 0}, wantFallback: false,
 		},
@@ -103,6 +107,7 @@ func TestNoBaseLayerDolbyVisionConversionHasNoFallback(t *testing.T) {
 
 func TestFallbackAllowedRejectsNoBaseLayerDolbyVision(t *testing.T) {
 	dv5 := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0}}
+	dv51 := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1}}
 	dv80 := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 0}}
 	dv100 := media.Picture{Codec: "av1", Width: 3840, Height: 2160, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 10, Level: 10, Compatibility: 0}}
 	dv81 := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, Transfer: spec.PQ, DolbyVision: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 1}}
@@ -114,6 +119,7 @@ func TestFallbackAllowedRejectsNoBaseLayerDolbyVision(t *testing.T) {
 	}{
 		{"nil fallback", PlanStream{}, false},
 		{"dv5 source", PlanStream{Fallback: &PlanFallback{Source: &dv5}}, false},
+		{"dv5.1 source", PlanStream{Fallback: &PlanFallback{Source: &dv51}}, false},
 		{"dv8.0 source", PlanStream{Fallback: &PlanFallback{Source: &dv80}}, false},
 		{"dv10.0 source", PlanStream{Fallback: &PlanFallback{Source: &dv100}}, false},
 		{"dv8.1 source", PlanStream{Fallback: &PlanFallback{Source: &dv81}}, true},
@@ -169,6 +175,22 @@ func TestDolbyVisionProfile5NeverReencodesOrCopiesAcrossDeviceStates(t *testing.
 	}
 	if _, _, ok := hdrReencodeTarget(dv5); ok {
 		t.Fatal("hdrReencodeTarget returned ok=true for DV5")
+	}
+	dv5NonZeroCompat := dv5
+	dv5NonZeroCompat.DolbyVision = &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 1}
+	dv51Found := found
+	dv51Found.Reading.Picture = &dv5NonZeroCompat
+	if why := (Device{Delivery: []string{"file", "hls"}, File: FileCapability{Containers: []string{"mp4"}}, Video: []VideoCapability{hevcHDR, h264SDR}, Audio: audio}).reencodeFact(version, dv51Found); why != "no-base-layer" {
+		t.Fatalf("reencodeFact for DV 5.1 = %q, want no-base-layer", why)
+	}
+	if opts := automaticReencodeOptions(Device{Delivery: []string{"hls"}, Video: []VideoCapability{hevcDV5, h264SDR}, Audio: audio}, dv5NonZeroCompat, 0, reencodeFailures{}); len(opts) != 0 {
+		t.Fatalf("automaticReencodeOptions returned %+v for DV 5.1, want empty", opts)
+	}
+	if _, _, ok := hdrReencodeTarget(dv5NonZeroCompat); ok {
+		t.Fatal("hdrReencodeTarget returned ok=true for DV 5.1")
+	}
+	if renditions := renditionsForWithFailures(Device{Delivery: []string{"file", "hls"}, File: FileCapability{Containers: []string{"mp4"}}, Video: []VideoCapability{hevcHDR, h264SDR}, Audio: audio}, version, dv51Found, reencodeFailures{}); len(renditions) != 0 {
+		t.Fatalf("expected no renditions for DV 5.1 on non-DV5 client, got %+v", renditions)
 	}
 
 	for _, tc := range []struct {
