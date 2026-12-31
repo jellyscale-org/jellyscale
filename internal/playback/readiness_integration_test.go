@@ -618,13 +618,8 @@ func TestReadiness10kKeysetExplainAnalyze(t *testing.T) {
 		sampleIDs = append(sampleIDs, id)
 	}
 	idRows.Close()
-	msRows, err := pool.Query(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
-		SELECT m.id::text, m.item_id::text
-		FROM media_sources m
-		LEFT JOIN readings r ON r.id = m.reading_id
-		WHERE m.item_id = ANY($1::uuid[])
-		  AND m.state IN ('present', 'held')
-		ORDER BY m.item_id, m.state = 'held', m.added_at, m.id`, sampleIDs)
+	msRows, err := pool.Query(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) `+readinessBatchSQL,
+		sampleIDs, int64(100), int64(spec.MaxCopySegment), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +635,26 @@ func TestReadiness10kKeysetExplainAnalyze(t *testing.T) {
 	msRows.Close()
 	msPlan := strings.Join(msPlanLines, "\n")
 	if strings.Contains(msPlan, "Seq Scan on media_sources") {
-		t.Fatalf("media_sources batch query unexpectedly performed Seq Scan:\n%s", msPlan)
+		t.Fatalf("readinessBatchSQL unexpectedly performed Seq Scan on media_sources:\n%s", msPlan)
+	}
+
+	peRows, err := pool.Query(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) `+readinessPresentElsewhereSQL, sampleIDs[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pePlanLines []string
+	for peRows.Next() {
+		var line string
+		if err := peRows.Scan(&line); err != nil {
+			peRows.Close()
+			t.Fatal(err)
+		}
+		pePlanLines = append(pePlanLines, line)
+	}
+	peRows.Close()
+	pePlan := strings.Join(pePlanLines, "\n")
+	if strings.Contains(pePlan, "Seq Scan on media_sources") {
+		t.Fatalf("readinessPresentElsewhereSQL unexpectedly performed Seq Scan on media_sources:\n%s", pePlan)
 	}
 
 	// Run full 10k-row readiness audit under a generous hang bound.

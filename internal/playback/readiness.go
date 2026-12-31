@@ -239,7 +239,6 @@ type readinessRow struct {
 	hasFirstKeyframe  bool
 	cueTrackIDs       []int
 	readingCurrent    bool
-	itemHasPresent    bool
 	subtitlesPrepared bool
 	imagesPrepared    bool
 	tracksRaw         []byte
@@ -469,6 +468,57 @@ func readReadinessItemBatch(ctx context.Context, tx pgx.Tx, afterID *string, lim
 	return items, lastID, err
 }
 
+const readinessBatchSQL = `SELECT m.id::text, m.item_id::text, COALESCE(m.reading_id::text, ''), m.location, m.store_key, m.object_etag,
+		m.size, m.state, m.unchecked, COALESCE(m.reason, ''),
+		COALESCE(r.state, ''), COALESCE(r.reason, ''), COALESCE(r.track_list_id::text, ''),
+		COALESCE(r.container, ''), r.length_ms, COALESCE(r.start_ms, 0),
+		COALESCE(r.picture_start_ms, 0), r.video_end, COALESCE(r.keyframe_state, ''),
+		COALESCE(r.cue_state, ''),
+		COALESCE(cardinality(r.dropped_keyframes) > 0, false),
+		COALESCE(r.picture_start_ms > COALESCE(r.start_ms, 0) + $2,
+			CASE WHEN r.keyframes IS NOT NULL AND cardinality(r.keyframes) > 0
+				THEN r.keyframes[1] > (COALESCE(r.start_ms, 0) + $2) * 10000
+				ELSE false END,
+			false),
+		CASE WHEN r.keyframe_state = 'read' AND r.video_end IS NOT NULL AND cardinality(r.keyframes) > 0 AND r.video_end > r.keyframes[1] THEN
+			(SELECT COALESCE(bool_and(gap <= $3::bigint), false)
+			 FROM (
+				 SELECT (CASE WHEN next_k IS NULL OR next_k >= r.video_end THEN r.video_end ELSE next_k END) - k AS gap
+				 FROM (
+					 SELECT k, lead(k) OVER (ORDER BY ord) AS next_k
+					 FROM unnest(r.keyframes) WITH ORDINALITY AS t(k, ord)
+					 WHERE k < r.video_end
+				 ) s
+			 ) g)
+		ELSE false END,
+		(r.keyframe_state = 'read' AND r.video_end IS NOT NULL AND cardinality(r.keyframes) > 0),
+		CASE WHEN r.cue_state = 'read' AND jsonb_typeof(r.image_cues) = 'object'
+			THEN ARRAY(
+				SELECT k::int
+				FROM jsonb_object_keys(r.image_cues) AS k
+				WHERE k ~ '^[0-9]+$'
+				  AND jsonb_typeof(r.image_cues -> k -> 'points') = 'array'
+				  AND jsonb_array_length(r.image_cues -> k -> 'points') > 0
+				ORDER BY 1
+			)
+			ELSE '{}'::int[] END,
+		COALESCE(m.checked_token = m.object_etag
+			AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
+				ELSE r.media_source_id = m.id AND r.token = m.object_etag END, false),
+		COALESCE(m.subtitles_prepared_etag = m.object_etag, false),
+		COALESCE(m.images_prepared_etag = m.object_etag, false),
+		r.tracks
+	FROM media_sources m
+	LEFT JOIN readings r ON r.id = m.reading_id
+	WHERE m.item_id = ANY($1::uuid[])
+	  AND m.state IN ('present', 'held')
+	  AND ($4 = '' OR m.location = $4)
+	ORDER BY m.item_id, m.state = 'held', m.added_at, m.id`
+
+const readinessPresentElsewhereSQL = `SELECT DISTINCT item_id::text
+	FROM media_sources
+	WHERE item_id = ANY($1::uuid[]) AND state = 'present' AND NOT missing`
+
 func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessItem, snap transcode.ClusterSnapshot, opts ReadinessOptions, report *ReadinessReport) error {
 	itemIDs := make([]string, len(items))
 	byItem := make(map[string]readinessItem, len(items))
@@ -477,53 +527,7 @@ func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessIte
 		byItem[it.id] = it
 	}
 
-	rows, err := tx.Query(ctx, `SELECT m.id::text, m.item_id::text, COALESCE(m.reading_id::text, ''), m.location, m.store_key, m.object_etag,
-			m.size, m.state, m.unchecked, COALESCE(m.reason, ''),
-			COALESCE(r.state, ''), COALESCE(r.reason, ''), COALESCE(r.track_list_id::text, ''),
-			COALESCE(r.container, ''), r.length_ms, COALESCE(r.start_ms, 0),
-			COALESCE(r.picture_start_ms, 0), r.video_end, COALESCE(r.keyframe_state, ''),
-			COALESCE(r.cue_state, ''),
-			COALESCE(cardinality(r.dropped_keyframes) > 0, false),
-			COALESCE(r.picture_start_ms > COALESCE(r.start_ms, 0) + $2,
-				CASE WHEN r.keyframes IS NOT NULL AND cardinality(r.keyframes) > 0
-					THEN r.keyframes[1] > (COALESCE(r.start_ms, 0) + $2) * 10000
-					ELSE false END,
-				false),
-			CASE WHEN r.keyframe_state = 'read' AND r.video_end IS NOT NULL AND cardinality(r.keyframes) > 0 AND r.video_end > r.keyframes[1] THEN
-				(SELECT COALESCE(bool_and(gap <= $3::bigint), false)
-				 FROM (
-					 SELECT (CASE WHEN next_k IS NULL OR next_k >= r.video_end THEN r.video_end ELSE next_k END) - k AS gap
-					 FROM (
-						 SELECT k, lead(k) OVER (ORDER BY ord) AS next_k
-						 FROM unnest(r.keyframes) WITH ORDINALITY AS t(k, ord)
-						 WHERE k < r.video_end
-					 ) s
-				 ) g)
-			ELSE false END,
-			(r.keyframe_state = 'read' AND r.video_end IS NOT NULL AND cardinality(r.keyframes) > 0),
-			CASE WHEN r.cue_state = 'read' AND jsonb_typeof(r.image_cues) = 'object'
-				THEN ARRAY(
-					SELECT k::int
-					FROM jsonb_object_keys(r.image_cues) AS k
-					WHERE k ~ '^[0-9]+$'
-					  AND jsonb_typeof(r.image_cues -> k -> 'points') = 'array'
-					  AND jsonb_array_length(r.image_cues -> k -> 'points') > 0
-					ORDER BY 1
-				)
-				ELSE '{}'::int[] END,
-			COALESCE(m.checked_token = m.object_etag
-				AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
-					ELSE r.media_source_id = m.id AND r.token = m.object_etag END, false),
-			EXISTS (SELECT 1 FROM media_sources p WHERE p.item_id = m.item_id AND p.state = 'present'),
-			COALESCE(m.subtitles_prepared_etag = m.object_etag, false),
-			COALESCE(m.images_prepared_etag = m.object_etag, false),
-			r.tracks
-		FROM media_sources m
-		LEFT JOIN readings r ON r.id = m.reading_id
-		WHERE m.item_id = ANY($1::uuid[])
-		  AND m.state IN ('present', 'held')
-		  AND ($4 = '' OR m.location = $4)
-		ORDER BY m.item_id, m.state = 'held', m.added_at, m.id`,
+	rows, err := tx.Query(ctx, readinessBatchSQL,
 		itemIDs, int64(100), int64(spec.MaxCopySegment), opts.Location)
 	if err != nil {
 		return err
@@ -542,7 +546,7 @@ func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessIte
 		&r.pictureStartMs, &r.videoEnd, &r.keyframeState,
 		&r.cueState, &r.droppedKeyframes, &r.pictureLate,
 		&r.keyframesCuttable, &r.hasFirstKeyframe, &r.cueTrackIDs,
-		&r.readingCurrent, &r.itemHasPresent, &r.subtitlesPrepared, &r.imagesPrepared, &r.tracksRaw,
+		&r.readingCurrent, &r.subtitlesPrepared, &r.imagesPrepared, &r.tracksRaw,
 	}, func() error {
 		row := r
 		row.cueTrackIDs = slices.Clone(r.cueTrackIDs)
@@ -586,6 +590,33 @@ func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessIte
 		return err
 	}
 
+	presentElsewhere := map[string]bool{}
+	if opts.Location != "" {
+		var heldOnlyIDs []string
+		for _, it := range items {
+			itemRows := byItemRows[it.id]
+			if len(itemRows) == 0 {
+				continue
+			}
+			if !slices.ContainsFunc(itemRows, func(row readinessRow) bool { return row.state == "present" }) {
+				heldOnlyIDs = append(heldOnlyIDs, it.id)
+			}
+		}
+		if len(heldOnlyIDs) > 0 {
+			elsewhereRows, err := tx.Query(ctx, readinessPresentElsewhereSQL, heldOnlyIDs)
+			if err != nil {
+				return err
+			}
+			var id string
+			if _, err := pgx.ForEachRow(elsewhereRows, []any{&id}, func() error {
+				presentElsewhere[id] = true
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+	}
+
 	for _, it := range items {
 		rows := byItemRows[it.id]
 		if len(rows) == 0 {
@@ -593,7 +624,8 @@ func evaluateReadinessBatch(ctx context.Context, tx pgx.Tx, items []readinessIte
 		}
 		report.ItemsScanned++
 		report.CopiesEvaluated += len(rows)
-		evaluateItemReadiness(it, rows, sideMap, copyFaults, stalls, preparedMap, snap, opts, report)
+		hasPresent := presentElsewhere[it.id] || slices.ContainsFunc(rows, func(row readinessRow) bool { return row.state == "present" })
+		evaluateItemReadiness(it, rows, hasPresent, sideMap, copyFaults, stalls, preparedMap, snap, opts, report)
 	}
 	return nil
 }
@@ -680,6 +712,7 @@ func readReadinessPrepared(ctx context.Context, tx pgx.Tx, sourceIDs []string) (
 func evaluateItemReadiness(
 	it readinessItem,
 	rows []readinessRow,
+	itemHasPresent bool,
 	sideMap map[string]readinessSideSummary,
 	copyFaults map[string]string,
 	stalls map[string]int,
@@ -696,7 +729,7 @@ func evaluateItemReadiness(
 		key := people.Printable(row.storeKey)
 		if row.state == "held" {
 			sev := ReadinessSeverityWarn
-			if !row.itemHasPresent {
+			if !itemHasPresent {
 				sev = ReadinessSeverityError
 			}
 			addFinding(report, opts, ReadinessFinding{
