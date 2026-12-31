@@ -270,21 +270,26 @@ func TestRehearsalOnlyEarlyPassDoesNotLowerCores(t *testing.T) {
 	kernel.mu.Unlock()
 	at = at.Add(reprobeConfirm)
 	w.reprobe(context.Background(), at, notExtracting)
-	if w.capacity.probed != 0.53 {
-		t.Fatalf("early rehearsal-only pass lowered probed score from 0.53 to %v", w.capacity.probed)
+	if w.capacity.probed != 0.53 || len(w.capacity.probeWindow) != 1 {
+		t.Fatalf("early rehearsal-only pass lowered or recorded slow probe: probed=%v window=%v", w.capacity.probed, w.capacity.probeWindow)
 	}
 	if got := w.capacity.estimator.Figure(); math.Abs(got-4) > 1e-9 {
 		t.Fatalf("early rehearsal-only pass lowered cores from 4 to %v", got)
 	}
 
-	// A faster probe reading during the early pass is still adopted.
+	// Repeated faster probe readings during early passes are adopted; a single one is not.
 	kernel.mu.Lock()
 	kernel.probe = 0.50
 	kernel.mu.Unlock()
 	at = at.Add(reprobeConfirm)
 	w.reprobe(context.Background(), at, notExtracting)
+	if w.capacity.probed != 0.53 {
+		t.Fatalf("early rehearsal-only pass adopted single faster probe 0.50: kept %v", w.capacity.probed)
+	}
+	at = at.Add(reprobeConfirm)
+	w.reprobe(context.Background(), at, notExtracting)
 	if w.capacity.probed != 0.50 {
-		t.Fatalf("early rehearsal-only pass ignored faster probe 0.50: kept %v", w.capacity.probed)
+		t.Fatalf("early rehearsal-only passes ignored repeated faster probe 0.50: kept %v", w.capacity.probed)
 	}
 }
 
@@ -378,11 +383,17 @@ func TestASlowStartupProbeConfirmsFastAndFallsBackToHourly(t *testing.T) {
 		t.Fatalf("reprobeInterval after slow probe = %v, want %v", got, reprobeConfirm)
 	}
 
-	// Quiet reading recovers full speed within reprobeConfirm.
+	// Quiet readings confirm full speed across two reprobeConfirm passes before falling back to hourly.
 	kernel.mu.Lock()
 	kernel.probe = 0.53
 	kernel.mu.Unlock()
 	confirmAt := start.Add(reprobeConfirm)
+	w.reprobe(context.Background(), confirmAt, notExtracting)
+	if got := w.reprobeInterval(); got != reprobeConfirm {
+		t.Fatalf("reprobeInterval after 1st quiet pass = %v, want %v", got, reprobeConfirm)
+	}
+	wantNear(t, "figure after 1st quiet pass", w.capacity.estimator.Figure(), before, 1e-9)
+	confirmAt = confirmAt.Add(reprobeConfirm)
 	w.reprobe(context.Background(), confirmAt, notExtracting)
 	if got := w.capacity.estimator.Figure(); math.Abs(got-4) > 1e-9 {
 		t.Fatalf("figure after probe recovery = %v (was %v), want 4", got, before)

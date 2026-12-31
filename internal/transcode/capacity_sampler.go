@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"strings"
@@ -28,6 +29,17 @@ const writeEvery = 15 * time.Second
 const voidLogEvery = time.Minute
 const voidSummaryEvery = 5 * time.Minute
 
+// probeWindowSize is the number of undisturbed CPU probe readings kept in the
+// rolling median window. With three readings a single outlying probe (slow or
+// fast) cannot move the kept score, while two consecutive shifted readings
+// update it promptly without lagging a real slowdown or recovery.
+const probeWindowSize = 3
+
+type probeReading struct {
+	score float64
+	how   string
+}
+
 // capacityLearning is the worker's capacity. estimator is the sampler's alone; the rest is read by the row, /metrics and the
 // log, and is what the worker holds: the figure its row has, which is what admission counts.
 type capacityLearning struct {
@@ -36,13 +48,15 @@ type capacityLearning struct {
 	// learning from samples of one class alone. The sampler's alone.
 	estimators map[string]*capacityEstimator
 	unreadable bool
-	// speed is reference cores per CPU, from the lowest probe score seen (probed, CPU-seconds per film-second); 0 until a
+	// speed is reference cores per CPU, from the kept probe score (probed, CPU-seconds per film-second); 0 until a
 	// probe has run, and while none could, which probeErr says. probes says the worker probes at all, and probedAt when
-	// it last did. probeConfirmed is set once an undisturbed post-startup idle reprobe has run (or when the start-up
+	// it last did. probeWindow holds up to probeWindowSize recent undisturbed readings for rolling-median smoothing.
+	// probeConfirmed is set once the rolling window has filled with undisturbed readings (or when the start-up
 	// probe neither failed nor lowered speed below 1). speed is under mu once the worker runs; the rest is the sampler's.
 	speed, probed  float64
 	probeErr       error
 	probeHow       string // How the probe that gave probed ran (probeCPU).
+	probeWindow    []probeReading
 	probes         bool
 	probeConfirmed bool
 	probedAt       time.Time
@@ -92,10 +106,14 @@ func (w *Worker) initCapacity() {
 		ctx, cancel := context.WithTimeout(initCtx, probeTimeout)
 		w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr = w.kernel().Probe(ctx)
 		cancel()
+		if w.capacity.probeErr == nil && !validProbeScore(w.capacity.probed) {
+			w.capacity.probeErr = fmt.Errorf("invalid CPU probe score: %v", w.capacity.probed)
+		}
 		if w.capacity.probeErr != nil {
 			w.capacity.probed = 0
 		}
 		if w.capacity.probeErr == nil {
+			w.capacity.probeWindow = []probeReading{{score: w.capacity.probed, how: w.capacity.probeHow}}
 			w.capacity.speed = speedAt(w.capacity.probed, w.capacity.probeHow)
 		}
 		w.capacity.probeConfirmed = w.capacity.probeErr == nil && w.capacity.speed >= 1
@@ -370,12 +388,49 @@ func (w *Worker) reprobeInterval() time.Duration {
 	return orDefault(w.ReprobeEvery, reprobeEvery)
 }
 
-// reprobe probes the worker's CPUs again if it is due and the worker is idle, and moves its start to what the reading
-// shows: a start no job has confirmed or settled follows the newest reading, slower or faster; jobs' evidence then
-// keeps the fastest reading, so a busy neighbour cannot undo what they showed. When an early pass runs solely to
-// confirm a restricting start-up rehearsal (probeConfirmed is already true), a slower CPU probe is not adopted so
-// transient contention cannot halve the worker's cores. extracting says whether the process ran an extraction within a
-// window (mediatool.Extracting).
+// validProbeScore rejects non-positive and non-finite scores (NaN, 0, negative, ±Inf)
+// before they can enter the rolling window or affect speed calculations.
+func validProbeScore(score float64) bool {
+	return score > 0 && !math.IsInf(score, 0)
+}
+
+// recordProbeReading appends an undisturbed reading to the rolling window
+// (bounded to probeWindowSize) and returns the median reading by effective
+// score. For a single reading it returns it immediately so boot and recovery
+// from a failed start probe have zero delay; for two readings it keeps the
+// first so a single outlier cannot move capacity before a third reading breaks
+// the tie.
+func (c *capacityLearning) recordProbeReading(score float64, how string) probeReading {
+	reading := probeReading{score: score, how: how}
+	if len(c.probeWindow) < probeWindowSize {
+		c.probeWindow = append(c.probeWindow, reading)
+	} else {
+		copy(c.probeWindow, c.probeWindow[1:])
+		c.probeWindow[probeWindowSize-1] = reading
+	}
+	if len(c.probeWindow) < probeWindowSize {
+		return c.probeWindow[0]
+	}
+	a, b, d := c.probeWindow[0], c.probeWindow[1], c.probeWindow[2]
+	if effectiveScore(a.score, a.how) > effectiveScore(b.score, b.how) {
+		a, b = b, a
+	}
+	if effectiveScore(b.score, b.how) > effectiveScore(d.score, d.how) {
+		b, d = d, b
+	}
+	if effectiveScore(a.score, a.how) > effectiveScore(b.score, b.how) {
+		a, b = b, a
+	}
+	return b
+}
+
+// reprobe probes the worker's CPUs again if it is due and the worker is idle, smooths undisturbed readings with a
+// rolling median of probeWindowSize so a single outlier (slow or fast) cannot sharply move capacity, and moves its
+// start to what the median shows: a start no job has confirmed or settled follows the median reading, slower or faster;
+// jobs' evidence then keeps the fastest median reading, so a busy neighbour cannot undo what they showed. When an
+// early pass runs solely to confirm a restricting start-up rehearsal (probeConfirmed is already true), a slower CPU
+// probe is neither adopted nor recorded in the rolling window so transient contention cannot halve the worker's cores
+// or taint later hourly probes. extracting says whether the process ran an extraction within a window (mediatool.Extracting).
 func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) {
 	interval := w.reprobeInterval()
 	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < interval {
@@ -390,6 +445,9 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	}
 	w.capacity.probedAt = now
 	score, how, err := w.kernel().Probe(ctx)
+	if err == nil && !validProbeScore(score) {
+		err = fmt.Errorf("invalid CPU probe score: %v", score)
+	}
 	if err != nil {
 		w.capacity.probeConfirmed = true
 		clearedRehearsal := w.recordFailedRehearsalConfirm()
@@ -407,14 +465,26 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 		w.Log.Info("transcode capacity probe ignored", "probe", score, "kept", w.capacity.probed, "reason", "a job ran beside it")
 		return
 	}
-	w.capacity.probeConfirmed = true
 	rehearsalChanged := w.confirmRehearsal(ctx, now, extracting)
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept, keptHow := w.capacity.probed, w.capacity.probeHow
 	evidence := w.capacity.estimator.settled
-	faster := effectiveScore(score, how) < effectiveScore(kept, keptHow)
+	var candidate probeReading
+	if first {
+		w.capacity.probeWindow = []probeReading{{score: score, how: how}}
+		candidate = w.capacity.probeWindow[0]
+		w.capacity.probeConfirmed = speedAt(score, how) >= 1
+	} else if early && effectiveScore(score, how) > effectiveScore(kept, keptHow) {
+		candidate = probeReading{score: kept, how: keptHow}
+	} else {
+		candidate = w.capacity.recordProbeReading(score, how)
+		if !w.capacity.probeConfirmed && len(w.capacity.probeWindow) >= probeWindowSize {
+			w.capacity.probeConfirmed = true
+		}
+	}
+	faster := effectiveScore(candidate.score, candidate.how) < effectiveScore(kept, keptHow)
 	if first || (!evidence && !early) || faster {
-		kept, keptHow = score, how
+		kept, keptHow = candidate.score, candidate.how
 	}
 	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedAt(kept, keptHow))
 	probeChanged := effectiveScore(kept, keptHow) != effectiveScore(w.capacity.probed, w.capacity.probeHow)

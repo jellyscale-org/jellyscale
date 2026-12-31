@@ -152,19 +152,28 @@ func TestADeclaredFigureLearnsOnlyDownAndAnIdleGapReturnsOnlyToItsCalibratedStar
 	}
 }
 
-// A faster hourly reprobe raises the start, and the figure with it, toward the request.
+// Repeated faster hourly reprobes raise the start, and the figure with it, toward the request.
 func TestAFasterHourlyReprobeRaisesADeclaredFigureTowardTheRequest(t *testing.T) {
 	kernel := &fakeKernel{cpus: 12, probe: 1.06}
 	w, _ := declaredWorker(t, "3000", kernel)
 	if cores, _ := w.heldCapacity(); cores != 1.5 {
 		t.Fatalf("the first calibrated start is %v, want 1.5", cores)
 	}
+	at := w.capacity.probedAt
 	kernel.probe = 0.795 // Two thirds of the reference: 3 * 0.53/0.795 = 2.
-	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
-	wantNear(t, "the figure after a faster reprobe", w.capacity.estimator.Figure(), 2, 1e-9)
+	at = at.Add(2 * time.Hour)
+	w.reprobe(t.Context(), at, notExtracting)
+	wantNear(t, "the figure after one faster reprobe", w.capacity.estimator.Figure(), 1.5, 1e-9)
+	at = at.Add(2 * time.Hour)
+	w.reprobe(t.Context(), at, notExtracting)
+	wantNear(t, "the figure after two faster reprobes", w.capacity.estimator.Figure(), 2, 1e-9)
 	wantNear(t, "the timed rise's target", w.capacity.estimator.high, 2, 1e-9)
 	kernel.probe = 0.53 // Reference speed: the start reaches the whole request.
-	w.reprobe(t.Context(), w.capacity.probedAt.Add(3*time.Hour), notExtracting)
+	at = at.Add(2 * time.Hour)
+	w.reprobe(t.Context(), at, notExtracting)
+	wantNear(t, "the figure after one reference reprobe", w.capacity.estimator.Figure(), 2, 1e-9)
+	at = at.Add(2 * time.Hour)
+	w.reprobe(t.Context(), at, notExtracting)
 	wantNear(t, "the figure at the request", w.capacity.estimator.Figure(), 3, 1e-9)
 	wantNear(t, "the timed rise's target", w.capacity.estimator.high, 3, 1e-9)
 }

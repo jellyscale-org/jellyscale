@@ -2,8 +2,10 @@ package transcode
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -168,29 +170,39 @@ func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScoreOnceJobsConfir
 		t.Fatalf("probed again 30 s after a job ended")
 	}
 	w.reprobe(t.Context(), start.Add(2*time.Hour+time.Minute), notExtracting)
+	if w.capacity.probed != 1.03 {
+		t.Fatalf("one faster idle reading moved the score to %v, want 1.03 until confirmed", w.capacity.probed)
+	}
+	w.reprobe(t.Context(), start.Add(3*time.Hour+time.Minute), notExtracting)
 	if w.capacity.probed != 0.65 {
-		t.Fatalf("kept %v, want the idle reading 0.65", w.capacity.probed)
+		t.Fatalf("kept %v, want the confirmed idle reading 0.65", w.capacity.probed)
 	}
 	wantNear(t, "the figure", w.capacity.estimator.Figure(), 3*probeReference/0.65, 1e-9)
 	if w.capacity.estimator.Figure() <= before {
 		t.Errorf("the figure did not rise from %v", before)
 	}
-	// A start no job has confirmed follows the newest idle reading, slower or faster: on a shared node the
-	// slower reading is what the CPUs held together, not only a CPU's speed.
+	// A start no job has confirmed follows the rolling median: a single slower
+	// reading leaves it alone, while two consecutive slower readings lower it.
 	kernel.probe = 0.9
-	w.reprobe(t.Context(), start.Add(4*time.Hour), notExtracting)
+	w.reprobe(t.Context(), start.Add(4*time.Hour+time.Minute), notExtracting)
+	if w.capacity.probed != 0.65 {
+		t.Fatalf("one slower idle reading lowered the score to %v, want 0.65", w.capacity.probed)
+	}
+	w.reprobe(t.Context(), start.Add(5*time.Hour+time.Minute), notExtracting)
 	if w.capacity.probed != 0.9 {
-		t.Fatalf("an unconfirmed start kept %v, want the slower reading 0.9", w.capacity.probed)
+		t.Fatalf("an unconfirmed start kept %v, want the repeated slower reading 0.9", w.capacity.probed)
 	}
 	wantNear(t, "the lowered figure", w.capacity.estimator.Figure(), 3*probeReference/0.9, 1e-9)
 	kernel.probe = 0.65
-	w.reprobe(t.Context(), start.Add(5*time.Hour), notExtracting)
+	w.reprobe(t.Context(), start.Add(6*time.Hour+time.Minute), notExtracting)
+	w.reprobe(t.Context(), start.Add(7*time.Hour+time.Minute), notExtracting)
 	if w.capacity.probed != 0.65 {
-		t.Fatalf("a faster idle reading was not kept: %v", w.capacity.probed)
+		t.Fatalf("repeated faster idle readings were not kept: %v", w.capacity.probed)
 	}
 	w.capacity.estimator.settled = true // Clean job samples have since confirmed the figure.
-	kernel.probe = 0.9                  // A later reading beside load is not kept.
-	w.reprobe(t.Context(), start.Add(7*time.Hour), notExtracting)
+	kernel.probe = 0.9                  // Even repeated slower readings beside load are not kept once settled.
+	w.reprobe(t.Context(), start.Add(8*time.Hour+time.Minute), notExtracting)
+	w.reprobe(t.Context(), start.Add(9*time.Hour+time.Minute), notExtracting)
 	if w.capacity.probed != 0.65 || !strings.Contains(log.String(), "transcode capacity probed") {
 		t.Errorf("kept %v, want 0.65, and each probe logged: %s", w.capacity.probed, log.String())
 	}
@@ -321,6 +333,7 @@ func TestALaterProbeIsComparedAsAFullCoreReadsIt(t *testing.T) {
 			w.capacity.estimator.settled = c.settled
 			kernel.probe, kernel.probeHow = c.next, c.nextHow
 			w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
+			w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
 			wantNear(t, "the speed", w.capacity.speed, c.speedAfterwards, 1e-9)
 		})
 	}
@@ -330,8 +343,9 @@ func TestALaterProbeIsComparedAsAFullCoreReadsIt(t *testing.T) {
 func notExtracting(time.Duration) bool { return false }
 
 func TestAWorkerDoesNotProbeAgainBesideAnExtraction(t *testing.T) {
+	var log bytes.Buffer
 	kernel := &fakeKernel{cpus: 3, bound: boundCPUSet, probe: 1.03}
-	w := probedWorker(kernel, &bytes.Buffer{})
+	w := probedWorker(kernel, &log)
 	w.heldCapacity()
 	kernel.probe = 0.65
 	now := w.capacity.probedAt.Add(2 * time.Hour)
@@ -339,11 +353,268 @@ func TestAWorkerDoesNotProbeAgainBesideAnExtraction(t *testing.T) {
 	if w.capacity.probed != 1.03 || !w.capacity.probedAt.Before(now) {
 		t.Errorf("probed beside an extraction: kept %v", w.capacity.probed)
 	}
-	// One that starts while the probe runs voids its reading.
+	// One that starts while the probe runs voids its reading without adding it to the window.
 	extracting := false
 	kernel.during = func() { extracting = true }
 	w.reprobe(t.Context(), now, func(time.Duration) bool { return extracting })
-	if w.capacity.probed != 1.03 {
-		t.Errorf("kept %v from a probe an extraction ran beside, want 1.03", w.capacity.probed)
+	if w.capacity.probed != 1.03 || len(w.capacity.probeWindow) != 1 {
+		t.Errorf("kept %v (window %v) from a probe an extraction ran beside, want 1.03 and window length 1", w.capacity.probed, w.capacity.probeWindow)
 	}
+	if !strings.Contains(log.String(), "transcode capacity probe ignored") {
+		t.Errorf("expected ignored probe log when extraction ran beside it, got: %s", log.String())
+	}
+}
+
+// rawProbeKernel returns its score verbatim, including 0 (which fakeKernel treats as unset).
+type rawProbeKernel struct {
+	*fakeKernel
+	score float64
+}
+
+func (k *rawProbeKernel) Probe(context.Context) (float64, string, error) {
+	return k.score, probePinnedPair, nil
+}
+
+func TestInvalidProbeScoresAreRejectedAsErrors(t *testing.T) {
+	invalid := []struct {
+		name  string
+		score float64
+	}{
+		{"NaN", math.NaN()},
+		{"zero", 0},
+		{"negative", -1},
+		{"posInf", math.Inf(1)},
+		{"negInf", math.Inf(-1)},
+	}
+	const normalScore = probeReference / 0.58
+
+	t.Run("startup probe", func(t *testing.T) {
+		for _, tc := range invalid {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(cpuRequestEnv, "6000")
+				var log bytes.Buffer
+				w := &Worker{
+					Kernel:   &rawProbeKernel{fakeKernel: &fakeKernel{cpus: 12}, score: tc.score},
+					Segments: resettingStore{},
+					Log:      slog.New(slog.NewTextHandler(&log, nil)),
+				}
+				cores, source := w.heldCapacity()
+				if cores != 6 || source != sourceDeclared {
+					t.Fatalf("cores=%v source=%q, want 6 declared", cores, source)
+				}
+				if w.capacity.probeErr == nil || w.capacity.probed != 0 || len(w.capacity.probeWindow) != 0 {
+					t.Fatalf("invalid startup score %v was accepted: err=%v probed=%v window=%v", tc.score, w.capacity.probeErr, w.capacity.probed, w.capacity.probeWindow)
+				}
+				w.SayCapacity()
+				if !strings.Contains(log.String(), "transcode capacity probe failed") {
+					t.Errorf("expected probe failed warning, got: %s", log.String())
+				}
+			})
+		}
+	})
+
+	t.Run("idle reprobe", func(t *testing.T) {
+		for _, tc := range invalid {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(cpuRequestEnv, "6000")
+				var logBuf bytes.Buffer
+				kernel := &rawProbeKernel{fakeKernel: &fakeKernel{cpus: 12}, score: normalScore}
+				w := &Worker{
+					Kernel:   kernel,
+					Segments: resettingStore{},
+					Log:      slog.New(slog.NewTextHandler(&logBuf, nil)),
+				}
+				startCores, _ := w.heldCapacity()
+				at := w.capacity.probedAt
+				for range 2 {
+					at = at.Add(reprobeConfirm)
+					w.reprobe(t.Context(), at, notExtracting)
+				}
+				beforeWindow := append([]probeReading(nil), w.capacity.probeWindow...)
+
+				// Two invalid readings in a row must be rejected without touching the window or capacity.
+				kernel.score = tc.score
+				for range 2 {
+					at = at.Add(reprobeEvery)
+					w.reprobe(t.Context(), at, notExtracting)
+				}
+				if len(w.capacity.probeWindow) != len(beforeWindow) || w.capacity.probeWindow[2] != beforeWindow[2] {
+					t.Fatalf("invalid score %v mutated probe window: %v", tc.score, w.capacity.probeWindow)
+				}
+				wantNear(t, "cores after invalid reprobes", w.capacity.estimator.Figure(), startCores, 1e-9)
+
+				// A normal reading afterward must not emit NaN or inflate capacity.
+				kernel.score = normalScore
+				at = at.Add(reprobeEvery)
+				w.reprobe(t.Context(), at, notExtracting)
+				wantNear(t, "cores after normal reprobe following invalid", w.capacity.estimator.Figure(), startCores, 1e-9)
+				if !strings.Contains(logBuf.String(), "transcode capacity probe failed") {
+					t.Errorf("expected probe failed warning for %s, got: %s", tc.name, logBuf.String())
+				}
+			})
+		}
+	})
+}
+
+func TestRollingMedianProbeRejectsSingleOutliersAndTracksSustainedShifts(t *testing.T) {
+	// Representative declared 6-core worker whose normal probe reads speed ~0.58
+	// (score ~0.9138 -> ~3.48 cores).
+	const (
+		normalScore = probeReference / 0.58
+		slowScore   = probeReference / 0.433
+		fastScore   = probeReference / 0.90
+	)
+	t.Run("startup probe sets declared capacity immediately", func(t *testing.T) {
+		w, _ := declaredWorker(t, "6000", &fakeKernel{cpus: 12, probe: normalScore})
+		cores, source := w.heldCapacity()
+		if source != sourceDeclared {
+			t.Fatalf("source = %q, want %q", source, sourceDeclared)
+		}
+		wantNear(t, "initial declared cores", cores, 6*0.58, 1e-9)
+	})
+
+	t.Run("single slow outlier on second probe after boot does not drop capacity", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 12, probe: normalScore}
+		w, _ := declaredWorker(t, "6000", kernel)
+		startCores, _ := w.heldCapacity()
+		at := w.capacity.probedAt
+
+		kernel.probe = slowScore
+		at = at.Add(reprobeConfirm)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after single slow outlier on probe 2", w.capacity.estimator.Figure(), startCores, 1e-9)
+		if w.capacity.probeConfirmed {
+			t.Fatal("probeConfirmed became true before the rolling window filled")
+		}
+
+		kernel.probe = normalScore
+		at = at.Add(reprobeConfirm)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after return to normal", w.capacity.estimator.Figure(), startCores, 1e-9)
+		if !w.capacity.probeConfirmed {
+			t.Fatal("probeConfirmed did not become true once three undisturbed readings filled the window")
+		}
+	})
+
+	t.Run("single slow outlier between normal probes does not sharply drop declared capacity", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 12, probe: normalScore}
+		w, _ := declaredWorker(t, "6000", kernel)
+		startCores, _ := w.heldCapacity()
+		at := w.capacity.probedAt
+		// Confirm the baseline window with two more normal readings.
+		for range 2 {
+			at = at.Add(reprobeConfirm)
+			w.reprobe(t.Context(), at, notExtracting)
+		}
+		if !w.capacity.probeConfirmed {
+			t.Fatal("expected baseline probe window to be confirmed")
+		}
+
+		// One slow outlier (0.433x -> 2.60 cores if unfiltered) leaves capacity unchanged.
+		kernel.probe = slowScore
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after single slow outlier", w.capacity.estimator.Figure(), startCores, 1e-9)
+
+		// Next normal probe keeps capacity unchanged.
+		kernel.probe = normalScore
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after returning normal", w.capacity.estimator.Figure(), startCores, 1e-9)
+	})
+
+	t.Run("single fast outlier does not falsely inflate capacity", func(t *testing.T) {
+		for _, settled := range []bool{false, true} {
+			name := "unsettled"
+			if settled {
+				name = "settled"
+			}
+			t.Run(name, func(t *testing.T) {
+				kernel := &fakeKernel{cpus: 12, probe: normalScore}
+				w, _ := declaredWorker(t, "6000", kernel)
+				startCores, _ := w.heldCapacity()
+				at := w.capacity.probedAt
+				for range 2 {
+					at = at.Add(reprobeConfirm)
+					w.reprobe(t.Context(), at, notExtracting)
+				}
+				w.capacity.estimator.settled = settled
+
+				kernel.probe = fastScore
+				at = at.Add(reprobeEvery)
+				w.reprobe(t.Context(), at, notExtracting)
+				wantNear(t, "cores after single fast outlier", w.capacity.estimator.Figure(), startCores, 1e-9)
+
+				kernel.probe = normalScore
+				at = at.Add(reprobeEvery)
+				w.reprobe(t.Context(), at, notExtracting)
+				wantNear(t, "cores after returning normal", w.capacity.estimator.Figure(), startCores, 1e-9)
+			})
+		}
+	})
+
+	t.Run("sustained slow probes lower capacity and recovery restores it", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 12, probe: normalScore}
+		w, _ := declaredWorker(t, "6000", kernel)
+		startCores, _ := w.heldCapacity()
+		at := w.capacity.probedAt
+		for range 2 {
+			at = at.Add(reprobeConfirm)
+			w.reprobe(t.Context(), at, notExtracting)
+		}
+
+		// First slow probe is absorbed.
+		kernel.probe = slowScore
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after 1st slow probe", w.capacity.estimator.Figure(), startCores, 1e-9)
+
+		// Second consecutive slow probe lowers capacity to the sustained throughput.
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after 2nd slow probe", w.capacity.estimator.Figure(), 6*0.433, 1e-9)
+
+		// Third slow probe holds the lowered capacity.
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after 3rd slow probe", w.capacity.estimator.Figure(), 6*0.433, 1e-9)
+
+		// First normal probe waits for confirmation.
+		kernel.probe = normalScore
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after 1st recovery probe", w.capacity.estimator.Figure(), 6*0.433, 1e-9)
+
+		// Second normal probe restores capacity.
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		wantNear(t, "cores after 2nd recovery probe", w.capacity.estimator.Figure(), startCores, 1e-9)
+	})
+
+	t.Run("rehearsal-only early slow reading does not poison rolling window", func(t *testing.T) {
+		kernel := &fakeKernel{cpus: 4, bound: boundQuota, probe: 0.53, rehearse: 0.58 / rehearsalToFilm}
+		w := probedWorker(kernel, &bytes.Buffer{})
+		w.heldCapacity()
+		at := w.capacity.probedAt
+
+		// Two slow probes during early rehearsal-only confirmation passes are ignored
+		// and excluded from the rolling window.
+		kernel.probe = 1.06
+		for range 2 {
+			at = at.Add(reprobeConfirm)
+			w.reprobe(t.Context(), at, notExtracting)
+		}
+		if w.capacity.probed != 0.53 {
+			t.Fatalf("early slow probes changed probed score to %v, want 0.53", w.capacity.probed)
+		}
+
+		// After confirmation falls back to hourly, a normal probe keeps 0.53 instead
+		// of being dragged down to 1.06 by the discarded early readings.
+		kernel.probe = 0.53
+		at = at.Add(reprobeEvery)
+		w.reprobe(t.Context(), at, notExtracting)
+		if w.capacity.probed != 0.53 {
+			t.Fatalf("hourly probe after discarded early slow readings gave %v, want 0.53", w.capacity.probed)
+		}
+	})
 }
