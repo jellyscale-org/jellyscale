@@ -235,9 +235,16 @@ func TestNextEpisodeStartTriggersPrepAndServesWithoutReread(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	passKey := subtitles.PassKey(media.Source{ID: ep2Src, ETag: ep2ETag})
+	// Wait for the asynchronous next-episode job before closing svc, because
+	// Close cancels in-flight opportunistic work immediately.
+	servertest.WaitUntil(t, "next-episode subtitle job queued", func() bool {
+		var count int
+		err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1`, ep2ID).Scan(&count)
+		return err == nil && count > 0
+	})
 	svc.Close(ctx)
 
-	passKey := subtitles.PassKey(media.Source{ID: ep2Src, ETag: ep2ETag})
 	var count int
 	var prio int16
 	if err := pool.QueryRow(ctx, `SELECT count(*), min(priority) FROM subtitle_jobs WHERE item_id = $1`, ep2ID).Scan(&count, &prio); err != nil {
@@ -555,6 +562,28 @@ func TestNextEpisodeProfileSwitchDuringStartEnforcesCommittedProfile(t *testing.
 	if err := <-errCh; err != nil {
 		t.Fatalf("Start after profile switch: %v", err)
 	}
+
+	// Enqueue a FIFO sentinel on the same single-worker queue and wait for its
+	// next-episode job row in Postgres so we prove the earlier profile-switched
+	// Start finished running prepareNextEpisode before Close cancels nextEpCtx.
+	_, sentS1ID, _ := seedShowSeasons(t, pool, "Sentinel Harbor")
+	sentEp1ID, _, _ := seedEpisodeFixture(t, pool, sentS1ID, "Sentinel One", 1, "local", "sent1.mkv", "sent-etag-1", 4096, reading)
+	sentEp2ID, _, _ := seedEpisodeFixture(t, pool, sentS1ID, "Sentinel Two", 2, "local", "sent2.mkv", "sent-etag-2", 4096, reading)
+	sentEp1Versions, err := collection.Versions(ctx, pool, sentEp1ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentWho := seedNextEpViewer(t, pool, true, false, people.AudioOriginal, "", people.SubtitlesAlways, "en")
+	if _, err := svc.Start(ctx, sentWho, Request{
+		TitleID: sentEp1ID, Versions: sentEp1Versions, Device: nextEpDirectDevice(),
+	}); err != nil {
+		t.Fatalf("Start sentinel ep1: %v", err)
+	}
+	servertest.WaitUntil(t, "FIFO sentinel next-episode job queued", func() bool {
+		var sentCount int
+		err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1`, sentEp2ID).Scan(&sentCount)
+		return err == nil && sentCount > 0
+	})
 	svc.Close(ctx)
 
 	var committedProfile string
