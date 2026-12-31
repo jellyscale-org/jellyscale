@@ -347,7 +347,17 @@ func (serverErrors) Write(data []byte) (int, error) {
 // playService is Playback as this role runs it. A dry run builds it the same,
 // so it decides as a Play here does.
 func playService(cfg config.Config, pool *pgxpool.Pool) *playback.Service {
+	filmLocs := cfg.Films()
+	prepLocs := make([]collection.Location, 0, len(filmLocs))
+	for _, loc := range filmLocs {
+		prepLocs = append(prepLocs, collection.Location{
+			Name:             loc.Name,
+			Kind:             loc.Kind,
+			PrepareSubtitles: loc.EffectivePrepareSubtitles(),
+		})
+	}
 	return &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(), AccountLimit: cfg.PlaybackAccountLimit,
 		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(),
+		SubtitlePrepLocations: prepLocs, MadeBudget: cfg.MadeBudget,
 		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}}
 }
