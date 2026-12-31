@@ -680,12 +680,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, audio, gpuEnc, memory, scratch, live := w.holding()
+	local, copies, audio, gpuEnc, gpuDec, memory, scratch, live := w.holding()
 	mine.used[w.ID] = max(mine.used[w.ID], local)
 	mine.free[w.ID] = mine.cores[w.ID] - mine.used[w.ID]
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
 	mine.audio[w.ID] = max(mine.audio[w.ID], audio)
 	mine.gpuEnc[w.ID] = max(mine.gpuEnc[w.ID], gpuEnc)
+	mine.gpuDec[w.ID] = max(mine.gpuDec[w.ID], gpuDec)
 	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	var selfNode capNode
@@ -726,7 +727,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if q.Worker != "" {
 			continue
 		}
-		if !selfNode.satisfiesGPU(q) || (q.GPUEncUnits > 0 && mine.gpuEnc[w.ID]+q.GPUEncUnits > gpuEncodeBudget) {
+		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) {
 			ineligible = append(ineligible, q.ID)
 		}
 	}
@@ -740,11 +741,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		}
 		threshold := selfNode.admits(queued.Class)
 		m := mineFor(queued)
+		cost := queued.costFor(selfNode)
 		if m.waiverApplies(w.ID, queued) {
 			threshold = m.emptyLimit(w.ID, queued)
-			if cost := queued.admittedCostFor(selfNode); cost > 0 && cost < queued.Cost {
-				threshold = threshold * queued.Cost / cost
-			}
+			cost = queued.admittedCostFor(selfNode)
+		}
+		if cost > 0 && cost < queued.Cost {
+			threshold = threshold * queued.Cost / cost
 		}
 		thresholds[strconv.FormatInt(queued.ID, 10)] = threshold
 	}
@@ -1569,7 +1572,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						caps.EncodeFamily, caps.Entrypoint, caps.RateControlNames(), caps.VPPScale, caps.VPPToneMap,
 						job.Spec.EncodeEntrypoint, job.Spec.EncodeRC, job.Spec.GPUVPPScale, job.Spec.GPUToneMap)}
 				}
+				threads := enc.threads
 				enc = h264VAAPI(job.Spec, w.GPU.Device, job.Spec.EncodeEntrypoint == playback.EncodeEntrypointLP)
+				enc.threads = threads
 			}
 			cmd, err = commandWithSource(ctx, input, job.Spec, next, dir, ass, image, enc, decode, &w.probeCache, probeKey{
 				source:   source.ID,
@@ -2116,6 +2121,20 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	decode := gpuDecode{}
 	if !fragments {
 		decode = gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
+		if decode.on() && !jobVAAPIEncoded(job.Spec) {
+			if decUnits := job.Spec.GPUDecodeUnits(); decUnits > 0 && w.GPU != nil {
+				_, _, _, gpuEnc, gpuDec, _, _, _ := w.holding()
+				// Subtract this job's own provisionally tracked decode units.
+				otherDec := max(0, gpuDec-decUnits)
+				budget := gpuEncodeBudgetDefault
+				if _, b := w.GPU.rehearsedBudget(); b > 0 {
+					budget = b
+				}
+				if gpuEnc > 0 && gpuEnc+otherDec+decUnits > budget {
+					decode = gpuDecode{}
+				}
+			}
+		}
 	}
 	w.setLiveCost(job, decode)
 	err = run(job.Start, decode)

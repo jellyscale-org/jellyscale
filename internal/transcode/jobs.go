@@ -105,8 +105,11 @@ type Jobs struct {
 	// hold of one the viewer left behind. Zero means the defaults: 6, 30, and 90 seconds.
 	QueueTimeout, ReserveTimeout, WaitTimeout time.Duration
 	// StoreFailing is how long a store-caused fall-behind refuses Play: 20 s
-	// unless a role or check sets another.
-	StoreFailing time.Duration
+	// unless a role or check sets another. GPUSlowCooldown is how long a single
+	// GPU worker that fell behind on a GPU-encoded job cools down before
+	// admission retries it (default defaultGPUCooldown, 5 m).
+	StoreFailing    time.Duration
+	GPUSlowCooldown time.Duration
 	// SeekSettle is how long a request that would replace the viewer's own job waits for the viewer to stop
 	// seeking: 350 ms when zero. NewTimer makes the timers of that wait and of the looks a request the viewer has left
 	// behind takes while it is held back, time.NewTimer's channel and Stop when nil.
@@ -615,7 +618,7 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 			jobs = append(jobs, extra...)
 		}
 		judged, usedBasis = judgeReplacementAt(nodes, jobs, job, basis, rehearseRestart)
-		judged = j.applySlow(ctx, tx, hash, judged)
+		judged = j.applySlow(ctx, tx, hash, judged, job.HWEncode != "")
 	}
 	verdict = judgeVerdict(job, judged, workers, versionWorkers, version, failure)
 	return verdict, nodes, usedBasis, lockless, nil

@@ -265,6 +265,10 @@ type conversion struct {
 	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
 	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
 	onDemand *conversion
+	// gpuFallbacks holds lower-ranked verified GPU H.264 encode candidates
+	// (each with a distinct Spec.Hash) tried before cpuFallback so reserve can
+	// fall through to a less-busy or LP GPU worker before falling back to CPU.
+	gpuFallbacks []*conversion
 	// cpuFallback is the live CPU libx264 counterpart of a GPU-encoded live
 	// H.264 conversion, tried if GPU admission is refused (with a distinct
 	// Spec.Hash so encoders never mix inside one rendition).
@@ -672,11 +676,11 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 					(!adm.Joining && adm.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(c.separate.videoSpec, c.made))) {
 				return adm, nil
 			}
-			// On a live GPU conversion with a CPU fallback, let a remembered
-			// failure or final slow-worker refusal try CPU libx264 with
-			// separateAudio intact rather than retrying the failing GPU encoder
-			// as a combined stream.
-			if c.cpuFallback != nil &&
+			// On a live GPU conversion with ranked GPU or CPU fallbacks, let a
+			// remembered failure or final slow-worker refusal try the next
+			// encoder candidate with separateAudio intact rather than retrying
+			// the failing GPU encoder as a combined stream.
+			if (c.cpuFallback != nil || len(c.gpuFallbacks) > 0) &&
 				(adm.Reason == spec.RememberedFailure ||
 					(adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal)) {
 				return adm, nil
@@ -730,6 +734,17 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		}
 		if err != nil {
 			return "", "", cause{}, nil, false, err
+		}
+	}
+	if admission.Reason != "" && len(candidate.gpuFallbacks) > 0 {
+		for _, alt := range candidate.gpuFallbacks {
+			altAdm, altErr := service.admission(ctx, join, askWithFallback(alt))
+			if altErr == nil && altAdm.Reason == "" {
+				slog.Info("primary GPU H.264 encode unavailable; using alternate GPU candidate", "spec", candidate.made.Hash(), "reason", admission.Reason, "alt_spec", alt.made.Hash())
+				candidate = alt
+				admission = altAdm
+				break
+			}
 		}
 	}
 	if admission.Reason != "" && candidate.cpuFallback != nil {

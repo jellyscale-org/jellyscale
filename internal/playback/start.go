@@ -1525,6 +1525,11 @@ func (service *Service) advanceFallback(ctx context.Context, who Who, request Re
 			if converted.preparedHash == "" {
 				converted.preparedHash = each.demandPreparedHash
 			}
+			for _, alt := range converted.gpuFallbacks {
+				if alt.preparedHash == "" {
+					alt.preparedHash = each.demandPreparedHash
+				}
+			}
 			if converted.cpuFallback != nil && converted.cpuFallback.preparedHash == "" {
 				converted.cpuFallback.preparedHash = each.demandPreparedHash
 			}
@@ -1682,6 +1687,17 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			} else {
 				each.conversion.separate = nil
 				each.conversion.combinedReason = reason
+			}
+		}
+		for _, alt := range each.conversion.gpuFallbacks {
+			if alt.separate == nil {
+				if sep, reason := planSeparateAudio(request.Device, each.version, each.copy, alt, request.MaxBitrate); sep != nil {
+					alt.separate = sep
+					alt.combinedReason = ""
+				} else {
+					alt.separate = nil
+					alt.combinedReason = reason
+				}
 			}
 		}
 		if each.conversion.cpuFallback != nil && each.conversion.cpuFallback.separate == nil {

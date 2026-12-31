@@ -115,8 +115,11 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 
 	t.Run("mid-film GPU restart and disabled GPU profile", func(t *testing.T) {
 		r := newRig(t, nil)
-		r.addNode(t, "g1", 3.0, playback.OutputVersion)
-		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.0, gpu_decode_profiles = ARRAY['hevc10'] WHERE id = 'g1'`)
+		// Start g1 at 3.3 cores so fresh start=0 satisfies RestartGPUCost (3.276),
+		// then lower g1 to 3.0 cores (unchanged start_cores) so the mid-film
+		// replacement must rely on its admitted baseline.
+		r.addNode(t, "g1", 3.3, playback.OutputVersion)
+		r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.3, gpu_decode_profiles = ARRAY['hevc10'] WHERE id = 'g1'`)
 
 		spec1 := hdr4KReencodeSpec(1)
 		spec2 := hdr4KReencodeSpec(2)
@@ -131,6 +134,7 @@ func TestReplacementReserveClaimAndHelperFlowAcrossAllThreeMechanisms(t *testing
 		if err != nil || first.Reason != "" || first.How != AdmittedOnOneWorker {
 			t.Fatalf("first GPU Reserve = (%+v, %v), want one_worker", first, err)
 		}
+		r.exec(t, `UPDATE transcode_nodes SET cores = 3.0, slots = 3 WHERE id = 'g1'`)
 
 		// Mid-film audio switch (Start=60: RestartGPUCost 3.276 > 3.0).
 		switched, err := j.Reserve(ctx, Reservation{

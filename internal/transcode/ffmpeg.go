@@ -713,7 +713,7 @@ func vaapiVideoFilter(spec playback.Spec, decode gpuDecode, trim, softwarePictur
 // at 0.77–0.82 times real time where this cap ran 0.91–0.96 times.
 func encoderForWorker(spec playback.Spec, cpus float64) encoder {
 	enc := encoderFor(spec)
-	if spec.Encoder != playback.EncoderH264VAAPI && enc.codec != playback.EncoderH264VAAPI && spec.ToneMap != "" && cpus > 0 {
+	if spec.ToneMap != "" && !spec.GPUToneMap && cpus > 0 {
 		enc.threads = int(math.Ceil(cpus * 1.25))
 	}
 	return enc

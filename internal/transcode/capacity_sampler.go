@@ -119,6 +119,9 @@ func (w *Worker) initCapacity() {
 		w.capacity.probeConfirmed = w.capacity.probeErr == nil && w.capacity.speed >= 1
 		if initCtx.Err() == nil {
 			w.rehearse(initCtx)
+			if w.GPU != nil {
+				w.GPU.rehearsePipeline(initCtx, w.Log)
+			}
 		}
 		w.capacity.rehearsalConfirmed = !w.rehearsalRestricts()
 	}
@@ -466,6 +469,9 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 		return
 	}
 	rehearsalChanged := w.confirmRehearsal(ctx, now, extracting)
+	if w.GPU != nil && !w.GPU.hasCalibratedBudget() && w.GPU.rehearsePipeline(ctx, w.Log) {
+		rehearsalChanged = true
+	}
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept, keptHow := w.capacity.probed, w.capacity.probeHow
 	evidence := w.capacity.estimator.settled
@@ -563,7 +569,7 @@ func (w *Worker) confirm(s learnSample) {
 	var jobs []learnJob
 	var cpu, film, work float64
 	for _, job := range s.Jobs {
-		if !job.Copy && !job.Audio {
+		if !job.Copy && !job.Audio && !job.GPUPure {
 			jobs = append(jobs, job)
 			cpu, film, work = cpu+job.CPU, film+job.Film, work+job.Price*job.Film
 		}
@@ -604,7 +610,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	w.liveMu.Lock()
 	for id, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
-		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Audio: job.audio, Fallback: job.fallback, Provisional: job.provisional, Class: job.class})
+		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Audio: job.audio, GPUPure: job.gpuPure, Fallback: job.fallback, Provisional: job.provisional, Class: job.class})
 		jobPIDs = append(jobPIDs, pid)
 		films = append(films, job.progress.filmSeconds())
 		ids = append(ids, id)
@@ -776,7 +782,7 @@ func (w *Worker) classFigures() map[string]float64 {
 func (w *Worker) observeClass(s learnSample) {
 	class := ""
 	for _, job := range s.Jobs {
-		if job.Copy || job.Audio {
+		if job.Copy || job.Audio || job.GPUPure {
 			continue
 		}
 		if job.Class == "" || (class != "" && job.Class != class) {

@@ -23,7 +23,7 @@ func TestGPUEncodeAdmissionClaimAndIsolation(t *testing.T) {
 	r.addNode(t, "uhd630", 3.4, playback.OutputVersion)
 	r.exec(t, `UPDATE transcode_nodes SET start_cores = 3.4, memory_budget = $1, scratch_budget = $1,
 		gpu_decode_profiles = '{h264,hevc10}',
-		class_cores = '{"live-tonemap-4k": 3.4, "rehearsal": 0.59, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_rc_cbr": 1, "gpu_rc_cqp": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb
+		class_cores = '{"live-tonemap-4k": 3.4, "rehearsal": 0.59, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_rc_cbr": 1, "gpu_rc_cqp": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1, "gpu_enc_budget": 4}'::jsonb
 		WHERE id = 'uhd630'`, 8*playback.GiB)
 
 	jobs := r.jobs(t)

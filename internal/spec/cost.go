@@ -1,6 +1,9 @@
 package spec
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
 
 // What a job costs a worker, in cores. The figures are the measured table in
 // docs/transcoding.md; a copy remuxes and decodes nothing, so it costs a little
@@ -74,37 +77,118 @@ func (s Spec) hdrBand() hdrOutputBand {
 	}
 }
 
-// Hardware H.264 encode (h264_vaapi) core prices in reference cores. On an
-// Intel UHD 630 with intel-media-va-driver-non-free, full GPU scale/tone-map
-// and h264_vaapi Full VBR sustains 4.47-4.68x on 4K HDR -> 1080p SDR (0.06-0.21
-// CPU cores, 2 concurrent streams at 2.24-2.41x each) and 9.1-12.2x on 1080p
-// SDR. Full GPU pricing keeps safe headroom above measured CPU while allowing
-// a single UHD 630 worker to admit 4K HDR -> 1080p SDR without refusing
-// machines-too-slow. When GPU tone-mapping is unavailable, the software
-// zscale/hable chain still dominates CPU cost and is priced near the CPU row.
+// Hardware H.264 encode (h264_vaapi) core prices in reference cores.
+//
+// Full GPU decode + VPP + encode (measured on Intel UHD 630 with
+// intel-media-va-driver-non-free) sustains 4.47-4.68x synthetic 4K HDR ->
+// 1080p SDR (0.06-0.21 CPU cores) and 9.1-12.2x 1080p SDR.
+//
+// Hybrid CPU-decode + hwupload + h264_vaapi (e.g. 4K AV1/VP9 or during hevc10
+// decode cooldown) measured 3.49 CPU-s/s on 4K HDR and is priced honestly for
+// CPU decode + upload cost.
+//
+// Hybrid software tone-map + h264_vaapi measured slower than pure CPU libx264
+// (0.91x vs 1.09x), so it is priced at or above the CPU row regardless of
+// decode path and never beats pure CPU libx264.
 const (
-	gpuEnc4KFullToneMapCost = 1.0
-	gpuEncHDFullToneMapCost = 0.7
-	gpuEnc4KSoftToneMapCost = 3.1
-	gpuEncHDSoftToneMapCost = 1.6
-	gpuEnc4KSDRCost         = 0.7
-	gpuEncHDSDRCost         = 0.5
+	gpuEnc4KFullToneMapCost    = 1.0
+	gpuEncHDFullToneMapCost    = 0.7
+	gpuEnc4KSDRCost            = 0.7
+	gpuEncHDSDRCost            = 0.5
+	gpuEnc4KCPUDecToneMapCost  = 3.5
+	gpuEncHDCPUDecToneMapCost  = 1.8
+	gpuEnc4KCPUDecSDRCost      = 2.2
+	gpuEncHDCPUDecSDRCost      = 1.2
+	gpuEnc4KSoftToneMapCost    = 3.6
+	gpuEncHDSoftToneMapCost    = 2.0
+	gpuEnc4KCPUDecSoftTMCost   = 3.8
+	gpuEncHDCPUDecSoftTMCost   = 2.2
+	gpuEnc4KProvisionalCost    = 4.5
+	gpuEncHDProvisionalCost    = 2.9
+	gpuEnc4KProvisionalSoftTM  = 4.8
+	gpuEncHDProvisionalSoftTM  = 3.2
+	gpuEnc4KProvisionalSDRCost = 4.4
+	gpuEncHDProvisionalSDRCost = 2.9
+	baseFrameRate              = 30.0
+	frameRateSlack             = 0.5
 )
 
+// frameRateFactor scales compute costs proportionally when a source exceeds
+// 30 fps (for example 50 fps -> 1.67x, 60 fps -> 2.0x). Standard rates up to
+// 30 fps (plus small rounding slack) stay at 1.0.
+func (s Spec) frameRateFactor() float64 {
+	if s.SourceFrameRate <= baseFrameRate+frameRateSlack {
+		return 1.0
+	}
+	return s.SourceFrameRate / baseFrameRate
+}
+
 // GPUEncodeUnits returns how many hardware encode session units a job consumes
-// against a worker's GPU encode budget (4 units per GPU: up to 2 concurrent 4K
-// streams or 4 concurrent 1080p streams). Returns 0 for CPU and copy jobs.
+// against a worker's calibrated GPU encode budget (2 units per 4K<=30fps
+// stream, 1 unit per 1080p<=30fps stream, scaled proportionally above 30 fps).
+// Returns 0 for CPU and copy jobs.
 func (s Spec) GPUEncodeUnits() int {
 	if s.Encoder != EncoderH264VAAPI || s.Copy || s.AudioOnly || s.Recode != "" {
 		return 0
 	}
+	units := 1
 	if max(s.SourceHeight, s.Height) > fourKFrom {
+		units = 2
+	}
+	return int(math.Ceil(float64(units)*s.frameRateFactor() - 1e-9))
+}
+
+// GPUDecodeUnits returns how many VDBOX media units a VAAPI decode-only CPU
+// job consumes when co-scheduled with GPU encode jobs on the same device.
+// Returns 0 for GPU-encoded, copy, audio-only, fallback, or CPU-decoded jobs.
+func (s Spec) GPUDecodeUnits() int {
+	if s.Encoder == EncoderH264VAAPI || s.Copy || s.AudioOnly || s.Recode != "" || s.GPUDecode == "" {
+		return 0
+	}
+	if max(s.SourceHeight, s.Height) > fourKFrom && s.SourceFrameRate > baseFrameRate+frameRateSlack {
 		return 2
 	}
 	return 1
 }
 
+// gpuEncodeCost returns the CPU-decode (hybrid) cost of an h264_vaapi job.
+// When a worker verifies the matching hardware decode profile, gpuCost returns
+// the lower pure-GPU price (except software tone-map, which never beats CPU).
 func (s Spec) gpuEncodeCost() float64 {
+	fourK := max(s.SourceHeight, s.Height) > fourKFrom
+	if s.Provisional() {
+		switch {
+		case s.ToneMap != "" && !s.GPUToneMap && fourK:
+			return gpuEnc4KProvisionalSoftTM
+		case s.ToneMap != "" && !s.GPUToneMap:
+			return gpuEncHDProvisionalSoftTM
+		case s.ToneMap != "" && fourK:
+			return gpuEnc4KProvisionalCost
+		case s.ToneMap != "":
+			return gpuEncHDProvisionalCost
+		case fourK:
+			return gpuEnc4KProvisionalSDRCost
+		default:
+			return gpuEncHDProvisionalSDRCost
+		}
+	}
+	switch {
+	case s.ToneMap != "" && s.GPUToneMap && fourK:
+		return gpuEnc4KCPUDecToneMapCost
+	case s.ToneMap != "" && s.GPUToneMap:
+		return gpuEncHDCPUDecToneMapCost
+	case s.ToneMap != "" && fourK:
+		return gpuEnc4KCPUDecSoftTMCost
+	case s.ToneMap != "":
+		return gpuEncHDCPUDecSoftTMCost
+	case fourK:
+		return gpuEnc4KCPUDecSDRCost
+	default:
+		return gpuEncHDCPUDecSDRCost
+	}
+}
+
+func (s Spec) gpuEncodeHWDecodeCost() float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
 	switch {
 	case s.ToneMap != "" && s.GPUToneMap && fourK:
@@ -135,8 +219,9 @@ func (s Spec) Cost() float64 {
 	if s.Copy {
 		return CopyCost + extra
 	}
+	fps := s.frameRateFactor()
 	if s.Encoder == EncoderH264VAAPI && s.Recode == "" && s.VideoCodec == "" {
-		return s.gpuEncodeCost() + extra
+		return s.gpuEncodeCost()*fps + extra
 	}
 	if s.HDRReencode() {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
@@ -174,7 +259,7 @@ func (s Spec) Cost() float64 {
 			if s.Prepared {
 				cost *= preparedCostFactor
 			}
-			return cost + extra
+			return cost*fps + extra
 		}
 	}
 	if s.Recode == "av1" {
@@ -183,13 +268,13 @@ func (s Spec) Cost() float64 {
 		hdr := s.ToneMap != "" || s.HDR != ""
 		switch {
 		case hdr && fourK:
-			return av1Cost.toneMap4K + extra
+			return av1Cost.toneMap4K*fps + extra
 		case hdr:
-			return av1Cost.toneMap + extra
+			return av1Cost.toneMap*fps + extra
 		case fourK:
-			return av1Cost.sdr4K + extra
+			return av1Cost.sdr4K*fps + extra
 		}
-		return av1Cost.sdr + extra
+		return av1Cost.sdr*fps + extra
 	}
 	cost := s.encodeCost()
 	if s.Prepared {
@@ -199,7 +284,7 @@ func (s Spec) Cost() float64 {
 		// The encoder's work follows the output's pixels, which the x264 rows do not.
 		cost += x265Extra * float64(min(s.Width*s.Height, hdPixels)) / hdPixels
 	}
-	return cost + extra
+	return cost*fps + extra
 }
 
 // CapacityClass names the kind of re-encode whose speed a worker's capacity
@@ -268,6 +353,13 @@ func (s Spec) RestartGPUCost(profile DecodeProfile) float64 {
 }
 
 func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
+	fps := s.frameRateFactor()
+	if s.Encoder == EncoderH264VAAPI && s.Recode == "" && s.VideoCodec == "" && !s.Copy && !s.AudioOnly {
+		if profile != "" && s.GPUDecode != "" && profile == s.GPUDecode {
+			return s.gpuEncodeHWDecodeCost()*fps + s.audioEncodeCost()
+		}
+		return s.Cost()
+	}
 	if s.Encoder != "" {
 		return s.Cost()
 	}
@@ -278,9 +370,9 @@ func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
 	}
 	switch {
 	case profile == DecodeH264 && s.Recode == "" && s.VideoCodec == "" && !s.Copy && s.SourceCodec == "h264" && !fourK && s.ToneMap == "":
-		return s.encodeCost()*factor*h264 + s.audioEncodeCost()
+		return s.encodeCost()*factor*h264*fps + s.audioEncodeCost()
 	case profile == DecodeHEVC10 && s.Recode == "" && s.VideoCodec == "" && !s.Copy && s.SourceCodec == "hevc" && fourK && s.ToneMap != "":
-		return s.encodeCost()*factor*hevc10 + s.audioEncodeCost()
+		return s.encodeCost()*factor*hevc10*fps + s.audioEncodeCost()
 	}
 	return s.Cost()
 }

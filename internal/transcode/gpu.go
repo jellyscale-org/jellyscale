@@ -335,11 +335,14 @@ type GPUDecode struct {
 	Caps                    GPUCapabilities
 	Cooldown                time.Duration
 	Now                     func() time.Time
+	Rehearse                func(ctx context.Context, device string, caps GPUCapabilities) (float64, error)
 	mu                      sync.Mutex
 	disabledUntil           map[DecodeProfile]time.Time
 	encodeDisabledUntil     time.Time
 	vppScaleDisabledUntil   time.Time
 	vppToneMapDisabledUntil time.Time
+	rehearsed4KSpeed        float64
+	encodeBudget            int
 }
 
 func (g *GPUDecode) now() time.Time {
