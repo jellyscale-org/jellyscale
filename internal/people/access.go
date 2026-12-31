@@ -38,11 +38,9 @@ type ApprovalWrite struct {
 	DecidedAt  time.Time
 }
 
-// InManagementTx runs work inside a database transaction after locking the
-// viewer's account and enforcing the household management gate: limited
-// profiles are refused limited-profile, pin_required devices are refused
-// pin-required, and when PIN protection is enabled a fresh Web OIDC management
-// period is required (management-required).
+// InManagementTx runs work inside a database transaction. Callers enforce the
+// household management gate inside work via RequireManagementTx or
+// RequireTitleManagementTx.
 func (service *Service) InManagementTx(ctx context.Context, work func(context.Context, pgx.Tx) error) error {
 	return inTransaction(ctx, service.pool, work)
 }
