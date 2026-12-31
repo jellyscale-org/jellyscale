@@ -287,7 +287,9 @@ func firstTrue(left, right bool) int {
 // first. Sorting untouched and re-encoded candidates separately and weighing
 // every re-encode against the best untouched copy avoids both non-transitive
 // cycles and a rejected top re-encode masking a qualifying one below it.
-// Versions that tie keep the order the title lists them in.
+// Versions that tie keep the order the title lists them in. Where the best one
+// lacks the preferred audio language, those that have it and send their own
+// picture go first.
 func bestPictureFirst(device Device, candidates []candidate) []int {
 	var kept, reencoded []int
 	deliveries := make([]delivered, len(candidates))
@@ -309,7 +311,7 @@ func bestPictureFirst(device Device, candidates []candidate) []int {
 		return reencoded
 	}
 	if len(reencoded) == 0 {
-		return kept
+		return keptWithSoundFirst(deliveries, kept)
 	}
 	var beating, others []int
 	bestKept := deliveries[kept[0]]
@@ -320,5 +322,16 @@ func bestPictureFirst(device Device, candidates []candidate) []int {
 			others = append(others, index)
 		}
 	}
-	return slices.Concat(beating, kept, others)
+	return keptWithSoundFirst(deliveries, slices.Concat(beating, kept, others))
+}
+
+// keptWithSoundFirst moves the kept pictures with the preferred audio language
+// ahead of an order whose first lacks it. It never moves a re-encode forward.
+func keptWithSoundFirst(deliveries []delivered, order []int) []int {
+	if deliveries[order[0]].audioHintMet {
+		return order
+	}
+	met := func(index int) bool { return deliveries[index].kept && deliveries[index].audioHintMet }
+	slices.SortStableFunc(order, func(left, right int) int { return firstTrue(met(left), met(right)) })
+	return order
 }
