@@ -132,12 +132,13 @@ func (service *Service) startFailureWriterLocked() {
 	})
 }
 
-// Close stops accepting new failure-trace records and waits until queued
-// records finish writing or ctx ends.
+// Close stops accepting new failure-trace records and opportunistic
+// next-episode requests and waits until queued work finishes or ctx ends.
 func (service *Service) Close(ctx context.Context) {
 	if service == nil {
 		return
 	}
+	service.closeNextEpisode(ctx)
 	service.failMu.Lock()
 	if !service.failClosed {
 		service.failClosed = true
