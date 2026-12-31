@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -38,6 +39,50 @@ func TestAnS3RequestSentAgainIsCounted(t *testing.T) {
 	if got := counterValue(t, storeRetries.WithLabelValues(t.Name())) - retries; got != 1 {
 		t.Errorf("retries counted = %v, want 1", got)
 	}
+}
+
+func TestAnS3RequestWarnsOnlyWhenRetriesAreExhausted(t *testing.T) {
+	t.Run("transient 503 succeeds without warning", func(t *testing.T) {
+		warns := captureWarnings(t)
+		var asked atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if asked.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("ETag", `"v1"`)
+			w.Header().Set("Content-Length", "6")
+		}))
+		t.Cleanup(server.Close)
+		s, err := NewS3(S3Location{Name: t.Name(), Endpoint: server.URL, Bucket: "bucket", Region: "garage", AccessKeyID: "k", SecretAccessKey: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Stat(context.Background(), "film.mkv"); err != nil {
+			t.Fatalf("Stat after transient 503: %v", err)
+		}
+		if got := warns.warnings(); len(got) != 0 {
+			t.Errorf("got %d warnings on transient 503 that succeeded: %v", len(got), got)
+		}
+	})
+	t.Run("exhausted 503 logs one warning", func(t *testing.T) {
+		warns := captureWarnings(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(server.Close)
+		s, err := NewS3(S3Location{Name: t.Name(), Endpoint: server.URL, Bucket: "bucket", Region: "garage", AccessKeyID: "k", SecretAccessKey: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Stat(context.Background(), "film.mkv"); !errors.Is(err, ErrFailed) {
+			t.Fatalf("Stat with persistent 503: %v, want ErrFailed", err)
+		}
+		got := warns.warnings()
+		if len(got) != 1 || !strings.Contains(got[0], "1 in the last minute") {
+			t.Errorf("warnings on exhausted S3 retries = %v, want 1 warning reporting 1 event", got)
+		}
+	})
 }
 
 // A request is counted as sent again only once it is: a caller that gives up in

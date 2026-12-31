@@ -727,6 +727,9 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 		return err
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return streamCut{}, ctx.Err()
+		}
 		if errors.Is(err, context.Canceled) {
 			return streamCut{}, err
 		}
