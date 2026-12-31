@@ -295,6 +295,7 @@ func TestClassifyRecoveryTimesOnlyARealTakeover(t *testing.T) {
 		{"the default sound plays", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioLanguages = []string{"eng"} }, "fail", "audio-mismatch"},
 		{"the player names no sound track", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioLanguages = nil }, "fail", "audio-mismatch"},
 		{"two sound tracks enabled", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioLanguages = []string{"fre", "eng"} }, "fail", "audio-mismatch"},
+		{"the stream moved", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Moves, o.Stalls[0].Unmeasured = 1, true }, "fail", "stream-moved"},
 		{"a copy, not a re-encode", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.PictureSent = "as-it-is" }, "fail", "not-a-reencode"},
 		{"the kill did not land", func(_ *recoverOutcome, _ *trialFacts, k *string) { *k = "kill-failed" }, "fail", "kill-failed"},
 		{"jumped on resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeMedia = 42.5 }, "fail", "position-drift"},

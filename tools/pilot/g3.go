@@ -119,6 +119,10 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		return fail("not-a-reencode")
 	case killReason != "":
 		return fail(killReason)
+	case out.Moves > 0:
+		// Another stream's picture, and the reload leaves no buffer to judge
+		// the resume by.
+		return fail("stream-moved")
 	}
 	for _, stall := range out.Stalls {
 		if stall.StartAt < out.KillAt && (stall.PlayingAt == 0 || stall.PlayingAt > out.KillAt) {
@@ -369,6 +373,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 	gate := newGate("g3-recovery", "G3 worker recovery (kill issued to resumed frame)", millis(recoveryGate.Milliseconds()))
 	var scanTexts []string
 	var maxDrift int64
+	moves := 0
 	for trial := 0; trial < set.RecoveryTrials; trial++ {
 		job := recoverJob{
 			ID: fmt.Sprintf("g3-%d", trial), TitleID: titleID, VersionID: versionID, Token: token,
@@ -413,6 +418,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			}
 		}
 		result := classifyRecovery(out, killReason, facts)
+		moves += out.Moves
 		maxDrift = max(maxDrift, result.DriftMs)
 		switch result.Kind {
 		case "sample":
@@ -441,13 +447,13 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		}
 		fmt.Printf("g3 trial %d: kill issued %s; after it, stalled %+dms, takeover started %+dms, frame resumed %+dms\n",
 			trial, killAt.UTC().Format("15:04:05.000"), stalledMs, takenMs, resumedMs)
-		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue at the resumed frame %t, matching %t, baseline %s; sound enabled %v, picked %s, decoding %t; takeover job %s, unproven %t)\n",
-			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls),
+		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; stream moves %d; cue at the resumed frame %t, matching %t, baseline %s; sound enabled %v, picked %s, decoding %t; takeover job %s, unproven %t)\n",
+			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls), out.Moves,
 			out.CueCovers, out.CueMatches, baselineText(out.CueUnmeasured), out.AudioLanguages, audioLanguage,
 			out.AudioMeasured && out.AudioAfter > out.AudioAtStall, facts.Takeover.JobID, facts.TakeoverUnproven)
 	}
-	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; largest drift at resume %d ms; frontier within %v; resume window %v",
-		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, maxDrift, set.Frontier, set.RecoveryWait)
+	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; stream moves %d; largest drift at resume %d ms; frontier within %v; resume window %v",
+		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, moves, maxDrift, set.Frontier, set.RecoveryWait)
 	row := gate.row()
 	failures := 0
 	for _, each := range row.Failed {

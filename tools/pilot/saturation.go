@@ -125,7 +125,7 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 		case step.OK:
 		case strings.HasPrefix(step.Reason, "play-refused-"):
 			refused = index
-		case step.Reason == "rebuffer" || step.Reason == "fatal":
+		case step.Reason == "rebuffer" || step.Reason == "fatal" || step.Reason == "stream-moved":
 			fails = append(fails, fmt.Sprintf("with %d streams a playing stream was interrupted (%s) before any Play was refused", step.Count, step.Reason))
 		case step.Reason == "film-too-short":
 			short = append(short, fmt.Sprintf("a film ended while step %d was watched", step.Count))
@@ -139,7 +139,7 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 		hold := stats.Holds[0]
 		switch {
 		case hold.OK && hold.EndAt-hold.StartAt >= float64(holdMs):
-		case hold.Reason == "rebuffer" || hold.Reason == "fatal":
+		case hold.Reason == "rebuffer" || hold.Reason == "fatal" || hold.Reason == "stream-moved":
 			fails = append(fails, fmt.Sprintf("a held stream was interrupted (%s) after the refusal", hold.Reason))
 		case hold.Reason == "film-too-short":
 			short = append(short, "a film ended during the hold")
@@ -148,8 +148,8 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 		}
 	}
 	for _, stream := range stats.Streams {
-		if stream.Rebuffers > 0 || stream.Fatal {
-			fails = append(fails, "a stream rebuffered after its first frame or was ended while held")
+		if stream.Rebuffers > 0 || stream.Fatal || stream.Moves > 0 {
+			fails = append(fails, "a stream rebuffered after its first frame, was moved or was ended while held")
 			break
 		}
 	}

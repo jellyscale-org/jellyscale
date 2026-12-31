@@ -56,7 +56,6 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 	prepSpec := baseSpec
 	prepSpec.Prepared = true
 	copySpec := spec.Spec{Copy: true, AudioCopy: "aac", AudioBitrate: 192_000}
-	streamMoveDevice := Device{HLS: &HLSCapability{StreamMove: true}}
 
 	cand := func(versionID string, s spec.Spec, reencoded, prepared bool, peakBps int64) candidate {
 		return candidate{
@@ -88,21 +87,12 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 		want        bool
 	}{
 		{
-			name:        "missing device.hls.streamMove blocks stream move",
-			cand:        cand("v1", baseSpec, true, false, 0),
-			currentPlan: basePlan,
-			current:     reencCurrent,
-			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: Device{}},
-			want:        false,
-		},
-		{
 			name:        "explicit renditionId blocks downgrade",
 			cand:        cand("v1", baseSpec, true, false, 0),
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice, RenditionID: &lockedRend},
+			esc:         EscalationContext{RenditionID: &lockedRend},
 			want:        false,
 		},
 		{
@@ -111,7 +101,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice, VersionID: "v1"},
+			esc:         EscalationContext{VersionID: "v1"},
 			want:        false,
 		},
 		{
@@ -120,7 +110,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice, VersionID: "v1"},
+			esc:         EscalationContext{VersionID: "v1"},
 			want:        true,
 		},
 		{
@@ -129,7 +119,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice},
+			esc:         EscalationContext{},
 			blocked:     map[string]bool{"hls:" + baseSpec.Hash(): true},
 			want:        false,
 		},
@@ -139,7 +129,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     copyCurrent,
 			bottleneck:  bottleneckStore,
-			esc:         EscalationContext{Device: streamMoveDevice},
+			esc:         EscalationContext{},
 			want:        false,
 		},
 		{
@@ -148,7 +138,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     copyCurrent,
 			bottleneck:  bottleneckStore,
-			esc:         EscalationContext{Device: streamMoveDevice},
+			esc:         EscalationContext{},
 			want:        false,
 		},
 		{
@@ -157,7 +147,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStore,
-			esc:         EscalationContext{Device: streamMoveDevice},
+			esc:         EscalationContext{},
 			want:        false,
 		},
 		{
@@ -166,7 +156,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStore,
-			esc:         EscalationContext{Device: streamMoveDevice},
+			esc:         EscalationContext{},
 			want:        true,
 		},
 		{
@@ -175,7 +165,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice, MaxBitrate: 5_000_000}, // needs 4.192M * 1.25 = 5.24M
+			esc:         EscalationContext{MaxBitrate: 5_000_000}, // needs 4.192M * 1.25 = 5.24M
 			want:        false,
 		},
 		{
@@ -184,7 +174,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice, MaxBitrate: 5_000_000}, // 3.192M * 1.25 = 3.99M
+			esc:         EscalationContext{MaxBitrate: 5_000_000}, // 3.192M * 1.25 = 3.99M
 			want:        true,
 		},
 		{
@@ -193,7 +183,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice, MaxBitrate: 5_000_000},
+			esc:         EscalationContext{MaxBitrate: 5_000_000},
 			want:        false,
 		},
 		{
@@ -202,7 +192,7 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 			currentPlan: basePlan,
 			current:     reencCurrent,
 			bottleneck:  bottleneckStarvation,
-			esc:         EscalationContext{Device: streamMoveDevice},
+			esc:         EscalationContext{},
 			want:        false,
 		},
 	}
@@ -214,6 +204,17 @@ func TestEscalationAllowedEnforcesLocksBottleneckAndAntiOscillation(t *testing.T
 				t.Errorf("escalationAllowed = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A plan stored by an earlier release may be moved, whether its player declared
+// device.hls.streamMove or not.
+func TestAStoredPlanMayMoveWhateverItsPlayerDeclared(t *testing.T) {
+	for _, hls := range []string{`{"streamMove":true}`, `{"streamMove":false}`, `{}`, `null`} {
+		stored := `{"delivery":"hls","escalation":{"device":{"hls":` + hls + `}}}`
+		if !planAllowsStreamMove([]byte(stored)) {
+			t.Errorf("planAllowsStreamMove(%s) = false, want true", stored)
+		}
 	}
 }
 

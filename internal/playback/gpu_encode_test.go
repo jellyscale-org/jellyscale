@@ -44,7 +44,6 @@ func TestGPUFallbackEscalationAndSeparateAudio(t *testing.T) {
 		Delivery: []string{"hls"},
 		HLS: &HLSCapability{
 			SeparateAudio: true,
-			StreamMove:    true,
 			Audio:         []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 		},
 	}

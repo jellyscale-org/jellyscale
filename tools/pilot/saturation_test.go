@@ -138,6 +138,13 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 			run.stats.Holds[0].OK, run.stats.Holds[0].Reason = false, "rebuffer"
 		},
 		"a stream that rebuffered": func(run *saturationRun) { run.stats.Streams[0].Rebuffers = 1 },
+		"a stream that moved":      func(run *saturationRun) { run.stats.Streams[0].Moves = 1 },
+		"a move in the hold": func(run *saturationRun) {
+			run.stats.Holds[0].OK, run.stats.Holds[0].Reason = false, "stream-moved"
+		},
+		"a move while stepping": func(run *saturationRun) {
+			run.stats.Steps[1].OK, run.stats.Steps[1].Reason = false, "stream-moved"
+		},
 		"a held job stopped": func(run *saturationRun) {
 			run.records = append(run.records, rec("worker-1", "transcode interrupted", 60, "job", "1", "worker", "w1"))
 		},

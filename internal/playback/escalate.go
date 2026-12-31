@@ -263,14 +263,11 @@ func candidateDurationMs(conv *conversion) int64 {
 	return 0
 }
 
-// escalationAllowed enforces opt-in capability, bottleneck rules,
+// escalationAllowed enforces bottleneck rules,
 // anti-oscillation history, stream timeline/subtitle/language invariants, and
 // explicit lock boundaries for one candidate during an in-session HLS stream
 // move.
 func escalationAllowed(cand candidate, currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, bottleneck bottleneckKind, esc EscalationContext, blocked map[string]bool) bool {
-	if !esc.Device.supportsStreamMove() {
-		return false
-	}
 	if cand.refusal != "" || cand.conversion == nil {
 		return false
 	}
@@ -580,9 +577,6 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		// Pre-upgrade playbacks could omit device.subtitles and still receive
 		// WebVTT; honor the plan's active WebVTT delivery across a stream move.
 		esc.Device.Subtitles.ExternalText = []string{"webvtt"}
-	}
-	if !esc.Device.supportsStreamMove() {
-		return false, false, false, nil
 	}
 	if esc.RenditionID != nil {
 		return false, false, true, nil

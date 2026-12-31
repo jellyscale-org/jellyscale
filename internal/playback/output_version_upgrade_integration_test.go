@@ -34,7 +34,7 @@ func copyFileBytes(t *testing.T, src, dst string) {
 // A deployment that raises spec.OutputVersion keeps serving already-produced
 // segments of a running old-version rendition, never lets a new-version worker
 // adopt or splice the stale old-version job, logs structured version-mismatch
-// fields, and either moves unlocked streamMove playbacks cleanly to a new
+// fields, and either moves unlocked playbacks cleanly to a new
 // rendition stream or ends other playbacks with the published
 // conversion-stopped / play-again contract.
 func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testing.T) {
@@ -154,7 +154,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		}
 	})
 
-	t.Run("non-stream-move playback ends with published reason and mismatch logs", func(t *testing.T) {
+	t.Run("rendition-locked playback ends with published reason and mismatch logs", func(t *testing.T) {
 		deploy := started(t, map[string][]byte{
 			"Glass Meridian (2021).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
 		}, withOptions(rigOptions{
@@ -172,7 +172,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 		)
 		titleID := deploy.filmID("Glass Meridian")
-		playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+		playing := deploy.playedConverted(map[string]any{"titleId": titleID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": device})
 		names := deploy.segmentNames(playing)
 		if len(names) < 3 {
 			t.Fatalf("expected init plus at least 2 segments, got %v", names)
@@ -202,7 +202,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			t.Fatalf("already-produced old-version segment: %d %s", got.status, got.body)
 		}
 
-		// Non-stream-move playback ends cleanly with already-published reasons.
+		// A playback locked to its rendition is not moved: it ends cleanly with already-published reasons.
 		wantRefused(t, "old-version segment ends playback", fetch(t, deploy.base, playing.in(names[2]), nil),
 			http.StatusGone, "playback-ended", "play-again")
 		wantRefused(t, "report says conversion-stopped", deploy.report(deploy.credential, playing.ID, 3_000),
@@ -221,7 +221,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 
 		servertest.WaitUntil(t, "output-version mismatch failure trace recorded", func() bool {
 			return deploy.count(`SELECT count(*) FROM playback_failures WHERE kind = 'ended' AND reason = 'conversion-stopped' AND cause = $1`,
-				"no worker runs the job's output version") == 1
+				"the explicitly chosen rendition could not be sustained and automatic downgrades are locked") == 1
 		})
 
 		logs := deploy.logs()
@@ -230,7 +230,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			`"replica_output_version":` + strconv.Itoa(spec.OutputVersion),
 			`"worker_output_versions":[` + strconv.Itoa(spec.OutputVersion) + `]`,
 			"no worker of the job's output version is running",
-			`"cause":"no worker runs the job's output version"`,
+			`"cause":"the explicitly chosen rendition could not be sustained and automatic downgrades are locked"`,
 		} {
 			if !strings.Contains(logs, want) {
 				t.Errorf("logs missing %s:\n%s", want, logs)
@@ -287,7 +287,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		}
 	})
 
-	t.Run("report during upgrade keeps stream-move alive and stops non-stream-move truthfully", func(t *testing.T) {
+	t.Run("report during upgrade keeps stream-move alive and stops a rendition-locked one truthfully", func(t *testing.T) {
 		deploy := started(t, map[string][]byte{
 			"Amber Horizon (2024).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
 		}, withOptions(rigOptions{
@@ -332,23 +332,23 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 
 		rep := deploy.report(deploy.credential, moving.ID, 3_000)
 		if rep.status != http.StatusNoContent {
-			t.Fatalf("streamMove report during upgrade: %d %s, want 204", rep.status, rep.body)
+			t.Fatalf("unlocked playback report during upgrade: %d %s, want 204", rep.status, rep.body)
 		}
 		if endsSoon := rep.header.Get("Jellyscale-Ends-Soon"); endsSoon != "" {
-			t.Fatalf("streamMove report unexpectedly set Jellyscale-Ends-Soon=%q", endsSoon)
+			t.Fatalf("unlocked playback report unexpectedly set Jellyscale-Ends-Soon=%q", endsSoon)
 		}
 		if slow := deploy.count(`SELECT count(*) FROM spec_generations WHERE spec_hash = $1 AND slow_cause = 'machine'`, oldHash); slow != 0 {
-			t.Fatalf("streamMove report wrote slow_cause=machine for retired output version")
+			t.Fatalf("unlocked playback report wrote slow_cause=machine for retired output version")
 		}
 		wantRefused(t, "unproduced segment after report escalates cleanly", fetch(t, deploy.base, moving.in(names[2]), nil),
 			http.StatusConflict, "stream-moved", "reload-playlist")
 
-		// Non-stream-move playback ends with no_worker_of_output_version, never fell_behind_machine.
+		// A rendition-locked playback ends with no_worker_of_output_version, never fell_behind_machine.
 		plainDevice := hlsHDRDevice(
 			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 		)
-		plain := deploy.playedConverted(map[string]any{"titleId": titleID, "device": plainDevice})
+		plain := deploy.playedConverted(map[string]any{"titleId": titleID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": plainDevice})
 		deploy.sql(`UPDATE playbacks SET
 			plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)),
 			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',
@@ -356,10 +356,10 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			reported_position_ms = 3000, reported_at = clock_timestamp() - interval '10 seconds'
 			WHERE id = $1::uuid`, plain.ID, oldVersion, oldHash)
 
-		wantRefused(t, "non-stream-move report stops with conversion-stopped", deploy.report(deploy.credential, plain.ID, 3_000),
+		wantRefused(t, "rendition-locked report stops with conversion-stopped", deploy.report(deploy.credential, plain.ID, 3_000),
 			http.StatusGone, "conversion-stopped", "play-again")
 		if slow := deploy.count(`SELECT count(*) FROM spec_generations WHERE spec_hash = $1 AND slow_cause = 'machine'`, oldHash); slow != 0 {
-			t.Fatalf("non-stream-move report wrote slow_cause=machine for retired output version")
+			t.Fatalf("rendition-locked report wrote slow_cause=machine for retired output version")
 		}
 		servertest.WaitUntil(t, "report output-version mismatch failure trace recorded", func() bool {
 			return deploy.count(`SELECT count(*) FROM playback_failures WHERE kind = 'ended' AND reason = 'conversion-stopped' AND cause = $1`,

@@ -135,7 +135,10 @@ like. hls.js players step up one at a time in one page, each its own
 playback of its own cold copy from `--sustain-titles` (F3, which every
 player must re-encode), with the same statement. A step fails when any
 stream — not only the newest — waits after its first presented frame,
-hls.js reports `BUFFER_STALLED`, a stream fails, or a film runs out. The
+hls.js reports `BUFFER_STALLED`, a stream fails, the server moves a stream,
+or a film runs out. The players follow a move as the client contract says,
+but a moved stream no longer plays the picture being sized, so it is not
+held; the row says how many moves happened. The
 failed step's newest stream is closed and the rest are held for
 `--duration` (20 m); a hold any stream fails is not sustained, so the newest
 stream is closed and the rest held again. A stall the failed step left open
@@ -298,6 +301,9 @@ These are **reported apart**, neither samples nor failures:
   declared) and `source-unreachable` (the job failed for the film's own
   reason).
 
+A trial whose stream the server moved is a failure (`stream-moved`): what
+resumed is another stream's picture. The row says how many moves happened.
+
 Anything else is a failure (`no-resume`, `seek-or-jump` (a frame from the
 one before the resume on moves the media time more than four of the film's
 frame steps either way, measured before the stall), `not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
@@ -399,8 +405,8 @@ each named in the summary:
     own `transcode budgets` line, a lighter version's job included (each job
     is priced as the server prices it, from the film's height in its Play
     answer);
-  - a stream rebuffers after its first frame, has its own job stopped or
-    failed (a helper given up for a new viewer is not one), or ends before
+  - a stream rebuffers after its first frame, is moved, has its own job
+    stopped or failed (a helper given up for a new viewer is not one), or ends before
     the hold ends more than 10 s short of its film's end, as a stream the
     server stopped does;
   - a job starts or is queued that no stream's Play asked for.

@@ -115,7 +115,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	}
 	// A retired rendition stream (after an in-session stream move) answers
 	// stream-moved (409) for every request (media segment, init segment, and
-	// retired playlist) so declaring players reload main.m3u8 and resume cleanly.
+	// retired playlist) so players reload main.m3u8 and resume cleanly.
 	if !isActiveOrAudioStream(link.Plan, name, stream) {
 		transcode.RecordSegmentRefusal(ctx, "stream_moved")
 		return nil, StreamMoved

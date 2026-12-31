@@ -83,7 +83,6 @@ func separateStreamMoveDevice() map[string]any {
 			"video":         video,
 			"audio":         audio,
 			"separateAudio": true,
-			"streamMove":    true,
 		},
 	}
 }

@@ -91,6 +91,7 @@ type recoverOutcome struct {
 	MinAheadMs    float64     `json:"minAheadMs"` // The least buffer ahead seen before the kill.
 	Stalls        []stallSpan `json:"stalls"`
 	Fatal         string      `json:"fatal"`
+	Moves         int         `json:"moves"` // Times the player followed a stream move.
 	Ended         bool        `json:"ended"`
 	Frames        []frameMark `json:"frames"`
 	// The subtitle's cues near the recorded frames, before the kill and as
@@ -150,6 +151,42 @@ function hlsStatement() {
   };
 }
 
+// playHls plays link in film through hls.js, doing what the contract asks
+// of a player on 409 stream-moved: reload main.m3u8 and resume from the
+// current position. hls.js retries no 4xx itself. Every other error reaches
+// onError as hls.js gave it.
+function playHls(film, link, onError, onMove) {
+  let hls = null;
+  const streamMoved = (data) => {
+    if (!data.response || data.response.code !== 409) return false;
+    const xhr = data.networkDetails;
+    try {
+      const body = xhr.responseType === "arraybuffer" ? new TextDecoder().decode(xhr.response) : xhr.responseText;
+      return JSON.parse(body).reason === "stream-moved";
+    } catch (error) {
+      return false;
+    }
+  };
+  const load = (at) => {
+    // Position 0 keeps the playlist's own start.
+    const current = new Hls(at > 0 ? { startPosition: at } : {});
+    hls = current;
+    current.on(Hls.Events.ERROR, (event, data) => {
+      if (current !== hls || !data) return;
+      if (!streamMoved(data)) { onError(data); return; }
+      const resume = film.currentTime;
+      current.destroy();
+      onMove();
+      load(resume);
+      film.play().catch(() => {});
+    });
+    current.loadSource(link);
+    current.attachMedia(film);
+  };
+  load(0);
+  return { destroy: () => hls.destroy() };
+}
+
 function parseVTT(text) {
   const cues = [];
   const stamp = (value) => {
@@ -183,7 +220,7 @@ window.pilotRecover = async function pilotRecover(job) {
   });
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clock = (at) => performance.timeOrigin + at;
-  const out = { id: job.id, reason: "", stalls: [], frames: [], fatal: "", ended: false, killAt: 0, cuesBeforeReason: "" };
+  const out = { id: job.id, reason: "", stalls: [], frames: [], moves: 0, fatal: "", ended: false, killAt: 0, cuesBeforeReason: "" };
   let hls = null;
   let playback = null;
   let firstFrameAt = 0;
@@ -255,10 +292,9 @@ window.pilotRecover = async function pilotRecover(job) {
     const cuesBefore = before.cues;
     out.cuesBeforeReason = before.reason;
 
-    hls = new Hls();
-    hls.on(Hls.Events.ERROR, (event, data) => { if (data && data.fatal) { out.fatal = data.details || data.type || "fatal"; onFatal(); } });
-    hls.loadSource(playback.link);
-    hls.attachMedia(film);
+    hls = playHls(film, playback.link,
+      (data) => { if (data.fatal) { out.fatal = data.details || data.type || "fatal"; onFatal(); } },
+      () => { out.moves++; });
     const bufferedEnd = () => {
       for (let index = 0; index < film.buffered.length; index++) {
         if (film.buffered.start(index) <= film.currentTime && film.currentTime <= film.buffered.end(index)) return film.buffered.end(index);
