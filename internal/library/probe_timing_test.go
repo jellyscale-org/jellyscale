@@ -179,3 +179,104 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestProbeBatchesVideoAndMultipleAudioStartTicks(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	writeFakeFFprobe(t, `echo "$*" >> "`+log+`"
+case "$*" in
+*-show_format*)
+	echo '{"format":{"format_name":"matroska,webm","duration":"20.000000","start_time":"0.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"r_frame_rate":"24/1"},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"48000"},{"index":2,"codec_type":"audio","codec_name":"ac3","channels":6,"sample_rate":"48000"},{"index":3,"codec_type":"audio","codec_name":"eac3","channels":6,"sample_rate":"48000"},{"index":4,"codec_type":"audio","codec_name":"flac","channels":2,"sample_rate":"48000"}]}'
+	;;
+*%+#128*)
+	echo '{"packets":[{"stream_index":0,"pts_time":"0.000000","flags":"___"},{"stream_index":1,"pts_time":"0.021000","flags":"K__"},{"stream_index":2,"pts_time":"0.032000","flags":"K__"},{"stream_index":0,"pts_time":"0.083333","flags":"K__"},{"stream_index":3,"pts_time":"0.010000","flags":"K__"},{"stream_index":4,"pts_time":"0.005000","flags":"K__"}]}'
+	;;
+*)
+	echo "unexpected ffprobe: $*" >&2; exit 2
+	;;
+esac`)
+
+	probe, err := ProbeInput(context.Background(), "/media/multiaudio.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Picture == nil || probe.Picture.StartTicks == nil || *probe.Picture.StartTicks != 833_330 {
+		t.Fatalf("video StartTicks = %v, want 833330", probe.Picture)
+	}
+	want := map[int]int64{1: 210_000, 2: 320_000, 3: 100_000, 4: 50_000}
+	for _, tr := range probe.Tracks {
+		if w, ok := want[tr.Index]; ok {
+			if tr.StartTicks == nil || *tr.StartTicks != w {
+				t.Errorf("audio stream %d StartTicks = %v, want %d", tr.Index, tr.StartTicks, w)
+			}
+			delete(want, tr.Index)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing audio tracks: %v", want)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	for _, b := range data {
+		if b == '\n' {
+			calls++
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("expected exactly 2 ffprobe calls (metadata + batched packets), got %d:\n%s", calls, data)
+	}
+}
+
+func TestProbeBatchedTimingFallsBackOnlyForMissingAudioAndNegativeVideo(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	writeFakeFFprobe(t, `echo "$*" >> "`+log+`"
+case "$*" in
+*-show_format*)
+	echo '{"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"20.000000","start_time":"0.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"png","disposition":{"attached_pic":1}},{"index":1,"codec_type":"video","codec_name":"h264","width":1280,"height":720,"r_frame_rate":"24/1"},{"index":2,"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"48000"},{"index":3,"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"48000"}]}'
+	;;
+*%+#128*)
+	echo '{"packets":[{"stream_index":1,"pts_time":"-0.041667","flags":"K__"},{"stream_index":2,"pts_time":"0.015000","flags":"K__"}]}'
+	;;
+*0.000000%2.000000*)
+	printf '%s\n' '-0.041667,' '0.000000,'
+	;;
+*"-select_streams 3"*)
+	echo '{"packets":[{"pts_time":"1.250000"}]}'
+	;;
+*)
+	echo "unexpected ffprobe: $*" >&2; exit 2
+	;;
+esac`)
+
+	probe, err := ProbeInput(context.Background(), "/media/late.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Picture == nil || probe.Picture.StartTicks == nil || *probe.Picture.StartTicks != 0 {
+		t.Fatalf("video StartTicks = %v, want 0", probe.Picture)
+	}
+	want := map[int]int64{2: 150_000, 3: 12_500_000}
+	for _, tr := range probe.Tracks {
+		if w, ok := want[tr.Index]; ok {
+			if tr.StartTicks == nil || *tr.StartTicks != w {
+				t.Errorf("audio stream %d StartTicks = %v, want %d", tr.Index, tr.StartTicks, w)
+			}
+		}
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !contains(got, "-select_streams v:1") {
+		t.Errorf("expected negative video fallback on v:1 (skipping cover art), got:\n%s", got)
+	}
+	if contains(got, "-select_streams 2") {
+		t.Errorf("stream 2 was settled in batch and must not be re-probed:\n%s", got)
+	}
+	if !contains(got, "-select_streams 3") {
+		t.Errorf("missing stream 3 must fall back to targeted probe:\n%s", got)
+	}
+}

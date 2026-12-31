@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
@@ -509,6 +510,25 @@ type subtitleJob struct {
 	Index                   int
 	Priority                int16
 	Location                string
+	peer                    *subtitleJob
+}
+
+func (j subtitleJob) keys() []string {
+	if j.peer == nil {
+		return []string{j.Key}
+	}
+	return []string{j.Key, j.peer.Key}
+}
+
+func peerSubtitleKey(key string) string {
+	switch {
+	case strings.HasSuffix(key, "/text"):
+		return strings.TrimSuffix(key, "/text") + "/images"
+	case strings.HasSuffix(key, "/images"):
+		return strings.TrimSuffix(key, "/images") + "/text"
+	default:
+		return ""
+	}
 }
 
 // subtitleWatermark describes the durable completion watermark to stamp once a
@@ -798,6 +818,25 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			if err != nil {
 				return err
 			}
+			// Coalesce a queued speculative complementary pass (/text + /images)
+			// for the same source version so both share a single full-file read
+			// while keeping leases, watermarks, and failure outcomes independent.
+			if peerKey := peerSubtitleKey(claimed.Key); peerKey != "" {
+				var peer subtitleJob
+				peerErr := tx.QueryRow(ctx, `UPDATE subtitle_jobs SET state = 'running', worker = $1, attempts = attempts + 1,
+						lease_expires_at = now() + make_interval(secs => $2)
+					WHERE `+registeredIn("$1", "$3::text")+` AND key = $4 AND source_id = $5
+						AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+						AND priority > 0
+					RETURNING key, kind, item_id, source_id, idx, priority, location`,
+					w.ID, w.lease().Seconds(), session, peerKey, claimed.Source).
+					Scan(&peer.Key, &peer.Kind, &peer.Item, &peer.Source, &peer.Index, &peer.Priority, &peer.Location)
+				if peerErr == nil {
+					claimed.peer = &peer
+				} else if !errors.Is(peerErr, pgx.ErrNoRows) {
+					return peerErr
+				}
+			}
 			job = claimed
 			return nil
 		}
@@ -810,11 +849,21 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 }
 
 func (w *Worker) registerProactiveCancel(key string, cancel context.CancelCauseFunc) {
+	w.registerProactiveCancelPeer(key, "", cancel)
+}
+
+func (w *Worker) registerProactiveCancelPeer(key, peerKey string, cancel context.CancelCauseFunc) {
 	w.proactiveMu.Lock()
 	if w.proactiveCancels == nil {
 		w.proactiveCancels = map[string]context.CancelCauseFunc{}
 	}
 	w.proactiveCancels[key] = cancel
+	if peerKey != "" {
+		if w.proactivePeers == nil {
+			w.proactivePeers = map[string]string{}
+		}
+		w.proactivePeers[key] = peerKey
+	}
 	w.proactiveMu.Unlock()
 	// Re-check after registration so a drain or live transcode that raced
 	// between claim and registration never drops the yield signal.
@@ -831,24 +880,26 @@ func (w *Worker) shouldYieldProactiveCluster(ctx context.Context, job subtitleJo
 	}
 	checkNASPlayback := w.isNASLocation(job.Location) && isFullFileSubtitleKey(job.Kind, job.Key)
 	var yield bool
-	err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT priority > 0 FROM subtitle_jobs WHERE key = $1 AND worker = $2 AND state = 'running'), false)
+	err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT bool_and(priority > 0) FROM subtitle_jobs WHERE key = ANY($1::text[]) AND worker = $2 AND state = 'running'), false)
 		AND (
 			EXISTS (SELECT 1 FROM subtitle_jobs WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 			OR EXISTS (SELECT 1 FROM transcode_jobs WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 			OR ($3::boolean AND EXISTS (SELECT 1 FROM playbacks WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes'))
-		)`, job.Key, w.ID, checkNASPlayback).Scan(&yield)
+		)`, job.keys(), w.ID, checkNASPlayback).Scan(&yield)
 	return err == nil && yield
 }
 
 func (w *Worker) unregisterProactiveCancel(key string) {
 	w.proactiveMu.Lock()
 	delete(w.proactiveCancels, key)
+	delete(w.proactivePeers, key)
 	w.proactiveMu.Unlock()
 }
 
 // yieldProactive cancels running speculative subtitle jobs so drain or live
-// viewer work gets priority. For non-drain yields, a job that a viewer promoted
-// to priority 0 while running is left alone to finish for the viewer.
+// viewer work gets priority. For non-drain yields, a job (or coalesced pair)
+// that a viewer promoted to priority 0 while running is left alone to finish
+// for the viewer.
 func (w *Worker) yieldProactive(reason error) {
 	w.proactiveMu.Lock()
 	if len(w.proactiveCancels) == 0 {
@@ -856,19 +907,23 @@ func (w *Worker) yieldProactive(reason error) {
 		return
 	}
 	type entry struct {
-		key    string
+		keys   []string
 		cancel context.CancelCauseFunc
 	}
 	entries := make([]entry, 0, len(w.proactiveCancels))
 	for k, c := range w.proactiveCancels {
-		entries = append(entries, entry{key: k, cancel: c})
+		ks := []string{k}
+		if peer := w.proactivePeers[k]; peer != "" {
+			ks = append(ks, peer)
+		}
+		entries = append(entries, entry{keys: ks, cancel: c})
 	}
 	w.proactiveMu.Unlock()
 	for _, e := range entries {
 		if !errors.Is(reason, errDraining) && w.Pool != nil {
 			checkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			var stillSpeculative bool
-			err := w.Pool.QueryRow(checkCtx, `SELECT priority > 0 FROM subtitle_jobs WHERE key = $1 AND worker = $2 AND state = 'running'`, e.key, w.ID).Scan(&stillSpeculative)
+			err := w.Pool.QueryRow(checkCtx, `SELECT COALESCE(bool_and(priority > 0), false) FROM subtitle_jobs WHERE key = ANY($1::text[]) AND worker = $2 AND state = 'running'`, e.keys, w.ID).Scan(&stillSpeculative)
 			cancel()
 			if err == nil && !stillSpeculative {
 				continue
@@ -897,10 +952,14 @@ func proactiveMetricKind(job subtitleJob) string {
 func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	log := w.Log.With("subtitle", job.Key)
 	runCtx := jobCtx
+	peerKey := ""
+	if job.peer != nil {
+		peerKey = job.peer.Key
+	}
 	if job.Priority > 0 {
 		var cancelProactive context.CancelCauseFunc
 		runCtx, cancelProactive = context.WithCancelCause(jobCtx)
-		w.registerProactiveCancel(job.Key, cancelProactive)
+		w.registerProactiveCancelPeer(job.Key, peerKey, cancelProactive)
 		defer func() {
 			w.unregisterProactiveCancel(job.Key)
 			cancelProactive(nil)
@@ -937,6 +996,29 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	// once, and when it was taken from this worker.
 	extractCtx, lease := w.keepSubtitleLease(runCtx, job)
 	defer lease.stop()
+	var peerLease *leasedJob
+	if job.peer != nil {
+		extractCtx, peerLease = w.keepSubtitleLease(extractCtx, *job.peer)
+		defer peerLease.stop()
+	}
+	if job.peer != nil {
+		wm1, err1, wm2, err2 := w.extractSharedTrack(extractCtx, job, *job.peer, log)
+		yielded := errors.Is(context.Cause(runCtx), errProactiveYield) || errors.Is(context.Cause(runCtx), errDraining)
+		if (err1 != nil || err2 != nil) && extractCtx.Err() != nil && ctx.Err() == nil && !yielded {
+			if errors.Is(context.Cause(extractCtx), errUnrenewed) {
+				log.Warn("stopped a shared subtitle extraction: the database is out of reach and the lease is running out")
+			} else {
+				log.Warn("a shared subtitle job's lease was lost")
+			}
+			return
+		}
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		w.finishSubtitleJob(finish, job, wm1, err1, yielded, ctx.Err() != nil, log)
+		w.finishSubtitleJob(finish, *job.peer, wm2, err2, yielded, ctx.Err() != nil, w.Log.With("subtitle", job.peer.Key))
+		Notify(finish, w.Pool, subtitleHint)
+		return
+	}
 	watermark, err := w.extractTrack(extractCtx, job, log)
 	yielded := errors.Is(context.Cause(runCtx), errProactiveYield) || errors.Is(context.Cause(runCtx), errDraining)
 	if err != nil && extractCtx.Err() != nil && ctx.Err() == nil && !yielded {
@@ -949,6 +1031,11 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	}
 	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
+	w.finishSubtitleJob(finish, job, watermark, err, yielded, ctx.Err() != nil, log)
+	Notify(finish, w.Pool, subtitleHint)
+}
+
+func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, watermark *subtitleWatermark, err error, yielded, shuttingDown bool, log *slog.Logger) {
 	state, reason := "done", ""
 	// Only what is the file's doing is for good; see FillFonts for the fonts,
 	// whose such failures are recorded as a result, not as a failure.
@@ -959,7 +1046,7 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	permanent := errors.Is(err, subtitles.ErrBadFile) || (job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow))
 	switch {
 	case err == nil:
-	case yielded || ctx.Err() != nil:
+	case yielded || shuttingDown:
 		// The worker is yielding or going away, which isn't the track's fault.
 		state = "queued"
 	case job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow):
@@ -1008,7 +1095,6 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 			proactiveSubtitleJobs.WithLabelValues(proactiveMetricKind(job), result).Inc()
 		}
 	}
-	Notify(finish, w.Pool, subtitleHint)
 }
 
 func (w *Worker) recordSubtitleWatermark(ctx context.Context, wm subtitleWatermark, log *slog.Logger) {
@@ -1037,6 +1123,147 @@ func (w *Worker) recordSubtitleWatermark(ctx context.Context, wm subtitleWaterma
 // for good is hidden from the film until the file changes (library.MarkUnreadable),
 // so that it costs one job and not one for every request and every scan; any
 // other failure, a store that didn't answer or a timeout, is only the job's.
+// extractSharedTrack runs a coalesced speculative text+images pass (and an
+// optional piggybacked Matroska peak scan) over a single read of the film,
+// recording watermarks, skipped image tracks, unreadable text tracks, and the
+// peak scan independently.
+func (w *Worker) extractSharedTrack(ctx context.Context, primary, peer subtitleJob, log *slog.Logger) (wm1 *subtitleWatermark, err1 error, wm2 *subtitleWatermark, err2 error) {
+	source, found, err := w.Sources.Source(ctx, primary.Item, primary.Source)
+	if err != nil {
+		return nil, err, nil, err
+	}
+	if !found {
+		missing := errors.New("the source file is gone")
+		return nil, missing, nil, missing
+	}
+	films, err := w.Media(source.StoreURI)
+	if err != nil {
+		return nil, err, nil, err
+	}
+	assets, err := w.leasedAssets(source.AssetStoreURI, primary.Key)
+	if err != nil {
+		return nil, err, nil, err
+	}
+	textJob, imgJob := primary, peer
+	if primary.Kind == "images" {
+		textJob, imgJob = peer, primary
+	}
+	if subtitles.PassKey(source) != textJob.Key || subtitles.ImagesKey(source) != imgJob.Key {
+		changed := errors.New("the source file has changed or is gone")
+		return nil, changed, nil, changed
+	}
+	res := w.runSharedSubtitles(ctx, source, films, assets, true, true, true, log)
+	textWM, textErr := w.finalizeTextPass(ctx, source, assets, res.TextErr, log)
+	imgWM, imgErr := w.finalizeImagesPass(ctx, source, imgJob.Key, res.ImageLeft, res.ImageErr)
+	if textErr != nil {
+		w.fileChanged(ctx, source.ID, source.ETag, textErr)
+	} else if imgErr != nil {
+		w.fileChanged(ctx, source.ID, source.ETag, imgErr)
+	}
+	if primary.Kind == "images" {
+		return imgWM, imgErr, textWM, textErr
+	}
+	return textWM, textErr, imgWM, imgErr
+}
+
+// runSharedSubtitles runs FillShared with an optional piggybacked Matroska peak
+// scan when allowPeak is true. Only local disk stores (*store.Posix) allow
+// eager unasked scans; object storage is only claimed when a Play asked for it.
+func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, films, assets store.Store, wantText, wantImages, allowPeak bool, log *slog.Logger) subtitles.SharedResult {
+	opts := subtitles.SharedOptions{
+		WantText:   wantText,
+		WantImages: wantImages,
+		Timeout:    w.SubtitleTimeout,
+		Stall:      w.SubtitleStall,
+		Log:        log,
+	}
+	var peakJob *collection.PeakScanJob
+	var peakLeaseCtx context.Context
+	var stopPeak context.CancelCauseFunc
+	if allowPeak && source.Container == "mkv" && w.Pool != nil {
+		_, onDisk := films.(*store.Posix)
+		claimed, err := collection.ClaimPeakScanForSource(ctx, w.Pool, w.ID, source.ID, source.StoreURI, onDisk)
+		if err != nil {
+			log.Warn("claiming peak scan for shared read failed", "source", source.ID, "error", err)
+		} else if claimed != nil {
+			peakJob = claimed
+			peakLeaseCtx, stopPeak = peakJob.Keep(ctx)
+			defer stopPeak(nil)
+			opts.Peak = &subtitles.PeakTarget{
+				Run: func(rctx context.Context, r io.Reader, perSecond int64, progress func() int64) (media.Peak, error) {
+					scanCtx, cancel := context.WithCancel(rctx)
+					defer cancel()
+					stopWatch := context.AfterFunc(peakLeaseCtx, cancel)
+					defer stopWatch()
+					return library.ScanPeakReader(scanCtx, r, peakJob.Picture(), source.Size, perSecond, progress)
+				},
+			}
+		}
+	}
+	res := subtitles.FillShared(ctx, source, films, assets, opts)
+	if peakJob != nil && (peakLeaseCtx.Err() == nil || ctx.Err() != nil) {
+		if res.PeakRan {
+			peakJob.Finish(ctx, res.Peak, res.PeakErr)
+		} else {
+			peakJob.GiveBack(ctx)
+		}
+	}
+	return res
+}
+
+func (w *Worker) finalizeTextPass(ctx context.Context, source media.Source, assets store.Store, err error, log *slog.Logger) (*subtitleWatermark, error) {
+	wm := &subtitleWatermark{kind: "text", sourceID: source.ID, etag: source.ETag}
+	if err != nil {
+		// The tracks ffmpeg's decoder refused are marked although the pass
+		// failed, so no ask reads the film for them again.
+		var refused *subtitles.RefusedError
+		if errors.As(err, &refused) {
+			marked, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			for _, index := range refused.Tracks {
+				log.Warn("track not listed: ffmpeg can't decode it", "track", index)
+				if markErr := library.MarkUnreadable(marked, w.Pool, source, index, ""); markErr != nil {
+					return wm, markErr
+				}
+			}
+		}
+		return wm, err
+	}
+	// A track the pass left out is hidden until a scan sees the file change,
+	// as a subtitle file beside the film is. Done before the job ends, so no
+	// one asks again in between.
+	marked, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	for _, index := range subtitles.TextTracks(source) {
+		missing, err := subtitles.Missing(ctx, assets, subtitles.Key(source, index))
+		if err != nil {
+			return wm, err
+		}
+		if !missing {
+			continue
+		}
+		log.Warn("track not listed: ffmpeg can't extract it", "track", index)
+		if err := library.MarkUnreadable(marked, w.Pool, source, index, ""); err != nil {
+			return wm, err
+		}
+	}
+	return wm, nil
+}
+
+func (w *Worker) finalizeImagesPass(ctx context.Context, source media.Source, jobKey string, left []int, err error) (*subtitleWatermark, error) {
+	wm := &subtitleWatermark{kind: "images", sourceID: source.ID, etag: source.ETag}
+	if err != nil {
+		return wm, err
+	}
+	// What the film can't give is not asked for again until the file changes.
+	leftOut := make([]int32, len(left))
+	for i, index := range left {
+		leftOut[i] = int32(index)
+	}
+	_, err = w.Pool.Exec(ctx, "UPDATE subtitle_jobs SET skipped = $3 WHERE key = $1 AND worker = $2", jobKey, w.ID, leftOut)
+	return wm, fromPool(err)
+}
+
 func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) (wm *subtitleWatermark, ended error) {
 	if job.Kind == "chapters" {
 		// Before the source is looked up: a removed source has no row, and its
@@ -1074,18 +1301,12 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		if subtitles.ImagesKey(source) != job.Key {
 			return nil, errors.New("the source file has changed or is gone")
 		}
-		wm = &subtitleWatermark{kind: "images", sourceID: source.ID, etag: source.ETag}
+		if job.Priority > 0 {
+			res := w.runSharedSubtitles(ctx, source, films, assets, false, true, true, log)
+			return w.finalizeImagesPass(ctx, source, job.Key, res.ImageLeft, res.ImageErr)
+		}
 		left, err := subtitles.FillImages(ctx, source, films, assets, w.SubtitleTimeout, log)
-		if err != nil {
-			return wm, err
-		}
-		// What the film can't give is not asked for again until the file changes.
-		leftOut := make([]int32, len(left))
-		for i, index := range left {
-			leftOut[i] = int32(index)
-		}
-		_, err = w.Pool.Exec(ctx, "UPDATE subtitle_jobs SET skipped = $3 WHERE key = $1 AND worker = $2", job.Key, w.ID, leftOut)
-		return wm, fromPool(err)
+		return w.finalizeImagesPass(ctx, source, job.Key, left, err)
 	}
 	if job.Kind == "sup" {
 		if subtitles.SupKey(source, job.Index) != job.Key {
@@ -1100,42 +1321,13 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		return nil, w.storeBitmapCues(ctx, source, films, assets, job, log)
 	}
 	if job.Key == subtitles.PassKey(source) {
-		wm = &subtitleWatermark{kind: "text", sourceID: source.ID, etag: source.ETag}
-		if err := subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log); err != nil {
-			// The tracks ffmpeg's decoder refused are marked although the pass
-			// failed, so no ask reads the film for them again.
-			var refused *subtitles.RefusedError
-			if errors.As(err, &refused) {
-				marked, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer stop()
-				for _, index := range refused.Tracks {
-					log.Warn("track not listed: ffmpeg can't decode it", "track", index)
-					if markErr := library.MarkUnreadable(marked, w.Pool, source, index, ""); markErr != nil {
-						return wm, markErr
-					}
-				}
-			}
-			return wm, err
+		var passErr error
+		if job.Priority > 0 {
+			passErr = w.runSharedSubtitles(ctx, source, films, assets, true, false, true, log).TextErr
+		} else {
+			passErr = subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log)
 		}
-		// A track the pass left out is hidden until a scan sees the file change,
-		// as a subtitle file beside the film is. Done before the job ends, so no
-		// one asks again in between.
-		marked, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		for _, index := range subtitles.TextTracks(source) {
-			missing, err := subtitles.Missing(ctx, assets, subtitles.Key(source, index))
-			if err != nil {
-				return wm, err
-			}
-			if !missing {
-				continue
-			}
-			log.Warn("track not listed: ffmpeg can't extract it", "track", index)
-			if err := library.MarkUnreadable(marked, w.Pool, source, index, ""); err != nil {
-				return wm, err
-			}
-		}
-		return wm, nil
+		return w.finalizeTextPass(ctx, source, assets, passErr, log)
 	}
 	if subtitles.Key(source, job.Index) != job.Key {
 		return nil, errors.New("the source file has changed or is gone")

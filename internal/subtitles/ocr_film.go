@@ -99,6 +99,16 @@ func (d *derivation) fallback(ctx context.Context, feed feedSet) error {
 			return damage(err)
 		}
 	}
+	if d.assets != nil {
+		used, err := d.tryStoredImage(ctx, feed)
+		if err != nil {
+			return err
+		}
+		if used {
+			d.stats.StoredImage = true
+			return nil
+		}
+	}
 	watched := &watchedStore{Store: d.films}
 	input, closeInput, err := watched.input(ctx, d.src)
 	if err != nil {
@@ -128,4 +138,34 @@ func (d *derivation) fallback(ctx context.Context, feed feedSet) error {
 	}
 	defer body.Close()
 	return readSup(body, feed)
+}
+
+// tryStoredImage feeds display sets from the already-stored single-track
+// ImageKey Matroska asset (written by FillImages with -copyts) so OCR fallback
+// avoids re-reading the whole film. It streams and validates the bounded
+// (<= 64 MiB) single-track asset completely via ReadStoredImagePackets before
+// feeding any packet to the strict PGS decoder, and falls back cleanly to
+// ffmpeg whenever the asset is absent, oversized, or unreadable.
+func (d *derivation) tryStoredImage(ctx context.Context, feed feedSet) (bool, error) {
+	storedKey := ImageKey(d.src, d.index)
+	storedObj, err := d.assets.Stat(ctx, storedKey)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		return false, nil
+	}
+	_, packets, err := library.ReadStoredImagePackets(ctx, d.assets, storedKey, storedObj.Size)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		return false, nil
+	}
+	for _, packet := range packets {
+		if err := feed(packet.PtsMs-d.src.StartMs, packet.Data); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }

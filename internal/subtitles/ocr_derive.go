@@ -21,6 +21,7 @@ const maxDerivedBytes = 16 << 20
 type DerivedStats struct {
 	Path        string        // How the film was read: PathRanged, PathFallback, or PathNone.
 	Cause       string        // Why the fallback was taken.
+	StoredImage bool          // True when the fallback reused the cached ImageKey .mkv instead of re-reading the film.
 	FilmBytes   int64         // What was read of the film.
 	FilmReads   int           // Reads asked of the store for that.
 	CuePoints   int           // The cue points of the track that were read, on the ranged path.
@@ -70,7 +71,7 @@ func DeriveText(ctx context.Context, src media.Source, films, assets store.Store
 	d := &derivation{src: src, films: films, assets: assets, cues: cues, reader: reader, index: index, stats: DerivedStats{Path: PathNone}}
 	err := d.run(ctx)
 	s := d.stats
-	log.Info("text derivation ended", "path", s.Path, "cause", s.Cause, "film_bytes", s.FilmBytes, "film_reads", s.FilmReads, "cue_points", s.CuePoints,
+	log.Info("text derivation ended", "path", s.Path, "cause", s.Cause, "stored_image", s.StoredImage, "film_bytes", s.FilmBytes, "film_reads", s.FilmReads, "cue_points", s.CuePoints,
 		"display_sets", s.DisplaySets, "cues", s.Cues, "unreadable", s.Unreadable, "unshown", s.Unshown, "oversize", s.Oversize, "empty", s.Empty,
 		"written", s.Written, "reading", s.Reading, "duration", time.Since(began), "error", err)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

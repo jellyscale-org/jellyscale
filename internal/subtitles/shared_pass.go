@@ -1,0 +1,501 @@
+package subtitles
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"jellyscale/internal/library"
+	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
+	"jellyscale/internal/store"
+)
+
+// PeakTarget configures an optional Matroska exact peak scan that piggybacks
+// on the single sequential film read of FillShared.
+type PeakTarget struct {
+	Run func(ctx context.Context, r io.Reader, perSecond int64, progress func() int64) (media.Peak, error)
+}
+
+// SharedOptions configures FillShared. Zero values use production defaults.
+type SharedOptions struct {
+	WantText   bool
+	WantImages bool
+	Timeout    time.Duration
+	Stall      time.Duration
+	Peak       *PeakTarget
+	Log        *slog.Logger
+}
+
+// SharedResult holds the independent outcome of each operation that shared the
+// single film read. One operation failing never discards another's output.
+type SharedResult struct {
+	TextErr   error
+	ImageLeft []int
+	ImageErr  error
+	PeakRan   bool
+	Peak      media.Peak
+	PeakErr   error
+}
+
+// FillShared extracts text subtitles, image subtitle .mkv tracks, and/or runs
+// an optional Matroska peak scan in a single pass over src's file wherever the
+// requested operations are compatible. Memory stays strictly bounded via
+// streaming pipes (never buffering whole media files).
+//
+// Failure isolation:
+//   - A corrupt or missing text track drops only that track and leaves other
+//     text tracks, image tracks, and any succeeded peak scan intact.
+//   - A corrupt or missing image track drops only that track and leaves text
+//     tracks, other image tracks, and any succeeded peak scan intact.
+//   - A peak scan error never affects or cancels subtitle extraction.
+//   - A store fault spoils the reads without marking any track unreadable or
+//     concluding the peak scan.
+func FillShared(ctx context.Context, src media.Source, films, assets store.Store, opts SharedOptions) SharedResult {
+	if opts.Timeout == 0 {
+		opts.Timeout = DefaultTimeout
+	}
+	if opts.Stall == 0 {
+		opts.Stall = DefaultStall
+	}
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	log = log.With("item", src.ID, "source", src.Key)
+
+	var textIndexes, imageIndexes []int
+	if opts.WantText {
+		textIndexes = TextTracks(src)
+	}
+	if opts.WantImages {
+		imageIndexes = ImageTracks(src)
+	}
+
+	usePeak := opts.Peak != nil && opts.Peak.Run != nil && src.Container == "mkv"
+	if len(textIndexes) == 0 && len(imageIndexes) == 0 {
+		return SharedResult{}
+	}
+	// Single-kind without peak scan delegates straight to the existing paths.
+	if !usePeak && (len(textIndexes) == 0 || len(imageIndexes) == 0) {
+		var res SharedResult
+		if opts.WantText {
+			res.TextErr = FillTextStalling(ctx, src, films, assets, opts.Timeout, opts.Stall, log)
+		}
+		if opts.WantImages {
+			res.ImageLeft, res.ImageErr = FillImages(ctx, src, films, assets, opts.Timeout, log)
+		}
+		return res
+	}
+
+	log.Info("shared extraction pass started", "size", src.Size, "text", textIndexes, "images", imageIndexes, "peak", usePeak)
+	began := time.Now()
+	dir, err := os.MkdirTemp("", "subtitles-shared-")
+	if err != nil {
+		return sharedErrorResult(opts.WantText, opts.WantImages, err)
+	}
+	defer os.RemoveAll(dir)
+
+	var res SharedResult
+	var refusedText []int
+	var peakTried bool
+
+	runOnce := func(txts, imgs []int, peak *PeakTarget) (runErr error, timedOut bool) {
+		if len(txts) == 0 && len(imgs) == 0 {
+			return nil, false
+		}
+		if peak != nil && !peakTried {
+			peakTried = true
+			var peakRan bool
+			var peakVal media.Peak
+			var peakErr error
+			runErr, timedOut, peakRan, peakVal, peakErr = extractSharedPipe(ctx, films, src, txts, imgs, dir, opts.Timeout, opts.Stall, peak)
+			if peakRan {
+				res.PeakRan = true
+				res.Peak = peakVal
+				res.PeakErr = peakErr
+			}
+			return runErr, timedOut
+		}
+		return extractSharedLoopback(ctx, films, src, txts, imgs, dir, opts.Timeout, opts.Stall)
+	}
+
+	err, timedOut := runOnce(textIndexes, imageIndexes, opts.Peak)
+	decoders := false
+	for errors.Is(err, ErrBadFile) {
+		allIndexes := append(slices.Clone(textIndexes), imageIndexes...)
+		failed := inPass(streamsIn(err, noStream), allIndexes)
+		if len(failed) == 0 && !decoders {
+			failed, decoders = inPass(streamsIn(err, failedStream), allIndexes), true
+			for _, idx := range failed {
+				if slices.Contains(textIndexes, idx) {
+					refusedText = append(refusedText, idx)
+				}
+			}
+		}
+		if len(failed) == 0 {
+			break
+		}
+		for _, idx := range failed {
+			if slices.Contains(imageIndexes, idx) {
+				res.ImageLeft = append(res.ImageLeft, idx)
+			}
+		}
+		log.Warn("tracks that can't be extracted in shared pass are left out", "tracks", failed, "error", err)
+		textIndexes = slices.DeleteFunc(textIndexes, func(i int) bool { return slices.Contains(failed, i) })
+		imageIndexes = slices.DeleteFunc(imageIndexes, func(i int) bool { return slices.Contains(failed, i) })
+		// Do not re-run the peak tee on retry; if the first pipe pass already
+		// produced a valid exact peak, it is preserved in res.
+		err, timedOut = runOnce(textIndexes, imageIndexes, nil)
+	}
+	log.Info("shared extraction pass ended", "duration", time.Since(began), "error", err, "peak_ran", res.PeakRan, "peak_err", res.PeakErr)
+
+	// On a stall/timeout limit, isolate remaining text tracks independently
+	// without poisoning image tracks as permanently too slow (unless the whole
+	// pass hit the extraction deadline).
+	if errors.Is(err, errLimit) {
+		if timedOut {
+			if opts.WantText {
+				res.TextErr = withRefused(err, refusedText)
+			}
+			if opts.WantImages {
+				res.ImageErr = fmt.Errorf("%w (%s): %v", ErrTooSlow, opts.Timeout, err)
+			}
+			return res
+		}
+		if opts.WantText && len(textIndexes) > 0 {
+			res.TextErr = withRefused(fillEach(ctx, src, films, assets, textIndexes, opts.Timeout, opts.Stall, log), refusedText)
+		} else if opts.WantText {
+			res.TextErr = withRefused(err, refusedText)
+		}
+		if opts.WantImages && len(imageIndexes) > 0 {
+			res.ImageErr = err
+		}
+		return res
+	}
+	if err != nil {
+		if opts.WantText {
+			res.TextErr = withRefused(err, refusedText)
+		}
+		if opts.WantImages {
+			res.ImageErr = err
+		}
+		return res
+	}
+
+	// Store text and image outputs independently so a write error on one kind
+	// never drops or corrupts the other.
+	putCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+	if opts.WantText {
+		var textErr error
+		for _, index := range textIndexes {
+			track, readErr := readExtractedTrack(dir, index)
+			if readErr != nil {
+				textErr = readErr
+				break
+			}
+			if putErr := putText(putCtx, assets, src, index, track); putErr != nil {
+				textErr = putErr
+				break
+			}
+		}
+		res.TextErr = withRefused(textErr, refusedText)
+	}
+	if opts.WantImages {
+		for _, index := range imageIndexes {
+			if putErr := putFile(putCtx, assets, ImageKey(src, index), filepath.Join(dir, strconv.Itoa(index)+".mkv")); putErr != nil {
+				res.ImageErr = putErr
+				break
+			}
+		}
+	}
+	return res
+}
+
+func sharedErrorResult(wantText, wantImages bool, err error) SharedResult {
+	var res SharedResult
+	if wantText {
+		res.TextErr = err
+	}
+	if wantImages {
+		res.ImageErr = err
+	}
+	return res
+}
+
+// subtitleStartOffset returns the per-output -output_ts_offset argument that
+// cancels global -copyts for text subtitle outputs so extracted VTT/SRT/ASS cues
+// match non-copyts extraction byte for byte.
+func subtitleStartOffset(src media.Source) string {
+	if src.StartTicks != nil && *src.StartTicks != 0 {
+		return strconv.FormatFloat(float64(-*src.StartTicks)/ticksPerSecond, 'f', -1, 64)
+	}
+	if src.StartMs != 0 {
+		return strconv.FormatFloat(float64(-src.StartMs)/1000, 'f', -1, 64)
+	}
+	return ""
+}
+
+func sharedFFmpegArgs(input string, textIndexes, imageIndexes []int, src media.Source, dir string, isPipe bool) []string {
+	args := []string{"-nostdin", "-v", "error", "-y"}
+	if len(imageIndexes) > 0 {
+		args = append(args, "-copyts")
+	}
+	if isPipe {
+		args = append(args, "-protocol_whitelist", "pipe", "-format_whitelist", "matroska", "-f", "matroska", "-i", "pipe:0")
+	} else {
+		args = append(args, mediatool.Confined(input, mediatool.FilmFormats)...)
+		args = append(args, "-i", input)
+	}
+	offset := ""
+	if len(imageIndexes) > 0 {
+		offset = subtitleStartOffset(src)
+	}
+	for _, index := range textIndexes {
+		for _, ext := range []string{"vtt", "srt", "ass"} {
+			args = append(args, "-map", "0:"+strconv.Itoa(index))
+			if offset != "" {
+				args = append(args, "-output_ts_offset", offset)
+			}
+			args = append(args, filepath.Join(dir, fmt.Sprintf("%d-track.%s", index, ext)))
+		}
+	}
+	for _, index := range imageIndexes {
+		args = append(args, "-map", "0:"+strconv.Itoa(index), "-c:s", "copy", "-f", "matroska", filepath.Join(dir, strconv.Itoa(index)+".mkv"))
+	}
+	return args
+}
+
+func readExtractedTrack(dir string, index int) (Track, error) {
+	var track Track
+	for ext, text := range map[string]*string{"vtt": &track.VTT, "srt": &track.SRT, "ass": &track.ASS} {
+		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%d-track.%s", index, ext)))
+		if err != nil {
+			return Track{}, err
+		}
+		*text = string(data)
+	}
+	return track, nil
+}
+
+func extractSharedLoopback(ctx context.Context, films store.Store, src media.Source, textIndexes, imageIndexes []int, dir string, timeout, stall time.Duration) (err error, timedOut bool) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	watched := &watchedStore{Store: films}
+	input, closeInput, err := watched.input(runCtx, src)
+	if err != nil {
+		return err, false
+	}
+	defer closeInput()
+	args := sharedFFmpegArgs(input, textIndexes, imageIndexes, src, dir, false)
+	err = runFFmpegStalling(runCtx, args, stall, watched.progress)
+	return classifySharedErr(runCtx, err, watched, timeout, stall)
+}
+
+func classifySharedErr(runCtx context.Context, err error, watched *watchedStore, timeout, stall time.Duration) (outErr error, timedOut bool) {
+	switch {
+	case err == nil:
+		return nil, false
+	case watched.failed.Load():
+		return watched.readError(err), false
+	case errors.Is(err, mediatool.ErrStalled) && watched.stalledReading.Load() > 0:
+		return fmt.Errorf("the film could not be read from the store, which stopped answering: %v", err), false
+	case errors.Is(err, mediatool.ErrStalled):
+		return fmt.Errorf("ffmpeg made no progress for %s: %w", stall, errLimit), false
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("reading the file took longer than %s: %w", timeout, errLimit), true
+	default:
+		return err, false
+	}
+}
+
+const pipeChunkSize = 64 << 10
+
+// extractSharedPipe performs a single sequential store.Open of a Matroska film
+// and fans bytes out through fixed-size OS pipes to ffmpeg (subtitle extraction)
+// and ffprobe (exact peak scan) with O(1) bounded memory.
+func extractSharedPipe(ctx context.Context, films store.Store, src media.Source, textIndexes, imageIndexes []int, dir string, timeout, stall time.Duration, peak *PeakTarget) (ffErr error, timedOut, peakRan bool, peakVal media.Peak, peakErr error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	watched := &watchedStore{Store: films}
+	body, _, err := watched.Open(runCtx, src.Key, 0, src.ETag)
+	if err != nil {
+		return err, false, false, media.Peak{}, nil
+	}
+	defer body.Close()
+
+	// Read up to 64 KiB upfront to discover Matroska TimestampScale from the
+	// stream itself without issuing a second store read.
+	first := make([]byte, pipeChunkSize)
+	firstN, firstErr := readChunk(body, first)
+	if firstN == 0 && firstErr != nil && !errors.Is(firstErr, io.EOF) {
+		watched.cause.CompareAndSwap(nil, &firstErr)
+		watched.failed.Store(true)
+		return watched.readError(firstErr), false, false, media.Peak{}, nil
+	}
+	perSecond := library.MatroskaPerSecondFromHeader(first[:firstN])
+
+	ffR, ffW := io.Pipe()
+	pkR, pkW := io.Pipe()
+
+	peakCtx, cancelPeak := context.WithCancel(runCtx)
+	defer cancelPeak()
+
+	var peakWG sync.WaitGroup
+	peakWG.Go(func() {
+		defer pkR.Close()
+		peakVal, peakErr = peak.Run(peakCtx, pkR, perSecond, watched.progress)
+	})
+
+	var ffWG sync.WaitGroup
+	var ffRunErr error
+	var totalRead atomic.Int64
+	args := sharedFFmpegArgs("pipe:0", textIndexes, imageIndexes, src, dir, true)
+	ffWG.Go(func() {
+		defer ffR.Close()
+		res, runErr := mediatool.Run(runCtx, "ffmpeg", args, mediatool.Options{
+			Stdin:      ffR,
+			Output:     mediatool.AnyOutputIsFailure,
+			Stall:      stall,
+			Progress:   watched.progress,
+			Background: true,
+		})
+		if runErr == nil {
+			return
+		}
+		if totalRead.Load() < src.Size {
+			// Unblock the pump immediately if it is waiting on pkW.Write while
+			// ffmpeg already exited early (for example, on a bad track).
+			cancelPeak()
+		}
+		if errors.Is(runErr, mediatool.ErrStalled) {
+			ffRunErr = fmt.Errorf("ffmpeg: %w", runErr)
+			return
+		}
+		cause, text := errors.Unwrap(runErr), strings.TrimSpace(string(res.Combined))
+		if !mediatool.FileFailure(runErr) {
+			ffRunErr = fmt.Errorf("ffmpeg: %v: %s", cause, text)
+			return
+		}
+		ffRunErr = fmt.Errorf("%w: ffmpeg: %v: %s", ErrBadFile, cause, text)
+	})
+
+	// Single sequential pump from store to both pipes. A closed reader on
+	// either side drops only that consumer without blocking or failing the other.
+	ffActive := true
+	pkActive := true
+	writeChunk := func(chunk []byte) {
+		if len(chunk) == 0 {
+			return
+		}
+		if ffActive {
+			if _, wErr := ffW.Write(chunk); wErr != nil {
+				ffActive = false
+				_ = ffW.Close()
+			}
+		}
+		if pkActive {
+			if _, wErr := pkW.Write(chunk); wErr != nil {
+				pkActive = false
+				_ = pkW.Close()
+			}
+		}
+		// If ffmpeg stopped early before EOF (for example, rejecting a bad
+		// track), stop streaming to avoid wasting a full-file read on a retry.
+		if !ffActive && totalRead.Load() < src.Size {
+			cancelPeak()
+		}
+	}
+
+	totalRead.Add(int64(firstN))
+	writeChunk(first[:firstN])
+	if !errors.Is(firstErr, io.EOF) {
+		if firstErr != nil {
+			watched.cause.CompareAndSwap(nil, &firstErr)
+			watched.failed.Store(true)
+			_ = ffW.CloseWithError(firstErr)
+			_ = pkW.CloseWithError(firstErr)
+		} else {
+			buf := make([]byte, pipeChunkSize)
+			for ffActive || pkActive {
+				if !ffActive && totalRead.Load() < src.Size {
+					break
+				}
+				n, rErr := body.Read(buf)
+				if n > 0 {
+					totalRead.Add(int64(n))
+					writeChunk(buf[:n])
+				}
+				if errors.Is(rErr, io.EOF) {
+					break
+				}
+				if rErr != nil {
+					watched.cause.CompareAndSwap(nil, &rErr)
+					watched.failed.Store(true)
+					_ = ffW.CloseWithError(rErr)
+					_ = pkW.CloseWithError(rErr)
+					ffActive = false
+					pkActive = false
+					break
+				}
+			}
+		}
+	}
+	if ffActive {
+		_ = ffW.Close()
+	}
+	if pkActive {
+		_ = pkW.Close()
+	}
+
+	ffWG.Wait()
+	if ffRunErr != nil && totalRead.Load() < src.Size {
+		cancelPeak()
+	}
+	peakWG.Wait()
+
+	ffErr, timedOut = classifySharedErr(runCtx, ffRunErr, watched, timeout, stall)
+	if watched.failed.Load() && peakErr != nil {
+		if firstCause := watched.cause.Load(); firstCause != nil {
+			peakErr = *firstCause
+		}
+	}
+	// Only report PeakRan when the stream actually reached EOF (or the peak
+	// scan succeeded/returned a non-cancel result from the film itself).
+	switch {
+	case peakErr == nil && peakVal.Measured():
+		peakRan = true
+	case errors.Is(peakErr, library.ErrNoPeak):
+		peakRan = true
+	case watched.failed.Load():
+		peakRan = true
+	case totalRead.Load() >= src.Size && !errors.Is(peakErr, context.Canceled):
+		peakRan = true
+	default:
+		peakRan = false
+	}
+	return ffErr, timedOut, peakRan, peakVal, peakErr
+}
+
+func readChunk(r io.Reader, buf []byte) (int, error) {
+	total := 0
+	for total < len(buf) {
+		n, err := r.Read(buf[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}

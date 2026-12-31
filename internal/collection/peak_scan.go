@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
@@ -447,4 +448,149 @@ func (reader *Reader) giveBackScan(ctx context.Context, job scanJob, wait time.D
 	if err != nil {
 		slog.Warn("giving back a film's scan failed", "location", job.location, "reading", job.readingID, "error", err)
 	}
+}
+
+// PeakScanJob is a leased peak scan claimed alongside another full-file worker
+// operation (such as subtitle extraction) so both share a single sequential
+// read of the film while keeping failure and commit outcomes independent.
+type PeakScanJob struct {
+	job    scanJob
+	pool   *pgxpool.Pool
+	worker string
+}
+
+// Picture returns the index of the reading's picture stream.
+func (p *PeakScanJob) Picture() int { return p.job.picture }
+
+// ClaimPeakScanForSource atomically claims a Play-asked peak scan for sourceID,
+// or (when allowEager is true for a local disk location) an unasked eager disk
+// scan. Object storage is never claimed eagerly. Returns nil, nil when the
+// reading does not need a scan or another worker already holds its lease.
+func ClaimPeakScanForSource(ctx context.Context, pool *pgxpool.Pool, worker, sourceID, location string, allowEager bool) (*PeakScanJob, error) {
+	if pool == nil || sourceID == "" || location == "" {
+		return nil, nil
+	}
+	var claimed *PeakScanJob
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var readingID string
+		var next scanJob
+		var peakExact, peakKnown, scanExists, scanUnleased, scanPlayAsked, scanEagerReady bool
+		var attempts int
+		err := tx.QueryRow(ctx, `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag,
+				m.content_identity, m.size, m.changes,
+				COALESCE((r.tracks -> 'picture' ->> 'index')::int, -1),
+				COALESCE(r.peak_exact, false), r.peak_bps IS NOT NULL
+			FROM media_sources m
+			JOIN readings r ON r.id = m.reading_id
+			WHERE m.id = $2::uuid AND `+copyWantedSQL+`
+				AND r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false
+				AND (r.tracks -> 'picture' ->> 'index') IS NOT NULL
+			FOR UPDATE OF r SKIP LOCKED`,
+			[]string{location}, sourceID).Scan(
+			&next.sourceID, &readingID, &next.location, &next.key, &next.etag,
+			&next.identity, &next.size, &next.changes, &next.picture,
+			&peakExact, &peakKnown,
+		)
+		if errors.Is(err, pgx.ErrNoRows) || err != nil {
+			return err
+		}
+		if peakExact || next.picture < 0 {
+			return nil
+		}
+		next.readingID = readingID
+		err = tx.QueryRow(ctx, `SELECT attempts,
+				worker IS NULL,
+				(reason IS NULL AND worker IS NULL AND attempts < $2
+					AND (retry_at IS NULL OR retry_at <= clock_timestamp())),
+				COALESCE(reason = $3 AND worker IS NULL AND attempts < $2
+					AND (retry_at IS NULL OR retry_at <= clock_timestamp()), false)
+			FROM peak_scans WHERE id = $1::uuid FOR UPDATE SKIP LOCKED`,
+			readingID, scanAttempts, eagerScanMarker).Scan(&attempts, &scanUnleased, &scanPlayAsked, &scanEagerReady)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			scanExists = false
+		case err != nil:
+			return err
+		default:
+			scanExists = true
+		}
+		switch {
+		case scanExists && scanPlayAsked:
+			next.attempts = attempts + 1
+			next.eager = false
+		case allowEager && peakKnown && (!scanExists || scanEagerReady):
+			next.attempts = attempts + 1
+			next.eager = true
+		default:
+			// Already leased, concluded, backing off, or object-storage unasked.
+			return nil
+		}
+		if next.eager {
+			_, err = tx.Exec(ctx, `INSERT INTO peak_scans (id, attempts, worker, lease_expires_at, retry_at, reason)
+				VALUES ($1::uuid, $2, $3, clock_timestamp() + make_interval(secs => $4), clock_timestamp() + make_interval(secs => $5), $6)
+				ON CONFLICT (id) DO UPDATE SET attempts = $2, worker = $3,
+					lease_expires_at = clock_timestamp() + make_interval(secs => $4),
+					retry_at = clock_timestamp() + make_interval(secs => $5),
+					reason = $6
+				WHERE peak_scans.worker IS NULL AND peak_scans.reason = $6`,
+				next.readingID, next.attempts, worker, readerLease.Seconds(), retryDelay(next.attempts).Seconds(), eagerScanMarker)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = $2, worker = $3,
+				lease_expires_at = clock_timestamp() + make_interval(secs => $4),
+				retry_at = clock_timestamp() + make_interval(secs => $5)
+				WHERE id = $1::uuid`, next.readingID, next.attempts, worker,
+				readerLease.Seconds(), retryDelay(next.attempts).Seconds())
+		}
+		if err != nil {
+			return err
+		}
+		_ = scanUnleased
+		claimed = &PeakScanJob{job: next, pool: pool, worker: worker}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
+// Keep renews the peak scan lease until the returned cancel function is called
+// or the lease is lost.
+func (p *PeakScanJob) Keep(ctx context.Context) (context.Context, context.CancelCauseFunc) {
+	working, lost := context.WithCancelCause(ctx)
+	reader := &Reader{Pool: p.pool, Worker: p.worker}
+	go reader.keep(working, lost, "peak_scans", p.job.readingID)
+	return working, lost
+}
+
+// Finish records the outcome of the piggybacked peak scan using the exact same
+// commit, store-fault, and retry semantics as Reader.scan.
+func (p *PeakScanJob) Finish(ctx context.Context, peak media.Peak, err error) {
+	reader := &Reader{Pool: p.pool, Worker: p.worker}
+	record := context.WithoutCancel(ctx)
+	switch {
+	case err == nil && peak.Measured():
+		reader.finishScanned(record, p.job, peak)
+	case err == nil:
+		reader.endScan(record, p.job, "no-peak")
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		reader.giveBackScan(record, p.job, 0)
+	case storeReason(err) != "":
+		reader.finishScanStoreFault(record, p.job, storeReason(err))
+		reader.uncheckChanged(record, p.job.copyJob, p.job.etag, err)
+	case errors.Is(err, library.ErrNoPeak):
+		reader.endScan(record, p.job, "no-peak")
+	default:
+		reason, limit := readingFailure(err)
+		if retriedOnItsOwn(reason, limit) && p.job.attempts < scanAttempts {
+			reason = ""
+		}
+		reader.endScan(record, p.job, reason)
+	}
+}
+
+// GiveBack releases the peak scan lease without counting the attempt.
+func (p *PeakScanJob) GiveBack(ctx context.Context) {
+	reader := &Reader{Pool: p.pool, Worker: p.worker}
+	reader.giveBackScan(context.WithoutCancel(ctx), p.job, 0)
 }

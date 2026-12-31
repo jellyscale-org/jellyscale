@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -87,13 +88,41 @@ func matroskaPerSecond(ctx context.Context, film *Film) (int64, error) {
 }
 
 func scanPeak(ctx context.Context, input string, picture int, size, perSecond int64, reading *readingInput) (media.Peak, error) {
-	listing := newPacketListingPerSecond(picture, size, perSecond)
 	options := readingOptions(reading)
 	// The run takes hours, and what it writes is more than a result may hold.
-	options.Uncounted, options.Stdout = true, listing
+	options.Uncounted = true
 	args := []string{"-v", "error", "-show_entries", "stream=index,time_base:stream_disposition=attached_pic:packet=stream_index,dts,size",
 		"-of", "csv=p=1", input}
-	res, err := mediatool.Run(ctx, "ffprobe", readingArgs(args), options)
+	return runScanPeak(ctx, readingArgs(args), options, picture, size, perSecond)
+}
+
+// ScanPeakReader counts the exact peak of a Matroska stream read sequentially
+// from r (pipe:0), sharing a single store.Open with another consumer such as
+// subtitle extraction. It uses the same packet listing and bounded sliding
+// window as ScanPeak.
+func ScanPeakReader(ctx context.Context, r io.Reader, picture int, size, perSecond int64, progress func() int64) (media.Peak, error) {
+	options := mediatool.Options{
+		Stdin:        r,
+		Background:   true,
+		Stall:        readingStall,
+		Progress:     progress,
+		AddressSpace: readingAddressSpace,
+		Uncounted:    true,
+	}
+	args := []string{
+		"-threads", "1", "-max_streams", strconv.Itoa(maxTracks + 1),
+		"-protocol_whitelist", "pipe", "-format_whitelist", "matroska",
+		"-f", "matroska",
+		"-v", "error", "-show_entries", "stream=index,time_base:stream_disposition=attached_pic:packet=stream_index,dts,size",
+		"-of", "csv=p=1", "-i", "pipe:0",
+	}
+	return runScanPeak(ctx, args, options, picture, size, perSecond)
+}
+
+func runScanPeak(ctx context.Context, args []string, options mediatool.Options, picture int, size, perSecond int64) (media.Peak, error) {
+	listing := newPacketListingPerSecond(picture, size, perSecond)
+	options.Stdout = listing
+	res, err := mediatool.Run(ctx, "ffprobe", args, options)
 	// A listing that cannot be counted ended the tool, and is why before how the
 	// tool ended.
 	if errors.Is(err, ErrNoPeak) {
@@ -103,6 +132,55 @@ func scanPeak(ctx context.Context, input string, picture int, size, perSecond in
 		return media.Peak{}, err
 	}
 	return listing.peak()
+}
+
+// MatroskaPerSecondFromHeader extracts a Matroska file's TimestampScale tick
+// rate from the initial bytes of a sequential stream without extra storage
+// reads. Returns assumedPerSecond (1000) when Info is absent from header or
+// uses a non-integral rate.
+func MatroskaPerSecondFromHeader(header []byte) int64 {
+	id, off, size, ok := ebml(header)
+	if !ok || id != ebmlHeader || size < 0 || off+size > int64(len(header)) {
+		return assumedPerSecond
+	}
+	pos := off + size
+	id, off, _, ok = ebml(header[pos:])
+	if !ok || id != mkvSegment {
+		return assumedPerSecond
+	}
+	pos += off
+	unit := int64(1_000_000)
+	found := false
+	for pos < int64(len(header)) {
+		id, off, size, ok = ebml(header[pos:])
+		if !ok {
+			break
+		}
+		if id == mkvCluster {
+			break
+		}
+		if size < 0 || pos+off+size > int64(len(header)) {
+			break
+		}
+		if id == mkvInfo {
+			ebmlChildren(header[pos+off:pos+off+size], func(cid uint32, value []byte) {
+				if cid == mkvTimecodeUnit {
+					unit = int64(ebmlUint(value))
+					found = true
+				}
+			})
+			break
+		}
+		pos += off + size
+	}
+	if !found || unit <= 0 || 1_000_000_000%unit != 0 {
+		return assumedPerSecond
+	}
+	perSecond := int64(1_000_000_000) / unit
+	if perSecond <= 0 || perSecond > maxPeakScale {
+		return assumedPerSecond
+	}
+	return perSecond
 }
 
 // maxListedLine bounds a line of ffprobe's listing: the longest it writes is far
