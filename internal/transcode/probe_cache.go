@@ -29,6 +29,8 @@ type audioGridKey struct {
 type probeTiming struct {
 	base          float64
 	frameDuration float64
+	pinRate       string
+	rateChecked   bool
 }
 
 type probeStart struct {
@@ -109,10 +111,38 @@ func (c *probeCache) timing(key probeKey, load func() (float64, float64, error))
 	}
 	c.mu.Lock()
 	e := c.ensureLocked(key)
+	// Preserve a rate-checked entry if one already completed concurrently.
+	if e.hasTiming && e.timing.rateChecked {
+		t := e.timing
+		c.mu.Unlock()
+		return t.base, t.frameDuration, nil
+	}
 	e.hasTiming = true
 	e.timing = probeTiming{base: base, frameDuration: frameDuration}
 	c.mu.Unlock()
 	return base, frameDuration, nil
+}
+
+func (c *probeCache) timingWithRate(key probeKey, load func() (float64, float64, string, error)) (base, frameDuration float64, pinRate string, err error) {
+	if c != nil && key.cacheable() {
+		c.mu.Lock()
+		if e := c.lookupLocked(key); e != nil && e.hasTiming && e.timing.rateChecked {
+			t := e.timing
+			c.mu.Unlock()
+			return t.base, t.frameDuration, t.pinRate, nil
+		}
+		c.mu.Unlock()
+	}
+	base, frameDuration, pinRate, err = load()
+	if err != nil || c == nil || !key.cacheable() {
+		return base, frameDuration, pinRate, err
+	}
+	c.mu.Lock()
+	e := c.ensureLocked(key)
+	e.hasTiming = true
+	e.timing = probeTiming{base: base, frameDuration: frameDuration, pinRate: pinRate, rateChecked: true}
+	c.mu.Unlock()
+	return base, frameDuration, pinRate, nil
 }
 
 func (c *probeCache) start(key probeKey, load func() (float64, bool, error)) (first float64, anyPacket bool, err error) {

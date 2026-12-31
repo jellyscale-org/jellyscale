@@ -136,13 +136,21 @@ func commandWithSource(ctx context.Context, input string, spec playback.Spec, st
 		confined = mediatool.Confined(input, mediatool.FilmFormats)
 	}
 	var base, frameDuration float64
+	var pinRate string
 	if start > 0 || burn || external {
 		var err error
 		if pBase, pFrame, ok := persistedTiming(src); ok {
 			base, frameDuration = pBase, pFrame
-		} else if base, frameDuration, err = cache.timing(pkey, func() (float64, float64, error) {
-			return sourceTiming(ctx, input, confined...)
-		}); err != nil {
+		} else if start > 0 {
+			base, frameDuration, pinRate, err = cache.timingWithRate(pkey, func() (float64, float64, string, error) {
+				return sourceTimingWithRate(ctx, input, confined...)
+			})
+		} else {
+			base, frameDuration, err = cache.timing(pkey, func() (float64, float64, error) {
+				return sourceTiming(ctx, input, confined...)
+			})
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -407,6 +415,13 @@ func commandWithSource(ctx context.Context, input string, spec playback.Spec, st
 			"-x264-params", enc.params, "-forced-idr", "1",
 			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
 		)
+	}
+	if start > 0 && pinRate != "" {
+		// Variable-frame-rate sources whose r_frame_rate disagrees with
+		// avg_frame_rate can switch output frame rate across seek points (for
+		// example, in-band SPS changes in MPEG-TS); pin restarts to the rate
+		// ffmpeg chose at the start so init.mp4 and frame timing stay aligned.
+		args = append(args, "-r", pinRate)
 	}
 	if spec.ToneMap != "" && !(enc.codec == playback.EncoderH264VAAPI && spec.GPUToneMap && spec.GPUVPPScale) {
 		// The stream says what the picture now is; a player would otherwise guess
@@ -845,11 +860,17 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	// Every tool of the run reads only the film it was given, as a reading does.
 	confined := mediatool.Confined(input, mediatool.FilmFormats)
 	var base, frame float64
+	var pinRate string
 	if video >= 0 {
 		var err error
 		if pBase, pFrame, ok := persistedTiming(src); ok {
 			base, frame = pBase, pFrame
-		} else if base, frame, err = sourceTiming(ctx, input, confined...); err != nil {
+		} else if recode {
+			base, frame, pinRate, err = sourceTimingWithRate(ctx, input, confined...)
+		} else {
+			base, frame, err = sourceTiming(ctx, input, confined...)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -943,6 +964,9 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 			times[i] = seconds(cut)
 		}
 		args = append(args, "-force_key_frames", strings.Join(times, ","))
+		if pinRate != "" {
+			args = append(args, "-r", pinRate)
+		}
 	} else {
 		args = append(args, "-c:v", "copy")
 		if codec == "hevc" {
@@ -1091,6 +1115,9 @@ func persistedTiming(src *media.Source) (base, frameDuration float64, ok bool) {
 	if !found {
 		return 0, 0, false
 	}
+	if frameRateMismatchFloat(vs.RFrameRate, vs.AverageFrameRate) {
+		return 0, 0, false
+	}
 	frameDuration, ok = parseFrameDuration(vs.RFrameRate)
 	if !ok {
 		return 0, 0, false
@@ -1109,30 +1136,139 @@ func persistedStart(src *media.Source) (first float64, anyPacket, ok bool) {
 	return float64(*vs.StartTicks) / ticksPerSecond, isMPEGTSFormat(src.Container), true
 }
 
-// sourceTiming returns the source's start time and the duration of one video
-// frame.
-func sourceTiming(ctx context.Context, input string, before ...string) (base, frameDuration float64, err error) {
-	out, err := ffprobe(ctx, append(before, "-select_streams", "v:0", "-show_entries", "format=start_time:stream=r_frame_rate", "-of", "json", input)...)
+// frameRateMismatchRatio flags sources whose container r_frame_rate diverges
+// from avg_frame_rate enough that ffmpeg may encode at a different constant
+// rate than r_frame_rate (such as VFR MP4/TS with an LCM r_frame_rate).
+const frameRateMismatchRatio = 1.25
+
+func frameRateMismatch(rFrameRate, avgFrameRate string) bool {
+	rDur, ok := parseFrameDuration(rFrameRate)
+	if !ok {
+		return false
+	}
+	aDur, ok := parseFrameDuration(avgFrameRate)
+	if !ok {
+		return false
+	}
+	return rDur > aDur*frameRateMismatchRatio || aDur > rDur*frameRateMismatchRatio
+}
+
+func frameRateMismatchFloat(rFrameRate string, avgFPS float64) bool {
+	if math.IsNaN(avgFPS) || math.IsInf(avgFPS, 0) || avgFPS <= 0 {
+		return false
+	}
+	rDur, ok := parseFrameDuration(rFrameRate)
+	if !ok {
+		return false
+	}
+	aDur := 1 / avgFPS
+	return rDur > aDur*frameRateMismatchRatio || aDur > rDur*frameRateMismatchRatio
+}
+
+// parseTimebase parses framecrc's "#tb 0: <num>/<den>" timebase into the
+// corresponding frame duration and inverted "-r" rate string. Container clocks
+// above 240 fps are rejected so a demuxer timebase is never mistaken for a
+// frame rate.
+func parseTimebase(raw string) (frameDuration float64, rate string, ok bool) {
+	numStr, denStr, found := strings.Cut(strings.TrimSpace(raw), "/")
+	if !found {
+		return 0, "", false
+	}
+	num, err1 := strconv.ParseInt(strings.TrimSpace(numStr), 10, 64)
+	den, err2 := strconv.ParseInt(strings.TrimSpace(denStr), 10, 64)
+	if err1 != nil || err2 != nil || num <= 0 || den <= 0 {
+		return 0, "", false
+	}
+	if float64(den)/float64(num) > 240 {
+		return 0, "", false
+	}
+	dur := float64(num) / float64(den)
+	if math.IsNaN(dur) || math.IsInf(dur, 0) || dur <= 0 {
+		return 0, "", false
+	}
+	return dur, fmt.Sprintf("%d/%d", den, num), true
+}
+
+// probeOutputFrameRate asks ffmpeg for the exact rational video timebase it
+// selects when encoding the first frame from the start of the file.
+func probeOutputFrameRate(ctx context.Context, input string, before ...string) (rate string, frameDuration float64, ok bool, err error) {
+	args := slices.Concat([]string{"-nostdin", "-v", "error", "-copyts", "-ss", seconds(0)}, before,
+		[]string{"-i", input, "-map", "0:v:0", "-frames:v", "1", "-c:v", "rawvideo", "-f", "framecrc", "-"})
+	res, err := mediatool.Run(ctx, "ffmpeg", args, mediatool.Options{OfTranscode: true})
 	if err != nil {
-		return 0, 0, err
+		var failed *mediatool.Error
+		if errors.As(err, &failed) && failed.Output != "" {
+			return "", 0, false, fmt.Errorf("probing output frame rate: %w: %s", err, failed.Output)
+		}
+		return "", 0, false, fmt.Errorf("probing output frame rate: %w", err)
+	}
+	for _, line := range strings.Split(string(res.Stdout), "\n") {
+		if tb, found := strings.CutPrefix(strings.TrimSpace(line), "#tb 0:"); found {
+			dur, r, valid := parseTimebase(tb)
+			return r, dur, valid, nil
+		}
+	}
+	return "", 0, false, errors.New("probing output frame rate: ffmpeg reported no video timebase")
+}
+
+// sourceTimingRaw probes the source's start_time, r_frame_rate, and avg_frame_rate.
+func sourceTimingRaw(ctx context.Context, input string, before ...string) (base, frameDuration float64, rRate, avgRate string, err error) {
+	out, err := ffprobe(ctx, append(before, "-select_streams", "v:0", "-show_entries", "format=start_time:stream=r_frame_rate,avg_frame_rate", "-of", "json", input)...)
+	if err != nil {
+		return 0, 0, "", "", err
 	}
 	var parsed struct {
 		Format struct {
 			StartTime string `json:"start_time"`
 		} `json:"format"`
 		Streams []struct {
-			RFrameRate string `json:"r_frame_rate"`
+			RFrameRate   string `json:"r_frame_rate"`
+			AvgFrameRate string `json:"avg_frame_rate"`
 		} `json:"streams"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil || len(parsed.Streams) == 0 {
-		return 0, 0, errors.New("ffprobe found no video stream")
+		return 0, 0, "", "", errors.New("ffprobe found no video stream")
 	}
 	base, _ = strconv.ParseFloat(parsed.Format.StartTime, 64)
-	frameDuration, ok := parseFrameDuration(parsed.Streams[0].RFrameRate)
+	rRate = parsed.Streams[0].RFrameRate
+	avgRate = parsed.Streams[0].AvgFrameRate
+	frameDuration, ok := parseFrameDuration(rRate)
 	if !ok {
-		return 0, 0, fmt.Errorf("source frame rate %q", parsed.Streams[0].RFrameRate)
+		return 0, 0, "", "", fmt.Errorf("source frame rate %q", rRate)
 	}
-	return base, frameDuration, nil
+	return base, frameDuration, rRate, avgRate, nil
+}
+
+// sourceTiming returns the source's start time and the duration of one video
+// frame.
+func sourceTiming(ctx context.Context, input string, before ...string) (base, frameDuration float64, err error) {
+	base, frameDuration, _, _, err = sourceTimingRaw(ctx, input, before...)
+	return base, frameDuration, err
+}
+
+// sourceTimingWithRate returns sourceTiming's start time and frame duration,
+// resolving ffmpeg's actual start-of-file output rate (and returning pinRate
+// when it differs from r_frame_rate) for sources whose r_frame_rate and
+// avg_frame_rate disagree.
+func sourceTimingWithRate(ctx context.Context, input string, before ...string) (base, frameDuration float64, pinRate string, err error) {
+	base, rDur, rRate, avgRate, err := sourceTimingRaw(ctx, input, before...)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if !frameRateMismatch(rRate, avgRate) {
+		return base, rDur, "", nil
+	}
+	rate, outDur, ok, err := probeOutputFrameRate(ctx, input, before...)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if !ok {
+		return base, rDur, "", nil
+	}
+	if math.Abs(outDur-rDur) > 1e-9 {
+		pinRate = rate
+	}
+	return base, outDur, pinRate, nil
 }
 
 // filmStart is the time of the first frame a run from the film's start encodes, however long after the file's start
