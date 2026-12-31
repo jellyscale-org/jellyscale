@@ -762,7 +762,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 						)
 					)
 				)
-			ORDER BY j.priority, j.created_at
+			ORDER BY j.priority, j.created_at, j.key
 			LIMIT 32`, nasLocs, playing)
 		if err != nil {
 			return err
@@ -806,9 +806,14 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			var claimed subtitleJob
 			err := tx.QueryRow(ctx, `UPDATE subtitle_jobs SET state = 'running', worker = $1, attempts = attempts + 1,
 					lease_expires_at = now() + make_interval(secs => $2)
-				WHERE `+registeredIn("$1", "$3::text")+` AND key = $4
-					AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
-					AND priority > 0
+				WHERE key = (
+					SELECT key FROM subtitle_jobs
+					WHERE `+registeredIn("$1", "$3::text")+` AND key = $4
+						AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+						AND priority > 0
+					FOR UPDATE SKIP LOCKED
+					LIMIT 1
+				)
 				RETURNING key, kind, item_id, source_id, idx, priority, location`,
 				w.ID, w.lease().Seconds(), session, cand.Key).
 				Scan(&claimed.Key, &claimed.Kind, &claimed.Item, &claimed.Source, &claimed.Index, &claimed.Priority, &claimed.Location)
@@ -821,13 +826,20 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			// Coalesce a queued speculative complementary pass (/text + /images)
 			// for the same source version so both share a single full-file read
 			// while keeping leases, watermarks, and failure outcomes independent.
+			// Both updates use FOR UPDATE SKIP LOCKED so concurrent replicas
+			// never AB-BA deadlock on complementary pairs.
 			if peerKey := peerSubtitleKey(claimed.Key); peerKey != "" {
 				var peer subtitleJob
 				peerErr := tx.QueryRow(ctx, `UPDATE subtitle_jobs SET state = 'running', worker = $1, attempts = attempts + 1,
 						lease_expires_at = now() + make_interval(secs => $2)
-					WHERE `+registeredIn("$1", "$3::text")+` AND key = $4 AND source_id = $5
-						AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
-						AND priority > 0
+					WHERE key = (
+						SELECT key FROM subtitle_jobs
+						WHERE `+registeredIn("$1", "$3::text")+` AND key = $4 AND source_id = $5
+							AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+							AND priority > 0
+						FOR UPDATE SKIP LOCKED
+						LIMIT 1
+					)
 					RETURNING key, kind, item_id, source_id, idx, priority, location`,
 					w.ID, w.lease().Seconds(), session, peerKey, claimed.Source).
 					Scan(&peer.Key, &peer.Kind, &peer.Item, &peer.Source, &peer.Index, &peer.Priority, &peer.Location)
@@ -1140,10 +1152,6 @@ func (w *Worker) extractSharedTrack(ctx context.Context, primary, peer subtitleJ
 	if err != nil {
 		return nil, err, nil, err
 	}
-	assets, err := w.leasedAssets(source.AssetStoreURI, primary.Key)
-	if err != nil {
-		return nil, err, nil, err
-	}
 	textJob, imgJob := primary, peer
 	if primary.Kind == "images" {
 		textJob, imgJob = peer, primary
@@ -1152,14 +1160,18 @@ func (w *Worker) extractSharedTrack(ctx context.Context, primary, peer subtitleJ
 		changed := errors.New("the source file has changed or is gone")
 		return nil, changed, nil, changed
 	}
-	res := w.runSharedSubtitles(ctx, source, films, assets, true, true, true, log)
-	textWM, textErr := w.finalizeTextPass(ctx, source, assets, res.TextErr, log)
-	imgWM, imgErr := w.finalizeImagesPass(ctx, source, imgJob.Key, res.ImageLeft, res.ImageErr)
-	if textErr != nil {
-		w.fileChanged(ctx, source.ID, source.ETag, textErr)
-	} else if imgErr != nil {
-		w.fileChanged(ctx, source.ID, source.ETag, imgErr)
+	textAssets, err := w.leasedAssets(source.AssetStoreURI, textJob.Key)
+	if err != nil {
+		return nil, err, nil, err
 	}
+	imgAssets, err := w.leasedAssets(source.AssetStoreURI, imgJob.Key)
+	if err != nil {
+		return nil, err, nil, err
+	}
+	res := w.runSharedSubtitles(ctx, source, films, textAssets, imgAssets, true, true, true, log)
+	textWM, textErr := w.finalizeTextPass(ctx, source, textAssets, res.TextErr, log)
+	imgWM, imgErr := w.finalizeImagesPass(ctx, source, imgJob.Key, res.ImageLeft, res.ImageErr)
+	w.fileChanged(ctx, source.ID, source.ETag, errors.Join(textErr, imgErr))
 	if primary.Kind == "images" {
 		return imgWM, imgErr, textWM, textErr
 	}
@@ -1169,13 +1181,14 @@ func (w *Worker) extractSharedTrack(ctx context.Context, primary, peer subtitleJ
 // runSharedSubtitles runs FillShared with an optional piggybacked Matroska peak
 // scan when allowPeak is true. Only local disk stores (*store.Posix) allow
 // eager unasked scans; object storage is only claimed when a Play asked for it.
-func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, films, assets store.Store, wantText, wantImages, allowPeak bool, log *slog.Logger) subtitles.SharedResult {
+func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, films, textAssets, imgAssets store.Store, wantText, wantImages, allowPeak bool, log *slog.Logger) subtitles.SharedResult {
 	opts := subtitles.SharedOptions{
-		WantText:   wantText,
-		WantImages: wantImages,
-		Timeout:    w.SubtitleTimeout,
-		Stall:      w.SubtitleStall,
-		Log:        log,
+		WantText:    wantText,
+		WantImages:  wantImages,
+		ImageAssets: imgAssets,
+		Timeout:     w.SubtitleTimeout,
+		Stall:       w.SubtitleStall,
+		Log:         log,
 	}
 	var peakJob *collection.PeakScanJob
 	var peakLeaseCtx context.Context
@@ -1200,9 +1213,9 @@ func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, fi
 			}
 		}
 	}
-	res := subtitles.FillShared(ctx, source, films, assets, opts)
+	res := subtitles.FillShared(ctx, source, films, textAssets, opts)
 	if peakJob != nil && (peakLeaseCtx.Err() == nil || ctx.Err() != nil) {
-		if res.PeakRan {
+		if res.PeakRan && ctx.Err() == nil {
 			peakJob.Finish(ctx, res.Peak, res.PeakErr)
 		} else {
 			peakJob.GiveBack(ctx)
@@ -1302,7 +1315,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 			return nil, errors.New("the source file has changed or is gone")
 		}
 		if job.Priority > 0 {
-			res := w.runSharedSubtitles(ctx, source, films, assets, false, true, true, log)
+			res := w.runSharedSubtitles(ctx, source, films, assets, assets, false, true, true, log)
 			return w.finalizeImagesPass(ctx, source, job.Key, res.ImageLeft, res.ImageErr)
 		}
 		left, err := subtitles.FillImages(ctx, source, films, assets, w.SubtitleTimeout, log)
@@ -1323,7 +1336,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if job.Key == subtitles.PassKey(source) {
 		var passErr error
 		if job.Priority > 0 {
-			passErr = w.runSharedSubtitles(ctx, source, films, assets, true, false, true, log).TextErr
+			passErr = w.runSharedSubtitles(ctx, source, films, assets, assets, true, false, true, log).TextErr
 		} else {
 			passErr = subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log)
 		}

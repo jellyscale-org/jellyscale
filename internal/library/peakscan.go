@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
@@ -103,6 +104,7 @@ func scanPeak(ctx context.Context, input string, picture int, size, perSecond in
 func ScanPeakReader(ctx context.Context, r io.Reader, picture int, size, perSecond int64, progress func() int64) (media.Peak, error) {
 	options := mediatool.Options{
 		Stdin:        r,
+		WaitDelay:    time.Second,
 		Background:   true,
 		Stall:        readingStall,
 		Progress:     progress,
@@ -136,21 +138,22 @@ func runScanPeak(ctx context.Context, args []string, options mediatool.Options, 
 
 // MatroskaPerSecondFromHeader extracts a Matroska file's TimestampScale tick
 // rate from the initial bytes of a sequential stream without extra storage
-// reads. Returns assumedPerSecond (1000) when Info is absent from header or
-// uses a non-integral rate.
-func MatroskaPerSecondFromHeader(header []byte) int64 {
+// reads. found reports whether Info (with TimestampScale or default 1 ms) was
+// located before Cluster in header; when false, callers should treat a
+// streaming clock-mismatch ErrNoPeak as retryable by standalone ScanPeak.
+func MatroskaPerSecondFromHeader(header []byte) (perSecond int64, found bool) {
 	id, off, size, ok := ebml(header)
 	if !ok || id != ebmlHeader || size < 0 || off+size > int64(len(header)) {
-		return assumedPerSecond
+		return assumedPerSecond, false
 	}
 	pos := off + size
 	id, off, _, ok = ebml(header[pos:])
 	if !ok || id != mkvSegment {
-		return assumedPerSecond
+		return assumedPerSecond, false
 	}
 	pos += off
 	unit := int64(1_000_000)
-	found := false
+	infoSeen := false
 	for pos < int64(len(header)) {
 		id, off, size, ok = ebml(header[pos:])
 		if !ok {
@@ -163,24 +166,24 @@ func MatroskaPerSecondFromHeader(header []byte) int64 {
 			break
 		}
 		if id == mkvInfo {
+			infoSeen = true
 			ebmlChildren(header[pos+off:pos+off+size], func(cid uint32, value []byte) {
 				if cid == mkvTimecodeUnit {
 					unit = int64(ebmlUint(value))
-					found = true
 				}
 			})
 			break
 		}
 		pos += off + size
 	}
-	if !found || unit <= 0 || 1_000_000_000%unit != 0 {
-		return assumedPerSecond
+	if !infoSeen || unit <= 0 || 1_000_000_000%unit != 0 {
+		return assumedPerSecond, false
 	}
-	perSecond := int64(1_000_000_000) / unit
+	perSecond = int64(1_000_000_000) / unit
 	if perSecond <= 0 || perSecond > maxPeakScale {
-		return assumedPerSecond
+		return assumedPerSecond, false
 	}
-	return perSecond
+	return perSecond, true
 }
 
 // maxListedLine bounds a line of ffprobe's listing: the longest it writes is far

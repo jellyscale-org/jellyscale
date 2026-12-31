@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -247,5 +249,101 @@ func TestViewerSubtitleClaimDoesNotAttachSpeculativePeer(t *testing.T) {
 	}
 	if claimed.Key != passKey || claimed.peer != nil {
 		t.Fatalf("viewer claim must not attach speculative peer, got key=%s peer=%v", claimed.Key, claimed.peer)
+	}
+}
+
+func TestClaimProactiveSubtitleConcurrentNoDeadlock(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w1 := newDirectSubtitleWorker(t, r, map[string]string{"films": "local"})
+	w2 := newDirectSubtitleWorker(t, r, map[string]string{"films": "local"})
+
+	for round := range 20 {
+		srcID := uuid.NewString()
+		passKey := "subtitles/" + srcID + "/v/text"
+		imgKey := "subtitles/" + srcID + "/v/images"
+		if round%2 == 0 {
+			if err := enqueueJob(ctx, r.pool, subtitleJob{Key: passKey, Kind: "track", Item: "i", Source: srcID, Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+				t.Fatal(err)
+			}
+			if err := enqueueJob(ctx, r.pool, subtitleJob{Key: imgKey, Kind: "images", Item: "i", Source: srcID, Index: 0, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := enqueueJob(ctx, r.pool, subtitleJob{Key: imgKey, Kind: "images", Item: "i", Source: srcID, Index: 0, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+				t.Fatal(err)
+			}
+			if err := enqueueJob(ctx, r.pool, subtitleJob{Key: passKey, Kind: "track", Item: "i", Source: srcID, Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Go(func() {
+			<-start
+			_, _, errs[0] = w1.claimProactiveSubtitle(ctx, "")
+		})
+		wg.Go(func() {
+			<-start
+			_, _, errs[1] = w2.claimProactiveSubtitle(ctx, "")
+		})
+		close(start)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d worker %d claim failed: %v", round, i, err)
+			}
+		}
+		// Clean up so next round sees only its pair.
+		r.exec(t, `DELETE FROM subtitle_jobs WHERE source_id = $1`, srcID)
+	}
+}
+
+func TestExtractSharedTrackChecksPeerLease(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	src, itemID, _, assetDir, filmDir := insertCoalescedFixture(t, r)
+	films := store.NewPosix(filmDir)
+	w := newDirectSubtitleWorker(t, r, map[string]string{"films": "local"})
+	w.Media = func(uri string) (store.Store, error) {
+		if uri == "films" {
+			return films, nil
+		}
+		return storetest.Open(uri)
+	}
+	w.Sources.Made = "file://" + assetDir
+
+	passKey := subtitles.PassKey(src)
+	imgKey := subtitles.ImagesKey(src)
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: passKey, Kind: "track", Item: itemID, Source: src.ID, Index: 2, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: imgKey, Kind: "images", Item: itemID, Source: src.ID, Index: 0, Priority: SubtitlePriorityProactive, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || claimed.peer == nil {
+		t.Fatalf("expected coalesced claim, got ok=%v peer=%v err=%v", ok, claimed.peer, err)
+	}
+	// Reassign the image job's lease to another worker before running.
+	r.exec(t, `UPDATE subtitle_jobs SET worker = 'other-worker' WHERE key = $1`, imgKey)
+
+	_, err1, _, err2 := w.extractSharedTrack(ctx, claimed, *claimed.peer, w.Log)
+	var textErr, imgErr error
+	if claimed.Kind == "images" {
+		imgErr, textErr = err1, err2
+	} else {
+		textErr, imgErr = err1, err2
+	}
+	if textErr != nil {
+		t.Fatalf("primary text job with valid lease must succeed, got %v", textErr)
+	}
+	if imgErr == nil || !strings.Contains(imgErr.Error(), "lease") {
+		t.Fatalf("image job with stolen lease must fail lease check, got %v", imgErr)
+	}
+	if _, statErr := store.NewPosix(assetDir).Stat(ctx, subtitles.ImageKey(src, 3)); statErr == nil {
+		t.Fatal("stolen image lease must not have written image asset")
 	}
 }

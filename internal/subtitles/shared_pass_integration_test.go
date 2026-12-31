@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
@@ -475,4 +476,138 @@ func TestDeriveTextReusesStoredImageMKV(t *testing.T) {
 			t.Fatalf("got %q, want %q", text, derivedText)
 		}
 	})
+}
+
+func TestFillSharedStalledPeakConsumerDoesNotDeadlockOrFailSubtitles(t *testing.T) {
+	dir, src, _, pgsIdx := buildMixedSubtitleMKV(t, 0, "", "-live", "1")
+	films := store.NewPosix(dir)
+	assets := store.NewPosix(t.TempDir())
+
+	res := FillShared(context.Background(), src, films, assets, SharedOptions{
+		WantText:   true,
+		WantImages: true,
+		Stall:      500 * time.Millisecond,
+		Timeout:    10 * time.Second,
+		Peak: &PeakTarget{
+			Run: func(ctx context.Context, _ io.Reader, _ int64, _ func() int64) (media.Peak, error) {
+				// Simulate a peak consumer that stops reading without closing r
+				// until its context is canceled.
+				<-ctx.Done()
+				return media.Peak{}, ctx.Err()
+			},
+		},
+		Log: slog.New(slog.DiscardHandler),
+	})
+	if res.TextErr != nil || res.ImageErr != nil {
+		t.Fatalf("stalled peak consumer must not fail subtitles: %+v", res)
+	}
+	if res.PeakRan {
+		t.Fatalf("stalled/dropped peak consumer must report PeakRan=false, got %+v", res)
+	}
+	for _, idx := range TextTracks(src) {
+		if _, found, err := Read(context.Background(), assets, Key(src, idx)); err != nil || !found {
+			t.Errorf("text track %d missing: found=%v err=%v", idx, found, err)
+		}
+	}
+	if _, err := assets.Stat(context.Background(), ImageKey(src, pgsIdx)); err != nil {
+		t.Errorf("image asset missing: %v", err)
+	}
+}
+
+func TestFillSharedUnattributableImageErrDoesNotPoisonHealthyText(t *testing.T) {
+	dir, src, _, _ := buildMixedSubtitleMKV(t, 0, "", "-live", "1")
+	realFFmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wrap ffmpeg so only the combined pass (which writes both track.vtt and
+	// an image .mkv) fails with a non-sist ErrBadFile muxer error, simulating
+	// an unattributable image codec/header rejection.
+	bin := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+*track.vtt*".mkv"*)
+	echo "Could not write header for output file: invalid subtitle codec" >&2
+	exit 1
+	;;
+esac
+exec %q "$@"
+`, realFFmpeg)
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	films := store.NewPosix(dir)
+	assets := store.NewPosix(t.TempDir())
+	res := FillShared(context.Background(), src, films, assets, SharedOptions{
+		WantText:   true,
+		WantImages: true,
+		Log:        slog.New(slog.DiscardHandler),
+	})
+	if res.TextErr != nil {
+		t.Fatalf("healthy text tracks must be isolated from unattributable combined ErrBadFile, got %v", res.TextErr)
+	}
+	for _, idx := range TextTracks(src) {
+		if _, found, err := Read(context.Background(), assets, Key(src, idx)); err != nil || !found {
+			t.Errorf("text track %d missing after isolation: found=%v err=%v", idx, found, err)
+		}
+	}
+}
+
+func TestFillSharedNonMKVWithPeakTargetDoesNotPanic(t *testing.T) {
+	dir, src, _, _ := buildMixedSubtitleMKV(t, 0, "", "-live", "1")
+	src.Container = "mp4"
+	films := store.NewPosix(dir)
+	assets := store.NewPosix(t.TempDir())
+
+	res := FillShared(context.Background(), src, films, assets, SharedOptions{
+		WantText:   true,
+		WantImages: true,
+		Peak:       &PeakTarget{}, // nil Run on non-MKV must be ignored safely
+		Log:        slog.New(slog.DiscardHandler),
+	})
+	if res.TextErr != nil || res.ImageErr != nil || res.PeakRan {
+		t.Fatalf("unexpected result on non-MKV with empty PeakTarget: %+v", res)
+	}
+}
+
+func TestFillSharedCanceledPeakReportsPeakRanFalse(t *testing.T) {
+	dir, src, _, _ := buildMixedSubtitleMKV(t, 0, "", "-live", "1")
+	films := store.NewPosix(dir)
+	assets := store.NewPosix(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+
+	res := FillShared(ctx, src, films, assets, SharedOptions{
+		WantText:   true,
+		WantImages: true,
+		Peak: &PeakTarget{
+			Run: func(_ context.Context, r io.Reader, _ int64, _ func() int64) (media.Peak, error) {
+				_, _ = io.Copy(io.Discard, r)
+				cancel()
+				// Mimic mediatool/ffprobe signal-kill error that does not wrap
+				// context.Canceled.
+				return media.Peak{}, errors.New("ffprobe: signal: killed: ")
+			},
+		},
+		Log: slog.New(slog.DiscardHandler),
+	})
+	if res.PeakRan {
+		t.Fatalf("canceled pass with killed peak must report PeakRan=false, got %+v", res)
+	}
+}
+
+func TestMatroskaPerSecondFromHeaderReportsMissingInfo(t *testing.T) {
+	dir, src, _, _ := buildMixedSubtitleMKV(t, 0, "", "-live", "1")
+	data, err := os.ReadFile(filepath.Join(dir, src.Key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := library.MatroskaPerSecondFromHeader(data[:pipeChunkSize]); !found {
+		t.Fatal("expected Info to be found in initial 64 KiB of fixture")
+	}
+	// Truncated header without Info must report found=false.
+	if _, found := library.MatroskaPerSecondFromHeader(data[:32]); found {
+		t.Fatal("expected Info not to be found in truncated 32-byte header")
+	}
 }

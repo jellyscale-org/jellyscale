@@ -162,8 +162,11 @@ func (d *derivation) tryStoredImage(ctx context.Context, feed feedSet) (bool, er
 		}
 		return false, nil
 	}
-	for _, packet := range packets {
-		if err := feed(packet.PtsMs-d.src.StartMs, packet.Data); err != nil {
+	for i := range packets {
+		pts := packets[i].PtsMs - d.src.StartMs
+		data := packets[i].Data
+		packets[i].Data = nil
+		if err := feed(pts, data); err != nil {
 			return true, err
 		}
 	}

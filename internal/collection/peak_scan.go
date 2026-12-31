@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/library"
@@ -462,6 +463,10 @@ type PeakScanJob struct {
 // Picture returns the index of the reading's picture stream.
 func (p *PeakScanJob) Picture() int { return p.job.picture }
 
+// errScanContended marks a peak_scans NOWAIT contention inside BeginFunc so
+// Postgres rolls back cleanly instead of committing an aborted transaction.
+var errScanContended = errors.New("peak scan row contended")
+
 // ClaimPeakScanForSource atomically claims a Play-asked peak scan for sourceID,
 // or (when allowEager is true for a local disk location) an unasked eager disk
 // scan. Object storage is never claimed eagerly. Returns nil, nil when the
@@ -474,7 +479,7 @@ func ClaimPeakScanForSource(ctx context.Context, pool *pgxpool.Pool, worker, sou
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var readingID string
 		var next scanJob
-		var peakExact, peakKnown, scanExists, scanUnleased, scanPlayAsked, scanEagerReady bool
+		var peakExact, peakKnown, scanExists, scanPlayAsked, scanEagerReady bool
 		var attempts int
 		err := tx.QueryRow(ctx, `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag,
 				m.content_identity, m.size, m.changes,
@@ -498,17 +503,22 @@ func ClaimPeakScanForSource(ctx context.Context, pool *pgxpool.Pool, worker, sou
 			return nil
 		}
 		next.readingID = readingID
+		// Use NOWAIT rather than SKIP LOCKED so a peak_scans row currently locked
+		// by Reader.claimScan or endLapsedScans is never misread as !scanExists.
 		err = tx.QueryRow(ctx, `SELECT attempts,
-				worker IS NULL,
 				(reason IS NULL AND worker IS NULL AND attempts < $2
 					AND (retry_at IS NULL OR retry_at <= clock_timestamp())),
 				COALESCE(reason = $3 AND worker IS NULL AND attempts < $2
 					AND (retry_at IS NULL OR retry_at <= clock_timestamp()), false)
-			FROM peak_scans WHERE id = $1::uuid FOR UPDATE SKIP LOCKED`,
-			readingID, scanAttempts, eagerScanMarker).Scan(&attempts, &scanUnleased, &scanPlayAsked, &scanEagerReady)
+			FROM peak_scans WHERE id = $1::uuid FOR UPDATE NOWAIT`,
+			readingID, scanAttempts, eagerScanMarker).Scan(&attempts, &scanPlayAsked, &scanEagerReady)
+		var pgErr *pgconn.PgError
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			scanExists = false
+		case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+			// Contended with another scan claim or lease reaper: roll back cleanly.
+			return errScanContended
 		case err != nil:
 			return err
 		default:
@@ -525,8 +535,9 @@ func ClaimPeakScanForSource(ctx context.Context, pool *pgxpool.Pool, worker, sou
 			// Already leased, concluded, backing off, or object-storage unasked.
 			return nil
 		}
+		var tag pgconn.CommandTag
 		if next.eager {
-			_, err = tx.Exec(ctx, `INSERT INTO peak_scans (id, attempts, worker, lease_expires_at, retry_at, reason)
+			tag, err = tx.Exec(ctx, `INSERT INTO peak_scans (id, attempts, worker, lease_expires_at, retry_at, reason)
 				VALUES ($1::uuid, $2, $3, clock_timestamp() + make_interval(secs => $4), clock_timestamp() + make_interval(secs => $5), $6)
 				ON CONFLICT (id) DO UPDATE SET attempts = $2, worker = $3,
 					lease_expires_at = clock_timestamp() + make_interval(secs => $4),
@@ -535,19 +546,24 @@ func ClaimPeakScanForSource(ctx context.Context, pool *pgxpool.Pool, worker, sou
 				WHERE peak_scans.worker IS NULL AND peak_scans.reason = $6`,
 				next.readingID, next.attempts, worker, readerLease.Seconds(), retryDelay(next.attempts).Seconds(), eagerScanMarker)
 		} else {
-			_, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = $2, worker = $3,
+			tag, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = $2, worker = $3,
 				lease_expires_at = clock_timestamp() + make_interval(secs => $4),
 				retry_at = clock_timestamp() + make_interval(secs => $5)
-				WHERE id = $1::uuid`, next.readingID, next.attempts, worker,
+				WHERE id = $1::uuid AND worker IS NULL AND reason IS NULL`, next.readingID, next.attempts, worker,
 				readerLease.Seconds(), retryDelay(next.attempts).Seconds())
 		}
 		if err != nil {
 			return err
 		}
-		_ = scanUnleased
+		if tag.RowsAffected() != 1 {
+			return nil
+		}
 		claimed = &PeakScanJob{job: next, pool: pool, worker: worker}
 		return nil
 	})
+	if errors.Is(err, errScanContended) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -569,6 +585,8 @@ func (p *PeakScanJob) Finish(ctx context.Context, peak media.Peak, err error) {
 	reader := &Reader{Pool: p.pool, Worker: p.worker}
 	record := context.WithoutCancel(ctx)
 	switch {
+	case ctx.Err() != nil:
+		reader.giveBackScan(record, p.job, 0)
 	case err == nil && peak.Measured():
 		reader.finishScanned(record, p.job, peak)
 	case err == nil:

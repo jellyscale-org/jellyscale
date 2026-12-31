@@ -4,6 +4,7 @@ package collection
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"jellyscale/internal/library"
@@ -102,6 +103,60 @@ func TestClaimPeakScanForSourceRespectsPlayAskedAndDiskOnly(t *testing.T) {
 		stored := storedPeakOf(t, pool, reading)
 		if stored.Reason == nil || *stored.Reason != "eager:no-peak" {
 			t.Fatalf("expected reason eager:no-peak, got %s", stored)
+		}
+	})
+
+	t.Run("contended peak_scans row locked by Reader is never double-claimed or clobbered", func(t *testing.T) {
+		pool := tracedPool(t, nil)
+		reader, reading, _ := peakRead(t, pool, film, "film.mkv")
+		scanAsked(t, pool, reading)
+		var sourceID string
+		if err := pool.QueryRow(ctx, `SELECT id::text FROM media_sources WHERE reading_id = $1::uuid LIMIT 1`, reading).Scan(&sourceID); err != nil {
+			t.Fatal(err)
+		}
+		// Hold FOR UPDATE on peak_scans only (matching Reader.claimScan).
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var lockedID string
+		if err := tx.QueryRow(ctx, `UPDATE peak_scans SET worker = 'worker-a', attempts = 1, lease_expires_at = clock_timestamp() + interval '1 minute'
+			WHERE id = $1::uuid RETURNING id::text`, reading).Scan(&lockedID); err != nil {
+			t.Fatal(err)
+		}
+		// Concurrent ClaimPeakScanForSource with same worker ID must return nil, nil.
+		got, err := ClaimPeakScanForSource(ctx, pool, "worker-a", sourceID, reader.Locations[0].Name, true)
+		if err != nil || got != nil {
+			t.Fatalf("contended peak_scans row must not be claimed: job=%v err=%v", got, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		stored := storedPeakOf(t, pool, reading)
+		if stored.Worker == nil || *stored.Worker != "worker-a" || stored.Reason != nil || stored.Attempts != 1 {
+			t.Fatalf("Reader lease was clobbered: %s", stored)
+		}
+	})
+
+	t.Run("Finish with canceled context gives back killed ffprobe without burning attempt", func(t *testing.T) {
+		pool := tracedPool(t, nil)
+		reader, reading, _ := peakRead(t, pool, film, "film.mkv")
+		scanAsked(t, pool, reading)
+		var sourceID string
+		if err := pool.QueryRow(ctx, `SELECT id::text FROM media_sources WHERE reading_id = $1::uuid LIMIT 1`, reading).Scan(&sourceID); err != nil {
+			t.Fatal(err)
+		}
+		job, err := ClaimPeakScanForSource(ctx, pool, "worker-a", sourceID, reader.Locations[0].Name, false)
+		if err != nil || job == nil {
+			t.Fatalf("expected Play-asked claim, got job=%v err=%v", job, err)
+		}
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		job.Finish(canceledCtx, media.Peak{}, errors.New("ffprobe: signal: killed: "))
+		stored := storedPeakOf(t, pool, reading)
+		if stored.Attempts != 0 || stored.Worker != nil || stored.Reason != nil {
+			t.Fatalf("canceled Finish must restore attempt and release lease, got %s", stored)
 		}
 	})
 }
