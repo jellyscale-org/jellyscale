@@ -233,14 +233,14 @@ func (service *Service) readWebViewer(ctx context.Context, cookie, pageKey strin
 	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, a.id, devices.page_key_hash,
 		accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes',
-		accounts.pin_hash IS NOT NULL, p.limited, devices.pin_required, devices.shared, devices.last_active_at,
+		accounts.approved, accounts.pin_hash IS NOT NULL, p.limited, devices.pin_required, devices.shared, devices.last_active_at,
 		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT p.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
 		FROM (SELECT * FROM devices WHERE credential_hash = $1 AND app = 'web') devices
 		JOIN accounts ON `+signedInPredicate+`
 		JOIN LATERAL (SELECT `+actingProfileSQL+` AS id) a ON true
 		JOIN profiles p ON p.id = a.id`, webCookieHash(cookie), service.settings.sharedIdleLimit()).
 		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &pageKeyHash, &issuer, &subject, &groups, &recordUse,
-			&viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &viewer.LastActiveAt, &shouldDrop)
+			&viewer.AccountApproved, &viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &viewer.LastActiveAt, &shouldDrop)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Viewer{}, false, NotSignedIn
 	}

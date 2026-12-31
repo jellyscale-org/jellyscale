@@ -312,3 +312,40 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A limited profile whose stream move targets an unapproved version is refused
+// errMoveAccessChanged inside commitEscalationTx.
+func TestCommitEscalationRefusesUnapprovedVersionForLimitedProfile(t *testing.T) {
+	ctx := context.Background()
+	pool := ownPlaybackPool(t)
+	_, playbackID := livePlayback(t, pool)
+	if _, err := pool.Exec(ctx, `UPDATE profiles SET limited = true
+		WHERE id = (SELECT profile_id FROM playbacks WHERE id = $1::uuid)`, playbackID); err != nil {
+		t.Fatal(err)
+	}
+	planRaw := mustJSON(t, recordedPlan{
+		Plan: Plan{
+			Delivery:     "hls",
+			ActiveStream: "p",
+			Streams: map[string]PlanStream{
+				"p": {Hash: "old-spec-hash", Reencoded: true, StreamStartMs: 0, LengthMs: 60_000},
+			},
+		},
+	})
+	if _, err := pool.Exec(ctx, `UPDATE playbacks SET plan = $2::jsonb WHERE id = $1::uuid`, playbackID, planRaw); err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{Pool: pool}
+	titleID := uuid.NewString()
+	chosen := candidate{
+		version:    collection.Version{ID: uuid.NewString()},
+		copy:       collection.Copy{ID: uuid.NewString(), StartMs: 0},
+		conversion: &conversion{made: spec.Spec{Source: "src-unapproved", Width: 1280, Height: 720, Recode: "h264"}},
+	}
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return service.commitEscalationTx(ctx, tx, playbackID, "p", "old-spec-hash", "", "hls:old-spec-hash", nil, 60_000, streamLanguages{}, Request{TitleID: titleID}, chosen, chosen.conversion, 0, bottleneckWorkerLost, noWorkerTook)
+	})
+	if !errors.Is(err, errMoveAccessChanged) {
+		t.Fatalf("commitEscalationTx(unapproved version) = %v, want errMoveAccessChanged", err)
+	}
+}

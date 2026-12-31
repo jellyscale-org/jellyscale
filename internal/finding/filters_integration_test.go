@@ -703,7 +703,16 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 			insertFilm("epsilon", 5, "ΟΔΟΣ")
 			insertFilm("zeta", 6, "οδος")
 
-			facets, err := finding.ListFacets(ctx, pool, finding.Viewer{}, finding.Films)
+			var accountID, profileID string
+			if err := pool.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name) VALUES ('https://id.example.test', 'filter-unicode-sub', 'Viewer') RETURNING id::text`).Scan(&accountID); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, `INSERT INTO profiles (account_id, name, limited) VALUES ($1::uuid, 'Viewer', false) RETURNING id::text`, accountID).Scan(&profileID); err != nil {
+				t.Fatal(err)
+			}
+			viewer := finding.Viewer{AccountID: accountID, ProfileID: profileID}
+
+			facets, err := finding.ListFacets(ctx, pool, viewer, finding.Films)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -732,7 +741,7 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 			for _, g := range groups {
 				var firstPageCursor string
 				for i, queryGenre := range []string{g.facet, g.alt} {
-					page, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+					page, err := finding.List(ctx, pool, viewer, finding.Films, finding.Query{
 						Sort: "name", Order: "asc", Limit: 1, Filters: finding.Filters{Genres: []string{queryGenre}},
 					})
 					if err != nil {
@@ -744,7 +753,7 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 					if firstPageCursor == "" {
 						t.Fatalf("List(genre=%q, limit=1) returned empty cursor", queryGenre)
 					}
-					fullPage, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+					fullPage, err := finding.List(ctx, pool, viewer, finding.Films, finding.Query{
 						Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
 					})
 					if err != nil {
@@ -758,7 +767,7 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 						t.Errorf("List(genre=%q) = %v, want %v", queryGenre, got, g.wantNames)
 					}
 					// Cursor from facet spelling must remain valid for the equivalent spelling.
-					secondPage, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+					secondPage, err := finding.List(ctx, pool, viewer, finding.Films, finding.Query{
 						Sort: "name", Order: "asc", From: firstPageCursor, Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
 					})
 					if err != nil {
@@ -767,7 +776,7 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 					if len(secondPage.Entries) != 1 || secondPage.Entries[0].Name != g.wantNames[1] {
 						t.Errorf("List(genre=%q, from=cursor) = %+v, want [%s]", queryGenre, secondPage.Entries, g.wantNames[1])
 					}
-					letters, err := finding.Letters(ctx, pool, finding.Viewer{}, finding.Films, "asc", finding.Filters{Genres: []string{queryGenre}})
+					letters, err := finding.Letters(ctx, pool, viewer, finding.Films, "asc", finding.Filters{Genres: []string{queryGenre}})
 					if err != nil {
 						t.Fatalf("Letters(genre=%q): %v", queryGenre, err)
 					}
@@ -779,7 +788,7 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 						t.Errorf("Letters(genre=%q) = %v, want %v", queryGenre, gotLetters, g.wantLetters)
 					}
 					if len(letters) == 2 {
-						jumped, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+						jumped, err := finding.List(ctx, pool, viewer, finding.Films, finding.Query{
 							Sort: "name", Order: "asc", From: letters[1].From, Limit: 20, Filters: finding.Filters{Genres: []string{queryGenre}},
 						})
 						if err != nil {
@@ -791,7 +800,7 @@ func TestNonASCIIGenreFiltersAndFacets(t *testing.T) {
 					}
 				}
 				if g.nonMatch != "" {
-					miss, err := finding.List(ctx, pool, finding.Viewer{}, finding.Films, finding.Query{
+					miss, err := finding.List(ctx, pool, viewer, finding.Films, finding.Query{
 						Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{Genres: []string{g.nonMatch}},
 					})
 					if err != nil {

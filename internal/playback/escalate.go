@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/finding"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
@@ -61,10 +62,11 @@ func nextStreamName(plan Plan) string {
 }
 
 var (
-	errMoveEnded        = errors.New("playback ended before stream move committed")
-	errMoveRaceLost     = errors.New("another stream move already committed")
-	errMoveIncompatible = errors.New("final candidate failed stream-move compatibility")
-	errMoveAudioChanged = errors.New("active audio track changed before stream move committed")
+	errMoveEnded         = errors.New("playback ended before stream move committed")
+	errMoveRaceLost      = errors.New("another stream move already committed")
+	errMoveIncompatible  = errors.New("final candidate failed stream-move compatibility")
+	errMoveAudioChanged  = errors.New("active audio track changed before stream move committed")
+	errMoveAccessChanged = errors.New("title or version no longer allowed before stream move committed")
 )
 
 type streamLanguages struct {
@@ -641,6 +643,25 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		if err != nil {
 			return false, false, false, err
 		}
+		allowedVersions, titleOK, err := finding.AllowedVersionIDs(ctx, service.Pool, profileID, link.TitleID)
+		if err != nil {
+			return false, false, false, err
+		}
+		if !titleOK {
+			return false, false, false, service.end(ctx, link, AccessChanged, cause{code: string(AccessChanged), why: string(AccessChanged)})
+		}
+		if allowedVersions != nil {
+			filtered := make([]collection.Version, 0, len(versions))
+			for _, v := range versions {
+				if allowedVersions[strings.ToLower(v.ID)] {
+					filtered = append(filtered, v)
+				}
+			}
+			versions = filtered
+			if len(versions) == 0 {
+				return false, false, false, nil
+			}
+		}
 		copies, checking, err := collection.Copies(ctx, service.Pool, link.TitleID)
 		if err != nil {
 			return false, false, false, err
@@ -717,6 +738,9 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 				if errors.Is(err, errMoveEnded) {
 					return false, false, false, Ended
 				}
+				if errors.Is(err, errMoveAccessChanged) {
+					return false, false, false, service.end(ctx, link, AccessChanged, cause{code: string(AccessChanged), why: string(AccessChanged)})
+				}
 				if errors.Is(err, errMoveRaceLost) {
 					return true, false, false, nil
 				}
@@ -740,6 +764,9 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 			_, refusal, _, _, _, err := service.reserve(ctx, who, link.TitleID, chosen.conversion, startMs, link.PlaybackID, false, commit, noJoinWait(), false)
 			if errors.Is(err, errMoveEnded) {
 				return false, false, false, Ended
+			}
+			if errors.Is(err, errMoveAccessChanged) {
+				return false, false, false, service.end(ctx, link, AccessChanged, cause{code: string(AccessChanged), why: string(AccessChanged)})
 			}
 			if errors.Is(err, errMoveRaceLost) {
 				return true, false, false, nil
@@ -810,6 +837,13 @@ func (service *Service) commitEscalationTx(
 	}
 	if rec.activeStream() != expectedActive {
 		return errMoveRaceLost
+	}
+	allowed, err := finding.PlaybackTitleAllowedIn(ctx, tx, profileID, req.TitleID, chosen.version.ID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errMoveAccessChanged
 	}
 	var curTrack, curRend string
 	if curDeliveredTrack != nil {

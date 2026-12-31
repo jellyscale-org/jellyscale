@@ -28,6 +28,7 @@ type searchRows struct {
 	t        *testing.T
 	pool     *pgxpool.Pool
 	database servertest.Database
+	viewer   finding.Viewer
 }
 
 func openSearchRows(t *testing.T) searchRows {
@@ -42,7 +43,14 @@ func openSearchRows(t *testing.T) searchRows {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return searchRows{t: t, pool: pool, database: database}
+	var accountID, profileID string
+	if err := pool.QueryRow(context.Background(), `INSERT INTO accounts (issuer, subject, name) VALUES ('https://id.example.test', 'search-test-sub', 'Viewer') RETURNING id::text`).Scan(&accountID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(context.Background(), `INSERT INTO profiles (account_id, name, limited) VALUES ($1::uuid, 'Viewer', false) RETURNING id::text`, accountID).Scan(&profileID); err != nil {
+		t.Fatal(err)
+	}
+	return searchRows{t: t, pool: pool, database: database, viewer: finding.Viewer{AccountID: accountID, ProfileID: profileID}}
 }
 
 // searchID is the id of the title the number names.
@@ -93,7 +101,7 @@ func (rows searchRows) searched(query string, limit int) []finding.Found {
 	var all []finding.Found
 	from := ""
 	for pages := 0; pages < 1000; pages++ {
-		page, err := finding.Search(context.Background(), rows.pool, finding.Viewer{}, query, from, limit)
+		page, err := finding.Search(context.Background(), rows.pool, rows.viewer, query, from, limit)
 		if err != nil {
 			rows.t.Fatalf("search %q: %v", query, err)
 		}
@@ -252,11 +260,11 @@ func TestSearchPagesWithoutRepeatsOrGaps(t *testing.T) {
 		}
 	}
 	// The last page says it is: there is no next after it.
-	page, err := finding.Search(context.Background(), rows.pool, finding.Viewer{}, "lantern", "", 8)
+	page, err := finding.Search(context.Background(), rows.pool, rows.viewer, "lantern", "", 8)
 	if err != nil || len(page.Entries) != 8 || page.Next != "" {
 		t.Errorf("a page of all 8 = %d entries, next %q, %v; want no next", len(page.Entries), page.Next, err)
 	}
-	if page, err = finding.Search(context.Background(), rows.pool, finding.Viewer{}, "lantern", "", 7); err != nil || len(page.Entries) != 7 || page.Next == "" {
+	if page, err = finding.Search(context.Background(), rows.pool, rows.viewer, "lantern", "", 7); err != nil || len(page.Entries) != 7 || page.Next == "" {
 		t.Errorf("a page of 7 of 8 = %d entries, next %q, %v; want a next", len(page.Entries), page.Next, err)
 	}
 }
@@ -402,14 +410,14 @@ func TestSearchRefusesWhatListsRefuse(t *testing.T) {
 	rows.add(2, "film", "Lantern Hill", 2001)
 	rows.add(3, "film", "Lantern Row", 2001)
 	ask := func(query, from string, limit int) error {
-		_, err := finding.Search(context.Background(), rows.pool, finding.Viewer{}, query, from, limit)
+		_, err := finding.Search(context.Background(), rows.pool, rows.viewer, query, from, limit)
 		return err
 	}
-	first, err := finding.Search(context.Background(), rows.pool, finding.Viewer{}, "lantern", "", 1)
+	first, err := finding.Search(context.Background(), rows.pool, rows.viewer, "lantern", "", 1)
 	if err != nil || first.Next == "" {
 		t.Fatalf("a first page of 1: next %q, %v", first.Next, err)
 	}
-	listed, err := finding.List(context.Background(), rows.pool, finding.Viewer{}, finding.Films,
+	listed, err := finding.List(context.Background(), rows.pool, rows.viewer, finding.Films,
 		finding.Query{Sort: "name", Order: "asc", Limit: 1})
 	if err != nil || listed.Next == "" {
 		t.Fatalf("a first page of the list: next %q, %v", listed.Next, err)

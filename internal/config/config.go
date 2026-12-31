@@ -51,6 +51,10 @@ type Config struct {
 	// people.profileLimit; 0 where not set, and then the people domain's default
 	// applies.
 	PeopleProfileLimit int
+	// PeopleNewAccountsSeeNothing starts newly created accounts unapproved so
+	// they see nothing until an operator approves them, from
+	// people.newAccountsSeeNothing.
+	PeopleNewAccountsSeeNothing bool
 	// ScanInterval is how often scheduled scans run across the cluster, from
 	// scan.interval; 0 with ScanIntervalOff false means use DefaultScanInterval.
 	ScanInterval time.Duration
@@ -91,7 +95,7 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey, scanIntervalKey, metadataLanguageKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey, newAccountsSeeNothingKey, scanIntervalKey, metadataLanguageKey})
 }
 
 var metadataLanguageKey = key{name: "metadata.language", rule: "an ISO 639-1 language tag such as en-US or pt-BR", valid: validMetadataLanguage}
@@ -149,6 +153,11 @@ func scanIntervalOf(value string) (interval time.Duration, off bool) {
 var profileLimitKey = key{name: "people.profileLimit", rule: "a whole number of people above 0", valid: func(v string) bool {
 	n, err := strconv.ParseInt(v, 10, 32)
 	return err == nil && n > 0
+}}
+
+// newAccountsSeeNothingKey is people.newAccountsSeeNothing, true or false.
+var newAccountsSeeNothingKey = key{name: "people.newAccountsSeeNothing", rule: "true or false", valid: func(v string) bool {
+	return v == "true" || v == "false"
 }}
 
 // accountLimitKey is playback.accountLimit, a whole number of playbacks above 0. The 32-bit bound keeps the value an int on
@@ -327,10 +336,11 @@ func Read(path string) (Config, error) {
 			TLS:    tls,
 			CAFile: values["database.caFile"],
 		},
-		PlaybackAccountLimit: int(accountLimit),
-		PeopleProfileLimit:   int(profileLimit),
-		ScanInterval:         scanInterval,
-		ScanIntervalOff:      scanIntervalOff,
-		MetadataLanguage:     canonicalMetadataLanguage(values[metadataLanguageKey.name]),
+		PlaybackAccountLimit:        int(accountLimit),
+		PeopleProfileLimit:          int(profileLimit),
+		PeopleNewAccountsSeeNothing: values[newAccountsSeeNothingKey.name] == "true",
+		ScanInterval:                scanInterval,
+		ScanIntervalOff:             scanIntervalOff,
+		MetadataLanguage:            canonicalMetadataLanguage(values[metadataLanguageKey.name]),
 	}, nil
 }

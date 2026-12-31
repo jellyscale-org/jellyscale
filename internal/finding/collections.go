@@ -94,14 +94,28 @@ func inCollectionTx(ctx context.Context, pool *pgxpool.Pool, work func(context.C
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return work(ctx, tx) })
 }
 
+// collectionVisibleSQL filters listed films and shows in personal collections
+// to titles allowed for access.
+func collectionVisibleSQL(alias string, access people.AccessState, profileParam string) string {
+	if !access.AccountApproved {
+		return "false"
+	}
+	if !access.Limited {
+		return "true"
+	}
+	return "((" + alias + ".kind = 'film' AND " + filmAllowedSQL(alias+".id", profileParam) +
+		") OR (" + alias + ".kind = 'show' AND " + showVisibleSQL(alias+".id", profileParam) + "))"
+}
+
 // ListCollections returns all collections belonging to the device's acting
 // profile, ordered by creation time then id. Each itemCount counts only
-// currently listed films and shows (deduplicated across merges).
+// currently listed and allowed films and shows (deduplicated across merges).
 func ListCollections(ctx context.Context, pool *pgxpool.Pool, viewer Viewer) ([]PersonalCollectionSummary, error) {
-	profileID, err := people.ActingProfile(ctx, pool, viewer.DeviceID)
+	access, err := people.ActingAccess(ctx, pool, viewer.DeviceID)
 	if err != nil {
 		return nil, err
 	}
+	profileID := access.ProfileID
 	ctx, cancel := context.WithTimeout(ctx, collectionDBWait)
 	defer cancel()
 
@@ -122,12 +136,12 @@ func ListCollections(ctx context.Context, pool *pgxpool.Pool, viewer Viewer) ([]
 	if err != nil {
 		return nil, err
 	}
-	if len(collections) == 0 {
+	if len(collections) == 0 || !access.AccountApproved {
 		return collections, nil
 	}
 
-	// Count distinct canonical listed films and shows per collection so hidden
-	// or removed titles never show up in itemCount.
+	// Count distinct canonical listed and allowed films and shows per
+	// collection so hidden, removed, or disallowed titles never show up in itemCount.
 	countRows, err := pool.Query(ctx, `WITH RECURSIVE resolved AS (
 			SELECT ci.collection_id, ci.title_id AS orig_id, i.id AS current_id, i.merged_into
 			FROM profile_collection_items ci
@@ -143,6 +157,7 @@ func ListCollections(ctx context.Context, pool *pgxpool.Pool, viewer Viewer) ([]
 		FROM resolved r
 		JOIN items t ON t.id = r.current_id
 		WHERE r.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')
+			AND `+collectionVisibleSQL("t", access, "$1")+`
 		GROUP BY r.collection_id`, profileID)
 	if err != nil {
 		return nil, err
@@ -199,15 +214,16 @@ func CreateCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, ra
 }
 
 // GetCollection returns one collection owned by the device's acting profile
-// together with its ordered listed titles.
+// together with its ordered listed and allowed titles.
 func GetCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, collectionID string) (PersonalCollection, error) {
 	if !idShape.MatchString(collectionID) {
 		return PersonalCollection{}, ErrCollectionNotFound
 	}
-	profileID, err := people.ActingProfile(ctx, pool, viewer.DeviceID)
+	access, err := people.ActingAccess(ctx, pool, viewer.DeviceID)
 	if err != nil {
 		return PersonalCollection{}, err
 	}
+	profileID := access.ProfileID
 	ctx, cancel := context.WithTimeout(ctx, collectionDBWait)
 	defer cancel()
 
@@ -222,7 +238,7 @@ func GetCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, colle
 	if err != nil {
 		return PersonalCollection{}, err
 	}
-	items, err := readCollectionItems(ctx, pool, result.ID)
+	items, err := readCollectionItems(ctx, pool, result.ID, access)
 	if err != nil {
 		return PersonalCollection{}, err
 	}
@@ -246,6 +262,10 @@ func RenameCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, co
 		if err != nil {
 			return err
 		}
+		access, err := people.ProfileAccess(ctx, tx, viewer.AccountID, profileID)
+		if err != nil {
+			return err
+		}
 		err = tx.QueryRow(ctx, `UPDATE profile_collections
 			SET name = $3, updated_at = now()
 			WHERE id = $1::uuid AND profile_id = $2::uuid
@@ -256,6 +276,16 @@ func RenameCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, co
 		}
 		if err != nil {
 			return err
+		}
+		if !access.AccountApproved {
+			updated.ItemCount = 0
+			return nil
+		}
+		countArgs := []any{updated.ID}
+		visFilter := ""
+		if access.Limited {
+			countArgs = append(countArgs, profileID)
+			visFilter = ` AND ` + collectionVisibleSQL("t", access, "$2")
 		}
 		return tx.QueryRow(ctx, `WITH RECURSIVE resolved AS (
 				SELECT ci.title_id AS orig_id, i.id AS current_id, i.merged_into
@@ -270,8 +300,8 @@ func RenameCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, co
 			SELECT COUNT(DISTINCT t.id)
 			FROM resolved r
 			JOIN items t ON t.id = r.current_id
-			WHERE r.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`,
-			updated.ID).Scan(&updated.ItemCount)
+			WHERE r.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`+visFilter,
+			countArgs...).Scan(&updated.ItemCount)
 	})
 	if err != nil {
 		return PersonalCollectionSummary{}, err
@@ -317,6 +347,10 @@ func AddCollectionItem(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, c
 		if err != nil {
 			return err
 		}
+		access, err := people.ProfileAccess(ctx, tx, viewer.AccountID, profileID)
+		if err != nil {
+			return err
+		}
 		// Verify and lock ownership before looking up titleId so cross-profile
 		// probes never leak whether a title exists.
 		err = tx.QueryRow(ctx, `SELECT id::text, name, created_at, updated_at
@@ -334,6 +368,13 @@ func AddCollectionItem(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, c
 		canonicalID, err := resolveListedTitle(ctx, tx, rawTitleID)
 		if err != nil {
 			return err
+		}
+		allowed, err := isCanonicalTitleAllowed(ctx, tx, access, canonicalID, true)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrNotFound
 		}
 
 		// Check if canonicalID is already present (directly or via a merged alias).
@@ -377,7 +418,7 @@ func AddCollectionItem(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, c
 			}
 		}
 
-		items, err := readCollectionItems(ctx, tx, result.ID)
+		items, err := readCollectionItems(ctx, tx, result.ID, access)
 		if err != nil {
 			return err
 		}
@@ -483,6 +524,10 @@ func ReorderCollectionItems(ctx context.Context, pool *pgxpool.Pool, viewer View
 		if err != nil {
 			return err
 		}
+		access, err := people.ProfileAccess(ctx, tx, viewer.AccountID, profileID)
+		if err != nil {
+			return err
+		}
 		err = tx.QueryRow(ctx, `SELECT id::text, name, created_at, updated_at
 			FROM profile_collections
 			WHERE id = $1::uuid AND profile_id = $2::uuid
@@ -495,7 +540,16 @@ func ReorderCollectionItems(ctx context.Context, pool *pgxpool.Pool, viewer View
 			return err
 		}
 
-		// Read every saved row ordered as stored, paired with its listed canonical id (empty if hidden/removed).
+		// Read every saved row ordered as stored, paired with its listed and
+		// allowed canonical id (empty if hidden/removed/disallowed).
+		queryArgs := []any{result.ID}
+		visExpr := ""
+		if !access.AccountApproved {
+			visExpr = " AND false"
+		} else if access.Limited {
+			queryArgs = append(queryArgs, profileID)
+			visExpr = " AND " + collectionVisibleSQL("t", access, "$2")
+		}
 		rows, err := tx.Query(ctx, `WITH RECURSIVE resolved AS (
 				SELECT ci.title_id AS orig_id, ci.position, ci.added_at, i.id AS current_id, i.merged_into
 				FROM profile_collection_items ci
@@ -507,11 +561,11 @@ func ReorderCollectionItems(ctx context.Context, pool *pgxpool.Pool, viewer View
 				JOIN items i ON i.id = r.merged_into
 			)
 			SELECT r.orig_id::text,
-				CASE WHEN t.id IS NOT NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show') THEN t.id::text ELSE '' END
+				CASE WHEN t.id IS NOT NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`+visExpr+` THEN t.id::text ELSE '' END
 			FROM resolved r
 			LEFT JOIN items t ON t.id = r.current_id
 			WHERE r.merged_into IS NULL
-			ORDER BY r.position, r.added_at, r.orig_id`, result.ID)
+			ORDER BY r.position, r.added_at, r.orig_id`, queryArgs...)
 		if err != nil {
 			return err
 		}
@@ -561,7 +615,7 @@ func ReorderCollectionItems(ctx context.Context, pool *pgxpool.Pool, viewer View
 			}
 		}
 
-		items, err := readCollectionItems(ctx, tx, result.ID)
+		items, err := readCollectionItems(ctx, tx, result.ID, access)
 		if err != nil {
 			return err
 		}
@@ -627,7 +681,16 @@ func resolveAnyTitle(ctx context.Context, db rowQuerier, id string) (string, err
 	return resolved, nil
 }
 
-func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string) ([]Found, error) {
+func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string, access people.AccessState) ([]Found, error) {
+	if !access.AccountApproved {
+		return []Found{}, nil
+	}
+	queryArgs := []any{collectionID}
+	visFilter := ""
+	if access.Limited {
+		queryArgs = append(queryArgs, access.ProfileID)
+		visFilter = ` AND ` + collectionVisibleSQL("t", access, "$2")
+	}
 	rows, err := db.Query(ctx, `WITH RECURSIVE resolved AS (
 			SELECT ci.title_id AS orig_id, ci.position, ci.added_at, i.id AS current_id, i.merged_into
 			FROM profile_collection_items ci
@@ -644,8 +707,8 @@ func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string
 			COALESCE(t.wide_width, 0), COALESCE(t.wide_height, 0), COALESCE(t.wide_lettering, false)
 		FROM resolved r
 		JOIN items t ON t.id = r.current_id
-		WHERE r.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')
-		ORDER BY r.position, r.added_at, r.orig_id`, collectionID)
+		WHERE r.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`+visFilter+`
+		ORDER BY r.position, r.added_at, r.orig_id`, queryArgs...)
 	if err != nil {
 		return nil, err
 	}

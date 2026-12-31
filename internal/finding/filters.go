@@ -17,6 +17,7 @@ import (
 	"golang.org/x/text/language"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/people"
 )
 
 const (
@@ -239,10 +240,22 @@ const regularEpisodesSQL = `FROM items r
 		AND r.hidden_since IS NULL AND r.merged_into IS NULL
 		AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL`
 
+// regularEpisodesFor returns the FROM/WHERE fragment matching listed regular
+// episodes (season > 0) of the show row aliased as items, narrowed to episodes
+// allowed for profileParam when non-empty.
+func regularEpisodesFor(profileParam string) string {
+	sql := regularEpisodesSQL
+	if profileParam != "" {
+		sql += " AND " + episodeAllowedSQL("e.id", "r.id", "COALESCE(r.season, 0)", "items.id", profileParam)
+	}
+	return sql
+}
+
 // appendFilterClauses appends SQL predicates for filters to clauses and their
 // bind arguments to values. When watched=true and watchedIDs is empty, the
 // returned empty flag tells callers to return an empty answer without querying.
-func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clauses []string, values []any) (outClauses []string, outValues []any, empty bool) {
+func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, profileParam string, clauses []string, values []any) (outClauses []string, outValues []any, empty bool) {
+	regEps := regularEpisodesFor(profileParam)
 	if filters.Watched != nil {
 		if *filters.Watched {
 			if len(watchedIDs) == 0 {
@@ -254,8 +267,8 @@ func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clause
 				clauses = append(clauses, "items.id = ANY("+p+"::uuid[])")
 			} else {
 				clauses = append(clauses,
-					"EXISTS (SELECT 1 "+regularEpisodesSQL+")"+
-						" AND NOT EXISTS (SELECT 1 "+regularEpisodesSQL+" AND e.id NOT IN (SELECT unnest("+p+"::uuid[])))")
+					"EXISTS (SELECT 1 "+regEps+")"+
+						" AND NOT EXISTS (SELECT 1 "+regEps+" AND e.id NOT IN (SELECT unnest("+p+"::uuid[])))")
 			}
 		} else if len(watchedIDs) > 0 {
 			// When watchedIDs is empty, every listed film or show is unwatched.
@@ -265,8 +278,8 @@ func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clause
 				clauses = append(clauses, "items.id NOT IN (SELECT unnest("+p+"::uuid[]))")
 			} else {
 				clauses = append(clauses,
-					"(NOT EXISTS (SELECT 1 "+regularEpisodesSQL+")"+
-						" OR EXISTS (SELECT 1 "+regularEpisodesSQL+" AND e.id NOT IN (SELECT unnest("+p+"::uuid[]))))")
+					"(NOT EXISTS (SELECT 1 "+regEps+")"+
+						" OR EXISTS (SELECT 1 "+regEps+" AND e.id NOT IN (SELECT unnest("+p+"::uuid[]))))")
 			}
 		}
 	}
@@ -279,7 +292,7 @@ func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clause
 		} else {
 			clauses = append(clauses,
 				"("+itemHasGenreSQL("items.id", p)+
-					" OR EXISTS (SELECT 1 "+regularEpisodesSQL+" AND "+itemHasGenreSQL("e.id", p)+"))")
+					" OR EXISTS (SELECT 1 "+regEps+" AND "+itemHasGenreSQL("e.id", p)+"))")
 		}
 	}
 
@@ -295,12 +308,20 @@ func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clause
 		}
 		cond := strings.Join(langChecks, " AND ")
 		if kind == Films {
+			copyFilter := ""
+			if profileParam != "" {
+				copyFilter = " AND " + filmAllowedCopySQL("c", "items.id", profileParam)
+			}
 			clauses = append(clauses,
-				"EXISTS (SELECT 1 FROM checked_sources c WHERE c.item_id = items.id AND c.state IN ('present', 'held') AND c.reading_state = 'read' AND "+cond+")")
+				"EXISTS (SELECT 1 FROM checked_sources c WHERE c.item_id = items.id AND c.state IN ('present', 'held') AND c.reading_state = 'read'"+copyFilter+" AND "+cond+")")
 		} else {
+			copyFilter := ""
+			if profileParam != "" {
+				copyFilter = " AND " + episodeAllowedCopySQL("c", "e.id", "r.id", "COALESCE(r.season, 0)", "items.id", profileParam)
+			}
 			clauses = append(clauses,
-				"EXISTS (SELECT 1 "+regularEpisodesSQL+
-					" AND EXISTS (SELECT 1 FROM checked_sources c WHERE c.item_id = e.id AND c.state IN ('present', 'held') AND c.reading_state = 'read' AND "+cond+"))")
+				"EXISTS (SELECT 1 "+regEps+
+					" AND EXISTS (SELECT 1 FROM checked_sources c WHERE c.item_id = e.id AND c.state IN ('present', 'held') AND c.reading_state = 'read'"+copyFilter+" AND "+cond+"))")
 		}
 	}
 
@@ -308,33 +329,52 @@ func appendFilterClauses(kind Kind, filters Filters, watchedIDs []string, clause
 }
 
 // ListFacets returns the genres, audio languages, and subtitle languages
-// present in the whole unfiltered Films or Shows list.
-func ListFacets(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind) (Facets, error) {
+// present in the whole unfiltered Films or Shows list visible to viewer.
+func ListFacets(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind) (Facets, error) {
 	if kind != Films && kind != Shows {
 		return Facets{}, ErrInvalid
 	}
-	genres, err := listFacetGenres(ctx, pool, kind)
+	access, err := resolveAccess(ctx, pool, viewer)
 	if err != nil {
 		return Facets{}, err
 	}
-	audio, subs, err := listFacetLanguages(ctx, pool, kind)
+	if !access.AccountApproved {
+		return Facets{Genres: []string{}, AudioLanguages: []string{}, SubtitleLanguages: []string{}}, nil
+	}
+	genres, err := listFacetGenres(ctx, pool, access, kind)
+	if err != nil {
+		return Facets{}, err
+	}
+	audio, subs, err := listFacetLanguages(ctx, pool, access, kind)
 	if err != nil {
 		return Facets{}, err
 	}
 	return Facets{Genres: genres, AudioLanguages: audio, SubtitleLanguages: subs}, nil
 }
 
-func listFacetGenres(ctx context.Context, pool *pgxpool.Pool, kind Kind) ([]string, error) {
+func listFacetGenres(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, kind Kind) ([]string, error) {
+	var args []any
 	var targetCTE string
 	if kind == Films {
 		targetCTE = `SELECT id FROM items WHERE kind = 'film' AND hidden_since IS NULL AND merged_into IS NULL`
+		if access.Limited {
+			args = append(args, access.ProfileID)
+			targetCTE += ` AND ` + filmAllowedSQL("items.id", "$1")
+		}
 	} else {
-		targetCTE = `SELECT s.id FROM items s WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL
+		showCond := ""
+		epCond := ""
+		if access.Limited {
+			args = append(args, access.ProfileID)
+			showCond = ` AND ` + showVisibleSQL("s.id", "$1")
+			epCond = ` AND ` + episodeAllowedSQL("e.id", "r.id", "COALESCE(r.season, 0)", "s.id", "$1")
+		}
+		targetCTE = `SELECT s.id FROM items s WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + showCond + `
 			UNION
 			SELECT e.id FROM items s
 			JOIN items r ON r.parent_id = s.id AND r.kind = 'season' AND r.season > 0 AND r.hidden_since IS NULL AND r.merged_into IS NULL
 			JOIN items e ON e.parent_id = r.id AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
-			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL`
+			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + showCond + epCond
 	}
 	statement := `WITH target AS (` + targetCTE + `),
 		raw_genres AS (
@@ -354,7 +394,7 @@ func listFacetGenres(ctx context.Context, pool *pgxpool.Pool, kind Kind) ([]stri
 			ORDER BY lower(name COLLATE "pg_unicode_fast") COLLATE "C", name COLLATE "C"
 		)
 		SELECT name FROM dedup ORDER BY folded, name COLLATE "C"`
-	rows, err := pool.Query(ctx, statement)
+	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -368,22 +408,37 @@ func listFacetGenres(ctx context.Context, pool *pgxpool.Pool, kind Kind) ([]stri
 	return genres, nil
 }
 
-func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, kind Kind) (audio, subs []string, err error) {
+func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, kind Kind) (audio, subs []string, err error) {
+	var args []any
 	var targetCTE string
+	var copyAccessFilter string
 	if kind == Films {
 		targetCTE = `SELECT id FROM items WHERE kind = 'film' AND hidden_since IS NULL AND merged_into IS NULL`
+		if access.Limited {
+			args = append(args, access.ProfileID)
+			targetCTE += ` AND ` + filmAllowedSQL("items.id", "$1")
+			copyAccessFilter = ` AND ` + filmAllowedCopySQL("c", "t.id", "$1")
+		}
 	} else {
-		targetCTE = `SELECT e.id FROM items s
+		showCond := ""
+		epCond := ""
+		if access.Limited {
+			args = append(args, access.ProfileID)
+			showCond = ` AND ` + showVisibleSQL("s.id", "$1")
+			epCond = ` AND ` + episodeAllowedSQL("e.id", "r.id", "COALESCE(r.season, 0)", "s.id", "$1")
+			copyAccessFilter = ` AND ` + episodeAllowedCopySQL("c", "t.id", "t.season_id", "t.season_num", "t.show_id", "$1")
+		}
+		targetCTE = `SELECT e.id, r.id AS season_id, COALESCE(r.season, 0) AS season_num, s.id AS show_id FROM items s
 			JOIN items r ON r.parent_id = s.id AND r.kind = 'season' AND r.season > 0 AND r.hidden_since IS NULL AND r.merged_into IS NULL
 			JOIN items e ON e.parent_id = r.id AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
-			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL`
+			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + showCond + epCond
 	}
 	statement := `WITH target AS (` + targetCTE + `),
 		copies AS (
 			SELECT c.id, c.reading_id
 			FROM target t
 			JOIN checked_sources c ON c.item_id = t.id
-			WHERE c.state IN ('present', 'held') AND c.reading_state = 'read'
+			WHERE c.state IN ('present', 'held') AND c.reading_state = 'read'` + copyAccessFilter + `
 		),
 		embedded_readings AS (
 			SELECT DISTINCT reading_id AS id FROM copies
@@ -420,7 +475,7 @@ func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, kind Kind) (aud
 			AND NOT COALESCE((t->>'unreadable')::boolean, false)
 			AND COALESCE((t->>'text')::boolean, false)
 		ORDER BY kind, lang`
-	rows, err := pool.Query(ctx, statement)
+	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/finding"
+	"jellyscale/internal/people"
 )
 
 const defaultLimit = 60
@@ -84,7 +85,20 @@ func picturePath(titleID, rest string) string {
 
 func findingViewer(request *http.Request) finding.Viewer {
 	viewer := viewerOf(request)
-	return finding.Viewer{AccountID: viewer.AccountID, ProfileID: viewer.ProfileID, DeviceID: viewer.DeviceID}
+	if viewer.DeviceID == "" && viewer.ProfileID == "" {
+		return finding.Viewer{}
+	}
+	return finding.Viewer{
+		AccountID: viewer.AccountID,
+		ProfileID: viewer.ProfileID,
+		DeviceID:  viewer.DeviceID,
+		Access: &people.AccessState{
+			AccountID:       viewer.AccountID,
+			ProfileID:       viewer.ProfileID,
+			AccountApproved: viewer.AccountApproved,
+			Limited:         viewer.Limited,
+		},
+	}
 }
 
 func listing(operation string, kind finding.Kind, field string, shape func(finding.Entry) any) handler {
