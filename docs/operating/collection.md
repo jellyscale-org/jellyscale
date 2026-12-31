@@ -234,6 +234,20 @@ Keep a show in a folder named after it, with its year, and a folder for each sea
 
 A folder with a year and one without are two shows, even with one name. Add the year to join them. A TMDB (`{tmdb-1234}`, `[tmdbid-1234]`) or IMDb (`{imdb-tt0000001}`, `[imdbid-tt0000001]`) identifier on a show's folder selects that exact provider record for the show and its episodes when TMDB is enabled. An identifier on an episode file is not used.
 
+## Recycle bins and system folders
+
+Nothing in these folders is found, listed, played or prepared, whether on disk or in object storage, at any depth below a location's root and in any letter case:
+
+| From | Folders |
+|---|---|
+| Synology | `#recycle`, `#snapshot`, `@eaDir` |
+| QNAP | `@Recycle`, `@Recently-Snapshot`, `.@__thumb` |
+| TrueNAS, Samba and ZFS | `.recycle`, `.zfs` |
+| Windows | `$RECYCLE.BIN`, `System Volume Information` |
+| macOS and Linux | any name starting `.Trash`, `lost+found` |
+
+The location's own path may hold such a name. A file an earlier release recorded in one is hidden at the next full scan, with no `--gone` to run: whether it is still there or was deleted since, even if it was held, and even when most of a location's files are there. Until that scan it stays listed. Move it to an ordinary folder and its title comes back with its history. Nothing on your storage is deleted or changed.
+
 ## Trailers, extras and samples
 
 They are left out when the name **ends** by saying what they are (trailer, sample, featurette, behind the scenes, deleted scenes, interview, with a number if you like):
@@ -317,7 +331,7 @@ A film or show that could be joined with two that name different identifiers is 
 
 ## Missing files
 
-A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns.
+A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns. A file in a [recycle bin or system folder](#recycle-bins-and-system-folders) is never held, and none of what follows about holding applies to it.
 
 A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. Loss spread across unrequested scans (scheduled, start, check, or missing) since the last requested scan still counts toward that limit: once cumulative losses pass half of a location, the remaining missing files are held rather than hidden, and the scan report states how many were already hidden since the last requested scan. Because that count resets only on a requested scan, steady routine deletions accumulate until they trip the hold — run `jellyscale scan request --config <file>` (with `--gone <location>` if a hold has already started) to reset the baseline. A mostly blank file is held too. A title you can't play still keeps your place in it: while a file is unchecked, Play answers `not-ready` (409, retry); when no file of the title is there, it answers `film-gone` (410, reload); and a media link that can't be checked answers `unavailable` (503, retry). These answers say only that the film cannot play just now. While the source stays away the film stays unplayable, and nothing here promises it will come back. Your place is kept through the scan that held the file and through a refused Play, and is there again if the title becomes playable.
 

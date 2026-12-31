@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"jellyscale/internal/store"
 )
 
 // A file that is missing is held (listed, and refused at Play) or hidden. A
@@ -36,6 +38,11 @@ type losses struct {
 // mass-loss hold baseline until a full scan confirms them, while routine
 // deletions hide them instead of falsely holding them.
 const stateTargeted = "targeted"
+
+// inSystemFolder says whether the database has a row's file in a folder no scan
+// looks in. That file was put aside, not lost: it is hidden, never held or
+// waited for, and counts for nothing in what its location lost.
+func (candidate *row) inSystemFolder() bool { return store.InSystemFolder(candidate.foundAt.key) }
 
 // finishedIn is the location the last finished scan left a row in, "" for a row
 // that scan did not leave listed.
@@ -117,9 +124,12 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 	var missing []*row
 	for _, candidate := range known.rows {
 		set := finishedIn(candidate)
-		if set != "" {
+		switch {
+		case candidate.inSystemFolder():
+			set = ""
+		case set != "":
 			decided.size[set]++
-		} else if candidate.file == nil && candidate.lostSinceRequest && candidate.lostLocation != "" && known.found.declared[candidate.lostLocation] {
+		case candidate.file == nil && candidate.lostSinceRequest && candidate.lostLocation != "" && known.found.declared[candidate.lostLocation]:
 			decided.size[candidate.lostLocation]++
 			decided.priorLost[candidate.lostLocation]++
 			if !covered[candidate.Identity] {
@@ -147,6 +157,8 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 			if !verdict.covered {
 				decided.undeclared[gone.Location]++
 			}
+		case gone.inSystemFolder():
+			// Hidden at once, whatever else the location lost.
 		case known.deferredIdentity[gone.Identity] || known.deferredPaths[place{gone.Location, gone.Key}]:
 			// A scheduled scan deferred the file that replaces or covers this
 			// row: leave the existing row untouched in its current state until
@@ -207,6 +219,8 @@ func (verdict judgement) line() string {
 		return fmt.Sprintf("Held %s in location %s, of title %s: not found in any location.", gone.Key, gone.Location, gone.Title)
 	case verdict.covered:
 		return fmt.Sprintf("Covered %s in location %s: its bytes are in another location; hidden.", gone.Key, gone.Location)
+	case gone.inSystemFolder():
+		return fmt.Sprintf("Hidden %s in location %s, of title %s: it is in a recycle bin or system folder.", gone.Key, gone.Location, gone.Title)
 	}
 	return fmt.Sprintf("Hidden %s in location %s, of title %s.", gone.Key, gone.Location, gone.Title)
 }

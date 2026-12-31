@@ -150,6 +150,7 @@ func (remote *S3) List(ctx context.Context, folder string) (objects []Object, sk
 			}
 			key := strings.TrimPrefix(listed, remote.objectKey(""))
 			switch {
+			case InSystemFolder(key):
 			case strings.HasSuffix(key, "/"):
 				skipped = append(skipped, Skipped{Key: key, Kind: "folder-marker"})
 			case !validKey(key):

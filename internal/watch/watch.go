@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jellyscale/internal/store"
 )
 
 // Configured watch modes for a films location.
@@ -144,7 +146,7 @@ var partialSuffixes = []string{
 // IgnoreName reports whether a single directory entry name should be ignored by
 // the watcher (dot-files, temp upload files, and partial-download suffixes).
 func IgnoreName(name string) bool {
-	if name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, ".put-") {
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, ".put-") || store.InSystemFolder(name) {
 		return true
 	}
 	for _, suffix := range partialSuffixes {

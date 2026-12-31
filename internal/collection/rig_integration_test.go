@@ -97,8 +97,15 @@ func (deploy *rig) disk(name string) place {
 // called started. The check empties the prefix when it ends.
 func (deploy *rig) objects(name, started string) place {
 	deploy.t.Helper()
+	return deploy.objectsUnder(name, started, "")
+}
+
+// objectsUnder is objects with the location's prefix inside parent, which is
+// empty or ends in a slash.
+func (deploy *rig) objectsUnder(name, started, parent string) place {
+	deploy.t.Helper()
 	target := objectStoreNamed(deploy.t, started)
-	prefix := "films-" + servertest.RandomHex(deploy.t, 6)
+	prefix := parent + "films-" + servertest.RandomHex(deploy.t, 6)
 	remote, err := store.NewS3(store.S3Location{
 		Name: name, Endpoint: target.endpoint, Bucket: target.bucket, Region: target.region,
 		Prefix: prefix, AccessKeyID: target.key, SecretAccessKey: target.secret,
