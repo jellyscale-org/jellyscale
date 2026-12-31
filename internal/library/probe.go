@@ -579,8 +579,12 @@ var frameLooks = []int{1, 300}
 // the container. A film whose first frame lies beyond the longest look is
 // stopped at that limit of ours, not called a failure to retry.
 func readFirstFrameInput(ctx context.Context, input string, videoNumber int, ignoreChapters bool, reading *readingInput) (json.RawMessage, error) {
+	return readFirstFrameLook(ctx, input, frameLook{videoNumber: videoNumber, ignoreChapters: ignoreChapters}, reading)
+}
+
+func readFirstFrameLook(ctx context.Context, input string, look frameLook, reading *readingInput) (json.RawMessage, error) {
 	for _, packets := range frameLooks {
-		look := frameLook{videoNumber: videoNumber, packets: packets, ignoreChapters: ignoreChapters}
+		look.packets = packets
 		frame, err := firstFrame(ctx, input, look, reading)
 		if err != nil || frame != nil {
 			return frame, err
@@ -590,19 +594,26 @@ func readFirstFrameInput(ctx context.Context, input string, videoNumber int, ign
 }
 
 // frameLook says which picture's first frame to read, from how many packets.
+// When streamIndex is non-nil it selects by container stream index instead of
+// the 0-based video ordinal.
 type frameLook struct {
 	videoNumber, packets int
+	streamIndex          *int
 	ignoreChapters       bool
 }
 
 // firstFrame is the side data of the first frame those packets decode, or nil
 // where they decode none.
 func firstFrame(ctx context.Context, input string, look frameLook, reading *readingInput) (json.RawMessage, error) {
+	selector := "v:" + strconv.Itoa(look.videoNumber)
+	if look.streamIndex != nil {
+		selector = strconv.Itoa(*look.streamIndex)
+	}
 	args := []string{"-v", "error"}
 	if look.ignoreChapters {
 		args = append(args, "-ignore_chapters", "1")
 	}
-	args = append(args, "-select_streams", "v:"+strconv.Itoa(look.videoNumber), "-read_intervals", "%+#"+strconv.Itoa(look.packets),
+	args = append(args, "-select_streams", selector, "-read_intervals", "%+#"+strconv.Itoa(look.packets),
 		"-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", "--", input)
 	res, err := runProbe(ctx, args, reading)
 	if err != nil {
