@@ -10,12 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/db"
+	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -131,6 +137,82 @@ func countingFFprobeInDir(t *testing.T) func() int {
 			}
 		}
 		return n
+	}
+}
+
+func TestDVP7BackfillIdleQueryUsesPartialIndex(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+
+	// Seed 1,000 realistic read readings (950 HDR10 + 50 already-classified Profile 7,
+	// zero unclassified Profile 7).
+	run(t, pool, `INSERT INTO readings (id, kind, media_source_id, token, track_list_id, state, reader, claimed_reader, container, tracks)
+		SELECT gen_random_uuid(), 'video', gen_random_uuid(), 'tok-' || g, gen_random_uuid(), 'read', $1, $1, 'mkv',
+			CASE WHEN g <= 50 THEN
+				'{"picture":{"index":0,"codec":"hevc","transfer":"smpte2084","dolbyVision":{"profile":7,"level":6,"compatibility":6,"enhancementLayer":"mel"}},"tracks":[],"attachments":[]}'::jsonb
+			ELSE
+				'{"picture":{"index":0,"codec":"hevc","transfer":"smpte2084"},"tracks":[],"attachments":[]}'::jsonb
+			END
+		FROM generate_series(1, 1000) AS g`, readerVersion)
+	// Seed 1,000 concluded peak_scans rows across multiple heap pages so
+	// Postgres chooses peak_scans_due_idx rather than a 1-page Seq Scan.
+	run(t, pool, `INSERT INTO peak_scans (id, reason)
+		SELECT id, 'no-peak' FROM readings LIMIT 1000`)
+	run(t, pool, `ANALYZE readings`)
+	run(t, pool, `ANALYZE peak_scans`)
+	run(t, pool, `ANALYZE media_sources`)
+
+	var walk func(planJSON string, node map[string]any, noSeqOn ...string)
+	walk = func(planJSON string, node map[string]any, noSeqOn ...string) {
+		rel, _ := node["Relation Name"].(string)
+		typ, _ := node["Node Type"].(string)
+		if typ == "Seq Scan" {
+			for _, banned := range noSeqOn {
+				if rel == banned {
+					t.Fatalf("query plan used Seq Scan on %s:\n%s", rel, planJSON)
+				}
+			}
+		}
+		if children, ok := node["Plans"].([]any); ok {
+			for _, child := range children {
+				if m, ok := child.(map[string]any); ok {
+					walk(planJSON, m, noSeqOn...)
+				}
+			}
+		}
+	}
+
+	var pickPlan string
+	if err := pool.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+dvBackfillPickSQL,
+		[]string{"films"}, []string{"films"}, []string{}).Scan(&pickPlan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pickPlan, "readings_dv_p7_backfill_idx") {
+		t.Fatalf("dvBackfillPickSQL did not use readings_dv_p7_backfill_idx:\n%s", pickPlan)
+	}
+	var pickNodes []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal([]byte(pickPlan), &pickNodes); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range pickNodes {
+		walk(pickPlan, root.Plan, "readings")
+	}
+
+	var busyPlan string
+	if err := pool.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+dvBackfillBusySQL,
+		[]string{"films"}, subtitlePriorityBackfill, scanAttempts).Scan(&busyPlan); err != nil {
+		t.Fatal(err)
+	}
+	var busyNodes []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal([]byte(busyPlan), &busyNodes); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range busyNodes {
+		walk(busyPlan, root.Plan, "readings", "peak_scans")
 	}
 }
 
@@ -329,14 +411,38 @@ func TestDVP7BackfillYieldsToPlaybackAndConcurrentReplicas(t *testing.T) {
 	}
 	run(t, pool, `DELETE FROM subtitle_jobs WHERE key = 'viewer-dv-hold'`)
 
-	// 5. Concurrent replica holding the advisory lock blocks a second replica.
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
+	// 5. Eligible waiting first-read reading yields; ineligible/deferred waiting readings do NOT.
+	waitingID := uuid.NewString()
+	waitingSrcID := uuid.NewString()
+	run(t, pool, `INSERT INTO readings (id, kind, media_source_id, token, state)
+		VALUES ($1::uuid, 'video', $2::uuid, 'wait-tok', 'waiting')`, waitingID, waitingSrcID)
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, state, reading_id, checked_token, seen_token, content_identity, changes)
+		VALUES ($1::uuid, $2::uuid, 'films', 'waiting.mp4', 'wait-tok', 1024, 'present', $3::uuid, 'wait-tok', 'wait-tok', '', 1)`,
+		waitingSrcID, seed.itemID, waitingID)
+	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || worked {
+		t.Fatalf("eligible waiting reading = (%v, %v), want (false, nil)", worked, err)
 	}
-	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, dvBackfillLockKey).Scan(&locked); err != nil || !locked {
-		conn.Release()
+	// Defer the waiting reading's retry_at into the future so it is no longer eligible.
+	run(t, pool, `UPDATE readings SET retry_at = now() + interval '1 hour' WHERE id = $1::uuid`, waitingID)
+
+	// 6. Eligible Play-asked peak scan yields; exhausted or deferred peak scans do NOT.
+	run(t, pool, `UPDATE readings SET peak_bps = 1000, video_peak_bps = 800, init_bytes = 100, peak_exact = false WHERE id = $1::uuid`, seed.readingID)
+	run(t, pool, `INSERT INTO peak_scans (id) VALUES ($1::uuid)`, seed.readingID)
+	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || worked {
+		t.Fatalf("eligible play-asked peak_scan = (%v, %v), want (false, nil)", worked, err)
+	}
+	// Exhaust attempts and add a deferred peak scan plus a deferred unchecked copy.
+	run(t, pool, `UPDATE peak_scans SET attempts = $2 WHERE id = $1::uuid`, seed.readingID, scanAttempts)
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, state, seen_token, retry_at)
+		VALUES ($1::uuid, $2::uuid, 'films', 'deferred-unchecked.mp4', 'def-tok', 1024, 'present', 'def-tok', now() + interval '1 hour')`,
+		uuid.NewString(), seed.itemID)
+	// Also add an orphan waiting reading (no claimable copy).
+	run(t, pool, `INSERT INTO readings (id, kind, media_source_id, token, state)
+		VALUES ($1::uuid, 'video', $2::uuid, 'orphan-tok', 'waiting')`, uuid.NewString(), uuid.NewString())
+
+	// 7. Concurrent replica holding db.TryLock blocks a second replica.
+	lock, locked, err := db.TryLock(ctx, pool, dvBackfillLockKey)
+	if err != nil || !locked {
 		t.Fatalf("acquiring test lock: locked=%v err=%v", locked, err)
 	}
 	replica2 := &Reader{
@@ -345,18 +451,19 @@ func TestDVP7BackfillYieldsToPlaybackAndConcurrentReplicas(t *testing.T) {
 		Locations: reader.Locations,
 	}
 	if worked, err := replica2.backfillDolbyVisionP7Once(ctx, &state); err != nil || worked {
-		releaseDVP7BackfillLock(conn)
+		lock.Release()
 		t.Fatalf("locked replica = (%v, %v), want (false, nil)", worked, err)
 	}
 	if calls() != startCalls {
-		releaseDVP7BackfillLock(conn)
+		lock.Release()
 		t.Fatalf("expected 0 ffprobe calls while yielding/locked, got %d", calls()-startCalls)
 	}
-	releaseDVP7BackfillLock(conn)
+	lock.Release()
 
-	// Once idle and unlocked, backfill proceeds and classifies MEL.
+	// Deferred/exhausted/orphan rows must NOT starve backfill: once unlocked,
+	// backfill proceeds and classifies MEL.
 	if worked, err := replica2.backfillDolbyVisionP7Once(ctx, &state); err != nil || !worked {
-		t.Fatalf("idle replica = (%v, %v), want (true, nil)", worked, err)
+		t.Fatalf("idle replica with deferred rows = (%v, %v), want (true, nil)", worked, err)
 	}
 	layer, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, seed.readingID)
 	if !hasKey || layer != media.DolbyVisionMEL {
@@ -365,116 +472,145 @@ func TestDVP7BackfillYieldsToPlaybackAndConcurrentReplicas(t *testing.T) {
 }
 
 type failingStore struct {
-	err error
+	err   error
+	calls atomic.Int64
 }
 
-func (s failingStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+func (s *failingStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	s.calls.Add(1)
 	return nil, store.Object{}, s.err
 }
-func (s failingStore) ReadRange(context.Context, string, int64, int64, string) ([]byte, error) {
+func (s *failingStore) ReadRange(context.Context, string, int64, int64, string) ([]byte, error) {
+	s.calls.Add(1)
 	return nil, s.err
 }
-func (s failingStore) Stat(context.Context, string) (store.Object, error) {
+func (s *failingStore) Stat(context.Context, string) (store.Object, error) {
 	return store.Object{}, s.err
 }
-func (s failingStore) List(context.Context, string) ([]store.Object, []store.Skipped, error) {
+func (s *failingStore) List(context.Context, string) ([]store.Object, []store.Skipped, error) {
 	return nil, nil, s.err
 }
-func (s failingStore) Put(context.Context, string, io.Reader) error { return s.err }
-func (s failingStore) Delete(context.Context, string) error         { return s.err }
-func (s failingStore) Check(context.Context) string                 { return s.err.Error() }
+func (s *failingStore) Put(context.Context, string, io.Reader) error { return s.err }
+func (s *failingStore) Delete(context.Context, string) error         { return s.err }
+func (s *failingStore) Check(context.Context) string                 { return s.err.Error() }
 
-func TestDVP7BackfillHandlesMissingFileConcurrentReplaceAndDiskPreference(t *testing.T) {
+// objectStoreAdapter hides *store.Posix so diskLocationNames() treats the
+// location as object storage rather than a local disk location.
+type objectStoreAdapter struct {
+	Files
+}
+
+func TestDVP7BackfillFailsOverToHealthyCopyAndSharesBackoffAcrossReplicas(t *testing.T) {
 	testenv.FFmpeg(t)
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	dir := t.TempDir()
-	posix := store.NewPosix(dir)
+	diskDir := t.TempDir()
+	s3Dir := t.TempDir()
+	diskPosix := store.NewPosix(diskDir)
+	s3Posix := store.NewPosix(s3Dir)
+
+	// Case A: broken disk copy + healthy S3 copy on the same reading.
+	// Pass 1 faults the disk copy on media_sources; pass 2 fails over to S3 and classifies MEL.
+	filmPath := filepath.Join(s3Dir, "dual.mp4")
+	if err := testenv.MakeDVProfile7Film(filmPath, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
+		t.Fatal(err)
+	}
+	diskCopyPath := filepath.Join(diskDir, "dual.mp4")
+	data, err := os.ReadFile(filmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(diskCopyPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	reader := &Reader{
 		Pool:   pool,
-		Worker: "backfill-edge",
+		Worker: "backfill-failover",
 		Locations: []Location{
-			{Name: "films", Kind: "disk", Path: dir, Files: posix},
-			{Name: "remote", Kind: "s3", Files: failingStore{err: errors.New("s3 must not be called")}},
+			{Name: "disk", Kind: "disk", Path: diskDir, Files: diskPosix},
+			{Name: "s3", Kind: "s3", Files: objectStoreAdapter{Files: s3Posix}},
 		},
 	}
-
-	missingPath := filepath.Join(dir, "missing.mp4")
-	if err := testenv.MakeDVProfile7Film(missingPath, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
-		t.Fatal(err)
-	}
-	missingSeed := insertDVP7Source(t, ctx, reader, "films", "missing.mp4", missingPath,
+	dualSeed := insertDVP7Source(t, ctx, reader, "disk", "dual.mp4", diskCopyPath,
 		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
-	if err := os.Remove(missingPath); err != nil {
+	s3Obj, err := s3Posix.Stat(ctx, "dual.mp4")
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	validPath := filepath.Join(dir, "valid.mp4")
-	if err := testenv.MakeDVProfile7Film(validPath, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
-		t.Fatal(err)
-	}
-	validSeed := insertDVP7Source(t, ctx, reader, "films", "valid.mp4", validPath,
-		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
-	// Add an older S3 copy on validSeed's reading; disk must be preferred.
-	run(t, pool, `UPDATE readings SET content_identity = 'cid-valid', fingerprint = 'fp-valid' WHERE id = $1::uuid`, validSeed.readingID)
-	run(t, pool, `UPDATE media_sources SET content_identity = 'cid-valid', added_at = '2026-06-01T00:00:00Z' WHERE id = $1::uuid`, validSeed.sourceID)
+	run(t, pool, `UPDATE readings SET content_identity = 'cid-dual', fingerprint = 'fp-dual' WHERE id = $1::uuid`, dualSeed.readingID)
+	run(t, pool, `UPDATE media_sources SET content_identity = 'cid-dual' WHERE id = $1::uuid`, dualSeed.sourceID)
 	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, state, reading_id, checked_token, seen_token, content_identity, added_at, changes)
-		VALUES ($1::uuid, $2::uuid, 'remote', 'valid.mp4', $3, $4, 'present', $5::uuid, $3, $3, 'cid-valid', '2025-01-01T00:00:00Z', 1)`,
-		uuid.NewString(), validSeed.itemID, validSeed.etag, validSeed.size, validSeed.readingID)
-
-	// Pass 1 picks the newer reading (valid or missing); drain up to 2 passes.
-	var state dvBackfillState
-	for range 2 {
-		if _, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Missing file stays unset (not permanently settled as unknown) and backed off.
-	_, hasMissingKey, _, _, _ := readStoredDVP7(t, ctx, reader, missingSeed.readingID)
-	if hasMissingKey {
-		t.Fatalf("missing file should not be settled as unknown on store error")
-	}
-	if _, backedOff := state.retries[missingSeed.readingID]; !backedOff {
-		t.Fatalf("expected missing reading to be backed off in state")
-	}
-	// Valid reading succeeded via disk without calling failing S3 store.
-	layer, hasValidKey, _, _, _ := readStoredDVP7(t, ctx, reader, validSeed.readingID)
-	if !hasValidKey || layer != media.DolbyVisionMEL {
-		t.Fatalf("valid reading = (%q, %v), want (mel, true)", layer, hasValidKey)
-	}
-
-	// Concurrent replacement during probe prevents stale commit.
-	replacePath := filepath.Join(dir, "replace.mp4")
-	if err := testenv.MakeDVProfile7Film(replacePath, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
+		VALUES ($1::uuid, $2::uuid, 's3', 'dual.mp4', $3, $4, 'present', $5::uuid, $3, $3, 'cid-dual', '2026-06-01T00:00:00Z', 1)`,
+		uuid.NewString(), dualSeed.itemID, s3Obj.ETag, dualSeed.size, dualSeed.readingID)
+	if err := os.Remove(diskCopyPath); err != nil {
 		t.Fatal(err)
 	}
-	replaceSeed := insertDVP7Source(t, ctx, reader, "films", "replace.mp4", replacePath,
-		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
-	job := dvBackfillJob{
-		copyJob: copyJob{
-			sourceID: replaceSeed.sourceID,
-			location: "films",
-			key:      replaceSeed.key,
-			etag:     replaceSeed.etag,
-			size:     replaceSeed.size,
-			changes:  1,
+
+	var state dvBackfillState
+	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || !worked {
+		t.Fatalf("pass 1 (broken disk) = (%v, %v), want (true, nil)", worked, err)
+	}
+	var diskReason *string
+	var diskAttempts int
+	if err := pool.QueryRow(ctx, `SELECT reason, attempts FROM media_sources WHERE id = $1::uuid`, dualSeed.sourceID).
+		Scan(&diskReason, &diskAttempts); err != nil {
+		t.Fatal(err)
+	}
+	if diskReason == nil || *diskReason != "changed" || diskAttempts != 1 {
+		t.Fatalf("disk copy fault = (%v, %d), want (changed, 1)", diskReason, diskAttempts)
+	}
+	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || !worked {
+		t.Fatalf("pass 2 (failover to s3) = (%v, %v), want (true, nil)", worked, err)
+	}
+	layer, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, dualSeed.readingID)
+	if !hasKey || layer != media.DolbyVisionMEL {
+		t.Fatalf("after failover: enhancementLayer = (%q, %v), want (mel, true)", layer, hasKey)
+	}
+
+	// Case B: unreachable store backs off durably on media_sources so a second
+	// replica does not re-probe immediately.
+	down := &failingStore{err: store.ErrUnreachable}
+	outageID := uuid.NewString()
+	outageSourceID := uuid.NewString()
+	outageReadingID := uuid.NewString()
+	raw, _ := json.Marshal(media.Reading{
+		Picture: &media.Picture{
+			Index: 0, Codec: "hevc", Width: 128, Height: 72, BitDepth: 10, Transfer: "smpte2084",
+			DolbyVision: &media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6},
 		},
-		readingID:    replaceSeed.readingID,
-		pictureIndex: 0,
+		Tracks:      []media.Track{},
+		Attachments: []media.Attachment{},
+	})
+	run(t, pool, `INSERT INTO items (id, kind, name, sort_name, sort_group, year) VALUES ($1::uuid, 'film', 'outage', 'outage', 0, 2005)`, outageID)
+	run(t, pool, `INSERT INTO readings (id, kind, media_source_id, token, track_list_id, state, reader, claimed_reader, container, tracks)
+		VALUES ($1::uuid, 'video', $2::uuid, 'o-tok', gen_random_uuid(), 'read', $3, $3, 'mp4', $4::jsonb)`,
+		outageReadingID, outageSourceID, readerVersion, string(raw))
+	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, state, reading_id, checked_token, seen_token, content_identity, changes)
+		VALUES ($1::uuid, $2::uuid, 'outage', 'outage.mp4', 'o-tok', 1024, 'present', $3::uuid, 'o-tok', 'o-tok', '', 1)`,
+		outageSourceID, outageID, outageReadingID)
+
+	r1 := &Reader{Pool: pool, Worker: "r1", Locations: []Location{{Name: "outage", Kind: "s3", Files: down}}}
+	r2 := &Reader{Pool: pool, Worker: "r2", Locations: []Location{{Name: "outage", Kind: "s3", Files: down}}}
+	var s1, s2 dvBackfillState
+	if worked, err := r1.backfillDolbyVisionP7Once(ctx, &s1); err != nil || !worked {
+		t.Fatalf("replica 1 outage pass = (%v, %v), want (true, nil)", worked, err)
 	}
-	run(t, pool, `UPDATE media_sources SET changes = changes + 1 WHERE id = $1::uuid`, replaceSeed.sourceID)
-	updated, err := reader.commitDVP7Layer(ctx, job, media.DolbyVisionFEL)
-	if err != nil || updated {
-		t.Fatalf("stale commit = (%v, %v), want (false, nil)", updated, err)
+	callsAfterR1 := down.calls.Load()
+	if callsAfterR1 == 0 {
+		t.Fatalf("expected replica 1 to attempt the outage store")
 	}
-	_, hasReplaceKey, _, _, _ := readStoredDVP7(t, ctx, reader, replaceSeed.readingID)
-	if hasReplaceKey {
-		t.Fatalf("stale commit mutated replaced reading")
+	if worked, err := r2.backfillDolbyVisionP7Once(ctx, &s2); err != nil || worked {
+		t.Fatalf("replica 2 should observe durable media_sources backoff, got (%v, %v)", worked, err)
+	}
+	if down.calls.Load() != callsAfterR1 {
+		t.Fatalf("replica 2 hit unreachable store %d extra times", down.calls.Load()-callsAfterR1)
+	}
+	if _, hasKey, _, _, _ := readStoredDVP7(t, ctx, r1, outageReadingID); hasKey {
+		t.Fatalf("unreachable store reading must not be settled as unknown")
 	}
 }
 
-func TestDVP7BackfillSettlesCorruptFileAndExhaustedRetries(t *testing.T) {
+func TestDVP7BackfillTimeoutAndResourceLimitNeverPoisonAndGuardsLease(t *testing.T) {
 	testenv.FFmpeg(t)
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
@@ -482,65 +618,131 @@ func TestDVP7BackfillSettlesCorruptFileAndExhaustedRetries(t *testing.T) {
 	posix := store.NewPosix(dir)
 	reader := &Reader{
 		Pool:      pool,
-		Worker:    "backfill-settle",
+		Worker:    "backfill-guards",
 		Locations: []Location{{Name: "films", Kind: "disk", Path: dir, Files: posix}},
 	}
 
-	// Deterministic invalid file settles to "unknown" immediately and stops.
+	path := filepath.Join(dir, "valid.mp4")
+	if err := testenv.MakeDVProfile7Film(path, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
+		t.Fatal(err)
+	}
+	seed := insertDVP7Source(t, ctx, reader, "films", "valid.mp4", path,
+		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
+	job := dvBackfillJob{
+		copyJob:      copyJob{sourceID: seed.sourceID, location: "films", key: seed.key, etag: seed.etag, size: seed.size, changes: 1},
+		readingID:    seed.readingID,
+		pictureIndex: 0,
+	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+
+	// Timeouts, stall/memory limits, and signal kills across >dvBackfillMaxAttempts
+	// must NEVER permanently settle a valid reading as "unknown".
+	var state dvBackfillState
+	cases := []struct {
+		err      error
+		timedOut bool
+	}{
+		{errors.New("ffprobe: signal: killed"), true},
+		{&library.Limit{What: "time"}, false},
+		{&library.Limit{What: "memory"}, false},
+		{errors.New("unexpected signal"), false},
+		{context.DeadlineExceeded, true},
+	}
+	for i, tc := range cases {
+		if worked, err := reader.handleDVP7BackfillError(ctx, conn.Conn(), &state, job, tc.err, tc.timedOut); err != nil || !worked {
+			t.Fatalf("case %d (%v) = (%v, %v), want (true, nil)", i, tc.err, worked, err)
+		}
+		if _, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, seed.readingID); hasKey {
+			t.Fatalf("transient/timeout error case %d (%v) poisoned reading as unknown", i, tc.err)
+		}
+	}
+
+	// commitDVP7Layer refuses to mutate a reading leased by another worker.
+	run(t, pool, `UPDATE readings SET worker = 'other-worker', lease_expires_at = now() + interval '30 seconds' WHERE id = $1::uuid`, seed.readingID)
+	updated, err := reader.commitDVP7Layer(ctx, job, media.DolbyVisionMEL)
+	if err != nil || updated {
+		t.Fatalf("commit on leased reading = (%v, %v), want (false, nil)", updated, err)
+	}
+	run(t, pool, `UPDATE readings SET worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, seed.readingID)
+
+	// Concurrent replacement during probe prevents stale commit.
+	run(t, pool, `UPDATE media_sources SET changes = changes + 1 WHERE id = $1::uuid`, seed.sourceID)
+	updated, err = reader.commitDVP7Layer(ctx, job, media.DolbyVisionFEL)
+	if err != nil || updated {
+		t.Fatalf("stale commit = (%v, %v), want (false, nil)", updated, err)
+	}
+	if _, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, seed.readingID); hasKey {
+		t.Fatalf("stale commit mutated replaced reading")
+	}
+
+	// Completed file-level non-zero exit settles after dvBackfillMaxAttempts.
 	corruptPath := filepath.Join(dir, "corrupt.mp4")
 	if err := os.WriteFile(corruptPath, []byte("not a video file at all"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	corruptSeed := insertDVP7Source(t, ctx, reader, "films", "corrupt.mp4", corruptPath,
 		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
-	var state dvBackfillState
-	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || !worked {
-		t.Fatalf("corrupt pass = (%v, %v), want (true, nil)", worked, err)
-	}
-	layer, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, corruptSeed.readingID)
-	if !hasKey || layer != media.DolbyVisionUnknown {
-		t.Fatalf("corrupt reading = (%q, %v), want (unknown, true)", layer, hasKey)
-	}
-	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || worked {
-		t.Fatalf("second corrupt pass = (%v, %v), want (false, nil)", worked, err)
-	}
-
-	// Transient non-store errors retry up to dvBackfillMaxAttempts, then settle to "unknown".
-	retryPath := filepath.Join(dir, "retry.mp4")
-	if err := testenv.MakeDVProfile7Film(retryPath, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
-		t.Fatal(err)
-	}
-	retrySeed := insertDVP7Source(t, ctx, reader, "films", "retry.mp4", retryPath,
-		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
-	job := dvBackfillJob{
-		copyJob: copyJob{
-			sourceID: retrySeed.sourceID,
-			location: "films",
-			key:      retrySeed.key,
-			etag:     retrySeed.etag,
-			size:     retrySeed.size,
-			changes:  1,
-		},
-		readingID:    retrySeed.readingID,
+	corruptJob := dvBackfillJob{
+		copyJob:      copyJob{sourceID: corruptSeed.sourceID, location: "films", key: corruptSeed.key, etag: corruptSeed.etag, size: corruptSeed.size, changes: 1},
+		readingID:    corruptSeed.readingID,
 		pictureIndex: 0,
 	}
-	transientErr := errors.New("unexpected transient probe failure")
+	_, exitErr := mediatool.Run(context.Background(), "sh", []string{"-c", "exit 1"}, mediatool.Options{})
+	var cstate dvBackfillState
 	for attempt := 1; attempt < dvBackfillMaxAttempts; attempt++ {
-		if worked, err := reader.handleDVP7BackfillError(ctx, &state, job, transientErr); err != nil || !worked {
+		if worked, err := reader.handleDVP7BackfillError(ctx, conn.Conn(), &cstate, corruptJob, exitErr, false); err != nil || !worked {
 			t.Fatalf("attempt %d = (%v, %v), want (true, nil)", attempt, worked, err)
 		}
-		if _, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, retrySeed.readingID); hasKey {
+		if _, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, corruptSeed.readingID); hasKey {
 			t.Fatalf("attempt %d settled early as unknown", attempt)
 		}
 	}
-	if worked, err := reader.handleDVP7BackfillError(ctx, &state, job, transientErr); err != nil || !worked {
+	if worked, err := reader.handleDVP7BackfillError(ctx, conn.Conn(), &cstate, corruptJob, exitErr, false); err != nil || !worked {
 		t.Fatalf("final attempt = (%v, %v), want (true, nil)", worked, err)
 	}
-	layer, hasKey, _, _, _ = readStoredDVP7(t, ctx, reader, retrySeed.readingID)
+	layer, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, corruptSeed.readingID)
 	if !hasKey || layer != media.DolbyVisionUnknown {
-		t.Fatalf("exhausted retry reading = (%q, %v), want (unknown, true)", layer, hasKey)
+		t.Fatalf("exhausted FileFailure reading = (%q, %v), want (unknown, true)", layer, hasKey)
 	}
-	if _, stillTracked := state.retries[retrySeed.readingID]; stillTracked {
-		t.Fatalf("expected retry state cleared after settlement")
+}
+
+func TestDVP7BackfillSingleConnectionPoolNoDeadlock(t *testing.T) {
+	testenv.FFmpeg(t)
+	setupPool := tracedPool(t, nil)
+	ctx := context.Background()
+	cfg := setupPool.Config().Copy()
+	cfg.MaxConns = 1
+	singlePool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer singlePool.Close()
+
+	dir := t.TempDir()
+	posix := store.NewPosix(dir)
+	reader := &Reader{
+		Pool:      singlePool,
+		Worker:    "backfill-single-conn",
+		Locations: []Location{{Name: "films", Kind: "disk", Path: dir, Files: posix}},
+	}
+	path := filepath.Join(dir, "solo.mp4")
+	if err := testenv.MakeDVProfile7Film(path, &testenv.DVRPU{CoefLog2Denom: 14}); err != nil {
+		t.Fatal(err)
+	}
+	seed := insertDVP7Source(t, ctx, reader, "films", "solo.mp4", path,
+		&media.DolbyVision{Profile: 7, Level: 6, Compatibility: 6})
+
+	var state dvBackfillState
+	if worked, err := reader.backfillDolbyVisionP7Once(ctx, &state); err != nil || !worked {
+		t.Fatalf("MaxConns=1 backfill = (%v, %v), want (true, nil)", worked, err)
+	}
+	layer, hasKey, _, _, _ := readStoredDVP7(t, ctx, reader, seed.readingID)
+	if !hasKey || layer != media.DolbyVisionMEL {
+		t.Fatalf("MaxConns=1 result = (%q, %v), want (mel, true)", layer, hasKey)
 	}
 }

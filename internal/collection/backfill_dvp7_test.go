@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,10 +9,11 @@ import (
 	"time"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 )
 
-func TestDVP7BackfillStateBackoffAndClear(t *testing.T) {
+func TestDVP7BackfillStateBackoffClearAndPrune(t *testing.T) {
 	var state dvBackfillState
 	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
@@ -43,13 +45,20 @@ func TestDVP7BackfillStateBackoffAndClear(t *testing.T) {
 		t.Fatalf("dvBackfillDelay(20) = %v, want %v", got, dvBackfillMaxBackoff)
 	}
 
-	state.clear("r1")
+	// Entries expired longer than 2*dvBackfillMaxBackoff are pruned cleanly.
+	state.skipIDs(base.Add(3 * dvBackfillMaxBackoff))
+	if _, ok := state.retries["r1"]; ok {
+		t.Fatalf("expected long-expired retry entry to be pruned")
+	}
+
+	state.recordFailure("r2", base)
+	state.clear("r2")
 	if got := state.skipIDs(base); len(got) != 0 {
 		t.Fatalf("skipIDs after clear = %v, want empty", got)
 	}
 }
 
-func TestDVP7BackfillOutcome(t *testing.T) {
+func TestClassifyDVP7Error(t *testing.T) {
 	storeErrs := []error{
 		store.ErrUnreachable,
 		store.ErrTimeout,
@@ -61,33 +70,52 @@ func TestDVP7BackfillOutcome(t *testing.T) {
 		fmt.Errorf("wrapped: %w", store.ErrUnreachable),
 	}
 	for _, err := range storeErrs {
-		settle, retryStore := dvBackfillOutcome(err)
-		if settle || !retryStore {
-			t.Errorf("dvBackfillOutcome(%v) = (%v, %v), want (false, true)", err, settle, retryStore)
+		if got := classifyDVP7Error(err, false); got != dvActionStoreFault {
+			t.Errorf("classifyDVP7Error(%v, false) = %v, want dvActionStoreFault", err, got)
 		}
 	}
 
-	settle, retryStore := dvBackfillOutcome(fmt.Errorf("probe: %w", library.ErrInvalidData))
-	if !settle || retryStore {
-		t.Errorf("ErrInvalidData = (%v, %v), want (true, false)", settle, retryStore)
+	// Probe timeouts must never settle to "unknown", even when wrapped as a raw
+	// context error or signal kill from probeCtx cancellation.
+	if got := classifyDVP7Error(errors.New("ffprobe: signal: killed"), true); got != dvActionRetryForever {
+		t.Errorf("timedOut signal kill = %v, want dvActionRetryForever", got)
+	}
+	if got := classifyDVP7Error(fmt.Errorf("store: %w", context.DeadlineExceeded), false); got != dvActionRetryForever {
+		t.Errorf("DeadlineExceeded = %v, want dvActionRetryForever", got)
+	}
+	if got := classifyDVP7Error(context.Canceled, false); got != dvActionRetryForever {
+		t.Errorf("Canceled = %v, want dvActionRetryForever", got)
 	}
 
-	for _, what := range []string{"packets before the first picture", "bytes", "requests", "tool output"} {
-		settle, retryStore := dvBackfillOutcome(&library.Limit{What: what})
-		if !settle || retryStore {
-			t.Errorf("Limit(%q) = (%v, %v), want (true, false)", what, settle, retryStore)
-		}
-	}
-
+	// Environmental/resource limits must never settle to "unknown".
 	for _, what := range []string{"time", "memory"} {
-		settle, retryStore := dvBackfillOutcome(&library.Limit{What: what})
-		if settle || retryStore {
-			t.Errorf("Limit(%q) = (%v, %v), want (false, false)", what, settle, retryStore)
+		if got := classifyDVP7Error(&library.Limit{What: what}, false); got != dvActionRetryForever {
+			t.Errorf("Limit(%q) = %v, want dvActionRetryForever", what, got)
 		}
 	}
 
-	settle, retryStore = dvBackfillOutcome(errors.New("unexpected ffprobe exit"))
-	if settle || retryStore {
-		t.Errorf("unexpected error = (%v, %v), want (false, false)", settle, retryStore)
+	// Unclassified non-file errors (including signal kill / crash) never poison.
+	if got := classifyDVP7Error(errors.New("unexpected ffprobe exit"), false); got != dvActionRetryForever {
+		t.Errorf("non-FileFailure error = %v, want dvActionRetryForever", got)
+	}
+	_, killedErr := mediatool.Run(context.Background(), "sh", []string{"-c", "kill -9 $$"}, mediatool.Options{})
+	if got := classifyDVP7Error(fmt.Errorf("ffprobe: %w", killedErr), false); got != dvActionRetryForever {
+		t.Errorf("external SIGKILL = %v, want dvActionRetryForever", got)
+	}
+
+	// Deterministic invalid data and per-file limits settle immediately.
+	if got := classifyDVP7Error(fmt.Errorf("probe: %w", library.ErrInvalidData), false); got != dvActionSettleNow {
+		t.Errorf("ErrInvalidData = %v, want dvActionSettleNow", got)
+	}
+	for _, what := range []string{"packets before the first picture", "bytes", "requests", "tool output"} {
+		if got := classifyDVP7Error(&library.Limit{What: what}, false); got != dvActionSettleNow {
+			t.Errorf("Limit(%q) = %v, want dvActionSettleNow", what, got)
+		}
+	}
+
+	// Completed file-level non-zero exit retries bounded before settling.
+	_, exitErr := mediatool.Run(context.Background(), "sh", []string{"-c", "exit 1"}, mediatool.Options{})
+	if got := classifyDVP7Error(fmt.Errorf("ffprobe: %w", exitErr), false); got != dvActionRetryBounded {
+		t.Errorf("completed exit 1 = %v, want dvActionRetryBounded", got)
 	}
 }

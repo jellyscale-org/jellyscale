@@ -8,10 +8,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/db"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 )
 
@@ -24,8 +25,8 @@ const (
 	dvBackfillBatchSize = 4
 	// dvBackfillProbeTimeout bounds one first-frame ffprobe run.
 	dvBackfillProbeTimeout = 30 * time.Second
-	// dvBackfillMaxAttempts bounds repeated transient non-store failures before
-	// settling a reading permanently as "unknown" so a bad file cannot loop.
+	// dvBackfillMaxAttempts bounds repeated completed file-level ffprobe
+	// failures before settling a reading permanently as "unknown".
 	dvBackfillMaxAttempts = 3
 	dvBackfillBaseBackoff = time.Minute
 	dvBackfillMaxBackoff  = 24 * time.Hour
@@ -39,6 +40,9 @@ type dvBackfillRetry struct {
 	until    time.Time
 }
 
+// dvBackfillState tracks in-process backoff only for non-store probe failures
+// (store faults are recorded durably on media_sources via faultCopy so all
+// replicas share backoff and copy failover works across locations).
 type dvBackfillState struct {
 	retries map[string]dvBackfillRetry
 }
@@ -46,8 +50,11 @@ type dvBackfillState struct {
 func (s *dvBackfillState) skipIDs(now time.Time) []string {
 	var skip []string
 	for id, entry := range s.retries {
-		if now.Before(entry.until) {
+		switch {
+		case now.Before(entry.until):
 			skip = append(skip, id)
+		case now.Sub(entry.until) > 2*dvBackfillMaxBackoff:
+			delete(s.retries, id)
 		}
 	}
 	return skip
@@ -82,10 +89,12 @@ type dvBackfillJob struct {
 	pictureIndex int
 }
 
-// dvBackfillBusySQL reports whether higher-priority work or active playback is
-// running. It yields to active unpaused playback, live (non-prepare) transcodes,
-// viewer/proactive subtitle jobs, leased film readings, and due unchecked copies.
-// $1 is subtitlePriorityBackfill and $2 is the declared location names.
+// dvBackfillBusySQL reports whether eligible higher-priority work or active
+// playback is running right now. Deferred (future retry_at), exhausted, or
+// permanently blocked rows are ignored so they cannot starve backfill. Every
+// EXISTS is index-backed.
+// $1 is the declared location names, $2 is subtitlePriorityBackfill, and
+// $3 is scanAttempts.
 const dvBackfillBusySQL = `SELECT
 	EXISTS (SELECT 1 FROM playbacks
 		WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')
@@ -93,17 +102,30 @@ const dvBackfillBusySQL = `SELECT
 		WHERE NOT prepare
 		  AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 	OR EXISTS (SELECT 1 FROM subtitle_jobs
-		WHERE priority < $1 AND kind <> 'chapters'
+		WHERE priority < $2 AND kind <> 'chapters'
 		  AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 	OR EXISTS (SELECT 1 FROM readings
 		WHERE worker IS NOT NULL AND lease_expires_at > now())
+	OR EXISTS (SELECT 1 FROM readings r
+		WHERE r.kind = 'video' AND r.state = 'waiting' AND r.worker IS NULL
+		  AND (r.content_identity = '' OR r.fingerprint <> '')
+		  AND (r.retry_at IS NULL OR r.retry_at <= now())
+		  AND EXISTS (SELECT 1 FROM media_sources m WHERE m.reading_id = r.id AND ` + copyWantedSQL + `))
 	OR EXISTS (SELECT 1 FROM media_sources
-		WHERE unchecked AND state = 'present' AND location = ANY($2::text[])
-		  AND (retry_at IS NULL OR retry_at <= now()))`
+		WHERE unchecked AND state = 'present' AND location = ANY($1::text[])
+		  AND ((worker IS NULL AND (retry_at IS NULL OR retry_at <= now()))
+		       OR (worker IS NOT NULL AND lease_expires_at > now())))
+	OR EXISTS (SELECT 1 FROM peak_scans s
+		JOIN readings r ON r.id = s.id
+		WHERE s.reason IS NULL AND s.worker IS NULL AND s.attempts < $3
+		  AND (s.retry_at IS NULL OR s.retry_at <= now())
+		  AND r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false
+		  AND EXISTS (SELECT 1 FROM media_sources m WHERE m.reading_id = r.id AND ` + copyWantedSQL + `))`
 
 // dvBackfillPickSQL selects one read Dolby Vision Profile 7 reading whose
-// enhancementLayer is absent or empty, preferring a local disk copy ($2) over
-// object storage ($1) when both exist, skipping IDs in backoff ($3).
+// enhancementLayer is absent or empty (backed by readings_dv_p7_backfill_idx),
+// preferring a local disk copy ($2) over object storage ($1) when both exist
+// and skipping IDs in non-store backoff ($3).
 const dvBackfillPickSQL = `SELECT holder.id::text, r.id::text, holder.location, holder.store_key, holder.object_etag,
 		holder.content_identity, holder.size, holder.changes,
 		pic.idx
@@ -166,59 +188,46 @@ func (reader *Reader) backfillDolbyVisionP7(ctx context.Context) {
 	}
 }
 
-func (reader *Reader) acquireDVP7BackfillLock(ctx context.Context) (*pgxpool.Conn, bool, error) {
-	conn, err := reader.Pool.Acquire(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, dvBackfillLockKey).Scan(&locked); err != nil {
-		conn.Release()
-		return nil, false, err
-	}
-	if !locked {
-		conn.Release()
-		return nil, false, nil
-	}
-	return conn, true, nil
-}
+type dvBackfillErrorAction int
 
-func releaseDVP7BackfillLock(conn *pgxpool.Conn) {
-	unlockCtx, cancel := context.WithTimeout(context.Background(), recordBound)
-	defer cancel()
-	var unlocked bool
-	if err := conn.QueryRow(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, dvBackfillLockKey).Scan(&unlocked); err != nil || !unlocked {
-		// Close a connection whose session lock could not be released so it is
-		// never returned to the pool still holding the cluster lock.
-		conn.Conn().Close(unlockCtx)
-	}
-	conn.Release()
-}
+const (
+	dvActionSettleNow    dvBackfillErrorAction = iota // deterministic file/data failure -> settle "unknown" immediately
+	dvActionStoreFault                                // store fault -> faultCopy (+ uncheckChanged on ErrChanged)
+	dvActionRetryForever                              // timeout, stall, memory, signal kill, disk full -> exponential backoff, never poison
+	dvActionRetryBounded                              // completed ffprobe FileFailure -> retry up to dvBackfillMaxAttempts, then settle "unknown"
+)
 
-// dvBackfillOutcome classifies a backfill probe error into one of three paths:
-// settle permanently as "unknown", back off and retry later as a store fault,
-// or back off up to dvBackfillMaxAttempts and then settle as "unknown".
-func dvBackfillOutcome(err error) (settleNow, retryStore bool) {
+// classifyDVP7Error separates environmental/transient failures (which must
+// never permanently poison valid MEL/FEL readings as "unknown") from store
+// faults (which back off on media_sources for failover and cross-replica
+// durability) and deterministic file/data failures.
+func classifyDVP7Error(err error, timedOut bool) dvBackfillErrorAction {
 	if storeReason(err) != "" {
-		return false, true
+		return dvActionStoreFault
+	}
+	if timedOut || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return dvActionRetryForever
 	}
 	if errors.Is(err, library.ErrInvalidData) {
-		return true, false
+		return dvActionSettleNow
 	}
 	var limit namedLimit
 	if errors.As(err, &limit) {
 		if retriedOnItsOwn("over-limit", limit.Limit()) {
-			return false, false
+			return dvActionRetryForever
 		}
-		return true, false
+		return dvActionSettleNow
 	}
-	return false, false
+	if mediatool.FileFailure(err) {
+		return dvActionRetryBounded
+	}
+	return dvActionRetryForever
 }
 
 // backfillDolbyVisionP7Once attempts to classify at most one pre-upgrade Dolby
 // Vision Profile 7 reading. It returns worked=true when it inspected a reading
-// (whether classified or backed off on a reachable candidate failure), so a
-// caller drains past failing items without busy-looping when idle or busy.
+// (whether classified or backed off on a failing candidate), so a caller drains
+// past failing items without busy-looping when idle or busy.
 func (reader *Reader) backfillDolbyVisionP7Once(ctx context.Context, state *dvBackfillState) (bool, error) {
 	if len(reader.Locations) == 0 {
 		return false, nil
@@ -227,14 +236,15 @@ func (reader *Reader) backfillDolbyVisionP7Once(ctx context.Context, state *dvBa
 		state = &dvBackfillState{}
 	}
 	lockCtx, cancelLock := context.WithTimeout(ctx, recordBound)
-	conn, locked, err := reader.acquireDVP7BackfillLock(lockCtx)
+	lock, locked, err := db.TryLock(lockCtx, reader.Pool, dvBackfillLockKey)
 	cancelLock()
 	if err != nil || !locked {
 		return false, err
 	}
-	defer releaseDVP7BackfillLock(conn)
+	defer lock.Release()
 
-	job, err := reader.pickDVP7Backfill(ctx, state.skipIDs(time.Now()))
+	conn := lock.Conn()
+	job, err := reader.pickDVP7Backfill(ctx, conn, state.skipIDs(time.Now()))
 	if err != nil || job == nil {
 		return false, err
 	}
@@ -245,28 +255,29 @@ func (reader *Reader) backfillDolbyVisionP7Once(ctx context.Context, state *dvBa
 	}
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, dvBackfillProbeTimeout)
-	layer, err := reader.probeDVP7Layer(probeCtx, films, *job)
+	layer, probeErr := reader.probeDVP7Layer(probeCtx, films, *job)
+	timedOut := errors.Is(probeCtx.Err(), context.DeadlineExceeded)
 	cancelProbe()
 	if ctx.Err() != nil {
 		return false, nil
 	}
-	if err != nil {
-		return reader.handleDVP7BackfillError(ctx, state, *job, err)
+	if probeErr != nil {
+		return reader.handleDVP7BackfillError(ctx, conn, state, *job, probeErr, timedOut)
 	}
-	if _, err := reader.commitDVP7Layer(ctx, *job, layer); err != nil {
+	if _, err := reader.commitDVP7LayerOn(ctx, conn, *job, layer); err != nil {
 		return false, err
 	}
 	state.clear(job.readingID)
 	return true, nil
 }
 
-func (reader *Reader) pickDVP7Backfill(ctx context.Context, skip []string) (*dvBackfillJob, error) {
+func (reader *Reader) pickDVP7Backfill(ctx context.Context, conn *pgx.Conn, skip []string) (*dvBackfillJob, error) {
 	bounded, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	locations := reader.locationNames()
 	disk := reader.diskLocationNames()
 	var job *dvBackfillJob
-	err := pgx.BeginFunc(bounded, reader.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(bounded, conn, func(tx pgx.Tx) error {
 		if reader.Disagree != nil {
 			disagree, err := reader.Disagree(bounded, tx)
 			if err != nil || disagree {
@@ -274,7 +285,7 @@ func (reader *Reader) pickDVP7Backfill(ctx context.Context, skip []string) (*dvB
 			}
 		}
 		var busy bool
-		if err := tx.QueryRow(bounded, dvBackfillBusySQL, subtitlePriorityBackfill, locations).Scan(&busy); err != nil || busy {
+		if err := tx.QueryRow(bounded, dvBackfillBusySQL, locations, subtitlePriorityBackfill, scanAttempts).Scan(&busy); err != nil || busy {
 			return err
 		}
 		var next dvBackfillJob
@@ -310,15 +321,24 @@ func (reader *Reader) probeDVP7Layer(ctx context.Context, films store.Store, job
 	return library.ReadDolbyVisionP7Layer(ctx, films, object, job.pictureIndex)
 }
 
-func (reader *Reader) handleDVP7BackfillError(ctx context.Context, state *dvBackfillState, job dvBackfillJob, probeErr error) (bool, error) {
-	settleNow, retryStore := dvBackfillOutcome(probeErr)
-	if retryStore {
-		state.recordFailure(job.readingID, time.Now())
+func (reader *Reader) handleDVP7BackfillError(ctx context.Context, conn *pgx.Conn, state *dvBackfillState, job dvBackfillJob, probeErr error, timedOut bool) (bool, error) {
+	switch classifyDVP7Error(probeErr, timedOut) {
+	case dvActionStoreFault:
+		reason := storeReason(probeErr)
+		if err := reader.recordDVP7StoreFault(ctx, conn, job, reason, errors.Is(probeErr, store.ErrChanged)); err != nil {
+			return false, err
+		}
 		slog.Warn("skipping Dolby Vision Profile 7 backfill: store error",
-			"location", job.location, "reading", job.readingID, "reason", storeReason(probeErr), "error", probeErr)
+			"location", job.location, "reading", job.readingID, "copy", job.sourceID, "reason", reason, "error", probeErr)
 		return true, nil
-	}
-	if !settleNow {
+
+	case dvActionRetryForever:
+		attempts := state.recordFailure(job.readingID, time.Now())
+		slog.Warn("backing off Dolby Vision Profile 7 backfill after transient error",
+			"location", job.location, "reading", job.readingID, "attempts", attempts, "timedOut", timedOut, "error", probeErr)
+		return true, nil
+
+	case dvActionRetryBounded:
 		attempts := state.recordFailure(job.readingID, time.Now())
 		if attempts < dvBackfillMaxAttempts {
 			slog.Warn("retrying Dolby Vision Profile 7 backfill later",
@@ -326,9 +346,10 @@ func (reader *Reader) handleDVP7BackfillError(ctx context.Context, state *dvBack
 			return true, nil
 		}
 	}
-	// Deterministic file failure or exhausted retries: settle permanently to
-	// "unknown" so the file cannot loop forever on subsequent sweeps.
-	if _, err := reader.commitDVP7Layer(ctx, job, media.DolbyVisionUnknown); err != nil {
+
+	// Deterministic file failure or exhausted completed file failures: settle
+	// permanently to "unknown" so the file cannot loop forever.
+	if _, err := reader.commitDVP7LayerOn(ctx, conn, job, media.DolbyVisionUnknown); err != nil {
 		return false, err
 	}
 	state.clear(job.readingID)
@@ -337,28 +358,70 @@ func (reader *Reader) handleDVP7BackfillError(ctx context.Context, state *dvBack
 	return true, nil
 }
 
+// recordDVP7StoreFault records a per-copy store fault on media_sources using
+// faultCopy (and unchecks the copy when the store reported ErrChanged) so
+// copyWantedSQL fails over to any healthy secondary copy and backoff persists
+// across replicas and restarts.
+func (reader *Reader) recordDVP7StoreFault(ctx context.Context, conn *pgx.Conn, job dvBackfillJob, reason string, changed bool) error {
+	bounded, cancel := context.WithTimeout(ctx, recordBound)
+	defer cancel()
+	rjob := readingJob{copyJob: job.copyJob, readingID: job.readingID}
+	return pgx.BeginFunc(bounded, conn, func(tx pgx.Tx) error {
+		var held heldReading
+		err := tx.QueryRow(bounded, `SELECT COALESCE(reason, ''), attempts FROM media_sources
+			WHERE id = $1::uuid AND reading_id = $2::uuid AND object_etag = $3 AND content_identity = $4 AND changes = $5
+			FOR UPDATE`, job.sourceID, job.readingID, job.etag, job.identity, job.changes).
+			Scan(&held.copyReason, &held.copyAttempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := faultCopy(bounded, tx, rjob, held, reason); err != nil {
+			return err
+		}
+		if changed {
+			_, err = tx.Exec(bounded, `UPDATE media_sources SET checked_token = NULL, changes = changes + 1
+				WHERE id = $1::uuid AND (checked_token IS NULL OR checked_token = $2)`, job.sourceID, job.etag)
+			return err
+		}
+		return nil
+	})
+}
+
 // commitDVP7Layer writes enhancementLayer in place while preserving readings.id,
 // items.id, media_sources.id, track_list_id, and all track/history state.
 // Locks are taken in reading_commit.go order: media_sources then readings.
 func (reader *Reader) commitDVP7Layer(ctx context.Context, job dvBackfillJob, layer string) (bool, error) {
+	conn, err := reader.Pool.Acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Release()
+	return reader.commitDVP7LayerOn(ctx, conn.Conn(), job, layer)
+}
+
+func (reader *Reader) commitDVP7LayerOn(ctx context.Context, conn *pgx.Conn, job dvBackfillJob, layer string) (bool, error) {
 	if layer != media.DolbyVisionMEL && layer != media.DolbyVisionFEL && layer != media.DolbyVisionUnknown {
 		layer = media.DolbyVisionUnknown
 	}
 	bounded, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	updated := false
-	err := pgx.BeginFunc(bounded, reader.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(bounded, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(bounded, `SELECT id FROM media_sources WHERE reading_id = $1::uuid ORDER BY id FOR UPDATE`, job.readingID); err != nil {
 			return err
 		}
 		var state string
-		if err := tx.QueryRow(bounded, `SELECT state FROM readings WHERE id = $1::uuid FOR UPDATE`, job.readingID).Scan(&state); err != nil {
+		var unleased bool
+		if err := tx.QueryRow(bounded, `SELECT state, worker IS NULL FROM readings WHERE id = $1::uuid FOR UPDATE`, job.readingID).Scan(&state, &unleased); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
 			return err
 		}
-		if state != "read" {
+		if state != "read" || !unleased {
 			return nil
 		}
 		var unchanged bool
@@ -374,8 +437,9 @@ func (reader *Reader) commitDVP7Layer(ctx context.Context, job dvBackfillJob, la
 			SET tracks = jsonb_set(tracks, '{picture,dolbyVision,enhancementLayer}', to_jsonb($2::text), true)
 			WHERE id = $1::uuid
 			  AND state = 'read'
+			  AND worker IS NULL
 			  AND jsonb_typeof(tracks -> 'picture' -> 'dolbyVision') = 'object'
-			  AND tracks -> 'picture' -> 'dolbyVision' ->> 'profile' = '7'
+			  AND tracks -> 'picture' -> 'dolbyVision' -> 'profile' = '7'::jsonb
 			  AND COALESCE(tracks -> 'picture' -> 'dolbyVision' ->> 'enhancementLayer', '') = ''`,
 			job.readingID, layer)
 		if err != nil {
