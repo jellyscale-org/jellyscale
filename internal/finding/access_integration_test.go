@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -991,5 +992,110 @@ func TestApprovingNewVersionEpisodeAttachesToParentAndDeleteNeverPromotesV2(t *t
 	}
 	if ok, err := finding.PlaybackTitleAllowed(ctx, env.pool, childProf, ep, v2); err != nil || ok {
 		t.Fatalf("episode V2 survived parent show revocation: allowed=%v err=%v", ok, err)
+	}
+}
+
+func TestAShowListsTheSeasonOfASinglyApprovedEpisode(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+
+	accountID := env.addAccount("episode-account", true, nil)
+	parentProfile := env.addProfile(accountID, "Parent", false)
+	childProfile := env.addProfile(accountID, "Child", true)
+	_, parentMgmt := env.addDevice(accountID, parentProfile, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(accountID, childProfile, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: accountID, ProfileID: childProfile, DeviceID: childDev}
+
+	showID := env.addShow("Harbour Lights", 100, nil)
+	s1 := env.addSeason(showID, 1, "Season 1")
+	env.addEpisode(s1, 1, "Low Water")
+	s1e2 := env.addEpisode(s1, 2, "Slack Tide")
+	s2 := env.addSeason(showID, 2, "Season 2")
+	env.addEpisode(s2, 1, "Spring Tide")
+	s0 := env.addSeason(showID, 0, "Specials")
+	s0e1 := env.addEpisode(s0, 1, "Winter Extra")
+	env.addEpisode(s0, 2, "Summer Extra")
+
+	decide := func(titleID, decision string) {
+		t.Helper()
+		if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProfile, []string{titleID}, decision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func(want ...string) {
+		t.Helper()
+		details, err := finding.Title(ctx, env.pool, childV, showID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, season := range details.Show.Seasons {
+			for _, episode := range season.Episodes {
+				got = append(got, season.ID+"/"+episode.ID)
+			}
+			if len(season.Episodes) == 0 {
+				got = append(got, season.ID+"/")
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("show lists %v, want %v", got, want)
+		}
+	}
+
+	decide(s1e2, peoplepkg.DecisionApprove)
+	listed(s1 + "/" + s1e2)
+	decide(s0e1, peoplepkg.DecisionApprove)
+	listed(s1+"/"+s1e2, s0+"/"+s0e1)
+	// A block on the season wins over the approval of its episode.
+	decide(s1, peoplepkg.DecisionBlock)
+	listed(s0 + "/" + s0e1)
+}
+
+func TestAShowsFilterChoicesIncludeASinglyApprovedEpisode(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+
+	accountID := env.addAccount("facet-account", true, nil)
+	parentProfile := env.addProfile(accountID, "Parent", false)
+	childProfile := env.addProfile(accountID, "Child", true)
+	_, parentMgmt := env.addDevice(accountID, parentProfile, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(accountID, childProfile, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: accountID, ProfileID: childProfile, DeviceID: childDev}
+
+	now := time.Now().UTC()
+	genre := func(titleID, name string) {
+		env.exec(`INSERT INTO title_enrichment (item_id, provider, facts) VALUES ($1::uuid, 'tmdb', jsonb_build_object('genres', jsonb_build_array($2::text)))`, titleID, name)
+	}
+
+	// One approved episode beside an unapproved one and an unapproved show.
+	showID := env.addShow("Harbour Lights", 100, []string{"Mystery"})
+	season := env.addSeason(showID, 1, "Season 1")
+	episode := env.addEpisode(season, 1, "Low Water")
+	genre(episode, "Comedy")
+	env.addVersionSource(episode, "s1e1.mkv", "eng", now)
+	sibling := env.addEpisode(season, 2, "Slack Tide")
+	genre(sibling, "Thriller")
+	env.addVersionSource(sibling, "s1e2.mkv", "deu", now)
+	unapproved := env.addShow("Night Ferry", 200, []string{"Horror"})
+	other := env.addEpisode(env.addSeason(unapproved, 1, "Season 1"), 1, "Crossing")
+	env.addVersionSource(other, "other.mkv", "spa", now)
+
+	// A show of which one season alone is approved.
+	seasonShow := env.addShow("Bridge Runner", 300, []string{"Family"})
+	approvedSeason := env.addSeason(seasonShow, 1, "Season 1")
+	env.addVersionSource(env.addEpisode(approvedSeason, 1, "Opening"), "bridge.mkv", "swe", now)
+
+	for _, titleID := range []string{episode, approvedSeason} {
+		if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProfile, []string{titleID}, peoplepkg.DecisionApprove); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A version added after the approval waits for review.
+	env.addVersionSource(episode, "s1e1-dub.mkv", "fra", now.Add(time.Hour))
+
+	facets, err := finding.ListFacets(ctx, env.pool, childV, finding.Shows)
+	if err != nil || !slices.Equal(facets.Genres, []string{"Comedy", "Family", "Mystery"}) ||
+		!slices.Equal(facets.AudioLanguages, []string{"eng", "swe"}) {
+		t.Fatalf("ListFacets(Shows) = %+v, %v; want only the approved episode's and season's choices", facets, err)
 	}
 }

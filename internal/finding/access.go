@@ -117,18 +117,23 @@ func resolveAccess(ctx context.Context, q accessQuerier, viewer Viewer) (people.
 	return people.AccessState{}, people.NotSignedIn
 }
 
+// The SQL fragments below splice a caller's columns into subqueries of their
+// own. A name declared inside one would capture a caller's column of the same
+// name and quietly match nothing, so each carries the acl_ prefix, which no
+// caller uses. Callers pass qualified columns for the same reason.
+
 // isBlockedSQL reports whether itemExpr or any item merged into itemExpr has an
 // explicit block decision for profileParam.
 func isBlockedSQL(itemExpr, profileParam string) string {
 	return `EXISTS (
-		WITH RECURSIVE m AS (
+		WITH RECURSIVE acl_m AS (
 			SELECT ` + itemExpr + ` AS id
 			UNION
-			SELECT mi.id FROM items mi JOIN m ON mi.merged_into = m.id
+			SELECT acl_mi.id FROM items acl_mi JOIN acl_m ON acl_mi.merged_into = acl_m.id
 		)
-		SELECT 1 FROM m
-		JOIN profile_title_approvals pta ON pta.title_id = m.id
-		WHERE pta.profile_id = ` + profileParam + `::uuid AND pta.decision = 'block'
+		SELECT 1 FROM acl_m
+		JOIN profile_title_approvals acl_pta ON acl_pta.title_id = acl_m.id
+		WHERE acl_pta.profile_id = ` + profileParam + `::uuid AND acl_pta.decision = 'block'
 	)`
 }
 
@@ -137,18 +142,18 @@ func isBlockedSQL(itemExpr, profileParam string) string {
 // titles grants only if both were granted, and any block denies).
 func isExplicitlyApprovedSQL(itemExpr, profileParam string) string {
 	return `(EXISTS (
-		SELECT 1 FROM profile_title_approvals pta
-		WHERE pta.profile_id = ` + profileParam + `::uuid AND pta.title_id = ` + itemExpr + ` AND pta.decision = 'approve'
+		SELECT 1 FROM profile_title_approvals acl_pta
+		WHERE acl_pta.profile_id = ` + profileParam + `::uuid AND acl_pta.title_id = ` + itemExpr + ` AND acl_pta.decision = 'approve'
 	) AND NOT EXISTS (
-		WITH RECURSIVE m AS (
+		WITH RECURSIVE acl_m AS (
 			SELECT ` + itemExpr + ` AS id
 			UNION
-			SELECT mi.id FROM items mi JOIN m ON mi.merged_into = m.id
+			SELECT acl_mi.id FROM items acl_mi JOIN acl_m ON acl_mi.merged_into = acl_m.id
 		)
-		SELECT 1 FROM m
+		SELECT 1 FROM acl_m
 		WHERE NOT EXISTS (
-			SELECT 1 FROM profile_title_approvals pta
-			WHERE pta.profile_id = ` + profileParam + `::uuid AND pta.title_id = m.id AND pta.decision = 'approve'
+			SELECT 1 FROM profile_title_approvals acl_pta
+			WHERE acl_pta.profile_id = ` + profileParam + `::uuid AND acl_pta.title_id = acl_m.id AND acl_pta.decision = 'approve'
 		)
 	))`
 }
@@ -191,18 +196,18 @@ func showVisibleSQL(showExpr, profileParam string) string {
 		AND (
 			` + isExplicitlyApprovedSQL(showExpr, profileParam) + `
 			OR EXISTS (
-				SELECT 1 FROM items s
-				WHERE s.parent_id = ` + showExpr + ` AND s.kind = 'season'
-					AND s.hidden_since IS NULL AND s.merged_into IS NULL
-					AND NOT ` + isBlockedSQL("s.id", profileParam) + `
+				SELECT 1 FROM items acl_s
+				WHERE acl_s.parent_id = ` + showExpr + ` AND acl_s.kind = 'season'
+					AND acl_s.hidden_since IS NULL AND acl_s.merged_into IS NULL
+					AND NOT ` + isBlockedSQL("acl_s.id", profileParam) + `
 					AND (
-						` + isExplicitlyApprovedSQL("s.id", profileParam) + `
+						` + isExplicitlyApprovedSQL("acl_s.id", profileParam) + `
 						OR EXISTS (
-							SELECT 1 FROM items e
-							WHERE e.parent_id = s.id AND e.kind = 'episode'
-								AND e.hidden_since IS NULL AND e.merged_into IS NULL
-								AND NOT ` + isBlockedSQL("e.id", profileParam) + `
-								AND ` + isExplicitlyApprovedSQL("e.id", profileParam) + `
+							SELECT 1 FROM items acl_e
+							WHERE acl_e.parent_id = acl_s.id AND acl_e.kind = 'episode'
+								AND acl_e.hidden_since IS NULL AND acl_e.merged_into IS NULL
+								AND NOT ` + isBlockedSQL("acl_e.id", profileParam) + `
+								AND ` + isExplicitlyApprovedSQL("acl_e.id", profileParam) + `
 						)
 					)
 			)
@@ -218,11 +223,11 @@ func seasonVisibleSQL(seasonExpr, seasonNumExpr, showExpr, profileParam string) 
 			` + isExplicitlyApprovedSQL(seasonExpr, profileParam) + `
 			OR (` + seasonNumExpr + ` > 0 AND ` + isExplicitlyApprovedSQL(showExpr, profileParam) + `)
 			OR EXISTS (
-				SELECT 1 FROM items e
-				WHERE e.parent_id = ` + seasonExpr + ` AND e.kind = 'episode'
-					AND e.hidden_since IS NULL AND e.merged_into IS NULL
-					AND NOT ` + isBlockedSQL("e.id", profileParam) + `
-					AND ` + isExplicitlyApprovedSQL("e.id", profileParam) + `
+				SELECT 1 FROM items acl_e
+				WHERE acl_e.parent_id = ` + seasonExpr + ` AND acl_e.kind = 'episode'
+					AND acl_e.hidden_since IS NULL AND acl_e.merged_into IS NULL
+					AND NOT ` + isBlockedSQL("acl_e.id", profileParam) + `
+					AND ` + isExplicitlyApprovedSQL("acl_e.id", profileParam) + `
 			)
 		))`
 }
@@ -396,18 +401,18 @@ func allowedReadingIDs(ctx context.Context, q accessQuerier, profileID string, f
 // canonical film (itemExpr) is allowed for a limited profile (profileParam).
 func filmAllowedCopySQL(copyAlias, itemExpr, profileParam string) string {
 	return `EXISTS (
-		WITH RECURSIVE m AS (
+		WITH RECURSIVE acl_m AS (
 			SELECT ` + itemExpr + ` AS id
 			UNION
-			SELECT mi.id FROM items mi JOIN m ON mi.merged_into = m.id
+			SELECT acl_mi.id FROM items acl_mi JOIN acl_m ON acl_mi.merged_into = acl_m.id
 		)
-		SELECT 1 FROM m
+		SELECT 1 FROM acl_m
 		WHERE EXISTS (
-			SELECT 1 FROM profile_approved_sources pas
-			WHERE pas.profile_id = ` + profileParam + `::uuid AND pas.approval_title_id = m.id AND pas.source_id = ` + copyAlias + `.id
+			SELECT 1 FROM profile_approved_sources acl_pas
+			WHERE acl_pas.profile_id = ` + profileParam + `::uuid AND acl_pas.approval_title_id = acl_m.id AND acl_pas.source_id = ` + copyAlias + `.id
 		) OR EXISTS (
-			SELECT 1 FROM profile_approved_versions pav
-			WHERE pav.profile_id = ` + profileParam + `::uuid AND pav.approval_title_id = m.id AND pav.reading_id = ` + copyAlias + `.reading_id
+			SELECT 1 FROM profile_approved_versions acl_pav
+			WHERE acl_pav.profile_id = ` + profileParam + `::uuid AND acl_pav.approval_title_id = acl_m.id AND acl_pav.reading_id = ` + copyAlias + `.reading_id
 		)
 	)`
 }
@@ -417,42 +422,42 @@ func filmAllowedCopySQL(copyAlias, itemExpr, profileParam string) string {
 // allowed for a limited profile (profileParam), matching allowedReadingIDs.
 func episodeAllowedCopySQL(copyAlias, epExpr, seasonExpr, seasonNumExpr, showExpr, profileParam string) string {
 	return `EXISTS (
-		WITH RECURSIVE ep_grants AS (
+		WITH RECURSIVE acl_ep_grants AS (
 			SELECT ` + epExpr + ` AS id WHERE ` + isExplicitlyApprovedSQL(epExpr, profileParam) + `
 			UNION
 			SELECT ` + seasonExpr + ` AS id WHERE NOT ` + isExplicitlyApprovedSQL(epExpr, profileParam) + ` AND ` + isExplicitlyApprovedSQL(seasonExpr, profileParam) + `
 			UNION
 			SELECT ` + showExpr + ` AS id WHERE NOT ` + isExplicitlyApprovedSQL(epExpr, profileParam) + ` AND ` + seasonNumExpr + ` > 0 AND ` + isExplicitlyApprovedSQL(showExpr, profileParam) + `
-		), all_grants AS (
-			SELECT id FROM ep_grants
+		), acl_all_grants AS (
+			SELECT id FROM acl_ep_grants
 			UNION
-			SELECT mi.id FROM items mi JOIN all_grants ag ON mi.merged_into = ag.id
-		), ep_copies AS (
-			SELECT c.id, c.reading_id, c.added_at,
+			SELECT acl_mi.id FROM items acl_mi JOIN acl_all_grants acl_ag ON acl_mi.merged_into = acl_ag.id
+		), acl_ep_copies AS (
+			SELECT acl_c.id, acl_c.reading_id, acl_c.added_at,
 				(EXISTS (
-					SELECT 1 FROM profile_approved_sources pas
-					JOIN all_grants ag ON ag.id = pas.approval_title_id
-					WHERE pas.profile_id = ` + profileParam + `::uuid AND pas.source_id = c.id
+					SELECT 1 FROM profile_approved_sources acl_pas
+					JOIN acl_all_grants acl_ag ON acl_ag.id = acl_pas.approval_title_id
+					WHERE acl_pas.profile_id = ` + profileParam + `::uuid AND acl_pas.source_id = acl_c.id
 				) OR EXISTS (
-					SELECT 1 FROM profile_approved_versions pav
-					JOIN all_grants ag ON ag.id = pav.approval_title_id
-					WHERE pav.profile_id = ` + profileParam + `::uuid AND pav.reading_id = c.reading_id
+					SELECT 1 FROM profile_approved_versions acl_pav
+					JOIN acl_all_grants acl_ag ON acl_ag.id = acl_pav.approval_title_id
+					WHERE acl_pav.profile_id = ` + profileParam + `::uuid AND acl_pav.reading_id = acl_c.reading_id
 				)) AS matched
-			FROM checked_sources c
-			WHERE c.item_id = ` + epExpr + ` AND c.state IN ('present', 'held') AND c.reading_id IS NOT NULL
+			FROM checked_sources acl_c
+			WHERE acl_c.item_id = ` + epExpr + ` AND acl_c.state IN ('present', 'held') AND acl_c.reading_id IS NOT NULL
 		)
 		SELECT 1 WHERE (
 			EXISTS (
-				SELECT 1 FROM ep_copies ec
-				WHERE ec.matched AND ec.reading_id = ` + copyAlias + `.reading_id
+				SELECT 1 FROM acl_ep_copies acl_ec
+				WHERE acl_ec.matched AND acl_ec.reading_id = ` + copyAlias + `.reading_id
 			)
 			OR (
 				NOT ` + isExplicitlyApprovedSQL(epExpr, profileParam) + `
-				AND NOT EXISTS (SELECT 1 FROM ep_copies ec WHERE ec.matched)
-				AND COALESCE((SELECT min(ms.added_at) FROM media_sources ms WHERE ms.item_id = ` + epExpr + `) >
-					(SELECT max(pta.decided_at) FROM profile_title_approvals pta JOIN all_grants ag ON ag.id = pta.title_id
-						WHERE pta.profile_id = ` + profileParam + `::uuid AND pta.decision = 'approve'), false)
-				AND ` + copyAlias + `.reading_id = (SELECT ec.reading_id FROM ep_copies ec ORDER BY ec.added_at, ec.id LIMIT 1)
+				AND NOT EXISTS (SELECT 1 FROM acl_ep_copies acl_ec WHERE acl_ec.matched)
+				AND COALESCE((SELECT min(acl_ms.added_at) FROM media_sources acl_ms WHERE acl_ms.item_id = ` + epExpr + `) >
+					(SELECT max(acl_pta.decided_at) FROM profile_title_approvals acl_pta JOIN acl_all_grants acl_ag ON acl_ag.id = acl_pta.title_id
+						WHERE acl_pta.profile_id = ` + profileParam + `::uuid AND acl_pta.decision = 'approve'), false)
+				AND ` + copyAlias + `.reading_id = (SELECT acl_ec.reading_id FROM acl_ep_copies acl_ec ORDER BY acl_ec.added_at, acl_ec.id LIMIT 1)
 			)
 		)
 	)`

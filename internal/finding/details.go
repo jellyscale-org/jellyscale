@@ -250,7 +250,7 @@ func showDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 	args := []any{found.id}
 	if access.Limited {
 		args = append(args, access.ProfileID)
-		seasonQuery += ` AND ` + seasonVisibleSQL("id", "COALESCE(season, 0)", "$1::uuid", "$2")
+		seasonQuery += ` AND ` + seasonVisibleSQL("items.id", "COALESCE(items.season, 0)", "$1::uuid", "$2")
 	}
 	seasonQuery += ` ORDER BY season = 0, season, id`
 	rows, err := pool.Query(ctx, seasonQuery, args...)
