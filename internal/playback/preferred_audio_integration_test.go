@@ -173,12 +173,22 @@ func TestPlayCopiesThePictureToSendThePreferredSound(t *testing.T) {
 func TestPlayKeepsItsAnswerWhenNoWorkerCanSendThePreferredSound(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Lingua Tide (2004).mp4":                         spoken(t, ".mp4", "navy", 180, 4, "eng", "fra"),
+		"Dialect Tide (2004).mkv":                        spoken(t, ".mkv", "teal", 180, 4, "por", "pt-BR"),
 		"Multi Tide (2004)/Multi Tide (2004) - 720p.mp4": spoken(t, ".mp4", "green", 720, 2, "eng"),
 		"Multi Tide (2004)/Multi Tide (2004) - 480p.mp4": spoken(t, ".mp4", "blue", 480, 2, "eng", "fra"),
 	}, withOptions(rigOptions{workerCores: 0.01}))
 	title := deploy.filmID("Lingua Tide")
 	wantHeard(t, "busy", deploy.hears(wish(title, "fra", nil)), "file", "")
 	wantHeard(t, "busy under a data limit", deploy.hears(wish(title, "fra", map[string]any{"maxBitrate": 20_000_000})), "file", "")
+
+	// The default shares the base language, so it meets the wish the copy couldn't.
+	dialect := deploy.filmID("Dialect Tide")
+	version := deploy.onlyVersion(dialect).ID
+	deploy.sound(dialect, version, "por-BR")
+	mkv := with(mp4Browser(), "file", map[string]any{"containers": []string{"mp4", "mkv"}, "choosesAudio": false,
+		"subtitlesByContainer": map[string][]string{}})
+	wantHeard(t, "busy, the default in the base language",
+		deploy.hears(wish(dialect, "por-BR", map[string]any{"device": mkv})), "file", deploy.sound(dialect, version, "por"))
 
 	multi := deploy.filmID("Multi Tide")
 	larger, smaller := deploy.versionOfHeight(multi, 720), deploy.versionOfHeight(multi, 480)
