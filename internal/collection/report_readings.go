@@ -197,7 +197,8 @@ func printIDNotices(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 }
 
 func printNFOProblems(ctx context.Context, tx pgx.Tx, out io.Writer) error {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT n.location, n.key, n.problem
+	rows, err := tx.Query(ctx, `SELECT DISTINCT n.location, n.key, n.problem,
+			n.tmdb_id <> '' OR n.imdb_id <> '' OR n.conflicting
 		FROM title_nfos n JOIN items i ON i.id = n.item_id
 		WHERE n.problem <> '' AND i.hidden_since IS NULL AND i.merged_into IS NULL
 		ORDER BY n.location, n.key`)
@@ -205,8 +206,13 @@ func printNFOProblems(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 		return err
 	}
 	var location, key, problem string
-	_, err = pgx.ForEachRow(rows, []any{&location, &key, &problem}, func() error {
-		_, err := fmt.Fprintf(out, "NFO %s in location %s is not used: %s.\n", key, location, problem)
+	var kept bool
+	_, err = pgx.ForEachRow(rows, []any{&location, &key, &problem, &kept}, func() error {
+		line := "NFO %s in location %s is not used: %s.\n"
+		if kept {
+			line = "NFO %s in location %s is broken: %s. The identifiers it gave before still count.\n"
+		}
+		_, err := fmt.Fprintf(out, line, key, location, problem)
 		return err
 	})
 	return err

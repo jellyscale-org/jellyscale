@@ -33,9 +33,32 @@ type nfoChange struct {
 	removed bool
 }
 
+// titlesWithin are the films and episodes with a listed file anywhere under each
+// folder. A disc folder is under itself.
+func (known *catalogue) titlesWithin() map[place]map[string]bool {
+	within := map[place]map[string]bool{}
+	for _, candidate := range known.rows {
+		if !known.isListed(candidate) {
+			continue
+		}
+		folder := candidate.Key
+		if isVideo(folder) {
+			folder = folderOf(folder)
+		}
+		for ; folder != ""; folder = folderOf(folder) {
+			at := place{candidate.Location, folder}
+			if within[at] == nil {
+				within[at] = map[string]bool{}
+			}
+			within[at][candidate.Title] = true
+		}
+	}
+	return within
+}
+
 // besideNFOs are the NFOs that may describe one listed file of a film, the one
 // that counts first.
-func (arranged shelf) besideNFOs(file *row, film string) []string {
+func besideNFOs(within map[place]map[string]bool, file *row, film string) []string {
 	folder := folderOf(file.Key)
 	disc := !isVideo(file.Key) // A disc folder's key is the folder.
 	stem := path.Base(file.Key)
@@ -43,13 +66,17 @@ func (arranged shelf) besideNFOs(file *row, film string) []string {
 		stem = strings.TrimSuffix(stem, path.Ext(stem))
 	}
 	names := []string{path.Join(folder, stem+".nfo")}
-	// movie.nfo only says which film a folder holds when it holds one.
-	holders := arranged.holders[place{file.Location, folder}]
-	if folder != "" && len(holders) == 1 && holders[film] {
-		names = append(names, path.Join(folder, "movie.nfo"))
-	}
+	// movie.nfo only says which film a folder holds when it holds one. A disc
+	// folder's own counts before the one of the folder above.
+	folders := []string{folder}
 	if disc {
-		names = append(names, path.Join(file.Key, "movie.nfo"))
+		folders = []string{file.Key, folder}
+	}
+	for _, folder := range folders {
+		held := within[place{file.Location, folder}]
+		if len(held) == 1 && held[film] {
+			names = append(names, path.Join(folder, "movie.nfo"))
+		}
 	}
 	return names
 }
@@ -57,7 +84,7 @@ func (arranged shelf) besideNFOs(file *row, film string) []string {
 // nfoPlaces are the NFOs that may describe a title, grouped by the file or show
 // folder they are kept with. listed is false when the scan listed none of the
 // title's files, and so can't say.
-func (known *catalogue) nfoPlaces(owner *title, arranged shelf) (groups [][]place, listed bool) {
+func (known *catalogue) nfoPlaces(owner *title, within map[place]map[string]bool) (groups [][]place, listed bool) {
 	files := known.rowsOf[owner.ID]
 	if owner.Kind == kindShow {
 		files = nil
@@ -73,7 +100,7 @@ func (known *catalogue) nfoPlaces(owner *title, arranged shelf) (groups [][]plac
 		listed = true
 		var names []string
 		if owner.Kind == kindFilm {
-			names = arranged.besideNFOs(file, owner.ID)
+			names = besideNFOs(within, file, owner.ID)
 		} else if folder, found := showFolder(file, owner); found {
 			names = []string{path.Join(folder, "tvshow.nfo")}
 		}
@@ -97,7 +124,7 @@ func readNFOAt(ctx context.Context, files store.Store, object store.Object, root
 		return nfoFile{}, "it is larger than 1 MiB", nil
 	}
 	if object.Size == 0 {
-		return nfoFile{}, "", nil
+		return nfoFile{}, "it is empty", nil
 	}
 	data, err := files.ReadRange(ctx, object.Key, 0, object.Size, object.ETag)
 	if err != nil {
@@ -121,7 +148,7 @@ func (known *catalogue) readNFOs(ctx context.Context, pool *pgxpool.Pool, locati
 	for _, location := range locations {
 		files[location.Name] = location.Files
 	}
-	arranged := known.shelf()
+	within := known.titlesWithin()
 	owners := known.live(kindFilm, kindShow)
 	changes := make([][]nfoChange, len(owners))
 	lines := make([]string, len(owners))
@@ -131,7 +158,7 @@ func (known *catalogue) readNFOs(ctx context.Context, pool *pgxpool.Pool, locati
 		if owner.Hidden {
 			continue
 		}
-		groups, listed := known.nfoPlaces(owner, arranged)
+		groups, listed := known.nfoPlaces(owner, within)
 		if !listed {
 			continue
 		}
@@ -151,6 +178,7 @@ func (known *catalogue) readNFOs(ctx context.Context, pool *pgxpool.Pool, locati
 					}
 					row, seen := read[place{at.location, object.Key}]
 					if !seen || row.token != object.ETag {
+						last := row.nfoFile
 						row = nfoRow{location: at.location, key: object.Key, token: object.ETag}
 						var err error
 						row.nfoFile, row.problem, err = readNFOAt(ctx, files[at.location], object, root)
@@ -159,6 +187,10 @@ func (known *catalogue) readNFOs(ctx context.Context, pool *pgxpool.Pool, locati
 							lines[index] = "NFO " + object.Key + " in location " + at.location +
 								" could not be read: " + faultWords(err) + ". It is tried again at the next scan."
 							return
+						}
+						// A broken file may be one being rewritten: what it last gave stays.
+						if row.problem != "" {
+							row.nfoFile = last
 						}
 					}
 					rows = append(rows, row)

@@ -276,6 +276,49 @@ func TestAnUnusableNFOKeepsDetailsElseSearchesByNameAndSaysWhy(t *testing.T) {
 	}
 }
 
+func TestABrokenNFOKeepsWhatItLastGave(t *testing.T) {
+	rig := newNFORig(t)
+	// No name search can settle this title.
+	const film, nfo = "Grey Harbour (2001).mkv", "Grey Harbour (2001).nfo"
+	rig.video(film)
+	rig.write(nfo, tmdbNFO("22"))
+	rig.look()
+	id := rig.itemForFile(film)
+	rig.wantRecord(id, 22, record22)
+
+	// Another program rewriting it in place: emptied, then half written.
+	for body, problem := range map[string]string{
+		"": "it is empty",
+		string(tmdbNFO("33")[:len(tmdbNFO("33"))/2]): "it is not well-formed XML",
+	} {
+		rig.write(nfo, []byte(body))
+		rig.look()
+		rig.wantRecord(id, 22, record22)
+		rig.wantReport("NFO " + nfo + " in location films is broken: " + problem + ". The identifiers it gave before still count.")
+	}
+
+	rig.write(nfo, tmdbNFO("33"))
+	rig.look()
+	rig.wantRecord(id, 33, record33)
+	if report := rig.report(); strings.Contains(report, "is broken") {
+		t.Errorf("a repaired NFO is still reported:\n%s", report)
+	}
+
+	// A whole file that gives no identifier takes it away.
+	rig.write(nfo, movieNFO(""))
+	rig.look()
+	rig.wantRecord(id, 0, "")
+}
+
+func TestAFailedClashCheckKeepsTheNamesRecord(t *testing.T) {
+	rig := newNFORig(t)
+	const film = "Slate Point (2001) {tmdb-22}.mkv"
+	rig.video(film)
+	rig.write("Slate Point (2001) {tmdb-22}.nfo", movieNFO(`<imdbid>tt0000500</imdbid>`))
+	rig.look()
+	rig.wantRecord(rig.itemForFile(film), 22, record22)
+}
+
 func TestCopiesWhoseNFOsDisagreeUseNeither(t *testing.T) {
 	rig := newNFORig(t)
 	const small, large = "Glass Quay (2001)/Glass Quay (2001) - 1080p.mkv", "Glass Quay (2001)/Glass Quay (2001) - 2160p.mkv"
@@ -334,6 +377,20 @@ func TestMovieNFOCountsOnlyForAFilmAloneInItsFolder(t *testing.T) {
 	rig.look()
 	rig.wantRecord(amber, 33, record33)
 	rig.wantRecord(cobalt, 0, "")
+
+	// Films in folders below count too, for a loose file and a loose disc.
+	rig.video("Rack/Ember Field (2001).mkv")
+	rig.video("Rack/Flint Reach (2001)/Flint Reach (2001).mkv")
+	rig.write("Rack/movie.nfo", tmdbNFO("22"))
+	rig.video("Crate/BDMV/STREAM/00000.m2ts")
+	rig.video("Crate/Gull Point (2001)/Gull Point (2001).mkv")
+	rig.write("Crate/movie.nfo", tmdbNFO("22"))
+	rig.look()
+	rig.wantRecord(rig.itemForFile("Rack/Ember Field (2001).mkv"), 0, "")
+	var discs int
+	if err := rig.pool.QueryRow(context.Background(), `SELECT count(*) FROM title_nfos WHERE key = 'Crate/movie.nfo'`).Scan(&discs); err != nil || discs != 0 {
+		t.Errorf("a disc with films in folders below took movie.nfo (%d, %v)", discs, err)
+	}
 }
 
 func TestAnAdministratorsPickBeatsTheNFOAndResettingUsesIt(t *testing.T) {
@@ -452,8 +509,10 @@ func TestShowNFOInAFlatShowFolder(t *testing.T) {
 
 func TestADiscFolderTakesTheMovieNFOInsideIt(t *testing.T) {
 	rig := newNFORig(t)
-	rig.video("Grey Harbour (2001)/BDMV/STREAM/00000.m2ts")
-	rig.write("Grey Harbour (2001)/movie.nfo", tmdbNFO("22"))
+	rig.video("Films/Grey Harbour (2001)/BDMV/STREAM/00000.m2ts")
+	rig.write("Films/Grey Harbour (2001)/movie.nfo", tmdbNFO("22"))
+	// Its own counts before the one of the folder above, which holds only it.
+	rig.write("Films/movie.nfo", tmdbNFO("33"))
 	rig.look()
 	var id string
 	if err := rig.pool.QueryRow(context.Background(), `SELECT id::text FROM items WHERE kind = 'film'`).Scan(&id); err != nil {

@@ -3,6 +3,7 @@ package collection
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -51,11 +52,15 @@ func (client *tmdbClient) lookFor(ctx context.Context, isShow bool, name string,
 		if err != nil || comparable || nfo.tmdb == "" && nfo.imdb == "" || result.ProviderID == nil {
 			return result, "", err
 		}
-		other, err := client.resolveByIDs(ctx, nfo.tmdb, nfo.imdb, byID, isShow)
-		if err == nil && other.ProviderID != nil && *other.ProviderID != *result.ProviderID {
+		// The comparison is only for the report: its failure keeps the name's record.
+		other, failed := client.resolveByIDs(ctx, nfo.tmdb, nfo.imdb, byID, isShow)
+		if failed != nil {
+			slog.Warn("an NFO's identifier could not be compared with the one in the name",
+				"tmdb", nfo.tmdb, "imdb", nfo.imdb, "error", failed)
+		} else if other.ProviderID != nil && *other.ProviderID != *result.ProviderID {
 			reason = nfoClash
 		}
-		return result, reason, err
+		return result, reason, nil
 	}
 	if !nfo.conflict {
 		result, err = client.resolveByIDs(ctx, nfo.tmdb, nfo.imdb, byID, isShow)
