@@ -41,6 +41,19 @@ func (service *Service) LanguagePreferences(ctx context.Context, viewer Viewer) 
 	return preferences, err
 }
 
+// ProfileLanguagePreferences reads the stored language preferences for profileID.
+func ProfileLanguagePreferences(ctx context.Context, q rowQuerier, profileID string) (LanguagePreferences, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	preferences, err := readPreferences(ctx, q,
+		`SELECT audio_mode, preferred_audio_language, subtitle_mode, preferred_subtitle_language
+		FROM profiles WHERE id = $1::uuid AND hidden_at IS NULL`, profileID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return LanguagePreferences{}, NotSignedIn
+	}
+	return preferences, err
+}
+
 // SetLanguagePreferences keeps the whole set for only the profile the device
 // acts as, found under the account's lock, and answers what was kept.
 func (service *Service) SetLanguagePreferences(ctx context.Context, viewer Viewer, preferences LanguagePreferences) (LanguagePreferences, error) {

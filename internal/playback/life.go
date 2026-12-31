@@ -122,6 +122,9 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 			slog.Warn("refreshing an unfetched playback's reservation failed", "playback", playbackID, "error", err)
 		}
 	}
+	if out.nextEpisode != nil {
+		service.enqueueNextEpisode(*out.nextEpisode)
+	}
 	return ReportNotice{EndsSoon: out.endsSoon, DeliveryRevision: out.deliveryRevision}, nil
 }
 
@@ -152,6 +155,7 @@ type reportOutcome struct {
 	hold             *madeSample
 	sample           madeSample     // What the report judged of a re-encode, for the operator's figures.
 	forgiven         *time.Duration // The budget an incident had spent, when this report forgave it.
+	nextEpisode      *nextEpisodeRequest
 }
 
 // report is one of Report's short transactions. The device lock comes before
@@ -397,6 +401,10 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			if _, err := service.stopUnselectedAudioTx(ctx, tx, playbackID, plan, activeAudioTrack, activeHLSRend); err != nil {
 				return out, err
 			}
+		}
+		if audioChanged {
+			nextReq := nextEpisodeRequestFromPlan(move.ProfileID, move.TitleID, versionID, plan, activeAudioTrack)
+			out.nextEpisode = &nextReq
 		}
 		if nearing {
 			out.endsSoon = ConversionStopped

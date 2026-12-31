@@ -396,6 +396,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	}
 	countCappedPlay(request, chosen)
 	service.logConversion(ctx, started.ID, request.TitleID, chosen, started.StartMs, delivery)
+	if !request.dry {
+		service.enqueueNextEpisode(nextEpisodeRequestOf(who, request, chosen))
+	}
 	return started, nil
 }
 
