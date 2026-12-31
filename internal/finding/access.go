@@ -865,17 +865,17 @@ func ListApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *peopl
 			page.Next = encodeReviewCursor(reviewCursor{Order: last.DecidedAt.UnixMicro(), ID: last.TitleID})
 			fetched = fetched[:limit]
 		}
-		var lacking []string
+		var owners []string
 		for _, f := range fetched {
 			owner := f.entry.TitleID
 			if f.entry.ShowID != "" {
 				owner = f.entry.ShowID
 			}
-			if (f.entry.Kind == "film" || f.entry.Kind == "show" || f.entry.ShowID != "") && (f.poster.Key == "" || f.entry.Wide.Key == "") {
-				lacking = append(lacking, owner)
+			if f.entry.Kind == "film" || f.entry.Kind == "show" || f.entry.ShowID != "" {
+				owners = append(owners, owner)
 			}
 		}
-		sets, err := providerPictures(ctx, tx, lacking)
+		sets, err := providerPictures(ctx, tx, owners)
 		if err != nil {
 			return err
 		}
@@ -1140,17 +1140,17 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 			page.Next = encodeReviewCursor(reviewCursor{Order: last.order, Reason: last.entry.Reason, ID: last.entry.TitleID})
 			fetched = fetched[:limit]
 		}
-		var lacking []string
+		var owners []string
 		for _, f := range fetched {
 			owner := f.entry.TitleID
 			if f.entry.ShowID != "" {
 				owner = f.entry.ShowID
 			}
-			if (f.entry.Kind == "film" || f.entry.Kind == "show" || f.entry.ShowID != "") && (f.poster.Key == "" || f.entry.Wide.Key == "") {
-				lacking = append(lacking, owner)
+			if f.entry.Kind == "film" || f.entry.Kind == "show" || f.entry.ShowID != "" {
+				owners = append(owners, owner)
 			}
 		}
-		sets, err := providerPictures(ctx, tx, lacking)
+		sets, err := providerPictures(ctx, tx, owners)
 		if err != nil {
 			return err
 		}

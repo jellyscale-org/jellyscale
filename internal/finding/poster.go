@@ -48,30 +48,33 @@ func Still(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.
 	return collection.PictureFile{Location: *location, Key: *key, Version: *version, Immutable: true}, nil
 }
 
-// artwork reads one picture's place, key and version, the provider's where the
-// title has none of its own; columns is never a client's.
+// artwork reads one picture's place, key and version. Hand-picked matches
+// always use the provider's picture (or none when absent); automatic matches
+// prefer a picture kept beside the films. columns is never a client's.
 func artwork(ctx context.Context, pool *pgxpool.Pool, titleID, kind, columns string) (collection.PictureFile, error) {
 	if !idShape.MatchString(titleID) {
 		return collection.PictureFile{}, ErrNoPicture
 	}
 	var id string
 	var location, key, version *string
+	var chosenByHand bool
 	err := pool.QueryRow(ctx, `WITH RECURSIVE joined AS (
 			SELECT id, merged_into FROM items WHERE id = $1::uuid
 			UNION
 			SELECT i.id, i.merged_into FROM items i JOIN joined j ON i.id = j.merged_into
 		)
-		SELECT t.id::text, `+columns+`
+		SELECT t.id::text, `+columns+`, COALESCE(e.chosen_by_hand, false)
 		FROM joined j JOIN items t ON t.id = j.id
+		LEFT JOIN title_enrichment e ON e.item_id = t.id
 		WHERE j.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`,
-		titleID).Scan(&id, &location, &key, &version)
+		titleID).Scan(&id, &location, &key, &version, &chosenByHand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return collection.PictureFile{}, ErrNoPicture
 	}
 	if err != nil {
 		return collection.PictureFile{}, err
 	}
-	if location == nil || key == nil || version == nil {
+	if chosenByHand || location == nil || key == nil || version == nil {
 		return providerPicture(ctx, pool, id, kind)
 	}
 	return collection.PictureFile{Location: *location, Key: *key, Version: *version}, nil

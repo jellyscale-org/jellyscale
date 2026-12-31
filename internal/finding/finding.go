@@ -292,13 +292,12 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 	return page, nil
 }
 
-// addProviderPictures gives the titles of a page that lack a picture the provider's.
+// addProviderPictures applies provider pictures for a page: filling missing
+// kinds on automatic matches and overriding local pictures on hand-picked ones.
 func addProviderPictures(ctx context.Context, pool *pgxpool.Pool, page []row) error {
-	var ids []string
-	for _, each := range page {
-		if each.poster.Key == "" || each.entry.Wide.Key == "" {
-			ids = append(ids, each.entry.ID)
-		}
+	ids := make([]string, len(page))
+	for i, each := range page {
+		ids[i] = each.entry.ID
 	}
 	sets, err := providerPictures(ctx, pool, ids)
 	if err != nil {

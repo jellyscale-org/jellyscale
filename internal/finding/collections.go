@@ -736,13 +736,11 @@ func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string
 	if err != nil {
 		return nil, err
 	}
-	var lacking []string
-	for _, each := range fetched {
-		if each.poster.Key == "" || each.entry.Wide.Key == "" {
-			lacking = append(lacking, each.entry.ID)
-		}
+	ids := make([]string, len(fetched))
+	for i, each := range fetched {
+		ids[i] = each.entry.ID
 	}
-	sets, err := providerPictures(ctx, db, lacking)
+	sets, err := providerPictures(ctx, db, ids)
 	if err != nil {
 		return nil, err
 	}
