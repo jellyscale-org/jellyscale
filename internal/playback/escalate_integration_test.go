@@ -107,6 +107,67 @@ func streamURL(playing converted, stream, segment string) string {
 	return strings.TrimSuffix(playing.Link, "/main.m3u8") + "/" + stream + "/" + strings.TrimPrefix(segment, "p/")
 }
 
+// An explicit audio pick is held by one version only, so a playback that picked
+// one is never moved to another version's sound of the same language: when its
+// version can't go on, it ends. Without a pick it moves.
+func TestAPickedSoundKeepsAMoveOnItsVersion(t *testing.T) {
+	english := func(size string) []byte {
+		return made(t, ".mkv", "-f", "lavfi", "-i", "color=c=navy:size="+size+":rate=24:duration=6",
+			"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48",
+			"-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac", "-metadata:s:a:0", "language=eng")
+	}
+	const played = "Twin Tide (2004)/Twin Tide (2004) - 180p.mkv"
+	for name, picked := range map[string]bool{"picked": true, "not picked": false} {
+		t.Run(name, func(t *testing.T) {
+			deploy := started(t, map[string][]byte{
+				played: english("320x180"),
+				"Twin Tide (2004)/Twin Tide (2004) - 120p.mkv": english("214x120"),
+			})
+			titleID := deploy.filmID("Twin Tide")
+			larger, smaller := deploy.versionOfHeight(titleID, 180), deploy.versionOfHeight(titleID, 120)
+			request := map[string]any{"titleId": titleID, "device": mp4Browser()}
+			if picked {
+				for _, each := range deploy.versions(titleID) {
+					for _, track := range each.Tracks {
+						if each.ID == larger && track.Kind == "audio" {
+							request["audioTrackId"] = track.ID
+						}
+					}
+				}
+				if request["audioTrackId"] == nil {
+					t.Fatal("the larger version has no audio track")
+				}
+			}
+			playing := deploy.playedConverted(request)
+			if playing.VersionID != larger {
+				t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+			}
+			if err := os.Rename(filepath.Join(deploy.films, played), filepath.Join(t.TempDir(), "away.mkv")); err != nil {
+				t.Fatal(err)
+			}
+
+			if picked {
+				// Its own version may still be tried another way before the playback ends.
+				got := deploy.segmentAfterMoves(playing, "init.mp4")
+				wantRefused(t, "the picked version's segment", got, http.StatusGone, "playback-ended", "play-again")
+				wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+				if on := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND version_id = $2::uuid`, playing.ID, larger); on != 1 {
+					t.Error("the playback left the version that holds the pick")
+				}
+				return
+			}
+			got := deploy.segment(playing, "p/init.mp4")
+			wantRefused(t, "the first version's segment", got, http.StatusConflict, "stream-moved", "reload-playlist")
+			if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
+				t.Fatalf("a segment of the other version: %d %s", got.status, got.body)
+			}
+			if delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID); delivery.VersionID != smaller {
+				t.Errorf("moved to version %s, want %s", delivery.VersionID, smaller)
+			}
+		})
+	}
+}
+
 // An app may send a device.hls field this server does not know, such as one
 // from a later release or one the server has since dropped; Play ignores it.
 func TestPlayIgnoresAnUnknownFieldInDeviceHLS(t *testing.T) {

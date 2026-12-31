@@ -402,17 +402,14 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 			}
 		}
 		taggedMatch := currentLangs.audioKnown && currentLangs.audio != ""
-		singleUntagged := currentLangs.audioSingleTrack && esc.AudioTrackID == nil
-		if esc.VersionID == "" && (taggedMatch || singleUntagged) {
+		// An explicit audio pick is held by one version only, so its move never leaves that version.
+		if esc.VersionID == "" && esc.AudioTrackID == nil && (taggedMatch || currentLangs.audioSingleTrack) {
 			otherVersions := slices.DeleteFunc(slices.Clone(versions), func(v collection.Version) bool {
 				return strings.EqualFold(v.ID, currentLangs.audioVersionID)
 			})
 			if len(otherVersions) > 0 {
 				otherReq := req
 				otherReq.Versions = otherVersions
-				if taggedMatch {
-					otherReq.AudioTrackID = nil
-				}
 				otherReq.PreferredAudioLanguage = currentLangs.audio
 				otherBase, err := service.candidates(ctx, who, otherReq, copies, checking)
 				if err != nil {
