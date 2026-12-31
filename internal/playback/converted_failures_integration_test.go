@@ -12,7 +12,7 @@ import (
 )
 
 // A copy whose job fails for a reason that is not its film's (here the film
-// was moved away while it played) ends its playback; Play then says the
+// was moved away while it played) ends a playback that picked it; Play then says the
 // server can't convert now, and once the film is back and the failure memory
 // has expired, tries again. The film is never refused as one the device
 // can't play.
@@ -21,7 +21,7 @@ func TestACopyThatFailsForAReasonNotItsFilmsIsTriedAgain(t *testing.T) {
 	deploy := started(t, map[string][]byte{key: surround(t, ".mkv", "maroon", 6)})
 	titleID := deploy.filmID("Loud Tide")
 	versionID := deploy.onlyVersion(titleID).ID
-	request := map[string]any{"titleId": titleID, "device": mp4Browser()}
+	request := deploy.pickedCopy(titleID)
 	playing := deploy.playedConverted(request)
 	film := filepath.Join(deploy.films, key)
 	away := filepath.Join(t.TempDir(), "away.mkv")

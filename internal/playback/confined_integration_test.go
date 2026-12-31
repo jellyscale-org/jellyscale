@@ -59,10 +59,11 @@ func TestMakingAStreamReachesNoAddressAFilmNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantRefused(t, "a segment of the manifest", deploy.segment(playing, "p/init.mp4"), http.StatusGone, "playback-ended", "play-again")
+	// A failed job moves the playback to another stream, which is the film's second try.
+	got := deploy.segment(playing, "p/init.mp4")
+	wantRefused(t, "a segment of the manifest", got, http.StatusConflict, "stream-moved", "reload-playlist")
+	wantRefused(t, "a segment of the stream it moved to", deploy.segment(playing, "p1/init.mp4"), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
-	// The film is tried once more before it is refused.
-	wantRefused(t, "a segment of the manifest, played again", deploy.segment(deploy.playedConverted(request), "p/init.mp4"), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "Play after two attempts", deploy.play(deploy.credential, request), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 	if got := reached.Load(); got != 0 {
 		t.Errorf("the address the file names was reached %d times", got)

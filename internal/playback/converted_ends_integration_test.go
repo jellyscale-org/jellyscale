@@ -14,14 +14,17 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// A copy whose job fails for the film's own reason ends its playback, which its
-// report says, and the next Play tries once more. When that fails too, Play
+// A copy whose job fails for the film's own reason ends a playback that picked
+// it, which its report says, and the next Play tries once more. When that fails too, Play
 // refuses the film as one the device can't play, until an hour has passed since
 // or the file changes.
 func TestACopyThatFailsTwiceForItsFilmIsRefusedUntilAnHourPassesOrTheFileChanges(t *testing.T) {
 	loud := surround(t, ".mkv", "maroon", 6)
 	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": loud})
-	request := map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()}
+	titleID := deploy.filmID("Loud Tide")
+	request := deploy.pickedCopy(titleID)
+	// What Play says of the film when nothing is picked.
+	unpicked := map[string]any{"titleId": titleID, "device": mp4Browser()}
 	// The reading says the picture runs 5 s past where the file's does, so the
 	// copy's last segment ends early: a failure of the film.
 	deploy.sql(`UPDATE readings SET video_end = video_end + 50000000`)
@@ -35,7 +38,7 @@ func TestACopyThatFailsTwiceForItsFilmIsRefusedUntilAnHourPassesOrTheFileChanges
 	}
 	failsForItsFilm("the first attempt")
 	failsForItsFilm("the second attempt")
-	wantRefused(t, "Play after two attempts", deploy.play(deploy.credential, request), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	wantRefused(t, "Play after two attempts", deploy.play(deploy.credential, unpicked), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 	if logs := deploy.logs(); !strings.Contains(logs, `"fault":"the film`) || strings.Contains(logs, "this worker, not the film") {
 		t.Errorf("the worker's log does not say the film, and not the worker, was at fault")
 	}
@@ -44,21 +47,20 @@ func TestACopyThatFailsTwiceForItsFilmIsRefusedUntilAnHourPassesOrTheFileChanges
 	deploy.sql(`UPDATE copy_failures SET failed_at = failed_at - interval '1 hour'`)
 	failsForItsFilm("the first attempt an hour on")
 	failsForItsFilm("the second attempt an hour on")
-	wantRefused(t, "Play after two more attempts", deploy.play(deploy.credential, request), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	wantRefused(t, "Play after two more attempts", deploy.play(deploy.credential, unpicked), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 
 	deploy.put("Loud Tide (2004).mkv", surround(t, ".mkv", "maroon", 7))
 	deploy.rescan()
-	deploy.playedConverted(request)
+	deploy.playedConverted(unpicked)
 }
 
 // What is made for a playback is what its stored playback says: a name or a
 // number the plan doesn't hold is not offered, an ended playback's link sends
-// nothing, a plan of an older output asks for that output and ends when no
+// nothing, a picked rendition's plan of an older output asks for that output and ends when no
 // machine makes it, and an index rewritten under a playback ends it.
 func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)})
-	titleID := deploy.filmID("Loud Tide")
-	request := map[string]any{"titleId": titleID, "device": mp4Browser()}
+	request := deploy.pickedCopy(deploy.filmID("Loud Tide"))
 	playing := deploy.playedConverted(request)
 	names := deploy.segmentNames(playing)
 	for _, name := range []string{"q/index.m3u8", "q/0.mp4", "p/99.mp4", "p/-1.mp4", "p/one.mp4", "p/0.ts"} {
@@ -81,9 +83,9 @@ func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 	}
 	servertest.WaitUntil(t, "older output version mismatch recorded", func() bool {
 		return deploy.count(`SELECT count(*) FROM playback_failures WHERE kind = 'ended' AND reason = 'conversion-stopped' AND cause = $1`,
-			"no worker runs the job's output version") == 1
+			"the explicitly chosen rendition could not be sustained and automatic downgrades are locked") == 1
 	})
-	if logs := deploy.logs(); !strings.Contains(logs, `"job_output_version":1`) || !strings.Contains(logs, `"cause":"no worker runs the job's output version"`) {
+	if logs := deploy.logs(); !strings.Contains(logs, `"job_output_version":1`) || !strings.Contains(logs, `"cause":"the explicitly chosen rendition could not be sustained and automatic downgrades are locked"`) {
 		t.Errorf("logs did not identify the older output version mismatch:\n%s", logs)
 	}
 
