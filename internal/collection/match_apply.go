@@ -580,10 +580,10 @@ func applyTitleDisplay(ctx context.Context, tx pgx.Tx, titleID, name string, yea
 	return err
 }
 
-func syncProviderPicturesInTx(ctx context.Context, tx pgx.Tx, titleID, madeLocation string, art fetchedArtwork, now time.Time) error {
+func syncProviderPicturesInTx(ctx context.Context, tx pgx.Tx, titleID, madeLocation string, art fetchedArtwork, recordChanged bool, now time.Time) error {
 	applyOne := func(kind, path string, pic *stillBytes, transient bool) error {
-		if transient {
-			// Leave any existing picture intact until the worker retries the transient failure.
+		if transient && !recordChanged {
+			// Keep the same record's existing picture until the worker retries the transient failure.
 			return nil
 		}
 		if pic == nil {
@@ -884,7 +884,8 @@ func (service *MatchService) ApplyMatch(ctx context.Context, titleID, provider, 
 		return TitleMatch{}, err
 	}
 
-	if err := syncProviderPicturesInTx(uploadCtx, tx, resolved.id, service.MadeLocation, art, now); err != nil {
+	recordChanged := current.providerID == nil || *current.providerID != chosenID
+	if err := syncProviderPicturesInTx(uploadCtx, tx, resolved.id, service.MadeLocation, art, recordChanged, now); err != nil {
 		return TitleMatch{}, err
 	}
 	if isShow {
@@ -1144,7 +1145,8 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 		return TitleMatch{}, err
 	}
 
-	if err := syncProviderPicturesInTx(uploadCtx, tx, resolved.id, service.MadeLocation, art, now); err != nil {
+	recordChanged := current.providerID == nil || providerID == nil || *current.providerID != *providerID
+	if err := syncProviderPicturesInTx(uploadCtx, tx, resolved.id, service.MadeLocation, art, recordChanged, now); err != nil {
 		return TitleMatch{}, err
 	}
 	if isShow {

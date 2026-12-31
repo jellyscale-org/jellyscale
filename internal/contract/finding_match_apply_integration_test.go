@@ -934,6 +934,10 @@ func TestApplyMatchNoYearClearsYearAndTransientImageSchedulesRetry(t *testing.T)
 	if err := made.Put(ctx, oldKey, bytes.NewReader(oldPoster)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO title_enrichment (item_id, provider, provider_id, chosen_provider_id, chosen_by_hand, match_revision)
+		VALUES ($1::uuid, 'tmdb', 300, 300, true, 1)`, filmID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := env.pool.Exec(ctx, `INSERT INTO title_provider_pictures (item_id, kind, provider_path, location, key, sha256, width, height, fetched_at)
 		VALUES ($1::uuid, 'poster', '/old.png', 'made', $2, 'oldsha', 20, 30, now())`, filmID, oldKey); err != nil {
 		t.Fatal(err)

@@ -201,13 +201,11 @@ func continuingTitles(ctx context.Context, pool *pgxpool.Pool, ids []string) (ma
 	if err != nil {
 		return nil, err
 	}
-	var lacking []string
+	owners := make([]string, 0, len(titles))
 	for _, each := range titles {
-		if each.poster.Key == "" || each.wide.Key == "" {
-			lacking = append(lacking, each.owner())
-		}
+		owners = append(owners, each.owner())
 	}
-	sets, err := providerPictures(ctx, pool, lacking)
+	sets, err := providerPictures(ctx, pool, owners)
 	if err != nil {
 		return nil, err
 	}

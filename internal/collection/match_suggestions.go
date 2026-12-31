@@ -413,7 +413,10 @@ func (service *MatchService) CurrentMatch(ctx context.Context, titleID string) (
 	if hasRow && providerID != nil && *providerID > 0 {
 		current := &CurrentMatch{ProviderID: strconv.FormatInt(*providerID, 10), Facts: currentFacts}
 		poster := title.poster
-		if poster.Key == "" {
+		if chosenByHand {
+			poster = PictureFile{}
+		}
+		if chosenByHand || poster.Key == "" {
 			var location, key, version string
 			picErr := service.Pool.QueryRow(ctx, `SELECT location, key, sha256
 				FROM title_provider_pictures

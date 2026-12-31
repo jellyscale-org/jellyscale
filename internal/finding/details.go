@@ -157,7 +157,7 @@ func Title(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, id string) (D
 	if !allowed {
 		return Details{}, ErrNotFound
 	}
-	if (found.kind == "film" || found.kind == "show") && (found.poster.Key == "" || found.wide.Key == "") {
+	if found.kind == "film" || found.kind == "show" {
 		sets, err := providerPictures(ctx, pool, []string{found.id})
 		if err != nil {
 			return Details{}, err
