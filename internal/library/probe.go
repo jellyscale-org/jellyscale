@@ -271,6 +271,12 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 		probe.StartTicks = media.Ptr(int64(math.Round(start * ticksPerSecond)))
 	}
 	videoNumber := 0
+	videoStreamIndex := -1
+	type audioTarget struct {
+		trackPos    int
+		streamIndex int
+	}
+	var audioTargets []audioTarget
 	for _, stream := range parsed.Streams {
 		videoOrdinal := videoNumber
 		if stream.CodecType == "video" {
@@ -361,17 +367,6 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			if frameRate(stream.RFrameRate) > 0 {
 				picture.RFrameRate = stream.RFrameRate
 			}
-			if ticks, err := firstVideoStartTicks(ctx, input, videoOrdinal, reading); err != nil {
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return Probe{}, ffprobeOutput{}, err
-				}
-				var limit *Limit
-				if errors.As(err, &limit) {
-					return Probe{}, ffprobeOutput{}, err
-				}
-			} else {
-				picture.StartTicks = ticks
-			}
 			// Square is what a reading without a ratio means, so only a picture
 			// whose pixels are not square says so.
 			if ratio := aspectRatio(stream.SampleAspect); ratio > 0 && ratio != 1 {
@@ -380,6 +375,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			probe.Picture = &picture
 			probe.PictureNumber = videoOrdinal
 			probe.PictureTrackID = trackID
+			videoStreamIndex = stream.Index
 			probe.Width, probe.Height = stream.Width, stream.Height
 
 		case "audio", "subtitle":
@@ -411,17 +407,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				if rate, err := strconv.Atoi(stream.SampleRate); err == nil {
 					track.SampleRate = rate
 				}
-				if ticks, err := firstAudioPacketStartTicks(ctx, input, stream.Index, reading); err != nil {
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-						return Probe{}, ffprobeOutput{}, err
-					}
-					var limit *Limit
-					if errors.As(err, &limit) {
-						return Probe{}, ffprobeOutput{}, err
-					}
-				} else {
-					track.StartTicks = ticks
-				}
+				audioTargets = append(audioTargets, audioTarget{trackPos: len(probe.Tracks), streamIndex: stream.Index})
 			case "subtitle":
 				track.Text = slices.Contains(textSubtitleCodecs, stream.CodecName)
 				track.Image = slices.Contains(drawableImageSubtitleCodecs, stream.CodecName)
@@ -433,7 +419,144 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			probe.Tracks = append(probe.Tracks, track)
 		}
 	}
+	if len(audioTargets) == 0 {
+		if probe.Picture != nil {
+			ticks, err := firstVideoStartTicks(ctx, input, probe.PictureNumber, reading)
+			if isFatalTimingErr(err) {
+				return Probe{}, ffprobeOutput{}, err
+			}
+			if err == nil {
+				probe.Picture.StartTicks = ticks
+			}
+		}
+	} else {
+		audioIndexes := make([]int, len(audioTargets))
+		for i, target := range audioTargets {
+			audioIndexes[i] = target.streamIndex
+		}
+		videoTicks, audioTicks, err := firstStreamStartTicks(ctx, input, videoStreamIndex, probe.PictureNumber, audioIndexes, reading)
+		if err != nil {
+			return Probe{}, ffprobeOutput{}, err
+		}
+		if probe.Picture != nil {
+			probe.Picture.StartTicks = videoTicks
+		}
+		for _, target := range audioTargets {
+			probe.Tracks[target.trackPos].StartTicks = audioTicks[target.streamIndex]
+		}
+	}
 	return probe, parsed, nil
+}
+
+// batchTimingPackets bounds the single ffprobe read used to capture the first
+// video keyframe and first audio packet timestamps together. Any stream not
+// seen within this window falls back to its targeted probe.
+const batchTimingPackets = 128
+
+func isFatalTimingErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var limit *Limit
+	return errors.As(err, &limit)
+}
+
+// firstStreamStartTicks probes the first video keyframe and first packet PTS
+// of every listed audio stream in a single ffprobe invocation, falling back to
+// targeted per-stream probes only for streams not settled within the initial
+// bounded packet window (or when the first video keyframe has a negative PTS).
+func firstStreamStartTicks(ctx context.Context, input string, videoStreamIndex, videoNumber int, audioIndexes []int, reading *readingInput) (*int64, map[int]*int64, error) {
+	audioTicks := make(map[int]*int64, len(audioIndexes))
+	wantAudio := make(map[int]bool, len(audioIndexes))
+	for _, idx := range audioIndexes {
+		wantAudio[idx] = true
+	}
+	args := []string{"-v", "error", "-ignore_chapters", "1",
+		"-read_intervals", fmt.Sprintf("%%+#%d", batchTimingPackets),
+		"-show_entries", "packet=stream_index,pts_time,flags",
+		"-of", "json", "--", input}
+	res, err := runProbe(ctx, args, reading)
+	if isFatalTimingErr(err) {
+		return nil, nil, err
+	}
+	var videoTicks *int64
+	videoSettled := videoStreamIndex < 0
+	videoNeedsZero := false
+	seenAudio := make(map[int]bool, len(audioIndexes))
+	if err == nil {
+		var parsed struct {
+			Packets []struct {
+				StreamIndex *int   `json:"stream_index"`
+				PTS         string `json:"pts_time"`
+				Flags       string `json:"flags"`
+			} `json:"packets"`
+		}
+		if json.Unmarshal(res.Stdout, &parsed) == nil {
+			for _, packet := range parsed.Packets {
+				if packet.StreamIndex == nil {
+					continue
+				}
+				idx := *packet.StreamIndex
+				if idx == videoStreamIndex && !videoSettled && !videoNeedsZero && strings.HasPrefix(packet.Flags, "K") {
+					pts, parseErr := strconv.ParseFloat(packet.PTS, 64)
+					if parseErr == nil && !math.IsNaN(pts) && !math.IsInf(pts, 0) {
+						if pts < 0 {
+							videoNeedsZero = true
+						} else {
+							pts = min(pts, maxDuration)
+							videoTicks = media.Ptr(int64(math.Round(pts * ticksPerSecond)))
+							videoSettled = true
+						}
+					}
+				}
+				if wantAudio[idx] && !seenAudio[idx] {
+					seenAudio[idx] = true
+					pts, parseErr := strconv.ParseFloat(packet.PTS, 64)
+					if parseErr == nil && !math.IsNaN(pts) && !math.IsInf(pts, 0) {
+						pts = max(min(pts, maxDuration), -maxDuration)
+						audioTicks[idx] = media.Ptr(int64(math.Round(pts * ticksPerSecond)))
+					}
+				}
+			}
+		}
+	} else {
+		// Batch probe failed non-fatally: leave video and audio timing unset,
+		// matching how individual probe failures are handled.
+		return nil, audioTicks, nil
+	}
+	if videoNeedsZero {
+		ticks, err := firstVideoFrameAtZero(ctx, input, videoNumber, reading)
+		if isFatalTimingErr(err) {
+			return nil, nil, err
+		}
+		if err == nil {
+			videoTicks = ticks
+		}
+	} else if !videoSettled {
+		ticks, err := firstVideoStartTicks(ctx, input, videoNumber, reading)
+		if isFatalTimingErr(err) {
+			return nil, nil, err
+		}
+		if err == nil {
+			videoTicks = ticks
+		}
+	}
+	for _, idx := range audioIndexes {
+		if seenAudio[idx] {
+			continue
+		}
+		ticks, err := firstAudioPacketStartTicks(ctx, input, idx, reading)
+		if isFatalTimingErr(err) {
+			return nil, nil, err
+		}
+		if err == nil {
+			audioTicks[idx] = ticks
+		}
+	}
+	return videoTicks, audioTicks, nil
 }
 
 // firstAudioPacketStartTicks probes the first packet PTS (in 100 ns ticks) of
