@@ -120,6 +120,20 @@ In `explain`:
 - `versions` holds at most eight of the title's versions, the one sent first (`moreVersions` counts the rest). `rejected` lists the ways ranked above what a version sends and why each was passed over, such as `sound-not-played`, `keyframe-index-withdrawn`, `data-cap-over-cap`, `machines-too-slow` or `failed-before`. `below` is why a version ranks under the one sent. A version that can't play has `refused` and, where the reason alone doesn't say, `cause`, the identifier the log and metrics carry.
 - `evidence` says how much was known of a version's file: its peak bitrate `exact`, a `bound` or `unmeasured`, its keyframe index `usable`, `withdrawn` or `none`, and `estimated` where the re-encode's length is.
 
+## Auditing library playback readiness
+
+To check an inspected library for compatibility, fidelity, or idle-cluster capacity problems before viewers press Play, run:
+
+```sh
+jellyscale playback readiness --config FILE [--profile LIST] [--device FILE]... [--location NAME] [--scope all|library|cluster] [--severity error|warn|info] [--category CODE] [--format text|json|--json] [--limit N] [--fail-on none|error|warn]
+```
+
+It reads Postgres only, runs inside a single read-only repeatable-read snapshot in keyset-paginated batches, reads no viewer/profile/account tables, performs no media-store I/O, and queues no background work.
+
+- `--profile` defaults to `web-sdr,tv-4k-hdr,home-theater-earc`; pass `--device FILE` (repeatable) to include custom device capability JSON objects (pass `--profile ""` to evaluate only custom devices).
+- Output separates **transient cluster and background state** (busy workers, live jobs, joining workers, unconfirmed rehearsals, pending backfills, and latest scan notes pointing to `jellyscale scan report`), **intrinsic file/container/track issues** (such as unreadable files, unsupported discs, remembered conversion faults, Dolby Vision Profile 5/7 FEL, missing/withdrawn keyframe indexes, lossless audio forced to convert over HLS, cueless bitmap subtitles, MP4 empty edits, and unusable side files), and the **profile compatibility matrix and structural cluster limits** evaluated against an idle cluster with qualified GPU encode and ready prepared renditions accounted for.
+- Exit codes: `0` when the report succeeds (or no findings meet `--fail-on`), `1` on config, flag, or database error, and `2` when matching intrinsic or structural findings meet `--fail-on error|warn` (transient load never triggers exit code `2`).
+
 ## Where viewers were
 
 The position an app reports is kept in Postgres as the person's place, one for each person and title, so a database backup holds it. Whether they have played the title is kept beside it, in the same backup. Both are kept apart from the record of the playback that reported them. The backup and restore procedure is in [backup-restore-and-removal.md](backup-restore-and-removal.md): the database backup holds places and played marks, while made bytes and the seal key are kept outside it.
