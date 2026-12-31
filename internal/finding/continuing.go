@@ -30,12 +30,25 @@ type ContinuingPage struct {
 }
 
 // ContinueWatching is one page of what the viewer can carry on with, newest
-// first.
+// first, filtered by access before paging.
 func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, from string, limit int) (ContinuingPage, error) {
 	if limit < 1 || limit > MaxLimit {
 		return ContinuingPage{}, ErrInvalid
 	}
-	found, err := place.ContinueWatching(ctx, pool, viewer.ProfileID, from, limit)
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
+	if !access.AccountApproved {
+		return ContinuingPage{Entries: []Continuing{}}, nil
+	}
+	var allow func([]string) (map[string]bool, error)
+	if access.Limited {
+		allow = func(titleIDs []string) (map[string]bool, error) {
+			return filterAllowedTitleIDs(ctx, pool, access, titleIDs)
+		}
+	}
+	found, err := place.ContinueWatchingFiltered(ctx, pool, access.ProfileID, from, limit, allow)
 	if errors.Is(err, place.ErrNotThisList) {
 		return ContinuingPage{}, ErrInvalid
 	}
@@ -58,7 +71,7 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 	if err != nil {
 		return ContinuingPage{}, err
 	}
-	states, err := place.States(ctx, pool, viewer.ProfileID, ids)
+	states, err := place.States(ctx, pool, access.ProfileID, ids)
 	if err != nil {
 		return ContinuingPage{}, err
 	}
@@ -79,14 +92,36 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 // RemoveFromContinueWatching takes a film, show, or special off the viewer's
 // Continue watching without erasing their saved place.
 func RemoveFromContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string) error {
-	return place.Hide(ctx, pool, viewer.ProfileID, titleID)
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return err
+	}
+	allowed, err := isCanonicalTitleAllowed(ctx, pool, access, titleID, true)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrNotFound
+	}
+	return place.Hide(ctx, pool, access.ProfileID, titleID)
 }
 
 // SetTitleWatched marks a film, episode (regular or special), season (its
 // listed episodes), or show (its listed regular episodes, never specials) as
 // watched or unwatched for the viewer.
 func SetTitleWatched(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string, watched bool) error {
-	err := place.Mark(ctx, pool, viewer.ProfileID, titleID, watched)
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return err
+	}
+	allowed, err := isCanonicalTitleAllowed(ctx, pool, access, titleID, false)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrNotFound
+	}
+	err = place.Mark(ctx, pool, access.ProfileID, titleID, watched)
 	if errors.Is(err, place.ErrNotFound) {
 		return ErrNotFound
 	}

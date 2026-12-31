@@ -176,7 +176,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	if body.MaxBitrate != nil {
 		maxBitrate = *body.MaxBitrate
 	}
-	details, err := finding.Title(request.Context(), server.deps.DB, finding.Viewer{}, body.TitleID)
+	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), body.TitleID)
 	if err != nil {
 		server.refuseFinding(writer, "startPlayback", err)
 		return
@@ -339,6 +339,10 @@ func (server *Server) readBody(writer http.ResponseWriter, request *http.Request
 }
 
 func (server *Server) refusePlayback(writer http.ResponseWriter, operation string, err error) {
+	if errors.Is(err, finding.ErrNotFound) {
+		server.refuse(writer, "title-not-found", "")
+		return
+	}
 	var refused playback.Refusal
 	if errors.As(err, &refused) {
 		if refused == playback.MachinesBusy {

@@ -549,6 +549,141 @@
           "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
         }
       }
+    },
+    "/api/{version}/profiles/{profileId}/approvals": {
+      "get": {
+        "operationId": "listProfileApprovals",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Lists explicit per-profile title, show, season, and episode approval or block decisions for a profile of the signed-in account. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"},
+          {"name": "decision", "in": "query", "required": false, "description": "Optional filter: approve or block.", "schema": {"type": "string", "enum": ["approve", "block"]}, "example": "approve"},
+          {"name": "from", "in": "query", "required": false, "description": "Opaque cursor from a previous page's next.", "schema": {"type": "string", "maxLength": 1024}},
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60}, "example": 60}
+        ],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "limited-profile", "pin-required", "management-required", "not-allowed", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "Explicit approval and block decisions for the profile.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProfileApprovalList"}, "example": {"approvals": [{"titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "kind": "film", "name": "The Quiet Coast", "label": null, "year": 1961, "poster": null, "widePicture": null, "decision": "approve", "decidedAt": "2026-12-30T18:00:00Z"}], "next": null}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin, limited-profile, pin-required, management-required or not-allowed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}, "limited-profile": {"value": {"service": "jellyscale", "reason": "limited-profile", "action": "switch-profile"}}, "pin-required": {"value": {"service": "jellyscale", "reason": "pin-required", "action": "enter-pin"}}, "management-required": {"value": {"service": "jellyscale", "reason": "management-required", "action": "sign-in-again"}}, "not-allowed": {"value": {"service": "jellyscale", "reason": "not-allowed", "action": "reload"}}}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      },
+      "post": {
+        "operationId": "setProfileApprovals",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Approves or blocks one or more listed films, shows, seasons, or episodes for a profile of the signed-in account in one atomic transaction. Approving a show covers future regular seasons and episodes (specials stay separate); approving a film, episode, season, or show snapshots currently checked sources and versions so an in-place replacement keeps approval while a new version added alongside stays hidden and unplayable for limited profiles until reviewed. An explicit block always wins over any approval and immediately ends disallowed active playbacks for a limited profile with access-changed. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/SetProfileApprovalsRequest"},
+              "example": {"titleIds": ["5eb97db7-0e14-4f7e-a883-38f7173f875f"], "decision": "approve"}
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "title-not-found", "not-signed-in", "wrong-origin", "limited-profile", "pin-required", "management-required", "not-allowed", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "Approvals or blocks applied.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SetProfileApprovalsResult"}, "example": {"updated": 1, "decision": "approve"}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin, limited-profile, pin-required, management-required or not-allowed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}, "limited-profile": {"value": {"service": "jellyscale", "reason": "limited-profile", "action": "switch-profile"}}, "pin-required": {"value": {"service": "jellyscale", "reason": "pin-required", "action": "enter-pin"}}, "management-required": {"value": {"service": "jellyscale", "reason": "management-required", "action": "sign-in-again"}}, "not-allowed": {"value": {"service": "jellyscale", "reason": "not-allowed", "action": "reload"}}}}}},
+          "404": {"description": "title-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "408": {"description": "request-timed-out", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "request-timed-out", "action": "retry"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
+    "/api/{version}/profiles/{profileId}/approvals/unreviewed": {
+      "get": {
+        "operationId": "listUnreviewedTitles",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "The not-yet-reviewed view for a profile of the signed-in account: unreviewed films and shows, merged titles needing re-review, specials seasons under approved shows, and approved films or episodes with unreviewed new versions. Newest added first. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"},
+          {"name": "kind", "in": "query", "required": false, "description": "Optional filter: film, show, season or episode.", "schema": {"type": "string", "enum": ["film", "show", "season", "episode"]}, "example": "film"},
+          {"name": "from", "in": "query", "required": false, "description": "Opaque cursor from a previous page's next.", "schema": {"type": "string", "maxLength": 1024}},
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60}, "example": 60}
+        ],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "limited-profile", "pin-required", "management-required", "not-allowed", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "Titles, specials seasons, and new versions awaiting review.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UnreviewedTitleList"}, "example": {"entries": [{"titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "kind": "film", "name": "The Quiet Coast", "label": null, "year": 1961, "poster": null, "widePicture": null, "reason": "new-title"}], "next": null}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin, limited-profile, pin-required, management-required or not-allowed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}, "limited-profile": {"value": {"service": "jellyscale", "reason": "limited-profile", "action": "switch-profile"}}, "pin-required": {"value": {"service": "jellyscale", "reason": "pin-required", "action": "enter-pin"}}, "management-required": {"value": {"service": "jellyscale", "reason": "management-required", "action": "sign-in-again"}}, "not-allowed": {"value": {"service": "jellyscale", "reason": "not-allowed", "action": "reload"}}}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
+    "/api/{version}/profiles/{profileId}/approvals/revoke": {
+      "post": {
+        "operationId": "revokeProfileApprovals",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Removes explicit approval or block decisions for one or more titles (and their merge-group aliases) for a profile of the signed-in account in one atomic transaction. For a limited profile, any live playback that is no longer allowed is immediately ended with access-changed. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RevokeProfileApprovalsRequest"},
+              "example": {"titleIds": ["5eb97db7-0e14-4f7e-a883-38f7173f875f"]}
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "limited-profile", "pin-required", "management-required", "not-allowed", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "Decisions removed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevokeProfileApprovalsResult"}, "example": {"removed": 1}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin, limited-profile, pin-required, management-required or not-allowed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}, "limited-profile": {"value": {"service": "jellyscale", "reason": "limited-profile", "action": "switch-profile"}}, "pin-required": {"value": {"service": "jellyscale", "reason": "pin-required", "action": "enter-pin"}}, "management-required": {"value": {"service": "jellyscale", "reason": "management-required", "action": "sign-in-again"}}, "not-allowed": {"value": {"service": "jellyscale", "reason": "not-allowed", "action": "reload"}}}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "408": {"description": "request-timed-out", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "request-timed-out", "action": "retry"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
+    "/api/{version}/profiles/{profileId}/approvals/{titleId}": {
+      "delete": {
+        "operationId": "removeProfileApproval",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Removes any explicit approval or block decision for one title (and its merge-group aliases) for a profile of the signed-in account. Idempotent. For a limited profile, any live playback that is no longer allowed is immediately ended with access-changed. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"},
+          {"name": "titleId", "in": "path", "required": true, "description": "Opaque title UUID.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
+        ],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "limited-profile", "pin-required", "management-required", "not-allowed", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "204": {"description": "Removed (or absent)."},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin, limited-profile, pin-required, management-required or not-allowed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"wrong-origin": {"value": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}, "limited-profile": {"value": {"service": "jellyscale", "reason": "limited-profile", "action": "switch-profile"}}, "pin-required": {"value": {"service": "jellyscale", "reason": "pin-required", "action": "enter-pin"}}, "management-required": {"value": {"service": "jellyscale", "reason": "management-required", "action": "sign-in-again"}}, "not-allowed": {"value": {"service": "jellyscale", "reason": "not-allowed", "action": "reload"}}}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
     }
   },
   "components": {
@@ -760,6 +895,90 @@
         "required": ["titleIds"],
         "properties": {
           "titleIds": {"type": "array", "items": {"type": "string"}, "description": "Every currently listed canonical title id in the collection, each exactly once, in the desired order."}
+        }
+      },
+      "ProfileApprovalEntry": {
+        "type": "object",
+        "required": ["titleId", "kind", "name", "label", "year", "poster", "widePicture", "decision", "decidedAt"],
+        "properties": {
+          "titleId": {"type": "string"},
+          "kind": {"type": "string", "enum": ["film", "show", "season", "episode"]},
+          "name": {"type": "string"},
+          "label": {"type": ["string", "null"]},
+          "year": {"type": ["integer", "null"]},
+          "poster": {"type": ["string", "null"]},
+          "widePicture": {"oneOf": [{"$ref": "#/components/schemas/WidePicture"}, {"type": "null"}]},
+          "decision": {"type": "string", "enum": ["approve", "block"]},
+          "decidedAt": {"type": "string", "format": "date-time"},
+          "showId": {"type": "string"},
+          "showName": {"type": "string"},
+          "seasonNumber": {"type": "integer"},
+          "specials": {"type": "boolean"}
+        }
+      },
+      "ProfileApprovalList": {
+        "type": "object",
+        "required": ["approvals", "next"],
+        "properties": {
+          "approvals": {"type": "array", "items": {"$ref": "#/components/schemas/ProfileApprovalEntry"}},
+          "next": {"type": ["string", "null"]}
+        }
+      },
+      "UnreviewedTitleEntry": {
+        "type": "object",
+        "required": ["titleId", "kind", "name", "label", "year", "poster", "widePicture", "reason"],
+        "properties": {
+          "titleId": {"type": "string"},
+          "kind": {"type": "string", "enum": ["film", "show", "season", "episode"]},
+          "name": {"type": "string"},
+          "label": {"type": ["string", "null"]},
+          "year": {"type": ["integer", "null"]},
+          "poster": {"type": ["string", "null"]},
+          "widePicture": {"oneOf": [{"$ref": "#/components/schemas/WidePicture"}, {"type": "null"}]},
+          "reason": {"type": "string", "enum": ["new-title", "new-version", "merged-title", "specials"]},
+          "unreviewedVersionCount": {"type": "integer", "minimum": 1},
+          "showId": {"type": "string"},
+          "showName": {"type": "string"},
+          "seasonNumber": {"type": "integer"},
+          "specials": {"type": "boolean"}
+        }
+      },
+      "UnreviewedTitleList": {
+        "type": "object",
+        "required": ["entries", "next"],
+        "properties": {
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/UnreviewedTitleEntry"}},
+          "next": {"type": ["string", "null"]}
+        }
+      },
+      "SetProfileApprovalsRequest": {
+        "type": "object",
+        "required": ["titleIds", "decision"],
+        "properties": {
+          "titleIds": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}},
+          "decision": {"type": "string", "enum": ["approve", "block"]}
+        }
+      },
+      "SetProfileApprovalsResult": {
+        "type": "object",
+        "required": ["updated", "decision"],
+        "properties": {
+          "updated": {"type": "integer", "minimum": 1},
+          "decision": {"type": "string", "enum": ["approve", "block"]}
+        }
+      },
+      "RevokeProfileApprovalsRequest": {
+        "type": "object",
+        "required": ["titleIds"],
+        "properties": {
+          "titleIds": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}}
+        }
+      },
+      "RevokeProfileApprovalsResult": {
+        "type": "object",
+        "required": ["removed"],
+        "properties": {
+          "removed": {"type": "integer", "minimum": 0}
         }
       },
       "EpisodeDetails": {"type": "object", "required": ["kind", "id", "number", "lastNumber", "name", "seasonNumber", "seasonSpecials", "seasonName", "showName", "ready", "watched", "showId", "seasonId", "positionMs", "lengthMs", "versions"], "properties": {"kind": {"type": "string", "const": "episode"}, "id": {"type": "string"}, "number": {"type": ["integer", "null"]}, "lastNumber": {"type": ["integer", "null"], "description": "Set for a file of several episodes."}, "name": {"type": ["string", "null"], "description": "null when the file gives none; the app words it from number."}, "seasonNumber": {"type": "integer"}, "seasonSpecials": {"type": "boolean"}, "seasonName": {"type": ["string", "null"], "description": "The collection's own name for the season, else null."}, "showName": {"type": "string"}, "ready": {"type": "boolean", "description": "A version of it is ready."}, "watched": {"type": "boolean", "description": "Whether the active profile has watched this episode (finished by playing or marked watched, and not subsequently marked unwatched)."}, "showId": {"type": "string"}, "seasonId": {"type": "string"}, "positionMs": {"type": "integer", "minimum": 0, "description": "The active profile's kept stopped-at position in milliseconds from the episode's first moment, clamped to the start version's length when known; 0 when none, cleared by a mark, or finished. Present whether or not the episode is in Continue watching."}, "lengthMs": {"type": ["integer", "null"], "description": "The length of the version Play with no startMs would start, on the same clock as positionMs; null when unknown."}, "versions": {"type": "array", "items": {"$ref": "#/components/schemas/Version"}}, "description": {"type": "string", "description": "A synopsis from TMDB's cached enrichment, omitted when absent or when the title has no enrichment. Local facts are never replaced."}, "genres": {"type": "array", "items": {"type": "string"}, "description": "Genre names as TMDB lists them, omitted when absent."}, "director": {"type": "string", "description": "The director as TMDB names them, joined with a comma when more than one, omitted when absent."}, "cast": {"type": "array", "items": {"type": "string"}, "description": "Up to ten cast names as TMDB lists them, omitted when absent."}, "rating": {"type": "number", "minimum": 0, "maximum": 10, "description": "TMDB's rating from 0 to 10, omitted when absent."}, "studio": {"type": "string", "description": "The first production company TMDB names, or a show's first network when it names no company, omitted when absent."}, "still": {"type": "string", "description": "A path on the server's own address, to be resolved against the address the app reached the server at, that loads the episode's cached still without a sign-in; it changes when the still's bytes change. Omitted when no still is cached."}}}

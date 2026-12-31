@@ -25,6 +25,7 @@ type Account struct {
 	Name       string
 	Email      string
 	State      string
+	Approved   bool
 	IsOperator bool
 	Devices    int
 	Check      string // Whether removals and operator status at the provider are confirmed.
@@ -38,7 +39,7 @@ func Accounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity)
 func accountsIn(ctx context.Context, from querier, identity config.Identity) ([]Account, error) {
 	// The newest grant the server can check is the one it checks, so it is the
 	// one that says how the check goes.
-	rows, err := from.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.groups,
+	rows, err := from.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.approved, accounts.groups,
 			(SELECT count(*) FROM devices WHERE devices.account_id = accounts.id AND `+liveDeviceSQL+`),
 			EXISTS (SELECT 1 FROM provider_grants WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2),
 			newest.found IS NOT NULL, newest.failing_since, coalesce(newest.groups_unconfirmed, false),
@@ -57,7 +58,7 @@ func accountsIn(ctx context.Context, from querier, identity config.Identity) ([]
 		var groups []string
 		var configured, checkable, groupsUnconfirmed, delayed bool
 		var failingSince, checkAt *time.Time
-		err := row.Scan(&account.ID, &account.Issuer, &account.Subject, &account.Name, &account.Email, &account.State, &groups,
+		err := row.Scan(&account.ID, &account.Issuer, &account.Subject, &account.Name, &account.Email, &account.State, &account.Approved, &groups,
 			&account.Devices, &configured, &checkable, &failingSince, &groupsUnconfirmed, &checkAt, &delayed)
 		account.IsOperator = isOperator(identity, account.Issuer, account.Subject, groups)
 		account.Check = checkWords(account.Devices, configured, checkable, failingSince, groupsUnconfirmed, checkAt, delayed)
@@ -97,6 +98,25 @@ func TurnOff(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, 
 func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
 	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
 		_, err := tx.Exec(ctx, `UPDATE accounts SET state = 'active', updated_at = now() WHERE id = $1`, id)
+		return 0, err
+	})
+}
+
+// ApproveAccount marks an account approved so its profiles may browse and play
+// according to their profile limits.
+func ApproveAccount(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
+		_, err := tx.Exec(ctx, `UPDATE accounts SET approved = true, updated_at = now() WHERE id = $1`, id)
+		return 0, err
+	})
+}
+
+// UnapproveAccount marks an account unapproved so its profiles see nothing
+// until the operator approves it again. Callers must also end active playbacks
+// belonging to the account.
+func UnapproveAccount(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
+		_, err := tx.Exec(ctx, `UPDATE accounts SET approved = false, updated_at = now() WHERE id = $1`, id)
 		return 0, err
 	})
 }

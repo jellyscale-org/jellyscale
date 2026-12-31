@@ -26,9 +26,8 @@ var ErrInvalid = errors.New("invalid list request")
 var ErrListChanged = errors.New("the list's order changed")
 
 // Viewer is who titles are read for: an account, the profile whose history
-// is theirs, and the signed-in device making the request. Every account may see
-// the whole collection, so catalog reads are not narrowed by it yet; personal
-// collection reads and writes resolve the acting profile from DeviceID.
+// is theirs, and the signed-in device making the request. Every read resolves
+// current account approval and profile limits from shared storage.
 type Viewer struct{ AccountID, ProfileID, DeviceID string }
 
 // Kind is what a list holds.
@@ -187,6 +186,18 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 	if err != nil {
 		return Page{}, err
 	}
+	if query.From != "" {
+		if _, err := decode(query.From, query.Sort, query.Order, filterHash); err != nil {
+			return Page{}, err
+		}
+	}
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return Page{}, err
+	}
+	if !access.AccountApproved {
+		return Page{Entries: []Entry{}}, nil
+	}
 	var values []any
 	var clauses []string
 	if query.From != "" {
@@ -202,15 +213,25 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 		}
 		clauses = append(clauses, fmt.Sprintf("(%s) %s (%s)", strings.Join(names, ", "), way.atOrPast, strings.Join(places, ", ")))
 	}
+	var profileParam string
+	if access.Limited {
+		values = append(values, access.ProfileID)
+		profileParam = fmt.Sprintf("$%d", len(values))
+		if kind == Films {
+			clauses = append(clauses, filmAllowedSQL("items.id", profileParam))
+		} else {
+			clauses = append(clauses, showVisibleSQL("items.id", profileParam))
+		}
+	}
 	var watchedIDs []string
-	if filters.Watched != nil && viewer.ProfileID != "" {
-		watchedIDs, err = place.WatchedTitleIDs(ctx, pool, viewer.ProfileID)
+	if filters.Watched != nil && access.ProfileID != "" {
+		watchedIDs, err = place.WatchedTitleIDs(ctx, pool, access.ProfileID)
 		if err != nil {
 			return Page{}, err
 		}
 	}
 	var empty bool
-	clauses, values, empty = appendFilterClauses(kind, filters, watchedIDs, clauses, values)
+	clauses, values, empty = appendFilterClauses(kind, filters, watchedIDs, profileParam, clauses, values)
 	if empty {
 		return Page{Entries: []Entry{}}, nil
 	}
@@ -240,12 +261,12 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 		return Page{}, err
 	}
 	var states map[string]place.State
-	if kind == Films && viewer.ProfileID != "" && len(found) > 0 {
+	if kind == Films && access.ProfileID != "" && len(found) > 0 {
 		ids := make([]string, 0, min(len(found), query.Limit))
 		for _, each := range found[:min(len(found), query.Limit)] {
 			ids = append(ids, each.entry.ID)
 		}
-		states, err = place.States(ctx, pool, viewer.ProfileID, ids)
+		states, err = place.States(ctx, pool, access.ProfileID, ids)
 		if err != nil {
 			return Page{}, err
 		}
@@ -298,9 +319,16 @@ func Letters(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, 
 	if err != nil {
 		return nil, err
 	}
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return nil, err
+	}
+	if !access.AccountApproved {
+		return []Letter{}, nil
+	}
 	var watchedIDs []string
-	if filters.Watched != nil && viewer.ProfileID != "" {
-		watchedIDs, err = place.WatchedTitleIDs(ctx, pool, viewer.ProfileID)
+	if filters.Watched != nil && access.ProfileID != "" {
+		watchedIDs, err = place.WatchedTitleIDs(ctx, pool, access.ProfileID)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +338,18 @@ func Letters(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, 
 		slices.Reverse(groups)
 	}
 	values := []any{groups}
-	clauses, values, empty := appendFilterClauses(kind, filters, watchedIDs, nil, values)
+	var clauses []string
+	var profileParam string
+	if access.Limited {
+		values = append(values, access.ProfileID)
+		profileParam = fmt.Sprintf("$%d", len(values))
+		if kind == Films {
+			clauses = append(clauses, filmAllowedSQL("items.id", profileParam))
+		} else {
+			clauses = append(clauses, showVisibleSQL("items.id", profileParam))
+		}
+	}
+	clauses, values, empty := appendFilterClauses(kind, filters, watchedIDs, profileParam, clauses, values)
 	if empty {
 		return []Letter{}, nil
 	}

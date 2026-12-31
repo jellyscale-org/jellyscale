@@ -295,11 +295,11 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 		if unknownGroups {
 			insertStart, insertEnd, insertRecheck = 0, 0, true
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name, email, groups, groups_start_order, groups_end_order, groups_recheck)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		err := tx.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name, email, groups, groups_start_order, groups_end_order, groups_recheck, approved)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			ON CONFLICT (issuer, subject) DO NOTHING
 			RETURNING id, state`,
-			service.settings.Issuer, person.subject, person.name, person.email, person.groups, insertStart, insertEnd, insertRecheck).
+			service.settings.Issuer, person.subject, person.name, person.email, person.groups, insertStart, insertEnd, insertRecheck, !service.settings.NewAccountsSeeNothing).
 			Scan(&accountID, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			var curGroups []string

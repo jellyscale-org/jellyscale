@@ -16,6 +16,7 @@ import (
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
+	"jellyscale/internal/playback"
 )
 
 // The operator's account commands write Postgres only: they call no running
@@ -28,8 +29,10 @@ type accountChange struct {
 }
 
 var accountChanges = map[string]accountChange{
-	"off": {apply: people.TurnOff, done: "is off"},
-	"on":  {apply: people.TurnOn, done: "is on"},
+	"off":       {apply: people.TurnOff, done: "is off"},
+	"on":        {apply: people.TurnOn, done: "is on"},
+	"approve":   {apply: people.ApproveAccount, done: "is approved"},
+	"unapprove": {apply: people.UnapproveAccount, done: "is unapproved"},
 }
 
 func runAccount(args []string) {
@@ -47,7 +50,7 @@ func runAccount(args []string) {
 	}
 	change, changes := accountChanges[verb]
 	if !changes && verb != "list" && verb != "view" && verb != "devices" && verb != "sign-out" {
-		fmt.Println("Not done: name what to do with accounts: list, view, devices, off, on or sign-out.")
+		fmt.Println("Not done: name what to do with accounts: list, view, devices, off, on, approve, unapprove or sign-out.")
 		os.Exit(1)
 	}
 	cfg, err := config.Read(configFlag(args))
@@ -107,6 +110,11 @@ func runAccount(args []string) {
 	if err != nil {
 		accountError(err)
 	}
+	if verb == "unapprove" {
+		if err := playback.EndForAccount(context.Background(), pool, accountID, playback.AccessChanged); err != nil {
+			notDone(err)
+		}
+	}
 	fmt.Printf("Account %s %s. Devices ended: %d.\n", accountID, change.done, ended)
 }
 
@@ -119,12 +127,12 @@ func listSignedIn(pool *pgxpool.Pool, identity config.Identity) {
 		notDone(err)
 	}
 	fmt.Println("accounts:")
-	fmt.Println("id\tissuer\tsubject\tname\temail\tstate\tisOperator\tdevices\tcheck")
+	fmt.Println("id\tissuer\tsubject\tname\temail\tstate\tapproved\tisOperator\tdevices\tcheck")
 	for _, each := range signedIn {
-		account := each.Account
+		a := each.Account
 		columns := []string{
-			account.ID, account.Issuer, account.Subject, account.Name, account.Email, account.State,
-			strconv.FormatBool(account.IsOperator), strconv.Itoa(account.Devices), account.Check,
+			a.ID, a.Issuer, a.Subject, a.Name, a.Email, a.State,
+			strconv.FormatBool(a.Approved), strconv.FormatBool(a.IsOperator), strconv.Itoa(a.Devices), a.Check,
 		}
 		printColumns(columns)
 	}
@@ -214,11 +222,11 @@ func listAccounts(pool *pgxpool.Pool, identity config.Identity) {
 	if err != nil {
 		notDone(err)
 	}
-	fmt.Println("id\tissuer\tsubject\tname\temail\tstate\tisOperator\tdevices\tcheck")
+	fmt.Println("id\tissuer\tsubject\tname\temail\tstate\tapproved\tisOperator\tdevices\tcheck")
 	for _, account := range accounts {
 		columns := []string{
 			account.ID, account.Issuer, account.Subject, account.Name, account.Email, account.State,
-			strconv.FormatBool(account.IsOperator), strconv.Itoa(account.Devices), account.Check,
+			strconv.FormatBool(account.Approved), strconv.FormatBool(account.IsOperator), strconv.Itoa(account.Devices), account.Check,
 		}
 		for index, value := range columns {
 			columns[index] = people.Printable(value)

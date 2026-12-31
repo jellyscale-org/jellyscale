@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/finding"
 	"jellyscale/internal/media"
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
@@ -1749,6 +1750,13 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		if pinRequired {
 			return people.PinRequired
+		}
+		allowed, err := finding.PlaybackTitleAllowedIn(ctx, tx, who.ProfileID, request.TitleID, each.version.ID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return finding.ErrNotFound
 		}
 		if err := people.TouchDeviceActivity(ctx, tx, who.DeviceID); err != nil {
 			return err

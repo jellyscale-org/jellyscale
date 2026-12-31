@@ -24,17 +24,18 @@ var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 
 // Viewer is who a request's credential names.
 type Viewer struct {
-	AccountID    string
-	ProfileID    string
-	DeviceID     string
-	App          string
-	IsOperator   bool
-	Web          bool
-	Limited      bool
-	PinEnabled   bool
-	PinRequired  bool
-	Shared       bool
-	LastActiveAt time.Time
+	AccountID       string
+	ProfileID       string
+	DeviceID        string
+	App             string
+	IsOperator      bool
+	Web             bool
+	AccountApproved bool
+	Limited         bool
+	PinEnabled      bool
+	PinRequired     bool
+	Shared          bool
+	LastActiveAt    time.Time
 }
 
 // Device is one signed-in app on one device.
@@ -75,14 +76,14 @@ func (service *Service) readNativeViewer(ctx context.Context, credential string)
 	var recordUse, shouldDrop bool
 	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, a.id, devices.app, accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes',
-		accounts.pin_hash IS NOT NULL, p.limited, devices.pin_required, devices.shared, devices.last_active_at,
+		accounts.approved, accounts.pin_hash IS NOT NULL, p.limited, devices.pin_required, devices.shared, devices.last_active_at,
 		(devices.shared AND accounts.pin_hash IS NOT NULL AND NOT p.limited AND NOT devices.pin_required AND devices.last_active_at <= clock_timestamp() - $2::interval)
 		FROM (SELECT * FROM devices WHERE credential_hash = $1 AND app <> 'web') devices
 		JOIN accounts ON `+signedInPredicate+`
 		JOIN LATERAL (SELECT `+actingProfileSQL+` AS id) a ON true
 		JOIN profiles p ON p.id = a.id`, hashOf(credential), service.settings.sharedIdleLimit()).
 		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &viewer.App, &issuer, &subject, &groups, &recordUse,
-			&viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &viewer.LastActiveAt, &shouldDrop)
+			&viewer.AccountApproved, &viewer.PinEnabled, &viewer.Limited, &viewer.PinRequired, &viewer.Shared, &viewer.LastActiveAt, &shouldDrop)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Viewer{}, false, NotSignedIn
 	}

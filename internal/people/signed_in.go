@@ -31,8 +31,9 @@ func DevicePinRequiredIn(ctx context.Context, tx pgx.Tx, deviceID string) (bool,
 
 // DevicePlaybackAllowed reports whether a playback started under
 // playbackProfileID may continue streaming on deviceID. It refuses signed-out
-// devices, devices awaiting the household PIN, and playbacks from another
-// profile once the device is acting as a limited profile.
+// devices, unapproved accounts, devices awaiting the household PIN, and
+// playbacks from another profile once the device is acting as a limited
+// profile.
 func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, playbackProfileID string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
@@ -41,6 +42,7 @@ func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, pl
 		SELECT 1 FROM devices JOIN accounts ON `+signedInPredicate+`
 		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
 		WHERE devices.id = $1::uuid
+			AND accounts.approved
 			AND NOT (accounts.pin_hash IS NOT NULL AND devices.pin_required)
 			AND (NOT profiles.limited OR profiles.id = $2::uuid)
 	)`, deviceID, playbackProfileID).Scan(&allowed)
