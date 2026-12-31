@@ -61,6 +61,8 @@ type Entry struct {
 	Poster  string  // The digest of the title's poster, "" for none.
 	Wide    collection.WidePicture
 	Watched *bool // Set for films when read for a profile.
+	// PictureFormats is set for films in lists, nil when none is known.
+	PictureFormats []PictureFormat
 }
 
 // Page is a part of a list.
@@ -266,14 +268,20 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 		return Page{}, err
 	}
 	var states map[string]place.State
-	if kind == Films && access.ProfileID != "" && len(found) > 0 {
+	var formats map[string][]PictureFormat
+	if kind == Films && len(found) > 0 {
 		ids := make([]string, 0, min(len(found), query.Limit))
 		for _, each := range found[:min(len(found), query.Limit)] {
 			ids = append(ids, each.entry.ID)
 		}
-		states, err = place.States(ctx, pool, access.ProfileID, ids)
-		if err != nil {
+		if formats, err = pictureFormats(ctx, pool, access, ids); err != nil {
 			return Page{}, err
+		}
+		if access.ProfileID != "" {
+			states, err = place.States(ctx, pool, access.ProfileID, ids)
+			if err != nil {
+				return Page{}, err
+			}
 		}
 	}
 	page := Page{Entries: []Entry{}}
@@ -283,6 +291,7 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 			return page, err
 		}
 		each.entry.Poster = each.poster.Digest()
+		each.entry.PictureFormats = formats[each.entry.ID]
 		if kind == Films && states != nil {
 			watched := states[strings.ToLower(each.entry.ID)].Watched
 			each.entry.Watched = &watched
