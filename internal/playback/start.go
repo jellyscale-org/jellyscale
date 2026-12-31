@@ -222,6 +222,9 @@ type Plan struct {
 	// getPlaybackDelivery reports it consistently across all deliveries and
 	// after stream moves.
 	SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId,omitempty"`
+	// SubtitleWishes is what became of Play's subtitle wishes, so that
+	// getPlaybackDelivery says it again.
+	SubtitleWishes *SubtitleWishes `json:"subtitleWishes,omitempty"`
 }
 
 // EscalationContext stores the device statement and explicit viewer locks from
@@ -2025,7 +2028,7 @@ type recordedPlan struct {
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType,
-		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID}
+		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID, SubtitleWishes: started.SubtitleWishes}
 	switch {
 	case started.SelectedAudioTrackID != "":
 		plan.SelectedAudioTrackID = started.SelectedAudioTrackID
