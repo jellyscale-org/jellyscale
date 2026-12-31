@@ -21,7 +21,11 @@ import (
 
 // defaultGPUCooldown is how long a decode profile stays disabled after a
 // genuine GPU decode fault before becoming eligible again.
-const defaultGPUCooldown = 5 * time.Minute
+const (
+	defaultGPUCooldown = 5 * time.Minute
+	// DefaultGPUCooldown is how long a decode profile or slow GPU worker stays cooled down.
+	DefaultGPUCooldown = defaultGPUCooldown
+)
 
 // gpuForJob is the decode a job gets. Byte parity with the CPU path was measured
 // both from a film's start and at three restart points on each of two films, so

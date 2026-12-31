@@ -33,12 +33,14 @@ func runPlayback(args []string) {
 		runPlaybackExplain(args[1:])
 	case "simulate":
 		runPlaybackSimulate(args[1:])
+	case "readiness":
+		runPlaybackReadiness(args[1:])
 	case "list":
 		runPlaybackList(args[1:])
 	case "stop":
 		runPlaybackStop(args[1:])
 	default:
-		fmt.Println("Not done: name what to do with playbacks: list, trace, explain, simulate or stop.")
+		fmt.Println("Not done: name what to do with playbacks: list, trace, explain, simulate, readiness or stop.")
 		os.Exit(1)
 	}
 }
