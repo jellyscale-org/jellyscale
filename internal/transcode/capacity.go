@@ -1687,9 +1687,6 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		}
 		if empty.gpuEnc {
 			anyNodeWithGPUBudget = true
-			if !job.cooledDown(n.ID) {
-				anyNonCooledGPU = true
-			}
 		}
 		capacity := l.emptyCapacityFor(n.ID, job)
 		mostCores = max(mostCores, capacity)
@@ -1715,6 +1712,9 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 				mostScratchWithCores = max(mostScratchWithCores, n.Scratch)
 				if empty.scratch {
 					anyNodeCouldHold = true
+					if !job.cooledDown(n.ID) {
+						anyNonCooledGPU = true
+					}
 				}
 			}
 		}

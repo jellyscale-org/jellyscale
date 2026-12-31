@@ -301,7 +301,7 @@ func TestCalibratedGPUBudgetAndVDBOXSharing(t *testing.T) {
 	}
 }
 
-func TestReviewRound1Regressions(t *testing.T) {
+func TestGPUAdmissionBudgetsVDBOXCooldownAndRehearsal(t *testing.T) {
 	fullVBR := GPUCapabilities{
 		EncodeFamily: encodeFamilyH264VAAPI,
 		Entrypoint:   EntrypointEncSlice,
@@ -486,6 +486,12 @@ func TestReviewRound1Regressions(t *testing.T) {
 		}
 		if adm := judge([]capNode{gpu1}, nil, job); adm.Reason != playback.NoWorkerHoldsIt || !adm.SlowPair {
 			t.Fatalf("single-GPU with gpu1 cooled down = %+v, want NoWorkerHoldsIt + SlowPair", adm)
+		}
+		// A non-cooled GPU worker that cannot hold the job even empty must not
+		// turn gpu1's cooldown into machines-busy.
+		tinyGPU2 := testGPUNode("tiny-gpu2", 0.5, fullVBR, map[string]float64{gpuEncBudgetKey: 4})
+		if adm := judge([]capNode{gpu1, tinyGPU2}, nil, job); adm.Reason != playback.NoWorkerHoldsIt || !adm.SlowPair {
+			t.Fatalf("cooled gpu1 + undersized non-cooled tiny-gpu2 = %+v, want NoWorkerHoldsIt + SlowPair", adm)
 		}
 	})
 
