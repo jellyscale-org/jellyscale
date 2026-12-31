@@ -46,7 +46,7 @@ type FoundPage struct {
 // first and by name within them: by the title's name, which is compared as the
 // catalogue compares names, and by the name of its director or of a cast member
 // the title has facts of. It reads what is stored, and no provider.
-func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from string, limit int) (FoundPage, error) {
+func Search(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, query, from string, limit int) (FoundPage, error) {
 	if limit < 1 || limit > MaxLimit {
 		return FoundPage{}, ErrInvalid
 	}
@@ -69,6 +69,13 @@ func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from strin
 			return FoundPage{}, err
 		}
 	}
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return FoundPage{}, err
+	}
+	if !access.AccountApproved {
+		return FoundPage{Entries: []Found{}}, nil
+	}
 	way := directions["asc"]
 	values := []any{term, query}
 	statement := `WITH wanted AS MATERIALIZED (SELECT NULLIF(btrim(` + foldSQL("$2::text") + `), '') AS person)
@@ -78,6 +85,12 @@ func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from strin
 		CROSS JOIN wanted
 		CROSS JOIN LATERAL (SELECT ` + rank + ` AS tier) AS matched
 		WHERE items.kind IN ('film', 'show') AND items.hidden_since IS NULL AND items.merged_into IS NULL AND matched.tier IS NOT NULL`
+	if access.Limited {
+		values = append(values, access.ProfileID)
+		p := fmt.Sprintf("$%d", len(values))
+		statement += fmt.Sprintf(" AND ((items.kind = 'film' AND %s) OR (items.kind = 'show' AND %s))",
+			filmAllowedSQL("items.id", p), showVisibleSQL("items.id", p))
+	}
 	if from != "" {
 		var names, places []string
 		for _, each := range at.keys(searchSort, way) {

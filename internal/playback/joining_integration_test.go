@@ -245,7 +245,8 @@ func TestMultiVersionPlayKeepsMachinesBusyWhenItsContextExpiresDuringTheWait(t *
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
 
 	titleID := deploy.filmID("Bound Tide")
-	details, err := finding.Title(context.Background(), deploy.apiService.Pool, finding.Viewer{}, titleID)
+	viewer := finding.Viewer{DeviceID: whoOf(t, deploy, deploy.credential).DeviceID}
+	details, err := finding.Title(context.Background(), deploy.apiService.Pool, viewer, titleID)
 	if err != nil {
 		t.Fatal(err)
 	}

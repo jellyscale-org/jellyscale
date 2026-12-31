@@ -128,6 +128,13 @@ func hideTarget(titles map[string]collection.Placed, titleID string) string {
 // part-way or the next one, newest first. Only listed titles are named, and
 // the page is cut after they are chosen.
 func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, profileID, from string, limit int) (ContinuingPage, error) {
+	return ContinueWatchingFiltered(ctx, pool, profileID, from, limit, nil)
+}
+
+// ContinueWatchingFiltered is ContinueWatching filtered by allow before paging
+// when allow is non-nil. allow receives all candidate TitleIDs once and returns
+// the set allowed to remain before cursor and limit are applied.
+func ContinueWatchingFiltered(ctx context.Context, pool *pgxpool.Pool, profileID, from string, limit int, allow func(titleIDs []string) (map[string]bool, error)) (ContinuingPage, error) {
 	var start cursor
 	if from != "" {
 		var err error
@@ -168,6 +175,23 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, profileID, from s
 		return ContinuingPage{}, err
 	}
 	entries = append(entries, shown...)
+	if allow != nil && len(entries) > 0 {
+		candidateIDs := make([]string, len(entries))
+		for i, entry := range entries {
+			candidateIDs[i] = entry.TitleID
+		}
+		allowed, err := allow(candidateIDs)
+		if err != nil {
+			return ContinuingPage{}, err
+		}
+		filtered := make([]Continuing, 0, len(entries))
+		for _, entry := range entries {
+			if allowed[strings.ToLower(entry.TitleID)] {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
+	}
 	slices.SortFunc(entries, func(one, other Continuing) int {
 		return cmp.Or(other.At.Compare(one.At), cmp.Compare(one.key, other.key))
 	})

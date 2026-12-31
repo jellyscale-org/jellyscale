@@ -159,6 +159,13 @@ func TestTitlesAreGivenTheProvidersPicturesWhereNoOwnIsKept(t *testing.T) {
 	pool := openPictureDatabase(t)
 	ctx := context.Background()
 	const profile = "20000000-0000-4000-8000-000000000001"
+	var accountID string
+	if err := pool.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name) VALUES ('https://id.example.test', 'pictures-test-sub', 'Viewer') RETURNING id::text`).Scan(&accountID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profiles (id, account_id, name, limited) VALUES ($1::uuid, $2::uuid, 'Viewer', false)`, profile, accountID); err != nil {
+		t.Fatal(err)
+	}
 
 	noneOwn := pictures{givenPoster(titleAt(4)), givenWide(titleAt(4))}
 	type film struct {
@@ -211,7 +218,7 @@ func TestTitlesAreGivenTheProvidersPicturesWhereNoOwnIsKept(t *testing.T) {
 
 	listed := func(kind finding.Kind) map[string]finding.Entry {
 		t.Helper()
-		page, err := finding.List(ctx, pool, finding.Viewer{}, kind, finding.Query{Sort: "name", Order: "asc", Limit: 50})
+		page, err := finding.List(ctx, pool, finding.Viewer{ProfileID: profile}, kind, finding.Query{Sort: "name", Order: "asc", Limit: 50})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +236,7 @@ func TestTitlesAreGivenTheProvidersPicturesWhereNoOwnIsKept(t *testing.T) {
 			t.Fatalf("%s is not listed", each.name)
 		}
 		wantPictures(t, each.name+" in the list", entry, each.want)
-		details, err := finding.Title(ctx, pool, finding.Viewer{}, id)
+		details, err := finding.Title(ctx, pool, finding.Viewer{ProfileID: profile}, id)
 		if err != nil || details.Film == nil {
 			t.Fatalf("%s details: %+v, %v", each.name, details, err)
 		}
@@ -246,7 +253,7 @@ func TestTitlesAreGivenTheProvidersPicturesWhereNoOwnIsKept(t *testing.T) {
 		id   string
 		want pictures
 	}{{showOne, showOwn}, {showTwo, showWide}} {
-		details, err := finding.Title(ctx, pool, finding.Viewer{}, each.id)
+		details, err := finding.Title(ctx, pool, finding.Viewer{ProfileID: profile}, each.id)
 		if err != nil || details.Show == nil {
 			t.Fatalf("show details %s: %+v, %v", each.id, details, err)
 		}

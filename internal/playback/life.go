@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/finding"
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
@@ -110,6 +111,8 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
 		service.stopWork(ctx, playbackID, out.profileID, deviceID)
+	} else if out.accessEnded {
+		service.stopWork(ctx, playbackID, out.profileID, deviceID)
 	}
 	if out.refusal != "" {
 		return ReportNotice{}, out.refusal
@@ -139,6 +142,7 @@ type reportOutcome struct {
 	refusal          Refusal
 	profileID        string
 	ended            *fellBehindEnd
+	accessEnded      bool
 	notice           *fallBehindNotice
 	behind           *behindNotice
 	endsSoon         Refusal
@@ -209,6 +213,32 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		selectedProfile = ""
 	} else if err != nil {
 		return out, err
+	}
+	if wasLive && selectedProfile != "" {
+		// Self-heal concurrent startPlayback vs revoke/block/unapprove races
+		// (or transient end-disallowed errors on another replica) without
+		// advancing places or keeping conversion reservations alive. A
+		// concurrent sign-out clears selectedProfile above and keeps the
+		// existing no-place-moved behavior without fabricating access-changed.
+		allowed, err := people.DevicePlaybackAllowedIn(ctx, tx, deviceID, move.ProfileID)
+		if err != nil {
+			return out, err
+		}
+		if allowed {
+			allowed, err = finding.PlaybackTitleAllowedIn(ctx, tx, move.ProfileID, move.TitleID, versionID)
+			if err != nil {
+				return out, err
+			}
+		}
+		if !allowed {
+			if _, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = $2::timestamptz, ended_because = $3
+				WHERE id = $1::uuid AND ended_at IS NULL`,
+				playbackID, clock, string(AccessChanged)); err != nil {
+				return out, err
+			}
+			out.refusal, out.profileID, out.accessEnded = AccessChanged, move.ProfileID, true
+			return out, nil
+		}
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
 		out.refusal = Invalid
@@ -613,6 +643,7 @@ func ForgetPersonIn(ctx context.Context, tx pgx.Tx, profileID string) error {
 type Link struct {
 	PlaybackID string
 	TitleID    string
+	VersionID  string
 	ProfileID  string
 	DeviceID   string
 	Plan       Plan
@@ -641,15 +672,19 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	var plan []byte
 	var live, signedIn bool
 	err := service.readAgain(ctx, func() error {
-		err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
+		err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, version_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
 				COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL,
 				delivery_revision, COALESCE(delivered_how->'why' ? $3, false)
 			FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs(), fallbackWhyCode).
-			Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing, &link.DeliveryRevision, &link.FallbackRecorded)
+			Scan(&link.PlaybackID, &link.TitleID, &link.VersionID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing, &link.DeliveryRevision, &link.FallbackRecorded)
 		if err != nil || !live {
 			return err
 		}
 		signedIn, err = people.DevicePlaybackAllowed(ctx, service.Pool, link.DeviceID, link.ProfileID)
+		if err != nil || !signedIn {
+			return err
+		}
+		signedIn, err = finding.PlaybackTitleAllowed(ctx, service.Pool, link.ProfileID, link.TitleID, link.VersionID)
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -795,6 +830,94 @@ func EndForProfile(ctx context.Context, pool *pgxpool.Pool, profileID string, re
 		making := &transcode.Jobs{Pool: pool}
 		for _, each := range found {
 			if err := making.StopTx(ctx, tx, profileID, each.ID, each.DeviceID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// EndDisallowedForProfile ends every live playback belonging to profileID
+// whose title or version is no longer allowed according to isAllowed, with
+// reason, and stops conversion work that nobody else watches.
+func EndDisallowedForProfile(ctx context.Context, pool *pgxpool.Pool, profileID string,
+	isAllowed func(ctx context.Context, tx pgx.Tx, profileID, titleID, versionID string) (bool, error), reason Refusal) error {
+	if !idShape.MatchString(profileID) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id::text, device_id::text, title_id::text, version_id::text
+			FROM playbacks
+			WHERE profile_id = $1::uuid AND `+liveSQL(2)+`
+			FOR UPDATE`,
+			profileID, Silence.Milliseconds())
+		if err != nil {
+			return err
+		}
+		type liveRow struct{ ID, DeviceID, TitleID, VersionID string }
+		liveRows, err := pgx.CollectRows(rows, pgx.RowToStructByPos[liveRow])
+		if err != nil || len(liveRows) == 0 {
+			return err
+		}
+		var stop []liveRow
+		for _, each := range liveRows {
+			allowed, err := isAllowed(ctx, tx, profileID, each.TitleID, each.VersionID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				stop = append(stop, each)
+			}
+		}
+		if len(stop) == 0 {
+			return nil
+		}
+		stopIDs := make([]string, len(stop))
+		for i, each := range stop {
+			stopIDs[i] = each.ID
+		}
+		if _, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
+			WHERE id = ANY($1::uuid[]) AND ended_at IS NULL`,
+			stopIDs, string(reason)); err != nil {
+			return err
+		}
+		making := &transcode.Jobs{Pool: pool}
+		for _, each := range stop {
+			if err := making.StopTx(ctx, tx, profileID, each.ID, each.DeviceID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// EndForAccount ends every live playback belonging to accountID with reason
+// and stops conversion work that nobody else watches.
+func EndForAccount(ctx context.Context, pool *pgxpool.Pool, accountID string, reason Refusal) error {
+	if !idShape.MatchString(accountID) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE playbacks p SET ended_at = now(), ended_because = $2
+			FROM devices d
+			WHERE p.device_id = d.id AND d.account_id = $1::uuid AND `+liveSQL(3)+`
+			RETURNING p.id::text, p.profile_id::text, p.device_id::text`,
+			accountID, string(reason), Silence.Milliseconds())
+		if err != nil {
+			return err
+		}
+		type stoppedPlayback struct{ ID, ProfileID, DeviceID string }
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stoppedPlayback])
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		making := &transcode.Jobs{Pool: pool}
+		for _, each := range found {
+			if err := making.StopTx(ctx, tx, each.ProfileID, each.ID, each.DeviceID, ""); err != nil {
 				return err
 			}
 		}

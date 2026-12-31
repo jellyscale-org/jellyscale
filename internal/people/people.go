@@ -87,6 +87,9 @@ type Settings struct {
 	SealKey       []byte // 32 bytes.
 	// ProfileLimit is the most people one account may have; below 1 is defaultProfileLimit.
 	ProfileLimit int
+	// NewAccountsSeeNothing starts newly created accounts unapproved so they see
+	// nothing until the operator approves them.
+	NewAccountsSeeNothing bool
 	// ManagementPeriod is how long a fresh Web OIDC sign-in opens management in
 	// that browser session; zero uses DefaultManagementPeriod.
 	ManagementPeriod time.Duration

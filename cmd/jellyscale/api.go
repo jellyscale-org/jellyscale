@@ -101,11 +101,12 @@ func runAPI(args []string) {
 	}
 	dependencies.DB = pool
 	signIns, err := people.New(pool, people.Settings{
-		Identity:      cfg.Identity,
-		PublicAddress: cfg.PublicAddress,
-		ClientSecret:  clientSecret,
-		SealKey:       sealKey,
-		ProfileLimit:  cfg.PeopleProfileLimit,
+		Identity:              cfg.Identity,
+		PublicAddress:         cfg.PublicAddress,
+		ClientSecret:          clientSecret,
+		SealKey:               sealKey,
+		ProfileLimit:          cfg.PeopleProfileLimit,
+		NewAccountsSeeNothing: cfg.PeopleNewAccountsSeeNothing,
 		ActivePlayback: func(ctx context.Context, deviceID string) (bool, error) {
 			return playback.DevicePlaying(ctx, pool, deviceID)
 		},
