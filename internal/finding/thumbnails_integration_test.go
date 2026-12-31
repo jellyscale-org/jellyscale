@@ -132,9 +132,28 @@ func TestPictureThumbnailsEndToEnd(t *testing.T) {
 		t.Errorf("w=600 decoded %dx%d err=%v, want 600x900", cfg600.Width, cfg600.Height, err)
 	}
 
-	// Unlisted width and unsupported format are refused with 400 invalid-request.
+	// Unlisted width, unsupported format, and format without w are refused with 400 invalid-request.
 	wantRefused(t, "unlisted width", getAt(t, stream, "", posterLink+"?w=500"), http.StatusBadRequest, "invalid-request", "update-app")
-	wantRefused(t, "unsupported format", getAt(t, stream, "", posterLink+"?format=avif"), http.StatusBadRequest, "invalid-request", "update-app")
+	wantRefused(t, "unsupported format", getAt(t, stream, "", posterLink+"?w=300&format=avif"), http.StatusBadRequest, "invalid-request", "update-app")
+	wantRefused(t, "format without w", getAt(t, stream, "", posterLink+"?format=webp"), http.StatusBadRequest, "invalid-request", "update-app")
+
+	// Repeated Accept headers are joined per RFC 9110.
+	multiReq, err := http.NewRequest(http.MethodGet, stream+posterLink+"?w=300", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiReq.Header.Add("Accept", "image/avif")
+	multiReq.Header.Add("Accept", "image/webp")
+	multiResp, err := appClient.Do(multiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(multiResp.Body)
+	_ = multiResp.Body.Close()
+	if multiResp.StatusCode != http.StatusOK || multiResp.Header.Get("Content-Type") != "image/webp" || multiResp.Header.Get("Vary") != "Accept" {
+		t.Errorf("repeated Accept headers: status=%d type=%q vary=%q, want 200 image/webp Vary: Accept",
+			multiResp.StatusCode, multiResp.Header.Get("Content-Type"), multiResp.Header.Get("Vary"))
+	}
 
 	// Replacing the local poster invalidates the cached thumbnail link.
 	var replacement bytes.Buffer

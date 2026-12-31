@@ -96,7 +96,7 @@ func (server *Server) getPicture(writer http.ResponseWriter, request *http.Reque
 		server.refuse(writer, "picture-not-found", "")
 		return
 	}
-	thumb, ok := parseThumbnailQuery(request.URL.RawQuery, request.Header.Get("Accept"))
+	thumb, ok := parseThumbnailQuery(request.URL.RawQuery, strings.Join(request.Header.Values("Accept"), ", "))
 	if !ok {
 		server.refuse(writer, "invalid-request", "")
 		return

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/image/webp"
@@ -131,7 +132,8 @@ func TestParseThumbnailQuery(t *testing.T) {
 		{name: "w 300 negotiated", rawQuery: "w=300", accept: "image/webp", ok: true, wantRequested: true, wantWidth: 300, wantNegotiated: true},
 		{name: "w 600 negotiated", rawQuery: "w=600", ok: true, wantRequested: true, wantWidth: 600, wantNegotiated: true},
 		{name: "w 1920 negotiated", rawQuery: "w=1920", ok: true, wantRequested: true, wantWidth: 1920, wantNegotiated: true},
-		{name: "format webp only", rawQuery: "format=webp", ok: true, wantRequested: true, wantFormat: "webp"},
+		{name: "format webp without w rejected", rawQuery: "format=webp", ok: false},
+		{name: "format png without w rejected", rawQuery: "format=png", ok: false},
 		{name: "w and format", rawQuery: "w=300&format=jpeg", ok: true, wantRequested: true, wantWidth: 300, wantFormat: "jpeg"},
 		{name: "w and format png", rawQuery: "w=600&format=png", ok: true, wantRequested: true, wantWidth: 600, wantFormat: "png"},
 		{name: "unlisted width 500", rawQuery: "w=500", ok: false},
@@ -180,10 +182,19 @@ func TestResolveThumbnailFormat(t *testing.T) {
 		{name: "webp q=0 falls back to jpeg", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0, image/*;q=0.8"}, orig: "jpeg", expect: "jpeg"},
 		{name: "webp q=0.5 chooses webp", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0.5"}, orig: "png", expect: "webp"},
 		{name: "invalid q rejected", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=2"}, orig: "jpeg", expect: "jpeg"},
+		{name: "scientific q rejected", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=1e-1"}, orig: "jpeg", expect: "jpeg"},
+		{name: "plus q rejected", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=+0.5"}, orig: "jpeg", expect: "jpeg"},
+		{name: "underscore q rejected", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0_5"}, orig: "jpeg", expect: "jpeg"},
+		{name: "four digit q rejected", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0.1234"}, orig: "jpeg", expect: "jpeg"},
 		{name: "wildcard alone keeps original", req: thumbnailRequest{negotiated: true, accept: "*/*"}, orig: "jpeg", expect: "jpeg"},
 		{name: "empty accept keeps original", req: thumbnailRequest{negotiated: true, accept: ""}, orig: "png", expect: "png"},
 		{name: "webp original with explicit jpeg accept falls back", req: thumbnailRequest{negotiated: true, accept: "image/jpeg"}, orig: "webp", expect: "jpeg"},
+		{name: "webp original with explicit png accept falls back", req: thumbnailRequest{negotiated: true, accept: "image/png"}, orig: "webp", expect: "png"},
+		{name: "webp original q=0 overrides wildcard with jpeg", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0, image/jpeg;q=0.9, */*;q=0.1"}, orig: "webp", expect: "jpeg"},
+		{name: "webp original q=0 overrides image wildcard", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0, image/*;q=0.8"}, orig: "webp", expect: "jpeg"},
+		{name: "webp original q=0 prefers higher png q", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0, image/jpeg;q=0.5, image/png;q=0.9"}, orig: "webp", expect: "png"},
 		{name: "webp original with wildcard keeps webp", req: thumbnailRequest{negotiated: true, accept: "image/jpeg, */*;q=0.8"}, orig: "webp", expect: "webp"},
+		{name: "duplicate exact ranges use highest valid q", req: thumbnailRequest{negotiated: true, accept: "image/webp;q=0, image/webp;q=0.8"}, orig: "jpeg", expect: "webp"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -270,6 +281,55 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 		_, _, _, a := decoded.At(5, 5).RGBA()
 		if a > 0x6000 {
 			t.Errorf("left half alpha was %#x, expected semi-transparent", a)
+		}
+	})
+
+	t.Run("composites transparent png onto opaque black matte for jpeg", func(t *testing.T) {
+		img := image.NewNRGBA(image.Rect(0, 0, 200, 100))
+		for y := range 100 {
+			for x := range 200 {
+				if x < 100 {
+					img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 0})
+				} else {
+					img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 128})
+				}
+			}
+		}
+		out, err := transformPicture(ctx, encodePNG(t, img), "png", 300, "jpeg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := jpeg.Decode(bytes.NewReader(out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r0, g0, b0, _ := decoded.At(20, 50).RGBA()
+		if r0>>8 > 8 || g0>>8 > 8 || b0>>8 > 8 {
+			t.Errorf("fully transparent pixel got RGB=(%d,%d,%d), want matte black", r0>>8, g0>>8, b0>>8)
+		}
+		r1, g1, b1, _ := decoded.At(150, 50).RGBA()
+		if r1>>8 < 100 || r1>>8 > 155 || g1>>8 < 100 || g1>>8 > 155 || b1>>8 < 100 || b1>>8 > 155 {
+			t.Errorf("half-transparent white pixel got RGB=(%d,%d,%d), want ~128 over black matte", r1>>8, g1>>8, b1>>8)
+		}
+	})
+
+	t.Run("rejects encoded output exceeding 4 MiB cache bound", func(t *testing.T) {
+		// High-entropy deterministic image whose 1920x1080 PNG exceeds 4 MiB.
+		noisy := image.NewNRGBA(image.Rect(0, 0, 1920, 1080))
+		var seed uint32 = 0x12345678
+		for i := 0; i < len(noisy.Pix); i += 4 {
+			seed = seed*1664525 + 1013904223
+			noisy.Pix[i] = byte(seed >> 24)
+			noisy.Pix[i+1] = byte(seed >> 16)
+			noisy.Pix[i+2] = byte(seed >> 8)
+			noisy.Pix[i+3] = 255
+		}
+		var jpg bytes.Buffer
+		if err := jpeg.Encode(&jpg, noisy, &jpeg.Options{Quality: 90}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transformPicture(ctx, jpg.Bytes(), "jpeg", 1920, "png"); !errors.Is(err, errThumbnailTooLarge) {
+			t.Errorf("noisy 1920x1080 PNG got err=%v, want errThumbnailTooLarge", err)
 		}
 	})
 
@@ -378,6 +438,138 @@ func TestThumbnailFlightsCoalesceAndCancel(t *testing.T) {
 		t.Errorf("flight ran %d times, want 1", got)
 	}
 }
+
+func TestThumbnailFlightsPanicRecovery(t *testing.T) {
+	flights := newThumbnailFlights()
+	started := make(chan struct{})
+	proceed := make(chan struct{})
+
+	errs := make(chan error, 3)
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			_, err := flights.do(context.Background(), "panic-key", func(context.Context) (thumbnailEntry, error) {
+				close(started)
+				<-proceed
+				panic("boom")
+			})
+			errs <- err
+		})
+	}
+	<-started
+	close(proceed)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if !errors.Is(err, errThumbnailPanic) {
+			t.Errorf("panicking flight waiter got %v, want errThumbnailPanic", err)
+		}
+	}
+
+	// Subsequent request for the same key must succeed cleanly.
+	entry, err := flights.do(context.Background(), "panic-key", func(context.Context) (thumbnailEntry, error) {
+		return thumbnailEntry{data: []byte("recovered"), contentType: "image/webp"}, nil
+	})
+	if err != nil || string(entry.data) != "recovered" {
+		t.Errorf("follow-up flight got (%q, %v), want (recovered, nil)", entry.data, err)
+	}
+}
+
+func TestThumbnailFlightsCancelsWhenLastWaiterLeaves(t *testing.T) {
+	flights := newThumbnailFlights()
+	flightCanceled := make(chan struct{})
+	started := make(chan struct{})
+
+	waitCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := flights.do(waitCtx, "cancel-key", func(ctx context.Context) (thumbnailEntry, error) {
+			close(started)
+			<-ctx.Done()
+			close(flightCanceled)
+			return thumbnailEntry{}, ctx.Err()
+		})
+		done <- err
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("waiter got %v, want context.Canceled", err)
+	}
+	<-flightCanceled
+
+	// A new caller immediately succeeds instead of joining the canceled flight.
+	entry, err := flights.do(context.Background(), "cancel-key", func(context.Context) (thumbnailEntry, error) {
+		return thumbnailEntry{data: []byte("fresh"), contentType: "image/webp"}, nil
+	})
+	if err != nil || string(entry.data) != "fresh" {
+		t.Errorf("fresh caller got (%q, %v), want (fresh, nil)", entry.data, err)
+	}
+}
+
+func TestMakeThumbnailAcquiresTransformBeforeReading(t *testing.T) {
+	limits := NewPosterLimits(4, 2*time.Second)
+	// Occupy all transform slots.
+	for range thumbnailWorkers {
+		limits.transforms <- struct{}{}
+	}
+	var opened atomic.Int32
+	counting := &countingOpenStore{opened: &opened}
+	poster := collection.PictureFile{Location: "made", Key: "metadata/posters/t/a.jpg", Version: "v1", Immutable: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := limits.makeThumbnail(ctx, counting, poster, "jpeg", 300, "webp", "k")
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errPosterBusy) {
+		t.Errorf("got err=%v, want deadline/busy", err)
+	}
+	if got := opened.Load(); got != 0 {
+		t.Errorf("store.Open was called %d times while all transform slots were busy, want 0", got)
+	}
+}
+
+func TestMakeThumbnailMutableChecksStoreDespiteInnerCache(t *testing.T) {
+	films := store.NewPosix(t.TempDir())
+	raw := encodeJPEG(t, makeSyntheticImage(400, 600, false))
+	key := "metadata/posters/t/poster.jpg"
+	if err := films.Put(context.Background(), key, bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := films.Stat(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poster := collection.PictureFile{Location: "films", Key: key, Version: obj.ETag}
+	limits := NewPosterLimits(4, 2*time.Second)
+	cacheKey := thumbnailCacheKey(poster, 300, "webp")
+	limits.cache.put(cacheKey, thumbnailEntry{data: []byte("stale"), contentType: "image/webp"})
+
+	// Replace file on disk before makeThumbnail runs; it must NOT short-circuit on inner cache.
+	newer := encodeJPEG(t, makeSyntheticImage(420, 630, false))
+	if err := films.Put(context.Background(), key, bytes.NewReader(newer)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := limits.makeThumbnail(context.Background(), films, poster, "jpeg", 300, "webp", cacheKey); !errors.Is(err, store.ErrChanged) {
+		t.Errorf("mutable makeThumbnail returned %v, want store.ErrChanged", err)
+	}
+}
+
+type countingOpenStore struct{ opened *atomic.Int32 }
+
+func (s *countingOpenStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	s.opened.Add(1)
+	return nil, store.Object{}, store.ErrNotFound
+}
+func (s *countingOpenStore) ReadRange(context.Context, string, int64, int64, string) ([]byte, error) {
+	return nil, store.ErrNotFound
+}
+func (s *countingOpenStore) Stat(context.Context, string) (store.Object, error) {
+	return store.Object{}, store.ErrNotFound
+}
+func (s *countingOpenStore) List(context.Context, string) ([]store.Object, []store.Skipped, error) {
+	return nil, nil, nil
+}
+func (s *countingOpenStore) Put(context.Context, string, io.Reader) error { return nil }
+func (s *countingOpenStore) Delete(context.Context, string) error         { return nil }
 
 func newTestPictureServer(t *testing.T, files store.Store, location string, lookup pictureLookup) *Server {
 	t.Helper()
@@ -518,16 +710,42 @@ func TestSendThumbnailHTTPContractsAndCache(t *testing.T) {
 		assertRefusal(t, recAfter, http.StatusNotFound, "picture-not-found", "reload")
 	})
 
-	t.Run("invalid width refused before database lookup", func(t *testing.T) {
+	t.Run("multiple accept headers joined", func(t *testing.T) {
+		made := store.NewPosix(t.TempDir())
+		key := "metadata/posters/title/" + digest + ".jpg"
+		if err := made.Put(context.Background(), key, bytes.NewReader(raw)); err != nil {
+			t.Fatal(err)
+		}
+		picture := collection.PictureFile{Location: "made", Key: key, Version: digest, Immutable: true}
+		server := newTestPictureServer(t, made, "made", nil)
+		lookup := func(context.Context, *pgxpool.Pool, string) (collection.PictureFile, error) { return picture, nil }
+
+		req := httptest.NewRequest(http.MethodGet, "/?w=300", nil)
+		req.Header.Add("Accept", "image/avif")
+		req.Header.Add("Accept", "image/webp")
+		thumb, ok := parseThumbnailQuery(req.URL.RawQuery, strings.Join(req.Header.Values("Accept"), ", "))
+		if !ok {
+			t.Fatal("failed to parse query")
+		}
+		rec := httptest.NewRecorder()
+		server.sendThumbnail(rec, req, "getPicture", map[string]string{"titleId": "title", "kind": "poster", "pictureVersion": picture.Digest()}, lookup, thumb)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/webp" || rec.Header().Get("Vary") != "Accept" {
+			t.Fatalf("got %d type=%q vary=%q, want 200 image/webp Vary: Accept", rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Vary"))
+		}
+	})
+
+	t.Run("invalid width and format without w refused before database lookup", func(t *testing.T) {
 		server, err := New(&Dependencies{Role: "stream", Posters: NewPosterLimits(0, 0)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		server.Ready()
-		req := httptest.NewRequest(http.MethodGet, "/api/stream/v1/pictures/00000000-0000-4000-8000-000000000000/poster/"+strings.Repeat("A", 43)+"?w=500", nil)
-		rec := httptest.NewRecorder()
-		server.ServeHTTP(rec, req)
-		assertRefusal(t, rec, http.StatusBadRequest, "invalid-request", "update-app")
+		for _, q := range []string{"?w=500", "?format=webp"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/stream/v1/pictures/00000000-0000-4000-8000-000000000000/poster/"+strings.Repeat("A", 43)+q, nil)
+			rec := httptest.NewRecorder()
+			server.ServeHTTP(rec, req)
+			assertRefusal(t, rec, http.StatusBadRequest, "invalid-request", "update-app")
+		}
 	})
 
 	t.Run("oversized input refused cleanly", func(t *testing.T) {

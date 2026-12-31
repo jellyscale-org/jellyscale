@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -59,8 +60,10 @@ var (
 		".png":  "png",
 		".webp": "webp",
 	}
+	thumbnailJPEGMatte   = color.RGBA{R: 0, G: 0, B: 0, A: 255}
 	errThumbnailTooLarge = errors.New("picture exceeds thumbnail bounds")
 	errThumbnailInvalid  = errors.New("picture could not be decoded for thumbnail")
+	errThumbnailPanic    = errors.New("thumbnail transform panicked")
 )
 
 type thumbnailRequest struct {
@@ -73,7 +76,8 @@ type thumbnailRequest struct {
 
 // parseThumbnailQuery validates the optional w and format query parameters on
 // getPicture. When neither is given, requested is false and the caller receives
-// the stored original unchanged.
+// the stored original unchanged. When format is given, w is also required so
+// unresized full-resolution transcodes cannot be requested.
 func parseThumbnailQuery(rawQuery, accept string) (thumbnailRequest, bool) {
 	values, err := parseDeclaredQuery(rawQuery, "w", "format")
 	if err != nil {
@@ -84,18 +88,15 @@ func parseThumbnailQuery(rawQuery, accept string) (thumbnailRequest, bool) {
 	if !hasW && !hasF {
 		return thumbnailRequest{}, true
 	}
-	if len(wValues) > 1 || len(fValues) > 1 {
+	if !hasW || len(wValues) > 1 || len(fValues) > 1 {
 		return thumbnailRequest{}, false
 	}
-	req := thumbnailRequest{requested: true, accept: accept}
-	if hasW {
-		raw := wValues[0]
-		width, err := strconv.Atoi(raw)
-		if err != nil || strconv.Itoa(width) != raw || !thumbnailWidths[width] {
-			return thumbnailRequest{}, false
-		}
-		req.width = width
+	raw := wValues[0]
+	width, err := strconv.Atoi(raw)
+	if err != nil || strconv.Itoa(width) != raw || !thumbnailWidths[width] {
+		return thumbnailRequest{}, false
 	}
+	req := thumbnailRequest{requested: true, width: width, accept: accept}
 	if hasF {
 		format := fValues[0]
 		if _, ok := thumbnailContentTypes[format]; !ok {
@@ -108,41 +109,75 @@ func parseThumbnailQuery(rawQuery, accept string) (thumbnailRequest, bool) {
 	return req, true
 }
 
+// resolveThumbnailFormat selects the output format using RFC 9110 Accept
+// specificity and q-values when format was not explicitly supplied.
 func resolveThumbnailFormat(req thumbnailRequest, origFormat string) string {
 	if req.format != "" {
 		return req.format
 	}
-	if acceptsMediaType(req.accept, "image/webp") {
+	if req.accept == "" {
+		return origFormat
+	}
+	webpQ, webpExplicit := acceptQuality(req.accept, "image/webp")
+	if webpExplicit && webpQ > 0 {
 		return "webp"
 	}
-	if origFormat == "webp" && !acceptsWildcard(req.accept) && acceptsMediaType(req.accept, "image/jpeg") {
-		return "jpeg"
+	if origFormat == "webp" && webpQ == 0 {
+		jpegQ, _ := acceptQuality(req.accept, "image/jpeg")
+		pngQ, _ := acceptQuality(req.accept, "image/png")
+		if pngQ > jpegQ && pngQ > 0 {
+			return "png"
+		}
+		if jpegQ > 0 {
+			return "jpeg"
+		}
+		if pngQ > 0 {
+			return "png"
+		}
+		if webpExplicit {
+			return "jpeg"
+		}
 	}
 	return origFormat
 }
 
-// acceptsMediaType reports whether header explicitly permits mediaType with q > 0.
-func acceptsMediaType(header, mediaType string) bool {
-	if header == "" {
-		return false
+// acceptQuality evaluates RFC 9110 §12.5.1 specificity (exact > type/* > */*)
+// for mediaType across comma-separated Accept header values.
+func acceptQuality(header, mediaType string) (q float64, explicit bool) {
+	wantType, wantSub, ok := strings.Cut(strings.ToLower(mediaType), "/")
+	if !ok {
+		return 0, false
 	}
+	bestSpec := 0
+	bestQ := 0.0
 	for _, part := range strings.Split(header, ",") {
-		name, q, ok := parseMediaRange(part)
-		if ok && strings.EqualFold(name, mediaType) {
-			return q > 0
+		name, parsedQ, valid := parseMediaRange(part)
+		if !valid {
+			continue
+		}
+		gotType, gotSub, hasSlash := strings.Cut(strings.ToLower(name), "/")
+		if !hasSlash || gotType == "" || gotSub == "" {
+			continue
+		}
+		spec := 0
+		switch {
+		case gotType == wantType && gotSub == wantSub:
+			spec = 3
+		case gotType == wantType && gotSub == "*":
+			spec = 2
+		case gotType == "*" && gotSub == "*":
+			spec = 1
+		default:
+			continue
+		}
+		if spec > bestSpec {
+			bestSpec = spec
+			bestQ = parsedQ
+		} else if spec == bestSpec && parsedQ > bestQ {
+			bestQ = parsedQ
 		}
 	}
-	return false
-}
-
-func acceptsWildcard(header string) bool {
-	for _, part := range strings.Split(header, ",") {
-		name, q, ok := parseMediaRange(part)
-		if ok && q > 0 && (name == "*/*" || strings.EqualFold(name, "image/*")) {
-			return true
-		}
-	}
-	return false
+	return bestQ, bestSpec == 3
 }
 
 func parseMediaRange(part string) (name string, q float64, ok bool) {
@@ -163,14 +198,47 @@ func parseMediaRange(part string) (name string, q float64, ok bool) {
 		if !found || !strings.EqualFold(strings.TrimSpace(k), "q") {
 			continue
 		}
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil || math.IsNaN(parsed) || parsed < 0 || parsed > 1 {
+		parsed, valid := parseRFC9110QValue(strings.TrimSpace(v))
+		if !valid {
 			return "", 0, false
 		}
 		q = parsed
 		break
 	}
 	return name, q, true
+}
+
+// parseRFC9110QValue parses qvalue per RFC 9110 §12.4.2:
+// qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] ).
+func parseRFC9110QValue(s string) (float64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	intPart, fracPart, hasDot := strings.Cut(s, ".")
+	if hasDot && len(fracPart) > 3 {
+		return 0, false
+	}
+	switch intPart {
+	case "0":
+		for i := range len(fracPart) {
+			if fracPart[i] < '0' || fracPart[i] > '9' {
+				return 0, false
+			}
+		}
+	case "1":
+		for i := range len(fracPart) {
+			if fracPart[i] != '0' {
+				return 0, false
+			}
+		}
+	default:
+		return 0, false
+	}
+	q, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	return q, true
 }
 
 func (server *Server) sendThumbnail(writer http.ResponseWriter, request *http.Request, operation string,
@@ -208,13 +276,6 @@ func (server *Server) sendThumbnail(writer http.ResponseWriter, request *http.Re
 	targetFormat := resolveThumbnailFormat(req, origFormat)
 	cacheKey := thumbnailCacheKey(poster, req.width, targetFormat)
 
-	release, err := limits.take(ctx, limits.sends)
-	if err != nil {
-		server.refuse(writer, "too-busy", "")
-		return
-	}
-	defer release()
-
 	entry, hit := limits.cache.get(cacheKey)
 	if hit && !poster.Immutable {
 		valid, err := limits.statMatches(ctx, files, poster)
@@ -245,7 +306,7 @@ func (server *Server) sendThumbnail(writer http.ResponseWriter, request *http.Re
 		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrChanged), errors.Is(err, store.ErrBadKey):
 			server.refuse(writer, "picture-not-found", "")
 			return
-		case errors.Is(err, errThumbnailTooLarge), errors.Is(err, errThumbnailInvalid):
+		case errors.Is(err, errThumbnailTooLarge), errors.Is(err, errThumbnailInvalid), errors.Is(err, errThumbnailPanic):
 			LogFailure(operation, err.Error())
 			server.refuse(writer, "failed", "")
 			return
@@ -263,6 +324,15 @@ func (server *Server) sendThumbnail(writer http.ResponseWriter, request *http.Re
 			return
 		}
 	}
+
+	// Acquire a send slot only once response bytes are ready so queued
+	// transforms cannot starve unparameterized picture sends.
+	release, err := limits.take(ctx, limits.sends)
+	if err != nil {
+		server.refuse(writer, "too-busy", "")
+		return
+	}
+	defer release()
 
 	header := writer.Header()
 	header.Set("Content-Type", entry.contentType)
@@ -304,23 +374,28 @@ func (limits *PosterLimits) statMatches(ctx context.Context, files store.Store, 
 func (limits *PosterLimits) makeThumbnail(ctx context.Context, files store.Store, poster collection.PictureFile,
 	origFormat string, widthTier int, targetFormat, cacheKey string) (thumbnailEntry, error) {
 	return limits.flights.do(ctx, cacheKey, func(flightCtx context.Context) (thumbnailEntry, error) {
-		if entry, ok := limits.cache.get(cacheKey); ok {
-			return entry, nil
-		}
-		raw, err := limits.readPictureBytes(flightCtx, files, poster)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrChanged) || errors.Is(err, store.ErrBadKey) ||
-				errors.Is(err, errPosterBusy) || errors.Is(err, errThumbnailTooLarge) {
-				return thumbnailEntry{}, err
+		if poster.Immutable {
+			if entry, ok := limits.cache.get(cacheKey); ok {
+				return entry, nil
 			}
-			return thumbnailEntry{}, thumbnailStoreError{err: err}
 		}
 
+		// Acquire a transform slot before reading raw bytes so queued requests
+		// never buffer full-size originals in memory behind busy workers.
 		release, err := limits.take(flightCtx, limits.transforms)
 		if err != nil {
 			return thumbnailEntry{}, err
 		}
 		defer release()
+
+		raw, err := limits.readPictureBytes(flightCtx, files, poster)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrChanged) || errors.Is(err, store.ErrBadKey) ||
+				errors.Is(err, errPosterBusy) || errors.Is(err, errThumbnailTooLarge) || errors.Is(err, errThumbnailInvalid) {
+				return thumbnailEntry{}, err
+			}
+			return thumbnailEntry{}, thumbnailStoreError{err: err}
+		}
 
 		encoded, err := transformPicture(flightCtx, raw, origFormat, widthTier, targetFormat)
 		if err != nil {
@@ -352,18 +427,37 @@ func (limits *PosterLimits) readPictureBytes(ctx context.Context, files store.St
 	if object.Size > maxThumbnailInputBytes {
 		return nil, errThumbnailTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(body, maxThumbnailInputBytes+1))
-	if err != nil {
+	var prealloc int64
+	if object.Size > 0 {
+		prealloc = object.Size + 1
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, prealloc))
+	if _, err := io.Copy(buf, io.LimitReader(body, maxThumbnailInputBytes+1)); err != nil {
 		return nil, err
 	}
-	if len(data) > maxThumbnailInputBytes {
+	if buf.Len() > maxThumbnailInputBytes {
 		return nil, errThumbnailTooLarge
 	}
-	return data, nil
+	return buf.Bytes(), nil
+}
+
+// limitedBuffer caps encoded thumbnail output at maxBytes before allocating more memory.
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	maxBytes int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.maxBytes {
+		return 0, errThumbnailTooLarge
+	}
+	return b.buf.Write(p)
 }
 
 // transformPicture checks header bounds before decoding, preserves aspect ratio
-// without upscaling, applies JPEG EXIF orientation, and encodes to targetFormat.
+// without upscaling, applies JPEG EXIF orientation, composites transparent
+// sources onto an opaque black matte when encoding JPEG, and caps encoded
+// output at maxThumbnailCacheEntry so every served thumbnail is cacheable.
 func transformPicture(ctx context.Context, data []byte, origFormat string, widthTier int, targetFormat string) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, errThumbnailInvalid
@@ -416,8 +510,8 @@ func transformPicture(ctx context.Context, data []byte, origFormat string, width
 	}
 	dstW, dstH := targetDimensions(displayW, displayH, widthTier)
 
-	// Avoid pointless decode/re-encode when dimensions, format, and orientation already match.
-	if dstW == displayW && dstH == displayH && targetFormat == origFormat && orientation <= 1 {
+	// Avoid pointless decode/re-encode when dimensions, format, orientation, and cache bound already match.
+	if dstW == displayW && dstH == displayH && targetFormat == origFormat && orientation <= 1 && len(data) <= maxThumbnailCacheEntry {
 		return data, nil
 	}
 
@@ -441,7 +535,10 @@ func transformPicture(ctx context.Context, data []byte, origFormat string, width
 	}
 
 	if orientation > 1 {
-		src = applyOrientation(src, orientation)
+		src, err = applyOrientation(ctx, src, orientation)
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := src
 	if src.Bounds().Dx() != dstW || src.Bounds().Dy() != dstH {
@@ -453,28 +550,45 @@ func transformPicture(ctx context.Context, data []byte, origFormat string, width
 		return nil, err
 	}
 
-	var buf bytes.Buffer
+	if targetFormat == "jpeg" && !isOpaqueImage(out) {
+		matte := image.NewRGBA(image.Rect(0, 0, out.Bounds().Dx(), out.Bounds().Dy()))
+		draw.Draw(matte, matte.Bounds(), &image.Uniform{C: thumbnailJPEGMatte}, image.Point{}, draw.Src)
+		draw.Draw(matte, matte.Bounds(), out, out.Bounds().Min, draw.Over)
+		out = matte
+	}
+
+	limited := &limitedBuffer{maxBytes: maxThumbnailCacheEntry}
 	switch targetFormat {
 	case "webp":
 		opts, err := encoder.NewLossyEncoderOptions(encoder.PresetDefault, thumbnailWebPQuality)
 		if err != nil {
 			return nil, err
 		}
-		if err := webp.EncodeContext(ctx, &buf, out, opts); err != nil {
+		if err := webp.EncodeContext(ctx, limited, out, opts); err != nil {
 			return nil, err
 		}
 	case "jpeg":
-		if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: thumbnailJPEGQuality}); err != nil {
+		if err := jpeg.Encode(limited, out, &jpeg.Options{Quality: thumbnailJPEGQuality}); err != nil {
 			return nil, err
 		}
 	case "png":
-		if err := png.Encode(&buf, out); err != nil {
+		if err := png.Encode(limited, out); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, errThumbnailInvalid
 	}
-	return buf.Bytes(), nil
+	return limited.buf.Bytes(), nil
+}
+
+func isOpaqueImage(img image.Image) bool {
+	if _, ok := img.(*image.YCbCr); ok {
+		return true
+	}
+	if op, ok := img.(interface{ Opaque() bool }); ok {
+		return op.Opaque()
+	}
+	return false
 }
 
 func checkPictureDimensions(w, h int) error {
@@ -549,7 +663,7 @@ func tiffOrientation(tiff []byte) int {
 	return 1
 }
 
-func applyOrientation(src image.Image, orientation int) image.Image {
+func applyOrientation(ctx context.Context, src image.Image, orientation int) (image.Image, error) {
 	bounds := src.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 	dstW, dstH := w, h
@@ -558,6 +672,11 @@ func applyOrientation(src image.Image, orientation int) image.Image {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	for y := range h {
+		if y&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		for x := range w {
 			var dx, dy int
 			switch orientation {
@@ -581,7 +700,7 @@ func applyOrientation(src image.Image, orientation int) image.Image {
 			dst.Set(dx, dy, src.At(bounds.Min.X+x, bounds.Min.Y+y))
 		}
 	}
-	return dst
+	return dst, nil
 }
 
 type thumbnailEntry struct {
@@ -676,13 +795,16 @@ func (c *thumbnailCache) bytesUsed() int64 {
 }
 
 type thumbnailFlight struct {
-	done  chan struct{}
-	entry thumbnailEntry
-	err   error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	entry   thumbnailEntry
+	err     error
 }
 
-// thumbnailFlights coalesces concurrent misses for the same thumbnail variant
-// so only one decode/resize/encode runs per replica.
+// thumbnailFlights coalesces concurrent misses for the same thumbnail variant,
+// cancels the underlying transform when the last waiter disconnects, and always
+// cleans up pending keys even if the transform panics.
 type thumbnailFlights struct {
 	mu      sync.Mutex
 	pending map[string]*thumbnailFlight
@@ -694,32 +816,58 @@ func newThumbnailFlights() *thumbnailFlights {
 
 func (f *thumbnailFlights) do(ctx context.Context, key string, fn func(context.Context) (thumbnailEntry, error)) (thumbnailEntry, error) {
 	f.mu.Lock()
-	if flight, ok := f.pending[key]; ok {
-		f.mu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.entry, flight.err
-		case <-ctx.Done():
-			return thumbnailEntry{}, ctx.Err()
+	flight, joined := f.pending[key]
+	if !joined {
+		flightCtx, cancel := context.WithTimeout(context.Background(), thumbnailTimeout)
+		flight = &thumbnailFlight{done: make(chan struct{}), cancel: cancel}
+		f.pending[key] = flight
+		go f.run(key, flight, flightCtx, fn)
+	}
+	flight.waiters++
+	f.mu.Unlock()
+
+	select {
+	case <-flight.done:
+		f.releaseWaiter(key, flight, false)
+		return flight.entry, flight.err
+	case <-ctx.Done():
+		f.releaseWaiter(key, flight, true)
+		return thumbnailEntry{}, ctx.Err()
+	}
+}
+
+func (f *thumbnailFlights) run(key string, flight *thumbnailFlight, flightCtx context.Context, fn func(context.Context) (thumbnailEntry, error)) {
+	var (
+		entry thumbnailEntry
+		err   error
+	)
+	defer func() {
+		if r := recover(); r != nil {
+			_ = r
+			err = errThumbnailPanic
 		}
-	}
-	flight := &thumbnailFlight{done: make(chan struct{})}
-	f.pending[key] = flight
-	f.mu.Unlock()
+		flight.cancel()
+		f.mu.Lock()
+		flight.entry = entry
+		flight.err = err
+		close(flight.done)
+		if f.pending[key] == flight {
+			delete(f.pending, key)
+		}
+		f.mu.Unlock()
+	}()
+	entry, err = fn(flightCtx)
+}
 
-	flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), thumbnailTimeout)
-	defer cancel()
-	entry, err := fn(flightCtx)
-
+func (f *thumbnailFlights) releaseWaiter(key string, flight *thumbnailFlight, left bool) {
 	f.mu.Lock()
-	flight.entry = entry
-	flight.err = err
-	close(flight.done)
-	delete(f.pending, key)
-	f.mu.Unlock()
-
-	if err != nil {
-		return thumbnailEntry{}, err
+	flight.waiters--
+	shouldCancel := left && flight.waiters == 0
+	if shouldCancel && f.pending[key] == flight {
+		delete(f.pending, key)
 	}
-	return entry, nil
+	f.mu.Unlock()
+	if shouldCancel {
+		flight.cancel()
+	}
 }
