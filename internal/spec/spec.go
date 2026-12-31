@@ -140,10 +140,11 @@ type Spec struct {
 	// defaults to "full". Part of the hash so EncSlice and EncSliceLP outputs
 	// with different reorderFrames never mix inside one rendition.
 	EncodeEntrypoint string `json:",omitempty"`
-	// EncodeRC selects the verified rate-control mode ("vbr", "cbr", or "cqp")
-	// for a hardware encoder. Empty defaults to "vbr" (bitrate-capped) so a
-	// viewer's data cap is never silently relaxed onto a CQP-only worker. Part
-	// of the hash so rate-control modes never mix inside one rendition.
+	// EncodeRC selects the verified rate-control mode ("qvbr", "vbr", "cbr",
+	// or "cqp") for a hardware encoder. Empty defaults to "vbr"
+	// (bitrate-capped) so a viewer's data cap is never silently relaxed onto a
+	// CQP-only worker. Part of the hash so rate-control modes never mix inside
+	// one rendition.
 	EncodeRC string `json:",omitempty"`
 	// GPUVPPScale requests GPU-resident VPP scaling (scale_vaapi) when using a
 	// hardware encoder. Part of the hash so software-scaled and VPP-scaled

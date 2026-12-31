@@ -311,3 +311,85 @@ func TestGPUEncodeEntrypointIsolationAndCPUWorkerNotStarved(t *testing.T) {
 		t.Fatalf("full EncSlice worker claim = %+v ok=%v err=%v, want full GPU job", gotFull, ok, err)
 	}
 }
+
+func TestGPUEncodeQVBRMixedVersionSelectionAndClaimIsolation(t *testing.T) {
+	r := newRig(t, nil)
+
+	// Mixed cluster:
+	// - qvbr-node: upgraded worker advertising gpu_rc_qvbr + gpu_rc_vbr
+	// - vbr-node: older worker advertising only gpu_rc_vbr
+	r.addNode(t, "qvbr-node", 4, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 4, memory_budget = $1, scratch_budget = $1,
+		gpu_decode_profiles = '{h264,hevc10}',
+		class_cores = '{"live-tonemap-4k": 4, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_qvbr": 1, "gpu_rc_vbr": 1, "gpu_rc_cbr": 1, "gpu_rc_cqp": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1, "gpu_enc_budget": 4}'::jsonb
+		WHERE id = 'qvbr-node'`, 8*playback.GiB)
+	r.addNode(t, "vbr-node", 8, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET start_cores = 8, memory_budget = $1, scratch_budget = $1,
+		gpu_decode_profiles = '{h264,hevc10}',
+		class_cores = '{"live-tonemap-4k": 8, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_rc_cbr": 1, "gpu_rc_cqp": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1, "gpu_enc_budget": 4}'::jsonb
+		WHERE id = 'vbr-node'`, 8*playback.GiB)
+
+	jobs := r.jobs(t)
+	for _, capped := range []bool{false, true} {
+		choice, err := jobs.SelectGPUEncode(context.Background(), playback.OutputVersion, true, capped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if choice.RCMode != playback.EncodeRCQVBR || !choice.VPPScale || !choice.VPPToneMap {
+			t.Fatalf("SelectGPUEncode(capped=%t) = %+v, want qvbr full pipeline", capped, choice)
+		}
+	}
+
+	qvbrSpec := playback.Spec{
+		Item: "itemqvbr", Source: "srcqvbr", ETag: "etag1", AudioIndex: 1,
+		VideoBitrate: 12_441_600, AudioBitrate: 192_000,
+		Width: 1920, Height: 1080, Level: 40,
+		SourceCodec: "hevc", SourceHeight: 2160, ToneMap: playback.PQ,
+		GPUDecode: DecodeHEVC10,
+		Encoder:   playback.EncoderH264VAAPI, EncodeEntrypoint: playback.EncodeEntrypointFull,
+		EncodeRC: playback.EncodeRCQVBR, GPUVPPScale: true, GPUToneMap: true,
+	}
+	vbrSpec := qvbrSpec
+	vbrSpec.EncodeRC = playback.EncodeRCVBR
+	if qvbrSpec.Hash() == vbrSpec.Hash() {
+		t.Fatal("qvbr and vbr specs must never share a hash")
+	}
+
+	qvbrJSON, _ := json.Marshal(qvbrSpec)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, kind, cost, memory, scratch, created_at)
+		VALUES ($1, $2, 'owner-qvbr', 0, 0, $3, 'queued', 'muxed', $4, $5, $6, now())`,
+		qvbrSpec.Hash(), qvbrJSON, playback.OutputVersion, qvbrSpec.Cost(), 1900*playback.MiB, 100*playback.MiB)
+
+	// Older VBR-only worker must NOT claim a queued QVBR job.
+	vbrWorker := &Worker{ID: "vbr-node", Pool: r.pool, GPU: &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Caps: GPUCapabilities{
+			EncodeFamily: encodeFamilyH264VAAPI,
+			Entrypoint:   EntrypointEncSlice,
+			RateControl:  []RateControlMode{RateControlVBR, RateControlCBR, RateControlCQP},
+			VPPScale:     true,
+			VPPToneMap:   true,
+		},
+	}}
+	if _, ok, err := vbrWorker.claim(context.Background()); err != nil || ok {
+		t.Fatalf("VBR-only worker claimed QVBR job: ok=%v err=%v", ok, err)
+	}
+
+	// Upgraded QVBR worker claims the queued QVBR job.
+	qvbrWorker := &Worker{ID: "qvbr-node", Pool: r.pool, GPU: &GPUDecode{
+		Device:   "/dev/dri/renderD128",
+		Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true},
+		Caps: GPUCapabilities{
+			EncodeFamily: encodeFamilyH264VAAPI,
+			Entrypoint:   EntrypointEncSlice,
+			RateControl:  []RateControlMode{RateControlQVBR, RateControlVBR, RateControlCBR, RateControlCQP},
+			VPPScale:     true,
+			VPPToneMap:   true,
+		},
+	}}
+	got, ok, err := qvbrWorker.claim(context.Background())
+	if err != nil || !ok || got.Hash != qvbrSpec.Hash() {
+		t.Fatalf("QVBR worker claim = %+v ok=%v err=%v, want QVBR job", got, ok, err)
+	}
+}

@@ -51,9 +51,11 @@ type Config struct {
 	Width         int
 	Height        int
 	BitrateCap    int64
+	TargetBitrate int64
 	RCMode        string
 	LowPower      bool
 	QP            int
+	GlobalQuality int
 	BFrames       int
 	GPUToneMap    bool
 	SkipCPU       bool
@@ -134,17 +136,19 @@ type DeviceCapabilities struct {
 
 // Report is the complete structured output of one qualification run.
 type Report struct {
-	Timestamp  time.Time           `json:"timestamp"`
-	Clip       ClipInfo            `json:"clip"`
-	Device     *DeviceCapabilities `json:"device,omitempty"`
-	TargetW    int                 `json:"targetWidth"`
-	TargetH    int                 `json:"targetHeight"`
-	BitrateCap int64               `json:"bitrateCapBps"`
-	ViewerCap  int64               `json:"viewerCapBps"`
-	RCMode     string              `json:"rcMode"`
-	LowPower   bool                `json:"lowPower"`
-	GPUToneMap bool                `json:"gpuToneMap"`
-	Pipelines  []PipelineResult    `json:"pipelines"`
+	Timestamp     time.Time           `json:"timestamp"`
+	Clip          ClipInfo            `json:"clip"`
+	Device        *DeviceCapabilities `json:"device,omitempty"`
+	TargetW       int                 `json:"targetWidth"`
+	TargetH       int                 `json:"targetHeight"`
+	BitrateCap    int64               `json:"bitrateCapBps"`
+	TargetBitrate int64               `json:"targetBitrateBps,omitempty"`
+	ViewerCap     int64               `json:"viewerCapBps"`
+	RCMode        string              `json:"rcMode"`
+	GlobalQuality int                 `json:"globalQuality,omitempty"`
+	LowPower      bool                `json:"lowPower"`
+	GPUToneMap    bool                `json:"gpuToneMap"`
+	Pipelines     []PipelineResult    `json:"pipelines"`
 }
 
 // Run executes the qualification harness and returns the structured Report.
@@ -172,12 +176,15 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 		cfg.RCMode = "VBR"
 	}
 	switch cfg.RCMode {
-	case "VBR", "CBR", "CQP", "QVBR":
+	case "VBR", "CBR", "CQP", "ICQ", "QVBR":
 	default:
-		return Report{}, fmt.Errorf("unsupported rc-mode %q (want VBR, CBR, CQP, or QVBR)", cfg.RCMode)
+		return Report{}, fmt.Errorf("unsupported rc-mode %q (want VBR, CBR, CQP, ICQ, or QVBR)", cfg.RCMode)
 	}
 	if cfg.QP <= 0 {
 		cfg.QP = 24
+	}
+	if cfg.GlobalQuality <= 0 {
+		cfg.GlobalQuality = 24
 	}
 
 	scratchBase := cfg.ScratchDir
@@ -215,17 +222,27 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 		bitrateCap = int64(targetW) * int64(targetH) * playback.SDRBitsPerPixel
 	}
 	viewerCap := viewerCapForCeiling(bitrateCap)
+	targetBitrate := cfg.TargetBitrate
+	if targetBitrate <= 0 || targetBitrate > bitrateCap {
+		targetBitrate = bitrateCap
+	}
+	globalQuality := 0
+	if cfg.RCMode == "ICQ" || cfg.RCMode == "QVBR" {
+		globalQuality = cfg.GlobalQuality
+	}
 
 	report := Report{
-		Timestamp:  time.Now().UTC(),
-		Clip:       clip,
-		TargetW:    targetW,
-		TargetH:    targetH,
-		BitrateCap: bitrateCap,
-		ViewerCap:  viewerCap,
-		RCMode:     cfg.RCMode,
-		LowPower:   cfg.LowPower,
-		GPUToneMap: cfg.GPUToneMap,
+		Timestamp:     time.Now().UTC(),
+		Clip:          clip,
+		TargetW:       targetW,
+		TargetH:       targetH,
+		BitrateCap:    bitrateCap,
+		TargetBitrate: targetBitrate,
+		ViewerCap:     viewerCap,
+		RCMode:        cfg.RCMode,
+		GlobalQuality: globalQuality,
+		LowPower:      cfg.LowPower,
+		GPUToneMap:    cfg.GPUToneMap,
 	}
 
 	hasVMAF := detectLibVMAF(ctx, cfg.FFmpeg)
@@ -465,11 +482,11 @@ func buildVAAPIArgs(cfg Config, clip ClipInfo, device string, targetW, targetH i
 	var vf string
 	switch {
 	case clip.HDR && cfg.GPUToneMap:
-		vf = fmt.Sprintf("format=p010le,setparams=color_primaries=bt2020:color_trc=%s:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12", transferOrPQ(clip.Transfer), targetW, targetH)
+		vf = fmt.Sprintf("format=p010le,setparams=color_primaries=bt2020:color_trc=%s:colorspace=bt2020nc,hwupload,tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709,scale_vaapi=w=%d:h=%d:format=nv12,setsar=1", transferOrPQ(clip.Transfer), targetW, targetH)
 	case clip.HDR:
 		vf = fmt.Sprintf("scale=%d:%d:flags=bicubic,setsar=1,%s,format=nv12,hwupload", targetW, targetH, softwareToneMapFilter(clip.Transfer))
 	default:
-		vf = fmt.Sprintf("format=nv12,hwupload,scale_vaapi=w=%d:h=%d:format=nv12", targetW, targetH)
+		vf = fmt.Sprintf("format=nv12,hwupload,scale_vaapi=w=%d:h=%d:format=nv12,setsar=1", targetW, targetH)
 	}
 	args = append(args, "-vf", vf)
 
@@ -485,11 +502,29 @@ func buildVAAPIArgs(cfg Config, clip ClipInfo, device string, targetW, targetH i
 		"-idr_interval", "0",
 		"-rc_mode", cfg.RCMode,
 	)
-	if cfg.RCMode == "CQP" {
+	targetBitrate := cfg.TargetBitrate
+	if targetBitrate <= 0 || targetBitrate > bitrateCap {
+		targetBitrate = bitrateCap
+	}
+	globalQuality := cfg.GlobalQuality
+	if globalQuality <= 0 {
+		globalQuality = 24
+	}
+	switch cfg.RCMode {
+	case "CQP":
 		args = append(args, "-qp", strconv.Itoa(cfg.QP))
-	} else {
+	case "ICQ":
+		args = append(args, "-global_quality", strconv.Itoa(globalQuality))
+	case "QVBR":
 		args = append(args,
-			"-b:v", strconv.FormatInt(bitrateCap, 10),
+			"-global_quality", strconv.Itoa(globalQuality),
+			"-b:v", strconv.FormatInt(targetBitrate, 10),
+			"-maxrate", strconv.FormatInt(bitrateCap, 10),
+			"-bufsize", strconv.FormatInt(bitrateCap*2, 10),
+		)
+	default:
+		args = append(args,
+			"-b:v", strconv.FormatInt(targetBitrate, 10),
 			"-maxrate", strconv.FormatInt(bitrateCap, 10),
 			"-bufsize", strconv.FormatInt(bitrateCap*2, 10),
 		)
@@ -946,8 +981,16 @@ func formatSummary(r Report) string {
 	fmt.Fprintf(&b, "Qualification report (%s)\n", r.Timestamp.Format(time.RFC3339))
 	fmt.Fprintf(&b, "Clip: %s (%dx%d %.2ffps %.2fs hdr=%t synthetic=%t)\n",
 		r.Clip.Path, r.Clip.Width, r.Clip.Height, r.Clip.FPS, r.Clip.DurationSec, r.Clip.HDR, r.Clip.Synthetic)
-	fmt.Fprintf(&b, "Target: %dx%d ceiling=%.2f Mbps viewerCap=%.2f Mbps rc=%s low_power=%t gpu_tonemap=%t\n",
-		r.TargetW, r.TargetH, float64(r.BitrateCap)/1e6, float64(r.ViewerCap)/1e6, r.RCMode, r.LowPower, r.GPUToneMap)
+	targetStr := ""
+	if r.TargetBitrate > 0 && r.TargetBitrate != r.BitrateCap {
+		targetStr = fmt.Sprintf(" target=%.2f Mbps", float64(r.TargetBitrate)/1e6)
+	}
+	qualityStr := ""
+	if r.GlobalQuality > 0 {
+		qualityStr = fmt.Sprintf(" quality=%d", r.GlobalQuality)
+	}
+	fmt.Fprintf(&b, "Target: %dx%d ceiling=%.2f Mbps%s viewerCap=%.2f Mbps rc=%s%s low_power=%t gpu_tonemap=%t\n",
+		r.TargetW, r.TargetH, float64(r.BitrateCap)/1e6, targetStr, float64(r.ViewerCap)/1e6, r.RCMode, qualityStr, r.LowPower, r.GPUToneMap)
 	if r.Device != nil {
 		fmt.Fprintf(&b, "Device: %s decode=%v encode=%s entrypoint=%s rc=%v vpp=%v\n",
 			r.Device.Device, r.Device.Decode, r.Device.Encode, r.Device.Entrypoint, r.Device.RateControl, r.Device.VPP)

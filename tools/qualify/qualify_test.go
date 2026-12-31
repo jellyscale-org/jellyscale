@@ -156,4 +156,31 @@ func TestBuildArgsMatchHLSContract(t *testing.T) {
 	if strings.Contains(joinedCQP, "-maxrate") {
 		t.Errorf("CQP args must not pass -maxrate: %s", joinedCQP)
 	}
+
+	vaapiICQ := buildVAAPIArgs(Config{RCMode: "ICQ", GlobalQuality: 23, BFrames: 2}, sdr, "/dev/dri/renderD128", 1920, 1080, 8_000_000, 0, 0, "/out")
+	joinedICQ := strings.Join(vaapiICQ, " ")
+	for _, want := range []string{"-rc_mode ICQ", "-global_quality 23", "setsar=1"} {
+		if !strings.Contains(joinedICQ, want) {
+			t.Errorf("buildVAAPIArgs(ICQ) missing %q: %s", want, joinedICQ)
+		}
+	}
+	if strings.Contains(joinedICQ, "-maxrate") {
+		t.Errorf("ICQ args must not pass -maxrate: %s", joinedICQ)
+	}
+
+	vaapiQVBR := buildVAAPIArgs(Config{RCMode: "QVBR", GlobalQuality: 24, TargetBitrate: 4_000_000, BFrames: 2}, hdr, "/dev/dri/renderD128", 1920, 1080, 12_000_000, 0, 0, "/out")
+	joinedQVBR := strings.Join(vaapiQVBR, " ")
+	for _, want := range []string{"-rc_mode QVBR", "-global_quality 24", "-b:v 4000000", "-maxrate 12000000", "-bufsize 24000000", "setsar=1"} {
+		if !strings.Contains(joinedQVBR, want) {
+			t.Errorf("buildVAAPIArgs(QVBR) missing %q: %s", want, joinedQVBR)
+		}
+	}
+
+	vaapiDecoupledVBR := buildVAAPIArgs(Config{RCMode: "VBR", TargetBitrate: 6_000_000, BFrames: 2}, sdr, "/dev/dri/renderD128", 1920, 1080, 12_000_000, 0, 0, "/out")
+	joinedDecoupled := strings.Join(vaapiDecoupledVBR, " ")
+	for _, want := range []string{"-rc_mode VBR", "-b:v 6000000", "-maxrate 12000000", "-bufsize 24000000"} {
+		if !strings.Contains(joinedDecoupled, want) {
+			t.Errorf("buildVAAPIArgs(decoupled VBR) missing %q: %s", want, joinedDecoupled)
+		}
+	}
 }

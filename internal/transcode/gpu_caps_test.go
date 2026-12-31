@@ -35,9 +35,14 @@ func TestDiscoverGPUProbesEncodeRateControlAndVPP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("full EncSlice with VBR CBR CQP and both VPP filters", func(t *testing.T) {
+	t.Run("full EncSlice with QVBR VBR CBR CQP and both VPP filters", func(t *testing.T) {
 		cmd := scriptedFFmpeg(t, `
 case " $* " in
+  *"h264_vaapi -low_power 0 -rc_mode QVBR -global_quality 24 -b:v 1M -maxrate 1M -bufsize 2M"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: QVBR." >&2
+    exit 0
+    ;;
   *"h264_vaapi -low_power 0 -rc_mode VBR"*)
     echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
     echo "[h264_vaapi] Driver does not support some wanted packed headers (wanted 0xd, found 0x1)." >&2
@@ -68,14 +73,75 @@ exit 1
 		if got.Caps.EncodeFamily != "h264_vaapi" || got.Caps.Entrypoint != EntrypointEncSlice {
 			t.Fatalf("caps encode = (%q, %q), want (h264_vaapi, EncSlice)", got.Caps.EncodeFamily, got.Caps.Entrypoint)
 		}
-		if !slices.Equal(got.Caps.RateControl, []RateControlMode{RateControlVBR, RateControlCBR, RateControlCQP}) {
-			t.Fatalf("rate control = %v, want [vbr cbr cqp]", got.Caps.RateControl)
+		if !slices.Equal(got.Caps.RateControl, []RateControlMode{RateControlQVBR, RateControlVBR, RateControlCBR, RateControlCQP}) {
+			t.Fatalf("rate control = %v, want [qvbr vbr cbr cqp]", got.Caps.RateControl)
 		}
 		if !got.Caps.VPPScale || !got.Caps.VPPToneMap || !got.Caps.SupportsBitrateControl() || got.Caps.IsCQPOnly() {
 			t.Fatalf("unexpected caps: %+v", got.Caps)
 		}
 		if note := got.Caps.DiagnosticNote(); note != "" {
 			t.Fatalf("expected empty diagnostic note for full node, got %q", note)
+		}
+	})
+
+	t.Run("driver without QVBR falls back cleanly to VBR CBR CQP", func(t *testing.T) {
+		cmd := scriptedFFmpeg(t, `
+case " $* " in
+  *"h264_vaapi -low_power 0 -rc_mode QVBR"*)
+    echo "[h264_vaapi] Driver does not support QVBR RC mode (supported modes: CQP, CBR, VBR)." >&2
+    exit 1
+    ;;
+  *"h264_vaapi -low_power 0 -rc_mode VBR"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: VBR." >&2
+    exit 0
+    ;;
+  *"h264_vaapi -low_power 0 -rc_mode CBR"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: CBR." >&2
+    exit 0
+    ;;
+  *"h264_vaapi -low_power 0 -rc_mode CQP"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: CQP." >&2
+    exit 0
+    ;;
+  *"scale_vaapi"*|*"tonemap_vaapi"*|*"-hwaccel vaapi"*)
+    exit 0
+    ;;
+esac
+exit 1
+`)
+		got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Open: func(string) error { return nil }, Command: cmd})
+		if !slices.Equal(got.Caps.RateControl, []RateControlMode{RateControlVBR, RateControlCBR, RateControlCQP}) {
+			t.Fatalf("rate control = %v, want [vbr cbr cqp]", got.Caps.RateControl)
+		}
+		if !got.Caps.SupportsBitrateControl() || got.Caps.HasRateControl(RateControlQVBR) {
+			t.Fatalf("unexpected caps without QVBR: %+v", got.Caps)
+		}
+	})
+
+	t.Run("rejects silent fallback from QVBR to VBR or CQP", func(t *testing.T) {
+		cmd := scriptedFFmpeg(t, `
+case " $* " in
+  *"h264_vaapi -low_power 0 -rc_mode QVBR"*)
+    echo "[h264_vaapi] RC mode: VBR." >&2
+    exit 0
+    ;;
+  *"h264_vaapi -low_power 0 -rc_mode VBR"*)
+    echo "[h264_vaapi] Using VAAPI entrypoint VAEntrypointEncSlice (6)." >&2
+    echo "[h264_vaapi] RC mode: VBR." >&2
+    exit 0
+    ;;
+  *"-hwaccel vaapi"*)
+    exit 0
+    ;;
+esac
+exit 1
+`)
+		got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Open: func(string) error { return nil }, Command: cmd})
+		if got.Caps.HasRateControl(RateControlQVBR) || !got.Caps.HasRateControl(RateControlVBR) {
+			t.Fatalf("silent QVBR->VBR fallback must be rejected, got %+v", got.Caps)
 		}
 	})
 
@@ -239,7 +305,7 @@ func TestGPUCapabilitiesFlagRoundTripAndPlacement(t *testing.T) {
 	fullCaps := GPUCapabilities{
 		EncodeFamily: encodeFamilyH264VAAPI,
 		Entrypoint:   EntrypointEncSlice,
-		RateControl:  []RateControlMode{RateControlVBR, RateControlCBR, RateControlCQP},
+		RateControl:  []RateControlMode{RateControlQVBR, RateControlVBR, RateControlCBR, RateControlCQP},
 		VPPScale:     true,
 		VPPToneMap:   true,
 	}
@@ -280,8 +346,16 @@ func TestGPUCapabilitiesFlagRoundTripAndPlacement(t *testing.T) {
 		t.Fatalf("capacity class lost: %v", decoded)
 	}
 	gotCaps := gpuCapabilitiesFromClasses(decoded)
-	if !gotCaps.SupportsBitrateControl() || !gotCaps.VPPScale || !gotCaps.VPPToneMap || gotCaps.Entrypoint != EntrypointEncSlice {
+	if !gotCaps.SupportsBitrateControl() || !gotCaps.HasRateControl(RateControlQVBR) || !gotCaps.VPPScale || !gotCaps.VPPToneMap || gotCaps.Entrypoint != EntrypointEncSlice {
 		t.Fatalf("round-trip caps mismatch: %+v", gotCaps)
+	}
+	qvbrOnly := GPUCapabilities{
+		EncodeFamily: encodeFamilyH264VAAPI,
+		Entrypoint:   EntrypointEncSlice,
+		RateControl:  []RateControlMode{RateControlQVBR},
+	}
+	if !qvbrOnly.SupportsBitrateControl() || qvbrOnly.IsCQPOnly() {
+		t.Fatalf("QVBR-only caps must report SupportsBitrateControl=true and IsCQPOnly=false: %+v", qvbrOnly)
 	}
 
 	// Mixed-cluster placement: CQP-only node has MORE cores than VBR node.

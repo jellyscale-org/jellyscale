@@ -79,4 +79,32 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 	) latest WHERE enc = ''`, titleID); n != 1 {
 		t.Fatalf("expected Play after missing mastering display failure to fall back to CPU libx264")
 	}
+
+	// Advertise gpu_rc_qvbr alongside gpu_rc_vbr: Play selects QVBR for both
+	// uncapped and capped live streams while preserving VBV/cap enforcement.
+	deploy.sql(`DELETE FROM transcode_jobs`)
+	deploy.sql(`DELETE FROM playbacks WHERE title_id = $1::uuid`, titleID)
+	deploy.sql(`UPDATE transcode_nodes SET cores = 4, slots = 4, start_cores = 4,
+		class_cores = '{"live-tonemap-4k": 4, "gpu_enc_h264_vaapi_full": 1, "gpu_rc_qvbr": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1, "gpu_enc_budget": 4}'::jsonb
+		WHERE roles = 'worker'`)
+	qvbrPlay := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
+	if qvbrPlay.status != http.StatusCreated {
+		t.Fatalf("QVBR uncapped Play returned %d: %s", qvbrPlay.status, qvbrPlay.body)
+	}
+	if n := deploy.count(`SELECT count(*) FROM (
+		SELECT plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'p')->'spec' AS s
+		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
+	) latest WHERE s->>'Encoder' = 'h264_vaapi' AND s->>'EncodeRC' = 'qvbr'`, titleID); n != 1 {
+		t.Fatalf("expected uncapped Play on QVBR-capable worker to select EncodeRC=qvbr")
+	}
+	qvbrCapped := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": 6_000_000})
+	if qvbrCapped.status != http.StatusCreated {
+		t.Fatalf("QVBR capped Play returned %d: %s", qvbrCapped.status, qvbrCapped.body)
+	}
+	if n := deploy.count(`SELECT count(*) FROM (
+		SELECT plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'p')->'spec' AS s
+		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
+	) latest WHERE s->>'Encoder' = 'h264_vaapi' AND s->>'EncodeRC' = 'qvbr'`, titleID); n != 1 {
+		t.Fatalf("expected capped Play on QVBR-capable worker to select EncodeRC=qvbr")
+	}
 }

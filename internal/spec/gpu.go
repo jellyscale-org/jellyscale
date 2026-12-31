@@ -17,6 +17,7 @@ const (
 	EncoderH264VAAPI     = "h264_vaapi"
 	EncodeEntrypointFull = "full"
 	EncodeEntrypointLP   = "lp"
+	EncodeRCQVBR         = "qvbr"
 	EncodeRCVBR          = "vbr"
 	EncodeRCCBR          = "cbr"
 	EncodeRCCQP          = "cqp"
