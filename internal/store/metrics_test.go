@@ -148,7 +148,6 @@ func TestUploadFailuresAreCountedByLocationAndCause(t *testing.T) {
 		{"refused", errors.Join(ErrRefused, errors.New("detail")), "refused"},
 		{"interrupted", errors.Join(ErrInterrupted, io.ErrUnexpectedEOF), "interrupted"},
 		{"changed", errors.Join(ErrChanged, errors.New("detail")), "changed"},
-		{"deadline", context.DeadlineExceeded, "canceled"},
 		{"failed", ErrFailed, "failed"},
 		{"other", errors.New("something else"), "failed"},
 	}
@@ -160,6 +159,16 @@ func TestUploadFailuresAreCountedByLocationAndCause(t *testing.T) {
 				t.Errorf("upload failures under %q rose by %v, want 1", c.cause, got)
 			}
 		})
+	}
+	// A caller deadline passed or a canceled put is not an upload failure.
+	uploadsBefore := uploadFailures(t, loc)
+	canceledBefore := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled"))
+	countRequest(loc, "put", context.DeadlineExceeded)
+	if got := uploadFailures(t, loc) - uploadsBefore; got != 0 {
+		t.Errorf("caller deadline exceeded added %v upload failures, want 0", got)
+	}
+	if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled")) - canceledBefore; got != 1 {
+		t.Errorf("caller deadline exceeded added %v canceled put requests, want 1", got)
 	}
 	// A successful put and a failed get are not upload failures.
 	countRequest(loc, "put", nil)
@@ -334,8 +343,9 @@ func TestAPutCanceledWhileUploadingIsNotAnUploadFailure(t *testing.T) {
 	}
 }
 
-// Only the caller's own cancellation is set apart from failures: a deadline that passed, a store that did not
-// answer in time and every fault of the store stay failed.
+// Only a caller's cancellation or expired caller deadline is set apart from
+// failures: a store timeout (even wrapping a context error) and every fault of
+// the store stay failed.
 func TestRequestResultsSetACallersCancellationApartFromFailures(t *testing.T) {
 	cases := []struct {
 		name, operation string
@@ -348,8 +358,11 @@ func TestRequestResultsSetACallersCancellationApartFromFailures(t *testing.T) {
 		{"canceled", "get", context.Canceled, "canceled"},
 		{"canceled put", "put", context.Canceled, "canceled"},
 		{"wrapped canceled", "stat", fmt.Errorf("sending: %w", context.Canceled), "canceled"},
-		{"deadline passed", "get", context.DeadlineExceeded, "failed"},
+		{"deadline passed", "get", context.DeadlineExceeded, "canceled"},
+		{"deadline passed put", "put", context.DeadlineExceeded, "canceled"},
+		{"wrapped deadline passed", "stat", fmt.Errorf("sending: %w", context.DeadlineExceeded), "canceled"},
 		{"store timeout", "put", errors.Join(ErrTimeout, context.DeadlineExceeded), "failed"},
+		{"store timeout with canceled", "get", errors.Join(ErrTimeout, context.Canceled), "failed"},
 		{"unreachable", "stat", errors.Join(ErrUnreachable, errors.New("detail")), "failed"},
 		{"failed", "list", ErrFailed, "failed"},
 	}
@@ -393,7 +406,6 @@ func TestStoreFailuresAreCountedAcrossAllOperations(t *testing.T) {
 		{"refused", errors.Join(ErrRefused, errors.New(rawSecret)), "refused"},
 		{"interrupted", errors.Join(ErrInterrupted, io.ErrUnexpectedEOF), "interrupted"},
 		{"changed", errors.Join(ErrChanged, errors.New(rawSecret)), "changed"},
-		{"deadline", context.DeadlineExceeded, "canceled"},
 		{"failed", errors.New(rawSecret), "failed"},
 	}
 	for _, op := range ops {
@@ -406,10 +418,11 @@ func TestStoreFailuresAreCountedAcrossAllOperations(t *testing.T) {
 				}
 			})
 		}
-		// Success, non-put not_found and caller cancel never increment storeFailures.
+		// Success, non-put not_found, caller cancel and caller deadline never increment storeFailures.
 		beforeTotal := allStoreFailures(t, loc, op)
 		countRequest(loc, op, nil)
 		countRequest(loc, op, context.Canceled)
+		countRequest(loc, op, context.DeadlineExceeded)
 		if op != "put" {
 			countRequest(loc, op, ErrNotFound)
 		}
@@ -475,6 +488,190 @@ func TestStoreFailuresAreCountedAcrossAllOperations(t *testing.T) {
 	}
 	if !found {
 		t.Error("jellyscale_store_failures_total not exposed by Collectors()")
+	}
+}
+
+func TestCallsWhoseCallerDeadlinePassedAreCountedCanceled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(srv.Close)
+	remote, err := NewS3(S3Location{Name: "metrics-deadline-s3", Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := NewPosix(t.TempDir())
+	disk.Name = "metrics-deadline-posix"
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, location := range []struct {
+		name  string
+		store Store
+	}{{disk.Name, disk}, {"metrics-deadline-s3", remote}} {
+		calls := []struct {
+			name, operation string
+			call            func() error
+		}{
+			{"list", "list", func() error { _, _, err := location.store.List(ctx, ""); return err }},
+			{"stat", "stat", func() error { _, err := location.store.Stat(ctx, "a"); return err }},
+			{"open", "get", func() error { _, _, err := location.store.Open(ctx, "a", 0, ""); return err }},
+			{"read range", "get", func() error { _, err := location.store.ReadRange(ctx, "a", 0, 1, ""); return err }},
+			{"put", "put", func() error { return location.store.Put(ctx, "a", strings.NewReader("x")) }},
+			{"delete", "delete", func() error { return location.store.Delete(ctx, "a") }},
+		}
+		for _, c := range calls {
+			t.Run(location.name+"/"+c.name, func(t *testing.T) {
+				canceled := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled"))
+				failed := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed"))
+				allFail := allStoreFailures(t, location.name, c.operation)
+				uploads := uploadFailures(t, location.name)
+				if err := c.call(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("%s with expired caller deadline returned %v, want context.DeadlineExceeded", c.name, err)
+				}
+				if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled")) - canceled; got != 1 {
+					t.Errorf("canceled %s requests rose by %v, want 1", c.operation, got)
+				}
+				if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed")) - failed; got != 0 {
+					t.Errorf("failed %s requests rose by %v, want 0", c.operation, got)
+				}
+				if got := allStoreFailures(t, location.name, c.operation) - allFail; got != 0 {
+					t.Errorf("storeFailures %s rose by %v, want 0", c.operation, got)
+				}
+				if got := uploadFailures(t, location.name) - uploads; got != 0 {
+					t.Errorf("uploadFailures rose by %v, want 0", got)
+				}
+			})
+		}
+	}
+}
+
+// deadlineContext expires with context.DeadlineExceeded when expire is called,
+// letting tests fire a caller deadline at an exact synchronization point
+// without wall-clock sleeps.
+type deadlineContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newDeadlineContext() (*deadlineContext, func()) {
+	c := &deadlineContext{Context: context.Background(), done: make(chan struct{})}
+	return c, func() {
+		c.once.Do(func() {
+			c.mu.Lock()
+			c.err = context.DeadlineExceeded
+			c.mu.Unlock()
+			close(c.done)
+		})
+	}
+}
+
+func (c *deadlineContext) Done() <-chan struct{} { return c.done }
+func (c *deadlineContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func TestS3StoreTimeoutRemainsFailedWhileCallerDeadlineMidflightCountsCanceled(t *testing.T) {
+	loc := "metrics-midflight-deadline-s3-" + t.Name()
+	release := make(chan struct{})
+	received := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+		received <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	remote, err := NewS3(S3Location{Name: loc, Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mid-flight caller deadline expiration on open and put counts canceled, never failed.
+	for _, tc := range []struct {
+		name, op string
+		call     func(context.Context) error
+	}{
+		{"open", "get", func(ctx context.Context) error { _, _, err := remote.Open(ctx, "a/b.bin", 0, ""); return err }},
+		{"put", "put", func(ctx context.Context) error { return remote.Put(ctx, "a/b.bin", bytes.NewReader([]byte("payload"))) }},
+	} {
+		t.Run("caller_deadline/"+tc.name, func(t *testing.T) {
+			canceled := counterValue(t, storeRequests.WithLabelValues(loc, tc.op, "canceled"))
+			failed := counterValue(t, storeRequests.WithLabelValues(loc, tc.op, "failed"))
+			allFail := allStoreFailures(t, loc, tc.op)
+			uploads := uploadFailures(t, loc)
+			ctx, expire := newDeadlineContext()
+			done := make(chan error, 1)
+			go func() { done <- tc.call(ctx) }()
+			select {
+			case <-received:
+			case err := <-done:
+				t.Fatalf("%s returned before reaching server: %v", tc.name, err)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s never reached server", tc.name)
+			}
+			expire()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("%s returned %v, want context.DeadlineExceeded", tc.name, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s did not return after caller deadline expired", tc.name)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, tc.op, "canceled")) - canceled; got != 1 {
+				t.Errorf("canceled %s requests rose by %v, want 1", tc.op, got)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, tc.op, "failed")) - failed; got != 0 {
+				t.Errorf("failed %s requests rose by %v, want 0", tc.op, got)
+			}
+			if got := allStoreFailures(t, loc, tc.op) - allFail; got != 0 {
+				t.Errorf("storeFailures %s rose by %v, want 0", tc.op, got)
+			}
+			if got := uploadFailures(t, loc) - uploads; got != 0 {
+				t.Errorf("uploadFailures rose by %v, want 0", got)
+			}
+		})
+	}
+
+	// Real store timeout with live caller context counts failed with cause="timeout".
+	timeoutLoc := "metrics-store-timeout-s3-" + t.Name()
+	timedRemote, err := NewS3(S3Location{Name: timeoutLoc, Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ShortenBounds(timedRemote, 50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	for _, tc := range []struct {
+		name, op string
+		call     func(context.Context) error
+	}{
+		{"stat", "stat", func(ctx context.Context) error { _, err := timedRemote.Stat(ctx, "a/b.bin"); return err }},
+		{"open", "get", func(ctx context.Context) error { _, _, err := timedRemote.Open(ctx, "a/b.bin", 0, ""); return err }},
+	} {
+		t.Run("store_timeout/"+tc.name, func(t *testing.T) {
+			canceled := counterValue(t, storeRequests.WithLabelValues(timeoutLoc, tc.op, "canceled"))
+			failed := counterValue(t, storeRequests.WithLabelValues(timeoutLoc, tc.op, "failed"))
+			timeoutFail := counterValue(t, storeFailures.WithLabelValues(timeoutLoc, tc.op, "timeout"))
+			if err := tc.call(context.Background()); !errors.Is(err, ErrTimeout) {
+				t.Fatalf("%s returned %v, want ErrTimeout", tc.name, err)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(timeoutLoc, tc.op, "failed")) - failed; got != 1 {
+				t.Errorf("failed %s requests rose by %v, want 1", tc.op, got)
+			}
+			if got := counterValue(t, storeFailures.WithLabelValues(timeoutLoc, tc.op, "timeout")) - timeoutFail; got != 1 {
+				t.Errorf("storeFailures %s/timeout rose by %v, want 1", tc.op, got)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(timeoutLoc, tc.op, "canceled")) - canceled; got != 0 {
+				t.Errorf("canceled %s requests rose by %v, want 0", tc.op, got)
+			}
+		})
 	}
 }
 

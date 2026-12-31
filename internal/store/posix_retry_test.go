@@ -3,12 +3,49 @@ package store
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+type warnRecorder struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (w *warnRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (w *warnRecorder) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn {
+		w.mu.Lock()
+		w.messages = append(w.messages, r.Message)
+		w.mu.Unlock()
+	}
+	return nil
+}
+func (w *warnRecorder) WithAttrs([]slog.Attr) slog.Handler { return w }
+func (w *warnRecorder) WithGroup(string) slog.Handler      { return w }
+
+func (w *warnRecorder) warnings() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]string, len(w.messages))
+	copy(out, w.messages)
+	return out
+}
+
+func captureWarnings(t *testing.T) *warnRecorder {
+	t.Helper()
+	rec := &warnRecorder{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(rec))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return rec
+}
 
 // blinking is a location whose folder is not there for the first attempt of a
 // read, and is, with a film in it, once the pause before the second has been
@@ -165,6 +202,68 @@ func TestAPosixReadIsNotMadeAgainForACallerThatGaveUp(t *testing.T) {
 		}
 		if got := counterValue(t, storeRetries.WithLabelValues(location.Name)) - retries; got != 0 {
 			t.Errorf("retries counted = %v, want none: the read was never made again", got)
+		}
+	})
+}
+
+// A disk read that succeeds after a transient failure logs no warning; one
+// that exhausts all retries logs a single warning clearly.
+func TestAPosixReadWarnsOnlyWhenRetriesAreExhausted(t *testing.T) {
+	t.Run("transient unreachable succeeds without warning", func(t *testing.T) {
+		warns := captureWarnings(t)
+		location, _ := blinking(t)
+		if _, err := location.Stat(context.Background(), "film.mkv"); err != nil {
+			t.Fatalf("Stat after blink: %v", err)
+		}
+		if got := warns.warnings(); len(got) != 0 {
+			t.Errorf("got %d warnings on transient failure that succeeded: %v", len(got), got)
+		}
+	})
+	t.Run("transient disk error succeeds without warning", func(t *testing.T) {
+		warns := captureWarnings(t)
+		location := NewPosix(t.TempDir())
+		location.Name = t.Name()
+		location.pause = func(context.Context, time.Duration) {}
+		attempts := 0
+		if _, err := readRoot(context.Background(), location, func(*os.Root) (int, error) {
+			attempts++
+			if attempts == 1 {
+				return 0, syscall.EIO
+			}
+			return 1, nil
+		}, nil); err != nil {
+			t.Fatalf("readRoot after transient EIO: %v", err)
+		}
+		if got := warns.warnings(); len(got) != 0 {
+			t.Errorf("got %d warnings on transient EIO that succeeded: %v", len(got), got)
+		}
+	})
+	t.Run("exhausted unreachable logs one warning", func(t *testing.T) {
+		warns := captureWarnings(t)
+		location := NewPosix(filepath.Join(t.TempDir(), "unmounted"))
+		location.Name = t.Name()
+		location.pause = func(context.Context, time.Duration) {}
+		if _, err := location.Stat(context.Background(), "film.mkv"); !errors.Is(err, ErrUnreachable) {
+			t.Fatalf("Stat of permanently absent folder: %v, want ErrUnreachable", err)
+		}
+		got := warns.warnings()
+		if len(got) != 1 || !strings.Contains(got[0], "1 in the last minute") {
+			t.Errorf("warnings on exhausted retries = %v, want 1 warning reporting 1 event", got)
+		}
+	})
+	t.Run("exhausted disk error logs one warning", func(t *testing.T) {
+		warns := captureWarnings(t)
+		location := NewPosix(t.TempDir())
+		location.Name = t.Name()
+		location.pause = func(context.Context, time.Duration) {}
+		if _, err := readRoot(context.Background(), location, func(*os.Root) (int, error) {
+			return 0, syscall.EIO
+		}, nil); !errors.Is(err, ErrFailed) {
+			t.Fatalf("readRoot of persistent EIO: %v, want ErrFailed", err)
+		}
+		got := warns.warnings()
+		if len(got) != 1 || !strings.Contains(got[0], "1 in the last minute") {
+			t.Errorf("warnings on exhausted EIO retries = %v, want 1 warning reporting 1 event", got)
 		}
 	})
 }
