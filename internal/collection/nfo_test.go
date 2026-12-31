@@ -28,7 +28,7 @@ func TestReadNFO(t *testing.T) {
 		{"UTF-16", "movie", utf16LE(strings.Replace(movie, "utf-8", "utf-16", 1)), both},
 		{"Latin-1", "movie", `<?xml version="1.0" encoding="ISO-8859-1"?><movie><title>` + "Am\xe9lie" +
 			`</title><tmdbid>101</tmdbid></movie>`, nfoFile{TMDB: "101"}},
-		{"URL after the XML", "movie", movie + "\nhttps://example.invalid/title/tt9999999/ & more", both},
+		{"URL after the XML", "movie", movie + "\nhttps://example.test/title/tt9999999/ & more", both},
 		{"older tags", "movie", `<movie><tmdbid> 101 </tmdbid><imdb_id>TT0000101</imdb_id></movie>`, both},
 		{"a film's tt id", "movie", `<movie><id>tt0000101</id></movie>`, nfoFile{IMDb: "tt0000101"}},
 		{"a film's bare number", "movie", `<movie><id>5555</id></movie>`, nfoFile{}},
@@ -43,8 +43,8 @@ func TestReadNFO(t *testing.T) {
 			nfoFile{TMDB: "101"}},
 		{"not an id", "movie", `<movie><tmdbid>-4</tmdbid><imdbid>nm0000101</imdbid></movie>`, nfoFile{}},
 		{"an episode's", "movie", `<episodedetails><tmdbid>101</tmdbid></episodedetails>`, nfoFile{}},
-		{"a release's text", "movie", "  ___ RELEASE <<< NOTES >>>\nhttps://example.invalid/title/tt0000101/", nfoFile{}},
-		{"a URL alone", "movie", "https://example.invalid/movie/101", nfoFile{}},
+		{"a release's text", "movie", "  ___ RELEASE <<< NOTES >>>\nhttps://example.test/title/tt0000101/", nfoFile{}},
+		{"a URL alone", "movie", "https://example.test/movie/101", nfoFile{}},
 		{"empty", "movie", "", nfoFile{}},
 	} {
 		got, err := readNFO([]byte(check.body), check.root)
