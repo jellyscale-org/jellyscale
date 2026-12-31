@@ -140,8 +140,8 @@ func TestGetTitleAnswersEnrichmentWhenPresent(t *testing.T) {
 	}
 
 	episodeAnswer := JSONOf(t, detailsAnswer(finding.Details{Episode: &finding.EpisodeDetails{
-		Episode:    finding.Episode{ID: episodeID, ShowName: "The Harbour"},
-		Enrichment: collection.Enrichment{Facts: facts, Still: still},
+		Episode: finding.Episode{ID: episodeID, ShowName: "The Harbour",
+			Enrichment: collection.Enrichment{Facts: facts, Still: still}},
 	}}))
 	wantStill := "/api/stream/v1/pictures/" + episodeID + "/still/" + still.Digest()
 	if episodeAnswer["still"] != wantStill {
@@ -193,8 +193,8 @@ func TestGetTitleOmitsAbsentFactsInAPartialSubset(t *testing.T) {
 		}
 	}
 	episode := JSONOf(t, detailsAnswer(finding.Details{Episode: &finding.EpisodeDetails{
-		Episode:    finding.Episode{ID: "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12", ShowName: "The Harbour"},
-		Enrichment: collection.Enrichment{Facts: facts},
+		Episode: finding.Episode{ID: "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12", ShowName: "The Harbour",
+			Enrichment: collection.Enrichment{Facts: facts}},
 	}}))
 	if episode["description"] != "Only a synopsis." {
 		t.Errorf("partial episode description = %v", episode["description"])

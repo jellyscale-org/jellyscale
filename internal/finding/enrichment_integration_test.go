@@ -401,6 +401,11 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	if still.status != http.StatusOK || !bytes.Equal(still.body, fake.stillOne) || still.header.Get("Content-Type") != "image/png" {
 		t.Fatalf("GET still: status %d type %q body %d bytes, want the cached png", still.status, still.header.Get("Content-Type"), len(still.body))
 	}
+	// The show page's row for the episode gives what its own details give.
+	listed := objects(t, objects(t, show, "seasons")[0], "episodes")
+	if len(listed) == 0 || listed[0]["id"] != episodeID || listed[0]["still"] != stillLink || listed[0]["description"] != episode["description"] {
+		t.Errorf("the show lists the episode as %s, want the still %q and its description", asJSON(t, listed), stillLink)
+	}
 	// The still is public and reads no credential.
 	if withCredential := getAt(t, stream, "not-a-credential", stillLink); withCredential.status != http.StatusOK || !bytes.Equal(withCredential.body, fake.stillOne) {
 		t.Errorf("a still with a credential: status %d", withCredential.status)

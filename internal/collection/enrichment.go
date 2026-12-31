@@ -3,7 +3,6 @@ package collection
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
@@ -36,27 +35,39 @@ type Enrichment struct {
 
 // EnrichmentOf reads the cached enrichment of a title, zero when it has none.
 func EnrichmentOf(ctx context.Context, pool *pgxpool.Pool, itemID string) (Enrichment, error) {
-	var factsText *string
-	var location, key, version *string
+	found, err := EnrichmentsOf(ctx, pool, []string{itemID})
+	for _, only := range found { // Keyed as the database writes the id, not as asked.
+		return only, err
+	}
+	return Enrichment{}, err
+}
+
+// EnrichmentsOf reads the cached enrichment of many titles in one statement, by
+// title id; a title with none has no entry.
+func EnrichmentsOf(ctx context.Context, pool *pgxpool.Pool, itemIDs []string) (map[string]Enrichment, error) {
 	// The still's version is its content digest, so an unchanged still keeps its
 	// link across mtime-only migrations and a changed one always changes it.
-	err := pool.QueryRow(ctx, `SELECT facts::text, still_location, still_key, still_sha256
-		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(&factsText, &location, &key, &version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Enrichment{}, nil
-	}
+	rows, err := pool.Query(ctx, `SELECT item_id::text, facts::text, still_location, still_key, still_sha256
+		FROM title_enrichment WHERE item_id = ANY($1::uuid[])`, itemIDs)
 	if err != nil {
-		return Enrichment{}, err
+		return nil, err
 	}
-	var found Enrichment
-	if factsText != nil && *factsText != "null" {
-		if err := json.Unmarshal([]byte(*factsText), &found.Facts); err != nil {
-			slog.Warn("a title's stored enrichment facts do not decode", "error", err)
-			found.Facts = Facts{}
+	all := map[string]Enrichment{}
+	var id string
+	var factsText, location, key, version *string
+	_, err = pgx.ForEachRow(rows, []any{&id, &factsText, &location, &key, &version}, func() error {
+		var found Enrichment
+		if factsText != nil && *factsText != "null" {
+			if err := json.Unmarshal([]byte(*factsText), &found.Facts); err != nil {
+				slog.Warn("a title's stored enrichment facts do not decode", "error", err)
+				found.Facts = Facts{}
+			}
 		}
-	}
-	if location != nil && key != nil && version != nil {
-		found.Still = PictureFile{Location: *location, Key: *key, Version: *version, Immutable: true}
-	}
-	return found, nil
+		if location != nil && key != nil && version != nil {
+			found.Still = PictureFile{Location: *location, Key: *key, Version: *version, Immutable: true}
+		}
+		all[id] = found
+		return nil
+	})
+	return all, err
 }

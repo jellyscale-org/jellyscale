@@ -118,6 +118,7 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	}
 	episodeIDs := map[string]bool{}
 	winchID := ""
+	var winchLength any // As its season's entry gives it.
 	for _, number := range order {
 		episodes := objects(t, byNumber[number], "episodes")
 		if got := numbered(t, episodes); !slices.Equal(got, want[number]) {
@@ -131,7 +132,8 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 			episodeIDs[episodeID] = true
 			ready := episode["name"] == "Winch"
 			if ready {
-				winchID = episodeID
+				winchID, winchLength = episodeID, episode["lengthMs"]
+				delete(episode, "lengthMs")
 			}
 			for _, own := range []string{"id", "number", "lastNumber", "name"} {
 				if _, present := episode[own]; !present {
@@ -162,6 +164,9 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 		t.Errorf("the episode's versions are %s, want its one read file", asJSON(t, versions))
 	}
 	delete(winch, "versions")
+	if winchLength != winch["lengthMs"] {
+		t.Errorf("the season lists a length of %v, the episode's details %v", winchLength, winch["lengthMs"])
+	}
 	same(t, "the episode", winch, `{"kind":"episode","id":"`+winchID+`","number":1,"lastNumber":null,"name":"Winch",`+
 		`"seasonNumber":1,"seasonSpecials":false,"seasonName":null,"showName":"Cobble Court","ready":true,"watched":false,`+
 		`"showId":"`+id+`","seasonId":"`+first+`","positionMs":0,"lengthMs":`+asJSON(t, versions[0]["lengthMs"])+`}`)

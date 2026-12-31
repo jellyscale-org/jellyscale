@@ -36,11 +36,11 @@ type showContinueAnswer struct {
 }
 
 type seasonAnswer struct {
-	ID       string          `json:"id"`
-	Number   int             `json:"number"`
-	Specials bool            `json:"specials"`
-	Name     *string         `json:"name"`
-	Episodes []episodeAnswer `json:"episodes"`
+	ID       string                `json:"id"`
+	Number   int                   `json:"number"`
+	Specials bool                  `json:"specials"`
+	Name     *string               `json:"name"`
+	Episodes []seasonEpisodeAnswer `json:"episodes"`
 }
 
 type seasonDetails struct {
@@ -61,6 +61,16 @@ type episodeAnswer struct {
 	ShowName       string  `json:"showName"`
 	Ready          bool    `json:"ready"`
 	Watched        *bool   `json:"watched,omitempty"`
+}
+
+// seasonEpisodeAnswer is an episode in its season's list, with what a row
+// shows of it. These stay off episodeAnswer: episodeDetails embeds that beside
+// factsAnswer, and encoding/json drops a name two embedded structs share.
+type seasonEpisodeAnswer struct {
+	episodeAnswer
+	Description *string `json:"description,omitempty"`
+	Still       *string `json:"still,omitempty"`
+	LengthMs    *int64  `json:"lengthMs,omitempty"`
 }
 
 type episodeDetails struct {
@@ -205,9 +215,11 @@ func detailsAnswer(details finding.Details) any {
 
 // Season 0 holds the specials.
 func seasonOf(season finding.Season) seasonAnswer {
-	episodes := make([]episodeAnswer, len(season.Episodes))
+	episodes := make([]seasonEpisodeAnswer, len(season.Episodes))
 	for index, episode := range season.Episodes {
-		episodes[index] = episodeOf(episode)
+		facts := enrichmentOf(episode.ID, episode.Enrichment, true)
+		episodes[index] = seasonEpisodeAnswer{episodeAnswer: episodeOf(episode),
+			Description: facts.Description, Still: facts.Still, LengthMs: episode.LengthMs}
 	}
 	return seasonAnswer{ID: season.ID, Number: season.Number, Specials: season.Number == 0, Name: season.Name, Episodes: episodes}
 }
