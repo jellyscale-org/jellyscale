@@ -32,6 +32,9 @@ func (server *Server) sendPlaybackPlaylist(writer http.ResponseWriter, request *
 		playlist, err = server.deps.Playback.Playlist(link)
 	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) || request.Context().Err() != nil {
+			return
+		}
 		server.refuseStream(writer, "getPlaybackStreamPlaylist", err, nil)
 		return
 	}
@@ -57,6 +60,9 @@ func (server *Server) sendPlaybackSegment(writer http.ResponseWriter, request *h
 	ctx, refusal := transcode.TrackSegmentRefusal(request.Context())
 	segment, err := server.deps.Playback.Segment(ctx, link, params["stream"], params["segment"])
 	if err != nil {
+		if errors.Is(err, context.Canceled) || request.Context().Err() != nil {
+			return
+		}
 		server.refuseStream(writer, "getPlaybackSegment", err, refusal)
 		return
 	}
@@ -110,7 +116,7 @@ func (server *Server) openPlaybackMediaReason(writer http.ResponseWriter, reques
 	case errors.Is(err, playback.WaitAgain):
 		server.askAgain(writer)
 		return link, "unavailable", false
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, context.Canceled), err != nil && request.Context().Err() != nil:
 		// Nobody is left to answer.
 		return link, "", false
 	case err != nil:

@@ -138,15 +138,15 @@ func onDisk[Result any](ctx context.Context, location *Posix, call func() (Resul
 	}
 }
 
-// fail turns an error of a disk call into the location's fault, and logs it.
-func (location *Posix) fail(err error) error {
+// classify turns an error of a disk call into the location's fault without logging it.
+func (location *Posix) classify(err error) error {
 	var known *fault
 	var errno syscall.Errno
 	switch {
 	case err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.As(err, &known):
-		return report(known)
+		return known
 	}
 	cause := "an error with no errno"
 	if errors.As(err, &errno) {
@@ -159,7 +159,20 @@ func (location *Posix) fail(err error) error {
 	case errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTEMPTY):
 		kind = ErrBadKey // A folder's key was written.
 	}
-	return report(&fault{kind: kind, location: location.Name, cause: cause})
+	return &fault{kind: kind, location: location.Name, cause: cause}
+}
+
+// fail turns an error of a disk call into the location's fault, and logs it.
+func (location *Posix) fail(err error) error {
+	return reportErr(location.classify(err))
+}
+
+func reportErr(err error) error {
+	var known *fault
+	if errors.As(err, &known) {
+		return report(known)
+	}
+	return err
 }
 
 func (location *Posix) notFound() error { return &fault{kind: ErrNotFound, location: location.Name} }
@@ -206,17 +219,19 @@ func readRoot[Result any](ctx context.Context, location *Posix, call func(*os.Ro
 	bounded, cancel := context.WithTimeout(ctx, diskBound)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
-		value, err := onRoot(bounded, location, call, discard)
+		value, err := onRootAttempt(bounded, location, call, discard)
 		switch {
 		case err == nil:
 			return value, nil
 		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 			if ctx.Err() == nil {
 				err = report(location.timedOut())
+			} else {
+				err = ctx.Err()
 			}
 			return none, err
 		case attempt == len(pauses) || !errors.Is(err, ErrFailed) && !errors.Is(err, ErrUnreachable):
-			return none, err
+			return none, reportErr(err)
 		}
 		location.wait(bounded, pauses[attempt])
 		// A pause that ended the call is no retry: the next pass returns its error.
@@ -242,8 +257,9 @@ func (location *Posix) timedOut() *fault {
 	return &fault{kind: ErrTimeout, location: location.Name, cause: "no answer in time"}
 }
 
-// onRoot makes a disk call on the location's folder.
-func onRoot[Result any](ctx context.Context, location *Posix, call func(*os.Root) (Result, error), discard func(Result)) (Result, error) {
+// onRootAttempt makes one disk call on the location's folder without logging
+// its fault, so callers that retry only warn once retries are exhausted.
+func onRootAttempt[Result any](ctx context.Context, location *Posix, call func(*os.Root) (Result, error), discard func(Result)) (Result, error) {
 	value, err := onDisk(ctx, location, func() (Result, error) {
 		root, err := location.open()
 		if err != nil {
@@ -253,7 +269,13 @@ func onRoot[Result any](ctx context.Context, location *Posix, call func(*os.Root
 		defer root.Close()
 		return call(root)
 	}, discard)
-	return value, location.fail(err)
+	return value, location.classify(err)
+}
+
+// onRoot makes a disk call on the location's folder.
+func onRoot[Result any](ctx context.Context, location *Posix, call func(*os.Root) (Result, error), discard func(Result)) (Result, error) {
+	value, err := onRootAttempt(ctx, location, call, discard)
+	return value, reportErr(err)
 }
 
 // lookup finds key without following a link: it stops at the first part that

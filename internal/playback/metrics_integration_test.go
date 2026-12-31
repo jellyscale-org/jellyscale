@@ -211,7 +211,7 @@ func TestSegmentRefusalMetricsWithPostgresRecovery(t *testing.T) {
 		t.Errorf("playback_ended rose by %v on failed job, want 1", got)
 	}
 
-	// Canceled cut preserves context.Canceled and never increments unavailable.
+	// Canceled or caller-deadline-exceeded cut preserves context error and never increments unavailable.
 	beforeUnavail = segmentRefusalCount(t, "unavailable")
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
@@ -219,8 +219,13 @@ func TestSegmentRefusalMetricsWithPostgresRecovery(t *testing.T) {
 	if _, err := service.cut(canceledCtx, link, copyStream); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled cut = %v, want context.Canceled", err)
 	}
+	expiredCtx, cancelExpired := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if _, err := service.cut(expiredCtx, link, copyStream); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline-exceeded cut = %v, want context.DeadlineExceeded", err)
+	}
 	if got := segmentRefusalCount(t, "unavailable") - beforeUnavail; got != 0 {
-		t.Errorf("canceled cut rose unavailable by %v, want 0", got)
+		t.Errorf("canceled/expired cut rose unavailable by %v, want 0", got)
 	}
 
 	// Under a request tracker, waitOut returning context.DeadlineExceeded after ErrBusy
