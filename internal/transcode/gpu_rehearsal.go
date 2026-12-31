@@ -98,10 +98,9 @@ func gpuRehearsalArgs(device string, caps GPUCapabilities) (args []string, facto
 	}
 	if rcArg == "CQP" {
 		args = append(args, "-qp", "24")
+	} else if rcArg == "QVBR" {
+		args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality), "-b:v", "8M", "-maxrate", "8M", "-bufsize", "8M")
 	} else {
-		if rcArg == "QVBR" {
-			args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality))
-		}
 		args = append(args, "-b:v", "8M", "-maxrate", "8M", "-bufsize", "16M")
 	}
 	return append(args, "-f", "null", "-"), factor, true

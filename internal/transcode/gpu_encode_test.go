@@ -386,12 +386,15 @@ func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
 		t.Fatal(err)
 	}
 	qvbrJoined := strings.Join(qvbrCmd.Args, " ")
-	for _, want := range []string{"-rc_mode QVBR", "-global_quality 24", "-b:v 12441600", "-maxrate 12441600", "-bufsize 24883200"} {
+	for _, want := range []string{"-rc_mode QVBR", "-global_quality 24", "-b:v 12441600", "-maxrate 12441600", "-bufsize 12441600"} {
 		if !strings.Contains(qvbrJoined, want) {
 			t.Errorf("QVBR command missing %q:\n%s", want, qvbrJoined)
 		}
 	}
-	// Rehearsal fallback uses QVBR with -global_quality when VBR/CBR are absent.
+	if strings.Contains(qvbrJoined, "-bufsize 24883200") {
+		t.Errorf("QVBR command must use 1x ceiling bufsize so 4s bursts stay within CapHolds:\n%s", qvbrJoined)
+	}
+	// Rehearsal fallback uses QVBR with -global_quality and 1x ceiling bufsize when VBR/CBR are absent.
 	qvbrOnlyCaps := GPUCapabilities{
 		EncodeFamily: encodeFamilyH264VAAPI,
 		Entrypoint:   EntrypointEncSlice,
@@ -400,7 +403,7 @@ func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
 	}
 	rArgs, _, rOK := gpuRehearsalArgs("/dev/dri/renderD128", qvbrOnlyCaps)
 	rJoined := strings.Join(rArgs, " ")
-	if !rOK || !strings.Contains(rJoined, "-rc_mode QVBR -global_quality 24 -b:v 8M -maxrate 8M -bufsize 16M") {
+	if !rOK || !strings.Contains(rJoined, "-rc_mode QVBR -global_quality 24 -b:v 8M -maxrate 8M -bufsize 8M") {
 		t.Fatalf("QVBR-only gpuRehearsalArgs = (ok=%v args=%s)", rOK, rJoined)
 	}
 

@@ -520,7 +520,7 @@ func buildVAAPIArgs(cfg Config, clip ClipInfo, device string, targetW, targetH i
 			"-global_quality", strconv.Itoa(globalQuality),
 			"-b:v", strconv.FormatInt(targetBitrate, 10),
 			"-maxrate", strconv.FormatInt(bitrateCap, 10),
-			"-bufsize", strconv.FormatInt(bitrateCap*2, 10),
+			"-bufsize", strconv.FormatInt(bitrateCap, 10),
 		)
 	default:
 		args = append(args,

@@ -297,8 +297,8 @@ func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, st
 		mode RateControlMode
 		arg  string
 	}{
-		{RateControlQVBR, "QVBR"},
 		{RateControlVBR, "VBR"},
+		{RateControlQVBR, "QVBR"},
 		{RateControlCBR, "CBR"},
 		{RateControlCQP, "CQP"},
 	} {
@@ -307,8 +307,10 @@ func probeEncodeEntrypoint(ctx context.Context, command func(context.Context, st
 		}
 		actual, fatalEntrypoint, ok := probeEncodeMode(ctx, command, device, shape, file, requested, lowPower, rc.mode, rc.arg)
 		if !ok {
-			// Skip redundant RC probes when the entrypoint itself is absent.
-			if fatalEntrypoint {
+			// Skip redundant RC probes only when the entrypoint itself is
+			// absent; a mode-specific unimplemented error after another mode
+			// succeeded must not abort probing the remaining modes.
+			if fatalEntrypoint && result.EncodeFamily == "" {
 				break
 			}
 			continue
@@ -334,10 +336,9 @@ func probeEncodeMode(ctx context.Context, command func(context.Context, string, 
 	}
 	if mode == RateControlCQP {
 		args = append(args, "-qp", "24")
+	} else if mode == RateControlQVBR {
+		args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality), "-b:v", "1M", "-maxrate", "1M", "-bufsize", "1M")
 	} else {
-		if mode == RateControlQVBR {
-			args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality))
-		}
 		args = append(args, "-b:v", "1M", "-maxrate", "1M", "-bufsize", "2M")
 	}
 	args = append(args, "-frames:v", "1", "-f", "null", "-")

@@ -170,7 +170,7 @@ func TestBuildArgsMatchHLSContract(t *testing.T) {
 
 	vaapiQVBR := buildVAAPIArgs(Config{RCMode: "QVBR", GlobalQuality: 24, TargetBitrate: 4_000_000, BFrames: 2}, hdr, "/dev/dri/renderD128", 1920, 1080, 12_000_000, 0, 0, "/out")
 	joinedQVBR := strings.Join(vaapiQVBR, " ")
-	for _, want := range []string{"-rc_mode QVBR", "-global_quality 24", "-b:v 4000000", "-maxrate 12000000", "-bufsize 24000000", "setsar=1"} {
+	for _, want := range []string{"-rc_mode QVBR", "-global_quality 24", "-b:v 4000000", "-maxrate 12000000", "-bufsize 12000000", "setsar=1"} {
 		if !strings.Contains(joinedQVBR, want) {
 			t.Errorf("buildVAAPIArgs(QVBR) missing %q: %s", want, joinedQVBR)
 		}

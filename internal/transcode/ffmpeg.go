@@ -388,7 +388,9 @@ func commandWithSource(ctx context.Context, input string, spec playback.Spec, st
 		case "CQP":
 			args = append(args, "-qp", "24")
 		case "QVBR":
-			args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality), "-b:v", vb, "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10))
+			// A 1-second VBV bucket (bufsize = 1x ceiling) bounds 4 s HLS
+			// calm-to-burst segments to (4+1)/4 = 1.25x, matching CapHolds.
+			args = append(args, "-global_quality", strconv.Itoa(vaapiQVBRQuality), "-b:v", vb, "-maxrate", vb, "-bufsize", vb)
 		default:
 			args = append(args, "-b:v", vb, "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10))
 		}
