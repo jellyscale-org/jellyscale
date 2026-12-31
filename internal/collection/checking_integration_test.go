@@ -72,6 +72,9 @@ func TestAnUnchangedFileIsNotReadAgainAndATouchedOneKeepsItsReading(t *testing.T
 			deploy.put("films", key, markedFilm(t, extension))
 			worker := deploy.startOn(setting)
 			first := deploy.awaitRead("films", key)
+			// Wait for eager disk peak counting to settle before snapshotting
+			// readings.xmin so an unchanged rescan is not blamed for it.
+			deploy.awaitReadersAtRest()
 			_, checked := deploy.tokens(key)
 			read, before := runs(), deploy.checkedState()
 

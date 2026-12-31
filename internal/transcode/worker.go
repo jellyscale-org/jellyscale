@@ -219,6 +219,7 @@ type Worker struct {
 	// preparation jobs (priority > 0) so drain or live playback can yield them.
 	proactiveMu      sync.Mutex
 	proactiveCancels map[string]context.CancelCauseFunc
+	proactivePeers   map[string]string
 }
 
 func (w *Worker) initRegisteredCh() chan struct{} {
