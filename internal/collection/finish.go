@@ -85,6 +85,10 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if err := known.savePending(ctx, tx); err != nil {
 			return err
 		}
+		// After the titles they are recorded against.
+		if err := known.writeNFOs(ctx, tx); err != nil {
+			return err
+		}
 		// Which episodes are listed was decided above, for any show.
 		var shows []string
 		for _, show := range known.live(kindShow) {

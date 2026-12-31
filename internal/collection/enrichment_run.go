@@ -2,6 +2,7 @@ package collection
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -575,6 +576,7 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 				ge.manual_name AS show_manual_name, ge.manual_year AS show_manual_year,
 				ge.facts AS show_facts, ge.clash_info AS show_clash_info,
 				i.season, i.episode,
+				COALESCE(n.state, '') AS nfo_state, COALESCE(e.nfo_state, '') AS looked_nfo_state,
 				`+localFingerprintSQL+` AS fingerprint,
 				`+unmatchedFingerprintSQL+` AS unmatched_fingerprint,
 				e.item_id IS NOT NULL AS tried,
@@ -587,6 +589,7 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 			LEFT JOIN items g ON g.id = p.parent_id
 			LEFT JOIN title_enrichment ge ON ge.item_id = g.id
 			LEFT JOIN title_enrichment e ON e.item_id = i.id
+			LEFT JOIN title_nfo_ids n ON n.item_id = CASE WHEN i.kind = 'episode' THEN g.id ELSE i.id END
 			WHERE i.hidden_since IS NULL AND i.merged_into IS NULL
 				AND (
 					i.kind = 'film'
@@ -603,6 +606,7 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 			OR (retry_at IS NULL AND (
 				next_refresh_at IS NULL OR next_refresh_at <= $1
 				OR (NOT chosen_by_hand AND query_fingerprint IS DISTINCT FROM (CASE WHEN provider_id IS NULL THEN unmatched_fingerprint ELSE fingerprint END))
+				OR (NOT chosen_by_hand AND NOT show_chosen_by_hand AND nfo_state IS DISTINCT FROM looked_nfo_state)
 				OR (kind = 'film' AND chosen_by_hand AND COALESCE(NULLIF(chosen_provider_id, 0), provider_id) > 0
 					AND (provider_id IS DISTINCT FROM COALESCE(NULLIF(chosen_provider_id, 0), provider_id)
 						OR facts IS NULL
@@ -633,7 +637,22 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 	return item, true, nil
 }
 
+// enrichItem looks a title up and, once that is saved, records which NFO
+// identifiers it was looked up with.
 func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, error) {
+	nfo, err := readNFOIDs(ctx, enricher.Pool, cmp.Or(item.showID, item.id))
+	if err != nil {
+		return false, err
+	}
+	var reason string
+	saved, err := enricher.lookUp(ctx, item, nfo, &reason)
+	if err != nil || !saved {
+		return saved, err
+	}
+	return true, enricher.recordNFO(ctx, item.id, nfo.state, reason)
+}
+
+func (enricher *Enricher) lookUp(ctx context.Context, item dueItem, nfo nfoIDs, reason *string) (bool, error) {
 	switch item.kind {
 	case kindFilm:
 		existing, exists, err := enricher.readRow(ctx, item.id)
@@ -644,10 +663,15 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			return enricher.refreshManualFilm(ctx, item, existing)
 		}
 		guard := matchGuard{lockItemID: item.id, expectedRevision: existing.MatchRevision, expectChosen: false}
-		result, err := enricher.client.movieFor(ctx, item.name, intValue(item.year), item.tmdbID, item.imdbID)
+		var kept int64
+		if existing.ProviderID != nil {
+			kept = *existing.ProviderID
+		}
+		result, nfoReason, err := enricher.client.lookFor(ctx, false, item.name, intValue(item.year), item.tmdbID, item.imdbID, nfo, kept)
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
+		*reason = nfoReason
 		fileIDInfo := fileIDFromResult(item.tmdbID, item.imdbID, result)
 		if result.Conflict {
 			enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, true)
@@ -681,7 +705,12 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			if result.Reason != "" {
 				enricher.logIDNotice(item.id, item.tmdbID, item.imdbID, result.Reason, false)
 			}
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, item.queryFingerprint, enricher.now(), result.Reason, fileIDInfo, guard, true); err != nil {
+			matched := item.queryFingerprint
+			// Another NFO is another input, as another identifier in the name is.
+			if nfo.state != existing.NFOState && item.tmdbID == "" && item.imdbID == "" {
+				matched = ""
+			}
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, matched, enricher.now(), result.Reason, fileIDInfo, guard, true); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -703,8 +732,18 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
+		existing, _, err := enricher.readRow(ctx, item.id)
+		if err != nil {
+			return false, err
+		}
+		// Facts found under another NFO's show are not kept for this one.
+		nfoChanged := !showGuard.expectChosen && nfo.state != existing.NFOState && item.showTMDB == "" && item.showIMDb == ""
+		matched := item.queryFingerprint
+		if nfoChanged {
+			matched = ""
+		}
 		if item.season == nil || item.episode == nil {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, item.queryFingerprint, enricher.now(), "", nil, showGuard, false); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, matched, enricher.now(), "", nil, showGuard, false); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -722,7 +761,7 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			return true, nil
 		}
 		if show.ProviderID == nil {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, item.queryFingerprint, enricher.now(), show.Reason, nil, showGuard, false); err != nil {
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, item.unmatchedFingerprint, matched, enricher.now(), show.Reason, nil, showGuard, false); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -739,7 +778,11 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if result.NoMatch {
-			if err := enricher.saveNoMatchWithReason(ctx, item.id, noMatchFingerprint, fingerprint, enricher.now(), "", nil, showGuard, false); err != nil {
+			matched = fingerprint
+			if nfoChanged {
+				matched = ""
+			}
+			if err := enricher.saveNoMatchWithReason(ctx, item.id, noMatchFingerprint, matched, enricher.now(), "", nil, showGuard, false); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -1037,13 +1080,18 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		}
 		return result, guard, nil
 	}
+	nfo, err := readNFOIDs(ctx, enricher.Pool, showID)
+	if err != nil {
+		return providerResult{}, matchGuard{}, err
+	}
+	nfoChanged := nfo.state != row.NFOState && tmdbID == "" && imdbID == ""
 	guard := matchGuard{lockItemID: showID, expectedRevision: row.MatchRevision, expectChosen: false}
 	if exists {
 		expectedFP := fingerprint
 		if row.ProviderID == nil {
 			expectedFP = unmatchedFingerprint
 		}
-		changed := row.QueryFingerprint != expectedFP
+		changed := row.QueryFingerprint != expectedFP || row.NFOState != nfo.state
 		if !changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			if row.FetchedAt != nil {
 				return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
@@ -1071,7 +1119,11 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			return providerResult{}, guard, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
 	}
-	result, err := enricher.client.showFor(ctx, name, year, tmdbID, imdbID)
+	var kept int64
+	if row.ProviderID != nil {
+		kept = *row.ProviderID
+	}
+	result, reason, err := enricher.client.lookFor(ctx, true, name, year, tmdbID, imdbID, nfo, kept)
 	if err == nil && !result.NoMatch && !result.Conflict {
 		recordChanged := exists && row.ProviderID != nil && result.ProviderID != nil && *row.ProviderID != *result.ProviderID
 		err = enricher.syncPictures(ctx, showID, result, recordChanged, guard)
@@ -1107,7 +1159,7 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 					return providerResult{}, guard, err
 				}
 				refreshed.Notice = result.Reason
-				return refreshed, guard, nil
+				return refreshed, guard, enricher.recordNFO(ctx, showID, nfo.state, reason)
 			}
 			if refreshErr != nil {
 				if ctx.Err() != nil {
@@ -1129,21 +1181,25 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		if err := enricher.saveIDNotice(ctx, showID, noticeFP, enricher.now(), result.Reason, guard); err != nil {
 			return providerResult{}, guard, err
 		}
-		return result, guard, nil
+		return result, guard, enricher.recordNFO(ctx, showID, nfo.state, reason)
 	}
 	if result.NoMatch {
 		if result.Reason != "" {
 			enricher.logIDNotice(showID, tmdbID, imdbID, result.Reason, false)
 		}
-		if err := enricher.saveNoMatchWithReason(ctx, showID, unmatchedFingerprint, fingerprint, enricher.now(), result.Reason, fileIDInfo, guard, true); err != nil {
+		matched := fingerprint
+		if nfoChanged {
+			matched = ""
+		}
+		if err := enricher.saveNoMatchWithReason(ctx, showID, unmatchedFingerprint, matched, enricher.now(), result.Reason, fileIDInfo, guard, true); err != nil {
 			return providerResult{}, guard, err
 		}
-		return result, guard, nil
+		return result, guard, enricher.recordNFO(ctx, showID, nfo.state, reason)
 	}
 	if err := enricher.persistResultWithNotice(ctx, showID, result.ProviderID, result.Facts, nil, fingerprint, "", fileIDInfo, guard, true); err != nil {
 		return providerResult{}, guard, err
 	}
-	return result, guard, nil
+	return result, guard, enricher.recordNFO(ctx, showID, nfo.state, reason)
 }
 
 func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, fingerprint string, fileIDInfo *storedFileID, guard matchGuard, applyLocalizedTitle bool) (bool, error) {
@@ -1330,6 +1386,7 @@ type enrichmentRow struct {
 	ChosenByHand     bool
 	MatchRevision    int64
 	FileIDInfo       *storedFileID
+	NFOState         string
 }
 
 func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmentRow, bool, error) {
@@ -1339,12 +1396,12 @@ func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmen
 	err := enricher.Pool.QueryRow(ctx, `SELECT provider_id, chosen_provider_id, manual_name, manual_year,
 			query_fingerprint, facts::text, fetched_at, next_refresh_at,
 			failure_count, retry_at, last_failure, still_location, still_key, still_version, still_sha256, still_at,
-			chosen_by_hand, match_revision, clash_info::text
+			chosen_by_hand, match_revision, clash_info::text, nfo_state
 		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(
 		&row.ProviderID, &row.ChosenProviderID, &row.ManualName, &row.ManualYear,
 		&fingerprint, &factsText, &row.FetchedAt, &row.NextRefreshAt,
 		&row.FailureCount, &row.RetryAt, &lastFailure, &location, &key, &version, &sha, &row.StillAt,
-		&row.ChosenByHand, &row.MatchRevision, &clashText)
+		&row.ChosenByHand, &row.MatchRevision, &clashText, &row.NFOState)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return enrichmentRow{}, false, nil
 	}

@@ -965,11 +965,13 @@ func (service *MatchService) ResetMatch(ctx context.Context, titleID, expectedMa
 
 		lang := service.effectiveLanguage()
 		fingerprint = queryFingerprintForLanguage(initial.title.kind, restoredName, restoredYear, "", nil, nil, nil, initial.title.tmdbID, initial.title.imdbID, lang)
-		if isShow {
-			result, err = service.client.showFor(workCtx, restoredName, intValue(restoredYear), initial.title.tmdbID, initial.title.imdbID)
-		} else {
-			result, err = service.client.movieFor(workCtx, restoredName, intValue(restoredYear), initial.title.tmdbID, initial.title.imdbID)
+		var nfo nfoIDs
+		if nfo, err = readNFOIDs(workCtx, service.Pool, resolved.id); err != nil {
+			return TitleMatch{}, err
 		}
+		// The pick being reset is no record to keep. The enricher records why an
+		// NFO was not used.
+		result, _, err = service.client.lookFor(workCtx, isShow, restoredName, intValue(restoredYear), initial.title.tmdbID, initial.title.imdbID, nfo, 0)
 		if err != nil {
 			return TitleMatch{}, service.handleProviderError(ctx, workCtx, err)
 		}
