@@ -30,6 +30,9 @@ func countedIn(candidate *row) string {
 func (known *catalogue) awayLocations(confirmed []string) map[string]bool {
 	size, lost := map[string]int{}, map[string]int{}
 	for _, candidate := range known.rows {
+		if candidate.inSystemFolder() {
+			continue
+		}
 		if in := countedIn(candidate); in != "" {
 			size[in]++
 			if candidate.file == nil || candidate.Location != in {

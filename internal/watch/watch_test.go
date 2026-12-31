@@ -66,6 +66,9 @@ func TestIgnoreNameAndPath(t *testing.T) {
 		"film.mkv.tmp",
 		"film.mkv.!qB",
 		"film.mkv.crdownload",
+		"#recycle",
+		"@eaDir",
+		"$Recycle.Bin",
 	}
 	for _, name := range ignored {
 		if !IgnoreName(name) {
@@ -78,6 +81,7 @@ func TestIgnoreNameAndPath(t *testing.T) {
 		"poster.jpg",
 		"fanart.png",
 		"partial-recall.mkv",
+		"Recycle",
 	}
 	for _, name := range kept {
 		if IgnoreName(name) {

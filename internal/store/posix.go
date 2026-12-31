@@ -538,6 +538,9 @@ func (location *Posix) List(ctx context.Context, folder string) (objects []Objec
 	if folder != "" && !validKey(folder) {
 		return nil, nil, location.fail(location.badKey())
 	}
+	if InSystemFolder(folder) {
+		return nil, nil, nil
+	}
 	root, err := onDisk(ctx, location, location.open, func(late *os.Root) { late.Close() })
 	if err != nil {
 		return nil, nil, location.fail(err)
@@ -628,6 +631,7 @@ func (walker *diskWalk) walk(dir string, entries []fs.DirEntry) error {
 		key := path.Join(dir, entry.Name())
 		var err error
 		switch {
+		case InSystemFolder(entry.Name()): // Not entered, and no fault of it reported.
 		case !validKey(key):
 			walker.skip(key, "bad-key")
 		case entry.Type()&fs.ModeSymlink != 0:
