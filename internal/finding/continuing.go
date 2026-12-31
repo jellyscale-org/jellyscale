@@ -63,13 +63,22 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 	if err != nil {
 		return ContinuingPage{}, err
 	}
-	ready, err := collection.ReadyTitles(ctx, pool, ids)
-	if err != nil {
-		return ContinuingPage{}, err
-	}
-	lengths, err := collection.StartLengths(ctx, pool, ids)
-	if err != nil {
-		return ContinuingPage{}, err
+	var ready map[string]bool
+	var lengths map[string]int64
+	if access.Limited {
+		ready, lengths, err = allowedReadyAndLengths(ctx, pool, access, ids)
+		if err != nil {
+			return ContinuingPage{}, err
+		}
+	} else {
+		ready, err = collection.ReadyTitles(ctx, pool, ids)
+		if err != nil {
+			return ContinuingPage{}, err
+		}
+		lengths, err = collection.StartLengths(ctx, pool, ids)
+		if err != nil {
+			return ContinuingPage{}, err
+		}
 	}
 	states, err := place.States(ctx, pool, access.ProfileID, ids)
 	if err != nil {
@@ -90,8 +99,27 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 }
 
 // RemoveFromContinueWatching takes a film, show, or special off the viewer's
-// Continue watching without erasing their saved place.
+// Continue watching without erasing their saved place. Unknown, hidden, or
+// disallowed UUIDs are a no-op (204) matching the published contract.
 func RemoveFromContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string) error {
+	access, err := resolveAccess(ctx, pool, viewer)
+	if err != nil {
+		return err
+	}
+	allowed, err := isCanonicalTitleAllowed(ctx, pool, access, titleID, true)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return nil
+	}
+	return place.Hide(ctx, pool, access.ProfileID, titleID)
+}
+
+// SetTitleWatched marks a film, episode (regular or special), season (its
+// listed allowed episodes), or show (its listed allowed regular episodes, never
+// specials or blocked episodes) as watched or unwatched for the viewer.
+func SetTitleWatched(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string, watched bool) error {
 	access, err := resolveAccess(ctx, pool, viewer)
 	if err != nil {
 		return err
@@ -103,25 +131,13 @@ func RemoveFromContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer 
 	if !allowed {
 		return ErrNotFound
 	}
-	return place.Hide(ctx, pool, access.ProfileID, titleID)
-}
-
-// SetTitleWatched marks a film, episode (regular or special), season (its
-// listed episodes), or show (its listed regular episodes, never specials) as
-// watched or unwatched for the viewer.
-func SetTitleWatched(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, titleID string, watched bool) error {
-	access, err := resolveAccess(ctx, pool, viewer)
-	if err != nil {
-		return err
+	var allowFn func(ctx context.Context, tx pgx.Tx, titleIDs []string) (map[string]bool, error)
+	if access.Limited {
+		allowFn = func(ctx context.Context, tx pgx.Tx, titleIDs []string) (map[string]bool, error) {
+			return filterAllowedTitleIDs(ctx, tx, access, titleIDs)
+		}
 	}
-	allowed, err := isCanonicalTitleAllowed(ctx, pool, access, titleID, false)
-	if err != nil {
-		return err
-	}
-	if !allowed {
-		return ErrNotFound
-	}
-	err = place.Mark(ctx, pool, access.ProfileID, titleID, watched)
+	err = place.MarkFiltered(ctx, pool, access.ProfileID, titleID, watched, allowFn)
 	if errors.Is(err, place.ErrNotFound) {
 		return ErrNotFound
 	}

@@ -52,7 +52,11 @@ type unreviewedEntryAnswer struct {
 }
 
 func approvalEntryOf(e finding.ApprovalEntry) approvalEntryAnswer {
-	base := finding.Entry{ID: e.TitleID, Name: e.Name, Label: e.Label, Year: e.Year, Poster: e.Poster, Wide: e.Wide}
+	picID := e.TitleID
+	if e.ShowID != "" {
+		picID = e.ShowID
+	}
+	base := finding.Entry{ID: picID, Name: e.Name, Label: e.Label, Year: e.Year, Poster: e.Poster, Wide: e.Wide}
 	return approvalEntryAnswer{
 		TitleID:      e.TitleID,
 		Kind:         e.Kind,
@@ -71,7 +75,11 @@ func approvalEntryOf(e finding.ApprovalEntry) approvalEntryAnswer {
 }
 
 func unreviewedEntryOf(e finding.UnreviewedEntry) unreviewedEntryAnswer {
-	base := finding.Entry{ID: e.TitleID, Name: e.Name, Label: e.Label, Year: e.Year, Poster: e.Poster, Wide: e.Wide}
+	picID := e.TitleID
+	if e.ShowID != "" {
+		picID = e.ShowID
+	}
+	base := finding.Entry{ID: picID, Name: e.Name, Label: e.Label, Year: e.Year, Poster: e.Poster, Wide: e.Wide}
 	return unreviewedEntryAnswer{
 		TitleID:                e.TitleID,
 		Kind:                   e.Kind,

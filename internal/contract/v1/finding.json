@@ -555,7 +555,7 @@
         "operationId": "listProfileApprovals",
         "x-who-may-call": "signed-in-device",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Lists explicit per-profile title, show, season, and episode approval or block decisions for a profile of the signed-in account. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Lists explicit per-profile title, show, season, and episode approval or block decisions for a profile of the signed-in account. Requires an approved account, an unrestricted profile, and an active fresh Web OIDC management period when household PIN protection is enabled. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"},
@@ -578,7 +578,7 @@
         "operationId": "setProfileApprovals",
         "x-who-may-call": "signed-in-device",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Approves or blocks one or more listed films, shows, seasons, or episodes for a profile of the signed-in account in one atomic transaction. Approving a show covers future regular seasons and episodes (specials stay separate); approving a film, episode, season, or show snapshots currently checked sources and versions so an in-place replacement keeps approval while a new version added alongside stays hidden and unplayable for limited profiles until reviewed. An explicit block always wins over any approval and immediately ends disallowed active playbacks for a limited profile with access-changed. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Approves or blocks one or more listed films, shows, seasons, or episodes for a profile of the signed-in account in one atomic transaction. Approving a show covers future regular seasons and episodes (specials stay separate); approving a film, episode, season, or show snapshots currently checked sources and versions so an in-place replacement keeps approval while a new version added alongside stays hidden and unplayable for limited profiles until reviewed. An explicit block always wins over any approval and immediately ends disallowed active playbacks for a limited profile with access-changed. Requires an approved account, an unrestricted profile, and an active fresh Web OIDC management period when household PIN protection is enabled. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"}
@@ -610,7 +610,7 @@
         "operationId": "listUnreviewedTitles",
         "x-who-may-call": "signed-in-device",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "The not-yet-reviewed view for a profile of the signed-in account: unreviewed films and shows, merged titles needing re-review, specials seasons under approved shows, and approved films or episodes with unreviewed new versions. Newest added first. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The not-yet-reviewed view for a profile of the signed-in account: unreviewed films and shows, merged titles needing re-review, specials seasons under approved shows, and approved films or episodes with unreviewed new versions. Newest added first. Requires an approved account, an unrestricted profile, and an active fresh Web OIDC management period when household PIN protection is enabled. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"},
@@ -635,7 +635,7 @@
         "operationId": "revokeProfileApprovals",
         "x-who-may-call": "signed-in-device",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Removes explicit approval or block decisions for one or more titles (and their merge-group aliases) for a profile of the signed-in account in one atomic transaction. For a limited profile, any live playback that is no longer allowed is immediately ended with access-changed. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Removes explicit approval or block decisions for one or more titles (and their merge-group aliases) for a profile of the signed-in account in one atomic transaction. For a limited profile, any live playback that is no longer allowed is immediately ended with access-changed. Requires an approved account, an unrestricted profile, and an active fresh Web OIDC management period when household PIN protection is enabled. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"}
@@ -667,7 +667,7 @@
         "operationId": "removeProfileApproval",
         "x-who-may-call": "signed-in-device",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Removes any explicit approval or block decision for one title (and its merge-group aliases) for a profile of the signed-in account. Idempotent. For a limited profile, any live playback that is no longer allowed is immediately ended with access-changed. Requires an unrestricted profile (and an active fresh Web OIDC management period when household PIN protection is enabled). Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Removes any explicit approval or block decision for one title (and its merge-group aliases) for a profile of the signed-in account. Idempotent. For a limited profile, any live playback that is no longer allowed is immediately ended with access-changed. Requires an approved account, an unrestricted profile, and an active fresh Web OIDC management period when household PIN protection is enabled. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "profileId", "in": "path", "required": true, "description": "Opaque profile UUID belonging to the signed-in account.", "schema": {"type": "string"}, "example": "9c2e4a10-3b5d-4f6a-8e71-1d2c3b4a5e6f"},

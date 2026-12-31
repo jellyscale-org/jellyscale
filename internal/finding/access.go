@@ -370,11 +370,214 @@ func allowedReadingIDs(ctx context.Context, q accessQuerier, profileID string, f
 		}
 	}
 	if !anyMatched && !explicit && len(copies) > 0 {
-		// Later episode added after the show or season was approved: allow its
-		// earliest checked version automatically.
-		allowed[strings.ToLower(copies[0].readingID)] = true
+		// Only a later episode added after the covering show or season was
+		// approved gets its earliest checked version automatically. Removing an
+		// approved copy of a pre-existing episode must never promote an
+		// unreviewed version.
+		var later bool
+		if err := q.QueryRow(ctx, `SELECT COALESCE(
+				(SELECT min(ms.added_at) FROM media_sources ms WHERE ms.item_id = $1::uuid)
+				> (SELECT max(pta.decided_at) FROM profile_title_approvals pta
+					WHERE pta.profile_id = $2::uuid AND pta.title_id = ANY($3::uuid[]) AND pta.decision = 'approve'),
+				false)`, found.id, profileID, grantIDs).Scan(&later); err != nil {
+			return nil, err
+		}
+		if later {
+			allowed[strings.ToLower(copies[0].readingID)] = true
+		}
 	}
 	return allowed, nil
+}
+
+// filmAllowedCopySQL reports whether a checked_sources row (copyAlias) of a
+// canonical film (itemExpr) is allowed for a limited profile (profileParam).
+func filmAllowedCopySQL(copyAlias, itemExpr, profileParam string) string {
+	return `EXISTS (
+		WITH RECURSIVE m AS (
+			SELECT ` + itemExpr + ` AS id
+			UNION
+			SELECT mi.id FROM items mi JOIN m ON mi.merged_into = m.id
+		)
+		SELECT 1 FROM m
+		WHERE EXISTS (
+			SELECT 1 FROM profile_approved_sources pas
+			WHERE pas.profile_id = ` + profileParam + `::uuid AND pas.approval_title_id = m.id AND pas.source_id = ` + copyAlias + `.id
+		) OR EXISTS (
+			SELECT 1 FROM profile_approved_versions pav
+			WHERE pav.profile_id = ` + profileParam + `::uuid AND pav.approval_title_id = m.id AND pav.reading_id = ` + copyAlias + `.reading_id
+		)
+	)`
+}
+
+// episodeAllowedCopySQL reports whether a checked_sources row (copyAlias) of a
+// canonical listed episode (epExpr, under seasonExpr/seasonNumExpr/showExpr) is
+// allowed for a limited profile (profileParam), matching allowedReadingIDs.
+func episodeAllowedCopySQL(copyAlias, epExpr, seasonExpr, seasonNumExpr, showExpr, profileParam string) string {
+	return `EXISTS (
+		WITH RECURSIVE ep_grants AS (
+			SELECT ` + epExpr + ` AS id WHERE ` + isExplicitlyApprovedSQL(epExpr, profileParam) + `
+			UNION
+			SELECT ` + seasonExpr + ` AS id WHERE NOT ` + isExplicitlyApprovedSQL(epExpr, profileParam) + ` AND ` + isExplicitlyApprovedSQL(seasonExpr, profileParam) + `
+			UNION
+			SELECT ` + showExpr + ` AS id WHERE NOT ` + isExplicitlyApprovedSQL(epExpr, profileParam) + ` AND ` + seasonNumExpr + ` > 0 AND ` + isExplicitlyApprovedSQL(showExpr, profileParam) + `
+		), all_grants AS (
+			SELECT id FROM ep_grants
+			UNION
+			SELECT mi.id FROM items mi JOIN all_grants ag ON mi.merged_into = ag.id
+		), ep_copies AS (
+			SELECT c.id, c.reading_id, c.added_at,
+				(EXISTS (
+					SELECT 1 FROM profile_approved_sources pas
+					JOIN all_grants ag ON ag.id = pas.approval_title_id
+					WHERE pas.profile_id = ` + profileParam + `::uuid AND pas.source_id = c.id
+				) OR EXISTS (
+					SELECT 1 FROM profile_approved_versions pav
+					JOIN all_grants ag ON ag.id = pav.approval_title_id
+					WHERE pav.profile_id = ` + profileParam + `::uuid AND pav.reading_id = c.reading_id
+				)) AS matched
+			FROM checked_sources c
+			WHERE c.item_id = ` + epExpr + ` AND c.state IN ('present', 'held') AND c.reading_id IS NOT NULL
+		)
+		SELECT 1 WHERE (
+			EXISTS (
+				SELECT 1 FROM ep_copies ec
+				WHERE ec.matched AND ec.reading_id = ` + copyAlias + `.reading_id
+			)
+			OR (
+				NOT ` + isExplicitlyApprovedSQL(epExpr, profileParam) + `
+				AND NOT EXISTS (SELECT 1 FROM ep_copies ec WHERE ec.matched)
+				AND COALESCE((SELECT min(ms.added_at) FROM media_sources ms WHERE ms.item_id = ` + epExpr + `) >
+					(SELECT max(pta.decided_at) FROM profile_title_approvals pta JOIN all_grants ag ON ag.id = pta.title_id
+						WHERE pta.profile_id = ` + profileParam + `::uuid AND pta.decision = 'approve'), false)
+				AND ` + copyAlias + `.reading_id = (SELECT ec.reading_id FROM ep_copies ec ORDER BY ec.added_at, ec.id LIMIT 1)
+			)
+		)
+	)`
+}
+
+// allowedReadyAndLengths computes Ready and StartLength (matching
+// collection.ReadyTitles and collection.StartLengths) restricted to the
+// versions allowed for a limited profile.
+func allowedReadyAndLengths(ctx context.Context, q accessQuerier, access people.AccessState, ids []string) (map[string]bool, map[string]int64, error) {
+	ready := make(map[string]bool, len(ids))
+	lengths := make(map[string]int64, len(ids))
+	if len(ids) == 0 || !access.AccountApproved || !access.Limited {
+		return ready, lengths, nil
+	}
+	rows, err := q.Query(ctx, `SELECT t.id::text, t.kind,
+			COALESCE(p.id::text, ''), COALESCE(p.season, 0), COALESCE(g.id::text, '')
+		FROM items t
+		LEFT JOIN items p ON p.id = t.parent_id
+		LEFT JOIN items g ON g.id = p.parent_id
+		WHERE t.id = ANY($1::uuid[]) AND t.kind IN ('film', 'episode')`, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	var titles []title
+	var next title
+	_, err = pgx.ForEachRow(rows, []any{&next.id, &next.kind, &next.parentID, &next.parentSeason, &next.grandparentID}, func() error {
+		titles = append(titles, next)
+		next = title{}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, t := range titles {
+		allowed, err := allowedReadingIDs(ctx, q, access.ProfileID, t)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(allowed) == 0 {
+			continue
+		}
+		allowedList := make([]string, 0, len(allowed))
+		for id := range allowed {
+			allowedList = append(allowedList, id)
+		}
+		var vReady bool
+		var vLength *int64
+		err = q.QueryRow(ctx, `WITH listed AS (
+				SELECT DISTINCT ON (reading_id) reading_id, added_at, id
+				FROM checked_sources
+				WHERE item_id = $1::uuid AND state IN ('present', 'held') AND reading_id = ANY($2::uuid[])
+				ORDER BY reading_id, added_at, id
+			), playable AS (
+				SELECT DISTINCT ON (reading_id) reading_id, length_ms,
+					COALESCE(tracks->'picture'->>'transfer' IN ('smpte2084', 'arib-std-b67')
+						OR jsonb_typeof(tracks->'picture'->'dolbyVision') = 'object', false) AS hdr,
+					COALESCE((tracks->'picture'->>'width')::bigint * (tracks->'picture'->>'height')::bigint, 0) AS pixels
+				FROM checked_sources
+				WHERE item_id = $1::uuid AND state = 'present' AND reading_state = 'read' AND reading_id = ANY($2::uuid[])
+				ORDER BY reading_id, added_at, id
+			)
+			SELECT EXISTS (
+					SELECT 1 FROM checked_sources
+					WHERE item_id = $1::uuid AND state IN ('present', 'held') AND reading_state = 'read'
+						AND reading_id = ANY($2::uuid[])
+				),
+				(SELECT p.length_ms FROM listed l JOIN playable p USING (reading_id)
+					WHERE p.length_ms IS NOT NULL
+					ORDER BY p.hdr DESC, p.pixels DESC, l.added_at, l.id LIMIT 1)`,
+			t.id, allowedList).Scan(&vReady, &vLength)
+		if err != nil {
+			return nil, nil, err
+		}
+		if vReady {
+			ready[t.id] = true
+		}
+		if vLength != nil {
+			lengths[t.id] = *vLength
+		}
+	}
+	return ready, lengths, nil
+}
+
+// AllowedVersionIDs reports the lower-case reading IDs of titleID that
+// profileID may currently play. For an unrestricted profile on an approved
+// account it returns nil, true (all versions allowed). For an unapproved
+// account or a disallowed or missing title it returns nil, false.
+func AllowedVersionIDs(ctx context.Context, q accessQuerier, profileID, titleID string) (map[string]bool, bool, error) {
+	access, err := people.ProfileAccess(ctx, q, "", profileID)
+	if err != nil {
+		if errors.Is(err, people.NotSignedIn) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !access.AccountApproved {
+		return nil, false, nil
+	}
+	if !access.Limited {
+		return nil, true, nil
+	}
+	if !idShape.MatchString(titleID) {
+		return nil, false, nil
+	}
+	var found title
+	targets := []any{&found.id, &found.kind, &found.name, &found.label, &found.year, &found.season, &found.number, &found.last,
+		&found.poster.Location, &found.poster.Key, &found.poster.Version}
+	targets = append(targets, wideTargets(&found.wide)...)
+	targets = append(targets, &found.parentID, &found.parentName, &found.parentSeason, &found.grandparentID, &found.grandparentName)
+	err = q.QueryRow(ctx, titleSQL, titleID).Scan(targets...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if found.kind != "film" && found.kind != "episode" {
+		return nil, false, nil
+	}
+	ok, err := titleAllowed(ctx, q, access, found, false)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	allowed, err := allowedReadingIDs(ctx, q, access.ProfileID, found)
+	if err != nil {
+		return nil, false, err
+	}
+	return allowed, true, nil
 }
 
 // filterVersionsForAccess filters versions for a limited profile on an approved
@@ -573,39 +776,58 @@ func ListApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *peopl
 	var page ApprovalPage
 	page.Entries = []ApprovalEntry{}
 	err = peopleService.InManagementTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := peopleService.RequireManagementTx(ctx, tx, viewer); err != nil {
+		if _, err := peopleService.RequireTitleManagementTx(ctx, tx, viewer); err != nil {
 			return err
 		}
 		profileID, _, err := people.ValidateTargetProfileTx(ctx, tx, viewer.AccountID, targetProfileID)
 		if err != nil {
 			return err
 		}
+		// Resolve approvals/blocks across merged_into chains to the surviving
+		// canonical title (block wins over approve, deduplicated per canonical).
 		args := []any{profileID}
-		where := `pta.profile_id = $1::uuid AND t.hidden_since IS NULL AND t.merged_into IS NULL
-			AND p.hidden_since IS NULL AND g.hidden_since IS NULL`
+		where := `t.hidden_since IS NULL AND p.hidden_since IS NULL AND g.hidden_since IS NULL`
 		if decisionFilter != "" {
 			args = append(args, decisionFilter)
-			where += ` AND pta.decision = $` + strconv.Itoa(len(args))
+			where += ` AND r.decision = $` + strconv.Itoa(len(args))
 		}
 		if from != "" {
 			args = append(args, time.UnixMicro(start.Order), start.ID)
-			where += ` AND (pta.decided_at, t.id) <= ($` + strconv.Itoa(len(args)-1) + `::timestamptz, $` + strconv.Itoa(len(args)) + `::uuid)`
+			where += ` AND (r.decided_at, t.id) <= ($` + strconv.Itoa(len(args)-1) + `::timestamptz, $` + strconv.Itoa(len(args)) + `::uuid)`
 		}
 		args = append(args, limit+1)
-		query := `SELECT t.id::text, t.kind, t.name, NULLIF(t.label, ''), t.year,
-				COALESCE(t.picture_location, ''), COALESCE(t.picture_key, ''), COALESCE(t.picture_version, ''),
-				COALESCE(t.wide_location, ''), COALESCE(t.wide_key, ''), COALESCE(t.wide_version, ''),
-				COALESCE(t.wide_width, 0), COALESCE(t.wide_height, 0), COALESCE(t.wide_lettering, false),
-				pta.decision, pta.decided_at,
+		query := `WITH RECURSIVE chain AS (
+				SELECT i.id AS cur_id, i.merged_into, pta.decision, pta.decided_at
+				FROM profile_title_approvals pta
+				JOIN items i ON i.id = pta.title_id
+				WHERE pta.profile_id = $1::uuid
+				UNION ALL
+				SELECT i.id AS cur_id, i.merged_into, c.decision, c.decided_at
+				FROM chain c
+				JOIN items i ON i.id = c.merged_into
+			), resolved AS (
+				SELECT cur_id AS title_id,
+					CASE WHEN bool_or(decision = 'block') THEN 'block' ELSE 'approve' END AS decision,
+					max(decided_at) AS decided_at
+				FROM chain
+				WHERE merged_into IS NULL
+				GROUP BY cur_id
+			)
+			SELECT t.id::text, t.kind, t.name, NULLIF(t.label, ''), t.year,
+				COALESCE(a.picture_location, ''), COALESCE(a.picture_key, ''), COALESCE(a.picture_version, ''),
+				COALESCE(a.wide_location, ''), COALESCE(a.wide_key, ''), COALESCE(a.wide_version, ''),
+				COALESCE(a.wide_width, 0), COALESCE(a.wide_height, 0), COALESCE(a.wide_lettering, false),
+				r.decision, r.decided_at,
 				COALESCE(CASE WHEN t.kind = 'season' THEN p.id WHEN t.kind = 'episode' THEN g.id END::text, ''),
 				COALESCE(CASE WHEN t.kind = 'season' THEN p.name WHEN t.kind = 'episode' THEN g.name END, ''),
 				CASE WHEN t.kind = 'season' THEN t.season WHEN t.kind = 'episode' THEN p.season END
-			FROM profile_title_approvals pta
-			JOIN items t ON t.id = pta.title_id
+			FROM resolved r
+			JOIN items t ON t.id = r.title_id
 			LEFT JOIN items p ON p.id = t.parent_id
 			LEFT JOIN items g ON g.id = p.parent_id
+			JOIN items a ON a.id = COALESCE(CASE WHEN t.kind = 'season' THEN p.id WHEN t.kind = 'episode' THEN g.id END, t.id)
 			WHERE ` + where + `
-			ORDER BY pta.decided_at DESC, t.id DESC
+			ORDER BY r.decided_at DESC, t.id DESC
 			LIMIT $` + strconv.Itoa(len(args))
 		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
@@ -642,8 +864,12 @@ func ListApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *peopl
 		}
 		var lacking []string
 		for _, f := range fetched {
-			if (f.entry.Kind == "film" || f.entry.Kind == "show") && (f.poster.Key == "" || f.entry.Wide.Key == "") {
-				lacking = append(lacking, f.entry.TitleID)
+			owner := f.entry.TitleID
+			if f.entry.ShowID != "" {
+				owner = f.entry.ShowID
+			}
+			if (f.entry.Kind == "film" || f.entry.Kind == "show" || f.entry.ShowID != "") && (f.poster.Key == "" || f.entry.Wide.Key == "") {
+				lacking = append(lacking, owner)
 			}
 		}
 		sets, err := providerPictures(ctx, tx, lacking)
@@ -651,7 +877,11 @@ func ListApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *peopl
 			return err
 		}
 		for _, f := range fetched {
-			sets[f.entry.TitleID].fill(&f.poster, &f.entry.Wide)
+			owner := f.entry.TitleID
+			if f.entry.ShowID != "" {
+				owner = f.entry.ShowID
+			}
+			sets[owner].fill(&f.poster, &f.entry.Wide)
 			f.entry.Poster = f.poster.Digest()
 			page.Entries = append(page.Entries, f.entry)
 		}
@@ -685,7 +915,7 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 	var page UnreviewedPage
 	page.Entries = []UnreviewedEntry{}
 	err = peopleService.InManagementTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := peopleService.RequireManagementTx(ctx, tx, viewer); err != nil {
+		if _, err := peopleService.RequireTitleManagementTx(ctx, tx, viewer); err != nil {
 			return err
 		}
 		profileID, _, err := people.ValidateTargetProfileTx(ctx, tx, viewer.AccountID, targetProfileID)
@@ -694,7 +924,7 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 		}
 		// Build the union of unreviewed candidates for this profile.
 		cte := `WITH candidates AS (
-			-- 1. Unreviewed films and shows (no decision on canonical or block on merge group)
+			-- 1. Unreviewed films and shows (no decision anywhere in merge group)
 			SELECT t.id, t.kind, t.name, t.label, t.year, t.added_order,
 				t.picture_location, t.picture_key, t.picture_version,
 				t.wide_location, t.wide_key, t.wide_version, t.wide_width, t.wide_height, t.wide_lettering,
@@ -705,8 +935,14 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 			WHERE t.kind IN ('film', 'show') AND t.hidden_since IS NULL AND t.merged_into IS NULL
 				AND NOT ` + isBlockedSQL("t.id", "$1") + `
 				AND NOT EXISTS (
-					SELECT 1 FROM profile_title_approvals pta
-					WHERE pta.profile_id = $1::uuid AND pta.title_id = t.id
+					WITH RECURSIVE m AS (
+						SELECT t.id AS id
+						UNION
+						SELECT mi.id FROM items mi JOIN m ON mi.merged_into = m.id
+					)
+					SELECT 1 FROM m
+					JOIN profile_title_approvals pta ON pta.title_id = m.id
+					WHERE pta.profile_id = $1::uuid
 				)
 
 			UNION ALL
@@ -722,8 +958,14 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 			WHERE t.kind IN ('film', 'show') AND t.hidden_since IS NULL AND t.merged_into IS NULL
 				AND NOT ` + isBlockedSQL("t.id", "$1") + `
 				AND EXISTS (
-					SELECT 1 FROM profile_title_approvals pta
-					WHERE pta.profile_id = $1::uuid AND pta.title_id = t.id AND pta.decision = 'approve'
+					WITH RECURSIVE m AS (
+						SELECT t.id AS id
+						UNION
+						SELECT mi.id FROM items mi JOIN m ON mi.merged_into = m.id
+					)
+					SELECT 1 FROM m
+					JOIN profile_title_approvals pta ON pta.title_id = m.id
+					WHERE pta.profile_id = $1::uuid AND pta.decision = 'approve'
 				)
 				AND NOT ` + isExplicitlyApprovedSQL("t.id", "$1") + `
 
@@ -828,6 +1070,9 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 					AND (
 						` + isExplicitlyApprovedSQL("e.id", "$1") + `
 						OR EXISTS (SELECT 1 FROM ep_copies m WHERE m.matched)
+						OR NOT COALESCE((SELECT min(ms.added_at) FROM media_sources ms WHERE ms.item_id = e.id) >
+							(SELECT max(pta.decided_at) FROM profile_title_approvals pta JOIN all_grants ag ON ag.id = pta.title_id
+								WHERE pta.profile_id = $1::uuid AND pta.decision = 'approve'), false)
 						OR ec.reading_id NOT IN (SELECT reading_id FROM ep_earliest)
 					)
 			) uv
@@ -894,8 +1139,12 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 		}
 		var lacking []string
 		for _, f := range fetched {
-			if (f.entry.Kind == "film" || f.entry.Kind == "show") && (f.poster.Key == "" || f.entry.Wide.Key == "") {
-				lacking = append(lacking, f.entry.TitleID)
+			owner := f.entry.TitleID
+			if f.entry.ShowID != "" {
+				owner = f.entry.ShowID
+			}
+			if (f.entry.Kind == "film" || f.entry.Kind == "show" || f.entry.ShowID != "") && (f.poster.Key == "" || f.entry.Wide.Key == "") {
+				lacking = append(lacking, owner)
 			}
 		}
 		sets, err := providerPictures(ctx, tx, lacking)
@@ -903,7 +1152,11 @@ func ListUnreviewed(ctx context.Context, pool *pgxpool.Pool, peopleService *peop
 			return err
 		}
 		for _, f := range fetched {
-			sets[f.entry.TitleID].fill(&f.poster, &f.entry.Wide)
+			owner := f.entry.TitleID
+			if f.entry.ShowID != "" {
+				owner = f.entry.ShowID
+			}
+			sets[owner].fill(&f.poster, &f.entry.Wide)
 			f.entry.Poster = f.poster.Digest()
 			page.Entries = append(page.Entries, f.entry)
 		}
@@ -979,7 +1232,7 @@ func SetApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *people
 	var result ApprovalWriteResult
 	result.Decision = decision
 	err := peopleService.InManagementTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := peopleService.RequireManagementTx(ctx, tx, viewer); err != nil {
+		if _, err := peopleService.RequireTitleManagementTx(ctx, tx, viewer); err != nil {
 			return err
 		}
 		profileID, limited, err := people.ValidateTargetProfileTx(ctx, tx, viewer.AccountID, targetProfileID)
@@ -989,7 +1242,13 @@ func SetApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *people
 		result.ProfileID = profileID
 		result.Limited = limited
 		seenCanonical := map[string]struct{}{}
+		type parentSnapshot struct {
+			approvalTitleID string
+			sourceIDs       []string
+			versionIDs      []string
+		}
 		var writes []people.ApprovalWrite
+		var snapshots []parentSnapshot
 		for _, rawID := range ids {
 			var canonicalID, kind string
 			err := tx.QueryRow(ctx, `WITH RECURSIVE joined AS (
@@ -1013,6 +1272,51 @@ func SetApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *people
 				continue
 			}
 			seenCanonical[canonicalID] = struct{}{}
+			if decision == people.DecisionApprove && kind == "episode" {
+				// Approving a new version of an episode already covered by an
+				// approved show or season snapshots onto that covering approval
+				// so revoking the show or season still revokes the episode.
+				var coveringID string
+				var epExplicit, epBlocked bool
+				var seasonID, showID string
+				var seasonNum int
+				var seasonApproved, seasonBlocked, showApproved, showBlocked bool
+				err := tx.QueryRow(ctx, `SELECT `+isExplicitlyApprovedSQL("e.id", "$2")+`, `+isBlockedSQL("e.id", "$2")+`,
+						COALESCE(s.id::text, ''), COALESCE(s.season, 0),
+						COALESCE(`+isExplicitlyApprovedSQL("s.id", "$2")+`, false),
+						COALESCE(`+isBlockedSQL("s.id", "$2")+`, false),
+						COALESCE(g.id::text, ''),
+						COALESCE(`+isExplicitlyApprovedSQL("g.id", "$2")+`, false),
+						COALESCE(`+isBlockedSQL("g.id", "$2")+`, false)
+					FROM items e
+					LEFT JOIN items s ON s.id = e.parent_id
+					LEFT JOIN items g ON g.id = s.parent_id
+					WHERE e.id = $1::uuid`, canonicalID, profileID).Scan(
+					&epExplicit, &epBlocked, &seasonID, &seasonNum,
+					&seasonApproved, &seasonBlocked, &showID, &showApproved, &showBlocked)
+				if err != nil {
+					return err
+				}
+				if !epExplicit && !epBlocked && !seasonBlocked && !showBlocked {
+					if seasonApproved {
+						coveringID = seasonID
+					} else if seasonNum > 0 && showApproved {
+						coveringID = showID
+					}
+				}
+				if coveringID != "" {
+					sourceIDs, versionIDs, err := snapshotSourcesAndVersions(ctx, tx, kind, canonicalID)
+					if err != nil {
+						return err
+					}
+					snapshots = append(snapshots, parentSnapshot{
+						approvalTitleID: coveringID,
+						sourceIDs:       sourceIDs,
+						versionIDs:      versionIDs,
+					})
+					continue
+				}
+			}
 			members, err := mergeGroupIDs(ctx, tx, canonicalID)
 			if err != nil {
 				return err
@@ -1035,7 +1339,12 @@ func SetApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *people
 		if err := people.WriteApprovalsTx(ctx, tx, profileID, writes); err != nil {
 			return err
 		}
-		result.Updated = len(writes)
+		for _, s := range snapshots {
+			if err := people.AppendApprovalSnapshotsTx(ctx, tx, profileID, s.approvalTitleID, s.sourceIDs, s.versionIDs); err != nil {
+				return err
+			}
+		}
+		result.Updated = len(writes) + len(snapshots)
 		return nil
 	})
 	if err != nil {
@@ -1058,7 +1367,7 @@ func RevokeApprovals(ctx context.Context, pool *pgxpool.Pool, peopleService *peo
 	}
 	var result ApprovalRevokeResult
 	err := peopleService.InManagementTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := peopleService.RequireManagementTx(ctx, tx, viewer); err != nil {
+		if _, err := peopleService.RequireTitleManagementTx(ctx, tx, viewer); err != nil {
 			return err
 		}
 		profileID, limited, err := people.ValidateTargetProfileTx(ctx, tx, viewer.AccountID, targetProfileID)

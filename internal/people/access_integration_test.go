@@ -80,3 +80,47 @@ func TestNewAccountsSeeNothingAndAccountApproval(t *testing.T) {
 		t.Fatalf("DevicePlaybackAllowed(unapproved again) = %v, %v; want false", allowed, err)
 	}
 }
+
+func TestOperatorAutoApprovedUnderNewAccountsSeeNothing(t *testing.T) {
+	ctx := context.Background()
+	database := servertest.NewDatabase(t)
+	host, port := servertest.PostgresAddress(t)
+	pool, err := db.Open(ctx, db.Settings{
+		Host: host, Port: port, Name: database.Name, User: database.User,
+		Password: database.Password, TLS: "disable",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	service, err := New(pool, Settings{
+		Identity: config.Identity{
+			Issuer:    "https://id.example.test",
+			ClientID:  "jellyscale",
+			Operators: []string{"op-sub"},
+		},
+		PublicAddress:         "https://media.example.test",
+		ClientSecret:          "secret",
+		SealKey:               bytes.Repeat([]byte{0x22}, 32),
+		NewAccountsSeeNothing: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.issueCode(ctx, Pending{
+		App:       "android-mobile",
+		Challenge: "challenge-op",
+		State:     "state-op",
+	}, signedIn{subject: "op-sub", name: "Operator", groups: []string{}, refreshToken: "rt-op"}, 1, 2); err != nil {
+		t.Fatalf("issueCode(operator): %v", err)
+	}
+	var approved bool
+	if err := pool.QueryRow(ctx, `SELECT approved FROM accounts WHERE subject = 'op-sub'`).Scan(&approved); err != nil {
+		t.Fatal(err)
+	}
+	if !approved {
+		t.Fatalf("operator account started with approved=false under NewAccountsSeeNothing=true")
+	}
+}

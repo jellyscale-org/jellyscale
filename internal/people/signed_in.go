@@ -37,8 +37,13 @@ func DevicePinRequiredIn(ctx context.Context, tx pgx.Tx, deviceID string) (bool,
 func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, playbackProfileID string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
+	return DevicePlaybackAllowedIn(ctx, pool, deviceID, playbackProfileID)
+}
+
+// DevicePlaybackAllowedIn is DevicePlaybackAllowed over any pool or transaction.
+func DevicePlaybackAllowedIn(ctx context.Context, q RowQuerier, deviceID, playbackProfileID string) (bool, error) {
 	var allowed bool
-	err := pool.QueryRow(ctx, `SELECT EXISTS (
+	err := q.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM devices JOIN accounts ON `+signedInPredicate+`
 		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
 		WHERE devices.id = $1::uuid

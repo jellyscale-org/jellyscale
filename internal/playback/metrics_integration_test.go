@@ -126,11 +126,8 @@ func TestActivePlaybacksAreGaugedByStateAndDelivery(t *testing.T) {
 func TestReportPersistsPaused(t *testing.T) {
 	ctx := context.Background()
 	pool := ownPlaybackPool(t)
-	deviceID, playbackID := uuid.NewString(), uuid.NewString()
-	_, err := pool.Exec(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_at)
-		VALUES ($1::uuid, $2, $3::uuid, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), '{}', 0, 0, now())`,
-		playbackID, []byte(uuid.NewString()), deviceID)
-	if err != nil {
+	deviceID, playbackID := livePlayback(t, pool)
+	if _, err := pool.Exec(ctx, `UPDATE playbacks SET reported_at = now() WHERE id = $1::uuid`, playbackID); err != nil {
 		t.Fatal(err)
 	}
 	service := &Service{Pool: pool, Silence: Silence}

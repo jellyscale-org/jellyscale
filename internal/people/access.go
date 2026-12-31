@@ -53,6 +53,24 @@ func (service *Service) RequireManagementTx(ctx context.Context, tx pgx.Tx, view
 	return service.requireManagement(ctx, tx, viewer, false)
 }
 
+// RequireTitleManagementTx checks the household management gate inside tx and
+// additionally requires accounts.approved so unapproved accounts under
+// newAccountsSeeNothing cannot enumerate or probe catalog titles.
+func (service *Service) RequireTitleManagementTx(ctx context.Context, tx pgx.Tx, viewer Viewer) (pinEnabled bool, err error) {
+	pinEnabled, err = service.requireManagement(ctx, tx, viewer, false)
+	if err != nil {
+		return pinEnabled, err
+	}
+	var approved bool
+	if err := tx.QueryRow(ctx, `SELECT approved FROM accounts WHERE id = $1::uuid`, viewer.AccountID).Scan(&approved); err != nil {
+		return pinEnabled, err
+	}
+	if !approved {
+		return pinEnabled, NotAllowed
+	}
+	return pinEnabled, nil
+}
+
 // ValidateTargetProfileTx checks that profileID names a listed (non-removed)
 // profile belonging to accountID and returns its canonical ID and whether it is
 // limited. Any unknown, malformed, removed, or other account's ID returns
@@ -179,6 +197,29 @@ func WriteApprovalsTx(ctx context.Context, tx pgx.Tx, profileID string, writes [
 				ON CONFLICT DO NOTHING`, profileID, canonical, w.SourceIDs); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// AppendApprovalSnapshotsTx adds version and source snapshots onto an existing
+// approval row (for example, when approving a new version of an episode that is
+// already covered by an approved show or season) without creating a standalone
+// child approval row.
+func AppendApprovalSnapshotsTx(ctx context.Context, tx pgx.Tx, profileID, approvalTitleID string, sourceIDs, versionIDs []string) error {
+	canonical := strings.ToLower(approvalTitleID)
+	if len(versionIDs) > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO profile_approved_versions (profile_id, approval_title_id, reading_id)
+			SELECT $1::uuid, $2::uuid, v::uuid FROM unnest($3::text[]) AS v
+			ON CONFLICT DO NOTHING`, profileID, canonical, versionIDs); err != nil {
+			return err
+		}
+	}
+	if len(sourceIDs) > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO profile_approved_sources (profile_id, approval_title_id, source_id)
+			SELECT $1::uuid, $2::uuid, s::uuid FROM unnest($3::text[]) AS s
+			ON CONFLICT DO NOTHING`, profileID, canonical, sourceIDs); err != nil {
+			return err
 		}
 	}
 	return nil

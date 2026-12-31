@@ -18,10 +18,25 @@ import (
 // and returns the device that plays it and its id.
 func livePlayback(t *testing.T, pool *pgxpool.Pool) (deviceID, playbackID string) {
 	t.Helper()
+	ctx := context.Background()
+	accountID, profileID := uuid.NewString(), uuid.NewString()
 	deviceID, playbackID = uuid.NewString(), uuid.NewString()
-	_, err := pool.Exec(context.Background(), `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_at)
-		VALUES ($1::uuid, $2, $3::uuid, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), '{}', 0, 0, now() - interval '10 seconds')`,
-		playbackID, []byte(uuid.NewString()), deviceID)
+	credHash := []byte(uuid.NewString())[:32]
+	if _, err := pool.Exec(ctx, `INSERT INTO accounts (id, issuer, subject, name, groups, approved)
+		VALUES ($1::uuid, 'https://idp.test', $2, 'Test Viewer', '{}', true)`, accountID, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profiles (id, account_id, name, limited)
+		VALUES ($1::uuid, $2::uuid, 'Default', false)`, profileID, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO devices (id, account_id, profile_id, app, issuer, client_id, name, credential_hash, page_key_hash)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'android-mobile', 'https://idp.test', 'jellyscale', 'Phone', $4, NULL)`, deviceID, accountID, profileID, credHash); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pool.Exec(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_at)
+		VALUES ($1::uuid, $2, $3::uuid, $4::uuid, gen_random_uuid(), gen_random_uuid(), '{}', 0, 0, now() - interval '10 seconds')`,
+		playbackID, []byte(uuid.NewString()), deviceID, profileID)
 	if err != nil {
 		t.Fatal(err)
 	}

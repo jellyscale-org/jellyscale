@@ -111,6 +111,8 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
 		service.stopWork(ctx, playbackID, out.profileID, deviceID)
+	} else if out.accessEnded {
+		service.stopWork(ctx, playbackID, out.profileID, deviceID)
 	}
 	if out.refusal != "" {
 		return ReportNotice{}, out.refusal
@@ -140,6 +142,7 @@ type reportOutcome struct {
 	refusal          Refusal
 	profileID        string
 	ended            *fellBehindEnd
+	accessEnded      bool
 	notice           *fallBehindNotice
 	behind           *behindNotice
 	endsSoon         Refusal
@@ -210,6 +213,30 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		selectedProfile = ""
 	} else if err != nil {
 		return out, err
+	}
+	if wasLive {
+		// Self-heal concurrent startPlayback vs revoke/block/unapprove races
+		// (or transient end-disallowed errors on another replica) without
+		// advancing places or keeping conversion reservations alive.
+		allowed, err := people.DevicePlaybackAllowedIn(ctx, tx, deviceID, move.ProfileID)
+		if err != nil {
+			return out, err
+		}
+		if allowed {
+			allowed, err = finding.PlaybackTitleAllowedIn(ctx, tx, move.ProfileID, move.TitleID, versionID)
+			if err != nil {
+				return out, err
+			}
+		}
+		if !allowed {
+			if _, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = $2::timestamptz, ended_because = $3
+				WHERE id = $1::uuid AND ended_at IS NULL`,
+				playbackID, clock, string(AccessChanged)); err != nil {
+				return out, err
+			}
+			out.refusal, out.profileID, out.accessEnded = AccessChanged, move.ProfileID, true
+			return out, nil
+		}
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
 		out.refusal = Invalid

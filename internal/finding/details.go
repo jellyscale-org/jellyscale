@@ -190,8 +190,14 @@ func titleState(ctx context.Context, pool *pgxpool.Pool, access people.AccessSta
 	return states[strings.ToLower(titleID)], nil
 }
 
-func clampedPosition(ctx context.Context, pool *pgxpool.Pool, titleID string, pos int64) (int64, *int64, error) {
-	lengths, err := collection.StartLengths(ctx, pool, []string{titleID})
+func clampedPosition(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, titleID string, pos int64) (int64, *int64, error) {
+	var lengths map[string]int64
+	var err error
+	if access.Limited {
+		_, lengths, err = allowedReadyAndLengths(ctx, pool, access, []string{titleID})
+	} else {
+		lengths, err = collection.StartLengths(ctx, pool, []string{titleID})
+	}
 	if err != nil {
 		return 0, nil, err
 	}
@@ -222,7 +228,7 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 		if err != nil {
 			return Details{}, err
 		}
-		pos, length, err = clampedPosition(ctx, pool, found.id, state.PositionMs)
+		pos, length, err = clampedPosition(ctx, pool, access, found.id, state.PositionMs)
 		if err != nil {
 			return Details{}, err
 		}
@@ -269,7 +275,7 @@ func showDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 		}
 		if cont != nil {
 			if ep, ok := findEpisode(seasons, cont.TitleID); ok {
-				pos, length, err := clampedPosition(ctx, pool, cont.TitleID, cont.PositionMs)
+				pos, length, err := clampedPosition(ctx, pool, access, cont.TitleID, cont.PositionMs)
 				if err != nil {
 					return Details{}, err
 				}
@@ -338,7 +344,12 @@ func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 	if err != nil {
 		return err
 	}
-	ready, err := collection.ReadyTitles(ctx, pool, episodeIDs)
+	var ready map[string]bool
+	if access.Limited {
+		ready, _, err = allowedReadyAndLengths(ctx, pool, access, episodeIDs)
+	} else {
+		ready, err = collection.ReadyTitles(ctx, pool, episodeIDs)
+	}
 	if err != nil {
 		return err
 	}
@@ -406,7 +417,7 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, access people.Acces
 		if err != nil {
 			return Details{}, err
 		}
-		pos, length, err = clampedPosition(ctx, pool, found.id, state.PositionMs)
+		pos, length, err = clampedPosition(ctx, pool, access, found.id, state.PositionMs)
 		if err != nil {
 			return Details{}, err
 		}

@@ -269,4 +269,115 @@ func TestApprovedTitlesHTTPFlowAndRevocation(t *testing.T) {
 	if rec := call(http.MethodGet, "/api/v1/titles/"+filmTwo, nil, childBearer, "", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("child getTitle(filmTwo after delete) = %d, want 404", rec.Code)
 	}
+
+	// removeFromContinueWatching answers 204 on both unknown and disallowed UUIDs.
+	for _, target := range []string{missingID, filmTwo} {
+		if rec := call(http.MethodDelete, "/api/v1/continue-watching/"+target, nil, childBearer, "", ""); rec.Code != http.StatusNoContent {
+			t.Fatalf("removeFromContinueWatching(%s) = %d %s, want 204", target, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Self-heal: deleting approval directly in DB (simulating concurrent startPlayback
+	// race or swallowed EndDisallowedForProfile error) still ends reportPlayback with
+	// 410 access-changed and never advances places.
+	if rec := call(http.MethodPost, "/api/v1/profiles/"+childID+"/approvals", map[string]any{
+		"titleIds": []string{filmOne},
+		"decision": "approve",
+	}, "", parentMgmtCookie, parentMgmtKey); rec.Code != http.StatusOK {
+		t.Fatalf("re-approve filmOne = %d %s", rec.Code, rec.Body.String())
+	}
+	raceSecret := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x88}, 32))
+	raceHash := sha256.Sum256([]byte(raceSecret))
+	var racePB string
+	if err := pool.QueryRow(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_position_ms)
+		VALUES ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, 0, 1000, 1000) RETURNING id::text`,
+		raceHash[:], childDev, childID, filmOne, verOne, planBytes).Scan(&racePB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM profile_title_approvals WHERE profile_id = $1::uuid AND title_id = $2::uuid`, childID, filmOne); err != nil {
+		t.Fatal(err)
+	}
+	raceRep := call(http.MethodPost, "/api/v1/playbacks/"+racePB+"/reports", map[string]any{
+		"positionMs": 25000,
+		"paused":     false,
+	}, childBearer, "", "")
+	if raceRep.Code != http.StatusGone || readReason(raceRep) != "access-changed" {
+		t.Fatalf("self-heal reportPlayback = %d %s, want 410 access-changed", raceRep.Code, raceRep.Body.String())
+	}
+	var placesCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM places WHERE profile_id = $1::uuid AND title_id = $2::uuid`, childID, filmOne).Scan(&placesCount); err != nil {
+		t.Fatal(err)
+	}
+	if placesCount != 0 {
+		t.Fatalf("revoked playback report advanced places (%d rows), want 0", placesCount)
+	}
+
+	// Unreviewed specials season uses the parent show's ID in its poster URL.
+	showID := uuid.NewString()
+	s0ID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, added_order, created, picture_location, picture_key, picture_version)
+		VALUES ($1::uuid, 'show', 'Artwork Show', 2025, 'show|artwork show|2025|', 'artwork show', 'A', 10, 10, 'shows', 'poster.jpg', 'v1')`, showID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO items (id, kind, parent_id, name, season, created)
+		VALUES ($1::uuid, 'season', $2::uuid, 'Specials', 0, 0)`, s0ID, showID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(http.MethodPost, "/api/v1/profiles/"+childID+"/approvals", map[string]any{
+		"titleIds": []string{showID},
+		"decision": "approve",
+	}, "", parentMgmtCookie, parentMgmtKey); rec.Code != http.StatusOK {
+		t.Fatalf("approve show = %d %s", rec.Code, rec.Body.String())
+	}
+	specRec := call(http.MethodGet, "/api/v1/profiles/"+childID+"/approvals/unreviewed?kind=season", nil, "", parentMgmtCookie, parentMgmtKey)
+	if specRec.Code != http.StatusOK {
+		t.Fatalf("unreviewed season = %d %s", specRec.Code, specRec.Body.String())
+	}
+	var specBody struct {
+		Entries []struct {
+			TitleID string  `json:"titleId"`
+			ShowID  string  `json:"showId"`
+			Poster  *string `json:"poster"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(specRec.Body.Bytes(), &specBody); err != nil || len(specBody.Entries) != 1 {
+		t.Fatalf("unreviewed season entries = %+v, err=%v", specBody.Entries, err)
+	}
+	wantPrefix := "/api/stream/v1/pictures/" + showID + "/poster/"
+	if specBody.Entries[0].Poster == nil || len(*specBody.Entries[0].Poster) <= len(wantPrefix) || (*specBody.Entries[0].Poster)[:len(wantPrefix)] != wantPrefix {
+		t.Fatalf("specials poster = %v, want prefix %q", specBody.Entries[0].Poster, wantPrefix)
+	}
+
+	// Unapproved account is refused 403 not-allowed on all 5 approval management endpoints.
+	var unappAcc, unappProf string
+	if err := pool.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name, approved) VALUES ('https://id.example.test', 'unapp-http-sub', 'New', false) RETURNING id::text`).Scan(&unappAcc); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO profiles (account_id, name, limited) VALUES ($1::uuid, 'Default', false) RETURNING id::text`, unappAcc).Scan(&unappProf); err != nil {
+		t.Fatal(err)
+	}
+	unappCookie := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("ua"), 16))
+	unappKey := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("uk"), 16))
+	uch := sha256.Sum256([]byte("web sign-in\x00" + unappCookie))
+	ukh := sha256.Sum256([]byte(unappKey))
+	if _, err := pool.Exec(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, page_key_hash, management_until)
+		VALUES ($1::uuid, $2::uuid, 'web', 'https://id.example.test', 'jellyscale', $3, $4, $5)`,
+		unappAcc, unappProf, uch[:], ukh[:], future); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/v1/profiles/" + unappProf + "/approvals", nil},
+		{http.MethodGet, "/api/v1/profiles/" + unappProf + "/approvals/unreviewed", nil},
+		{http.MethodPost, "/api/v1/profiles/" + unappProf + "/approvals", map[string]any{"titleIds": []string{filmOne}, "decision": "approve"}},
+		{http.MethodPost, "/api/v1/profiles/" + unappProf + "/approvals/revoke", map[string]any{"titleIds": []string{filmOne}}},
+		{http.MethodDelete, "/api/v1/profiles/" + unappProf + "/approvals/" + filmOne, nil},
+	} {
+		rec := call(tc.method, tc.path, tc.body, "", unappCookie, unappKey)
+		if rec.Code != http.StatusForbidden || readReason(rec) != "not-allowed" {
+			t.Fatalf("unapproved %s %s = %d %s, want 403 not-allowed", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
 }

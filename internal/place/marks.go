@@ -46,6 +46,15 @@ type continueOverride struct {
 // leaves specials untouched and answers nil. Joined titles resolve to the
 // surviving title. An unknown or hidden id returns ErrNotFound.
 func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, watched bool) error {
+	return MarkFiltered(ctx, pool, profileID, titleID, watched, nil)
+}
+
+// MarkFiltered is Mark with an optional per-episode access filter applied inside
+// the transaction before writing marks or computing Continue watching
+// transitions. When allow is non-nil, only episodes returned as true in its map
+// are marked, and blocked/unapproved episodes are never modified or exposed.
+func MarkFiltered(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, watched bool,
+	allow func(ctx context.Context, tx pgx.Tx, titleIDs []string) (map[string]bool, error)) error {
 	titleID = strings.ToLower(titleID)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -81,6 +90,19 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 	targets, err := markTargets(ctx, tx, kept, kind)
 	if err != nil {
 		return err
+	}
+	if allow != nil && len(targets) > 0 {
+		allowed, err := allow(ctx, tx, targets)
+		if err != nil {
+			return err
+		}
+		filtered := make([]string, 0, len(targets))
+		for _, id := range targets {
+			if allowed[strings.ToLower(id)] {
+				filtered = append(filtered, id)
+			}
+		}
+		targets = filtered
 	}
 	if len(targets) == 0 {
 		return nil
@@ -124,7 +146,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string, wa
 		return err
 	}
 
-	if affectsShow {
+	if affectsShow && allow == nil {
 		if err := applyShowTransition(ctx, tx, profileID, showID, kind, watched, covered, before, beforeState, markedAt); err != nil {
 			return err
 		}

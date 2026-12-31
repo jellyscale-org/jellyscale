@@ -19,6 +19,11 @@ CREATE TABLE profile_title_approvals (
 );
 
 CREATE INDEX profile_title_approvals_title_idx ON profile_title_approvals (title_id);
+CREATE INDEX profile_title_approvals_decided_idx ON profile_title_approvals (profile_id, decided_at DESC, title_id DESC);
+
+-- Partial index so ending disallowed live playbacks by profile avoids scanning
+-- seven days of ended playback rows.
+CREATE INDEX playbacks_profile_live_idx ON playbacks (profile_id) WHERE ended_at IS NULL;
 
 -- Version (reading_id) and source (media_sources.id) snapshots captured when a
 -- title, show, or season is approved. Recording source_id lets an in-place file

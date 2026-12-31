@@ -64,7 +64,8 @@ func keepPlace(t *testing.T, deploy *rig, profileID, titleID string, positionMs,
 // where the person's place is.
 func playOf(t *testing.T, deploy *rig, titleID string, player map[string]any) playbacks.Request {
 	t.Helper()
-	details, err := finding.Title(context.Background(), deploy.apiService.Pool, finding.Viewer{}, titleID)
+	viewer := finding.Viewer{DeviceID: whoOf(t, deploy, deploy.credential).DeviceID}
+	details, err := finding.Title(context.Background(), deploy.apiService.Pool, viewer, titleID)
 	if err != nil {
 		t.Fatal(err)
 	}

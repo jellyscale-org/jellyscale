@@ -286,8 +286,11 @@ func TestLimitedProfileEnforcesAllSurfacesAndNonLeakage(t *testing.T) {
 	if err := finding.SetTitleWatched(ctx, env.pool, childV, filmHidden, true); !errors.Is(err, finding.ErrNotFound) {
 		t.Fatalf("SetTitleWatched(hidden) = %v, want ErrNotFound", err)
 	}
-	if err := finding.RemoveFromContinueWatching(ctx, env.pool, childV, filmHidden); !errors.Is(err, finding.ErrNotFound) {
-		t.Fatalf("RemoveFromContinueWatching(hidden) = %v, want ErrNotFound", err)
+	if err := finding.RemoveFromContinueWatching(ctx, env.pool, childV, filmHidden); err != nil {
+		t.Fatalf("RemoveFromContinueWatching(hidden) = %v, want nil (no-op)", err)
+	}
+	if err := finding.RemoveFromContinueWatching(ctx, env.pool, childV, "99999999-9999-4999-8999-999999999999"); err != nil {
+		t.Fatalf("RemoveFromContinueWatching(unknown) = %v, want nil (no-op)", err)
 	}
 
 	// Unreviewed view lists all 3 films for the child profile.
@@ -447,7 +450,7 @@ func TestShowSeasonSpecialsBlockAndLaterEpisodes(t *testing.T) {
 	// Add a LATER regular season 2 and episode 1 after show approval: automatically allowed!
 	s2 := env.addSeason(showID, 2, "Season 2")
 	s2e1 := env.addEpisode(s2, 1, "High Tide")
-	_, s2e1v1 := env.addVersionSource(s2e1, "s2e1.mkv", "eng", now)
+	_, s2e1v1 := env.addVersionSource(s2e1, "s2e1.mkv", "eng", time.Now().UTC())
 	if ok, err := finding.PlaybackTitleAllowed(ctx, env.pool, childProfile, s2e1, s2e1v1); err != nil || !ok {
 		t.Fatalf("later regular episode should be allowed: %v, %v", ok, err)
 	}
@@ -662,5 +665,331 @@ func TestManagementGatesAndNewAccountsSeeNothingAndPurge(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("profile_title_approvals after purge = %d, want 0", count)
+	}
+}
+
+func TestUnapprovedAccountRefusedOnApprovalManagement(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+	unapprovedAcc := env.addAccount("stranger-unapproved", false, nil)
+	prof := env.addProfile(unapprovedAcc, "Owner", false)
+	_, mgmt := env.addDevice(unapprovedAcc, prof, peoplepkg.WebApp, false, nil)
+	secretFilm := env.addFilm("Vault Secret", 1, nil)
+	env.addVersionSource(secretFilm, "vault.mkv", "eng", time.Now().UTC())
+
+	if _, err := finding.ListApprovals(ctx, env.pool, env.peopleSvc, mgmt, prof, "", "", 10); !errors.Is(err, peoplepkg.NotAllowed) {
+		t.Fatalf("ListApprovals(unapproved) = %v, want NotAllowed", err)
+	}
+	if _, err := finding.ListUnreviewed(ctx, env.pool, env.peopleSvc, mgmt, prof, "", "", 10); !errors.Is(err, peoplepkg.NotAllowed) {
+		t.Fatalf("ListUnreviewed(unapproved) = %v, want NotAllowed", err)
+	}
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, mgmt, prof, []string{secretFilm}, peoplepkg.DecisionApprove); !errors.Is(err, peoplepkg.NotAllowed) {
+		t.Fatalf("SetApprovals(unapproved) = %v, want NotAllowed", err)
+	}
+	if _, err := finding.RevokeApprovals(ctx, env.pool, env.peopleSvc, mgmt, prof, []string{secretFilm}); !errors.Is(err, peoplepkg.NotAllowed) {
+		t.Fatalf("RevokeApprovals(unapproved) = %v, want NotAllowed", err)
+	}
+}
+
+func TestUnreviewedVersionDoesNotLeakIntoFacetsFiltersLettersDetailsOrContinueWatching(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+	base := time.Now().UTC().Add(-2 * time.Hour)
+
+	acc := env.addAccount("ver-leak-acc", true, nil)
+	parentProf := env.addProfile(acc, "Parent", false)
+	childProf := env.addProfile(acc, "Child", true)
+	_, parentMgmt := env.addDevice(acc, parentProf, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(acc, childProf, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: acc, ProfileID: childProf, DeviceID: childDev}
+
+	// Approved film V1: eng, 1080p SDR, 60000 ms.
+	film := env.addFilm("Harbor Morning", 10, []string{"Family"})
+	src1, v1 := env.addVersionSource(film, "harbor-v1.mkv", "eng", base)
+	env.exec(`UPDATE readings SET length_ms = 60000 WHERE id = $1::uuid`, v1)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{film}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	_ = src1
+
+	// Add unreviewed V2: jpn audio + spa subtitle, 4K HDR, 95000 ms.
+	v2Tracks, _ := json.Marshal(map[string]any{
+		"picture": map[string]any{"codec": "hevc", "width": 3840, "height": 2160, "transfer": "smpte2084"},
+		"tracks": []map[string]any{
+			{"kind": "audio", "codec": "aac", "language": "jpn", "channels": 2, "default": true},
+			{"kind": "subtitle", "language": "spa", "text": true},
+		},
+	})
+	src2 := uuid.NewString()
+	v2 := uuid.NewString()
+	env.exec(`INSERT INTO media_sources (id, item_id, location, store_key, object_etag, checked_token, seen_token, state, size, content_identity, added_at)
+		VALUES ($1::uuid, $2::uuid, 'films', 'harbor-v2.mkv', 'etag-v2', 'etag-v2', 'etag-v2', 'present', 2000, '', $3)`,
+		src2, film, base.Add(time.Hour))
+	env.exec(`INSERT INTO readings (id, kind, media_source_id, state, token, tracks, chapters, length_ms, container, start_ms)
+		VALUES ($1::uuid, 'video', $2::uuid, 'read', 'etag-v2', $3::jsonb, '[]'::jsonb, 95000, 'mkv', 0)`,
+		v2, src2, v2Tracks)
+	env.exec(`UPDATE media_sources SET reading_id = $2::uuid WHERE id = $1::uuid`, src2, v2)
+
+	// Facets, language filters, and letters must NOT expose jpn or spa.
+	facets, err := finding.ListFacets(ctx, env.pool, childV, finding.Films)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range facets.AudioLanguages {
+		if l == "jpn" {
+			t.Fatalf("facets leaked unreviewed audio jpn: %+v", facets)
+		}
+	}
+	for _, l := range facets.SubtitleLanguages {
+		if l == "spa" {
+			t.Fatalf("facets leaked unreviewed subtitle spa: %+v", facets)
+		}
+	}
+	if page, err := finding.List(ctx, env.pool, childV, finding.Films, finding.Query{Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{AudioLanguages: []string{"jpn"}}}); err != nil || len(page.Entries) != 0 {
+		t.Fatalf("audioLanguage=jpn leaked %+v, err=%v", page.Entries, err)
+	}
+	if page, err := finding.List(ctx, env.pool, childV, finding.Films, finding.Query{Sort: "name", Order: "asc", Limit: 20, Filters: finding.Filters{SubtitleLanguages: []string{"spa"}}}); err != nil || len(page.Entries) != 0 {
+		t.Fatalf("subtitleLanguage=spa leaked %+v, err=%v", page.Entries, err)
+	}
+	if letters, err := finding.Letters(ctx, env.pool, childV, finding.Films, "asc", finding.Filters{AudioLanguages: []string{"jpn"}}); err != nil || len(letters) != 0 {
+		t.Fatalf("letters(jpn) leaked %+v, err=%v", letters, err)
+	}
+
+	// getTitle(film) must report V1's 60000 ms, not V2's 95000 ms.
+	details, err := finding.Title(ctx, env.pool, childV, film)
+	if err != nil || details.Film == nil || details.Film.LengthMs == nil || *details.Film.LengthMs != 60000 {
+		t.Fatalf("film LengthMs = %+v, err=%v; want 60000", details.Film, err)
+	}
+	// ContinueWatching must also report V1's 60000 ms.
+	env.exec(`INSERT INTO places (profile_id, title_id, position_ms, moved_at) VALUES ($1::uuid, $2::uuid, 10000, now())`, childProf, film)
+	cw, err := finding.ContinueWatching(ctx, env.pool, childV, "", 10)
+	if err != nil || len(cw.Entries) != 1 || cw.Entries[0].LengthMs == nil || *cw.Entries[0].LengthMs != 60000 {
+		t.Fatalf("ContinueWatching LengthMs = %+v, err=%v; want 60000", cw.Entries, err)
+	}
+
+	// Episode whose approved V1 is 'waiting' and unreviewed V2 is 'read' must
+	// report ready=false on show details as well as episode details.
+	show := env.addShow("Foggy Pier", 20, nil)
+	s1 := env.addSeason(show, 1, "S1")
+	ep := env.addEpisode(s1, 1, "First")
+	_, epV1 := env.addVersionSource(ep, "ep-v1.mkv", "eng", base)
+	env.exec(`UPDATE readings SET state = 'waiting' WHERE id = $1::uuid`, epV1)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{show}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	env.addVersionSource(ep, "ep-v2.mkv", "jpn", base.Add(time.Hour))
+	sd, err := finding.Title(ctx, env.pool, childV, show)
+	if err != nil || sd.Show == nil || len(sd.Show.Seasons) != 1 || len(sd.Show.Seasons[0].Episodes) != 1 {
+		t.Fatalf("show details = %+v, err=%v", sd.Show, err)
+	}
+	if sd.Show.Seasons[0].Episodes[0].Ready {
+		t.Fatalf("show details leaked ready=true from unreviewed episode V2")
+	}
+	if sf, err := finding.ListFacets(ctx, env.pool, childV, finding.Shows); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, l := range sf.AudioLanguages {
+			if l == "jpn" {
+				t.Fatalf("show facets leaked unreviewed jpn: %+v", sf)
+			}
+		}
+	}
+}
+
+func TestSetTitleWatchedSkipsBlockedEpisodesAndSupportsPartialShow(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+	now := time.Now().UTC()
+
+	acc := env.addAccount("watch-acc", true, nil)
+	parentProf := env.addProfile(acc, "Parent", false)
+	childProf := env.addProfile(acc, "Child", true)
+	_, parentMgmt := env.addDevice(acc, parentProf, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(acc, childProf, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: acc, ProfileID: childProf, DeviceID: childDev}
+
+	show := env.addShow("Harbor Watch", 10, nil)
+	s1 := env.addSeason(show, 1, "S1")
+	s1e1 := env.addEpisode(s1, 1, "Allowed")
+	s1e2 := env.addEpisode(s1, 2, "BlockedEp")
+	s2 := env.addSeason(show, 2, "S2")
+	s2e1 := env.addEpisode(s2, 1, "BlockedSeasonEp")
+	for _, ep := range []string{s1e1, s1e2, s2e1} {
+		env.addVersionSource(ep, ep+".mkv", "eng", now)
+	}
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{show}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{s2, s1e2}, peoplepkg.DecisionBlock); err != nil {
+		t.Fatal(err)
+	}
+	if err := finding.SetTitleWatched(ctx, env.pool, childV, show, true); err != nil {
+		t.Fatalf("SetTitleWatched(show): %v", err)
+	}
+	var marked int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM place_watched_marks WHERE profile_id = $1::uuid AND title_id = ANY($2::uuid[])`,
+		childProf, []string{s1e2, s2e1}).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 0 {
+		t.Fatalf("SetTitleWatched wrote %d marks onto blocked episodes, want 0", marked)
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM place_watched_marks WHERE profile_id = $1::uuid AND title_id = $2::uuid AND watched`,
+		childProf, s1e1).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 1 {
+		t.Fatalf("SetTitleWatched did not mark allowed episode s1e1")
+	}
+
+	// Partially-approved show (only S1 approved) can be marked watched without touching unapproved S2.
+	pShow := env.addShow("Partial Show", 20, nil)
+	ps1 := env.addSeason(pShow, 1, "S1")
+	ps2 := env.addSeason(pShow, 2, "S2")
+	ps1e1 := env.addEpisode(ps1, 1, "One")
+	ps2e1 := env.addEpisode(ps2, 1, "Two")
+	env.addVersionSource(ps1e1, "ps1e1.mkv", "eng", now)
+	env.addVersionSource(ps2e1, "ps2e1.mkv", "eng", now)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{ps1}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	if err := finding.SetTitleWatched(ctx, env.pool, childV, pShow, true); err != nil {
+		t.Fatalf("SetTitleWatched(partial show): %v", err)
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM place_watched_marks WHERE profile_id = $1::uuid AND title_id = $2::uuid`,
+		childProf, ps2e1).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 0 {
+		t.Fatalf("SetTitleWatched wrote mark onto unapproved episode ps2e1")
+	}
+}
+
+func TestBlockedMergedIntoUnreviewedStaysVisibleInApprovals(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+	now := time.Now().UTC()
+
+	acc := env.addAccount("merge-block-acc", true, nil)
+	parentProf := env.addProfile(acc, "Parent", false)
+	childProf := env.addProfile(acc, "Child", true)
+	_, parentMgmt := env.addDevice(acc, parentProf, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(acc, childProf, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: acc, ProfileID: childProf, DeviceID: childDev}
+
+	m1 := env.addFilm("Mirror One", 1, nil)
+	m2 := env.addFilm("Mirror Two", 2, nil)
+	env.addVersionSource(m1, "m1.mkv", "eng", now)
+	env.addVersionSource(m2, "m2.mkv", "eng", now)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{m1}, peoplepkg.DecisionBlock); err != nil {
+		t.Fatal(err)
+	}
+	env.exec(`UPDATE items SET merged_into = $1::uuid WHERE id = $2::uuid`, m2, m1)
+
+	if _, err := finding.Title(ctx, env.pool, childV, m2); !errors.Is(err, finding.ErrNotFound) {
+		t.Fatalf("merged blocked m2 should be hidden: %v", err)
+	}
+	apps, err := finding.ListApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, "", "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps.Entries) != 1 || apps.Entries[0].TitleID != m2 || apps.Entries[0].Decision != peoplepkg.DecisionBlock {
+		t.Fatalf("ListApprovals = %+v, want [{TitleID:%s Decision:block}]", apps.Entries, m2)
+	}
+	unrev, err := finding.ListUnreviewed(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, "film", "", 20)
+	if err != nil || len(unrev.Entries) != 0 {
+		t.Fatalf("ListUnreviewed = %+v, err=%v; want empty for blocked merged title", unrev.Entries, err)
+	}
+	// Revoking m2 removes block across merge group and returns m2 to unreviewed.
+	if _, err := finding.RevokeApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{m2}); err != nil {
+		t.Fatal(err)
+	}
+	unrev, err = finding.ListUnreviewed(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, "film", "", 20)
+	if err != nil || len(unrev.Entries) != 1 || unrev.Entries[0].TitleID != m2 || unrev.Entries[0].Reason != finding.ReasonNewTitle {
+		t.Fatalf("ListUnreviewed after revoke = %+v, err=%v; want [m2 new-title]", unrev.Entries, err)
+	}
+
+	// Approved title merged into unreviewed canonical shows as merged-title.
+	a1 := env.addFilm("Approved One", 3, nil)
+	a2 := env.addFilm("Merged Target", 4, nil)
+	env.addVersionSource(a1, "a1.mkv", "eng", now)
+	env.addVersionSource(a2, "a2.mkv", "eng", now)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{a1}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	env.exec(`UPDATE items SET merged_into = $1::uuid WHERE id = $2::uuid`, a2, a1)
+	unrev, err = finding.ListUnreviewed(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, "film", "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundMerged := false
+	for _, e := range unrev.Entries {
+		if e.TitleID == a2 && e.Reason == finding.ReasonMergedTitle {
+			foundMerged = true
+		}
+	}
+	if !foundMerged {
+		t.Fatalf("approved alias merged into unreviewed target missing as merged-title: %+v", unrev.Entries)
+	}
+}
+
+func TestApprovingNewVersionEpisodeAttachesToParentAndDeleteNeverPromotesV2(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+	base := time.Now().UTC().Add(-2 * time.Hour)
+
+	acc := env.addAccount("ep-snap-acc", true, nil)
+	parentProf := env.addProfile(acc, "Parent", false)
+	childProf := env.addProfile(acc, "Child", true)
+	_, parentMgmt := env.addDevice(acc, parentProf, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(acc, childProf, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: acc, ProfileID: childProf, DeviceID: childDev}
+
+	show := env.addShow("Tide Bell", 10, nil)
+	s1 := env.addSeason(show, 1, "S1")
+	ep := env.addEpisode(s1, 1, "First")
+	src1, v1 := env.addVersionSource(ep, "ep-v1.mkv", "eng", base)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{show}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	_, v2 := env.addVersionSource(ep, "ep-v2.mkv", "eng", base.Add(time.Hour))
+
+	// Hiding/removing V1 of pre-existing episode must NOT silently promote unreviewed V2.
+	env.exec(`UPDATE media_sources SET state = 'hidden' WHERE id = $1::uuid`, src1)
+	if ok, err := finding.PlaybackTitleAllowed(ctx, env.pool, childProf, ep, v2); err != nil || ok {
+		t.Fatalf("deleting V1 silently promoted unreviewed V2: allowed=%v err=%v", ok, err)
+	}
+	unrev, err := finding.ListUnreviewed(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, "episode", "", 20)
+	if err != nil || len(unrev.Entries) != 1 || unrev.Entries[0].TitleID != ep || unrev.Entries[0].Reason != finding.ReasonNewVersion {
+		t.Fatalf("ListUnreviewed after V1 missing = %+v, err=%v; want [ep new-version]", unrev.Entries, err)
+	}
+
+	// Restore V1 and approve ep (new-version): must attach to show approval, NOT create standalone episode row.
+	env.exec(`UPDATE media_sources SET state = 'present' WHERE id = $1::uuid`, src1)
+	if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{ep}, peoplepkg.DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	var epRows int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM profile_title_approvals WHERE profile_id = $1::uuid AND title_id = $2::uuid`, childProf, ep).Scan(&epRows); err != nil {
+		t.Fatal(err)
+	}
+	if epRows != 0 {
+		t.Fatalf("expected no standalone episode approval row, got %d", epRows)
+	}
+	if ok, err := finding.PlaybackTitleAllowed(ctx, env.pool, childProf, ep, v2); err != nil || !ok {
+		t.Fatalf("approved V2 should be playable: allowed=%v err=%v", ok, err)
+	}
+	// Revoking parent show must immediately revoke ep too!
+	if _, err := finding.RevokeApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProf, []string{show}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finding.Title(ctx, env.pool, childV, ep); !errors.Is(err, finding.ErrNotFound) {
+		t.Fatalf("episode survived parent show revocation: %v", err)
+	}
+	if ok, err := finding.PlaybackTitleAllowed(ctx, env.pool, childProf, ep, v1); err != nil || ok {
+		t.Fatalf("episode V1 survived parent show revocation: allowed=%v err=%v", ok, err)
+	}
+	if ok, err := finding.PlaybackTitleAllowed(ctx, env.pool, childProf, ep, v2); err != nil || ok {
+		t.Fatalf("episode V2 survived parent show revocation: allowed=%v err=%v", ok, err)
 	}
 }
