@@ -28,7 +28,9 @@ func TestADeclaredWorkerRecoversFromANoisyStartProbeAfterALightJob(t *testing.T)
 		t.Fatalf("the light job did not settle without moving: settled=%v moved=%v", e.settled, e.moved)
 	}
 	kernel.probe = 0.53 // Reference speed: the calibrated start is 3.
-	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
+	at := w.capacity.probedAt
+	w.reprobe(t.Context(), at.Add(2*time.Hour), notExtracting)
+	w.reprobe(t.Context(), at.Add(4*time.Hour), notExtracting)
 	wantNear(t, "the recovered figure", e.Figure(), 3, 1e-9)
 	wantNear(t, "the recovered rise target", e.high, 3, 1e-9)
 	wantNear(t, "the recovered start", e.start, 3, 1e-9)
@@ -45,8 +47,10 @@ func TestADeclaredWorkerRecoversFromANoisyIdleProbeAfterALightJob(t *testing.T) 
 	}
 	e := w.capacity.estimator
 	first := w.capacity.probedAt
-	kernel.probe = 1.06 // A transient spike before any job: with no evidence the slower reading is kept.
+	kernel.probe = 1.06 // Repeated slow idle probes before any job lower the unconfirmed start.
 	w.reprobe(t.Context(), first.Add(2*time.Hour), notExtracting)
+	wantNear(t, "one slow probe keeps the quiet start", e.Figure(), 3, 1e-9)
+	w.reprobe(t.Context(), first.Add(3*time.Hour), notExtracting)
 	wantNear(t, "the lowered start", e.Figure(), 1.5, 1e-9)
 	wantNear(t, "the lowered rise target", e.high, 1.5, 1e-9)
 	(&sampleRun{e: e, now: learnEpoch}).feed(samplesToRise, func(at time.Time) learnSample {
@@ -56,7 +60,8 @@ func TestADeclaredWorkerRecoversFromANoisyIdleProbeAfterALightJob(t *testing.T) 
 		t.Fatalf("the light job did not settle without moving: settled=%v moved=%v", e.settled, e.moved)
 	}
 	kernel.probe = 0.53
-	w.reprobe(t.Context(), first.Add(3*time.Hour), notExtracting)
+	w.reprobe(t.Context(), first.Add(4*time.Hour), notExtracting)
+	w.reprobe(t.Context(), first.Add(5*time.Hour), notExtracting)
 	wantNear(t, "the recovered figure", e.Figure(), 3, 1e-9)
 	wantNear(t, "the recovered rise target", e.high, 3, 1e-9)
 }
@@ -138,10 +143,12 @@ func TestAStreakTaintedByAnExtractionNeitherSettlesNorBlocksASlowerIdleProbe(t *
 	if e.Figure() >= 3 || !e.moved || e.settled {
 		t.Fatalf("the tainted streak did not lower without settling: figure=%v moved=%v settled=%v", e.Figure(), e.moved, e.settled)
 	}
-	kernel.probe = 1.2 // A slower reading, which only an unconfirmed worker may follow.
-	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
+	kernel.probe = 1.2 // Repeated slower readings, which only an unconfirmed worker may follow.
+	at := w.capacity.probedAt
+	w.reprobe(t.Context(), at.Add(2*time.Hour), notExtracting)
+	w.reprobe(t.Context(), at.Add(4*time.Hour), notExtracting)
 	if w.capacity.probed != 1.2 {
-		t.Errorf("an extraction-only lowering kept a slower idle reading out: kept %v, want 1.2", w.capacity.probed)
+		t.Errorf("an extraction-only lowering kept a repeated slower idle reading out: kept %v, want 1.2", w.capacity.probed)
 	}
 }
 

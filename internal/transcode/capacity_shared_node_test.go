@@ -131,17 +131,22 @@ func TestAnIdleReprobeCanLowerAnUnconfirmedStart(t *testing.T) {
 	start := w.capacity.probedAt
 	kernel.probe = 1.2 // A busier node's idle reading.
 	w.reprobe(t.Context(), start.Add(2*time.Hour), notExtracting)
+	if w.capacity.probed != 0.925290625 {
+		t.Errorf("a single slower reading lowered the score to %v, want 0.925290625", w.capacity.probed)
+	}
+	w.reprobe(t.Context(), start.Add(4*time.Hour), notExtracting)
 	want := 6 * probeReference / 1.2
 	wantNear(t, "the lowered start", w.capacity.estimator.Figure(), want, 1e-9)
 	if w.capacity.probed != 1.2 {
-		t.Errorf("kept %v, want the slower reading 1.2", w.capacity.probed)
+		t.Errorf("kept %v, want the repeated slower reading 1.2", w.capacity.probed)
 	}
 	if w.capacity.estimator.Figure() >= before {
 		t.Errorf("the figure did not fall from %v", before)
 	}
 	w.capacity.estimator.settled = true // Clean job samples have since confirmed the figure.
 	kernel.probe = 1.4
-	w.reprobe(t.Context(), start.Add(4*time.Hour), notExtracting)
+	w.reprobe(t.Context(), start.Add(6*time.Hour), notExtracting)
+	w.reprobe(t.Context(), start.Add(8*time.Hour), notExtracting)
 	if w.capacity.probed != 1.2 {
 		t.Errorf("a slower probe lowered a confirmed start: kept %v", w.capacity.probed)
 	}
