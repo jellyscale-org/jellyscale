@@ -141,9 +141,13 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 				}
 				delete(episode, own)
 			}
+			formats := "" // Only an episode with a read version has a picture to name.
+			if ready {
+				formats = `,"pictureFormats":[{"size":"sd","hdr":"sdr"}]`
+			}
 			same(t, "an episode of season "+number, episode, fmt.Sprintf(
-				`{"showName":"Cobble Court","seasonNumber":%s,"seasonSpecials":%v,"seasonName":null,"ready":%v,"watched":false}`,
-				number, number == "0", ready))
+				`{"showName":"Cobble Court","seasonNumber":%s,"seasonSpecials":%v,"seasonName":null,"ready":%v,"watched":false%s}`,
+				number, number == "0", ready, formats))
 		}
 	}
 

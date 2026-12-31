@@ -61,6 +61,8 @@ type episodeAnswer struct {
 	ShowName       string  `json:"showName"`
 	Ready          bool    `json:"ready"`
 	Watched        *bool   `json:"watched,omitempty"`
+	// Set in lists alone: an episode's own details give its versions.
+	PictureFormats []pictureFormat `json:"pictureFormats,omitempty"`
 }
 
 // seasonEpisodeAnswer is an episode in its season's list, with what a row
@@ -227,7 +229,8 @@ func seasonOf(season finding.Season) seasonAnswer {
 func episodeOf(episode finding.Episode) episodeAnswer {
 	return episodeAnswer{ID: episode.ID, Number: episode.Number, LastNumber: episode.LastNumber, Name: episode.Name,
 		SeasonNumber: episode.SeasonNumber, SeasonSpecials: episode.SeasonNumber == 0, SeasonName: episode.SeasonName,
-		ShowName: episode.ShowName, Ready: episode.Ready, Watched: episode.Watched}
+		ShowName: episode.ShowName, Ready: episode.Ready, Watched: episode.Watched,
+		PictureFormats: pictureFormatsOf(episode.PictureFormats)}
 }
 
 func versionsOf(versions []collection.Version) []versionAnswer {

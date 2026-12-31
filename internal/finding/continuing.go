@@ -84,10 +84,16 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 	if err != nil {
 		return ContinuingPage{}, err
 	}
+	formats, err := pictureFormats(ctx, pool, access, ids)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
 	page := ContinuingPage{Entries: []Continuing{}, Next: found.Next}
 	for _, entry := range found.Entries {
 		watched := states[strings.ToLower(entry.TitleID)].Watched
-		shaped := titles[entry.TitleID].shaped(ready[entry.TitleID], watched)
+		title := titles[entry.TitleID]
+		title.entry.PictureFormats = formats[entry.TitleID]
+		shaped := title.shaped(ready[entry.TitleID], watched)
 		shaped.PositionMs = entry.PositionMs
 		if length, known := lengths[entry.TitleID]; known {
 			// Play holds a place past this version's end to its end.
@@ -168,7 +174,7 @@ func (title continuingTitle) shaped(ready, watched bool) Continuing {
 		Show: &Entry{ID: title.showID, Name: title.showName, Year: title.showYear, Poster: title.poster.Digest(), Wide: title.wide},
 		Episode: &Episode{ID: title.entry.ID, Number: title.number, LastNumber: lastNumber(title.number, title.last),
 			Name: nameOf(title.entry.Name), SeasonNumber: title.season, SeasonName: nameOf(title.seasonName),
-			ShowName: title.showName, Ready: ready, Watched: &watched},
+			ShowName: title.showName, Ready: ready, Watched: &watched, PictureFormats: title.entry.PictureFormats},
 	}
 }
 

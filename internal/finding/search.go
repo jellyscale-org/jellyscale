@@ -121,6 +121,14 @@ func Search(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, query, from 
 	if err := addProviderPictures(ctx, pool, found[:min(len(found), limit)]); err != nil {
 		return FoundPage{}, err
 	}
+	var ids []string
+	for _, each := range found[:min(len(found), limit)] {
+		ids = append(ids, each.entry.ID)
+	}
+	formats, err := pictureFormats(ctx, pool, access, ids)
+	if err != nil {
+		return FoundPage{}, err
+	}
 	page := FoundPage{Entries: []Found{}}
 	for index, each := range found {
 		if index == limit {
@@ -128,6 +136,7 @@ func Search(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, query, from 
 			return page, err
 		}
 		each.entry.Poster = each.poster.Digest()
+		each.entry.PictureFormats = formats[each.entry.ID]
 		page.Entries = append(page.Entries, Found{Kind: each.kind, Entry: each.entry})
 	}
 	return page, nil

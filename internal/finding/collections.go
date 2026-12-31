@@ -744,10 +744,15 @@ func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string
 	if err != nil {
 		return nil, err
 	}
+	formats, err := pictureFormats(ctx, db, access, ids)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]Found, len(fetched))
 	for i, each := range fetched {
 		sets[each.entry.ID].fill(&each.poster, &each.entry.Wide)
 		each.entry.Poster = each.poster.Digest()
+		each.entry.PictureFormats = formats[each.entry.ID]
 		items[i] = Found{Kind: each.kind, Entry: each.entry}
 	}
 	return items, nil

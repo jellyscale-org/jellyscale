@@ -32,6 +32,22 @@ type film struct {
 	Poster  *string `json:"poster"`
 	Wide    *wide   `json:"widePicture"`
 	Watched *bool   `json:"watched,omitempty"`
+	// Absent means unknown.
+	PictureFormats []pictureFormat `json:"pictureFormats,omitempty"`
+}
+
+type pictureFormat struct {
+	Size               string `json:"size"`
+	HDR                string `json:"hdr"`
+	WithoutDolbyVision string `json:"withoutDolbyVision,omitempty"`
+}
+
+func pictureFormatsOf(formats []finding.PictureFormat) []pictureFormat {
+	var answers []pictureFormat
+	for _, format := range formats {
+		answers = append(answers, pictureFormat(format))
+	}
+	return answers
 }
 
 type show struct {
@@ -47,7 +63,8 @@ func filmAnswer(entry finding.Entry) any { return filmOf(entry) }
 func showAnswer(entry finding.Entry) any { return showOf(entry) }
 
 func filmOf(entry finding.Entry) film {
-	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry), Wide: wideOf(entry), Watched: entry.Watched}
+	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry), Wide: wideOf(entry), Watched: entry.Watched,
+		PictureFormats: pictureFormatsOf(entry.PictureFormats)}
 }
 
 func showOf(entry finding.Entry) show {

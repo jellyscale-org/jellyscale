@@ -74,6 +74,8 @@ type Episode struct {
 	// Read where a season lists the episode, and for its own details.
 	Enrichment collection.Enrichment
 	LengthMs   *int64 // Of the version Play would start, nil when unknown.
+	// PictureFormats is set where a list holds the episode, nil when none is known.
+	PictureFormats []PictureFormat
 }
 
 // SeasonDetails are a season's own.
@@ -366,8 +368,13 @@ func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 			return err
 		}
 	}
+	formats, err := pictureFormats(ctx, pool, access, episodeIDs)
+	if err != nil {
+		return err
+	}
 	for _, season := range seasons {
 		for index, episode := range season.Episodes {
+			season.Episodes[index].PictureFormats = formats[episode.ID]
 			season.Episodes[index].Ready = ready[episode.ID]
 			season.Episodes[index].Enrichment = enrichments[episode.ID]
 			if length, known := lengths[episode.ID]; known {
