@@ -79,8 +79,8 @@ func TestVideoStreamInf(t *testing.T) {
 }
 
 func TestMuxedOutputVersionAndHashUnchanged(t *testing.T) {
-	if OutputVersion != 19 {
-		t.Fatalf("OutputVersion = %d, want 19 to avoid orphaning prepared files", OutputVersion)
+	if OutputVersion != 20 {
+		t.Fatalf("OutputVersion = %d, want 20", OutputVersion)
 	}
 	muxed := Spec{
 		Item: "a", Source: "b", ETag: "c", AudioIndex: 1,

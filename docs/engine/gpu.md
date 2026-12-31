@@ -58,5 +58,5 @@ Measured on homelab Intel UHD 630 nodes with `intel-media-va-driver-non-free` (b
 
 ## Rolling-upgrade note
 
-- `OutputVersion` remains `19` and no database migration is required; existing CPU, copy, HDR, prepared, and `vbr` renditions keep their hashes.
+- `OutputVersion` is `20` and no database migration is required.
 - Because `EncodeRC` (`qvbr`) is part of `Spec.Hash()` and gated by `gpu_rc_qvbr` in `class_cores`, older workers never claim `qvbr` jobs, never mix `qvbr` and `vbr` segments inside one rendition, and continue decoding `class_cores` as `map[string]float64`. Because older workers decode `spec` JSON without the optional GPU fields, they detect a `HashMismatch` on queued `h264_vaapi` jobs and leave them untouched for upgraded workers. Roll out workers before (or alongside) `api` so upgraded workers are ready to claim `h264_vaapi` jobs.

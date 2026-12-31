@@ -249,7 +249,7 @@ func TestCommandWithSourceSkipsPersistedTimingAndStartProbes(t *testing.T) {
 
 	// Copy restart with persisted timing skips ffprobe timing.
 	copySpec := playback.Spec{Item: "item-1", Source: "src-1", ETag: "etag-1", Copy: true, AudioIndex: 1, AudioCopy: "aac"}
-	if _, err := fragmentCommand(context.Background(), "/media/film.mkv", copySpec, "h264", 8.0, 6.0, dir, nil, -1, src); err != nil {
+	if _, err := fragmentCommand(context.Background(), "/media/film.mkv", copySpec, "h264", 8.0, 6.0, dir, nil, -1, src, nil, probeKey{}); err != nil {
 		t.Fatal(err)
 	}
 	if copyCalls := asked(t, log)[len(calls)+len(fallback):]; len(copyCalls) != 0 {
