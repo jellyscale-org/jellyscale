@@ -26,13 +26,13 @@ func (p Picture) WithoutDolbyVision() string {
 	}
 	if !p.HasNoBaseLayerDolbyVision() {
 		switch p.videoRangeType() {
-		case "DOVIWithHDR10", "DOVIWithEL":
+		case "DOVIWithHDR10", "DOVIWithEL", "HDR10": // Plain names: compatibility 3.
 			return "hdr10"
-		case "DOVIWithHDR10Plus", "DOVIWithELHDR10Plus":
+		case "DOVIWithHDR10Plus", "DOVIWithELHDR10Plus", "HDR10Plus":
 			return "hdr10-plus"
-		case "DOVIWithHLG":
+		case "DOVIWithHLG", "HLG":
 			return "hlg"
-		case "DOVIWithSDR":
+		case "DOVIWithSDR", "SDR":
 			return "sdr"
 		}
 	}

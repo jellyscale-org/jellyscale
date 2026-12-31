@@ -60,6 +60,9 @@ func TestWithoutDolbyVision(t *testing.T) {
 		{"profile 8.2", dv(8, 2, "bt709", false), "sdr"},
 		{"profile 8.4", dv(8, 4, "arib-std-b67", false), "hlg"},
 		{"profile 10.1", dv(10, 1, "smpte2084", false), "hdr10"},
+		{"profile 8.3 with PQ", dv(8, 3, "smpte2084", false), "hdr10"},
+		{"profile 8.3 with HDR10+", dv(8, 3, "smpte2084", true), "hdr10-plus"},
+		{"profile 10.3 with HLG", dv(10, 3, "arib-std-b67", false), "hlg"},
 		{"a compatibility nobody defines", dv(8, 6, "smpte2084", false), "none"},
 		{"no Dolby Vision", media.Picture{Transfer: "smpte2084"}, ""},
 	} {

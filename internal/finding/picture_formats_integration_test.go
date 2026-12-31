@@ -211,12 +211,11 @@ func TestAVersionThatCannotBeHadAddsNoPictureFormat(t *testing.T) {
 
 	// Ways a version of a 4K film stops counting.
 	spoil := map[string]string{
-		"held":        `UPDATE media_sources SET state = 'held' WHERE id = $1::uuid`,
-		"hidden":      `UPDATE media_sources SET state = 'hidden' WHERE id = $1::uuid`,
-		"waiting":     `UPDATE readings SET state = 'waiting' WHERE media_source_id = $1::uuid`,
-		"unreadable":  `UPDATE readings SET state = 'failed' WHERE media_source_id = $1::uuid`,
-		"undecodable": `UPDATE readings SET tracks = jsonb_set(tracks, '{tracks}', '7'::jsonb) WHERE media_source_id = $1::uuid`,
-		"changed":     `UPDATE media_sources SET checked_token = 'another' WHERE id = $1::uuid`,
+		"held":       `UPDATE media_sources SET state = 'held' WHERE id = $1::uuid`,
+		"hidden":     `UPDATE media_sources SET state = 'hidden' WHERE id = $1::uuid`,
+		"waiting":    `UPDATE readings SET state = 'waiting' WHERE media_source_id = $1::uuid`,
+		"unreadable": `UPDATE readings SET state = 'failed' WHERE media_source_id = $1::uuid`,
+		"changed":    `UPDATE media_sources SET checked_token = 'another' WHERE id = $1::uuid`,
 	}
 	want := map[string]string{}
 	order := int64(0)
@@ -243,32 +242,49 @@ func TestAVersionThatCannotBeHadAddsNoPictureFormat(t *testing.T) {
 	}
 }
 
-// A version can be read, and started by Play, without the server learning its
+// A version can be read, and started by Play, without the server holding its
 // size or so its true range. It must never leave a title reading as standard
 // range, and it hides no HDR or Dolby Vision the title is known to offer.
-func TestAVersionOfNoSizeNeverLetsATitleReadAsStandardRange(t *testing.T) {
+func TestAVersionOfUnknownPictureNeverLetsATitleReadAsStandardRange(t *testing.T) {
 	ctx := context.Background()
 	env := newAccessEnv(t)
 	accountID := env.addAccount("viewer", true, nil)
 	viewer := finding.Viewer{AccountID: accountID, ProfileID: env.addProfile(accountID, "Parent", false)}
 
-	want := map[string]string{}
-	for order, each := range []struct {
-		beside []media.Picture
-		want   string
+	unknown := []struct {
+		how     string
+		picture media.Picture
+		spoil   string
+	}{
+		{"of no size", sdr(0, 0), ""},
+		{"undecodable", sdr(1920, 1080), `UPDATE readings SET tracks = jsonb_set(tracks, '{tracks}', '7'::jsonb) WHERE media_source_id = $1::uuid`},
+		{"of no picture", sdr(1920, 1080), `UPDATE readings SET tracks = tracks - 'picture' WHERE media_source_id = $1::uuid`},
+	}
+	beside := []struct {
+		pictures []media.Picture
+		want     string
 	}{
 		{nil, ""},
 		{[]media.Picture{sdr(1920, 1080)}, ""},
 		{[]media.Picture{hdr10(3840, 2160)}, "4k hdr10"},
 		{[]media.Picture{sdr(1920, 1080), hdr10(3840, 2160)}, "4k hdr10, 1080p sdr"},
 		{[]media.Picture{dolbyVision(3840, 2160, 8, 2)}, "4k dolby-vision/sdr"},
-	} {
-		film := env.addFilm(fmt.Sprintf("Film %d", order), int64(order+1), nil)
-		env.addPicture(film, sdr(0, 0))
-		for _, picture := range each.beside {
-			env.addPicture(film, picture)
+	}
+	want := map[string]string{}
+	order := int64(0)
+	for _, version := range unknown {
+		for _, each := range beside {
+			order++
+			film := env.addFilm(fmt.Sprintf("%s %d", version.how, order), order, nil)
+			source, _ := env.addPicture(film, version.picture)
+			if version.spoil != "" {
+				env.exec(version.spoil, source)
+			}
+			for _, picture := range each.pictures {
+				env.addPicture(film, picture)
+			}
+			want[film] = each.want
 		}
-		want[film] = each.want
 	}
 
 	page, err := finding.List(ctx, env.pool, viewer, finding.Films, finding.Query{Sort: "name", Order: "asc", Limit: 50})

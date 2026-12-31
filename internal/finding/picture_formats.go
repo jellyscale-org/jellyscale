@@ -30,9 +30,9 @@ var (
 // been read says anything, and to a limited profile only one approved for it.
 // A title with none, and any show, has no entry.
 //
-// A read version of no size adds no pair, and its range is not known either. So
-// where every other pair is sdr the title says nothing, rather than read as
-// standard range.
+// A read version whose picture is not known (no size, no picture, stored facts
+// that do not decode) adds no pair and may be of any range. So where every other
+// pair is sdr the title says nothing, rather than read as standard range.
 func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessState, ids []string) (map[string][]PictureFormat, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -52,20 +52,18 @@ func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessStat
 	if err != nil {
 		return nil, err
 	}
-	formats, sizeless := map[string][]PictureFormat{}, []string{}
+	formats, unknown := map[string][]PictureFormat{}, []string{}
 	var id string
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&id, &tracks}, func() error {
 		var reading media.Reading
 		if err := json.Unmarshal(tracks, &reading); err != nil {
 			slog.Warn("the stored facts of a listed title do not decode", "title", id, "error", err)
+			unknown = append(unknown, id)
 			return nil
 		}
-		if reading.Picture == nil {
-			return nil
-		}
-		if reading.Picture.SizeClass() == "" {
-			sizeless = append(sizeless, id)
+		if reading.Picture == nil || reading.Picture.SizeClass() == "" {
+			unknown = append(unknown, id)
 			return nil
 		}
 		formats[id] = append(formats[id], PictureFormat{Size: reading.Picture.SizeClass(),
@@ -75,7 +73,7 @@ func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessStat
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range sizeless {
+	for _, id := range unknown {
 		if !slices.ContainsFunc(formats[id], func(format PictureFormat) bool { return format.HDR != "sdr" }) {
 			delete(formats, id)
 		}
