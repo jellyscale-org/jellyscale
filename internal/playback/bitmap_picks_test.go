@@ -241,7 +241,7 @@ func TestAnAppThatListedBitmapCuesIsOfferedPictureSubtitlesAndNothingIsSelected(
 	request, version, copy := drawing(cuesAndText, "")
 	each := assess(request, version, []collection.Copy{copy})
 	started := answer(request, each, nil, 0)
-	text := TrackSent{TrackID: "list.1", Delivery: "unavailable", FileOrder: media.Ptr(0), Reason: "player-cannot-show"}
+	text := TrackSent{TrackID: "list.1", Delivery: "unavailable", FileOrder: media.Ptr(0), Reason: "not-yet"}
 	if started.SelectedSubtitleTrackID != "" || !reflect.DeepEqual(started.Subtitles, cued(text)) {
 		t.Errorf("the answer selects %q and lists %+v, want no track and %+v", started.SelectedSubtitleTrackID, started.Subtitles, cued(text))
 	}
@@ -401,11 +401,11 @@ func TestOnlyAReadablePictureSubtitleOfTheFilmsOwnFileIsDeliveredAsCues(t *testi
 	each := assess(request, version, []collection.Copy{copy})
 	started := answer(request, each, nil, 0)
 	want := []TrackSent{
-		{TrackID: "list.1", Delivery: "unavailable", FileOrder: media.Ptr(0), Reason: "player-cannot-show"},
+		{TrackID: "list.1", Delivery: "unavailable", FileOrder: media.Ptr(0), Reason: "not-yet"},
 		{TrackID: "list.2", Delivery: "unavailable", FileOrder: media.Ptr(1), Reason: "player-cannot-show"},
 		{TrackID: "list.3", Delivery: "bitmap-cues"},
 		{TrackID: "list.4", Delivery: "bitmap-cues"},
-		{TrackID: "pair.0", Delivery: "unavailable", Reason: "not-yet"},
+		{TrackID: "pair.0", Delivery: "unavailable", Reason: "player-cannot-show"},
 	}
 	if !reflect.DeepEqual(started.Subtitles, want) {
 		t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)

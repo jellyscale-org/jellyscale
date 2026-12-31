@@ -1902,6 +1902,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.copy.Container, chosen.picks, chosen.webVTT != nil)
 		markCues(started.Subtitles, chosen.bitmap)
 		started.Subtitles = markTextSubtitles(started.Subtitles, chosen.textSubtitles, chosen.version)
+		sayWhatANewPlayCouldDo(request.Device, chosen, started.Subtitles)
 		markAutomaticSubtitles(request, chosen, &started)
 		started.Rendition = renditionOfStarted(started)
 		return started
@@ -1918,9 +1919,36 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	}
 	markCues(started.Subtitles, chosen.bitmap)
 	started.Subtitles = markTextSubtitles(started.Subtitles, chosen.textSubtitles, chosen.version)
+	sayWhatANewPlayCouldDo(request.Device, chosen, started.Subtitles)
 	markAutomaticSubtitles(request, chosen, &started)
 	started.Rendition = renditionOfStarted(started)
 	return started
+}
+
+// sayWhatANewPlayCouldDo sets the reason of each subtitle the answer can't
+// send: cannot-play where the app named it, not-yet where a new Play could show
+// it, player-cannot-show where none could on this player.
+func sayWhatANewPlayCouldDo(device Device, chosen candidate, subtitles []TrackSent) {
+	for at, sent := range subtitles {
+		if sent.Delivery != "unavailable" {
+			continue
+		}
+		index := slices.IndexFunc(chosen.version.Tracks, func(track collection.Track) bool { return track.ID == sent.TrackID })
+		track := chosen.version.Tracks[index]
+		_, cues := chosen.bitmap[track.ID]
+		_, held := copyTrack(chosen.copy, track)
+		// A text file beside another copy of this version is read from that copy.
+		elsewhere := track.Beside && !held && track.Text && device.drawsWebVTT()
+		inFile := !track.Beside && slices.Contains(device.Delivery, "file") && device.showsFileSubtitle(chosen.copy.Container, track.Codec)
+		switch {
+		case device.cannot(chosen.version.ID, track.ID):
+			subtitles[at].Reason = "cannot-play"
+		case cues || inFile || elsewhere || webVTTDeliverable(device, chosen.copy, track):
+			subtitles[at].Reason = "not-yet"
+		default:
+			subtitles[at].Reason = "player-cannot-show"
+		}
+	}
 }
 
 // tracksSeparate lists every track of a separate-AV converted playback.

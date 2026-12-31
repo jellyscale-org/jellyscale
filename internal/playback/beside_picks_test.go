@@ -81,9 +81,9 @@ func TestAPickedTextSubtitleFileBesideTheFilmIsDeliveredAsWebVTTFromTheCopyThatH
 	want := []TrackSent{
 		{TrackID: "list.1", Delivery: "in-file", FileOrder: media.Ptr(0)},
 		{TrackID: "text.0", Delivery: "webvtt"},
-		{TrackID: "pair.0", Delivery: "unavailable", Reason: "not-yet"},
-		{TrackID: "pair.1", Delivery: "unavailable", Reason: "not-yet"},
-		{TrackID: "bad.0", Delivery: "unavailable", Reason: "not-yet"},
+		{TrackID: "pair.0", Delivery: "unavailable", Reason: "player-cannot-show"},
+		{TrackID: "pair.1", Delivery: "unavailable", Reason: "player-cannot-show"},
+		{TrackID: "bad.0", Delivery: "unavailable", Reason: "player-cannot-show"},
 	}
 	if !reflect.DeepEqual(started.Subtitles, want) {
 		t.Errorf("the answer's subtitles are %+v, want %+v", started.Subtitles, want)
