@@ -75,6 +75,13 @@ type Picture struct {
 	DolbyVision *DolbyVision `json:"dolbyVision,omitempty"`
 }
 
+// HasNoBaseLayerDolbyVision reports whether the picture is Dolby Vision with no
+// standard SDR, HDR10, or HLG base layer (profile 5, or any Dolby Vision
+// profile whose compatibility id is 0, such as profile 10.0 or 8.0).
+func (p Picture) HasNoBaseLayerDolbyVision() bool {
+	return p.DolbyVision != nil && (p.DolbyVision.Profile == 5 || p.DolbyVision.Compatibility == 0)
+}
+
 // HDR is the picture's high-dynamic-range kind: "dolby-vision", "hdr10-plus",
 // "hdr10", "hlg" or "sdr".
 func (p Picture) HDR() string {
@@ -731,6 +738,14 @@ type MediaStream struct {
 	// ffmpeg. The run then opens the film at its cut and no earlier. Nil: the run
 	// reads the track from the film (OpenAt). It is never stored.
 	Stored func(t float64) (io.ReadCloser, error)
+}
+
+// HasNoBaseLayerDolbyVision reports whether the stream is Dolby Vision with no
+// standard SDR, HDR10, or HLG base layer (profile 5, or any Dolby Vision
+// profile whose compatibility id is 0, such as profile 10.0 or 8.0).
+func (s MediaStream) HasNoBaseLayerDolbyVision() bool {
+	return s.VideoRangeType == "DOVI" ||
+		(s.DvProfile != nil && (Val(s.DvProfile) == 5 || Val(s.DvBlSignalCompatibilityID) == 0))
 }
 
 // IsImage says whether the stream is a bitmap subtitle track.

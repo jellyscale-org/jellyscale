@@ -5,10 +5,14 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
@@ -44,5 +48,61 @@ func TestReencodedDolbyVisionCarriesNoDolbyVisionBox(t *testing.T) {
 				t.Errorf("audio copy %q: the H.264 init segment carries a %s box", audio, box)
 			}
 		}
+	}
+}
+
+func TestWorkerRefusesNoBaseLayerDolbyVisionVideoJob(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		recode string
+		dv     *media.DolbyVision
+	}{
+		{name: "dv5 reencode", dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0}},
+		{name: "dv5 recode fallback", recode: "hevc", dv: &media.DolbyVision{Profile: 5, Level: 6, Compatibility: 0}},
+		{name: "dv8.0 recode fallback", recode: "hevc", dv: &media.DolbyVision{Profile: 8, Level: 6, Compatibility: 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.copied(t, "film.mkv")
+			var readingRaw string
+			if err := r.pool.QueryRow(context.Background(), "SELECT tracks::text FROM readings WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)", r.spec.Source).Scan(&readingRaw); err != nil {
+				t.Fatal(err)
+			}
+			var reading media.Reading
+			if err := json.Unmarshal([]byte(readingRaw), &reading); err != nil {
+				t.Fatal(err)
+			}
+			reading.Picture.DolbyVision = tc.dv
+			raw, err := json.Marshal(reading)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.updateReadings(t, "tracks = $1::jsonb", string(raw))
+			if tc.recode != "" {
+				r.updateReadings(t, "dropped_keyframes = keyframes, keyframes = '{}'")
+				r.spec = r.spec.Recoded(tc.recode, "")
+			} else {
+				r.spec.Copy = false
+				r.spec.VideoBitrate = 1_000_000
+			}
+			r.hash = r.spec.Hash()
+			r.worker(t, nil)
+			_, err = r.fetch(t, r.jobs(t), psid(0), 0)
+			if err == nil {
+				t.Fatal("expected worker to refuse Dolby Vision picture with no base layer")
+			}
+			waitFor(t, "the refused job to fail", 30*time.Second, func() bool {
+				return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1
+			})
+			if reason := mustScalar(t, r, "SELECT error FROM transcode_jobs"); !strings.Contains(reason, "no base layer") {
+				t.Fatalf("unexpected failure reason %q", reason)
+			}
+			if fault := mustScalar(t, r, "SELECT COALESCE(fault, '') FROM transcode_jobs"); fault != "" {
+				t.Fatalf("unexpected job fault %q (want empty)", fault)
+			}
+			if n := r.count(t, "SELECT count(*) FROM copy_failures"); n != 0 {
+				t.Fatalf("expected 0 copy_failures rows, got %d", n)
+			}
+		})
 	}
 }

@@ -49,16 +49,25 @@ const (
 	HLG = "arib-std-b67"
 )
 
+// HasNoBaseLayerDolbyVision reports whether the source's video is a Dolby
+// Vision stream with no standard SDR/HDR10/HLG base layer.
+func (s Source) HasNoBaseLayerDolbyVision() bool {
+	video, ok := s.video()
+	return ok && NoBaseLayerDolbyVision(video)
+}
+
 // ToneMap is the transfer function of an HDR picture that a re-encode maps to
 // SDR, or "" for a picture that is left as it is. It follows the transfer the
 // file declares and not the range label alone: a Dolby Vision profile 5 file
-// has a base layer that is neither HDR10 nor HLG, and mapping it as PQ gives
-// green and purple. A profile 8.4 file has an HLG base and is mapped as HLG.
+// (or any Dolby Vision picture with compatibility 0) has no standard base
+// layer, and mapping it as PQ gives green and purple. A profile 8.4 file has
+// an HLG base and is mapped as HLG.
 func (s Source) ToneMap() string {
 	video, _ := s.video()
-	// Profile 5's base layer is no picture at all, and a Dolby Vision file
-	// whose base layer is SDR is already standard range.
-	if video.VideoRangeType == "DOVI" || video.VideoRangeType == "DOVIWithSDR" {
+	// A Dolby Vision picture with no compatible base layer (compatibility 0,
+	// including profile 5 and profile 10.0) has no standard picture to map,
+	// and a Dolby Vision file whose base layer is SDR is already standard range.
+	if NoBaseLayerDolbyVision(video) || video.VideoRangeType == "DOVIWithSDR" {
 		return ""
 	}
 	if transfer := video.Transfer(); transfer == PQ || transfer == HLG {

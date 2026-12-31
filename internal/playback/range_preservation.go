@@ -104,5 +104,8 @@ func baseLayerRange(picture media.Picture) string {
 		}
 		return ""
 	}
+	if picture.HasNoBaseLayerDolbyVision() {
+		return ""
+	}
 	return map[int]string{1: "hdr10", 2: "sdr", 4: "hlg", 6: "hdr10"}[picture.DolbyVision.Compatibility]
 }

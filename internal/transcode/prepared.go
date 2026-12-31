@@ -58,7 +58,7 @@ func PreparedSpecForAudio(versionID string, found collection.Copy, lengthTicks i
 	if picture == nil || !measured || lengthTicks <= 0 {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
@@ -109,7 +109,7 @@ func PreparedHDRSpecForAudio(versionID string, found collection.Copy, lengthTick
 	if videoCodec != "hevc" && videoCodec != "av1" {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	transfer := (playback.Source{Streams: []playback.Stream{picture.Stream()}}).ToneMap()
@@ -160,7 +160,7 @@ func PreparedVideoSpec(versionID string, found collection.Copy, lengthTicks int6
 	if picture == nil || !measured || lengthTicks <= 0 {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
@@ -190,7 +190,7 @@ func PreparedAudioSpecForTrack(versionID string, found collection.Copy, lengthTi
 	if picture == nil || !measured || lengthTicks <= 0 || audioIndex < 0 {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,

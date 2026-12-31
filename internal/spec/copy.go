@@ -49,10 +49,20 @@ func plainHDR(rangeType string) bool {
 // of an HDR film keeps playing during an upgrade. A stream replica of the
 // previous release refuses plain HDR, so a rolling update replaces the stream
 // replicas first.
+// NoBaseLayerDolbyVision reports whether video is a Dolby Vision stream with no
+// standard SDR/HDR10/HLG base layer (profile 5, or any Dolby Vision profile
+// with compatibility id 0 such as profile 10.0 or 8.0).
+func NoBaseLayerDolbyVision(video Stream) bool {
+	return video.HasNoBaseLayerDolbyVision()
+}
+
 func (s Source) canServeCopy() bool {
 	video, _ := s.video()
 	_, cut := s.copyLayout()
 	if !s.Copyable() || !cut || s.codecs() == "" {
+		return false
+	}
+	if video.HasNoBaseLayerDolbyVision() && (video.VideoRangeType == "DOVI" || media.Val(video.DvProfile) == 5 || media.Val(video.DvProfile) == 10) {
 		return false
 	}
 	_, dolbyVision := baseLayer(video)
