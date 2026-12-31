@@ -44,7 +44,7 @@ func nextEpisodeRequestOf(who Who, request Request, chosen candidate) nextEpisod
 		versionID: chosen.version.ID,
 		audioLang: request.PreferredAudioLanguage,
 	}
-	if request.AudioTrackID != nil || chosen.hintAudio {
+	if request.AudioTrackID != nil || (chosen.hintAudio && request.PreferredAudioLanguage == "") {
 		if chosen.picks.audio.Language != "" {
 			req.audioLang = chosen.picks.audio.Language
 		} else if chosen.conversion != nil && chosen.conversion.soundID != "" {
@@ -116,6 +116,7 @@ func (service *Service) enqueueNextEpisode(req nextEpisodeRequest) {
 		return
 	}
 	service.nextEpOnce.Do(func() {
+		service.nextEpCtx, service.nextEpCancel = context.WithCancel(context.Background())
 		service.nextEpCh = make(chan nextEpisodeRequest, nextEpisodeQueueSize)
 		service.nextEpDone = make(chan struct{})
 		go func() {
@@ -133,6 +134,9 @@ func (service *Service) closeNextEpisode(ctx context.Context) {
 	service.nextEpMu.Lock()
 	if !service.nextEpClosed {
 		service.nextEpClosed = true
+		if service.nextEpCancel != nil {
+			service.nextEpCancel()
+		}
 		if service.nextEpCh != nil {
 			close(service.nextEpCh)
 		}
@@ -149,12 +153,20 @@ func (service *Service) closeNextEpisode(ctx context.Context) {
 }
 
 func (service *Service) runNextEpisodePrep() {
-	for req := range service.nextEpCh {
-		ctx, cancel := context.WithTimeout(context.Background(), nextEpisodeTimeout)
-		if err := service.prepareNextEpisode(ctx, req); err != nil && ctx.Err() == nil {
-			service.log().Warn("opportunistic next-episode preparation failed", "error", err)
+	for {
+		select {
+		case <-service.nextEpCtx.Done():
+			return
+		case req, ok := <-service.nextEpCh:
+			if !ok || service.nextEpCtx.Err() != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(service.nextEpCtx, nextEpisodeTimeout)
+			if err := service.prepareNextEpisode(ctx, req); err != nil && ctx.Err() == nil {
+				service.log().Warn("opportunistic next-episode preparation failed", "error", err)
+			}
+			cancel()
 		}
-		cancel()
 	}
 }
 
@@ -206,28 +218,29 @@ func (service *Service) prepareNextEpisode(ctx context.Context, req nextEpisodeR
 
 func (service *Service) resolveNextEpisodePreferences(ctx context.Context, req nextEpisodeRequest) (nextEpisodeRequest, bool, error) {
 	resolved := req
-	if (req.activeAudioID != "" || req.activeSubtitleID != "") && req.titleID != "" && req.versionID != "" {
-		if audioTrack, subTrack, err := service.tracksForVersion(ctx, req.titleID, req.versionID, req.activeAudioID, req.activeSubtitleID); err == nil {
-			if audioTrack != nil && audioTrack.Language != "" {
-				resolved.audioLang = audioTrack.Language
-			}
-			if subTrack != nil {
-				comm, _ := media.TitleFlags(subTrack.Title)
-				resolved.subtitleLang = subTrack.Language
-				resolved.includeDefault = subTrack.Language == ""
-				resolved.allowCommentary = subTrack.Commentary || comm
-			}
-		}
-	}
-	if resolved.audioLang != "" && resolved.subtitlesDecided {
-		return resolved, true, nil
-	}
+	// Always verify the account is still enabled and the profile has not been
+	// removed, even when episode picks/hints already settled both languages.
 	prefs, err := people.ProfileLanguagePreferences(ctx, service.Pool, req.profileID)
 	if errors.Is(err, people.NotSignedIn) {
 		return resolved, false, nil
 	}
 	if err != nil {
 		return resolved, false, err
+	}
+	if (req.activeAudioID != "" || req.activeSubtitleID != "") && req.titleID != "" && req.versionID != "" {
+		audioTrack, subTrack, err := service.tracksForVersion(ctx, req.titleID, req.versionID, req.activeAudioID, req.activeSubtitleID)
+		if err != nil {
+			return resolved, false, err
+		}
+		if audioTrack != nil && audioTrack.Language != "" {
+			resolved.audioLang = audioTrack.Language
+		}
+		if subTrack != nil {
+			comm, _ := media.TitleFlags(subTrack.Title)
+			resolved.subtitleLang = subTrack.Language
+			resolved.includeDefault = subTrack.Language == ""
+			resolved.allowCommentary = subTrack.Commentary || comm
+		}
 	}
 	if resolved.audioLang == "" && prefs.AudioMode == people.AudioPreferred && prefs.PreferredAudioLanguage != nil {
 		resolved.audioLang = *prefs.PreferredAudioLanguage
@@ -255,6 +268,10 @@ func (service *Service) tracksForVersion(ctx context.Context, titleID, versionID
 	if err != nil {
 		return nil, nil, err
 	}
+	return matchVersionTracks(versions, versionID, audioID, subtitleID)
+}
+
+func matchVersionTracks(versions []collection.Version, versionID, audioID, subtitleID string) (audio, subtitle *collection.Track, err error) {
 	for _, v := range versions {
 		if !strings.EqualFold(v.ID, versionID) {
 			continue
@@ -264,8 +281,13 @@ func (service *Service) tracksForVersion(ctx context.Context, titleID, versionID
 			if audioID != "" && strings.EqualFold(t.ID, audioID) {
 				audio = t
 			}
-			if subtitleID != "" && strings.EqualFold(t.ID, subtitleID) {
-				subtitle = t
+			if subtitleID != "" {
+				if strings.EqualFold(t.ID, subtitleID) {
+					subtitle = t
+				} else if derived, ok := collection.DerivedTrack(*t); ok && strings.EqualFold(derived.ID, subtitleID) {
+					d := derived
+					subtitle = &d
+				}
 			}
 		}
 		break

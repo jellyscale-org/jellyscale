@@ -35,7 +35,8 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 		return Explanation{}, err
 	}
 	// A spent budget: capacity is looked at once, never waited for.
-	sent, started, _, err := service.chooseAndStart(ctx, Who{}, request, &all, &joinBudget{})
+	who := Who{}
+	sent, started, _, err := service.chooseAndStart(ctx, &who, request, &all, &joinBudget{})
 	var refused Refusal
 	switch {
 	case errors.As(err, &refused):

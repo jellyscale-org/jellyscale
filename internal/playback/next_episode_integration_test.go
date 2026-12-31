@@ -75,7 +75,7 @@ func seedNextEpViewer(t *testing.T, pool *pgxpool.Pool, approved, limited bool, 
 		sLang = subLang
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO accounts (id, issuer, subject, name, approved)
-		VALUES ($1::uuid, 'https://idp.example', $2, 'Test Viewer', $3)`,
+		VALUES ($1::uuid, 'https://idp.example.com', $2, 'Test Viewer', $3)`,
 		accountID, uuid.NewString(), approved); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func seedNextEpViewer(t *testing.T, pool *pgxpool.Pool, approved, limited bool, 
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO devices (id, account_id, profile_id, app, issuer, client_id, credential_hash)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'player', 'https://idp.example', 'client', $4)`,
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'player', 'https://idp.example.com', 'client', $4)`,
 		deviceID, accountID, profileID, hashOf(deviceID)); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,41 @@ func TestNextEpisodeAccessBoundariesAndDryRun(t *testing.T) {
 		t.Fatalf("dry-run Start queued %d jobs, want 0", count)
 	}
 
-	// 5. Final episode of show queues nothing.
+	// 5. Disabled account (state = 'off') even with explicit hints queues nothing.
+	disabledAcc := seedNextEpViewer(t, pool, true, false, people.AudioOriginal, "", people.SubtitlesAlways, "en")
+	if _, err := pool.Exec(ctx, `UPDATE accounts SET state = 'off' WHERE id = $1::uuid`, disabledAcc.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.prepareNextEpisode(ctx, nextEpisodeRequest{
+		profileID: disabledAcc.ProfileID, titleID: ep1ID, audioLang: "en", subtitleLang: "en", subtitlesDecided: true, subtitlesWanted: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1`, ep2ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("disabled account queued %d jobs, want 0", count)
+	}
+
+	// 6. Removed profile (hidden_at IS NOT NULL) even with explicit hints queues nothing.
+	removedProf := seedNextEpViewer(t, pool, true, false, people.AudioOriginal, "", people.SubtitlesAlways, "en")
+	if _, err := pool.Exec(ctx, `UPDATE profiles SET hidden_at = now() WHERE id = $1::uuid`, removedProf.ProfileID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.prepareNextEpisode(ctx, nextEpisodeRequest{
+		profileID: removedProf.ProfileID, titleID: ep1ID, audioLang: "en", subtitleLang: "en", subtitlesDecided: true, subtitlesWanted: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1`, ep2ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("removed profile queued %d jobs, want 0", count)
+	}
+
+	// 7. Final episode of show queues nothing.
 	if err := svc.prepareNextEpisode(ctx, nextEpisodeRequest{profileID: approved.ProfileID, titleID: ep2ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -421,5 +455,190 @@ func TestNextEpisodeAccessBoundariesAndDryRun(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("final episode queued %d jobs, want 0", count)
+	}
+}
+
+func TestNextEpisodeProfileSwitchDuringStartEnforcesCommittedProfile(t *testing.T) {
+	pool := openNextEpisodePool(t)
+	ctx := context.Background()
+
+	_, s1ID, _ := seedShowSeasons(t, pool, "Harbor Switch")
+	reading := media.Reading{
+		Picture: &media.Picture{Codec: "h264", Width: 1920, Height: 1080},
+		Tracks: []media.Track{
+			{Index: 0, Kind: "video", Codec: "h264"},
+			{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng"},
+			{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
+		},
+	}
+	ep1ID, _, _ := seedEpisodeFixture(t, pool, s1ID, "Episode One", 1, "local", "sw1.mkv", "sw-etag-1", 4096, reading)
+	ep2ID, _, _ := seedEpisodeFixture(t, pool, s1ID, "Episode Two", 2, "local", "sw2.mkv", "sw-etag-2", 4096, reading)
+	ep1Versions, err := collection.Versions(ctx, pool, ep1ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrestricted profile starts Play; a limited profile on the same account
+	// may play ep1 but NOT ep2.
+	who := seedNextEpViewer(t, pool, true, false, people.AudioOriginal, "", people.SubtitlesAlways, "en")
+	limitedProfileID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO profiles (id, account_id, name, limited, audio_mode, subtitle_mode, preferred_subtitle_language)
+		VALUES ($1::uuid, $2::uuid, 'Limited', true, $3, $4, 'en')`,
+		limitedProfileID, who.AccountID, people.AudioOriginal, people.SubtitlesAlways); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profile_title_approvals (profile_id, title_id, decision)
+		VALUES ($1::uuid, $2::uuid, 'approve')`, limitedProfileID, ep1ID); err != nil {
+		t.Fatal(err)
+	}
+	var ep1Src, ep1Ver string
+	if err := pool.QueryRow(ctx, `SELECT id::text, reading_id::text FROM media_sources WHERE item_id = $1::uuid`, ep1ID).Scan(&ep1Src, &ep1Ver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profile_approved_sources (profile_id, approval_title_id, source_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid)`, limitedProfileID, ep1ID, ep1Src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profile_approved_versions (profile_id, approval_title_id, reading_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid)`, limitedProfileID, ep1ID, ep1Ver); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{
+		Pool:    pool,
+		Silence: Silence,
+		SubtitlePrepLocations: []collection.Location{{
+			Name:             "local",
+			Kind:             "disk",
+			PrepareSubtitles: collection.SubtitlePrepAuto,
+		}},
+	}
+	t.Cleanup(func() { svc.Close(context.Background()) })
+
+	// Hold an exclusive row lock on the device, switch it to the limited profile,
+	// and release once Start is blocked inside commitFor on the device row.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id = $1::uuid FOR UPDATE`, who.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE devices SET profile_id = $2::uuid WHERE id = $1::uuid`, who.DeviceID, limitedProfileID); err != nil {
+		t.Fatal(err)
+	}
+
+	startedCh := make(chan Started, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		st, startErr := svc.Start(ctx, who, Request{
+			TitleID: ep1ID, Versions: ep1Versions, Device: nextEpDirectDevice(),
+		})
+		startedCh <- st
+		errCh <- startErr
+	}()
+
+	servertest.WaitUntil(t, "Start waiting on device row lock", func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%FROM devices%'
+		)`).Scan(&waiting)
+		return err == nil && waiting
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	st := <-startedCh
+	if err := <-errCh; err != nil {
+		t.Fatalf("Start after profile switch: %v", err)
+	}
+	svc.Close(ctx)
+
+	var committedProfile string
+	if err := pool.QueryRow(ctx, `SELECT profile_id::text FROM playbacks WHERE id = $1::uuid`, st.ID).Scan(&committedProfile); err != nil {
+		t.Fatal(err)
+	}
+	if committedProfile != limitedProfileID {
+		t.Fatalf("committed profile_id = %s, want limited profile %s", committedProfile, limitedProfileID)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1`, ep2ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("mid-Start switch to limited profile queued %d jobs for unapproved next episode, want 0", count)
+	}
+}
+
+func TestNextEpisodeCloseCancelsBlockedQueryAndDropsBufferedWork(t *testing.T) {
+	pool := openNextEpisodePool(t)
+	ctx := context.Background()
+
+	_, s1ID, _ := seedShowSeasons(t, pool, "Shutdown Bay")
+	reading := media.Reading{
+		Picture: &media.Picture{Codec: "h264", Width: 1920, Height: 1080},
+		Tracks: []media.Track{
+			{Index: 0, Kind: "video", Codec: "h264"},
+			{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, Language: "eng"},
+			{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
+		},
+	}
+	ep1ID, _, _ := seedEpisodeFixture(t, pool, s1ID, "Blocked One", 1, "local", "b1.mkv", "b-etag-1", 4096, reading)
+	_, _, _ = seedEpisodeFixture(t, pool, s1ID, "Blocked Two", 2, "local", "b2.mkv", "b-etag-2", 4096, reading)
+	ep3ID, _, _ := seedEpisodeFixture(t, pool, s1ID, "Buffered Three", 3, "local", "b3.mkv", "b-etag-3", 4096, reading)
+	ep4ID, _, _ := seedEpisodeFixture(t, pool, s1ID, "Buffered Four", 4, "local", "b4.mkv", "b-etag-4", 4096, reading)
+	who := seedNextEpViewer(t, pool, true, false, people.AudioOriginal, "", people.SubtitlesAlways, "en")
+
+	svc := &Service{
+		Pool:    pool,
+		Silence: Silence,
+		SubtitlePrepLocations: []collection.Location{{
+			Name:             "local",
+			Kind:             "disk",
+			PrepareSubtitles: collection.SubtitlePrepAuto,
+		}},
+	}
+
+	// Block all reads of items so the first background prep blocks in Postgres.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `LOCK TABLE items IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.enqueueNextEpisode(nextEpisodeRequest{profileID: who.ProfileID, titleID: ep1ID})
+	svc.enqueueNextEpisode(nextEpisodeRequest{profileID: who.ProfileID, titleID: ep3ID})
+
+	servertest.WaitUntil(t, "background next-episode query waiting on items lock", func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%FROM items a%'
+		)`).Scan(&waiting)
+		return err == nil && waiting
+	})
+
+	// Close must cancel the in-flight query and exit the goroutine while Postgres
+	// still holds the lock, without draining the buffered ep3 request.
+	closeCtx, cancelClose := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelClose()
+	svc.Close(closeCtx)
+	if closeCtx.Err() != nil {
+		t.Fatal("Close timed out waiting for blocked next-episode goroutine to exit")
+	}
+
+	_ = tx.Rollback(ctx)
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM subtitle_jobs WHERE item_id = $1`, ep4ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("buffered next-episode item ran after Close: got %d jobs for ep4, want 0", count)
 	}
 }

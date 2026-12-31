@@ -60,6 +60,22 @@ func TestNextEpisodeRequestOfPrecedence(t *testing.T) {
 		t.Fatalf("unexpected hinted subtitle state: %+v", hinted)
 	}
 
+	// Regional PreferredAudioLanguage hint is preserved when the matched track
+	// carries only a generic base language tag.
+	regional := nextEpisodeRequestOf(who, Request{
+		TitleID:                uuid.NewString(),
+		PreferredAudioLanguage: "pt-BR",
+	}, candidate{
+		version:   ver,
+		hintAudio: true,
+		picks: trackPicks{
+			audio: collection.Track{ID: "aud-pt", Kind: "audio", Language: "pt"},
+		},
+	})
+	if regional.audioLang != "pt-BR" {
+		t.Fatalf("regional audioLang = %q, want preserved pt-BR", regional.audioLang)
+	}
+
 	// No explicit pick or hint leaves subtitles undecided so profile preferences govern.
 	undecided := nextEpisodeRequestOf(who, Request{TitleID: uuid.NewString()}, candidate{
 		version:    ver,
@@ -89,6 +105,39 @@ func TestNextEpisodeRequestFromPlan(t *testing.T) {
 	}
 	if got.audioLang != "jpn" {
 		t.Fatalf("audioLang = %q, want jpn", got.audioLang)
+	}
+}
+
+func TestMatchVersionTracksFindsDerivedSubtitle(t *testing.T) {
+	sourcePGS := collection.Track{
+		ID:       "sub-pgs-eng",
+		Kind:     "subtitle",
+		Codec:    "hdmv_pgs_subtitle",
+		Image:    true,
+		Language: "eng",
+		Title:    "English PGS",
+	}
+	derived, ok := collection.DerivedTrack(sourcePGS)
+	if !ok {
+		t.Fatal("DerivedTrack returned false for eligible English PGS track")
+	}
+	versions := []collection.Version{{
+		ID: "ver-1",
+		Tracks: []collection.Track{
+			{ID: "aud-jpn", Kind: "audio", Language: "jpn"},
+			sourcePGS,
+		},
+	}}
+
+	aud, sub, err := matchVersionTracks(versions, "ver-1", "aud-jpn", derived.ID)
+	if err != nil {
+		t.Fatalf("matchVersionTracks: %v", err)
+	}
+	if aud == nil || aud.Language != "jpn" {
+		t.Fatalf("audio = %+v, want jpn", aud)
+	}
+	if sub == nil || sub.ID != derived.ID || sub.Language != "eng" {
+		t.Fatalf("subtitle = %+v, want derived track %s (eng)", sub, derived.ID)
 	}
 }
 

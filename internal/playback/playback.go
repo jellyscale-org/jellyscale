@@ -157,6 +157,8 @@ type Service struct {
 	nextEpDone   chan struct{}
 	nextEpOnce   sync.Once
 	nextEpCh     chan nextEpisodeRequest
+	nextEpCtx    context.Context
+	nextEpCancel context.CancelFunc
 }
 
 func (service *Service) workerAlive(ctx context.Context) (bool, error) {

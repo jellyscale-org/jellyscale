@@ -390,7 +390,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	}
 	join := service.newJoinBudget()
 	defer join.stop()
-	chosen, started, delivery, err := service.chooseAndStart(ctx, who, request, &all, join)
+	chosen, started, delivery, err := service.chooseAndStart(ctx, &who, request, &all, join)
 	if err != nil {
 		return Started{}, err
 	}
@@ -1250,7 +1250,7 @@ func matchesChosenRendition(converted *conversion, chosen Rendition) bool {
 // that cannot start now records its refusal and cause on its entry in *all so
 // another version can be tried or the operator's log can report why. join is
 // the one bounded wait shared by every version and every look of this decision.
-func (service *Service) chooseAndStart(ctx context.Context, who Who, request Request, all *[]candidate, join *joinBudget) (candidate, Started, string, error) {
+func (service *Service) chooseAndStart(ctx context.Context, who *Who, request Request, all *[]candidate, join *joinBudget) (candidate, Started, string, error) {
 	candidates := *all
 	var asked *candidate
 	if askedID := request.VersionID; askedID != "" {
@@ -1260,7 +1260,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 		asked = &candidates[at]
 		if asked.refusal == "" {
-			started, delivery, ok, err := service.commitAsked(ctx, &who, request, asked, all, join)
+			started, delivery, ok, err := service.commitAsked(ctx, who, request, asked, all, join)
 			if err != nil || ok {
 				return *asked, started, delivery, err
 			}
@@ -1295,7 +1295,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		if each.conversion != nil && each.conversion.reencoded && hasDirectFile(candidates, order[1:]) {
 			candidateJoin = noJoinWait()
 		}
-		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, each, askedInfo, all, candidateJoin)
+		started, delivery, ok, err := service.commitCandidate(ctx, who, request, each, askedInfo, all, candidateJoin)
 		if err != nil || ok {
 			return *each, started, delivery, err
 		}
@@ -1303,12 +1303,12 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			return candidate{}, Started{}, "", MachinesBusy
 		}
 		if each.canStepDown() && len(each.fallbacks) > 0 {
-			if _, err := service.advanceFallback(ctx, who, request, each); err != nil {
+			if _, err := service.advanceFallback(ctx, *who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
 		} else if each.canStepDownBusy() && len(each.fallbacks) > 0 {
 			prev := *each
-			if advanced, err := service.advanceBusySDR(ctx, who, request, each); err != nil {
+			if advanced, err := service.advanceBusySDR(ctx, *who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			} else if advanced && each.conversion != nil && !each.conversion.prepared {
 				// If a direct file (such as an untouched 1080p SDR copy)
@@ -1320,7 +1320,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 				}
 			}
 		} else if each.refusal != "" && len(each.fallbacks) > 0 {
-			if _, err := service.advancePreparedReady(ctx, who, request, each); err != nil {
+			if _, err := service.advancePreparedReady(ctx, *who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
 		}
