@@ -19,10 +19,14 @@ func (service *Service) readAgain(ctx context.Context, read func() error) error 
 	waiting, stop := context.WithTimeout(ctx, databaseBlip)
 	defer stop()
 	attempts := 0
-	return db.Retry(waiting, service.Pool, func() error {
+	err := db.Retry(waiting, service.Pool, func() error {
 		if attempts++; attempts > 1 {
 			databaseRetries.Inc()
 		}
 		return read()
 	})
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
