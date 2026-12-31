@@ -156,7 +156,7 @@ func (device Device) reencodeFact(version collection.Version, found collection.C
 		return "no-picture"
 	case !slices.Contains(device.Delivery, "hls"):
 		return "hls-not-offered"
-	case compatibility(picture) == 0:
+	case picture.HasNoBaseLayerDolbyVision():
 		return "no-base-layer"
 	case !reencodeLengthKnown(picture, version, found):
 		return "length-unknown"

@@ -36,10 +36,10 @@ func (t reencodeTarget) hdr() bool { return t.shown != "sdr" && t.transfer != ""
 
 // hdrReencodeTarget returns the delivered HDR range ("hdr10" or "hlg") and
 // transfer function for a film eligible for a 10-bit HDR live-grid re-encode.
-// SDR, 10-bit BT.709 SDR, Dolby Vision with compat 0 (profile 5 / 10.0), and
-// Dolby Vision with an SDR base layer return false.
+// SDR, 10-bit BT.709 SDR, Dolby Vision with no base layer (profile 5 or
+// compatibility 0), and Dolby Vision with an SDR base layer return false.
 func hdrReencodeTarget(picture media.Picture) (shown, transfer string, ok bool) {
-	if compatibility(&picture) == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return "", "", false
 	}
 	switch (spec.Source{Streams: []spec.Stream{picture.Stream()}}).ToneMap() {
@@ -153,7 +153,7 @@ var sdrStepBoxes = []spec.Box{{Width: 1280, Height: 720}}
 // before HEVC on equal pixel area), then H.264 SDR. Under a data cap, HDR uses
 // its 4 bits/pixel/sec ceiling and SDR uses 6 bits/pixel/sec.
 func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate int64, failures reencodeFailures) []reencodeOption {
-	if compatibility(&picture) == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return nil
 	}
 	hasHDR := device.hasHDRReencode(picture)
@@ -311,7 +311,7 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 // it. chosen says the viewer asked for an explicit re-encoded rendition.
 func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool, target reencodeTarget) (*conversion, error) {
 	picture := found.Reading.Picture
-	if picture == nil || !slices.Contains(device.Delivery, "hls") || compatibility(picture) == 0 {
+	if picture == nil || !slices.Contains(device.Delivery, "hls") || picture.HasNoBaseLayerDolbyVision() {
 		return nil, nil
 	}
 	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, device, version.ID)
@@ -327,7 +327,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return nil, nil
 	}
-	if compatibility(picture) == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		// Dolby Vision without a picture of its own beneath it, which the
 		// carried-over filters can't map: never re-encoded in the wrong colours.
 		return nil, nil
@@ -1091,17 +1091,6 @@ func (device Device) pictureLimitFact(picture media.Picture) string {
 		return "range-not-played"
 	}
 	return "picture-not-played"
-}
-
-// compatibility is a Dolby Vision picture's compatibility with a picture of
-// its own beneath it: 1 HDR10, 2 SDR, 4 HLG, 6 an enhancement layer over one of
-// them. 0 is profile 5 and AV1 profile 10.0, which have none, and so does a
-// reading that doesn't give one.
-func compatibility(picture *media.Picture) int {
-	if picture.DolbyVision == nil {
-		return -1
-	}
-	return picture.DolbyVision.Compatibility
 }
 
 // tighter is the smaller of two limits, where 0 is none.

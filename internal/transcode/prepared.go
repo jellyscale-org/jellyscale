@@ -58,7 +58,7 @@ func PreparedSpecForAudio(versionID string, found collection.Copy, lengthTicks i
 	if picture == nil || !measured || lengthTicks <= 0 {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
@@ -109,7 +109,7 @@ func PreparedHDRSpecForAudio(versionID string, found collection.Copy, lengthTick
 	if videoCodec != "hevc" && videoCodec != "av1" {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	transfer := (playback.Source{Streams: []playback.Stream{picture.Stream()}}).ToneMap()
@@ -160,7 +160,7 @@ func PreparedVideoSpec(versionID string, found collection.Copy, lengthTicks int6
 	if picture == nil || !measured || lengthTicks <= 0 {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
@@ -190,7 +190,7 @@ func PreparedAudioSpecForTrack(versionID string, found collection.Copy, lengthTi
 	if picture == nil || !measured || lengthTicks <= 0 || audioIndex < 0 {
 		return playback.Spec{}, false
 	}
-	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+	if picture.HasNoBaseLayerDolbyVision() {
 		return playback.Spec{}, false
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
@@ -221,6 +221,57 @@ func PreparedAudioSpecForTrack(versionID string, found collection.Copy, lengthTi
 		return playback.Spec{}, false
 	}
 	return made, true
+}
+
+// EnsurePreparedAudioForLanguage inserts a prepared_renditions row for the
+// matching non-default, non-original, non-special audio track of a 1080p SDR
+// prepared candidate when budget has room for it. It never clears an evicted
+// tombstone, never duplicates an existing row, and never queues a job directly;
+// the idle preparer picks it up at lowest priority.
+func EnsurePreparedAudioForLanguage(ctx context.Context, pool *pgxpool.Pool, budget int64, versionID string, found collection.Copy, lengthTicks int64, measured bool, audioIndex int) (bool, error) {
+	if pool == nil || budget <= 0 || audioIndex < 0 {
+		return false, nil
+	}
+	if _, ok := PreparedVideoSpec(versionID, found, lengthTicks, measured); !ok {
+		return false, nil
+	}
+	if slices.Contains(preparedDefaultAudioIndexes(found), audioIndex) {
+		return false, nil
+	}
+	made, ok := PreparedAudioSpecForTrack(versionID, found, lengthTicks, measured, audioIndex)
+	if !ok {
+		return false, nil
+	}
+	layout := playback.EncodedLayout(made.LengthMs * 10_000)
+	segments := layout.Count()
+	if segments <= 0 {
+		return false, nil
+	}
+	fits, _, err := RoomForPrepared(ctx, pool, budget, made)
+	if err != nil || !fits {
+		return false, err
+	}
+	hash := made.Hash()
+	var inserted bool
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
+			return err
+		}
+		fitsTx, _, err := RoomForPrepared(ctx, tx, budget, made)
+		if err != nil || !fitsTx {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments)
+			VALUES ($1, $2, `+currentGeneration("$1")+`, $3)
+			ON CONFLICT (spec_hash) DO NOTHING`,
+			hash, made.Source, segments)
+		if err != nil {
+			return err
+		}
+		inserted = tag.RowsAffected() > 0
+		return nil
+	})
+	return inserted, err
 }
 
 // preparedDefaultAudioIndexes are the audio tracks proactively prepared as

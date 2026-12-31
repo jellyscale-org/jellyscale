@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/transcode"
 )
 
@@ -134,11 +135,30 @@ type Service struct {
 	// PrepareHDR names the films locations whose 10-bit HDR renditions (up to 4K) Play may make on demand when none
 	// is whole; empty means none is opted in (cfg.PreparedHDR).
 	PrepareHDR []string
+	// SubtitlePrepLocations describes declared films locations and their
+	// prepareSubtitles policies for opportunistic next-episode preparation.
+	// Empty disables next-episode preparation (zero-value default for roles
+	// that do not start playbacks).
+	SubtitlePrepLocations []collection.Location
+	// MadeBudget is the made location's configured storage budget in bytes;
+	// when positive, opportunistic next-episode preparation yields while
+	// sweeps.store_bytes is at or above this cap.
+	MadeBudget int64
 	// JoinWait bounds a wait for capacity known to be joining; zero uses
 	// joinWait. JoinTicks is the clock that wait polls on; nil uses a ticker at
 	// joinPoll.
 	JoinWait  time.Duration
 	JoinTicks <-chan time.Time
+
+	// nextEp* coordinate the bounded background worker that handles
+	// opportunistic next-episode preparation without delaying Play or Report.
+	nextEpMu     sync.Mutex
+	nextEpClosed bool
+	nextEpDone   chan struct{}
+	nextEpOnce   sync.Once
+	nextEpCh     chan nextEpisodeRequest
+	nextEpCtx    context.Context
+	nextEpCancel context.CancelFunc
 }
 
 func (service *Service) workerAlive(ctx context.Context) (bool, error) {

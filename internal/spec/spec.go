@@ -226,6 +226,9 @@ func NewSpec(item string, p Params, source Source) (Spec, error) {
 			VideoBitrate: source.FileBitrate(), Copy: true,
 		}, nil
 	}
+	if source.HasNoBaseLayerDolbyVision() {
+		return Spec{}, errors.New("Dolby Vision picture has no base layer and cannot be re-encoded")
+	}
 	width, height := outputSize(video, p.VideoBitrate)
 	subtitleFingerprint := ""
 	if p.Subtitle != nil {

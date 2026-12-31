@@ -1355,6 +1355,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	if job.Spec.Subtitle != nil && film.SubtitleFingerprint(*job.Spec.Subtitle) != job.Spec.SubtitleFingerprint {
 		return errors.New("the subtitle file has changed or is gone")
 	}
+	if !job.Spec.Copy && !job.Spec.AudioOnly && film.HasNoBaseLayerDolbyVision() {
+		return errors.New("Dolby Vision picture has no base layer and cannot be re-encoded")
+	}
 	// A copy, and the encode that stands in for a copy whose index was found wrong, are cut on the index.
 	fragments := job.Spec.Copy || job.Spec.Recode != ""
 	switch {

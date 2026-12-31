@@ -62,9 +62,10 @@ const (
 // Priority levels on subtitle_jobs. Lower numbers are claimed first;
 // viewer-requested work (0) always preempts speculative work (> 0).
 const (
-	SubtitlePriorityViewer    int16 = 0
-	SubtitlePriorityProactive int16 = 10
-	SubtitlePriorityBackfill  int16 = 20
+	SubtitlePriorityViewer      int16 = 0
+	SubtitlePriorityNextEpisode int16 = 5
+	SubtitlePriorityProactive   int16 = 10
+	SubtitlePriorityBackfill    int16 = 20
 )
 
 // errProactiveYield cancels a running speculative subtitle preparation job

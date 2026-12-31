@@ -914,7 +914,7 @@ func evaluateVersionReadiness(
 	// Intrinsic container, picture, keyframe, and subtitle checks.
 	if picture != nil && picture.DolbyVision != nil {
 		dv := picture.DolbyVision
-		if dv.Compatibility == 0 {
+		if picture.HasNoBaseLayerDolbyVision() {
 			addFinding(report, opts, ReadinessFinding{
 				Scope:     ReadinessScopeLibrary,
 				Category:  CatDVNoBaseLayer,

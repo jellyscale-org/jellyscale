@@ -11,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
@@ -50,6 +53,14 @@ func isActiveOrAudioStream(plan Plan, name string, stream PlanStream) bool {
 	return name == plan.activeStream()
 }
 
+// fallbackAllowed reports whether a stream carries a copy-to-re-encode fallback
+// that is safe to run. A Dolby Vision picture with no base layer (profile 5 or
+// compatibility 0) must never fall back to a re-encode, even on a plan
+// recorded by an older replica.
+func fallbackAllowed(stream PlanStream) bool {
+	return stream.Fallback != nil && (stream.Fallback.Source == nil || !stream.Fallback.Source.HasNoBaseLayerDolbyVision())
+}
+
 func (service *Service) StreamPlaylist(ctx context.Context, link Link, name string) (string, error) {
 	stream, ok := link.Plan.Streams[name]
 	if !ok {
@@ -62,7 +73,7 @@ func (service *Service) StreamPlaylist(ctx context.Context, link Link, name stri
 	if err != nil {
 		return "", err
 	}
-	if cut.fellBack && stream.Fallback != nil && !link.FallbackRecorded {
+	if cut.fellBack && fallbackAllowed(stream) && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
 	return spec.Playlist(cut.layout), nil
@@ -135,7 +146,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if stream.Reencoded {
 		defer service.watchHold(ctx, link.PlaybackID)()
 	}
-	if cut.fellBack && stream.Fallback != nil && !link.FallbackRecorded {
+	if cut.fellBack && fallbackAllowed(stream) && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
 	}
 	// Only when every live worker is at audioBound and this reported active
@@ -168,17 +179,17 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 			}
 		}
 	}
-	found, activeStream, err := service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+	found, activeStream, err := service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && fallbackAllowed(stream), viewer, n, start)
 	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.isSeparateAudio() && stream.Spec.AudioOnly; attempts++ {
 		stopped, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name)
 		if stopErr != nil || !stopped {
 			break
 		}
 		transcode.ResetSegmentRefusal(ctx)
-		found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && stream.Fallback != nil, viewer, n, start)
+		found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && fallbackAllowed(stream), viewer, n, start)
 	}
 	var failed transcode.FailedError
-	if errors.As(err, &failed) && !cut.fellBack && stream.Fallback != nil {
+	if errors.As(err, &failed) && !cut.fellBack && fallbackAllowed(stream) {
 		// The job that failed may have found the index wrong under this very request.
 		if now, known, cutErr := service.index(reading, stream, true); cutErr == nil && known && now.fellBack {
 			if !link.FallbackRecorded {
@@ -714,9 +725,9 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 		// is its first keyframe: the plan's stream start and its grid agree.
 		return streamCut{layout: spec.EncodedLayout(stream.LengthMs * ticksPerMs), firstKeyframe: stream.StreamStartMs * ticksPerMs}, nil
 	}
-	allowDropped := stream.Fallback != nil
+	allowDropped := fallbackAllowed(stream)
 	if stream.Spec.AudioOnly {
-		if video, ok := link.Plan.Streams[videoStream]; ok && video.Fallback != nil {
+		if video, ok := link.Plan.Streams[videoStream]; ok && fallbackAllowed(video) {
 			allowDropped = true
 		}
 	}
@@ -747,11 +758,31 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 // paired video stream) has a fallback to go on with. known is false when
 // neither is that index.
 func (service *Service) index(ctx context.Context, stream PlanStream, allowDropped bool) (cut streamCut, known bool, err error) {
+	if allowDropped && stream.Fallback != nil && !fallbackAllowed(stream) {
+		allowDropped = false
+	}
 	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, stream.ReadingID)
 	if err != nil {
 		return streamCut{}, false, err
 	}
 	if len(keyframes) == 0 && allowDropped {
+		if (stream.Fallback == nil || stream.Fallback.Source == nil) && service.Pool != nil && idShape.MatchString(stream.ReadingID) {
+			var readingRaw []byte
+			err := service.Pool.QueryRow(ctx, `SELECT tracks FROM readings WHERE id = $1::uuid`, stream.ReadingID).Scan(&readingRaw)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return streamCut{}, false, nil
+			}
+			if err != nil {
+				return streamCut{}, false, err
+			}
+			var reading media.Reading
+			if err := json.Unmarshal(readingRaw, &reading); err != nil {
+				return streamCut{}, false, err
+			}
+			if reading.Picture != nil && reading.Picture.HasNoBaseLayerDolbyVision() {
+				return streamCut{}, false, nil
+			}
+		}
 		cut.fellBack = true
 		keyframes, end, err = collection.DroppedKeyframeIndex(ctx, service.Pool, stream.ReadingID)
 		if err != nil {
