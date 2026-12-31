@@ -129,7 +129,7 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		server.redirectWebStartRefusal(writer, request, "wrong-origin", action)
 		return
 	}
-	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return", "approve", "proveFor")
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return", "approve", "proveFor", "purpose")
 	if err != nil {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
@@ -139,9 +139,18 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 	returns := query["return"]
 	approves := query["approve"]
 	proveFors := query["proveFor"]
-	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 || len(approves)+len(proveFors) > 1 {
+	purposes := query["purpose"]
+	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 || len(approves)+len(proveFors)+len(purposes) > 1 {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
+	}
+	purpose := ""
+	if len(purposes) == 1 {
+		purpose = purposes[0]
+		if purpose != "manage" {
+			server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
+			return
+		}
 	}
 	// Whether a TV waits with the code is not asked: a start reads and writes nothing.
 	approve, ok := tvCodeOf(approves)
@@ -165,6 +174,8 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 	}
 	var authorize, sealed string
 	switch {
+	case purpose == "manage":
+		authorize, sealed, err = server.deps.People.BeginManagementProof(request.Context(), challenge, state, returnPath)
 	case approve != "":
 		authorize, sealed, err = server.deps.People.BeginTVProof(request.Context(), approve, challenge, state, returnPath)
 	case proveFor != "":

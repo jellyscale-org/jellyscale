@@ -99,14 +99,14 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 		t.Fatal("the contract publishes no Profile schema")
 	}
 	required, _ := schema["required"].([]any)
-	for _, field := range []string{"id", "name", "current"} {
+	for _, field := range []string{"id", "name", "current", "limited", "protected", "pinRequired"} {
 		if !slices.Contains(required, any(field)) {
 			t.Errorf("Profile does not require %s: %v", field, required)
 		}
 	}
 	properties, _ := schema["properties"].(map[string]any)
-	if len(properties) != 3 {
-		t.Errorf("Profile has properties %v, want only id, name and current", properties)
+	if len(properties) != 6 {
+		t.Errorf("Profile has properties %v, want only id, name, current, limited, protected and pinRequired", properties)
 	}
 	for _, forbidden := range []string{"history", "preferences", "position", "playback", "email", "accountId", "avatar"} {
 		if _, present := properties[forbidden]; present {
@@ -133,8 +133,8 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 		t.Errorf("ProfileSelection does not require profileId: %v", selection)
 	}
 	selectionProperties, _ := selection["properties"].(map[string]any)
-	if len(selectionProperties) != 1 {
-		t.Errorf("ProfileSelection takes %v, want only profileId", selectionProperties)
+	if len(selectionProperties) != 2 || selectionProperties["profileId"] == nil || selectionProperties["pin"] == nil {
+		t.Errorf("ProfileSelection takes %v, want profileId and optional pin", selectionProperties)
 	}
 
 	contract := answer.Body.String()
@@ -203,7 +203,7 @@ func TestDeclaredProfileSelectionReadsOnlyOneProfileId(t *testing.T) {
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			got, ok := declaredProfileSelection([]byte(row.body))
+			got, _, ok := declaredProfileSelection([]byte(row.body))
 			if ok != row.wantOK || got != row.wantID {
 				t.Fatalf("declaredProfileSelection(%q) = %q, %v; want %q, %v", row.body, got, ok, row.wantID, row.wantOK)
 			}

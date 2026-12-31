@@ -117,16 +117,31 @@ func (server *Server) serve(operation operation, writer http.ResponseWriter, req
 		if !ok {
 			return
 		}
+		if viewerOf(signed).PinRequired && !allowedWhilePinRequired(operation.OperationID) {
+			server.refuse(writer, "pin-required", "")
+			return
+		}
+		server.recordUserActivity(operation.OperationID, signed)
 		request = signed
 	case "signed-in-operator":
 		signed, ok := server.signedIn(writer, request, operation.OperationID)
 		if !ok {
 			return
 		}
-		if !viewerOf(signed).IsOperator {
+		viewer := viewerOf(signed)
+		if viewer.Limited {
+			server.refuse(writer, "limited-profile", "")
+			return
+		}
+		if viewer.PinRequired {
+			server.refuse(writer, "pin-required", "")
+			return
+		}
+		if !viewer.IsOperator {
 			server.refuse(writer, "operator-required", "")
 			return
 		}
+		server.recordUserActivity(operation.OperationID, signed)
 		request = signed
 	default:
 		server.refuse(writer, "not-offered", "")

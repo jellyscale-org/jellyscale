@@ -82,8 +82,11 @@ func wantProfile(t *testing.T, label string, answer reply, status int, name stri
 	id, idOK := object["id"].(string)
 	kept, nameOK := object["name"].(string)
 	isCurrent, currentOK := object["current"].(bool)
-	if len(object) != 3 || !idOK || !nameOK || !currentOK || !uuidShape.MatchString(id) || id != strings.ToLower(id) {
-		t.Fatalf("%s: the answer is not exactly {id: lower-case uuid, name: string, current: bool}: %s", label, answer.body)
+	_, limitedOK := object["limited"].(bool)
+	_, protectedOK := object["protected"].(bool)
+	_, pinRequiredOK := object["pinRequired"].(bool)
+	if len(object) != 6 || !idOK || !nameOK || !currentOK || !limitedOK || !protectedOK || !pinRequiredOK || !uuidShape.MatchString(id) || id != strings.ToLower(id) {
+		t.Fatalf("%s: the answer is not exactly {id: lower-case uuid, name: string, current: bool, limited: bool, protected: bool, pinRequired: bool}: %s", label, answer.body)
 	}
 	if kept != name || isCurrent != current {
 		t.Fatalf("%s: the answer names %q with current %t, want %q and %t: %s", label, kept, isCurrent, name, current, answer.body)

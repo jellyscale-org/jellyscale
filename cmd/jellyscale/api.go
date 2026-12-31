@@ -106,6 +106,15 @@ func runAPI(args []string) {
 		ClientSecret:  clientSecret,
 		SealKey:       sealKey,
 		ProfileLimit:  cfg.PeopleProfileLimit,
+		ActivePlayback: func(ctx context.Context, deviceID string) (bool, error) {
+			return playback.DevicePlaying(ctx, pool, deviceID)
+		},
+		EndDevicePlaybacks: func(ctx context.Context, deviceID, reason string) error {
+			return playback.EndForDevice(ctx, pool, deviceID, playback.Refusal(reason))
+		},
+		EndProfilePlaybacks: func(ctx context.Context, profileID, reason string) error {
+			return playback.EndForProfile(ctx, pool, profileID, playback.Refusal(reason))
+		},
 	})
 	if err != nil {
 		fmt.Printf("Not started: an unexpected error at %s. Report it with its location.\n", contract.Location())

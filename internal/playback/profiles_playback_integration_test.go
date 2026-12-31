@@ -291,7 +291,7 @@ func TestProfileSelectionHeldBeforeCommitSuppressesReportPlace(t *testing.T) {
 	t.Cleanup(release)
 	selectProxy.OnStatement(
 		func(sent []byte) bool {
-			return bytes.Contains(sent, []byte("UPDATE devices SET profile_id = profiles.id"))
+			return bytes.Contains(sent, []byte("UPDATE devices SET profile_id ="))
 		},
 		func() {},
 		func() {

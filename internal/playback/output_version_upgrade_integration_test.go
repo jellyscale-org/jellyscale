@@ -366,4 +366,111 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 				"no worker runs the job's output version") == 1
 		})
 	})
+
+	t.Run("access-changed termination does not trigger output-version recovery", func(t *testing.T) {
+		deploy := started(t, map[string][]byte{
+			"Slate Beacon (2024).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 8}),
+		}, withOptions(rigOptions{
+			workerCores:  16,
+			maxProcs:     16,
+			segmentHold:  2 * time.Second,
+			queueTimeout: 200 * time.Millisecond,
+			recovery:     2 * time.Minute,
+		}))
+		pool := openRigPool(t, deploy)
+		deploy.sql("UPDATE readings SET keyframes = NULL")
+
+		_, kidsID := profilePair(t, deploy, deploy.credential)
+		deploy.sql(`UPDATE profiles SET limited = true WHERE id = $1::uuid`, kidsID)
+
+		device := hlsStreamMoveDevice(
+			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+		)
+		titleID := deploy.filmID("Slate Beacon")
+		playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
+		names := deploy.segmentNames(playing)
+		if len(names) < 3 {
+			t.Fatalf("expected init plus at least 2 segments, got %v", names)
+		}
+		if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+			t.Fatalf("initial segment: %d %s", got.status, got.body)
+		}
+		if got := deploy.report(deploy.credential, playing.ID, 3_000); got.status != http.StatusNoContent {
+			t.Fatalf("report: %d %s", got.status, got.body)
+		}
+
+		plan := readStoredPlan(t, pool, playing.ID)
+		newHash := plan.Streams["p"].Hash
+		srcDir := filepath.Join(deploy.madePath(), "segments", newHash)
+		dstDir := filepath.Join(deploy.madePath(), "segments", oldHash)
+		copyFileBytes(t, filepath.Join(srcDir, "init.mp4"), filepath.Join(dstDir, "init.mp4"))
+		copyFileBytes(t, filepath.Join(srcDir, "0.mp4"), filepath.Join(dstDir, "0.mp4"))
+
+		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, newHash)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
+			playing.ID, oldVersion, oldHash)
+		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, memory, scratch, generation, kind)
+			SELECT $2, spec, $3, 1, 1, 'queued', $4, cost, memory, scratch, 0, kind
+			FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`,
+			newHash, oldHash, playing.ID, oldVersion)
+
+		// Switching to the limited profile ends the live playback with access-changed.
+		if got := selectProfileTo(t, deploy.base, deploy.credential, kidsID); got.status != http.StatusNoContent {
+			t.Fatalf("selecting limited profile: %d %s, want 204", got.status, got.body)
+		}
+
+		var endedBecause string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT COALESCE(ended_because, '') FROM playbacks WHERE id = $1::uuid AND ended_at IS NOT NULL`,
+			playing.ID).Scan(&endedBecause); err != nil {
+			t.Fatalf("reading ended playback: %v", err)
+		}
+		if endedBecause != "access-changed" {
+			t.Fatalf("ended_because = %q, want access-changed", endedBecause)
+		}
+
+		// Neither an already-produced segment nor an unproduced old-version segment
+		// triggers stream-moved recovery; both fail as ended.
+		wantRefused(t, "produced segment after access-changed", fetch(t, deploy.base, playing.in(names[1]), nil),
+			http.StatusGone, "playback-ended", "play-again")
+		wantRefused(t, "unproduced old-version segment after access-changed", fetch(t, deploy.base, playing.in(names[2]), nil),
+			http.StatusGone, "playback-ended", "play-again")
+		wantRefused(t, "report after access-changed", deploy.report(deploy.credential, playing.ID, 3_000),
+			http.StatusGone, "access-changed", "play-again")
+
+		updated := readStoredPlan(t, pool, playing.ID)
+		if updated.ActiveStream != "p" && updated.ActiveStream != "" {
+			t.Fatalf("activeStream mutated to %q, want p", updated.ActiveStream)
+		}
+		if _, moved := updated.Streams["p1"]; moved {
+			t.Fatalf("unexpected recovery stream p1 created after access-changed: %+v", updated.Streams)
+		}
+		if updated.Streams["p"].OutputVersion != oldVersion || updated.Streams["p"].Hash != oldHash {
+			t.Fatalf("old stream p mutated after access-changed: version=%d hash=%q",
+				updated.Streams["p"].OutputVersion, updated.Streams["p"].Hash)
+		}
+		if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state IN ('queued', 'running') AND output_version = $2`,
+			playing.ID, spec.OutputVersion); jobs != 0 {
+			t.Fatalf("found %d live new-version jobs queued for playback ended with access-changed", jobs)
+		}
+		var staleState string
+		var staleWorker *string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT state, worker FROM transcode_jobs WHERE spec_hash = $1 AND output_version = $2 ORDER BY id DESC LIMIT 1`,
+			oldHash, oldVersion).Scan(&staleState, &staleWorker); err != nil {
+			t.Fatalf("reading stale old-version job: %v", err)
+		}
+		if staleWorker != nil || staleState == "done" {
+			t.Fatalf("stale old-version job adopted after access-changed: state=%q worker=%v", staleState, staleWorker)
+		}
+		if failures := deploy.count(`SELECT count(*) FROM playback_failures WHERE cause = $1`,
+			"no worker runs the job's output version"); failures != 0 {
+			t.Fatalf("found %d output-version failure traces for playback ended with access-changed", failures)
+		}
+		if logs := deploy.logs(); strings.Contains(logs, "a playback moved to a new rendition stream after an output-version mismatch") {
+			t.Fatalf("logs unexpectedly reported stream-move recovery after access-changed:\n%s", logs)
+		}
+	})
 }

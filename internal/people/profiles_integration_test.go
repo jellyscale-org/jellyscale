@@ -91,14 +91,17 @@ func profilesIn(t *testing.T, answer reply) []profileEntry {
 		if !ok {
 			t.Fatalf("a profile entry is not an object: %v", item)
 		}
-		if len(entry) != 3 {
-			t.Fatalf("a profile entry holds fields %v, want only id, name and current: %s", entry, answer.body)
+		if len(entry) != 6 {
+			t.Fatalf("a profile entry holds fields %v, want only id, name, current, limited, protected and pinRequired: %s", entry, answer.body)
 		}
 		id, idOK := entry["id"].(string)
 		name, nameOK := entry["name"].(string)
 		current, currentOK := entry["current"].(bool)
-		if !idOK || !nameOK || !currentOK || !uuidShape.MatchString(id) {
-			t.Fatalf("a profile entry is not {id: uuid, name: string, current: bool}: %v", entry)
+		_, limitedOK := entry["limited"].(bool)
+		_, protectedOK := entry["protected"].(bool)
+		_, pinRequiredOK := entry["pinRequired"].(bool)
+		if !idOK || !nameOK || !currentOK || !limitedOK || !protectedOK || !pinRequiredOK || !uuidShape.MatchString(id) {
+			t.Fatalf("a profile entry is not {id: uuid, name: string, current: bool, limited: bool, protected: bool, pinRequired: bool}: %v", entry)
 		}
 		profiles = append(profiles, profileEntry{id: id, name: name, current: current})
 	}

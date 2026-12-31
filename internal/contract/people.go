@@ -419,12 +419,14 @@ func requestedDeviceName(raw json.RawMessage) (string, bool) {
 
 func deviceAnswer(device people.Device) map[string]any {
 	return map[string]any{
-		"id":         device.ID,
-		"app":        device.App,
-		"name":       device.Name,
-		"signedInAt": device.SignedInAt.UTC().Format(time.RFC3339Nano),
-		"lastUsedAt": device.LastUsedAt.UTC().Format(time.RFC3339Nano),
-		"current":    device.Current,
+		"id":          device.ID,
+		"app":         device.App,
+		"name":        device.Name,
+		"signedInAt":  device.SignedInAt.UTC().Format(time.RFC3339Nano),
+		"lastUsedAt":  device.LastUsedAt.UTC().Format(time.RFC3339Nano),
+		"current":     device.Current,
+		"shared":      device.Shared,
+		"pinRequired": device.PinRequired,
 	}
 }
 
@@ -644,9 +646,12 @@ func (server *Server) signOut(writer http.ResponseWriter, request *http.Request,
 
 func profileAnswer(profile people.Profile) map[string]any {
 	return map[string]any{
-		"id":      profile.ID,
-		"name":    profile.Name,
-		"current": profile.Current,
+		"id":          profile.ID,
+		"name":        profile.Name,
+		"current":     profile.Current,
+		"limited":     profile.Limited,
+		"protected":   profile.Protected,
+		"pinRequired": profile.PinRequired,
 	}
 }
 
@@ -675,12 +680,12 @@ func (server *Server) selectProfile(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	profileID, ok := declaredProfileSelection(raw)
+	profileID, pin, ok := declaredProfileSelection(raw)
 	if !ok {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	err = server.deps.People.SelectProfile(request.Context(), viewerOf(request), profileID)
+	err = server.deps.People.SelectProfileWithPin(request.Context(), viewerOf(request), profileID, pin)
 	if errors.Is(err, people.ErrProfileNotAvailable) {
 		server.refuse(writer, "invalid-request", "")
 		return
@@ -692,55 +697,69 @@ func (server *Server) selectProfile(writer http.ResponseWriter, request *http.Re
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-// declaredProfileSelection reads only profileId from a selectProfile body.
-// Unknown fields are ignored; a repeated profileId, malformed JSON or a value
-// that is not a string is invalid-request, so a parser difference cannot make
-// two owners see different selections.
-func declaredProfileSelection(raw []byte) (string, bool) {
+// declaredProfileSelection reads profileId and optional pin from a selectProfile
+// body. Unknown fields are ignored; repeated profileId/pin, malformed JSON or a
+// value that is not a string is invalid-request, so a parser difference cannot
+// make two owners see different selections.
+func declaredProfileSelection(raw []byte) (string, string, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	opening, err := decoder.Token()
 	if err != nil || opening != json.Delim('{') {
-		return "", false
+		return "", "", false
 	}
-	var profileID string
+	var profileID, pin string
 	found := false
+	foundPin := false
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		key, ok := keyToken.(string)
 		if !ok {
-			return "", false
+			return "", "", false
 		}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
-			return "", false
+			return "", "", false
 		}
-		if !strings.EqualFold(key, "profileId") {
-			continue
+		switch {
+		case strings.EqualFold(key, "profileId"):
+			if found {
+				return "", "", false
+			}
+			var decoded any
+			if err := json.Unmarshal(value, &decoded); err != nil {
+				return "", "", false
+			}
+			text, ok := decoded.(string)
+			if !ok {
+				return "", "", false
+			}
+			profileID, found = text, true
+		case strings.EqualFold(key, "pin"):
+			if foundPin {
+				return "", "", false
+			}
+			var decoded any
+			if err := json.Unmarshal(value, &decoded); err != nil {
+				return "", "", false
+			}
+			text, ok := decoded.(string)
+			if !ok {
+				return "", "", false
+			}
+			pin, foundPin = text, true
 		}
-		if found {
-			return "", false
-		}
-		var decoded any
-		if err := json.Unmarshal(value, &decoded); err != nil {
-			return "", false
-		}
-		text, ok := decoded.(string)
-		if !ok {
-			return "", false
-		}
-		profileID, found = text, true
 	}
 	if _, err := decoder.Token(); err != nil {
-		return "", false
+		return "", "", false
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return "", false
+		return "", "", false
 	}
-	return profileID, found
+	return profileID, pin, found
 }
 
 // declaredProfileName reads the name that adding or renaming a person sends,

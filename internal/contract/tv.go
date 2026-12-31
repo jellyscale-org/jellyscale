@@ -2,6 +2,7 @@ package contract
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -98,7 +99,9 @@ func (server *Server) findTvApproval(writer http.ResponseWriter, request *http.R
 
 func (server *Server) approveTvSignIn(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		Proof string `json:"proof"`
+		Proof     string `json:"proof"`
+		ProfileID string `json:"profileId"`
+		Pin       string `json:"pin"`
 	}
 	if !server.readBody(writer, request, "approveTvSignIn", bodyLimit, &body) {
 		return
@@ -111,7 +114,15 @@ func (server *Server) approveTvSignIn(writer http.ResponseWriter, request *http.
 			proof.PendingState = pending.State
 		}
 	}
-	if err := server.deps.People.ApproveTVSignIn(request.Context(), viewer, params["code"], proof); err != nil {
+	err := server.deps.People.ApproveTVSignInWithOptions(request.Context(), viewer, params["code"], proof, people.TVApprovalOptions{
+		ProfileID: body.ProfileID,
+		Pin:       body.Pin,
+	})
+	if errors.Is(err, people.ErrProfileNotAvailable) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if err != nil {
 		server.refuseError(writer, "approveTvSignIn", err)
 		return
 	}

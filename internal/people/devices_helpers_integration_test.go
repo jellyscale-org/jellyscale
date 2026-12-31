@@ -19,7 +19,7 @@ import (
 
 // deviceKeys are the keys of one entry of a device list, sorted. A list holds
 // nothing else about a device: no address, no user agent, nothing watched.
-var deviceKeys = []string{"app", "current", "id", "lastUsedAt", "name", "signedInAt"}
+var deviceKeys = []string{"app", "current", "id", "lastUsedAt", "name", "pinRequired", "shared", "signedInAt"}
 
 // deviceColumns are the columns `account devices` prints, in the order the design gives them.
 var deviceColumns = []string{"id", "app", "name", "signedInAt", "lastUsedAt"}

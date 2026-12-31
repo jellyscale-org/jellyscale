@@ -30,8 +30,10 @@ func profileName(value string) (string, bool) {
 	return name, name != ""
 }
 
-// CreateProfile adds a person to the viewer's account. The viewer's device stays
-// on the profile it is signed in as: choosing the new one is SelectProfile's step.
+// CreateProfile adds a person to the viewer's account. New profiles start
+// limited when household PIN protection is enabled, and unrestricted when no
+// PIN is set. The viewer's device stays on the profile it is signed in as:
+// choosing the new one is SelectProfile's step.
 func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name string) (Profile, error) {
 	name, ok := profileName(name)
 	if !ok {
@@ -39,6 +41,10 @@ func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name s
 	}
 	added := Profile{Name: name}
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pinEnabled, err := service.requireManagement(ctx, tx, viewer, false)
+		if err != nil {
+			return err
+		}
 		profiles, _, err := lockedProfiles(ctx, tx, viewer)
 		if err != nil {
 			return err
@@ -55,8 +61,9 @@ func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name s
 		if nameTaken(profiles, "", name) {
 			return NameTaken
 		}
-		return tx.QueryRow(ctx, `INSERT INTO profiles (account_id, name) VALUES ($1::uuid, $2) RETURNING id::text`,
-			viewer.AccountID, name).Scan(&added.ID)
+		added.Limited = pinEnabled
+		return tx.QueryRow(ctx, `INSERT INTO profiles (account_id, name, limited) VALUES ($1::uuid, $2, $3) RETURNING id::text`,
+			viewer.AccountID, name, pinEnabled).Scan(&added.ID)
 	})
 	if err != nil {
 		return Profile{}, err
@@ -78,6 +85,10 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 	}
 	var renamed Profile
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pinEnabled, err := service.requireManagement(ctx, tx, viewer, false)
+		if err != nil {
+			return err
+		}
 		profiles, current, err := lockedProfiles(ctx, tx, viewer)
 		if err != nil {
 			return err
@@ -92,7 +103,15 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 		if nameTaken(profiles, target.ID, name) {
 			return NameTaken
 		}
-		renamed = Profile{ID: target.ID, Name: name, Current: target.ID == current}
+		isProtected := pinEnabled && !target.Limited
+		renamed = Profile{
+			ID:          target.ID,
+			Name:        name,
+			Current:     target.ID == current,
+			Limited:     target.Limited,
+			Protected:   isProtected,
+			PinRequired: isProtected && target.ID != current,
+		}
 		_, err = tx.Exec(ctx, `UPDATE profiles SET name = $2 WHERE id = $1::uuid`, target.ID, name)
 		return err
 	})

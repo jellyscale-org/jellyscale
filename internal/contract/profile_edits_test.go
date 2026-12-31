@@ -105,7 +105,7 @@ func TestContractPublishesRemovingAPerson(t *testing.T) {
 	if security := remove.Security; len(security) != 2 || security[0]["deviceCredential"] == nil || security[1]["webSessionCookie"] == nil || security[1]["webPageKey"] == nil {
 		t.Errorf("removeProfile security is %v, want a bearer credential, or a browser's cookie with its page key", security)
 	}
-	want := []string{"failed", "last-person", "not-allowed", "not-signed-in", "unavailable", "version-not-served", "wrong-origin"}
+	want := []string{"failed", "last-person", "limited-profile", "management-required", "not-allowed", "not-signed-in", "pin-required", "unavailable", "version-not-served", "wrong-origin"}
 	if got := slices.Sorted(slices.Values(remove.Refusals)); !slices.Equal(got, want) {
 		t.Errorf("removeProfile refusals are %v, want %v", got, want)
 	}

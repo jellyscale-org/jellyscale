@@ -87,10 +87,24 @@ func Purge(ctx context.Context, pool *pgxpool.Pool, profileID string, forget ...
 		}
 		// The devices move after what the other domains forget, not before: a
 		// report holds its playback and then its device, so a purge that held a
-		// device first could wait on a report that waits on it.
-		if _, err := tx.Exec(ctx, `UPDATE devices SET profile_id = (
-				SELECT id FROM profiles WHERE account_id = devices.account_id AND hidden_at IS NULL ORDER BY created_at, id LIMIT 1)
-			WHERE profile_id = $1::uuid`, profileID); err != nil {
+		// device first could wait on a report that waits on it. When PIN
+		// protection is enabled, prefer a limited profile or mark pin_required.
+		var pinEnabled bool
+		if err := tx.QueryRow(ctx, `SELECT pin_hash IS NOT NULL FROM accounts WHERE id = $1::uuid`, accountID).Scan(&pinEnabled); err != nil {
+			return err
+		}
+		var fallbackID string
+		var fallbackLimited bool
+		if err := tx.QueryRow(ctx, `SELECT id::text, limited FROM profiles
+			WHERE account_id = $1::uuid AND hidden_at IS NULL
+			ORDER BY (CASE WHEN $2 THEN limited ELSE false END) DESC, created_at, id LIMIT 1`,
+			accountID, pinEnabled).Scan(&fallbackID, &fallbackLimited); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE devices SET profile_id = $2::uuid,
+				management_until = NULL,
+				pin_required = CASE WHEN $3 THEN true ELSE pin_required END
+			WHERE profile_id = $1::uuid`, profileID, fallbackID, pinEnabled && !fallbackLimited); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM tv_sign_ins WHERE approved_profile = $1::uuid`, profileID); err != nil {

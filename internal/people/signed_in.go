@@ -16,6 +16,37 @@ func DeviceSignedIn(ctx context.Context, pool *pgxpool.Pool, deviceID string) (b
 	return deviceSignedIn(ctx, pool, deviceID)
 }
 
+// DevicePinRequiredIn reports whether deviceID currently requires the household
+// PIN before starting playback or performing protected actions.
+func DevicePinRequiredIn(ctx context.Context, tx pgx.Tx, deviceID string) (bool, error) {
+	var required bool
+	err := tx.QueryRow(ctx, `SELECT (devices.pin_required AND accounts.pin_hash IS NOT NULL)
+		FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.id = $1::uuid`, deviceID).Scan(&required)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, NotSignedIn
+	}
+	return required, err
+}
+
+// DevicePlaybackAllowed reports whether a playback started under
+// playbackProfileID may continue streaming on deviceID. It refuses signed-out
+// devices, devices awaiting the household PIN, and playbacks from another
+// profile once the device is acting as a limited profile.
+func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, playbackProfileID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var allowed bool
+	err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM devices JOIN accounts ON `+signedInPredicate+`
+		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
+		WHERE devices.id = $1::uuid
+			AND NOT (accounts.pin_hash IS NOT NULL AND devices.pin_required)
+			AND (NOT profiles.limited OR profiles.id = $2::uuid)
+	)`, deviceID, playbackProfileID).Scan(&allowed)
+	return allowed, err
+}
+
 // AccountDevicesIn is the ids of the account's signed-in devices, read in the
 // caller's transaction: a device that signed out is no longer the account's.
 func AccountDevicesIn(ctx context.Context, tx pgx.Tx, accountID string) ([]string, error) {

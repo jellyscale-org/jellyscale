@@ -191,6 +191,10 @@ func (service *Service) Finish(ctx context.Context, pending Pending, answer url.
 		proof, err := service.issueProof(ctx, pending, person, startOrder, endOrder)
 		return Issued{Proof: proof}, waited, err
 	}
+	if pending.App == ManagementApp {
+		proof, err := service.issueManagementProof(ctx, pending, person, startOrder, endOrder)
+		return Issued{Proof: proof}, waited, err
+	}
 	issued, err := service.issueCode(ctx, pending, person, startOrder, endOrder)
 	return issued, waited, err
 }
@@ -490,9 +494,9 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 		// The account is locked before the code is touched, the order in which
 		// ending an account's sign-ins takes them.
 		var accountID, state string
-		var groupsRecheck bool
-		err := tx.QueryRow(ctx, `SELECT id, state, groups_recheck FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
-			hashOf(code)).Scan(&accountID, &state, &groupsRecheck)
+		var groupsRecheck, pinEnabled bool
+		err := tx.QueryRow(ctx, `SELECT id, state, groups_recheck, pin_hash IS NOT NULL FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
+			hashOf(code)).Scan(&accountID, &state, &groupsRecheck, &pinEnabled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}
@@ -511,11 +515,13 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 		if state == "off" {
 			return AccountOff
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name)
-			SELECT account_id, id, $2, $3, $4, $5, $6 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL ORDER BY created_at, id LIMIT 1
-			RETURNING devices.id, devices.created_at, devices.last_used_at`,
-			accountID, device.App, service.settings.Issuer, service.settings.ClientID, hashOf(credential), device.Name).
-			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt)
+		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name, pin_required)
+			SELECT account_id, id, $2, $3, $4, $5, $6, ($7 AND NOT limited) FROM profiles
+			WHERE account_id = $1 AND hidden_at IS NULL
+			ORDER BY (CASE WHEN $7 THEN limited ELSE false END) DESC, created_at, id LIMIT 1
+			RETURNING devices.id, devices.created_at, devices.last_used_at, devices.shared, (devices.pin_required AND $7)`,
+			accountID, device.App, service.settings.Issuer, service.settings.ClientID, hashOf(credential), device.Name, pinEnabled).
+			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt, &device.Shared, &device.PinRequired)
 		if err != nil {
 			return err
 		}
