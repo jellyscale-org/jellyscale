@@ -29,6 +29,13 @@ func (j *Jobs) storeFailing() time.Duration {
 	return storeFailureWindow
 }
 
+func (j *Jobs) gpuSlowCooldown() time.Duration {
+	if j.GPUSlowCooldown > 0 {
+		return j.GPUSlowCooldown
+	}
+	return defaultGPUCooldown
+}
+
 // slowPutHold keeps slow-Put evidence across completing slow Puts so a
 // heartbeat between two slow Puts does not clear slow_cause before a playback's
 // end reads it: a recovery window (internal/playback's recoveryWindow, 40 s) and
@@ -300,19 +307,21 @@ func (j *Jobs) StoreCaused(ctx context.Context, playSessionID string, hashes ...
 }
 
 type slowRecord struct {
-	workers     []string
-	cause       string
-	storeActive bool
+	workers       []string
+	cause         string
+	storeActive   bool
+	machineActive bool
 }
 
 func readSlow(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string, storeWindow time.Duration) (slowRecord, error) {
+}, hash string, storeWindow, gpuWindow time.Duration) (slowRecord, error) {
 	var record slowRecord
 	err := q.QueryRow(ctx, `SELECT slow_workers, slow_cause,
-			slow_cause = 'store' AND slow_at IS NOT NULL AND slow_at > now() - $2::bigint * interval '1 millisecond'
-		FROM spec_generations WHERE spec_hash = $1`, hash, storeWindow.Milliseconds()).
-		Scan(&record.workers, &record.cause, &record.storeActive)
+			slow_cause = 'store' AND slow_at IS NOT NULL AND slow_at > now() - $2::bigint * interval '1 millisecond',
+			slow_cause = 'machine' AND slow_at IS NOT NULL AND slow_at > now() - $3::bigint * interval '1 millisecond'
+		FROM spec_generations WHERE spec_hash = $1`, hash, storeWindow.Milliseconds(), gpuWindow.Milliseconds()).
+		Scan(&record.workers, &record.cause, &record.storeActive, &record.machineActive)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return record, err
 	}
@@ -322,14 +331,14 @@ func readSlow(ctx context.Context, q interface {
 // applySlow refuses a Play the spec's record says should not be tried again
 // yet: a made location that could not keep up answers StoreCannotKeepUp within
 // its window (judged on Postgres's clock); a machine-caused end refuses a
-// shared arrangement whose every worker is already named by the record, so Play
-// answers machines-too-slow instead of re-admitting the same slow pair in a
-// loop, while a new worker, a worker whose room returned after being taken
-// away, or a one-worker play is admitted at once.
+// shared arrangement whose every worker is already named by the record (or a
+// single GPU worker within gpuSlowCooldown when isGPU is true), so Play
+// steps down to another GPU worker or CPU libx264 instead of re-admitting the
+// same slow worker in a loop.
 func (j *Jobs) applySlow(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string, admission Admission) Admission {
-	record, err := readSlow(ctx, q, hash, j.storeFailing())
+}, hash string, admission Admission, isGPU bool) Admission {
+	record, err := readSlow(ctx, q, hash, j.storeFailing(), j.gpuSlowCooldown())
 	if err != nil || record.cause == "" {
 		return admission
 	}
@@ -341,7 +350,19 @@ func (j *Jobs) applySlow(ctx context.Context, q interface {
 		}
 		return admission
 	case "machine":
-		if admission.Reason != "" || admission.How != AdmittedShared || len(record.workers) == 0 {
+		if len(record.workers) == 0 {
+			return admission
+		}
+		// When a single-GPU job was cooled down on every eligible GPU worker
+		// (so bestFit returned none), report NoWorkerHoldsIt + SlowPair rather
+		// than busy unless a non-cooled-down GPU worker was merely busy.
+		if isGPU && record.machineActive && admission.Reason == playback.NoWorkerWithFreeCores {
+			return admission
+		}
+		if admission.Reason != "" {
+			return admission
+		}
+		if admission.How != AdmittedShared && !(isGPU && admission.How == AdmittedOnOneWorker && record.machineActive) {
 			return admission
 		}
 		if slices.ContainsFunc(admission.Workers, func(worker string) bool { return !slices.Contains(record.workers, worker) }) {
@@ -349,7 +370,11 @@ func (j *Jobs) applySlow(ctx context.Context, q interface {
 		}
 		admission.Reason = playback.NoWorkerHoldsIt
 		admission.SlowPair = true
-		admission.Text = "the workers that held this film's last playback could not keep up, so the same pair is not tried again until another worker can help"
+		if isGPU && admission.How == AdmittedOnOneWorker {
+			admission.Text = "the GPU worker that held this film's last playback could not keep up, so it is cooled down briefly while another worker or CPU can take it"
+		} else {
+			admission.Text = "the workers that held this film's last playback could not keep up, so the same pair is not tried again until another worker can help"
+		}
 		return admission
 	}
 	return admission

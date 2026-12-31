@@ -43,6 +43,8 @@ const (
 	gpuRCCQPKey         = "gpu_rc_cqp"
 	gpuVPPScaleKey      = "gpu_vpp_scale"
 	gpuVPPToneMapKey    = "gpu_vpp_tonemap"
+	gpu4KSpeedKey       = "gpu_4k_speed"
+	gpuEncBudgetKey     = "gpu_enc_budget"
 )
 
 const encodeFamilyH264VAAPI = "h264_vaapi"
@@ -181,7 +183,19 @@ func (g *GPUDecode) capabilityFlags() map[string]float64 {
 	if g == nil || g.Device == "" {
 		return map[string]float64{}
 	}
-	return g.encodeCapabilities().ToFlags()
+	caps := g.encodeCapabilities()
+	flags := caps.ToFlags()
+	if caps.EncodeFamily != "" {
+		g.mu.Lock()
+		if g.rehearsed4KSpeed > 0 {
+			flags[gpu4KSpeedKey] = g.rehearsed4KSpeed
+		}
+		if g.encodeBudget > 0 {
+			flags[gpuEncBudgetKey] = float64(g.encodeBudget)
+		}
+		g.mu.Unlock()
+	}
+	return flags
 }
 
 func (w *Worker) gpuCapabilityFlags() map[string]float64 {

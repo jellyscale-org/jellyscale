@@ -64,9 +64,10 @@ func TestSelectGPUEncodeFromNodes(t *testing.T) {
 	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("cqp", 8, cqpOnly, nil), testGPUNode("vbr", 4, fullVBR, nil)}, true, false); got.RCMode != playback.EncodeRCVBR || !got.VPPToneMap || !got.VPPScale {
 		t.Fatalf("uncapped mixed cluster = %+v, want VBR full GPU tone-map + scale", got)
 	}
-	// HDR tone-map without tonemap_vaapi disables scale_vaapi so CPU tone-maps at output size.
-	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("vbr-scale", 4, scaleOnlyVBR, nil)}, true, true); got.Encoder != playback.EncoderH264VAAPI || got.RCMode != playback.EncodeRCVBR || got.VPPScale || got.VPPToneMap {
-		t.Fatalf("HDR without tonemap_vaapi = %+v, want software scale+tonemap with VBR GPU encode", got)
+	// HDR tone-map without tonemap_vaapi falls back to pure CPU libx264 (which
+	// measured faster than software tone-map + h264_vaapi: 1.09x vs 0.91x).
+	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("vbr-scale", 4, scaleOnlyVBR, nil)}, true, true); got.Encoder != "" {
+		t.Fatalf("HDR without tonemap_vaapi = %+v, want CPU fallback", got)
 	}
 	// SDR with scale_vaapi uses GPU scale + VBR GPU encode.
 	if got := selectGPUEncodeFromNodes([]capNode{testGPUNode("vbr-scale", 4, scaleOnlyVBR, nil)}, false, true); !got.VPPScale || got.VPPToneMap || got.RCMode != playback.EncodeRCVBR {
@@ -119,8 +120,9 @@ func TestGPUEncodeAdmissionRehearsalAndSessionBudget(t *testing.T) {
 		RateControl:  []RateControlMode{RateControlCQP},
 		VPPScale:     true,
 	}
-	// Simulated Intel i5-8500T UHD 630 whose CPU zscale rehearsal reads 0.59x.
-	uhd := testGPUNode("uhd630", 3.4, fullVBR, map[string]float64{rehearsalKey: 0.59})
+	// Simulated Intel i5-8500T UHD 630 whose CPU zscale rehearsal reads 0.59x,
+	// with a calibrated 4-unit GPU encode budget.
+	uhd := testGPUNode("uhd630", 3.4, fullVBR, map[string]float64{rehearsalKey: 0.59, gpuEncBudgetKey: 4})
 
 	hdr4KCPU := playback.Spec{
 		Item: "i", Source: "s", ETag: "e", AudioIndex: 1,
@@ -180,7 +182,7 @@ func TestGPUEncodeAdmissionRehearsalAndSessionBudget(t *testing.T) {
 		Item: "i", Source: "s", ETag: "e", AudioIndex: 1,
 		VideoBitrate: 12_441_600, AudioBitrate: 192_000,
 		Width: 1920, Height: 1080, Level: 40,
-		SourceCodec: "h264", SourceHeight: 1080,
+		SourceCodec: "h264", SourceHeight: 1080, GPUDecode: DecodeH264,
 		Encoder: playback.EncoderH264VAAPI, EncodeRC: playback.EncodeRCVBR, GPUVPPScale: true,
 	}
 	hdJob, err := capOf(hdSDR)
@@ -276,9 +278,15 @@ func TestVAAPIFFmpegCommandAndSeamReorder(t *testing.T) {
 	if fullEnc.reorderFrames != 1 || fullEnc.bframes != 2 {
 		t.Fatalf("full h264_vaapi reorder=%d bf=%d, want 1 and 2", fullEnc.reorderFrames, fullEnc.bframes)
 	}
-	// Verify worker thread cap never touches hardware encoder.
+	// Verify worker thread cap leaves GPUToneMap=true at 0 but caps software
+	// tone-map + h264_vaapi (ToneMap != "" && !GPUToneMap) to ceil(1.25 * cpus).
 	if got := encoderForWorker(hdrSpec, 4); got.threads != 0 {
-		t.Fatalf("encoderForWorker set threads=%d for h264_vaapi, want 0", got.threads)
+		t.Fatalf("encoderForWorker set threads=%d for GPUToneMap=true h264_vaapi, want 0", got.threads)
+	}
+	softTMSpec := hdrSpec
+	softTMSpec.GPUToneMap = false
+	if got := encoderForWorker(softTMSpec, 4); got.threads != 5 {
+		t.Fatalf("encoderForWorker set threads=%d for SW tone-map h264_vaapi on 4 cpus, want 5", got.threads)
 	}
 	// Verify seamPlan uses reorderFrames=1 for audio cut DTS.
 	_, _, drop := seamPlan(fullEnc, 0, 1.0/24.0, 4.0, 0, true, 1)
@@ -437,17 +445,31 @@ func TestGPUEncodeCooldownAndFaultClassification(t *testing.T) {
 		Item: "i", Source: "s", ETag: "e", AudioIndex: 1,
 		VideoBitrate: 12_441_600, AudioBitrate: 192_000,
 		Width: 1920, Height: 1080, SourceCodec: "hevc", SourceHeight: 2160,
-		ToneMap: playback.PQ, Encoder: playback.EncoderH264VAAPI, EncodeRC: playback.EncodeRCVBR,
+		ToneMap: playback.PQ, GPUDecode: DecodeHEVC10, Encoder: playback.EncoderH264VAAPI, EncodeRC: playback.EncodeRCVBR,
 		GPUVPPScale: true, GPUToneMap: true,
 	}
 	w.track(claimed{ID: 42, Spec: gpuSpec})
 	w.liveMu.Lock()
 	live := w.live[42]
 	w.liveMu.Unlock()
-	if !live.provisional || !live.vaapiEnc || live.gpuEncUnits != 2 {
-		t.Fatalf("tracked GPU-encoded job = %+v, want provisional=true vaapiEnc=true gpuEncUnits=2", live)
+	if !live.provisional || !live.vaapiEnc || live.gpuEncUnits != 2 || !live.gpuPure || live.cost != 1.0 {
+		t.Fatalf("tracked pure GPU-encoded job = %+v, want provisional=true vaapiEnc=true gpuEncUnits=2 gpuPure=true cost=1.0", live)
 	}
-	_, _, _, gpuUnits, _, _, _ := w.holding()
+	w.setLiveCost(claimed{ID: 42, Spec: gpuSpec}, gpuDecode{})
+	w.liveMu.Lock()
+	liveHybrid := w.live[42]
+	w.liveMu.Unlock()
+	if liveHybrid.gpuPure || liveHybrid.cost != 3.5 {
+		t.Fatalf("tracked hybrid CPU-decode GPU job after fallback = %+v, want gpuPure=false cost=3.5", liveHybrid)
+	}
+	w.setLiveCost(claimed{ID: 42, Spec: gpuSpec}, gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC10})
+	w.liveMu.Lock()
+	livePure := w.live[42]
+	w.liveMu.Unlock()
+	if !livePure.gpuPure || livePure.cost != 1.0 {
+		t.Fatalf("tracked pure GPU job after restore = %+v, want gpuPure=true cost=1.0", livePure)
+	}
+	_, _, _, gpuUnits, _, _, _, _ := w.holding()
 	if gpuUnits != 2 {
 		t.Fatalf("holding gpuUnits = %d, want 2", gpuUnits)
 	}

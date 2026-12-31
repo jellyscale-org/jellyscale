@@ -73,7 +73,7 @@ func TestPreparedSeparateVideoReusedAcrossAudioTracks(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	eng := media.Track{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, SampleRate: 48000, BitRate: 640_000, Language: "eng", Default: true, StartTicks: &zero}
 	fra := media.Track{Index: 2, Kind: "audio", Codec: "eac3", Channels: 6, SampleRate: 48000, BitRate: 640_000, Language: "fra", StartTicks: &zero}
@@ -172,7 +172,7 @@ func TestPreparedLegacyCombinedStillServesAndCombinedClientGetsCombined(t *testi
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	title, versions := seedFilm(t, pool, uhd, eng)
@@ -306,7 +306,7 @@ func TestOnDemandPreparedSeparateVideoTracksVideoOnly(t *testing.T) {
 	seedWorker(t, pool)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	eng := media.Track{Index: 1, Kind: "audio", Codec: "eac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	title, versions := seedFilm(t, pool, uhd, eng)
@@ -350,7 +350,7 @@ func TestPreparedSeparateVideoTruthfulSoundAndCombinedFallback(t *testing.T) {
 	seedWorker(t, pool)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	dts := media.Track{Index: 1, Kind: "audio", Codec: "dts", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	title, versions := seedFilm(t, pool, uhd, dts)
@@ -493,7 +493,7 @@ func TestEscalationWithPreparedSeparateVideoUsesCombinedCandidate(t *testing.T) 
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	title, versions := seedFilm(t, pool, uhd, eng)
@@ -541,7 +541,7 @@ func TestRefusedPlayPreservesVideoKeptAtAndLostAudioResets(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	title, versions := seedFilm(t, pool, uhd, eng)
@@ -622,7 +622,7 @@ func TestRefusedPlayPreservesVideoKeptAtAndLostAudioResets(t *testing.T) {
 func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	title, versions := seedFilm(t, pool, uhd)
 	copies, _, err := collection.Copies(ctx, pool, title)
@@ -683,7 +683,7 @@ func TestPreparedSeparateVideoWithQualifiedGPUNode(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
 	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	title, versions := seedFilm(t, pool, uhd, eng)
@@ -812,7 +812,7 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			pool := ownPlaybackPool(t)
 			ctx := context.Background()
 			zero := int64(0)
-			uhd := media.Picture{Codec: "hevc", Profile: "Main", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+			uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 				Transfer: spec.PQ, DolbyVision: tc.dv, FrameRate: 24, LengthMs: seededLengthMs}
 			eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 			title, versions := seedFilm(t, pool, uhd, eng)

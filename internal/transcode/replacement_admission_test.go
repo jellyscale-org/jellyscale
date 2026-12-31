@@ -142,9 +142,13 @@ func TestReplacementAdmissionGPUMidFilmRestartPricing(t *testing.T) {
 
 	t.Run("single GPU worker", func(t *testing.T) {
 		nodes := []capNode{makeCapNode("g1", 3.0, 3.0, []string{string(DecodeHEVC10)}, nil)}
-		if a := judge(nodes, nil, first); a.Reason != "" || a.How != AdmittedOnOneWorker {
-			t.Fatalf("initial GPU start = %+v, want one_worker", a)
+		// Start=0 vs restart symmetry refuses fresh solo admission on 3.0 cores
+		// because a seek costs RestartGPUCost (3.276).
+		if a := judge(nodes, nil, first); a.Reason != playback.NoWorkerHoldsIt {
+			t.Fatalf("fresh solo GPU start on 3.0 cores = %+v, want %s", a, playback.NoWorkerHoldsIt)
 		}
+		// A legacy admitted baseline captured at start=0 still lets an
+		// unchanged worker keep its mid-film replacement switch.
 		basis := captureAdmittedBasis(nodes, first)
 		if a := judge(nodes, nil, switched); a.Reason != playback.NoWorkerHoldsIt {
 			t.Fatalf("normal mid-film restart on 3.0-core GPU worker = %+v, want %s", a, playback.NoWorkerHoldsIt)
@@ -170,8 +174,10 @@ func TestReplacementAdmissionGPUMidFilmRestartPricing(t *testing.T) {
 			makeCapNode("g1", 2.0, 2.0, []string{string(DecodeHEVC10)}, nil),
 			makeCapNode("g2", 2.2, 2.2, []string{string(DecodeHEVC10)}, nil),
 		}
-		if a := judge(nodes, nil, first); a.Reason != "" || a.How != AdmittedShared {
-			t.Fatalf("initial shared GPU start = %+v, want shared", a)
+		// Fresh start=0 admission checks RestartGPUCost so a seek cannot strand
+		// the pair on g1.
+		if a := judge(nodes, nil, first); a.Reason != playback.NoWorkerHoldsIt {
+			t.Fatalf("fresh shared GPU start on 2.0/2.2 pair = %+v, want %s", a, playback.NoWorkerHoldsIt)
 		}
 		basis := captureAdmittedBasis(nodes, first)
 		if a := judge(nodes, nil, switched); a.Reason != playback.NoWorkerHoldsIt {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -36,10 +37,6 @@ const (
 	// audioBound is how many independent audio-only jobs one worker holds at
 	// once, bounding concurrent paced source-store reads alongside video work.
 	audioBound = 8
-	// gpuEncodeBudget caps concurrent hardware-encoded H.264 sessions on one
-	// worker so a single GPU media engine is never oversubscribed (4K consumes
-	// 2 units -> max 2 concurrent 4K HDR streams; 1080p consumes 1 -> max 4).
-	gpuEncodeBudget = 4
 	// coresSlack makes 5 x 0.8 fit in 4.0, which floats do not add up to.
 	coresSlack = 1e-9
 	// shareFraction is how much of a job's cost a worker must have free to take
@@ -107,6 +104,21 @@ func (n capNode) canDecode(profile playback.DecodeProfile) bool {
 // keys return the zero value (decode-only / CPU encode).
 func (n capNode) GPUCapabilities() GPUCapabilities {
 	return gpuCapabilitiesFromClasses(n.Classes)
+}
+
+// gpuEncodeBudget returns this worker's calibrated GPU session unit budget
+// from class_cores, clamped to maxGPUEncodeBudget before int conversion, or
+// the conservative gpuEncodeBudgetDefault when a mixed-version worker or
+// failed rehearsal omits gpu_enc_budget.
+func (n capNode) gpuEncodeBudget() int {
+	b := n.Classes[gpuEncBudgetKey]
+	if !(b >= 1) || math.IsInf(b, 0) {
+		return gpuEncodeBudgetDefault
+	}
+	if b >= maxGPUEncodeBudget {
+		return maxGPUEncodeBudget
+	}
+	return int(math.Floor(b))
 }
 
 // canHWEncode reports whether this worker advertises verified hardware encode
@@ -244,7 +256,20 @@ func (n capNode) satisfiesGPU(job capJob) bool {
 	})
 }
 
-// GPUEncodeChoice describes the verified live H.264 hardware encode pipeline
+// GPUEncodeRequest describes a live H.264 encode candidate so GPU selection
+// can weigh source decode profile, codec, resolution, frame rate, and live
+// worker load.
+type GPUEncodeRequest struct {
+	Version     int
+	ToneMap     bool
+	Capped      bool
+	Decode      playback.DecodeProfile
+	SourceCodec string
+	Height      int
+	FrameRate   float64
+}
+
+// GPUEncodeChoice describes a verified live H.264 hardware encode pipeline
 // advertised by live workers of an output version. Zero value means use CPU
 // libx264.
 type GPUEncodeChoice struct {
@@ -256,17 +281,65 @@ type GPUEncodeChoice struct {
 	Capped     bool
 }
 
+type gpuChoiceKey struct {
+	encoder    string
+	entrypoint string
+	rcMode     string
+	vppScale   bool
+	vppToneMap bool
+}
+
 // selectGPUEncodeFromNodes picks the best verified live H.264 GPU encode
-// pipeline supported by at least one worker in nodes. When capped is true,
-// CQP-only workers are strictly rejected so a viewer's data cap is never
-// silently relaxed. Only verified rate-control modes are selected (VBR, then
-// CBR, then CQP when uncapped) so an unverified -rc_mode is never passed to
-// FFmpeg. When toneMap is true, full GPU tone-map+scale is preferred over
-// software tone-map+GPU encode (and software tone-map skips scale_vaapi so 4K
-// frames are downscaled on CPU before zscale/tonemap).
+// pipeline supported by at least one worker in nodes (no live load context).
 func selectGPUEncodeFromNodes(nodes []capNode, toneMap, capped bool) GPUEncodeChoice {
-	var best GPUEncodeChoice
-	bestScore := 0
+	choices := selectGPUEncodeCandidatesFromState(nodes, nil, GPUEncodeRequest{
+		ToneMap: toneMap,
+		Capped:  capped,
+	})
+	if len(choices) == 0 {
+		return GPUEncodeChoice{}
+	}
+	return choices[0]
+}
+
+// selectGPUEncodeCandidatesFromState returns ranked distinct verified live
+// H.264 GPU encode pipelines supported by nodes given current load in jobs.
+//
+// When req.ToneMap is true, nodes without both tonemap_vaapi and scale_vaapi
+// are skipped so hybrid software tone-map + h264_vaapi never beats pure CPU
+// libx264 (which measured faster: 1.09x vs 0.91x).
+//
+// Ranking prioritizes:
+//  1. Workers with free GPU session budget and CPU headroom right now (so an
+//     idle LP or less-busy worker outranks a saturated full worker).
+//  2. Workers that can hardware-decode req.Decode (avoiding heavy hybrid
+//     CPU-decode + hwupload when a full-GPU worker is available).
+//  3. Pipeline quality (VPP > non-VPP, VBR > CBR > CQP, full > lp).
+//  4. Free GPU session units and CPU cores as load-balancing tie-breakers.
+func selectGPUEncodeCandidatesFromState(nodes []capNode, jobs []capJob, req GPUEncodeRequest) []GPUEncodeChoice {
+	l := newLedger(nodes, jobs, viewerJobs)
+	l.placeQueued(jobs, viewerJobs)
+	l.cautious = true
+	l.rehearseRestart = true
+
+	type ranked struct {
+		choice GPUEncodeChoice
+		score  int
+		tie    float64
+	}
+	bestByKey := map[gpuChoiceKey]ranked{}
+	height := req.Height
+	if height <= 0 {
+		height = 1080
+	}
+	sourceCodec := req.SourceCodec
+	if sourceCodec == "" {
+		sourceCodec = "hevc"
+	}
+	toneMap := ""
+	if req.ToneMap {
+		toneMap = playback.PQ
+	}
 	for _, n := range nodes {
 		caps := n.GPUCapabilities()
 		if caps.EncodeFamily != playback.EncoderH264VAAPI {
@@ -285,68 +358,137 @@ func selectGPUEncodeFromNodes(nodes []capNode, toneMap, capped bool) GPUEncodeCh
 		case caps.HasRateControl(RateControlCBR):
 			rc = playback.EncodeRCCBR
 			rcScore = 4
-		case !capped && caps.HasRateControl(RateControlCQP):
+		case !req.Capped && caps.HasRateControl(RateControlCQP):
 			rc = playback.EncodeRCCQP
 			rcScore = 2
 		default:
 			continue
 		}
+		vppScale := caps.VPPScale
+		vppToneMap := false
+		pipeScore := 0
+		if req.ToneMap {
+			if !caps.VPPToneMap || !caps.VPPScale {
+				// Never choose software tone-map + h264_vaapi over CPU libx264.
+				continue
+			}
+			vppToneMap = true
+			vppScale = true
+			pipeScore = 30
+		} else if vppScale {
+			pipeScore = 20
+		} else {
+			pipeScore = 10
+		}
 		epScore := 0
 		if ep == playback.EncodeEntrypointFull {
 			epScore = 1
 		}
-		vppScale := caps.VPPScale
-		vppToneMap := false
-		pipeScore := 0
-		if toneMap {
-			if caps.VPPToneMap && caps.VPPScale {
-				vppToneMap = true
-				vppScale = true
-				pipeScore = 30
-			} else {
-				// Without tonemap_vaapi, keep scaling on CPU before zscale/tonemap
-				// so software tone-mapping runs at output resolution instead of 4K.
-				vppScale = false
-				pipeScore = 10
-			}
-		} else {
-			if vppScale {
-				pipeScore = 20
-			} else {
-				pipeScore = 10
-			}
+		canHWDecode := req.Decode != "" && n.canDecode(req.Decode)
+		decodeScore := 0
+		if canHWDecode {
+			decodeScore = 100
 		}
-		score := pipeScore + rcScore + epScore
-		if score > bestScore {
-			bestScore = score
-			best = GPUEncodeChoice{
+		probeSpec := playback.Spec{
+			SourceCodec:      sourceCodec,
+			SourceHeight:     height,
+			SourceFrameRate:  req.FrameRate,
+			Width:            min(1920, max(height, 1080)),
+			Height:           min(1080, height),
+			ToneMap:          toneMap,
+			GPUDecode:        req.Decode,
+			Encoder:          playback.EncoderH264VAAPI,
+			EncodeEntrypoint: ep,
+			EncodeRC:         rc,
+			GPUVPPScale:      vppScale,
+			GPUToneMap:       vppToneMap,
+		}
+		probeJob, _ := capOf(probeSpec)
+		probeJob.Memory, probeJob.Scratch = 0, 0
+		fit := l.checkRoom(n.ID, l.roomOf(n.ID), probeJob)
+		roomScore := 0
+		if !fit.tooSlow && fit.gpuCaps && fit.gpuEnc && fit.cores {
+			roomScore = 1000
+		}
+		freeGPU := n.gpuEncodeBudget() - (l.gpuEnc[n.ID] + l.gpuDec[n.ID])
+		freeCores := max(0, l.freeFor(n.ID, probeJob))
+		score := roomScore + decodeScore + pipeScore + rcScore + epScore
+		tie := float64(freeGPU)*100 + freeCores
+		key := gpuChoiceKey{
+			encoder:    playback.EncoderH264VAAPI,
+			entrypoint: ep,
+			rcMode:     rc,
+			vppScale:   vppScale,
+			vppToneMap: vppToneMap,
+		}
+		cand := ranked{
+			choice: GPUEncodeChoice{
 				Encoder:    playback.EncoderH264VAAPI,
 				Entrypoint: ep,
 				RCMode:     rc,
 				VPPScale:   vppScale,
 				VPPToneMap: vppToneMap,
-				Capped:     capped,
-			}
+				Capped:     req.Capped,
+			},
+			score: score,
+			tie:   tie,
+		}
+		if prev, exists := bestByKey[key]; !exists || cand.score > prev.score || (cand.score == prev.score && cand.tie > prev.tie) {
+			bestByKey[key] = cand
 		}
 	}
-	return best
+	rankedOut := make([]ranked, 0, len(bestByKey))
+	for _, r := range bestByKey {
+		rankedOut = append(rankedOut, r)
+	}
+	slices.SortFunc(rankedOut, func(a, b ranked) int {
+		return cmp.Or(
+			cmp.Compare(b.score, a.score),
+			cmp.Compare(b.tie, a.tie),
+			cmp.Compare(b.choice.Entrypoint, a.choice.Entrypoint),
+			cmp.Compare(b.choice.RCMode, a.choice.RCMode),
+		)
+	})
+	out := make([]GPUEncodeChoice, len(rankedOut))
+	for i, r := range rankedOut {
+		out[i] = r.choice
+	}
+	return out
+}
+
+// SelectGPUEncodeCandidates inspects live workers and load for req.Version and
+// returns ranked distinct verified live H.264 GPU encode pipelines so reserve
+// can try a less-busy or LP GPU worker before falling back to CPU libx264.
+func (j *Jobs) SelectGPUEncodeCandidates(ctx context.Context, req GPUEncodeRequest) ([]GPUEncodeChoice, error) {
+	if j == nil || j.Pool == nil {
+		return nil, nil
+	}
+	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
+	nodes, jobs, err := readCapacity(ctx, j.Pool, capQuery{
+		Filter:        "NOT locked OR " + lockHeld("id"),
+		Queue:         queue,
+		Reserve:       reserve,
+		OutputVersion: req.Version,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return selectGPUEncodeCandidatesFromState(nodes, jobs, req), nil
 }
 
 // SelectGPUEncode inspects live workers of version and returns the best
 // verified live H.264 GPU encode pipeline for a stream, or the zero value to
 // use CPU libx264.
 func (j *Jobs) SelectGPUEncode(ctx context.Context, version int, toneMap, capped bool) (GPUEncodeChoice, error) {
-	if j == nil || j.Pool == nil {
-		return GPUEncodeChoice{}, nil
-	}
-	nodes, err := readNodes(ctx, j.Pool, capQuery{
-		Filter:        "NOT locked OR " + lockHeld("id"),
-		OutputVersion: version,
+	choices, err := j.SelectGPUEncodeCandidates(ctx, GPUEncodeRequest{
+		Version: version,
+		ToneMap: toneMap,
+		Capped:  capped,
 	})
-	if err != nil {
+	if err != nil || len(choices) == 0 {
 		return GPUEncodeChoice{}, err
 	}
-	return selectGPUEncodeFromNodes(nodes, toneMap, capped), nil
+	return choices[0], nil
 }
 
 // admits is the figure a job of class is held against. A figure that moved off the worker's start is known only to
@@ -400,11 +542,12 @@ func (n capNode) rehearsalAt(job capJob, restart bool) (speed float64, ok bool) 
 		return 0, false
 	}
 	// A CPU zscale/x264 tone-map rehearsal says nothing about a job that runs
-	// both tone-mapping and encoding on the GPU.
-	if job.HWEncode != "" && job.RequireVPPToneMap {
+	// decode, tone-mapping, and encoding on the GPU. When CPU decode or
+	// software tone-mapping runs, keep the CPU rehearsal guard active.
+	if job.HWEncode != "" && job.RequireVPPToneMap && n.canDecode(job.Decode) {
 		return 0, false
 	}
-	if job.Class != rehearsedClass && !job.SoftwareToneMap4K {
+	if job.Class != rehearsedClass && !job.ToneMap4K {
 		return 0, false
 	}
 	price := job.Cost
@@ -620,7 +763,8 @@ type capJob struct {
 	RequireVPPScale   bool
 	RequireVPPToneMap bool
 	GPUEncUnits       int
-	SoftwareToneMap4K bool
+	GPUDecodeUnits    int
+	ToneMap4K         bool
 	// Kept: a helper a live viewer's next fall-behind window depends on, which no
 	// new viewer takes the room of.
 	Kept bool
@@ -657,6 +801,14 @@ type capJob struct {
 	// admitted as a replacement of a live playback on the same viewer's device.
 	// Nil for normal jobs.
 	Admitted *AdmittedBasis
+	// SlowWorkers lists workers cooled down for a single-worker GPU spec after
+	// falling behind real time (slow_cause = 'machine' within gpuSlowCooldown).
+	SlowWorkers []string
+}
+
+// cooledDown reports whether workerID is in job's active single-GPU cooldown.
+func (j capJob) cooledDown(workerID string) bool {
+	return j.HWEncode != "" && len(j.SlowWorkers) > 0 && slices.Contains(j.SlowWorkers, workerID)
 }
 
 // costFor is what the job costs on this worker. A job whose profile this worker
@@ -753,9 +905,9 @@ func readCapacity(ctx context.Context, q interface {
 		return nil, nil, err
 	}
 	reserve := orDefault(c.Reserve, reserveTimeout)
-	rows, err := q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, transcode_jobs.spec_hash,
 			(owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4)
-				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND spec_hash = $9)
+				OR ($8 <> '' AND (owner = $8 OR ($9 <> '' AND transcode_jobs.spec_hash = $9)
 						OR EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = transcode_jobs.spec_hash AND NOT v.stopped
 							AND v.last_seen_at > now() - make_interval(secs => $5) AND v.play_session_id = $8))
 					AND NOT EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
@@ -769,11 +921,17 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE((SELECT v.user_id::text || ':' || v.device_id FROM transcode_viewers v WHERE v.play_session_id = transcode_jobs.owner ORDER BY v.last_seen_at DESC LIMIT 1), ''),
 			COALESCE((SELECT array_agg(DISTINCT w.play_session_id) FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5)), '{}'),
-			output_version
-		FROM transcode_jobs WHERE output_version = $1
+			output_version,
+			COALESCE(CASE WHEN state = 'queued' AND COALESCE(spec->>'Encoder', '') <> ''
+				AND sg.slow_cause = 'machine' AND sg.slow_at IS NOT NULL
+				AND sg.slow_at > now() - $11::bigint * interval '1 millisecond'
+				THEN sg.slow_workers END, '{}')
+		FROM transcode_jobs
+		LEFT JOIN spec_generations sg ON sg.spec_hash = transcode_jobs.spec_hash
+		WHERE output_version = $1
 			AND kind = ANY($10)
 			AND `+liveJobSQL("", "$2", "$7")+`
-		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds(), c.ReplaceSession, c.ReplaceSpec, knownJobKinds)
+		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds(), c.ReplaceSession, c.ReplaceSpec, knownJobKinds, defaultGPUCooldown.Milliseconds())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -784,7 +942,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec, admitted []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey, &job.Watchers, &job.OutputVersion); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare, &job.Shared, &admitted, &job.Kind, &job.Owner, &job.Replaces, &job.ViewerKey, &job.Watchers, &job.OutputVersion, &job.SlowWorkers); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -881,14 +1039,16 @@ func (j *capJob) applySpec(spec playback.Spec) {
 		j.RequireVPPScale = spec.GPUVPPScale
 		j.RequireVPPToneMap = spec.GPUToneMap
 		j.GPUEncUnits = spec.GPUEncodeUnits()
-		j.SoftwareToneMap4K = spec.ToneMap != "" && !spec.GPUToneMap && max(spec.SourceHeight, spec.Height) > 1088
+		j.GPUDecodeUnits = 0
+		j.ToneMap4K = spec.ToneMap != "" && max(spec.SourceHeight, spec.Height) > 1088
 	} else {
 		j.EncodeEntrypoint = ""
 		j.BitrateCapped = false
 		j.RequireVPPScale = false
 		j.RequireVPPToneMap = false
 		j.GPUEncUnits = 0
-		j.SoftwareToneMap4K = false
+		j.GPUDecodeUnits = spec.GPUDecodeUnits()
+		j.ToneMap4K = false
 	}
 	if j.Decode == "" {
 		j.Decode = spec.GPUDecode
@@ -930,6 +1090,7 @@ type ledger struct {
 	copies map[string]int
 	audio  map[string]int
 	gpuEnc map[string]int
+	gpuDec map[string]int
 	busy   map[string]int
 	// memory and scratch are what each worker has free of its budgets.
 	memory, scratch map[string]int64
@@ -949,7 +1110,8 @@ type ledger struct {
 type workerRoom struct {
 	used            float64
 	busy, copies    int
-	audio, gpuEnc   int
+	audio           int
+	gpuEnc, gpuDec  int
 	memory, scratch int64
 }
 
@@ -1008,7 +1170,7 @@ func hasPair(nodes []capNode, canHost, canPartner func(capNode) bool) bool {
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, audio: map[string]int{}, gpuEnc: map[string]int{}, busy: map[string]int{},
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, used: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, audio: map[string]int{}, gpuEnc: map[string]int{}, gpuDec: map[string]int{}, busy: map[string]int{},
 		memory: map[string]int64{}, scratch: map[string]int64{}, keepRunning: keep}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
@@ -1115,7 +1277,18 @@ func (l *ledger) freeFor(worker string, job capJob) float64 {
 }
 
 func (l *ledger) take(worker string, job capJob) {
-	l.used[worker] += l.realNeed(worker, job)
+	n := l.byID[worker]
+	hwDecode := canHWDecodeIn(n, l.roomOf(worker), job)
+	need := l.realNeed(worker, job)
+	if !hwDecode && n.canDecode(job.Decode) && job.GPUEncUnits == 0 {
+		// VDBOX is saturated by GPU encode: charge this CPU-encoded job its
+		// full CPU-decode cost and add 0 to l.gpuDec.
+		need = job.Cost
+		if job.Share {
+			need *= shareFraction
+		}
+	}
+	l.used[worker] += need
 	l.free[worker] = l.cores[worker] - l.used[worker]
 	l.memory[worker] -= job.Memory
 	l.scratch[worker] -= job.Scratch
@@ -1127,6 +1300,9 @@ func (l *ledger) take(worker string, job capJob) {
 		l.audio[worker]++
 	}
 	l.gpuEnc[worker] += job.GPUEncUnits
+	if job.GPUEncUnits == 0 && hwDecode {
+		l.gpuDec[worker] += job.GPUDecodeUnits
+	}
 }
 
 func (l *ledger) roomOf(worker string) workerRoom {
@@ -1136,9 +1312,38 @@ func (l *ledger) roomOf(worker string) workerRoom {
 		copies:  l.copies[worker],
 		audio:   l.audio[worker],
 		gpuEnc:  l.gpuEnc[worker],
+		gpuDec:  l.gpuDec[worker],
 		memory:  l.memory[worker],
 		scratch: l.scratch[worker],
 	}
+}
+
+// gpuRoomFor reports whether worker has VDBOX headroom for job, accounting for
+// both GPU-encoded jobs and VAAPI decode-only CPU jobs co-scheduled with them.
+// For CPU-encoded jobs, VDBOX saturation never refuses admission; instead,
+// canHWDecodeIn reports false so the job is priced and run on CPU decode.
+func (l *ledger) gpuRoomFor(worker string, job capJob) bool {
+	return gpuRoomFits(l.byID[worker], l.roomOf(worker), job)
+}
+
+func gpuRoomFits(n capNode, r workerRoom, job capJob) bool {
+	if job.GPUEncUnits == 0 {
+		return true
+	}
+	return r.gpuEnc+r.gpuDec+job.GPUEncUnits <= n.gpuEncodeBudget()
+}
+
+// canHWDecodeIn reports whether job can use VAAPI hardware decode on worker n
+// given current room r (true when n advertises the profile and either no GPU
+// encode shares the device or VDBOX has headroom for job's decode units).
+func canHWDecodeIn(n capNode, r workerRoom, job capJob) bool {
+	if !n.canDecode(job.Decode) {
+		return false
+	}
+	if job.GPUEncUnits > 0 || job.GPUDecodeUnits == 0 || r.gpuEnc == 0 {
+		return true
+	}
+	return r.gpuEnc+r.gpuDec+job.GPUDecodeUnits <= n.gpuEncodeBudget()
 }
 
 func (l *ledger) fits(worker string, job capJob) bool {
@@ -1181,17 +1386,37 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 	empty := r.used <= coresSlack
 	loaded := r.busy > r.copies+r.audio
 	useWaiver := waiver && l.waiverAppliesFor(r.used, job)
+	hwDecode := canHWDecodeIn(n, r, job)
 	need := l.realNeed(worker, job)
+	if !hwDecode && n.canDecode(job.Decode) && job.GPUEncUnits == 0 {
+		// VDBOX is saturated by GPU encode: price this CPU-encoded job on CPU decode.
+		need = job.Cost
+		if job.Share {
+			need *= shareFraction
+		}
+	}
 	if useWaiver {
 		need = l.emptyNeed(worker, job)
+	} else if l.rehearseRestart && !job.Helper && !job.Prepare && hwDecode && job.RestartGPUCost > 0 {
+		// Enforce start=0 vs restart GPU-decode symmetry so Play never admits
+		// a job that becomes unclaimable on the same worker after a seek.
+		cost := max(job.costFor(n), job.RestartGPUCost)
+		if job.Share {
+			cost *= shareFraction
+		}
+		need = max(need, cost)
 	}
 	prepareOK := !job.Prepare || (r.busy == 0 && l.cores[worker] > 0)
 	// The viewer's job of a shared play asks for the helpers, so it runs where they are asked for.
 	hostOK := !job.Share || job.Helper || !n.NoHelpers
+	tooSlowJob := job
+	if !hwDecode && job.GPUEncUnits == 0 {
+		tooSlowJob.Decode = ""
+	}
 	return fitCheck{
-		tooSlow: l.cautious && n.tooSlowAt(job, l.rehearseRestart),
+		tooSlow: l.cautious && n.tooSlowAt(tooSlowJob, l.rehearseRestart),
 		gpuCaps: n.satisfiesGPU(job),
-		gpuEnc:  job.GPUEncUnits == 0 || r.gpuEnc+job.GPUEncUnits <= gpuEncodeBudget,
+		gpuEnc:  gpuRoomFits(n, r, job),
 		cores:   prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
 		copies:  !job.Copy || r.copies < copyBound,
 		audio:   !job.Audio || r.audio < audioBound,
@@ -1235,11 +1460,12 @@ func (l *ledger) emptyLimit(worker string, job capJob) float64 {
 	return max(l.emptyCapacityFor(worker, job), l.byID[worker].admits(job.Class))
 }
 
-// bestFit returns the worker with the most cores free that fits job, excluding barred.
+// bestFit returns the worker with the most cores free that fits job, excluding
+// barred and workers cooled down for a single-worker GPU spec.
 func (l *ledger) bestFit(job capJob, barred map[string]bool) string {
 	best := ""
 	for _, n := range l.nodes {
-		if !barred[n.ID] && l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
+		if !barred[n.ID] && !job.cooledDown(n.ID) && l.fits(n.ID, job) && (best == "" || l.freeFor(n.ID, job) > l.freeFor(best, job)) {
 			best = n.ID
 		}
 	}
@@ -1395,7 +1621,7 @@ func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	share, helper := sharedPair(job)
 	meets := func(n capNode, target capJob) bool {
 		f := l.checkRoom(n.ID, n.emptyRoom(), target)
-		return !f.tooSlow && f.gpuCaps && f.cores && (!needMemory || f.memory) && (!needScratch || f.scratch)
+		return !f.tooSlow && f.gpuCaps && f.gpuEnc && f.cores && (!needMemory || f.memory) && (!needScratch || f.scratch)
 	}
 	return hasPair(l.nodes, func(n capNode) bool { return meets(n, share) }, func(n capNode) bool { return meets(n, helper) })
 }
@@ -1438,13 +1664,14 @@ func (l *ledger) heldWithoutUnconfirmedRehearsal(job capJob) bool {
 // and scratch. Both reason and text are empty where the job fits on one worker.
 func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 	for _, n := range l.nodes {
-		if l.fits(n.ID, job) {
+		if !job.cooledDown(n.ID) && l.fits(n.ID, job) {
 			return "", "", false
 		}
 	}
 	mostCores, mostFree, atBound, atAudioBound, atGPUBound := 0.0, 0.0, true, true, true
 	var mostMemory, mostScratch, mostMemoryWithCores, mostScratchWithCores, freeMemory, freeScratch int64
-	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory, anyNodeWithGPUCaps bool
+	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory, anyNodeWithGPUCaps, anyNodeWithGPUBudget bool
+	anyNonCooledGPU := false
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
@@ -1458,12 +1685,14 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		if !empty.gpuCaps {
 			continue
 		}
+		if empty.gpuEnc {
+			anyNodeWithGPUBudget = true
+		}
 		capacity := l.emptyCapacityFor(n.ID, job)
 		mostCores = max(mostCores, capacity)
 		mostFree = max(mostFree, min(l.freeFor(n.ID, job), l.headroom(n.ID, job))) // A hold leaves less than the figure.
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		atAudioBound = atAudioBound && l.audio[n.ID] >= audioBound
-		atGPUBound = atGPUBound && (job.GPUEncUnits > 0 && l.gpuEnc[n.ID]+job.GPUEncUnits > gpuEncodeBudget)
 		label := fmt.Sprintf("%g", capacity)
 		if empty.tooSlow {
 			speed, _ := n.rehearsalAt(job, l.rehearseRestart)
@@ -1475,7 +1704,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		caps = append(caps, label)
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
 
-		if !empty.tooSlow && empty.cores {
+		if !empty.tooSlow && empty.gpuEnc && empty.cores {
 			anyNodeWithCores = true
 			mostMemoryWithCores = max(mostMemoryWithCores, n.Memory)
 			if empty.memory {
@@ -1483,15 +1712,22 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 				mostScratchWithCores = max(mostScratchWithCores, n.Scratch)
 				if empty.scratch {
 					anyNodeCouldHold = true
+					if !job.cooledDown(n.ID) {
+						anyNonCooledGPU = true
+					}
 				}
 			}
 		}
 		// Only workers that could hold the job empty count toward temporary
 		// busy-memory/scratch checks so a mixed cluster's small-RAM worker
 		// cannot misclassify a busy large worker or a permanent shortage.
-		if !empty.memory || !empty.scratch {
+		if !empty.memory || !empty.scratch || !empty.gpuEnc {
 			continue
 		}
+		if job.cooledDown(n.ID) {
+			continue
+		}
+		atGPUBound = atGPUBound && !gpuRoomFits(n, l.roomOf(n.ID), job)
 		now := l.checkRoom(n.ID, l.roomOf(n.ID), job)
 		cores := !now.tooSlow && now.cores && now.copies && now.audio && now.gpuEnc
 		coresFit = coresFit || cores
@@ -1507,6 +1743,10 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 		if !anyNodeWithGPUCaps && (job.HWEncode != "" || job.RequireVPPScale || job.RequireVPPToneMap) {
 			return playback.NoWorkerHoldsIt, fmt.Sprintf("no worker advertises the verified GPU capabilities for this job (encode=%s bitrate_capped=%t scale_vaapi=%t tonemap_vaapi=%t; output version %d)",
 				job.HWEncode, job.BitrateCapped, job.RequireVPPScale, job.RequireVPPToneMap, playback.OutputVersion), false
+		}
+		if job.GPUEncUnits > 0 && !anyNodeWithGPUBudget {
+			return playback.NoWorkerHoldsIt, fmt.Sprintf("GPU session budget is too small: the job needs %d units and no worker's budget holds it (output version %d)",
+				job.GPUEncUnits, playback.OutputVersion), false
 		}
 		if l.heldWithoutUnconfirmedRehearsal(job) {
 			if job.shareable() {
@@ -1543,6 +1783,9 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 				job.Cost, mostCores, playback.OutputVersion), false
 		}
 	}
+	if job.HWEncode != "" && len(job.SlowWorkers) > 0 && anyNodeWithGPUBudget && !anyNonCooledGPU {
+		return playback.NoWorkerHoldsIt, fmt.Sprintf("the GPU worker that held this film's last playback could not keep up, so it is cooled down briefly while another worker or CPU can take it (output version %d)", playback.OutputVersion), false
+	}
 	switch {
 	case coresFit && !memoryFit:
 		return playback.NoWorkerWithFreeMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most free on a worker with the cores is %d MiB (output version %d)",
@@ -1555,7 +1798,7 @@ func (l *ledger) why(job capJob) (reason, text string, unconfirmed bool) {
 	case job.Audio && atAudioBound:
 		return playback.NoWorkerWithFreeCores, fmt.Sprintf("every worker holds %d audio jobs, the most its network pacing allows (output version %d)", audioBound, playback.OutputVersion), false
 	case job.GPUEncUnits > 0 && atGPUBound:
-		return playback.NoWorkerWithFreeCores, fmt.Sprintf("every qualified GPU worker is at its hardware encode session budget (%d units; output version %d)", gpuEncodeBudget, playback.OutputVersion), false
+		return playback.NoWorkerWithFreeCores, fmt.Sprintf("every qualified GPU worker is at its hardware encode session budget (output version %d)", playback.OutputVersion), false
 	}
 	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion), false
 }
@@ -1643,6 +1886,9 @@ func (l *ledger) admit(job capJob) Admission {
 		return a
 	}
 	a.Reason, a.Text, a.UnconfirmedRehearsal = l.why(job)
+	if a.Reason == playback.NoWorkerHoldsIt && job.HWEncode != "" && len(job.SlowWorkers) > 0 && strings.Contains(a.Text, "cooled down briefly") {
+		a.SlowPair = true
+	}
 	return a
 }
 
@@ -1781,6 +2027,9 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 			}
 			r.used, r.busy = max(0, r.used-l.realNeed(n.ID, helper)), r.busy-1
 			r.gpuEnc = max(0, r.gpuEnc-helper.GPUEncUnits)
+			if helper.GPUEncUnits == 0 && n.canDecode(helper.Decode) {
+				r.gpuDec = max(0, r.gpuDec-helper.GPUDecodeUnits)
+			}
 			r.memory, r.scratch, stop = r.memory+helper.Memory, r.scratch+helper.Scratch, append(stop, helper.ID)
 		}
 		return stop, l.checkRoom(n.ID, r, target).ok()
