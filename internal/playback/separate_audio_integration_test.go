@@ -20,6 +20,7 @@ import (
 	"time"
 
 	playbacks "jellyscale/internal/playback"
+	"jellyscale/internal/spec"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -691,8 +692,8 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, error, ended_at, kind)
-			VALUES ($1, (SELECT plan->'streams'->$2->'spec' FROM playbacks WHERE id = $3::uuid), $3, 0, 0, 19, 'failed', 'forced alternate failure', now(), 'audio')`,
-			a1Hash, a1Name, got.ID); err != nil {
+			VALUES ($1, (SELECT plan->'streams'->$2->'spec' FROM playbacks WHERE id = $3::uuid), $3, 0, 0, $4, 'failed', 'forced alternate failure', now(), 'audio')`,
+			a1Hash, a1Name, got.ID, spec.OutputVersion); err != nil {
 			t.Fatal(err)
 		}
 		// Requesting a1 fails with 404 not-offered, NOT 410 playback-ended.
@@ -854,8 +855,8 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 		for i := range 8 {
 			specJSON := fmt.Sprintf(`{"Item":"fill","Source":"f%d","ETag":"e","AudioIndex":1,"AudioBitrate":128000,"AudioCopy":"aac","AudioOnly":true}`, i)
 			if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
-				VALUES ($1, $2::jsonb, $3, 0, 0, 19, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
-				fmt.Sprintf("fillhash-%d", i), specJSON, fmt.Sprintf("ps-fill-%d", i), workerID); err != nil {
+				VALUES ($1, $2::jsonb, $3, 0, 0, $5, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
+				fmt.Sprintf("fillhash-%d", i), specJSON, fmt.Sprintf("ps-fill-%d", i), workerID, spec.OutputVersion); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1029,8 +1030,8 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		for i := range 7 {
 			specJSON := fmt.Sprintf(`{"Item":"fill","Source":"b%d","ETag":"e","AudioIndex":1,"AudioBitrate":128000,"AudioCopy":"eac3","AudioOnly":true}`, i)
 			if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
-				VALUES ($1, $2::jsonb, $3, 0, 0, 19, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
-				fmt.Sprintf("boundfill-%d", i), specJSON, fmt.Sprintf("ps-boundfill-%d", i), workerID); err != nil {
+				VALUES ($1, $2::jsonb, $3, 0, 0, $5, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
+				fmt.Sprintf("boundfill-%d", i), specJSON, fmt.Sprintf("ps-boundfill-%d", i), workerID, spec.OutputVersion); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1164,8 +1165,8 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		for i := range 7 {
 			specJSON := fmt.Sprintf(`{"Item":"fill","Source":"l%d","ETag":"e","AudioIndex":1,"AudioBitrate":128000,"AudioCopy":"eac3","AudioOnly":true}`, i)
 			if _, err := conn.Exec(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
-				VALUES ($1, $2::jsonb, $3, 0, 0, 19, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
-				fmt.Sprintf("leftoverfill-%d", i), specJSON, fmt.Sprintf("ps-leftoverfill-%d", i), workerID); err != nil {
+				VALUES ($1, $2::jsonb, $3, 0, 0, $5, 'running', $4, now() + interval '1 hour', 0.02, 104857600, 1440000, 'audio')`,
+				fmt.Sprintf("leftoverfill-%d", i), specJSON, fmt.Sprintf("ps-leftoverfill-%d", i), workerID, spec.OutputVersion); err != nil {
 				t.Fatal(err)
 			}
 		}
