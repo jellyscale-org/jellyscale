@@ -770,6 +770,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 		return subtitleJob{}, false, err
 	}
 	turns, shared := w.turnLocations()
+	limited := slices.DeleteFunc(slices.Clone(turns), func(name string) bool { return w.ReadLimits[name] <= 0 })
 	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
 	var viewerBusy, playing bool
 	if err := w.Pool.QueryRow(ctx, `SELECT
@@ -817,10 +818,11 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 							WHERE m.location = j.location AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp()
 						)
 						OR (j.priority > $5 AND j.location = ANY($4::text[]))
+						OR (j.location = ANY($6::text[]) AND `+collection.CopyReadSQL("j.location")+`)
 					)
 				)
 			ORDER BY j.priority, j.created_at, j.key
-			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode)
+			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited)
 		if err != nil {
 			return err
 		}
@@ -838,7 +840,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 				if taken[cand.Location] {
 					continue
 				}
-				free, err := collection.TakeReadTurn(ctx, tx, cand.Location)
+				free, err := collection.TakeReadTurn(ctx, tx, cand.Location, slices.Contains(limited, cand.Location))
 				if err != nil {
 					return err
 				}

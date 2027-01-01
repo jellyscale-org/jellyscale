@@ -45,7 +45,7 @@ func TestLimitedStorageHasOneReaderAndStillListsNewFilms(t *testing.T) {
 	}
 	// And the scan now has the turn.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		free, err := TakeReadTurn(ctx, tx, "films")
+		free, err := TakeReadTurn(ctx, tx, "films", true)
 		if err == nil && free {
 			t.Error("the location's turn was free while a scan read it")
 		}
@@ -249,5 +249,35 @@ func TestACountAPlayAskedForGoesBeforeSpeculativePasses(t *testing.T) {
 	run(t, pool, `UPDATE peak_scans SET attempts = 1, retry_at = now() + interval '1 hour'`)
 	if asked() {
 		t.Fatal("a count waiting for its retry holds passes back, and nothing would read")
+	}
+}
+
+// A copy made ahead of time reads the whole film too, so it holds the turn.
+func TestACopyBeingMadeHoldsALimitedLocationsTurn(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	reader, copies := listedFilm(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader.Locations[0].ReadLimit = 1
+	takeEverythingDue(t, reader)
+	var reading string
+	if err := pool.QueryRow(ctx, "SELECT reading_id::text FROM media_sources WHERE id = $1::uuid", copies[0]).Scan(&reading); err != nil {
+		t.Fatal(err)
+	}
+	scanAsked(t, pool, reading)
+	// A job names its film in the spec without dashes.
+	run(t, pool, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, helper, prepare, output_version)
+		VALUES ('h', jsonb_build_object('Source', replace($1::text, '-', '')), 'prepare', 0, 0, 'running', 'other', now() + interval '1 hour', true, true, 1)`, copies[0])
+
+	if job, err := reader.claimScan(ctx); err != nil || job != nil {
+		t.Fatalf("a scan was claimed (%+v, %v) while a copy was made from that storage: together they exceed the limit", job, err)
+	}
+	run(t, pool, `UPDATE transcode_jobs SET state = 'queued', worker = NULL, lease_expires_at = NULL`)
+	if job, err := reader.claimScan(ctx); err != nil || job != nil {
+		t.Fatalf("a scan was claimed (%+v, %v) beside a copy waiting to start, which was given the turn", job, err)
+	}
+	// Its worker stopped before claiming it, and no worker takes it this late.
+	run(t, pool, `UPDATE transcode_jobs SET created_at = now() - interval '1 minute'`)
+	if job, err := reader.claimScan(ctx); err != nil || job == nil {
+		t.Fatalf("claim once the queued copy expired = %v, %v", job, err)
 	}
 }

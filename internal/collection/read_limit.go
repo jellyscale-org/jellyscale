@@ -18,6 +18,10 @@ const sharedReadLimit = 20_000_000
 // first ones after an idle time share the storage with it until it does.
 const YieldEvery = time.Second
 
+// QueueTimeout is a transcode job's default wait in the queue: no worker claims
+// an older one. It is here so a copy nobody will take gives up its turn.
+const QueueTimeout = 6 * time.Second
+
 var errViewerPlays = errors.New("a viewer is playing from the server")
 
 // ReadLimitFor is the ReadLimit the backgroundReadLimit setting gives the
@@ -70,11 +74,22 @@ func (reader *Reader) yieldToViewers(ctx context.Context, stop context.CancelCau
 	}
 }
 
+// CopyReadSQL is SQL true while a copy made ahead of time reads a film of the
+// location the expression names. A queued one counts while a worker can still
+// claim it: it was given the turn.
+func CopyReadSQL(location string) string {
+	return `EXISTS (SELECT 1 FROM transcode_jobs t JOIN media_sources m ON m.id = NULLIF(t.spec->>'Source', '')::uuid
+		WHERE t.prepare AND ((t.state = 'queued' AND t.created_at > now() - make_interval(secs => ` + strconv.Itoa(int(QueueTimeout/time.Second)) + `))
+			OR (t.state = 'running' AND t.lease_expires_at > now()))
+			AND m.location = ` + location + `)`
+}
+
 // TakeReadTurn takes, until tx ends, the one turn a location on shared or
 // limited storage has for a background read of a whole film, which is what
 // keeps the reads of all workers together at its limit. It is false while such
-// a read runs there or another claim is being made.
-func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string) (bool, error) {
+// a read runs there or another claim is being made. Copies are reads like any
+// other where a limit is set (limited), and beside the turns where none is.
+func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string, limited bool) (bool, error) {
 	var locked bool
 	// The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
 	err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('proactive-subtitle:nas:' || $1, 0))`, location).Scan(&locked)
@@ -89,7 +104,8 @@ func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string) (bool, error)
 			WHERE state = 'running' AND lease_expires_at > now() AND location = $1
 				AND (kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images'))
 		OR EXISTS (SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
-			WHERE m.location = $1 AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp())`, location).Scan(&busy)
+			WHERE m.location = $1 AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp())
+		OR ($2 AND `+CopyReadSQL("$1")+`)`, location, limited).Scan(&busy)
 	return !busy, err
 }
 
@@ -118,7 +134,7 @@ func (reader *Reader) scannableNow(ctx context.Context, tx pgx.Tx) (names, unask
 			continue
 		}
 		if shared || loc.ReadLimit > 0 {
-			free, err := TakeReadTurn(ctx, tx, loc.Name)
+			free, err := TakeReadTurn(ctx, tx, loc.Name, loc.ReadLimit > 0)
 			if err != nil {
 				return nil, nil, err
 			}

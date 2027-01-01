@@ -1114,6 +1114,9 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	jobCtx, cancelJob := context.WithCancelCause(ctx)
 	defer cancelJob(nil)
 	w.setJobCancel(job.ID, cancelJob)
+	if job.Prepare {
+		go w.yieldCopy(jobCtx, cancelJob, job.Spec.Source)
+	}
 	ctx, job.lease = w.keepJobLease(jobCtx, job, preempted)
 	ctx = withTurn(ctx, job.lease)
 	defer job.lease.stop()
@@ -1169,7 +1172,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
 			result = "interrupted"
-			if job.Prepare && errors.Is(err, errDraining) {
+			if job.Prepare && (errors.Is(err, errDraining) || errors.Is(err, errViewerPlaysCopy)) {
 				preparedOutcomes.WithLabelValues("preempted").Inc()
 			}
 			log.Info("transcode interrupted", "reason", reason)
@@ -1397,6 +1400,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
+	films = w.filmsFor(job, source.StoreURI, films)
 	read := &readWatch{}
 	job.progress.watch(read)
 	// However the job ends: ffmpeg may take a refused read for the film's end.
@@ -2085,13 +2089,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				if next != progressed {
 					progressed, progressAt = next, time.Now()
-				} else if since := time.Since(progressAt); since > orDefault(w.Stall, 30*time.Second) {
+				} else if since := time.Since(progressAt); since > w.stallAfter(job, source.StoreURI, source.Size, layout.Count()) {
 					// A stall is the film's only on evidence of the film; otherwise
 					// it is the machine's and counts against nothing. The film's is
 					// not retried; the machine's is once, as any fault of the
 					// worker's, and not again at the place it stood still before.
 					now := time.Now()
-					stallLimit := orDefault(w.Stall, 30*time.Second)
+					stallLimit := w.stallAfter(job, source.StoreURI, source.Size, layout.Count())
 					counted, inputWaiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
 					if job.Spec.Level > 0 && !job.Prepare {
 						// Only a re-encode made for a device is counted against a
