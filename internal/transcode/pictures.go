@@ -16,6 +16,8 @@ const titlePicturesSQL = `SELECT f.location, f.key, f.version
 	FROM (
 		SELECT id AS item_id, picture_location AS location, picture_key AS key, picture_version AS version FROM items
 		UNION ALL SELECT id, wide_location, wide_key, wide_version FROM items
+		UNION ALL SELECT id, next_pictures#>>'{poster,location}', next_pictures#>>'{poster,key}', next_pictures#>>'{poster,version}' FROM items
+		UNION ALL SELECT id, next_pictures#>>'{wide,location}', next_pictures#>>'{wide,key}', next_pictures#>>'{wide,version}' FROM items
 		UNION ALL SELECT item_id, location, key, sha256 FROM title_provider_pictures
 			WHERE fetched_at > now() - interval '151 days'
 		UNION ALL SELECT item_id, still_location, still_key, still_sha256 FROM title_enrichment

@@ -860,17 +860,20 @@ func (scanner *Scanner) statExistingPictures(ctx context.Context, location, fold
 		keys = append(keys, f.Key)
 	}
 	rows, err := scanner.Pool.Query(ctx, `WITH owners AS (
-			SELECT i.id, i.kind, i.parent_id, i.picture_location, i.picture_key, i.wide_location, i.wide_key
+			SELECT i.id, i.kind, i.parent_id
 			FROM media_sources m
 			JOIN items i ON i.id = m.item_id
 			WHERE m.location = $1 AND m.store_key = ANY($2::text[])
 		)
-		SELECT COALESCE(o.picture_location, ''), COALESCE(o.picture_key, ''), COALESCE(o.wide_location, ''), COALESCE(o.wide_key, '') FROM owners o
-		UNION ALL
-		SELECT COALESCE(sh.picture_location, ''), COALESCE(sh.picture_key, ''), COALESCE(sh.wide_location, ''), COALESCE(sh.wide_key, '')
-		FROM owners o
-		JOIN items se ON se.id = o.parent_id AND o.kind = 'episode'
-		JOIN items sh ON sh.id = se.parent_id AND sh.kind = 'show'`, location, keys)
+		SELECT poster_location, poster_key, wide_location, wide_key FROM (
+			SELECT `+chosenPictureColumns+`
+			FROM (SELECT id FROM owners
+				UNION ALL
+				SELECT sh.id
+				FROM owners o
+				JOIN items se ON se.id = o.parent_id AND o.kind = 'episode'
+				JOIN items sh ON sh.id = se.parent_id AND sh.kind = 'show') AS titles
+			JOIN items i ON i.id = titles.id) AS chosen`, location, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -1772,9 +1775,7 @@ func loadTargetedCatalogue(ctx context.Context, tx pgx.Tx, known *catalogue, loc
 	const selectTitleCols = `SELECT i.id::text, i.created, i.kind, COALESCE(i.parent_id::text, ''), i.name, COALESCE(i.year, 0), i.name_key, i.label,
 			COALESCE(i.tmdb_id, ''), COALESCE(i.imdb_id, ''), COALESCE(i.season, -1), COALESCE(i.episode, -1), COALESCE(i.episode_last, -1),
 			COALESCE(i.linked_to::text, ''), COALESCE(i.merged_into::text, ''), i.hidden_since IS NOT NULL, i.hidden_since,
-			COALESCE(i.picture_location, ''), COALESCE(i.picture_key, ''), COALESCE(i.picture_version, ''),
-			COALESCE(i.wide_location, ''), COALESCE(i.wide_key, ''), COALESCE(i.wide_version, ''), COALESCE(i.wide_width, 0), COALESCE(i.wide_height, 0),
-			COALESCE(i.wide_lettering, false),
+			` + chosenPictureColumns + `,
 			COALESCE(e.chosen_by_hand, false), e.local_name IS NOT NULL, COALESCE(e.local_name, i.name), COALESCE(e.local_year, 0),
 			COALESCE(e.manual_name, i.name), COALESCE(e.manual_year, 0), COALESCE(e.facts->>'title', '')
 		FROM items i

@@ -48,6 +48,8 @@ func TestTheAssetSweepKeepsOnlyTheCopiesOfPicturesTitlesHave(t *testing.T) {
 			live := title(0)
 			kept := copies(beside(live, "v2"))
 			replaced := copies(collection.PictureFile{Location: "films", Key: "A/poster.jpg", Version: "v1"})
+			e.exec(`UPDATE items SET next_pictures = '{"poster":{"location":"films","key":"A/new.jpg","version":"n1"}}' WHERE id = $1`, live)
+			kept = append(kept, copies(collection.PictureFile{Location: "films", Key: "A/new.jpg", Version: "n1"})...)
 
 			wide := title(0)
 			e.exec(`UPDATE items SET wide_location = 'films', wide_key = 'B/fanart.jpg', wide_version = 'v1',

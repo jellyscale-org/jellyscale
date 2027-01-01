@@ -47,9 +47,7 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 	rows, err := pool.Query(ctx, `SELECT i.id::text, i.created, i.kind, COALESCE(i.parent_id::text, ''), i.name, COALESCE(i.year, 0), i.name_key, i.label,
 			COALESCE(i.tmdb_id, ''), COALESCE(i.imdb_id, ''), COALESCE(i.season, -1), COALESCE(i.episode, -1), COALESCE(i.episode_last, -1),
 			COALESCE(i.linked_to::text, ''), COALESCE(i.merged_into::text, ''), i.hidden_since IS NOT NULL, i.hidden_since,
-			COALESCE(i.picture_location, ''), COALESCE(i.picture_key, ''), COALESCE(i.picture_version, ''),
-			COALESCE(i.wide_location, ''), COALESCE(i.wide_key, ''), COALESCE(i.wide_version, ''), COALESCE(i.wide_width, 0), COALESCE(i.wide_height, 0),
-			COALESCE(i.wide_lettering, false),
+			`+chosenPictureColumns+`,
 			COALESCE(e.chosen_by_hand, false), e.local_name IS NOT NULL, COALESCE(e.local_name, i.name), COALESCE(e.local_year, 0),
 			COALESCE(e.manual_name, i.name), COALESCE(e.manual_year, 0), COALESCE(e.facts->>'title', '')
 		FROM items i
