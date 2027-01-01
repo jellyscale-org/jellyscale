@@ -1061,6 +1061,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 	becameReady := false
 	outcome := prepareWait
 	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		// The turn's lock before 'helpers', which viewers' jobs wait for too: nothing
+		// that holds the turn's takes 'helpers'.
+		if w.ReadLimits[location] > 0 {
+			if err := collection.SettleReadTurn(ctx, tx, location, turnWait); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
 			return err
 		}
@@ -1134,9 +1141,6 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 		if w.ReadLimits[location] > 0 {
 			// The job holds the turn from here, queued, until it stops. That can be
 			// hours, so films waiting for their start times go first.
-			if err := collection.SettleReadTurn(ctx, tx, location); err != nil {
-				return err
-			}
 			filling, err := collection.StartTimesFilling(ctx, tx)
 			if err != nil {
 				return err
@@ -1188,6 +1192,9 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 		outcome = prepareQueued
 		return nil
 	})
+	if errors.Is(err, collection.ErrReadTurnHeld) {
+		return prepareBusy, nil
+	}
 	if err != nil {
 		return outcome, err
 	}

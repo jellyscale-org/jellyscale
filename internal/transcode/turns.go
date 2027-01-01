@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -12,6 +13,9 @@ import (
 // subtitle passes read it in turn, one rendition or one film each. Whose turn it
 // is comes from the rows both leave behind, so it holds across workers and
 // restarts. Playback, scans and every sooner pass stay ahead of both.
+
+// turnWait is how long queueing a copy waits for a claim of the turn being made.
+const turnWait = time.Second
 
 // wholeFilmPassSQL is true of a subtitle job that reads its film from end to end.
 const wholeFilmPassSQL = `(kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images')`

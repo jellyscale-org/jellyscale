@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/store"
 )
@@ -108,11 +109,27 @@ func CopyReadSQL(location string) string {
 // The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
 const turnKeySQL = `hashtextextended('proactive-subtitle:nas:' || $1, 0)`
 
+// ErrReadTurnHeld is SettleReadTurn's answer when the turn stayed locked. Its
+// transaction can only be rolled back.
+var ErrReadTurnHeld = errors.New("the location's read turn stayed locked")
+
 // SettleReadTurn waits out any claim of the location's turn being made now and
 // keeps others from claiming it until tx ends, so that TakeReadTurn's answer is
-// about the reads running there and not about a claim that takes none.
-func SettleReadTurn(ctx context.Context, tx pgx.Tx, location string) error {
+// about the reads running there and not about a claim that takes none. It waits
+// at most wait: the start-times fill keeps the turn locked while it reads a film.
+func SettleReadTurn(ctx context.Context, tx pgx.Tx, location string, wait time.Duration) error {
+	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", strconv.FormatInt(wait.Milliseconds(), 10)); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock("+turnKeySQL+")", location)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
+		return ErrReadTurnHeld
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT")
 	return err
 }
 

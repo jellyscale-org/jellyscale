@@ -226,7 +226,8 @@ func (r *rig) waitForLockWaiters(t *testing.T, n int) {
 	})
 }
 
-// Two claiming workers and the sweep's own pass all reach the queue at once.
+// Two claiming workers reach the queue while the sweep's own pass is partway
+// through queueing.
 func TestPreparerPassesAtOnceQueueOneCopy(t *testing.T) {
 	r, first, location := turnRig(t)
 	// A second idle worker: with one, there is nobody for a second copy whatever the turn says.
@@ -245,26 +246,23 @@ func TestPreparerPassesAtOnceQueueOneCopy(t *testing.T) {
 		_, err := tx.Exec(context.Background(), "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0))")
 		return err
 	})
-	claimed := make(chan string, 2)
-	for _, w := range []*Worker{first, second} {
-		go func() {
-			job, _, err := w.claimProactiveSubtitle(context.Background(), "")
-			if err != nil {
-				t.Error(err)
-			}
-			claimed <- job.Key
-		}()
-	}
+	// Bounds a hang only.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	swept := make(chan error, 1)
-	go func() { swept <- sweeper.prepare(context.Background()) }()
-	r.waitForLockWaiters(t, 3)
-	release()
-
-	for range 2 {
-		if key := <-claimed; key != "" {
-			t.Errorf("claimed %s beside the copy", key)
+	go func() { swept <- sweeper.prepare(ctx) }()
+	r.waitForLockWaiters(t, 1)
+	// The sweep holds the turn until 'helpers' is let go, so each claimer gives up.
+	for _, w := range []*Worker{first, second} {
+		job, _, err := w.claimProactiveSubtitle(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.Key != "" {
+			t.Errorf("claimed %s beside the copy", job.Key)
 		}
 	}
+	release()
 	if err := <-swept; err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +276,7 @@ func TestPreparerPassesAtOnceQueueOneCopy(t *testing.T) {
 func TestAClaimBeingMadeCostsACopyNoTurn(t *testing.T) {
 	r, w, location := turnRig(t)
 	release := r.heldElsewhere(t, func(tx pgx.Tx) error {
-		return collection.SettleReadTurn(context.Background(), tx, location)
+		return collection.SettleReadTurn(context.Background(), tx, location, time.Minute)
 	})
 	swept := make(chan error, 1)
 	go func() { swept <- w.prepare(context.Background()) }()
@@ -289,5 +287,34 @@ func TestAClaimBeingMadeCostsACopyNoTurn(t *testing.T) {
 	}
 	if jobs := r.prepareJobs(t); len(jobs) != 1 {
 		t.Fatalf("copies queued: %v, want one", jobs)
+	}
+}
+
+// The start-times fill keeps the turn locked while it reads a film. Queueing a
+// copy gives up, and never waits while holding what viewers' jobs need.
+func TestACopyNeverHoldsViewersUpForTheTurn(t *testing.T) {
+	r, w, location := turnRig(t)
+	// Bounds a hang only: the pass gives up by itself.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r.heldElsewhere(t, func(tx pgx.Tx) error {
+		return collection.SettleReadTurn(context.Background(), tx, location, time.Minute)
+	})
+	swept := make(chan error, 1)
+	go func() { swept <- w.prepare(ctx) }()
+	r.waitForLockWaiters(t, 1)
+	// Every viewer's job takes 'helpers'.
+	var free bool
+	if err := r.pool.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('helpers', 0))").Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	if !free {
+		t.Error("'helpers' is held while a copy waits for the turn")
+	}
+	if err := <-swept; err != nil {
+		t.Fatal("queueing a copy did not give up:", err)
+	}
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("queued %v with the turn held", jobs)
 	}
 }
