@@ -1366,6 +1366,16 @@ func (l *ledger) checkRoom(worker string, r workerRoom, job capJob) fitCheck {
 	return l.checkRoomWith(worker, r, job, true)
 }
 
+// besidePicture reports whether picture is a viewer's picture job and one of its viewers hears sound. The two are
+// then halves of one playback, and neither holds cores against the other. Claim and preemption ask this. Admission
+// sees the same pair as one Play's batch, before the sound has a row; in both, a helper is never such a picture.
+func besidePicture(picture, sound capJob) bool {
+	hears := func(who string) bool {
+		return who != "" && (who == picture.Owner || slices.Contains(picture.Watchers, who))
+	}
+	return !picture.Audio && !picture.Helper && sound.Audio && (hears(sound.Owner) || slices.ContainsFunc(sound.Watchers, hears))
+}
+
 // sameViewerAudio reports whether running is an independent audio job watched
 // only by the same viewer or replaced playback as queued, so a replacement
 // waiver at claim ignores it just as admission's viewerJobs filter does.
@@ -2003,6 +2013,13 @@ func judgeReplacementAt(nodes []capNode, jobs []capJob, job capJob, basis *Admit
 // depends on (Kept), nor a helper of the job's own spec unless the job is stuck
 // waiting in the queue. Called under the helpers lock.
 func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJob, job capJob, stuck bool) (bool, error) {
+	// A picture never waits for its own sound: where job is one, its sounds keep their memory and hold no cores.
+	jobs = slices.Clone(jobs)
+	for i := range jobs {
+		if besidePicture(job, jobs[i]) {
+			jobs[i].Cost = 0
+		}
+	}
 	l := newLedger(nodes, jobs, func(capJob) bool { return true })
 	l.placeQueued(jobs, func(j capJob) bool { return !j.Helper && (job.ID == 0 || j.ID != job.ID) })
 	// A job stuck in the queue was admitted already, and is not held to a doubt again (judge).
@@ -2010,7 +2027,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	l.rehearseRestart = !stuck && !job.Helper
 	// A sound beside its playback's picture is taken by that picture's worker: no helper gives way for its cores. One
 	// that has waited unclaimed (stuck) is held to them again, so that a helper can still rescue it.
-	job.BesidePicture = !stuck && job.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return pictureOf(j, job) })
+	job.BesidePicture = !stuck && job.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return besidePicture(j, job) })
 	if !stuck && l.admit(job).Reason == "" {
 		return false, nil
 	}

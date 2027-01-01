@@ -281,3 +281,99 @@ func TestAPressedWorkerTakesOnlyTheSoundOfItsOwnPicture(t *testing.T) {
 	claimsNext(t, w, sound)
 	claimsNext(t, w, 0)
 }
+
+// place is a first media request for a job that is gone: a restart.
+func (r *rig) place(t *testing.T, spec playback.Spec, playSession string) int64 {
+	t.Helper()
+	id, _, _, err := r.jobs(t).place(context.Background(), spec, spec.Hash(), 0, playSession, 0, 0, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (r *rig) cancel(t *testing.T, id int64) {
+	t.Helper()
+	r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", id)
+}
+
+func TestAHelperGivesWayForAPictureWhoseSoundRuns(t *testing.T) {
+	first, other := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-other", "09", "src9")
+	for _, how := range []string{"restarted", "left waiting in the queue"} {
+		t.Run(how, func(t *testing.T) {
+			r := newRig(t, nil)
+			w := r.claimer(t, "w1", first.picture.Cost())
+			picture, sound := r.admitted(t, first)
+			r.ask(t, sound)
+			claimsNext(t, w, sound)
+			helper := r.addPricedJob(t, other.picture, "w1", "helper", true, 0, 4)
+			r.ask(t, picture)
+			claimsNext(t, w, 0) // The helper holds the room.
+			if how == "restarted" {
+				r.cancel(t, picture)
+				picture = r.place(t, first.picture, first.id)
+			} else if err := r.jobs(t).makeRoom(context.Background(), picture); err != nil {
+				t.Fatal(err)
+			}
+			if state := r.jobState(t, helper); state == "running" {
+				t.Fatalf("the helper still runs beside the waiting picture")
+			}
+			claimsNext(t, w, picture)
+		})
+	}
+}
+
+// Two people start the same film: one picture and one sound, each heard by both.
+func TestASharedSoundIsNoBurdenToItsSharedPicture(t *testing.T) {
+	first, joiner := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-joiner", "03", "src1")
+	for _, how := range []string{"sound asked first", "picture restarted by the joiner"} {
+		t.Run(how, func(t *testing.T) {
+			r := newRig(t, nil)
+			w := r.claimer(t, "w1", first.picture.Cost())
+			picture, sound := r.admitted(t, first)
+			if p, s := r.admitted(t, joiner); p != picture || s != sound {
+				t.Fatalf("the joiner got jobs %d and %d, want %d and %d", p, s, picture, sound)
+			}
+			r.ask(t, sound)
+			claimsNext(t, w, sound)
+			r.ask(t, picture)
+			if how != "sound asked first" {
+				r.cancel(t, picture)
+				picture = r.place(t, first.picture, joiner.id)
+			}
+			claimsNext(t, w, picture)
+		})
+	}
+}
+
+// Only a helper makes the picture: no worker would take the sound as beside it, so it is held to the cores.
+func TestAPictureOnlyAHelperMakesCarriesNoSound(t *testing.T) {
+	first, other := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-other", "09", "src9")
+	r := newRig(t, nil)
+	r.claimer(t, "w1", first.picture.Cost())
+	r.addPricedJob(t, other.picture, "w1", "ps-other", false, 0, 4)
+	r.addPricedJob(t, first.picture, "w1", "helper", true, 0, 4)
+	if got := r.admit(t, first, first.picture, first.sound); got[1].Reason != playback.NoWorkerWithFreeCores {
+		t.Fatalf("sound beside a helper on a full worker = %+v, want %s", got[1], playback.NoWorkerWithFreeCores)
+	}
+}
+
+// Play let the sound in on a worker that has no cores for it, so where the picture's worker cannot hold it, that one takes it.
+func TestASoundItsPicturesWorkerCannotHoldIsTakenElsewhere(t *testing.T) {
+	first, other := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-other", "09", "src9")
+	memory, _, err := first.picture.Price()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, nil)
+	w1 := r.claimer(t, "w1", first.picture.Cost())
+	r.exec(t, "UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w1'", memory)
+	w2 := r.claimer(t, "w2", first.picture.Cost())
+	r.addPricedJob(t, other.picture, "w2", "ps-other", false, 0, 4)
+	picture, sound := r.admitted(t, first)
+	r.ask(t, picture)
+	claimsNext(t, w1, picture)
+	r.ask(t, sound)
+	claimsNext(t, w1, 0)
+	claimsNext(t, w2, sound)
+}

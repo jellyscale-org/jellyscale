@@ -722,8 +722,23 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return waiveOwnAudio(mine, w.ID, jobs, queued, !queued.Audio && !queued.Helper && !queued.Prepare)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
-	beside := func(queued capJob) bool {
-		return queued.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return j.Worker == w.ID && pictureOf(j, queued) })
+	ownPicture := func(queued capJob) bool {
+		return slices.ContainsFunc(jobs, func(j capJob) bool { return j.Worker == w.ID && besidePicture(j, queued) })
+	}
+	// Play let a sound in without free cores on any worker, so where its picture's worker cannot hold it (memory,
+	// scratch, an audio place), another takes it whatever cores it has free.
+	var all *ledger
+	stranded := func(queued capJob) bool {
+		queued.BesidePicture = true
+		return slices.ContainsFunc(jobs, func(j capJob) bool {
+			if j.Worker == "" || !besidePicture(j, queued) {
+				return false
+			}
+			if all == nil {
+				all = newLedger(nodes, jobs, func(capJob) bool { return true })
+			}
+			return !all.fits(j.Worker, queued)
+		})
 	}
 	selfCaps := selfNode.GPUCapabilities()
 	encModes := eligibleEncodeModes(selfCaps)
@@ -736,7 +751,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if q.Worker != "" {
 			continue
 		}
-		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) || held && !beside(q) {
+		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) || held && !ownPicture(q) {
 			ineligible = append(ineligible, q.ID)
 		}
 	}
@@ -770,10 +785,11 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			continue
 		}
 		// The worker that runs a playback's picture takes its sound whatever cores it has free, as admission did.
-		queued.BesidePicture = beside(queued)
-		if held && !queued.BesidePicture {
+		own := ownPicture(queued)
+		if held && !own {
 			continue
 		}
+		queued.BesidePicture = own || stranded(queued)
 		take, claimedShared := w.claimDecision(mineFor(queued), nodes, jobs, queued)
 		if !take {
 			continue
@@ -883,7 +899,7 @@ func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, inc
 	ownAudioCount := 0
 	var ownAudioCores float64
 	for _, j := range jobs {
-		if j.Worker == workerID && sameViewerAudio(j, queued) {
+		if j.Worker == workerID && (sameViewerAudio(j, queued) || besidePicture(queued, j)) {
 			ownAudioCount++
 			ownAudioCores += l.realNeed(workerID, j)
 		}
@@ -912,19 +928,13 @@ func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, inc
 	return &adjusted
 }
 
-// pictureOf reports whether j makes the picture for the playback that asked for sound, which hears sound beside it: a
-// viewer's job, its own or one it watches.
-func pictureOf(j, sound capJob) bool {
-	return !j.Audio && !j.Helper && sound.Owner != "" && (j.Owner == sound.Owner || slices.Contains(j.Watchers, sound.Owner))
-}
-
 // reservedProtects reports whether queued must respect the queued reservation j.
 // Helpers yield to every reservation; viewer jobs yield to earlier reservations,
 // and in the cautious pass also to newer reservations that any worker doubts so
 // an older small job cannot claim the healthy worker out from under them.
 func reservedProtects(nodes []capNode, queued, j capJob, withDoubted bool) bool {
 	// A playback's picture and sound were admitted together and hold no room against each other.
-	ownOtherHalf := !queued.Helper && j.Audio != queued.Audio && j.Owner == queued.Owner
+	ownOtherHalf := besidePicture(queued, j) || besidePicture(j, queued)
 	return j.Worker == "" && j.Reserved && !ownOtherHalf && (queued.Helper || j.ID < queued.ID || (withDoubted && doubtedOnAny(nodes, j)))
 }
 
