@@ -92,6 +92,9 @@ func (reader *Reader) makeWay(ctx context.Context, stop context.CancelCauseFunc,
 	}
 }
 
+// readsInTurn says whether background reads of whole films take turns there.
+func (loc Location) readsInTurn() bool { return loc.StorageClass() == StorageNAS || loc.ReadLimit > 0 }
+
 // CopyReadSQL is SQL true while a copy made ahead of time reads a film of the
 // location the expression names. A queued one counts while a worker can still
 // claim it: it was given the turn.

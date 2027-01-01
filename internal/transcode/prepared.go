@@ -1107,13 +1107,18 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			}
 		}
 		if w.ReadLimits[location] > 0 {
-			// The job holds the turn from here, queued, until it stops.
+			// The job holds the turn from here, queued, until it stops. That can be
+			// hours, so films waiting for their start times go first.
+			filling, err := collection.StartTimesFilling(ctx, tx)
+			if err != nil {
+				return err
+			}
 			asked, err := collection.ScanAsked(ctx, tx, location)
 			if err != nil {
 				return err
 			}
 			free := false
-			if !asked {
+			if !asked && !filling {
 				if free, err = collection.TakeReadTurn(ctx, tx, location, true); err != nil {
 					return err
 				}

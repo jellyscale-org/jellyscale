@@ -106,6 +106,83 @@ func TestSpeculativePassesLetAnAskedCountGoFirst(t *testing.T) {
 	}
 }
 
+func TestBackfillPassesWaitForStartTimes(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+	limit(w, "films", 20_000_000)
+	// A worker still filling start times holds this.
+	fill, held, err := db.TryLock(ctx, r.pool, collection.StartTimesLock)
+	if err != nil || !held {
+		t.Fatalf("lock = %v, %v", held, err)
+	}
+	t.Cleanup(fill.Release)
+	queue := func(key, location string, priority int16) {
+		t.Helper()
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: key, Index: 2, Priority: priority, Location: location}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func() string {
+		t.Helper()
+		job, ok, err := w.claimProactiveSubtitle(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return ""
+		}
+		r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE key = $1`, job.Key)
+		return job.Key
+	}
+	queue("subtitles/a/e/text", "films", SubtitlePriorityBackfill)
+	if key := claim(); key != "" {
+		t.Fatalf("claimed %s, a backfill pass, while films wait for start times", key)
+	}
+	queue("subtitles/b/e/text", "films", SubtitlePriorityProactive)
+	if key := claim(); key != "subtitles/b/e/text" {
+		t.Fatalf("claimed %q, want the new film's pass, which the fill makes way for", key)
+	}
+	queue("subtitles/c/e/text", "unshared", SubtitlePriorityBackfill)
+	if key := claim(); key != "subtitles/c/e/text" {
+		t.Fatalf("claimed %q, want the pass on storage where reads take no turns", key)
+	}
+	fill.Release()
+	if key := claim(); key != "subtitles/a/e/text" {
+		t.Fatalf("claimed %q once the fill was done, want the backfill pass", key)
+	}
+}
+
+// A copy holds a limited location's turn for hours, so films waiting for start times would wait behind a library of
+// copies. Where copies take no turn they go on.
+func TestNoCopyTakesTheTurnWhileStartTimesAreFilled(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	location := r.location(t)
+	preparer := r.preparer(location)
+	fill, held, err := db.TryLock(ctx, r.pool, collection.StartTimesLock)
+	if err != nil || !held {
+		t.Fatalf("lock = %v, %v", held, err)
+	}
+	t.Cleanup(fill.Release)
+	queued := func(while string, want int) {
+		t.Helper()
+		r.pass(t, preparer)
+		if jobs := r.prepareJobs(t); len(jobs) != want {
+			t.Fatalf("copies queued %s: %v, want %d", while, jobs, want)
+		}
+	}
+	queued("from storage where copies take no turn", 1)
+	r.exec(t, `DELETE FROM transcode_jobs WHERE prepare; DELETE FROM prepared_renditions`)
+
+	preparer.ReadLimits = map[string]int64{location: 20_000_000}
+	queued("from limited storage while films wait for start times", 0)
+	fill.Release()
+	queued("once the fill is done", 1)
+}
+
 // readSizes notes how much of the film each read of the disk asked for.
 type readSizes struct {
 	store.Store
