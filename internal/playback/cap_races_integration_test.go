@@ -4,12 +4,10 @@ package playback_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"sync"
 	"testing"
-	"time"
 
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/testenv"
@@ -45,23 +43,6 @@ func playTo(t *testing.T, base, credential string, request map[string]any) playb
 		t.Fatal(err)
 	}
 	return started
-}
-
-// openTransactionStart is when the one transaction open on the test database
-// began. A report held before its playback row has an open transaction and no
-// row lock yet, so a test can set the report time the transaction will judge.
-func openTransactionStart(t *testing.T, database string) time.Time {
-	t.Helper()
-	conn := servertest.Connect(t, database)
-	defer conn.Close(context.Background())
-	var since time.Time
-	err := conn.QueryRow(context.Background(), `SELECT xact_start FROM pg_stat_activity
-		WHERE datname = $1 AND state = 'idle in transaction' ORDER BY xact_start DESC LIMIT 1`, database).
-		Scan(&since)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return since
 }
 
 // A held report must not let a Play evict the playback it is refreshing: the
@@ -136,10 +117,10 @@ func TestAReportInFlightDoesNotMakeAPlayEvictTheWatchedPlayback(t *testing.T) {
 }
 
 // A report that crosses the silence limit while a Play counts live playbacks
-// must not be revived after the Play decides there is room. The report's
-// transaction starts first, with the playback's report just inside the limit;
-// the delayed ninth Play starts after it would be silent, and the report is
-// held until then. The lock makes the Play wait for the report's answer.
+// must not be revived after the Play decides there is room. The report reads
+// its clock, then the playback falls silent, and only then does the ninth Play
+// count: it must wait for the report's answer. Holding statements orders the
+// two, so the answer does not depend on how fast either one runs.
 func TestAReportCrossingSilenceDoesNotOverrunTheDeviceCap(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Race Tide (2004).mkv": clip(t, ".mkv", "red", 180)})
 	play := map[string]any{"titleId": deploy.filmID("Race Tide"), "device": phone()}
@@ -152,29 +133,16 @@ func TestAReportCrossingSilenceDoesNotOverrunTheDeviceCap(t *testing.T) {
 	reportProxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
 	reportReplica := deploy.apiReplica(reportProxy)
 	playProxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
-	playProxy.Delay(200 * time.Millisecond)
 	playReplica := deploy.apiReplica(playProxy)
-	margin := 20 * time.Millisecond
 
-	held := make(chan struct{})
-	var once sync.Once
-	release := reportProxy.HoldStatements(
-		func(sent []byte) bool { return bytes.Contains(sent, []byte("device_id = $2::uuid FOR UPDATE")) },
-		func() { once.Do(func() { close(held) }) })
-	t.Cleanup(release)
-
-	reported := make(chan answer, 1)
-	go func() { reported <- reportTo(t, reportReplica, deploy.credential, victim.ID, 0) }()
-	<-held
-	since := openTransactionStart(t, deploy.db.Name)
-	deploy.sql(`UPDATE playbacks SET reported_at = $2::timestamptz
-			- $3::bigint * interval '1 millisecond' + $4::bigint * interval '1 millisecond'
-		WHERE id = $1::uuid`, victim.ID, since, playbacks.Silence.Milliseconds(), margin.Milliseconds())
-
-	lockSent := make(chan struct{})
-	var onceLock sync.Once
-	playProxy.OnStatement(func(sent []byte) bool { return bytes.Contains(sent, []byte("pg_advisory_xact_lock")) },
-		func() { onceLock.Do(func() { close(lockSent) }) }, nil)
+	// Park the ninth Play before it locks the device or reads its clock. Either
+	// statement parks it, so a Play that takes no lock is parked too.
+	atCount, count := make(chan struct{}), make(chan struct{})
+	letCount := sync.OnceFunc(func() { close(count) })
+	t.Cleanup(letCount)
+	playProxy.OnStatement(func(sent []byte) bool {
+		return bytes.Contains(sent, []byte("playbacks of device ")) || bytes.Contains(sent, []byte("SELECT clock_timestamp()"))
+	}, func() { close(atCount); <-count }, nil)
 	insertHeld := make(chan struct{})
 	var onceInsert sync.Once
 	releaseInsert := playProxy.HoldStatements(
@@ -184,23 +152,38 @@ func TestAReportCrossingSilenceDoesNotOverrunTheDeviceCap(t *testing.T) {
 
 	played := make(chan playback, 1)
 	go func() { played <- playTo(t, playReplica, deploy.credential, play) }()
-	servertest.WaitUntil(t, "the ninth Play to reach the report's lock or its own insert", func() bool {
+	servertest.WaitUntil(t, "the ninth Play to reach its count", func() bool {
 		select {
-		case <-lockSent:
+		case <-atCount:
+			return true
 		default:
 			return false
 		}
+	})
+
+	held := make(chan struct{})
+	var once sync.Once
+	release := reportProxy.HoldStatements(
+		func(sent []byte) bool { return bytes.Contains(sent, []byte("device_id = $2::uuid FOR UPDATE")) },
+		func() { once.Do(func() { close(held) }) })
+	t.Cleanup(release)
+	reported := make(chan answer, 1)
+	go func() { reported <- reportTo(t, reportReplica, deploy.credential, victim.ID, 0) }()
+	<-held
+
+	// The report has read its clock and not yet the row. The limit runs out now:
+	// the playback is live to the report and silent to any count from here on.
+	deploy.sql(`UPDATE playbacks SET reported_at = clock_timestamp() - $2::bigint * interval '1 millisecond'
+		WHERE id = $1::uuid`, victim.ID, playbacks.Silence.Milliseconds())
+	letCount()
+	servertest.WaitUntil(t, "the ninth Play to wait for the report, or to pass it", func() bool {
 		select {
 		case <-insertHeld:
 			return true
 		default:
 		}
-		// The report's granted device lock means the Play is waiting for it. A
-		// Play that got the lock itself goes on to its held insert instead.
-		return deploy.count(`SELECT count(*) FROM pg_locks l
-			JOIN pg_stat_activity a ON a.pid = l.pid
-			WHERE a.datname = $1 AND l.locktype = 'advisory' AND l.granted AND a.xact_start <= $2`,
-			deploy.db.Name, since) > 0
+		return deploy.count(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = $1 AND wait_event = 'advisory' AND query LIKE '%playbacks of device%'`, deploy.db.Name) > 0
 	})
 	release()
 	releaseInsert()
