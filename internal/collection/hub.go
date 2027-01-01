@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"sync"
@@ -27,11 +28,15 @@ func Notify(ctx context.Context, pool *pgxpool.Pool, payload string) {
 	if pool == nil {
 		return
 	}
-	pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { //nolint:errcheck
+	notify(ctx, pool, collectionChannel, payload) //nolint:errcheck
+}
+
+func notify(ctx context.Context, pool *pgxpool.Pool, channel, payload string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "SELECT pg_notify($1, $2)", collectionChannel, payload)
+		_, err := tx.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
 		return err
 	})
 }
@@ -41,6 +46,9 @@ func Notify(ctx context.Context, pool *pgxpool.Pool, payload string) {
 type Hub struct {
 	Pool *pgxpool.Pool
 	Log  *slog.Logger
+	// Channel is another channel to listen on, and Heard is given what arrives.
+	Channel string
+	Heard   func(payload string)
 
 	mu   sync.Mutex
 	subs map[string]map[chan struct{}]struct{}
@@ -113,7 +121,8 @@ func (h *Hub) listen(ctx context.Context) error {
 		return err
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, "LISTEN "+collectionChannel); err != nil {
+	channel := cmp.Or(h.Channel, collectionChannel)
+	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize()); err != nil {
 		return err
 	}
 	for {
@@ -122,5 +131,8 @@ func (h *Hub) listen(ctx context.Context) error {
 			return err
 		}
 		h.fire(notification.Payload)
+		if h.Heard != nil {
+			h.Heard(notification.Payload)
+		}
 	}
 }

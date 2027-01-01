@@ -319,6 +319,30 @@ func (location *Posix) Stat(ctx context.Context, key string) (object Object, err
 	}, nil)
 }
 
+// Holds says whether the location's folder has anything in it but system folders.
+func (location *Posix) Holds(ctx context.Context) (holds bool, err error) {
+	defer func() { countRequest(location.Name, "list", err) }()
+	return readRoot(ctx, location, func(root *os.Root) (bool, error) {
+		folder, err := root.Open(".")
+		if err != nil {
+			return false, err
+		}
+		defer folder.Close()
+		for {
+			names, err := folder.Readdirnames(16)
+			if slices.ContainsFunc(names, func(name string) bool { return !InSystemFolder(name) }) {
+				return true, nil
+			}
+			if err == io.EOF {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+		}
+	}, nil)
+}
+
 type openFile struct {
 	file   *os.File
 	object Object

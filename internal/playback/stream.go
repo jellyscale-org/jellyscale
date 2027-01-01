@@ -583,6 +583,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		})
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
+		defer service.lookAfterFailure(ctx, link)
 		why, storeHash := service.whyFailed(ctx, link, stream)
 		if storeHash != "" {
 			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckStore, storeSlow)

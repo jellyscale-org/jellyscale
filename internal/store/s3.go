@@ -112,6 +112,20 @@ func (remote *S3) Check(ctx context.Context) string {
 	return err.Error() // The caller gave up.
 }
 
+// Holds says whether the location has any object.
+func (remote *S3) Holds(ctx context.Context) (holds bool, err error) {
+	defer func() { countRequest(remote.name, "list", err) }()
+	prefix := remote.objectKey("")
+	err = remote.request(ctx, func(ctx context.Context) error {
+		page, err := remote.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket: &remote.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1), EncodingType: types.EncodingTypeUrl,
+		})
+		holds = err == nil && len(page.Contents) > 0
+		return err
+	})
+	return holds, err
+}
+
 // listOne asks for one key under prefix: unlike a HEAD, its answer names a
 // bucket that does not exist.
 func (remote *S3) listOne(ctx context.Context, prefix string) error {

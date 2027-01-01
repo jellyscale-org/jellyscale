@@ -9,7 +9,7 @@ One binary whose role is chosen at start, run as separate deployments. Roles ver
 | Role | Job | Holds | Scales on |
 |---|---|---|---|
 | `api` | Answers clients: sign-in, finding, starting and steering a playback, operator match corrections | Connections; optionally the made location (never films) for immediate match artwork | Requests |
-| `stream` | Sends bytes: films, playlists, segments, subtitles, pictures | Connections; what it needs to keep serving stored bytes while Postgres is briefly away | Bandwidth |
+| `stream` | Sends bytes: films, playlists, segments, subtitles, pictures. Looks at a film's file when `api` asks, through Postgres, before playing it | Connections; what it needs to keep serving stored bytes while Postgres is briefly away | Bandwidth |
 | `worker` | Runs media tools: conversion, extraction, pictures, reading files | Scratch space only | Cores, and the work queued |
 
 Postgres and the stores (local disk or S3-compatible) are the only things the roles share.

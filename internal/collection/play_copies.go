@@ -69,7 +69,7 @@ const peakSQL = `COALESCE((SELECT peak_bps FROM readings r WHERE r.id = checked_
 // Copies are the title's checked copies of versions that were read, present
 // ones before those held, then the earliest added first. Checking names the
 // versions with a copy that is being checked; "" stands for a copy that has no
-// version yet.
+// version yet. A copy recorded as gone is neither.
 func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []Copy, checking []string, err error) {
 	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size, COALESCE(track_list_id::text, ''),
 			COALESCE(container, ''), COALESCE(start_ms, 0),
@@ -118,6 +118,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	}
 	rows, err = pool.Query(ctx, `SELECT DISTINCT COALESCE(m.reading_id::text, '') FROM media_sources m
 		WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held')
+			AND NOT (m.missing AND m.checked_token IS NULL)
 			AND NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id)`, titleID)
 	if err != nil {
 		return nil, nil, err
@@ -275,20 +276,24 @@ func DroppedKeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID str
 	return keyframes, *videoEnd, nil
 }
 
-// CopyGone and CopyChanged are what became of a copy a playback plays.
+// These are what became of a copy a playback plays. CopyMissing is recorded as
+// having no file and not yet settled by a scan: a playback that fails on it is
+// answered as on a copy that is there, so that it moves.
 const (
 	CopyHere    = "here"
 	CopyGone    = "gone"
 	CopyChanged = "changed"
+	CopyMissing = "missing"
 )
 
 // CopyState says whether the copy is still there at the version of its file
-// given: here, gone, or changed since.
+// given: here, gone, changed since, or recorded as missing.
 func CopyState(ctx context.Context, pool *pgxpool.Pool, copyID, token string) (string, error) {
 	var state, seen string
 	var checked *string
-	err := pool.QueryRow(ctx, `SELECT state, object_etag, checked_token FROM media_sources WHERE id = $1::uuid`, copyID).
-		Scan(&state, &seen, &checked)
+	var missing bool
+	err := pool.QueryRow(ctx, `SELECT state, object_etag, checked_token, missing FROM media_sources WHERE id = $1::uuid`, copyID).
+		Scan(&state, &seen, &checked, &missing)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return CopyGone, nil
@@ -296,7 +301,11 @@ func CopyState(ctx context.Context, pool *pgxpool.Pool, copyID, token string) (s
 		return "", err
 	case state != "present":
 		return CopyGone, nil
-	case seen != token || checked == nil || *checked != token:
+	case seen != token:
+		return CopyChanged, nil
+	case missing && checked == nil:
+		return CopyMissing, nil
+	case checked == nil || *checked != token:
 		return CopyChanged, nil
 	}
 	return CopyHere, nil

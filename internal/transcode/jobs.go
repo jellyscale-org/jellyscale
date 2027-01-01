@@ -331,6 +331,17 @@ func Register(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, id, rol
 	}
 }
 
+// StreamReplica names one stream replica that is running, or "" when none is.
+func StreamReplica(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	var id string
+	err := pool.QueryRow(ctx, `SELECT id FROM transcode_nodes WHERE roles = 'stream' AND seen_at > now() - make_interval(secs => $1)
+		ORDER BY random() LIMIT 1`, liveTiming("counted").Seconds()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // pieceKey names segment n of a spec at a generation (spec_generations). Generation 0 has the keys pieces had
 // before generations, so what was stored before them is its own.
 func pieceKey(hash string, generation, n int) string {

@@ -630,6 +630,7 @@ func (s *countingOpenStore) List(context.Context, string) ([]store.Object, []sto
 }
 func (s *countingOpenStore) Put(context.Context, string, io.Reader) error { return nil }
 func (s *countingOpenStore) Delete(context.Context, string) error         { return nil }
+func (s *countingOpenStore) Holds(context.Context) (bool, error)          { return true, nil }
 
 func newTestPictureServer(t *testing.T, files store.Store, location string, lookup pictureLookup) *Server {
 	t.Helper()
@@ -837,6 +838,7 @@ func (s *bigStatStore) List(context.Context, string) ([]store.Object, []store.Sk
 }
 func (s *bigStatStore) Put(context.Context, string, io.Reader) error { return nil }
 func (s *bigStatStore) Delete(context.Context, string) error         { return nil }
+func (s *bigStatStore) Holds(context.Context) (bool, error)          { return true, nil }
 
 // A file's name says nothing about what is in it: pictures saved beside films
 // are sometimes PNG data in a file named .jpg.

@@ -493,6 +493,7 @@ func (s *failingStore) List(context.Context, string) ([]store.Object, []store.Sk
 func (s *failingStore) Put(context.Context, string, io.Reader) error { return s.err }
 func (s *failingStore) Delete(context.Context, string) error         { return s.err }
 func (s *failingStore) Check(context.Context) string                 { return s.err.Error() }
+func (s *failingStore) Holds(context.Context) (bool, error)          { return false, s.err }
 
 // objectStoreAdapter hides *store.Posix so diskLocationNames() treats the
 // location as object storage rather than a local disk location.

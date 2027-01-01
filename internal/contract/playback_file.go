@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
 )
@@ -74,6 +75,8 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 	object, err := files.Stat(request.Context(), plan.Key)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		// Recorded, so that the next Play does not choose the file again.
+		collection.RecordIfGone(request.Context(), server.deps.DB, files, plan.Location, plan.Key, plan.Token)
 		server.endLink(writer, request.Context(), link, playback.FilmGone)
 		return
 	case errors.Is(err, context.Canceled), err != nil && request.Context().Err() != nil:

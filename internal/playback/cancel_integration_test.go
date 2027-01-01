@@ -41,6 +41,7 @@ func (s statStubStore) ReadRange(context.Context, string, int64, int64, string) 
 }
 func (s statStubStore) Put(context.Context, string, io.Reader) error { return errors.New("unused") }
 func (s statStubStore) Delete(context.Context, string) error         { return errors.New("unused") }
+func (s statStubStore) Holds(context.Context) (bool, error)          { return false, errors.New("unused") }
 
 type deadlineCtx struct {
 	context.Context
