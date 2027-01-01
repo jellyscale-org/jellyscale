@@ -242,10 +242,10 @@ func TestJoinAndEndBeforeFirstMediaRequestRespectReservedJob(t *testing.T) {
 
 	first := deploy.playedConverted(map[string]any{"titleId": joinTitle, "startMs": 0, "device": mp4Browser()})
 	// Join at the same start succeeds before the first viewer fetches media,
-	// without inserting a second job.
+	// without inserting any more jobs.
 	joined := deploy.playedConvertedAs(secondUser, map[string]any{"titleId": joinTitle, "startMs": 0, "device": mp4Browser()})
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'queued'`); n != 1 {
-		t.Fatalf("%d queued jobs after join before media request, want 1", n)
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'queued'`); n != 2 {
+		t.Fatalf("%d queued jobs after join before media request, want the first viewer's picture and sound alone", n)
 	}
 
 	// A different start on the same film cannot join and is refused machines-busy.
@@ -258,8 +258,8 @@ func TestJoinAndEndBeforeFirstMediaRequestRespectReservedJob(t *testing.T) {
 	if got := deploy.segment(joined, names[1]); got.status != http.StatusOK {
 		t.Fatalf("joiner first segment: %d %s", got.status, got.body)
 	}
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 1 {
-		t.Errorf("%d jobs owned by first playback after joiner promoted it, want 1", n)
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 2 {
+		t.Errorf("%d jobs owned by first playback after joiner promoted it, want 2, picture and sound", n)
 	}
 	if got := deploy.segment(first, names[1]); got.status != http.StatusOK {
 		t.Fatalf("first playback segment: %d %s", got.status, got.body)
@@ -389,8 +389,8 @@ func TestLiveViewerDelayedByStoreFailureKeepsReservationPastQueueTimeout(t *test
 	if got := fetch(t, deploy.base, first.in(names[1]), nil); got.status != http.StatusServiceUnavailable {
 		t.Fatalf("segment during transient store failure: %d %s, want 503 unavailable", got.status, got.body)
 	}
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'queued' AND reserved`, first.ID); n != 1 {
-		t.Fatalf("%d live reserved jobs after transient store failure, want 1", n)
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'queued' AND reserved`, first.ID); n != 2 {
+		t.Fatalf("%d live reserved jobs after transient store failure, want the picture and the sound", n)
 	}
 
 	// Another Play cannot steal the cores while the first viewer's reservation is alive.
@@ -412,8 +412,8 @@ func TestLiveViewerDelayedByStoreFailureKeepsReservationPastQueueTimeout(t *test
 	if got := deploy.segment(first, names[1]); got.status != http.StatusOK {
 		t.Fatalf("segment after store recovered: %d %s, want 200", got.status, got.body)
 	}
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 1 {
-		t.Errorf("%d jobs for first playback, want 1 (same reserved row promoted)", n)
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 2 {
+		t.Errorf("%d jobs for first playback, want 2 (the same reserved rows promoted)", n)
 	}
 	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'cancelled'`); n != 0 {
 		t.Errorf("%d cancelled jobs, want 0", n)
@@ -456,14 +456,14 @@ func TestExpiredReservationReAdmitsAndNeverQueuesUnclaimableJob(t *testing.T) {
 	// First viewer's late segment request re-admits and finds no room: it is told
 	// to ask again, each time, without a second (unclaimable) job row.
 	for range 2 {
-		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'running'`, second.ID); n != 1 {
+		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'running' AND kind <> 'audio'`, second.ID); n != 1 {
 			t.Fatalf("%d conversions of the second viewer running, want 1 holding the cores", n)
 		}
 		late := fetch(t, deploy.base, first.in(firstNames[1]), nil)
 		wantRefused(t, "late segment after expired reservation", late, http.StatusServiceUnavailable, "unavailable", "retry")
 		wantRetryAfter(t, "late segment after expired reservation", late)
-		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 1 {
-			t.Errorf("%d jobs for expired first playback, want only the 1 cancelled reservation", n)
+		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1`, first.ID); n != 2 {
+			t.Errorf("%d jobs for expired first playback, want only the 2 cancelled reservations, picture and sound", n)
 		}
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, first.ID); n != 1 {
@@ -511,8 +511,8 @@ func TestDeviceEvictionCancelsEvictedPlaybacksReservedJob(t *testing.T) {
 		}
 	}
 
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'cancelled'`, first.ID); n != 1 {
-		t.Fatalf("%d cancelled reserved jobs for evicted playback %s, want 1", n, first.ID)
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state = 'cancelled'`, first.ID); n != 2 {
+		t.Fatalf("%d cancelled reserved jobs for evicted playback %s, want 2, picture and sound", n, first.ID)
 	}
 	admitted := deploy.playedConvertedAs(secondUser, map[string]any{"titleId": secondTitle, "device": mp4Browser()})
 	names := deploy.segmentNames(admitted)

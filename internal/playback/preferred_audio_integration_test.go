@@ -93,15 +93,15 @@ func wantHeard(t *testing.T, what string, got heard, delivery, track string) {
 	if got.How.Picture.Sent != "as-it-is" {
 		t.Errorf("%s: picture sent %q, want as-it-is", what, got.How.Picture.Sent)
 	}
-	in := slices.IndexFunc(got.Audio, func(each struct {
+	// The chosen track is sent, in the picture's stream or in one of its own.
+	if track != "" && !slices.ContainsFunc(got.Audio, func(each struct {
 		TrackID   string `json:"trackId"`
 		Delivery  string `json:"delivery"`
 		FileOrder *int   `json:"fileOrder"`
 	}) bool {
-		return each.Delivery == "in-stream"
-	})
-	if track != "" && (in < 0 || got.Audio[in].TrackID != track) {
-		t.Errorf("%s: audio %+v, want %s in the stream", what, got.Audio, track)
+		return each.TrackID == track && (each.Delivery == "in-stream" || each.Delivery == "separate-stream")
+	}) {
+		t.Errorf("%s: audio %+v, want %s sent", what, got.Audio, track)
 	}
 }
 

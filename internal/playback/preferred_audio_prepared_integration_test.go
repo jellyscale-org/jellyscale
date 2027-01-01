@@ -27,7 +27,7 @@ func TestThePreferredLanguageKeepsAReadyPreparedPicture(t *testing.T) {
 		device Device
 		paired bool // the rendition is video-only
 	}{
-		"a rendition with its own sound": {combinedAACDevice(), false},
+		"a rendition with its own sound": {sepAACDevice(), false},
 		"a video-only rendition":         {sepAACDevice(), true},
 	} {
 		t.Run(name, func(t *testing.T) {

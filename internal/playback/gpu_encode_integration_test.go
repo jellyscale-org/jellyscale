@@ -38,10 +38,10 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks
 		WHERE title_id = $1::uuid
-		  AND plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec'->>'Encoder' = 'h264_vaapi'
-		  AND plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec'->>'EncodeRC' = 'vbr'
-		  AND COALESCE((plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec'->>'GPUVPPScale')::boolean, false)
-		  AND COALESCE((plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec'->>'GPUToneMap')::boolean, false)`, titleID); n != 1 {
+		  AND COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Encoder' = 'h264_vaapi'
+		  AND COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'EncodeRC' = 'vbr'
+		  AND COALESCE((COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'GPUVPPScale')::boolean, false)
+		  AND COALESCE((COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'GPUToneMap')::boolean, false)`, titleID); n != 1 {
 		t.Fatalf("expected 1 playback with full VBR GPU h264_vaapi spec, got %d", n)
 	}
 
@@ -54,7 +54,7 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 		t.Fatalf("capped Play on CQP-only worker returned %d: %s", capped.status, capped.body)
 	}
 	if n := deploy.count(`SELECT count(*) FROM (
-		SELECT COALESCE(plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec'->>'Encoder', '') AS enc
+		SELECT COALESCE(COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Encoder', '') AS enc
 		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
 	) latest WHERE enc = ''`, titleID); n != 1 {
 		t.Fatalf("expected capped Play on CQP-only worker to use CPU libx264 (empty Encoder)")
@@ -74,7 +74,7 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 		t.Fatalf("Play after missing mastering display failure returned %d: %s", fbPlay.status, fbPlay.body)
 	}
 	if n := deploy.count(`SELECT count(*) FROM (
-		SELECT COALESCE(plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec'->>'Encoder', '') AS enc
+		SELECT COALESCE(COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Encoder', '') AS enc
 		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
 	) latest WHERE enc = ''`, titleID); n != 1 {
 		t.Fatalf("expected Play after missing mastering display failure to fall back to CPU libx264")
@@ -92,7 +92,7 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 		t.Fatalf("QVBR uncapped Play returned %d: %s", qvbrPlay.status, qvbrPlay.body)
 	}
 	if n := deploy.count(`SELECT count(*) FROM (
-		SELECT plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec' AS s
+		SELECT COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec' AS s
 		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
 	) latest WHERE s->>'Encoder' = 'h264_vaapi' AND s->>'EncodeRC' = 'qvbr'`, titleID); n != 1 {
 		t.Fatalf("expected uncapped Play on QVBR-capable worker to select EncodeRC=qvbr")
@@ -102,7 +102,7 @@ func TestPlaySelectsGPUEncodeAndFallsBackCleanly(t *testing.T) {
 		t.Fatalf("QVBR capped Play returned %d: %s", qvbrCapped.status, qvbrCapped.body)
 	}
 	if n := deploy.count(`SELECT count(*) FROM (
-		SELECT plan->'streams'->COALESCE(NULLIF(plan->>'activeStream', ''), 'v')->'spec' AS s
+		SELECT COALESCE(plan->'streams'->NULLIF(plan->>'activeStream', ''), plan->'streams'->'v', plan->'streams'->'p')->'spec' AS s
 		FROM playbacks WHERE title_id = $1::uuid ORDER BY started_at DESC LIMIT 1
 	) latest WHERE s->>'Encoder' = 'h264_vaapi' AND s->>'EncodeRC' = 'qvbr'`, titleID); n != 1 {
 		t.Fatalf("expected capped Play on QVBR-capable worker to select EncodeRC=qvbr")

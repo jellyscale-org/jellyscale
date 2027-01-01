@@ -88,7 +88,7 @@ func assertLiveGPUVideo(t *testing.T, label string, st PlanStream) {
 // On a single qualified VAAPI GPU worker with location prepare=1080p and no
 // ready prepared renditions:
 //   - Two viewers watching the same 4K HDR film at the same position share one
-//     live GPU video job (and one audio job when separate-audio).
+//     live GPU video job (and one audio job).
 //   - Two viewers watching different 4K HDR films run two independent live GPU
 //     video jobs with distinct spec hashes on that worker.
 //   - A third independent 4K HDR stream exceeding the worker's 2-session (4-unit)
@@ -106,7 +106,6 @@ func TestGPUConcurrencySharedIndependentAndOverBudget(t *testing.T) {
 		device   func() Device
 		separate bool
 	}{
-		{"combined", combinedAACDevice, false},
 		{"separate-audio", sepAACDevice, true},
 	}
 

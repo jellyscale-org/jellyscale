@@ -68,7 +68,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 		t.Fatalf("expected stale ready rows in generation 0 before pre-sweep Play, got %d", n)
 	}
 
-	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	// With made mounted on api, the very first Play must clear the stale ready video row
 	// and plan Prepared=false before any segment request hits stream.
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 1 AND ready_at IS NULL AND evicted_at IS NULL`); n != 1 {
@@ -85,7 +85,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 		t.Fatalf("pre-sweep playback is still in PQ: %q", got)
 	}
 	// A follow-up Play must also not offer it as prepared.
-	followUp := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
+	followUp := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND `+preparedStreamSQL, followUp.ID); n != 0 {
 		t.Fatalf("follow-up Play still offered the lost rendition as prepared")
 	}
@@ -118,7 +118,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 	})
 
 	// Play and stream every segment after sweep reconciled the stale row.
-	afterSweep := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
+	afterSweep := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	wholeAfter := deploy.whole(afterSweep)
 	deploy.end(deploy.credential, afterSweep.ID)
 	if got := probed(t, wholeAfter, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
@@ -147,7 +147,7 @@ func TestLostPreparedRenditionPlaysCleanlyBeforeAndAfterSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	partialWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: time.Hour})
-	partialPlay := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
+	partialPlay := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	wholePartial := deploy.whole(partialPlay)
 	deploy.end(deploy.credential, partialPlay.ID)
 	if got := probed(t, wholePartial, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
@@ -191,7 +191,7 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 	defer conn.Close(context.Background())
 
 	var dev playbacks.Device
-	rawDev, err := json.Marshal(separate(mp4Browser()))
+	rawDev, err := json.Marshal(mp4Browser())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 	// 2. Hanging Stat on api's CheckPrepared fails open within its sub-context timeout
 	//    instead of exhausting Play's databaseWait.
 	deploy.apiService.Making.Segments = blockingStatStore{Store: store.NewPosix(deploy.madePath())}
-	hungPlay := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
+	hungPlay := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 0 AND ready_at IS NOT NULL AND evicted_at IS NULL`); n != 2 {
 		t.Fatalf("hanging Stat cleared healthy ready rows: got %d ready gen-0 rows, want 2", n)
 	}
@@ -246,7 +246,7 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 	//    to the live fallback hash (preparedFallback = true, spec.Prepared = false).
 	deploy.apiService.Making.Segments = origSeg // nil in in-process api
 	preSweepWorker := deploy.anotherWorker(workerOptions{cores: 4, maxProcs: 8, sweepEvery: time.Hour})
-	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": separate(mp4Browser())})
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	names := deploy.segmentNames(playing)
 	// For separate-audio delivery, fetch v/init.m4s and v/0.m4s directly.
 	var vInit, vSeg0, vSeg1, vSeg2 string
@@ -278,9 +278,9 @@ func TestLostPreparedRenditionWithoutAPIMadeStorePinsLiveFallbackAndKeepsSimulat
 	var isPrepared, pinnedFallback bool
 	if err := conn.QueryRow(context.Background(), `SELECT
 			r.spec_hash,
-			p.plan->'streams'->'v'->>'hash',
-			COALESCE((p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean, false),
-			COALESCE((p.plan->'streams'->'v'->>'preparedFallback')::boolean, false)
+			COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash',
+			COALESCE((COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean, false),
+			COALESCE((COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'preparedFallback')::boolean, false)
 		FROM playbacks p JOIN prepared_renditions r ON r.generation = 1 AND r.ready_at IS NULL AND r.evicted_at IS NULL
 		WHERE p.id = $1::uuid`, playing.ID).Scan(&preparedHash, &liveHash, &isPrepared, &pinnedFallback); err != nil {
 		t.Fatal(err)

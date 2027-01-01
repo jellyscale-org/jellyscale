@@ -76,6 +76,10 @@ func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 
 	older := deploy.playedConverted(request)
 	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', '1') WHERE id = $1::uuid`, older.ID)
+	// The pieces the ended playback left are of another generation, so this one must be made.
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation)
+		SELECT plan->'streams'->'v'->>'hash', 1 FROM playbacks WHERE id = $1::uuid
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, older.ID)
 	wantRefused(t, "a segment of an output no machine makes", deploy.segment(older, names[2]), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "its report", deploy.report(deploy.credential, older.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
 	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND output_version = $2 AND state IN ('running', 'done')`, older.ID, spec.OutputVersion); jobs != 0 {

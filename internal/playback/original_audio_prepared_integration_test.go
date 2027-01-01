@@ -114,15 +114,18 @@ func TestOnDemandPreparedRenditionSelectsMarkedOriginalAudio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSpec, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 2)
+	wantSpec, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
 	if !ok {
-		t.Fatal("PreparedSpecForAudio returned false")
+		t.Fatal("PreparedVideoSpec returned false")
+	}
+	if got := plannedSoundIndex(t, pool, started.ID, jpnTrackID); got != 2 {
+		t.Errorf("sound AudioIndex = %d, want the marked original's 2", got)
 	}
 	var tracked int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NULL`, wantSpec.Hash()).Scan(&tracked); err != nil {
 		t.Fatal(err)
 	}
 	if tracked != 1 {
-		t.Fatalf("expected on-demand prepared row for original track %s, got count=%d", wantSpec.Hash(), tracked)
+		t.Fatalf("expected an on-demand prepared picture row %s, got count=%d", wantSpec.Hash(), tracked)
 	}
 }

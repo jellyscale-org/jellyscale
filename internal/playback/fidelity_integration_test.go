@@ -4,6 +4,7 @@ package playback
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -465,12 +466,8 @@ func TestExplicitRenditionHonorsPreferredAudioLanguageInMuxedStream(t *testing.T
 	if started.SelectedAudioTrackID != wantAudio {
 		t.Fatalf("selected audio = %q, want jpn track %q", started.SelectedAudioTrackID, wantAudio)
 	}
-	var audioIndex int
-	if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'v'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
-		t.Fatal(err)
-	}
-	if audioIndex != jpnAudio.Index {
-		t.Errorf("muxed spec AudioIndex = %d, want jpn stream index %d", audioIndex, jpnAudio.Index)
+	if got := plannedSoundIndex(t, pool, started.ID, wantAudio); got != jpnAudio.Index {
+		t.Errorf("sound AudioIndex = %d, want jpn stream index %d", got, jpnAudio.Index)
 	}
 }
 
@@ -653,12 +650,8 @@ func TestSoftAudioHintRetriesWithoutHintWhenUnplayableOverHLS(t *testing.T) {
 		if started.SelectedAudioTrackID != "" {
 			t.Errorf("unplayable jpn hint remained selected: %q", started.SelectedAudioTrackID)
 		}
-		var audioIndex int
-		if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'v'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
-			t.Fatal(err)
-		}
-		if audioIndex != engAudio.Index {
-			t.Errorf("muxed AudioIndex = %d, want default eng index %d", audioIndex, engAudio.Index)
+		if got := plannedSoundIndex(t, pool, started.ID, ""); got != engAudio.Index {
+			t.Errorf("AudioIndex = %d, want default eng index %d", got, engAudio.Index)
 		}
 	})
 
@@ -697,12 +690,8 @@ func TestSoftAudioHintRetriesWithoutHintWhenUnplayableOverHLS(t *testing.T) {
 		if started.SelectedAudioTrackID != "" {
 			t.Errorf("explicit rendition kept unplayable jpn hint selected: %q", started.SelectedAudioTrackID)
 		}
-		var audioIndex int
-		if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'v'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
-			t.Fatal(err)
-		}
-		if audioIndex != engAudio.Index {
-			t.Errorf("explicit rendition muxed AudioIndex = %d, want default eng index %d", audioIndex, engAudio.Index)
+		if got := plannedSoundIndex(t, pool, started.ID, ""); got != engAudio.Index {
+			t.Errorf("explicit rendition AudioIndex = %d, want default eng index %d", got, engAudio.Index)
 		}
 	})
 }
@@ -880,4 +869,26 @@ func TestAutomaticPickDoesNotWaitOnJoiningCapacityForOptionalUpgrade(t *testing.
 	if other, ok := findVersionExplained(explained, hdrID); !ok || other.Refused != MachinesBusy || other.Cause != "capacity_joining" {
 		t.Errorf("joining worker: HDR explained = %+v, want refused machines-busy cause capacity_joining", other)
 	}
+}
+
+// plannedSoundIndex is the film's stream the playback's separate sound is made
+// from: the given track's, or the default one's.
+func plannedSoundIndex(t *testing.T, pool *pgxpool.Pool, playbackID, trackID string) int {
+	t.Helper()
+	var raw []byte
+	if err := pool.QueryRow(t.Context(), `SELECT plan FROM playbacks WHERE id = $1::uuid`, playbackID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plan Plan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	member, ok := findPlanAudioMember(plan, trackID, "")
+	if !ok {
+		member, ok = defaultPlanAudioMember(plan)
+	}
+	if !ok {
+		t.Fatalf("the playback has no separate sound: %s", raw)
+	}
+	return plan.Streams[member.Stream].Spec.AudioIndex
 }

@@ -54,11 +54,11 @@ func TestReservePreservesBusyAlternateGPUFallbackRefusal(t *testing.T) {
 
 	// Run one Play first to learn the exact primary (full) spec hash, then end it
 	// and mark gpu-full cooled down for that spec hash while saturating gpu-lp.
-	first, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+	first, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 	if err != nil {
 		t.Fatalf("initial Play failed: %v", err)
 	}
-	fullHash := readPlanFor(t, pool, first.ID).Streams[pictureStream].Hash
+	fullHash := activeVideoStream(readPlanFor(t, pool, first.ID)).Hash
 	if _, err := pool.Exec(ctx, `DELETE FROM transcode_jobs`); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestReservePreservesBusyAlternateGPUFallbackRefusal(t *testing.T) {
 	// Primary (full) is refused permanently (NoWorkerHoldsIt + SlowPair),
 	// alternate (lp) is busy (NoWorkerWithFreeCores), CPU is too slow (0.59x).
 	// Wait/refusal must be machines-busy (not machines-too-slow).
-	_, err = service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+	_, err = service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 	if err == nil {
 		t.Fatal("expected refusal when full is cooled down and lp is busy")
 	}

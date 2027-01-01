@@ -62,8 +62,9 @@ func TestPreparedLocationOptOutStaysLiveWhenAnotherLocationPrepares(t *testing.T
 	_ = deploy.whole(opted)
 }
 
-// Every prepared on-demand refusal keeps the truthful published reason and operator cause; busy and joining do not
-// silently fall back to the ordinary live conversion, and none writes a playback, job, or prepared row.
+// A prepared on-demand Play that neither separate streams nor one combined stream has room for keeps the truthful
+// published reason and operator cause, and writes no playback, job, or prepared row. Where only the separate streams
+// are refused as busy, the combined live stream plays and this Play does not make the kept rendition.
 func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Refusal Tide (2004).mp4": uhd(t, "teal", 9, false),
@@ -78,7 +79,7 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 	deploy.playedConverted(request)
 	var hash string
 	if err := deploy.apiService.Pool.QueryRow(context.Background(),
-		"SELECT spec_hash FROM transcode_jobs WHERE NOT prepare ORDER BY id DESC LIMIT 1").Scan(&hash); err != nil {
+		"SELECT spec_hash FROM transcode_jobs WHERE NOT prepare AND kind <> 'audio' ORDER BY id DESC LIMIT 1").Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
 	deploy.worker.Terminate()
@@ -116,6 +117,15 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 
 	largeMemory := int64(64) << 30
 	largeScratch := int64(1) << 40
+	// busyBy is one 3-core worker with that many of its cores taken.
+	busyBy := func(taken float64) {
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
+			VALUES ('w', 'worker', 3, now() + interval '1 hour', $1, $2, $3)`,
+			spec.OutputVersion, largeMemory, largeScratch)
+		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost, memory, scratch)
+			VALUES ('busy-other', '{}', 'busy-owner', 0, 0, 'running', 'w', now() + interval '1 hour', $1, $2, 0, 0)`,
+			spec.OutputVersion, taken)
+	}
 	cases := []struct {
 		name       string
 		setup      func()
@@ -126,15 +136,8 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 		wantRetry  bool
 	}{
 		{
-			name: "busy",
-			setup: func() {
-				deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
-					VALUES ('w', 'worker', 3, now() + interval '1 hour', $1, $2, $3)`,
-					spec.OutputVersion, largeMemory, largeScratch)
-				deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost, memory, scratch)
-					VALUES ('busy-other', '{}', 'busy-owner', 0, 0, 'running', 'w', now() + interval '1 hour', $1, 1.2, 0, 0)`,
-					spec.OutputVersion)
-			},
+			name:       "busy",
+			setup:      func() { busyBy(2.9) },
 			wantStatus: http.StatusServiceUnavailable, wantReason: "machines-busy", wantAction: "retry",
 			wantCause: "every worker is busy", wantRetry: true,
 		},
@@ -222,5 +225,26 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 		if hasLog("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "", "") {
 			t.Errorf("%s: Play streamed the ordinary conversion instead of keeping the refusal", c.name)
 		}
+	}
+
+	reset()
+	busyBy(1.2)
+	var started struct {
+		ID string `json:"id"`
+	}
+	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &started)
+	var reason string
+	if err := deploy.apiService.Pool.QueryRow(context.Background(),
+		"SELECT COALESCE(plan->'explain'->'delivery'->>'combinedReason', '') FROM playbacks WHERE id = $1::uuid", started.ID).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "separate-admission-refused" {
+		t.Errorf("room for one combined stream only: combined reason %q, want separate-admission-refused", reason)
+	}
+	if deploy.preparedPlan(started.ID) {
+		t.Error("room for one combined stream only: the Play promised the kept rendition")
+	}
+	if n := deploy.count("SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Errorf("room for one combined stream only: %d prepared rows written, want none", n)
 	}
 }

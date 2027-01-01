@@ -208,10 +208,16 @@ func (deploy *rig) whole(playing converted) []byte {
 	if names == nil {
 		return picture
 	}
+	return deploy.together(picture, deploy.joined(playing, names))
+}
+
+// together puts a picture's bytes and its sound's into one stream.
+func (deploy *rig) together(picture, heard []byte) []byte {
+	deploy.t.Helper()
 	dir := deploy.t.TempDir()
 	video, sound, both := filepath.Join(dir, "v.mp4"), filepath.Join(dir, "a.mp4"), filepath.Join(dir, "both.mp4")
 	writeText(deploy.t, video, string(picture))
-	writeText(deploy.t, sound, string(deploy.joined(playing, names)))
+	writeText(deploy.t, sound, string(heard))
 	// The two streams share one clock, which is kept.
 	if out, err := testenv.Command(deploy.t, "ffmpeg", "-v", "error", "-copyts", "-i", video, "-i", sound,
 		"-map", "0:v", "-map", "1:a", "-c", "copy", "-fflags", "+bitexact", both).CombinedOutput(); err != nil {

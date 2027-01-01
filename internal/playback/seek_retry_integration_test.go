@@ -5,6 +5,7 @@ package playback_test
 import (
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -143,12 +144,16 @@ func TestARequestASeekLeftBehindIsHeldPastItsHoldUntilTheJobOfTheSeekMakesASegme
 			}
 			open()
 			if c.fails {
-				wantRefused(t, "the segment seeked to, once its job has failed", <-seeked, http.StatusGone, "playback-ended", "play-again")
+				// A failed conversion is tried once more, as one combined stream.
+				wantRefused(t, "the segment seeked to, once its job has failed", <-seeked, http.StatusConflict, "stream-moved", "reload-playlist")
 				wantRefused(t, "the segment asked for before the seek, once the job of the seek has failed", <-before, http.StatusServiceUnavailable, "unavailable", "retry")
-				wantRefused(t, "the segment asked for before the seek, asked again", deploy.segment(playing, names[1]), http.StatusGone, "playback-ended", "play-again")
+				wantRefused(t, "the segment asked for before the seek, asked again", deploy.segment(playing, names[1]), http.StatusConflict, "stream-moved", "reload-playlist")
+				// The encoder still fails, so the retry ends the playback too.
+				wantRefused(t, "the segment seeked to, on the combined stream", deploy.segmentAfterMoves(playing, path.Base(names[16])), http.StatusGone, "playback-ended", "play-again")
 				wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
-				if got := deploy.count(`SELECT count(*) FROM transcode_jobs`); got != jobs {
-					t.Errorf("%d jobs once the playback has ended, want the %d there were when the viewer landed: the job that failed was made again", got, jobs)
+				const ofTheSeek = `SELECT count(*) FROM transcode_jobs WHERE start_segment = 15 AND spec_hash = (SELECT plan->'streams'->'v'->>'hash' FROM playbacks WHERE id = $1::uuid)`
+				if got := deploy.count(ofTheSeek, playing.ID); got != 1 {
+					t.Errorf("%d jobs of the seek once the playback has ended, want the one that failed: it was made again", got)
 				}
 				return
 			}

@@ -281,14 +281,22 @@ func (deploy *rig) startPlayer(playing converted, names []string) *player {
 		stop()
 		<-finished
 	})
+	// A player takes the sound beside the picture, and no film is made ahead until it does.
+	sound := deploy.defaultSound(playing)
 	go func() {
 		defer close(finished)
-		for _, name := range names {
-			if err := take(ctx, deploy.base+playing.in(name)); err != nil {
-				if ctx.Err() == nil {
-					taking.failed <- err
+		for i, name := range names {
+			asked := []string{name}
+			if i < len(sound) {
+				asked = append(asked, sound[i])
+			}
+			for _, piece := range asked {
+				if err := take(ctx, deploy.base+playing.in(piece)); err != nil {
+					if ctx.Err() == nil {
+						taking.failed <- err
+					}
+					return
 				}
-				return
 			}
 			taking.pieces.Add(1)
 		}

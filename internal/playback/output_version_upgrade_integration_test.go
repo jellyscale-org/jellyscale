@@ -310,6 +310,10 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		if got := deploy.segment(moving, names[1]); got.status != http.StatusOK {
 			t.Fatalf("initial segment: %d %s", got.status, got.body)
 		}
+		// A report judges whichever of picture and sound is behind, and sound nobody asked for has made nothing.
+		if got := deploy.segment(moving, deploy.defaultSound(moving)[1]); got.status != http.StatusOK {
+			t.Fatalf("initial sound segment: %d %s", got.status, got.body)
+		}
 		movePlan := readStoredPlan(t, pool, moving.ID)
 		newHash := movePlan.Streams["v"].Hash
 		srcDir := filepath.Join(deploy.madePath(), "segments", newHash)
@@ -349,6 +353,9 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 		)
 		plain := deploy.playedConverted(map[string]any{"titleId": titleID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": plainDevice})
+		if got := deploy.segment(plain, deploy.defaultSound(plain)[1]); got.status != http.StatusOK {
+			t.Fatalf("rendition-locked sound segment: %d %s", got.status, got.body)
+		}
 		deploy.sql(`UPDATE playbacks SET
 			plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)),
 			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',

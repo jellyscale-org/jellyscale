@@ -731,8 +731,10 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidateVideoSpec, converted.made)) {
 		// No machine or pair can hold the prepared spec even empty: the slow-worker case (or a prepared HDR
 		// encoder preset that needs more memory than the live preset). Capacity that is merely busy or joining
-		// is told truthfully instead of being silently downgraded. Stream the ordinary live conversion and leave
-		// the 30-day rendition to the background preparer; its segments are never promoted.
+		// does not come here: askWithFallback has already asked for one combined live stream where the separate
+		// streams were refused, and the Play is told it is busy only when that has no room either. Stream the
+		// ordinary live conversion and leave the 30-day rendition to the background preparer; its segments are
+		// never promoted.
 		if candidateVideoSpec.HDRReencode() {
 			slog.Info("no worker can hold a prepared HDR rendition; Play streams the ordinary live HDR conversion", "spec", candidateVideoSpec.Hash(), "cost", admission.Cost, "memory", admission.Memory)
 		} else {

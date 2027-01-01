@@ -68,8 +68,8 @@ func checkCopiedSound(t *testing.T, deploy *rig, got soundAnswer, altID, picture
 	}
 	for _, track := range got.Audio {
 		if track.TrackID == altID {
-			if track.Delivery != "in-stream" || track.Reason != nil {
-				t.Errorf("the chosen track is %+v, want the in-stream entry with no reason", track)
+			if track.Delivery != "separate-stream" || track.Reason != nil {
+				t.Errorf("the chosen track is %+v, want the separate-stream entry with no reason", track)
 			}
 			continue
 		}

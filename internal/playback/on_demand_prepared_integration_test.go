@@ -128,7 +128,7 @@ func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
 		withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "1"}))
 	optInOnDemand(deploy)
 
-	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": mp4Browser()})
 	if !deploy.preparedPlan(playing.ID) {
 		t.Fatal("Play did not make the prepared rendition")
 	}
@@ -173,7 +173,7 @@ func TestAPressedWorkerTakesTheSoundOfThePictureItMakes(t *testing.T) {
 			kernel: pressedCPU{referenceCPU{transcode.SystemKernel()}, &pressure}}))
 	optInOnDemand(deploy)
 
-	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": mp4Browser()})
 	master := fetch(t, deploy.base, playing.Link, nil)
 	video, sounds := parseMediaURIs(string(master.body))
 	if len(sounds) != 1 {

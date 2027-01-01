@@ -517,7 +517,7 @@ func TestAPreparedRenditionIsPlayedUnderACapThatHoldsIt(t *testing.T) {
 
 	// 1920×1080×6 of picture and a stereo sound, with a quarter's headroom, are under 16 Mbit/s.
 	const holdsIt = 16_000_000
-	got := deploy.playCapped(titleID, separate(mp4Browser()), holdsIt)
+	got := deploy.playCapped(titleID, mp4Browser(), holdsIt)
 	got.wantDelivered(t, "hls", "re-encoded", true)
 	got.wantRange(t, "range-conversion") // The film is HDR10 and the browser shows SDR.
 	if prepared(got.converted) != 1 {
@@ -526,7 +526,7 @@ func TestAPreparedRenditionIsPlayedUnderACapThatHoldsIt(t *testing.T) {
 	deploy.wantUnderCap(t, got.converted, holdsIt)
 
 	const holdsLess = 5_000_000
-	got = deploy.playCapped(titleID, separate(mp4Browser()), holdsLess)
+	got = deploy.playCapped(titleID, mp4Browser(), holdsLess)
 	got.wantDelivered(t, "hls", "re-encoded", true)
 	got.wantRange(t, "range-conversion")
 	if prepared(got.converted) != 0 {
@@ -591,7 +591,7 @@ func TestAPreparedRenditionOfAWideFilmIsPlayedUnderACapThatHoldsIt(t *testing.T)
 	// 1920×800×6 of picture and a stereo sound, with a quarter's headroom, are
 	// under 12 Mbit/s; the cap's box is 1280×720 for any cap under 15.8 Mbit/s.
 	const holdsIt = 12_000_000
-	got := deploy.playCapped(titleID, separate(mp4Browser()), holdsIt)
+	got := deploy.playCapped(titleID, mp4Browser(), holdsIt)
 	got.wantDelivered(t, "hls", "re-encoded", true)
 	got.wantPicture(t, own)
 	if !deploy.preparedPlan(got.ID) {
@@ -600,7 +600,7 @@ func TestAPreparedRenditionOfAWideFilmIsPlayedUnderACapThatHoldsIt(t *testing.T)
 	deploy.wantUnderCap(t, got.converted, holdsIt)
 
 	const holdsLess = 11_000_000
-	got = deploy.playCapped(titleID, separate(mp4Browser()), holdsLess)
+	got = deploy.playCapped(titleID, mp4Browser(), holdsLess)
 	got.wantDelivered(t, "hls", "re-encoded", true)
 	got.wantPicture(t, inBox)
 	if deploy.preparedPlan(got.ID) {

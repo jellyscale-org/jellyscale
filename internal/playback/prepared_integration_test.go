@@ -24,19 +24,7 @@ func preparing(deploy *rig) {
 	deploy.lines = append(deploy.lines, "location.films.prepare = 1080p", "made.budget = 20480")
 }
 
-// separate enables separate video and audio HLS delivery on a device map.
-func separate(device map[string]any) map[string]any {
-	next := map[string]any{"separateAudio": true}
-	if hls, ok := device["hls"].(map[string]any); ok {
-		for k, v := range hls {
-			next[k] = v
-		}
-		next["separateAudio"] = true
-	}
-	return with(device, "hls", next)
-}
-
-const preparedStreamSQL = `COALESCE((plan->'streams'->'v'->'spec'->>'Prepared')::boolean, (plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`
+const preparedStreamSQL = `COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Prepared')::boolean, (plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`
 
 // waitForPrepared waits until want renditions are ready. One job at a time makes them, at the lowest priority, so how
 // long that takes depends on the runner's load and no total time judges it: each segment made gives the wait a new
@@ -140,15 +128,15 @@ func TestPreparedRenditionsPlayWithNoWorkerFromTheirStoredSegments(t *testing.T)
 		title, range_ string
 		device        map[string]any
 	}{
-		{"Quiet Harbour", "hdr", separate(mp4Browser())},
-		{"Tall Lantern", "sdr", separate(mp4Browser())},
-		{"Far Meadow", "hdr", separate(cappedAt(1920, 1080, 40))},
+		{"Quiet Harbour", "hdr", mp4Browser()},
+		{"Tall Lantern", "sdr", mp4Browser()},
+		{"Far Meadow", "hdr", cappedAt(1920, 1080, 40)},
 	} {
 		t.Run(c.title, func(t *testing.T) {
 			playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID(c.title), "device": c.device})
-			if deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = p.plan->'streams'->'v'->>'hash'
-				WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
-					AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = -1
+			if deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
+				WHERE p.id = $1::uuid AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean
+					AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'AudioIndex')::int = -1
 					AND r.kept_at > now() - interval '1 minute'`, playing.ID) != 1 {
 				t.Fatal("the Play did not select the film's prepared separate video rendition, or did not start its keep again")
 			}
@@ -167,7 +155,7 @@ func TestPreparedRenditionsPlayWithNoWorkerFromTheirStoredSegments(t *testing.T)
 
 	// A day after, the prepare jobs' rows are gone, so nothing says how far the rendition is made; a report over a
 	// span past the window must not take that for a conversion that fell behind.
-	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": mp4Browser()})
 	deploy.sql("DELETE FROM transcode_jobs WHERE prepare")
 	deploy.reportedLive(playing.ID, 0)
 	deploy.sql(`UPDATE playbacks SET made_ms = 0, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
@@ -180,7 +168,7 @@ func TestPreparedRenditionsPlayWithNoWorkerFromTheirStoredSegments(t *testing.T)
 	// Once the sweep has removed the rendition, what the viewer plays is made again while it waits, and is judged as
 	// any re-encode: with no worker to make it, the report that finds the film spent leaves the playback live and the
 	// next ends it.
-	deploy.sql("DELETE FROM prepared_renditions WHERE spec_hash = (SELECT plan->'streams'->'v'->>'hash' FROM playbacks WHERE id = $1::uuid)", playing.ID)
+	deploy.sql("DELETE FROM prepared_renditions WHERE spec_hash = (SELECT COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'hash' FROM playbacks WHERE id = $1::uuid)", playing.ID)
 	deploy.sql(`UPDATE playbacks SET made_ms = 0, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
 	deploy.stillLive(playing.ID, 8_000)
 	deploy.ageSpan(playing.ID)
@@ -230,11 +218,11 @@ func TestPreparedRenditionsServeSafariAndAndroidTVWithTruthfulSound(t *testing.T
 	// Each film gets one video-only 1080p SDR rendition plus its default stereo-AAC audio-only rendition.
 	deploy.waitForPrepared(6)
 
-	safariTV := separate(with(mp4Browser(), "audio", []map[string]any{
+	safariTV := with(mp4Browser(), "audio", []map[string]any{
 		{"codec": "aac", "maxChannels": 2},
 		{"codec": "ac3", "maxChannels": 6},
 		{"codec": "eac3", "maxChannels": 6},
-	}))
+	})
 
 	type playAnswer struct {
 		converted
@@ -275,7 +263,7 @@ func TestPreparedRenditionsServeSafariAndAndroidTVWithTruthfulSound(t *testing.T
 		t.Run(c.title, func(t *testing.T) {
 			var got playAnswer
 			deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID(c.title), "device": safariTV}), http.StatusCreated, &got)
-			if deploy.count(`SELECT count(*) FROM playbacks p WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean`, got.ID) != 1 {
+			if deploy.count(`SELECT count(*) FROM playbacks p WHERE p.id = $1::uuid AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean`, got.ID) != 1 {
 				t.Fatalf("%s: did not reuse prepared separate video rendition", c.title)
 			}
 			s := got.How.Sound
@@ -307,10 +295,10 @@ func TestPreparedRenditionsServeSafariAndAndroidTVWithTruthfulSound(t *testing.T
 	if french.SelectedAudioTrackID != frenchID {
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", french.SelectedAudioTrackID, frenchID)
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = p.plan->'streams'->'v'->>'hash'
-		WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
-			AND (p.plan->'streams'->'v'->>'hash') =
-				(SELECT plan->'streams'->'v'->>'hash' FROM playbacks WHERE id = $2::uuid)`,
+	if deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
+		WHERE p.id = $1::uuid AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean
+			AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash') =
+				(SELECT COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'hash' FROM playbacks WHERE id = $2::uuid)`,
 		french.ID, copperDefaultID) != 1 {
 		t.Error("the explicit French pick did not reuse the same prepared video-only rendition")
 	}
@@ -394,14 +382,14 @@ func TestExplicitAlternateAudioPickUsesPreparedRenditionWhileDefaultPlaybackOccu
 	}
 	var french frenchAnswer
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
-		"titleId": titleID, "audioTrackId": frenchID, "device": separate(mp4Browser()),
+		"titleId": titleID, "audioTrackId": frenchID, "device": mp4Browser(),
 	}), http.StatusCreated, &french)
 	if french.SelectedAudioTrackID != frenchID {
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", french.SelectedAudioTrackID, frenchID)
 	}
 	if deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r
-		ON r.spec_hash = p.plan->'streams'->'v'->>'hash'
-		WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean`,
+		ON r.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
+		WHERE p.id = $1::uuid AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean`,
 		french.ID) != 1 {
 		t.Error("the explicit French pick did not reuse the prepared video-only rendition")
 	}
@@ -440,7 +428,7 @@ func TestExplicitAlternateAudioPickWithoutItsRenditionFailsClosed(t *testing.T) 
 	titleID := deploy.filmID("Copper Ridge")
 	film := deploy.onlyVersion(titleID)
 	frenchID := frenchAudioTrack(t, film)
-	request := map[string]any{"titleId": titleID, "audioTrackId": frenchID, "device": separate(mp4Browser())}
+	request := map[string]any{"titleId": titleID, "audioTrackId": frenchID, "device": mp4Browser()}
 
 	// Remove the prepared video-only rendition while the default audio-only row remains.
 	conn := servertest.Connect(t, deploy.db.Name)
@@ -507,15 +495,15 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 	if first.SelectedAudioTrackID != frenchID {
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", first.SelectedAudioTrackID, frenchID)
 	}
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j ON j.spec_hash = p.plan->'streams'->'v'->>'hash'
+		WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
+			AND (j.spec->>'Prepared')::boolean AND NOT j.prepare AND NOT j.helper`, first.ID); n != 1 {
+		t.Fatalf("Play did not plan and start one on-demand prepared picture job: %d", n)
+	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
-		ON j.spec_hash = p.plan->'streams'->'v'->>'hash'
-		WHERE p.id = $1::uuid
-			AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
-			AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = $2
-			AND (j.spec->>'Prepared')::boolean
-			AND (j.spec->>'AudioIndex')::int = $2
-			AND NOT j.prepare AND NOT j.helper`, first.ID, frenchIndex); n != 1 {
-		t.Fatalf("Play did not plan and start one on-demand prepared job for the French track: %d", n)
+		ON j.spec_hash IN (SELECT value->>'hash' FROM jsonb_each(p.plan->'streams'))
+		WHERE p.id = $1::uuid AND j.kind = 'audio' AND (j.spec->>'AudioIndex')::int = $2`, first.ID, frenchIndex); n != 1 {
+		t.Errorf("%d sound jobs for the French track beside the picture, want 1", n)
 	}
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE ready_at IS NULL AND kept_at > now() - interval '1 minute'`); n != 1 {
 		t.Fatal("Play did not start an unready prepared rendition row for the picked track")
@@ -554,9 +542,9 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 	if second.SelectedAudioTrackID != frenchID {
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", second.SelectedAudioTrackID, frenchID)
 	}
-	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = p.plan->'streams'->'v'->>'hash'
-		WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
-			AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = $2
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
+		WHERE p.id = $1::uuid AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean
+			AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'AudioIndex')::int = $2
 			AND r.ready_at IS NOT NULL`, second.ID, frenchIndex); n != 1 {
 		t.Fatal("the next Play did not select the promoted rendition of the picked track")
 	}
@@ -612,10 +600,10 @@ func TestExplicitAlternateAudioPickOnSlowWorkerStreamsLiveWithPickedTrack(t *tes
 		t.Fatalf("Play did not try the picked track's prepared spec and fall back from the slow worker:\n%s", captured.String())
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
-		ON j.spec_hash = p.plan->'streams'->'v'->>'hash'
+		ON j.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
 		WHERE p.id = $1::uuid
-			AND NOT COALESCE((p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean, false)
-			AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = $2
+			AND NOT COALESCE((COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean, false)
+			AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'AudioIndex')::int = $2
 			AND NOT COALESCE((j.spec->>'Prepared')::boolean, false)
 			AND (j.spec->>'AudioIndex')::int = $2
 			AND NOT j.prepare AND NOT j.helper`, got.ID, frenchIndex); n != 1 {
