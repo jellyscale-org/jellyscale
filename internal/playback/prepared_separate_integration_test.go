@@ -23,7 +23,7 @@ func sepAACDevice() Device {
 		Delivery: []string{"hls"},
 		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 	}
 }
 
@@ -32,7 +32,7 @@ func sepSurroundDevice() Device {
 		Delivery: []string{"hls"},
 		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:    []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
 	}
 }
 
@@ -272,7 +272,7 @@ func TestPreparedSeparateVideoRespectsHigherFidelity(t *testing.T) {
 				File:     FileCapability{Containers: []string{"mkv", "mp4"}, ChoosesAudio: true},
 				Video:    []VideoCapability{{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}}},
 				Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-				HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+				HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 			}
 			sDirect, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: directDev})
 			if err != nil {
@@ -296,7 +296,7 @@ func TestPreparedSeparateVideoRespectsHigherFidelity(t *testing.T) {
 					{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
 				},
 				Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-				HLS:   &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+				HLS:   &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 			}
 			sHDR, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdrDev})
 			if err != nil {

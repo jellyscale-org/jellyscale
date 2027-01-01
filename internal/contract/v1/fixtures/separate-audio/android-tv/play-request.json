@@ -13,7 +13,6 @@
       }
     },
     "hls": {
-      "separateAudio": true,
       "video": [
         {
           "codec": "hevc",

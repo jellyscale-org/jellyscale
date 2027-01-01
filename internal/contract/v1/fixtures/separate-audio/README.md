@@ -1,18 +1,17 @@
 # Separate video and audio fixtures
 
-Plain files documenting the additive v1 contract for separate video and audio HLS delivery across Web, Android TV, and Apple profiles, plus combined-fallback and non-declaring cases. Nothing here needs a running server.
+Plain files documenting the v1 contract for separate video and audio HLS delivery across Web, Android TV, and Apple profiles, plus a combined-fallback case. Nothing here needs a running server.
 
-The schema additions live in `playback.json` (`DeviceStatement.hls.separateAudio`, `TrackDelivery.hlsRenditions`, `PlaybackReport.hlsRenditionId`, `PlaybackDelivery`, and the HLS operations `getPlaybackPlaylist`, `getPlaybackStreamPlaylist`, and `getPlaybackSegment`).
+The schema lives in `playback.json` (`TrackDelivery.hlsRenditions`, `PlaybackReport.hlsRenditionId`, `PlaybackDelivery`, and the HLS operations `getPlaybackPlaylist`, `getPlaybackStreamPlaylist`, and `getPlaybackSegment`).
 
-## Capability gate
+## Who decides
 
-- An app opts in by sending `device.hls.separateAudio: true` on `startPlayback` (or `getTitlePlayability`).
-- Declaring `separateAudio: true` permits the server to deliver separate streams when beneficial; it never requires it. The server may still answer combined (`in-stream`, `p/index.m3u8`) for any playback (for example single-track remuxes or late- or early-starting copied audio).
-- Apps that do not declare `device.hls.separateAudio` see no change in Play responses, playlists, or playback behavior (`undeclared/`).
+- Any HLS playback may be delivered as separate video and audio streams. The app declares nothing.
+- The server decides for each playback and may answer with one combined stream (`in-stream`, `p/index.m3u8`) instead, for example for a single-track remux or for late- or early-starting copied audio.
 
 ## Stream names and media playlist shape
 
-- `p`: combined picture and sound (unchanged).
+- `p`: combined picture and sound.
 - `v`: video-only stream.
 - `a<n>`: audio-only stream (`a0`, `a1`, ...; non-negative integer without sign or leading zero).
 - Clients read stream names from `main.m3u8` and never construct one themselves. Any stream name not listed in `main.m3u8` is answered `404 not-offered`.
@@ -46,5 +45,4 @@ Every separate-audio multivariant playlist (`main.m3u8`) follows these rules for
 | `web` | Single `audio-aac` group (`mp4a.40.2`), English default, French, English commentary (`AUTOSELECT=NO`), and excluded TrueHD track (`delivery: "unavailable"`, `reason: "not-yet"`). |
 | `android-tv` | Non-zero `streamStartMs: 42`, parallel `audio-eac3` (`ec-3`) and `audio-aac` (`mp4a.40.2`) groups pointing to the same `v/index.m3u8` with identical member attributes (`NAME`, `LANGUAGE`, `DEFAULT`, `AUTOSELECT`), two English tracks with distinct `STABLE-RENDITION-ID`s, and excluded DTS-HD MA track (`delivery: "unavailable"`, `reason: "not-yet"`). |
 | `apple` | Parallel `audio-eac3` (`ec-3`, with E-AC-3 JOC Dolby Atmos `CHANNELS="16/JOC"`) and stereo `audio-aac` (`mp4a.40.2`) groups with identical member attributes (`NAME`, `LANGUAGE`, `DEFAULT`, `AUTOSELECT`, `CHARACTERISTICS`), French, English audio description (`AUTOSELECT=YES`, `CHARACTERISTICS="public.accessibility.describes-video"`), and excluded TrueHD Atmos track (`delivery: "unavailable"`, `reason: "not-yet"`). |
-| `combined-fallback` | Declaring client (`separateAudio: true`) on a film with late-starting copied Atmos audio receives combined `p/index.m3u8` (`delivery: "in-stream"`, alternates `delivery: "unavailable"` with `reason: "not-yet"`, no `EXT-X-MEDIA`). |
-| `undeclared` | Non-declaring client receives combined `p/index.m3u8` (`delivery: "in-stream"`) with zero new fields. |
+| `combined-fallback` | A film with late-starting copied Atmos audio is answered with combined `p/index.m3u8` (`delivery: "in-stream"`, alternates `delivery: "unavailable"` with `reason: "not-yet"`, no `EXT-X-MEDIA`). |

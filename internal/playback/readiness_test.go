@@ -20,9 +20,6 @@ func TestBuiltinReadinessProfilesAndResolution(t *testing.T) {
 		if profiles[i].Name != want {
 			t.Fatalf("profile[%d] = %q, want %q", i, profiles[i].Name, want)
 		}
-		if !profiles[i].Device.SeparateAudio() {
-			t.Errorf("profile %q must enable separateAudio", want)
-		}
 		if !profiles[i].Device.drawsWebVTT() || !profiles[i].Device.drawsBitmapCues() {
 			t.Errorf("profile %q must declare webvtt and bitmap-cues-png", want)
 		}

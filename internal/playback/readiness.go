@@ -1417,7 +1417,7 @@ func readinessPreparedStatus(
 				pending = true
 			}
 		}
-	} else if !isHDR && device.SeparateAudio() && hasSelected {
+	} else if !isHDR && hasSelected {
 		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
 			if _, soundOK := separatePreparedEligible(device, version, found, trackPicks{}, 0); soundOK && preparedVideoMatches(made, videoRend) {
 				if st, exists := preparedMap[videoRend.Hash()]; exists && st.ready {

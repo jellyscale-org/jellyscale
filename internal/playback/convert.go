@@ -277,7 +277,7 @@ type conversion struct {
 	// when this conversion was admitted.
 	admitted *transcode.AdmittedBasis
 	// separate holds the separate video and audio plan when serving separate
-	// streams to a declaring client; combinedReason explains why an HLS
+	// streams; combinedReason explains why an HLS
 	// playback stayed combined.
 	separate       *separateAudioPlan
 	combinedReason string
@@ -684,14 +684,14 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			}
 			// On a live GPU conversion with ranked GPU or CPU fallbacks, let a
 			// remembered failure or final slow-worker refusal try the next
-			// encoder candidate with separateAudio intact rather than retrying
+			// encoder candidate with separate streams intact rather than retrying
 			// the failing GPU encoder as a combined stream.
 			if (c.cpuFallback != nil || len(c.gpuFallbacks) > 0) &&
 				(adm.Reason == spec.RememberedFailure ||
 					(adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal)) {
 				return adm, nil
 			}
-			// Declaring separateAudio permits separate delivery without requiring it:
+			// Separate delivery is a choice, never a requirement:
 			// when only the separate batch is refused (for example at the audio bound
 			// or on a tight worker), serve combined delivery instead.
 			combined := *c

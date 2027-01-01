@@ -62,18 +62,6 @@
       "expectedExcludedTrackIds": [
         "a1b2c3d4-0004-4000-8000-000000000004.1"
       ]
-    },
-    {
-      "name": "undeclared",
-      "profile": "undeclared",
-      "request": "undeclared/play-request.json",
-      "response": "undeclared/play-response.json",
-      "masterPlaylist": "undeclared/main.m3u8",
-      "mediaPlaylists": [
-        "undeclared/p/index.m3u8"
-      ],
-      "expectedAudioGroups": [],
-      "expectedExcludedTrackIds": []
     }
   ]
 }

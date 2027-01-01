@@ -40,12 +40,6 @@ type PlanAudioMember struct {
 	Characteristics string `json:"characteristics,omitempty"`
 }
 
-// SeparateAudio reports whether the device opted into separate video and audio
-// HLS delivery.
-func (device Device) SeparateAudio() bool {
-	return device.HLS != nil && device.HLS.SeparateAudio
-}
-
 func (device Device) audioOverHLS() []AudioCapability {
 	if device.HLS != nil && device.HLS.Audio != nil {
 		return device.HLS.Audio
@@ -96,13 +90,10 @@ type separateAudioPlan struct {
 }
 
 // planSeparateAudio decides whether a converted HLS playback should be served
-// as separate video (v) and audio (a<n>) streams for a declaring client. When
+// as separate video (v) and audio (a<n>) streams. When
 // staying combined, it returns nil and a fixed fallback reason for explain and
 // simulate.
 func planSeparateAudio(device Device, version collection.Version, found collection.Copy, converted *conversion, maxBitrate int64) (*separateAudioPlan, string) {
-	if !device.SeparateAudio() {
-		return nil, "not-declared"
-	}
 	if (converted.prepared || converted.made.Prepared) && !converted.preparedVideo {
 		return nil, "prepared-rendition"
 	}

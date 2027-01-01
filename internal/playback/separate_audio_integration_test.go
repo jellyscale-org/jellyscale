@@ -206,30 +206,19 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 	}
 	aacOnly := []map[string]any{{"codec": "aac", "maxChannels": 2}}
 
-	// 1. Non-declaring client sees zero change (combined p/index.m3u8, no new fields).
-	t.Run("non-declaring stays combined", func(t *testing.T) {
-		titleID := deploy.filmID("Dual Copy")
-		var got struct {
-			ID    string           `json:"id"`
-			Link  string           `json:"link"`
-			Audio []map[string]any `json:"audio"`
-		}
-		deploy.decode(deploy.play(deploy.credential, map[string]any{
-			"titleId": titleID,
-			"device":  separateDevice(false, h264TinyVideo(), eac3AAC),
-		}), http.StatusCreated, &got)
-		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
-		if len(got.Audio) == 0 || got.Audio[0]["delivery"] != "in-stream" {
-			t.Fatalf("non-declaring audio = %+v, want in-stream", got.Audio)
-		}
-		for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
-			if _, present := got.Audio[0][field]; present {
-				t.Errorf("non-declaring client received unexpected field %s", field)
+	// 1. No app declares anything: one that says nothing, and one that still sends the dropped opt-in as false, both
+	// get separate streams.
+	t.Run("no opt-in is needed", func(t *testing.T) {
+		says := separateDevice(false, h264TinyVideo(), eac3AAC)
+		silent := separateDevice(false, h264TinyVideo(), eac3AAC)
+		delete(silent["hls"].(map[string]any), "separateAudio")
+		for name, device := range map[string]map[string]any{"says nothing": silent, "still sends false": says} {
+			got := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Dual Copy"), "device": device})
+			master := fetch(t, deploy.base, got.Link, nil)
+			if !strings.Contains(string(master.body), "#EXT-X-MEDIA:TYPE=AUDIO") || !strings.Contains(string(master.body), "v/index.m3u8") {
+				t.Errorf("%s: the playlist is not separate streams:\n%s", name, master.body)
 			}
-		}
-		master := fetch(t, deploy.base, got.Link, nil)
-		if strings.Contains(string(master.body), "#EXT-X-MEDIA:") || !strings.Contains(string(master.body), "p/index.m3u8") {
-			t.Fatalf("non-declaring playlist changed:\n%s", master.body)
+			deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil)
 		}
 	})
 

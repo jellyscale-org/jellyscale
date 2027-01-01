@@ -362,15 +362,10 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 	if len(versions) == 0 {
 		return nil, nil
 	}
-	// Escalation moves to a combined muxed stream (p1, ...), so evaluate
-	// candidates without separateAudio before calling service.candidates to
-	// avoid selecting a video-only prepared rendition.
+	// Escalation moves to a combined muxed stream (p1, ...), so ask for one, or service.candidates may select a
+	// video-only prepared rendition.
 	device := esc.Device
-	if device.HLS != nil && device.HLS.SeparateAudio {
-		hls := *device.HLS
-		hls.SeparateAudio = false
-		device.HLS = &hls
-	}
+	device.combinedOnly = true
 	req := Request{
 		Versions:                  versions,
 		Device:                    device,

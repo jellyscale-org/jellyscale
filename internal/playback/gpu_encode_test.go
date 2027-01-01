@@ -43,8 +43,7 @@ func TestGPUFallbackEscalationAndSeparateAudio(t *testing.T) {
 	device := Device{
 		Delivery: []string{"hls"},
 		HLS: &HLSCapability{
-			SeparateAudio: true,
-			Audio:         []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+			Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
 		},
 	}
 
@@ -62,7 +61,7 @@ func TestGPUFallbackEscalationAndSeparateAudio(t *testing.T) {
 		t.Fatal("escalationAllowed rejected unblocked cpuFallback after GPU hash was blocked")
 	}
 
-	// Verify planSeparateAudio works on cpuFallback conversions for declaring devices.
+	// Verify planSeparateAudio works on cpuFallback conversions.
 	lengthMs := int64(120_000)
 	ver := collection.Version{
 		ID:       "11111111-2222-3333-4444-555555555555",
