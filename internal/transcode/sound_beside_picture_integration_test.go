@@ -447,3 +447,46 @@ func TestAJoinersPromotionCountsNoSoundAgainstThePicture(t *testing.T) {
 	}
 	claimsNext(t, w, picture)
 }
+
+// Another viewer's Play was let in before this one: a sound let in without cores, wherever its picture runs, does not
+// keep that viewer's picture from starting, and lets no further picture in.
+func TestNoSoundBesideAPictureKeepsAnotherViewersPictureFromStarting(t *testing.T) {
+	first, other, third := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-other", "09", "src9"), newBesidePlay("ps-third", "07", "src7")
+	cost := first.picture.Cost()
+	memory, _, err := first.picture.Price()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, where := range []string{"on that worker", "on another worker"} {
+		t.Run("its picture "+where, func(t *testing.T) {
+			r := newRig(t, nil)
+			// w takes both the sound and the other viewer's picture; the picture beside the sound runs on host.
+			w := r.claimer(t, "w1", cost)
+			if where == "on that worker" {
+				r.exec(t, "UPDATE transcode_nodes SET cores = $1, start_cores = $1 WHERE id = 'w1'", 2*cost)
+				w.Cores = 2 * cost
+			}
+			waiting := r.admit(t, other, other.picture)[0].JobID
+			host := w
+			if where == "on another worker" {
+				host = r.claimer(t, "w2", cost)
+			}
+			picture, sound := r.admitted(t, first)
+			r.ask(t, picture)
+			claimsNext(t, host, picture)
+			if host != w {
+				r.exec(t, "UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w2'", memory) // No room for the sound.
+			}
+			r.ask(t, sound)
+			claimsNext(t, w, sound)
+			r.ask(t, waiting)
+			claimsNext(t, w, waiting)
+
+			// Admission still counts the sound: room for one more picture less the sound is no room for it.
+			r.exec(t, "UPDATE transcode_nodes SET cores = cores + $1, start_cores = cores + $1 WHERE id = 'w1'", cost)
+			if got := r.admit(t, third, third.picture)[0]; got.Reason == "" {
+				t.Fatalf("a further picture was let in: job %d", got.JobID)
+			}
+		})
+	}
+}

@@ -717,7 +717,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// admission's viewerJobs filter so a quality or audio switch beside the
 	// viewer's own audio is not admitted and then stranded at claim (including
 	// when the worker is at audioBound).
-	// A viewer's picture never waits for its own playback's sound, which may be running beside it already.
+	// A viewer's picture never waits for a sound beside a picture, which may be running here already.
 	mineFor := func(queued capJob) *ledger {
 		return waiveOwnAudio(mine, w.ID, jobs, queued, !queued.Audio && !queued.Helper && !queued.Prepare)
 	}
@@ -896,15 +896,19 @@ func doubtedOnAny(nodes []capNode, job capJob) bool {
 
 // waiveOwnAudio returns l with running independent audio jobs belonging solely
 // to queued's viewer or replaced playback removed from workerID's usage and
-// audio count, matching admission's viewerJobs filter.
+// audio count, matching admission's viewerJobs filter. For a viewer's picture it
+// also removes the cores of every sound that is beside a picture, anyone's: Play
+// let that sound in without cores, so it keeps no picture from starting.
 func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, includeAll bool) *ledger {
 	if l == nil || (!includeAll && !queued.Audio && queued.Admitted == nil) {
 		return l
 	}
 	ownAudioCount := 0
 	var ownAudioCores float64
+	picture := !queued.Audio && !queued.Helper && !queued.Prepare
 	for _, j := range jobs {
-		if j.Worker == workerID && (sameViewerAudio(j, queued) || besidePicture(queued, j)) {
+		letIn := picture && slices.ContainsFunc(jobs, func(p capJob) bool { return besidePicture(p, j) })
+		if j.Worker == workerID && (sameViewerAudio(j, queued) || letIn) {
 			ownAudioCount++
 			ownAudioCores += l.realNeed(workerID, j)
 		}
