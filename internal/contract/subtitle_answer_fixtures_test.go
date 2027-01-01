@@ -23,6 +23,7 @@ type fixtureCase struct {
 			} `json:"subtitles"`
 		} `json:"device"`
 		SubtitleTrackID string `json:"subtitleTrackId"`
+		SubtitlesOff    bool   `json:"subtitlesOff"`
 	} `json:"sends"`
 	UnselectedLinks bool     `json:"unselectedLinks"`
 	Fetch           []string `json:"fetch"`
@@ -91,6 +92,9 @@ func TestSubtitleAnswersFollowTheGate(t *testing.T) {
 			selected := answer.SelectedSubtitleTrackID
 			if c.Sends.SubtitleTrackID != selected {
 				t.Errorf("the app asks for track %q and the answer confirms %q", c.Sends.SubtitleTrackID, selected)
+			}
+			if c.Sends.SubtitlesOff && answer.SubtitleWishes != nil {
+				t.Errorf("the app turns subtitles off and the answer tells of wishes: %+v", answer.SubtitleWishes)
 			}
 			if (answer.Delivery == "hls") != (answer.StreamStartMs != nil) {
 				t.Errorf("delivery %s with streamStartMs %v: only hls has one", answer.Delivery, answer.StreamStartMs)

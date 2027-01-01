@@ -169,6 +169,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		VersionID                 string  `json:"versionId"`
 		AudioTrackID              *string `json:"audioTrackId"`
 		SubtitleTrackID           *string `json:"subtitleTrackId"`
+		SubtitlesOff              bool    `json:"subtitlesOff"`
 		RenditionID               *string `json:"renditionId"`
 		PreferredAudioLanguage    *string `json:"preferredAudioLanguage"`
 		PreferredSubtitleLanguage *string `json:"preferredSubtitleLanguage"`
@@ -186,9 +187,14 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	device, ok := parseDeviceStatement(body.Device)
-	if !ok || (body.MaxBitrate != nil && *body.MaxBitrate <= 0) {
+	if !ok || (body.MaxBitrate != nil && *body.MaxBitrate <= 0) || (body.SubtitlesOff && body.SubtitleTrackID != nil) {
 		server.refuse(writer, "invalid-request", "")
 		return
+	}
+	// Off is Play with no subtitle wished: the server picks none unasked, so the
+	// playback records no wish and a stream move has none to apply.
+	if body.SubtitlesOff {
+		body.PreferredSubtitleLanguage, body.SubtitleMode, body.ShowSigns = nil, "", false
 	}
 	var maxBitrate int64
 	if body.MaxBitrate != nil {

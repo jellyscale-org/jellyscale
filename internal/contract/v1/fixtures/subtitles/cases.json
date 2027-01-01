@@ -79,6 +79,19 @@
         { "positionMs": 299958, "cueClockMs": 300000 }
       ],
       "note": "Nothing picked and two picture tracks offered: the app fetches no link until the viewer picks one. No text track is linked, the film's and the one beside it alike, so an app built before bitmap cues, which fetches every WebVTT link it is given, fetches nothing."
+    },
+    {
+      "name": "subtitles-off",
+      "answer": "playback-offers-no-pick.json",
+      "sends": {
+        "device": { "subtitles": { "externalText": ["webvtt"], "externalBitmap": ["bitmap-cues-png"] } },
+        "subtitlesOff": true
+      },
+      "fetch": [],
+      "shippedFetch": [],
+      "unselectedLinks": true,
+      "bitmap": "bitmap/sd",
+      "note": "Subtitles off: the answer selects none and says nothing of wishes, and the other tracks are listed and offered as when nothing is picked. The app fetches none until the viewer turns one on."
     }
   ]
 }

@@ -167,6 +167,41 @@ func TestPlayShowsSubtitlesAndSignsAsWished(t *testing.T) {
 	deploy.finish(got.ID)
 }
 
+// Off shows none whatever is wished, signs included, and the film is sent as
+// without a wish. False is no Off.
+func TestPlayShowsNoSubtitleWhenSubtitlesAreOff(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Signed Tide (2004).mkv": signedFilm(t)})
+	title, _, _, _, _, subPor := wishedFilm(t, deploy)
+	plain := deploy.wishes(title, phone(), nil)
+	deploy.finish(plain.ID)
+
+	for _, asked := range []map[string]any{
+		{},
+		{"preferredSubtitleLanguage": "por"},
+		{"preferredSubtitleLanguage": "por", "subtitleMode": "when-needed"},
+		{"showSigns": true},
+		{"preferredSubtitleLanguage": "por", "subtitleMode": "when-needed", "showSigns": true},
+	} {
+		name := fmt.Sprint("off with ", asked)
+		asked["subtitlesOff"] = true
+		got := deploy.wishes(title, phone(), asked)
+		wantWishes(t, name, got.SelectedSubtitleTrackID, got.SubtitleWishes, "", nil)
+		if got.Delivery != plain.Delivery || got.How.Picture.Sent != plain.How.Picture.Sent {
+			t.Errorf("%s: sent %s %s", name, got.Delivery, got.How.Picture.Sent)
+		}
+		for _, sound := range got.Audio {
+			if sound.AutomaticSubtitleTrackID != "" {
+				t.Errorf("%s: sound %s is given subtitle %s", name, sound.TrackID, sound.AutomaticSubtitleTrackID)
+			}
+		}
+		deploy.finish(got.ID)
+	}
+
+	got := deploy.wishes(title, phone(), map[string]any{"subtitlesOff": false, "preferredSubtitleLanguage": "por"})
+	wantWishes(t, "off false", got.SelectedSubtitleTrackID, got.SubtitleWishes, subPor, map[string]string{"language": "shown"})
+	deploy.finish(got.ID)
+}
+
 // With no worker to read a WebVTT track, a wish that needs one is told as not
 // delivered and Play answers all the same.
 func TestPlayNeverRefusesForASubtitleWish(t *testing.T) {
@@ -314,6 +349,8 @@ func TestAStreamMoveAppliesTheSubtitleWishesToTheSoundPlaying(t *testing.T) {
 		shows         string
 		wishes        map[string]string
 	}{
+		{name: "subtitles off", asked: map[string]any{"subtitlesOff": true, "preferredSubtitleLanguage": "eng",
+			"subtitleMode": "when-needed", "showSigns": true}, moving: 1},
 		{name: "the same sound", asked: whenNeeded, shows: "signs words", wishes: notNeeded},
 		{name: "signs alone", asked: map[string]any{"showSigns": true}, shows: "signs words", wishes: map[string]string{"signs": "shown"}},
 		{name: "a live stream", asked: whenNeeded, live: true, shows: "signs words", wishes: notNeeded},
