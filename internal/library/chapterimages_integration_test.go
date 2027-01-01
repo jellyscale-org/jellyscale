@@ -1117,6 +1117,52 @@ func TestACutOffPictureWriteIsDeleted(t *testing.T) {
 	}
 }
 
+type undeletableStore struct{ store.Store }
+
+func (undeletableStore) Delete(context.Context, string) error {
+	return errors.New("access denied")
+}
+
+// A row stops naming its pictures before they are deleted, so none is offered
+// that is gone, however far the deleting gets.
+func TestPicturesAreUnnamedBeforeTheyAreDeleted(t *testing.T) {
+	f, assets := chapterFixture(t, true)
+	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
+	readFilms(t, f)
+	id := filmID(t, f)
+	stuck := func(string) (store.Store, error) { return undeletableStore{assets}, nil }
+	for name, doom := range map[string]func(){
+		"given up": func() {
+			if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET state = 'making', attempts = 3"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"turned off": func() { setOption(t, f, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setOption(t, f, true)
+			if _, err := f.pool.Exec(context.Background(), "DELETE FROM chapter_images"); err != nil {
+				t.Fatal(err)
+			}
+			mustSync(t, f, id)
+			if len(chapterKeys(t, f)) == 0 {
+				t.Fatal("no pictures were made")
+			}
+			doom()
+			if err := syncImagesWith(context.Background(), f, id, stuck); err == nil {
+				t.Fatal("the job succeeded with a store that deletes nothing")
+			}
+			if keys := chapterKeys(t, f); len(keys) != 0 {
+				t.Errorf("the row still names %v", keys)
+			}
+			mustSync(t, f, id)
+			if left := objects(t, assets, id); len(left) != 0 {
+				t.Errorf("the next job left %v", left)
+			}
+		})
+	}
+}
+
 // A skip is final for the file version even when the attempt that made it
 // fails later: the next attempt doesn't read that chapter again.
 func TestASkipOutlivesTheAttemptThatMadeIt(t *testing.T) {
