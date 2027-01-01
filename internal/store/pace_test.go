@@ -48,6 +48,32 @@ func TestPaceHoldsEveryReadThatSharesItToOneRate(t *testing.T) {
 	}
 }
 
+// A timer wakes late, and what was read takes time to pass on. Lost each time,
+// that would hold a reader well under its rate.
+func TestPaceMakesUpALateReader(t *testing.T) {
+	files, pace, _ := pacedFolder(t, 1000)
+	now, late := time.Unix(0, 0), 50*time.Millisecond
+	pace.now = func() time.Time { return now }
+	pace.pause = func(_ context.Context, wait time.Duration) { now = now.Add(wait + late) }
+	readFilm(t, files)
+	if took := now.Sub(time.Unix(0, 0)); took != time.Second+late {
+		t.Fatalf("1000 bytes at 1000 a second took %s, want the second and one late wake-up", took)
+	}
+}
+
+func TestPaceSavesUpNoTimeNothingWasRead(t *testing.T) {
+	files, pace, waited := pacedFolder(t, 100)
+	now := time.Unix(0, 0)
+	pace.now = func() time.Time { return now }
+	pace.pause = func(_ context.Context, wait time.Duration) { now = now.Add(wait); *waited += wait }
+	readFilm(t, files)
+	now = now.Add(time.Hour)
+	readFilm(t, files)
+	if *waited != 20*time.Second {
+		t.Fatalf("2000 bytes an hour apart at 100 a second waited %s, want 20s", *waited)
+	}
+}
+
 func TestLiftedPaceLimitsNothing(t *testing.T) {
 	files, pace, waited := pacedFolder(t, 100)
 	pace.Lift()

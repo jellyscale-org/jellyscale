@@ -34,8 +34,12 @@ func NewPace(bytesPerSecond int64) *Pace {
 // Lift ends the limit, for reads already under way too: someone is now waiting.
 func (pace *Pace) Lift() { pace.rate.Store(0) }
 
-// wait holds a reader back until the n bytes it was given are paid for. Time
-// nothing was read in is not saved up.
+// paceLate is how late a reader may come back and still make the time up: a
+// timer that woke late, or what was read being passed on. Later than that,
+// nothing was being read, and such time is not saved up.
+const paceLate = 100 * time.Millisecond
+
+// wait holds a reader back until the n bytes it was given are paid for.
 func (pace *Pace) wait(ctx context.Context, n int) error {
 	rate := pace.rate.Load()
 	if rate <= 0 || n <= 0 {
@@ -43,13 +47,15 @@ func (pace *Pace) wait(ctx context.Context, n int) error {
 	}
 	pace.mu.Lock()
 	now := pace.now()
-	if pace.due.Before(now) {
+	if pace.due.Before(now.Add(-paceLate)) {
 		pace.due = now
 	}
 	pace.due = pace.due.Add(time.Duration(n) * time.Second / time.Duration(rate))
 	wait := pace.due.Sub(now)
 	pace.mu.Unlock()
-	pace.pause(ctx, wait)
+	if wait > 0 {
+		pace.pause(ctx, wait)
+	}
 	return ctx.Err()
 }
 
