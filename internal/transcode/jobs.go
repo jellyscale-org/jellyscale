@@ -1720,6 +1720,16 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			for job.Start < n && held[pieceKey(hash, foundGeneration, job.Start)] {
 				job.Start++
 			}
+			// Away from the film's start a job decoded on the GPU costs more than the room its reservation held, and another
+			// play may have taken the rest. It moves only where it is held at that price beside everything else, reservations
+			// included, helpers that give way to it aside; otherwise it keeps its start and remakes the stored pieces.
+			if foundStart == 0 && job.Start > 0 && slices.ContainsFunc(nodes, func(n capNode) bool { return n.canDecode(job.Decode) }) {
+				l := newLedger(nodes, jobs, func(held capJob) bool { return held.Kept || !held.Helper })
+				l.placeQueued(jobs, func(other capJob) bool { return !other.Helper && other.ID != id })
+				if len(l.placeQueuedJob(jobs, job)) == 0 {
+					job.Start = 0
+				}
+			}
 			loggedStart = job.Start
 			// Promote the reserved job in place so admission and media startup
 			// share the same row. Only the reserving playback may update the

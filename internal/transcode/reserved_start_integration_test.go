@@ -80,3 +80,73 @@ func TestAPromotedReservationStartsAtTheFirstPieceNotStored(t *testing.T) {
 		})
 	}
 }
+
+// A job decoded on the GPU costs more away from the film's start than the room its reservation held, and another play
+// may have taken the rest. It moves past the stored pieces only where both plays can then still be claimed; background
+// work gives way to it.
+func TestAPromotedReservationMovesOffTheFilmsStartOnlyWhereItCanStillBeClaimed(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		cores     float64
+		other     string // What else the worker holds: a play's job, claimed before this one is asked for or after, or a helper.
+		wantStart int
+	}{
+		// The film holds 2.628 cores at its start and needs 3.276 past it, beside 0.8 for the other job.
+		{"the room left is a running play's", 3.8, "running", 0},
+		{"the room left is a play's that has not asked yet", 3.8, "reserved", 0},
+		{"the restart price fits", 4.5, "running", 1},
+		{"the room left is a helper's", 3.8, "helper", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.sweptElsewhere(t)
+			r.addNode(t, "g", c.cores, playback.OutputVersion)
+			r.exec(t, "UPDATE transcode_nodes SET gpu_decode_profiles = '{hevc10}' WHERE id = 'g'")
+			j := r.jobs(t)
+			plays := func(spec playback.Spec, viewer Viewer) int64 {
+				t.Helper()
+				a, err := j.Reserve(context.Background(), Reservation{Spec: spec, Segments: 30, Viewer: viewer, UserID: r.user}, nil)
+				if err != nil || a.Reason != "" || a.JobID == 0 {
+					t.Fatalf("reserve = %+v, %v; want admitted", a, err)
+				}
+				return a.JobID
+			}
+			// asks is the viewer's ask for a piece of its play, and the worker's claim of the job that makes it.
+			asks := func(spec playback.Spec, viewer Viewer, n int, job int64) {
+				t.Helper()
+				if err := j.Watch(context.Background(), viewer, spec.Hash(), n); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := j.ensure(context.Background(), spec, spec.Hash(), viewer.PlaySessionID, n, n); err != nil {
+					t.Fatal(err)
+				}
+				// A worker claims at the profiles it holds itself, whatever its row says.
+				w := &Worker{Pool: r.pool, ID: "g", Cores: c.cores, GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeHEVC10: true}}}
+				if got, ok, err := w.claim(context.Background()); err != nil || !ok || got.ID != job {
+					t.Errorf("the worker claimed job %d (%v, %v), want %d: its viewer waits on a job no worker takes", got.ID, ok, err, job)
+				}
+			}
+			film, short := gpuHDRSpec(t, r), r.costSpec(t, "sdr1080")
+			second := r.viewer(psid(1))
+			second.DeviceID = "another device"
+			first := plays(film, r.viewer(psid(0)))
+			var other int64
+			if c.other == "helper" {
+				r.addJob(t, short, "running", "g", true, 0)
+			} else {
+				other = plays(short, second)
+			}
+			putSized(t, r.segments, pieceKey(film.Hash(), 0, 0), 1000)
+			if c.other == "running" {
+				asks(short, second, 0, other)
+			}
+			asks(film, r.viewer(psid(0)), 1, first)
+			if got := r.count(t, "SELECT start_segment FROM transcode_jobs WHERE id = $1", first); got != c.wantStart {
+				t.Errorf("the job starts at segment %d, want %d", got, c.wantStart)
+			}
+			if c.other == "reserved" {
+				asks(short, second, 0, other)
+			}
+		})
+	}
+}
