@@ -1992,6 +1992,11 @@ func judgeReplacementAt(nodes []capNode, jobs []capJob, job capJob, basis *Admit
 	return normal, false
 }
 
+// givesWay says whether preemptHelpers may stop the running job held to make room for job.
+func givesWay(held, job capJob, stuck bool) bool {
+	return held.Helper && !held.Kept && (held.Spec != job.Spec || held.Prepare || stuck)
+}
+
 // preemptHelpers cancels the fewest helpers that make a waiting viewer's job
 // fit, the ones whose viewers have the most film ahead first, on the one worker
 // or pair where fewest do; where as few do on more than one, it leaves running
@@ -2010,7 +2015,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	}
 	helpersByWorker := map[string][]capJob{}
 	for _, held := range jobs {
-		if held.Worker != "" && held.Helper && !held.Kept && (held.Spec != job.Spec || held.Prepare || stuck) {
+		if held.Worker != "" && givesWay(held, job, stuck) {
 			helpersByWorker[held.Worker] = append(helpersByWorker[held.Worker], held)
 		}
 	}

@@ -1537,10 +1537,15 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 	if err := expireQueued(ctx, j.Pool, queue, reserve); err != nil {
 		return 0, false, false, err
 	}
+	// Read before the lock, which every placement waits on: a store may be slow.
+	held, err := j.heldBelow(ctx, hash, n)
+	if err != nil {
+		return 0, false, false, err
+	}
 	var id int64
 	var failure, foundState string
 	var foundReserved bool
-	var foundStart int
+	var foundStart, foundGeneration int
 	var watched *int64 // The job the viewer's row named before this request.
 	created, preempted := false, false
 	loggedStart := start
@@ -1575,12 +1580,12 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
 		var foundAdmitted []byte
-		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment, admitted FROM transcode_jobs WHERE spec_hash = $1
+		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment, generation, admitted FROM transcode_jobs WHERE spec_hash = $1
 			AND output_version = $6
 			AND NOT prepare
 			AND `+liveJobSQL("", "$4", "$5")+`
 			AND ($2 < 0 OR `+liveJobWindowSQL("", "$2")+`)
-			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds(), version).Scan(&id, &foundState, &foundReserved, &foundStart, &foundAdmitted)
+			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds(), version).Scan(&id, &foundState, &foundReserved, &foundStart, &foundGeneration, &foundAdmitted)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1712,13 +1717,29 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 		if promotable {
 			job.ID = id
 			job.Start = foundStart
-			loggedStart = foundStart
+			for job.Start < n && held[pieceKey(hash, foundGeneration, job.Start)] {
+				job.Start++
+			}
+			// Away from the film's start a job decoded on the GPU costs more than the room its reservation held, and another
+			// play may have taken the rest. It moves only where it is held at that price beside everything else, reservations
+			// included and the helpers preemptHelpers stops for it aside, judged as preemptHelpers judges: a worker in doubt
+			// has none stopped. Otherwise it keeps its start and remakes the stored pieces.
+			if foundStart == 0 && job.Start > 0 && slices.ContainsFunc(nodes, func(n capNode) bool { return n.canDecode(job.Decode) }) {
+				l := newLedger(nodes, jobs, func(held capJob) bool { return !givesWay(held, job, false) })
+				l.placeQueued(jobs, func(other capJob) bool { return !other.Helper && other.ID != id })
+				l.cautious, l.rehearseRestart = true, true
+				if len(l.placeQueuedJob(jobs, job)) == 0 {
+					job.Start = 0
+				}
+			}
+			loggedStart = job.Start
 			// Promote the reserved job in place so admission and media startup
 			// share the same row. Only the reserving playback may update the
 			// output version; a joining viewer promotes it without stealing it.
 			tag, err := tx.Exec(ctx, `UPDATE transcode_jobs SET reserved = false, created_at = now(),
+				start_segment = $4, next_segment = $4,
 				output_version = CASE WHEN owner = $2 THEN $3 ELSE output_version END
-				WHERE id = $1 AND state = 'queued' AND reserved`, id, owner, version)
+				WHERE id = $1 AND state = 'queued' AND reserved`, id, owner, version, job.Start)
 			if err != nil {
 				return err
 			}
@@ -1772,6 +1793,35 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 		j.log().Info("a playback joined a conversion job", append(attrs, "state", jobStateWord(foundState))...)
 	}
 	return id, created, preempted, nil
+}
+
+// heldBelow is the keys of the pieces below n that the store holds, where a reservation that n would promote begins
+// below n. Its job starts past them: one that started at a stored piece would remake it, stop at the next and leave the
+// viewer waiting on a second job. A reservation is found only by an n within catchUpSegments of its start.
+func (j *Jobs) heldBelow(ctx context.Context, hash string, n int) (map[string]bool, error) {
+	var generation, from int
+	err := j.Pool.QueryRow(ctx, `SELECT generation, start_segment FROM transcode_jobs WHERE spec_hash = $1
+		AND state = 'queued' AND reserved AND start_segment < $2 AND $2 < start_segment + $3
+		ORDER BY start_segment LIMIT 1`, hash, n, catchUpSegments).Scan(&generation, &from)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for m := from; m < n; m++ {
+		seg, err := j.open(ctx, hash, generation, m)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		seg.Close()
+		held[pieceKey(hash, generation, m)] = true
+	}
+	return held, nil
 }
 
 // ownerReplacement returns the admitted baseline and replaced play session from
