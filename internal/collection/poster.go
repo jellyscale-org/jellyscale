@@ -3,6 +3,8 @@ package collection
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"strconv"
 )
 
 // PictureFile is a picture chosen for a film or show: where it is kept and the
@@ -25,6 +27,20 @@ func (file PictureFile) Digest() string {
 	}
 	sum := sha256.Sum256([]byte(file.Version))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// CopyFolder is where the made location keeps what is made of the picture.
+func (file PictureFile) CopyFolder() string {
+	sum := sha256.Sum256([]byte(file.Location + "\x00" + file.Key + "\x00" + file.Version))
+	return "artwork/" + hex.EncodeToString(sum[:])
+}
+
+// CopyKey is the copy of a picture that is beside the films.
+func (file PictureFile) CopyKey() string { return file.CopyFolder() + "/original" }
+
+// SizeKey is the picture at a width smaller than its own, in a format.
+func (file PictureFile) SizeKey(width int, format string) string {
+	return file.CopyFolder() + "/" + strconv.Itoa(width) + "." + format
 }
 
 // WidePicture is the wide picture chosen for a film or show, none when zero.

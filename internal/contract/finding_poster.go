@@ -82,7 +82,7 @@ func NewPosterLimits(sends int, wait time.Duration) *PosterLimits {
 		reads:      make(chan struct{}, posterReads),
 		transforms: make(chan struct{}, thumbnailWorkers),
 		memory:     pictures.NewBudget(pictures.Memory),
-		cache:      newThumbnailCache(thumbnailCacheBytes, maxThumbnailCacheEntry),
+		cache:      newThumbnailCache(thumbnailCacheBytes, pictures.MaxOutput),
 		flights:    newThumbnailFlights(),
 	}
 }
@@ -143,8 +143,13 @@ func (server *Server) sendPicture(writer http.ResponseWriter, request *http.Requ
 		server.refuse(writer, "unavailable", "")
 		return
 	}
-	files := server.deps.Stores[poster.Location]
-	if poster.Digest() != params["pictureVersion"] || files == nil {
+	if poster.Digest() != params["pictureVersion"] {
+		server.refuse(writer, "picture-not-found", "")
+		return
+	}
+	source := server.keptPicture(ctx, poster)
+	files := server.deps.Stores[source.Location]
+	if files == nil {
 		server.refuse(writer, "picture-not-found", "")
 		return
 	}
@@ -157,7 +162,7 @@ func (server *Server) sendPicture(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	defer release()
-	picture, body, object, err := limits.open(ctx, files, poster)
+	picture, body, object, err := limits.open(ctx, files, source)
 	switch {
 	case errors.Is(err, errPosterBusy):
 		server.refuse(writer, "too-busy", "")
@@ -178,7 +183,7 @@ func (server *Server) sendPicture(writer http.ResponseWriter, request *http.Requ
 	// Only a picture's type is taken from the bytes: a file that is none must not
 	// be declared as the HTML or script it may hold.
 	head, _ := picture.Peek(pictureHead)
-	contentType, ok := thumbnailContentTypes[sniffedFormat(head)]
+	contentType, ok := thumbnailContentTypes[pictures.Format(head)]
 	if !ok {
 		contentType = posterTypes[strings.ToLower(path.Ext(poster.Key))]
 	}
@@ -192,6 +197,20 @@ func (server *Server) sendPicture(writer http.ResponseWriter, request *http.Requ
 	if read.err != nil && ctx.Err() == nil {
 		LogFailure(operation, "a picture's location failed during a send")
 	}
+}
+
+// keptPicture is the picture's copy in the made location once there is one, so
+// that it is there while the film storage is slow or away, else the picture.
+func (server *Server) keptPicture(ctx context.Context, poster collection.PictureFile) collection.PictureFile {
+	made := server.deps.Stores[server.deps.Made]
+	if poster.Immutable || made == nil {
+		return poster
+	}
+	if _, err := made.Stat(ctx, poster.CopyKey()); err != nil {
+		return poster
+	}
+	// The copy is named by the picture's version, so it never changes.
+	return collection.PictureFile{Location: server.deps.Made, Key: poster.CopyKey(), Version: poster.Version, Immutable: true}
 }
 
 // lookUpPicture looks a picture up in one of the replica's poster lookup slots.
