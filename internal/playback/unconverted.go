@@ -6,8 +6,6 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
 )
@@ -18,12 +16,22 @@ import (
 // send, and there are none where Play would convert the picture or refuse the
 // title. judged is false where that cannot be told: Play would refuse while a
 // version is still being checked, or what it would send has no known size.
-func (service *Service) Unconverted(ctx context.Context, who Who, request Request) (formats []finding.PictureFormat, judged bool, err error) {
+// limited says the profile may be sent only the versions approved for it.
+func (service *Service) Unconverted(ctx context.Context, who Who, request Request, limited bool) (formats []finding.PictureFormat, judged bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	ctx = context.WithValue(ctx, dryRunKey{}, true)
 	request.dry, request.StartMs = true, new(int64)
-	all, err := service.judged(ctx, who, request, collection.JudgingCopies)
+	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
+	if err != nil {
+		return nil, false, err
+	}
+	if limited {
+		// A copy still being checked is in no approval's reach, so this
+		// profile is not waiting on one.
+		checking = nil
+	}
+	all, err := service.candidates(ctx, who, request, copies, checking)
 	if err != nil {
 		return nil, false, err
 	}
@@ -44,10 +52,6 @@ func (service *Service) Unconverted(ctx context.Context, who Who, request Reques
 	// Only where a re-encode ranks above an untouched picture can a busy or small
 	// server change which one Play sends, so only there is capacity looked at.
 	if !deliveredBy(request.Device, sent).kept && untouched != nil {
-		// Play's own path, which plans from the keyframe index.
-		if all, err = service.judged(ctx, who, request, collection.Copies); err != nil {
-			return nil, false, err
-		}
 		sent, _, _, err = service.chooseAndStart(ctx, &who, request, &all, &joinBudget{})
 		var refused Refusal
 		if errors.As(err, &refused) {
@@ -69,15 +73,6 @@ func (service *Service) Unconverted(ctx context.Context, who Who, request Reques
 	formats = slices.DeleteFunc(kept, func(format finding.PictureFormat) bool { return format.Size == "" || format.Compare(best) < 0 })
 	slices.SortFunc(formats, finding.PictureFormat.Compare)
 	return slices.Compact(formats), true, nil
-}
-
-func (service *Service) judged(ctx context.Context, who Who, request Request,
-	load func(context.Context, *pgxpool.Pool, string) ([]collection.Copy, []string, error)) ([]candidate, error) {
-	copies, checking, err := load(ctx, service.Pool, request.TitleID)
-	if err != nil {
-		return nil, err
-	}
-	return service.candidates(ctx, who, request, copies, checking)
 }
 
 func formatOf(device Device, each candidate) finding.PictureFormat {

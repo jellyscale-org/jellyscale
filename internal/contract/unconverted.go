@@ -77,7 +77,7 @@ func (server *Server) getUnconvertedPictures(writer http.ResponseWriter, request
 			TitleID: titleID, Versions: versions, Device: *device,
 			PreferredAudioLanguage:    softHint(body.PreferredAudioLanguage),
 			PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
-		})
+		}, viewer.Limited)
 		if err != nil {
 			server.refusePlayback(writer, "getUnconvertedPictures", err)
 			return

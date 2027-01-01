@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
@@ -49,15 +50,20 @@ func unconvertedShapes() map[string]shape {
 	hevc4k := picture("hevc", "Main 10", 150, 3840, 2160, 10, "smpte2084")
 	dolbyVision := picture("hevc", "Main 10", 150, 3840, 2160, 10, "smpte2084")
 	dolbyVision["dolbyVision"] = object{"profile": 8, "level": 6, "compatibility": 1}
+	dub := sound(1, "aac", "deu")
+	dub["original"] = false
+	original := sound(2, "truehd", "eng")
+	original["original"] = true
 	return map[string]shape{
-		"h264-mp4": {"mp4", "1080p", h264, []object{sound(1, "aac", "eng")}},
-		"h264-mkv": {"mkv", "1080p", h264, []object{sound(1, "aac", "eng")}},
-		"truehd":   {"mkv", "1080p", h264, []object{sound(1, "truehd", "eng")}},
-		"foreign":  {"mp4", "1080p", h264, []object{sound(1, "aac", "fra"), sound(2, "aac", "eng")}},
-		"hevc4k":   {"mp4", "4k", hevc4k, []object{sound(1, "aac", "eng")}},
-		"french4k": {"mp4", "4k", hevc4k, []object{sound(1, "aac", "fra")}},
-		"dv4k":     {"mkv", "4k", dolbyVision, []object{sound(1, "aac", "eng")}},
-		"av1-4k":   {"mkv", "4k", picture("av1", "Main", 12, 3840, 2160, 10, "smpte2084"), []object{sound(1, "aac", "eng")}},
+		"h264-mp4":    {"mp4", "1080p", h264, []object{sound(1, "aac", "eng")}},
+		"h264-mkv":    {"mkv", "1080p", h264, []object{sound(1, "aac", "eng")}},
+		"truehd":      {"mkv", "1080p", h264, []object{sound(1, "truehd", "eng")}},
+		"foreign":     {"mp4", "1080p", h264, []object{sound(1, "aac", "fra"), sound(2, "aac", "eng")}},
+		"hevc4k":      {"mp4", "4k", hevc4k, []object{sound(1, "aac", "eng")}},
+		"french4k":    {"mp4", "4k", hevc4k, []object{sound(1, "aac", "fra")}},
+		"dv4k":        {"mkv", "4k", dolbyVision, []object{sound(1, "aac", "eng")}},
+		"dv-original": {"mkv", "4k", dolbyVision, []object{dub, original}},
+		"av1-4k":      {"mkv", "4k", picture("av1", "Main", 12, 3840, 2160, 10, "smpte2084"), []object{sound(1, "aac", "eng")}},
 	}
 }
 
@@ -81,8 +87,8 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api, err := contract.New(&contract.Dependencies{DB: pool, People: peopleService, PublicAddress: "https://media.example.test",
-		Playback: &playback.Service{Pool: pool, Silence: playback.Silence, Making: &transcode.Jobs{Pool: pool, SegmentsURI: "made"}}})
+	playing := &playback.Service{Pool: pool, Silence: playback.Silence, Making: &transcode.Jobs{Pool: pool, SegmentsURI: "made"}}
+	api, err := contract.New(&contract.Dependencies{DB: pool, People: peopleService, PublicAddress: "https://media.example.test", Playback: playing})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +184,9 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 	film("the better one lacks the language", "french4k", "h264-mp4")
 	film("partly approved", "h264-mp4")
 	film("not approved", "h264-mp4")
+	film("a marked original the file cannot play", "dv-original")
+	title("unreadable beside a new copy", "film")
+	version("unreadable beside a new copy", "h264-mp4", "failed")
 	title("unreadable", "film")
 	version("unreadable", "h264-mp4", "failed")
 	title("still being checked", "film")
@@ -222,12 +231,21 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 		t.Fatalf("approve: %d %s", approvals.Code, approvals.Body)
 	}
 	version("partly approved", "hevc4k", "read")
+	// A copy that arrives after the approval and is still being read.
+	exec(`INSERT INTO media_sources (id, item_id, location, store_key, object_etag, checked_token, seen_token, state, size, content_identity)
+		VALUES (gen_random_uuid(), $1::uuid, 'films', 'new.mp4', 'new', '', 'new', 'present', 1000, '')`, ids["unreadable beside a new copy"])
 
 	video := []object{
 		{"codec": "h264", "profiles": []string{"high", "main"}, "maxLevel": 52, "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "ranges": []string{"sdr"}},
 		{"codec": "hevc", "profiles": []string{"main", "main-10"}, "maxLevel": 153, "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "ranges": []string{"sdr", "hdr10"}},
 	}
 	devices := map[string]object{
+		// Shows Dolby Vision from a file, and only HDR10 over HLS.
+		"a Dolby Vision tv": {"delivery": []string{"file", "hls"}, "file": object{"containers": []string{"mp4", "mkv"}, "choosesAudio": true},
+			"video": []object{video[0], {"codec": "hevc", "profiles": []string{"main", "main-10"}, "maxLevel": 153, "maxWidth": 3840, "maxHeight": 2160,
+				"maxFrameRate": 60, "ranges": []string{"sdr", "hdr10", "dolby-vision"}, "dolbyVisionProfiles": []int{8}}},
+			"audio": []object{{"codec": "aac", "maxChannels": 8}},
+			"hls":   object{"video": video, "audio": []object{{"codec": "aac", "maxChannels": 8}}}},
 		"tv": {"delivery": []string{"file", "hls"}, "file": object{"containers": []string{"mp4", "mkv"}, "choosesAudio": true},
 			"video": video, "audio": []object{{"codec": "aac", "maxChannels": 8}}},
 		"browser": {"delivery": []string{"file", "hls"}, "file": object{"containers": []string{"mp4"}, "choosesAudio": false},
@@ -242,6 +260,7 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 		"another sound by default": fullHD, "the better one lacks the language": both, "partly approved": both,
 		"not approved": fullHD, "unreadable": "", "still being checked": "-", "a show": "-",
 		"episode 1": fourK, "episode 2": "", "no such title": "-",
+		"a marked original the file cannot play": fourK, "unreadable beside a new copy": "-",
 	}
 	with := func(base map[string]string, changes map[string]string) map[string]string {
 		changed := map[string]string{}
@@ -266,10 +285,15 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 	}{
 		{"a TV", "tv", "parent", "", 64, onTV},
 		{"a TV with a sound language", "tv", "parent", "eng", 64, onTV},
+		// Play copies the film with the marked original, over HLS, rather than
+		// send the file with the dub, so the mark is the copy's range.
+		{"a Dolby Vision television", "a Dolby Vision tv", "parent", "", 64, with(onTV, map[string]string{"Dolby Vision": "4k dolby-vision"})},
 		{"a browser", "browser", "parent", "", 64, onTV},
 		{"a browser with a sound language", "browser", "parent", "eng", 64, english},
 		{"a limited profile", "tv", "child", "", 64, with(onTV, map[string]string{
 			"partly approved": fullHD, "not approved": "-", "episode 1": fourK,
+			// A copy not approved for the profile is nothing it waits for.
+			"unreadable beside a new copy": "",
 		})},
 		{"a server too small to re-encode", "tv", "parent", "", 1, small},
 		{"no worker", "tv", "parent", "", 0, small},
@@ -356,6 +380,14 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a title gone since it was listed", func(t *testing.T) {
+		formats, judged, err := playing.Unconverted(ctx, playback.Who{ProfileID: parent},
+			playback.Request{TitleID: uuid.NewString(), Versions: []collection.Version{{ID: uuid.NewString(), State: "read"}}}, false)
+		if err != nil || judged {
+			t.Errorf("answered %v, %v, %v", formats, judged, err)
+		}
+	})
 
 	t.Run("how many titles", func(t *testing.T) {
 		many := func(count int) []string {
