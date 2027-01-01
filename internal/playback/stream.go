@@ -398,11 +398,25 @@ func (service *Service) keepAhead(ctx context.Context, stream PlanStream, genera
 	go func() {
 		defer cancel()
 		defer service.keeping.Delete(key)
-		layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
-		if err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, viewer, n); err != nil {
+		if err := service.queueAhead(ctx, stream, generation, viewer, n); err != nil {
 			slog.Warn("queueing a conversion ahead of a playback failed", "playback", viewer.PlaySessionID, "error", err)
 		}
 	}()
+}
+
+// queueAhead is keepAhead's work. It counts the stream's pieces on the cut they are made on: sound beside a copied
+// picture is cut on the film's keyframes, so it has fewer pieces than the fixed grid.
+func (service *Service) queueAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) error {
+	layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
+	if stream.IndexDigest != "" {
+		// An index that is no longer the one planned on queues nothing; the ask for a missing piece deals with it.
+		cut, known, err := service.index(ctx, stream, true)
+		if err != nil || !known {
+			return err
+		}
+		layout = cut.layout
+	}
+	return service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, viewer, n)
 }
 
 // withInit puts the init of the segments named hash, at a generation, in front of media segment n.
