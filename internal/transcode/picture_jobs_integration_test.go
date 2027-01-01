@@ -154,6 +154,24 @@ func TestPicturesOnSharedStorageWaitWhileAFilmPlays(t *testing.T) {
 	e.waitDone(beside.PictureFile)
 }
 
+// A scan can set a picture waiting just after the job that kept it looked for
+// who waits for it. It takes its place all the same.
+func TestAPictureKeptBeforeItWasSetWaitingTakesItsPlace(t *testing.T) {
+	e := newPictureEnv(t)
+	shared := e.beside("A/poster.jpg", 340, 510)
+	old := e.beside("B/poster.jpg", 320, 480)
+	e.worker(nil)
+	e.waitDone(shared.PictureFile, old.PictureFile)
+
+	e.exec(`UPDATE items SET next_pictures = jsonb_build_object(
+			'poster', jsonb_build_object('location', $2::text, 'key', $3::text, 'version', $4::text))
+		WHERE id = $1::uuid`, old.item, e.films, shared.Key, shared.Version)
+	waitFor(t, "the waiting picture to take its place", 30*time.Second, func() bool {
+		return e.r.count(t, "SELECT count(*) FROM items WHERE id = $1::uuid AND picture_key = $2 AND next_pictures IS NULL",
+			old.item, shared.Key) == 1
+	})
+}
+
 // pictureEnv is a rig with a films location of pictures and a made location of
 // its own.
 type pictureEnv struct {

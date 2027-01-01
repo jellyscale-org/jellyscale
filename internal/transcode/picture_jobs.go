@@ -17,9 +17,9 @@ import (
 const pictureRetry = 10 * time.Minute
 
 // queuePictures queues a job for every picture a title has that has none, puts
-// back those that failed a while ago and are not given up, and drops the jobs
-// of pictures no title has. A finished job's row is the record that the picture
-// is kept.
+// back those that failed a while ago and are not given up, drops the jobs of
+// pictures no title has, and gives a kept picture its place where it still
+// waits. A finished job's row is the record that the picture is kept.
 func (w *Worker) queuePictures(ctx context.Context) error {
 	all, err := w.titlePictures(ctx, nil)
 	if err != nil {
@@ -47,6 +47,22 @@ func (w *Worker) queuePictures(ctx context.Context) error {
 	}
 	if queued.RowsAffected() > 0 {
 		Notify(ctx, w.Pool, subtitleHint)
+	}
+	// A scan can set a picture waiting just after the job that kept it looked.
+	for _, picture := range all {
+		if !picture.waiting {
+			continue
+		}
+		var kept bool
+		if err := w.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE key = $1 AND state = 'done')",
+			picture.CopyFolder()).Scan(&kept); err != nil {
+			return err
+		}
+		if kept {
+			if err := w.takePlace(ctx, picture.PictureFile); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

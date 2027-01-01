@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,37 @@ func TestTheAssetSweepKeepsOnlyTheCopiesOfPicturesTitlesHave(t *testing.T) {
 			}
 			e.expect(append(kept, "artwork/notes.txt"), true, "a picture a title has, and a file the server did not make")
 			e.expect(append(append(replaced, expired...), longHidden...), false, "a replaced, expired or long hidden title's picture")
+		})
+	}
+}
+
+// A title can get a picture back while the sweep runs, after the sweep read
+// that no title has it. Its job's row says the copies are kept, so they stay.
+func TestAPictureThatComesBackWhileTheAssetSweepRunsKeepsItsCopies(t *testing.T) {
+	for _, tg := range targets(t) {
+		t.Run(tg.name, func(t *testing.T) {
+			e := newAssetEnv(t, tg.fresh(t))
+			id := uuid.NewString()
+			e.exec("INSERT INTO items (id, picture_location, picture_key, picture_version) VALUES ($1, 'films', 'A/poster.jpg', 'v2')", id)
+			was := collection.PictureFile{Location: "films", Key: "A/poster.jpg", Version: "v1"}
+			copies := []string{was.CopyKey(), was.SizeKey(300, "webp")}
+			// An orphan that sorts before every kept folder, so the sweep is held
+			// with its whole state read and these copies still to delete.
+			first := "artwork/" + strings.Repeat("0", 64) + "/original"
+			for _, key := range append(copies, first) {
+				putSized(t, e.st, key, 10)
+			}
+			e.exec(`INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, location, ended_at)
+				VALUES ($1, 'pictures', $2, '', 0, 'done', 'films', now())`, was.CopyFolder(), id)
+
+			race := &assetRace{t: t, e: e}
+			if err := race.heldSweep("between two of its deletes", func() {
+				e.exec("UPDATE items SET picture_version = 'v1' WHERE id = $1", id)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			e.expect([]string{first}, false, "the orphan the sweep was held after deleting")
+			e.expect(copies, true, "the copies of a picture that came back while the sweep ran")
 		})
 	}
 }

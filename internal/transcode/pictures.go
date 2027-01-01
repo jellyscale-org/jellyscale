@@ -12,15 +12,15 @@ import (
 
 // titlePicturesSQL is every picture of a title that is listed, or hidden too
 // lately to be removed: the ones beside the films and the provider's.
-const titlePicturesSQL = `SELECT f.item_id::text, f.location, f.key, f.version, f.immutable
+const titlePicturesSQL = `SELECT f.item_id::text, f.location, f.key, f.version, f.immutable, f.waiting
 	FROM (
-		SELECT id AS item_id, picture_location AS location, picture_key AS key, picture_version AS version, false AS immutable FROM items
-		UNION ALL SELECT id, wide_location, wide_key, wide_version, false FROM items
-		UNION ALL SELECT id, next_pictures#>>'{poster,location}', next_pictures#>>'{poster,key}', next_pictures#>>'{poster,version}', false FROM items
-		UNION ALL SELECT id, next_pictures#>>'{wide,location}', next_pictures#>>'{wide,key}', next_pictures#>>'{wide,version}', false FROM items
-		UNION ALL SELECT item_id, location, key, sha256, true FROM title_provider_pictures
+		SELECT id AS item_id, picture_location AS location, picture_key AS key, picture_version AS version, false AS immutable, false AS waiting FROM items
+		UNION ALL SELECT id, wide_location, wide_key, wide_version, false, false FROM items
+		UNION ALL SELECT id, next_pictures#>>'{poster,location}', next_pictures#>>'{poster,key}', next_pictures#>>'{poster,version}', false, true FROM items
+		UNION ALL SELECT id, next_pictures#>>'{wide,location}', next_pictures#>>'{wide,key}', next_pictures#>>'{wide,version}', false, true FROM items
+		UNION ALL SELECT item_id, location, key, sha256, true, false FROM title_provider_pictures
 			WHERE fetched_at > now() - interval '151 days'
-		UNION ALL SELECT item_id, still_location, still_key, still_sha256, true FROM title_enrichment
+		UNION ALL SELECT item_id, still_location, still_key, still_sha256, true, false FROM title_enrichment
 	) f
 	JOIN items i ON i.id = f.item_id
 	LEFT JOIN items p ON p.id = i.parent_id
@@ -33,7 +33,8 @@ const titlePicturesSQL = `SELECT f.item_id::text, f.location, f.key, f.version, 
 // titlePicture is a picture and a title that has it.
 type titlePicture struct {
 	collection.PictureFile
-	item string
+	item    string
+	waiting bool // Chosen in a kept picture's place, which it has not taken yet.
 }
 
 // titlePictures lists the pictures of the title item, or of every title for nil.
@@ -44,7 +45,7 @@ func (w *Worker) titlePictures(ctx context.Context, item *string) ([]titlePictur
 	}
 	var all []titlePicture
 	var one titlePicture
-	_, err = pgx.ForEachRow(rows, []any{&one.item, &one.Location, &one.Key, &one.Version, &one.Immutable}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&one.item, &one.Location, &one.Key, &one.Version, &one.Immutable, &one.waiting}, func() error {
 		all = append(all, one)
 		return nil
 	})

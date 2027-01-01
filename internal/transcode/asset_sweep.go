@@ -579,9 +579,12 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		return live, err
 	}
 	if kind == "artwork" {
-		// A folder is named by one version of one picture, and a picture that
-		// came back after all is still read from where it is.
-		return false, nil
+		// A folder is named by one version of one picture, which a title can get
+		// back while the sweep runs. The job's row goes once no title has it.
+		var kept bool
+		err := w.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE key = $1 AND kind = 'pictures')",
+			path.Dir(key)).Scan(&kept)
+		return kept, err
 	}
 	if kind == "fonts" {
 		var running bool
