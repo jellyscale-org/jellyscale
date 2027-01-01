@@ -83,11 +83,11 @@ func TestPlayMakesAndPromotesAPreparedRendition(t *testing.T) {
 }
 
 // A prepared picture with its sound as a separate stream takes a hair more cores than the picture alone. On a worker
-// the picture all but fills, Play still makes it on demand and that worker makes the sound beside it.
+// the picture all but fills, Play still makes it on demand, and that worker makes the sound while the picture is still
+// being made. The encoder reads at real time, so the minute of picture is running throughout.
 func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
-	deploy := started(t, map[string][]byte{
-		"Quiet Harbour (2004).mp4": uhd(t, "teal", 9, false),
-	}, onDemandOptions(2)...)
+	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": uhd(t, "teal", 60, false)},
+		withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "1"}))
 	optInOnDemand(deploy)
 
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
@@ -95,19 +95,11 @@ func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
 		t.Fatal("Play did not make the prepared rendition")
 	}
 
-	// The player gets both streams: the worker claimed the sound, though the picture left it no cores for one.
-	picture := deploy.whole(playing)
-	if got := probed(t, picture, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
-		t.Errorf("the rendition's picture is %q, want h264,1920,1080", got)
-	}
-	master := fetch(t, deploy.base, playing.Link, nil)
-	_, sounds := parseMediaURIs(string(master.body))
-	if len(sounds) != 1 {
-		t.Fatalf("want the sound as a separate stream:\n%s", master.body)
-	}
-	for _, uri := range sounds {
+	// firstOf is a stream's init segment and its first segment.
+	firstOf := func(uri string) []byte {
 		listed := fetch(t, deploy.base, playing.in(uri), nil)
-		var sound []byte
+		var content []byte
+		segments := 0
 		for _, line := range strings.Split(string(listed.body), "\n") {
 			name, isInit := strings.CutPrefix(line, `#EXT-X-MAP:URI="`)
 			if !isInit && (line == "" || strings.HasPrefix(line, "#")) {
@@ -115,13 +107,32 @@ func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
 			}
 			got := deploy.segment(playing, path.Dir(uri)+"/"+strings.TrimSuffix(name, `"`))
 			if got.status != http.StatusOK {
-				t.Fatalf("sound %s: %d %s", name, got.status, got.body)
+				t.Fatalf("%s %s: %d %s", uri, name, got.status, got.body)
 			}
-			sound = append(sound, got.body...)
+			content = append(content, got.body...)
+			if segments++; segments == 2 {
+				break
+			}
 		}
-		if got := probed(t, sound, "a:0", "stream=codec_name"); got != "aac" {
+		return content
+	}
+	master := fetch(t, deploy.base, playing.Link, nil)
+	video, sounds := parseMediaURIs(string(master.body))
+	if len(sounds) != 1 {
+		t.Fatalf("want the sound as a separate stream:\n%s", master.body)
+	}
+
+	// The picture first, so that its job has already taken the cores when the sound is asked for.
+	if got := probed(t, firstOf(video), "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
+		t.Errorf("the rendition's picture is %q, want h264,1920,1080", got)
+	}
+	for _, uri := range sounds {
+		if got := probed(t, firstOf(uri), "a:0", "stream=codec_name"); got != "aac" {
 			t.Errorf("the sound stream is %q, want aac", got)
 		}
+	}
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running'`); n != 2 {
+		t.Fatalf("%d jobs running, want the picture and its sound side by side", n)
 	}
 }
 
