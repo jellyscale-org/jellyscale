@@ -90,12 +90,16 @@ func TestAPromotedReservationMovesOffTheFilmsStartOnlyWhereItCanStillBeClaimed(t
 		cores     float64
 		other     string // What else the worker holds: a play's job, claimed before this one is asked for or after, or a helper.
 		wantStart int
+		doubted   bool // A start-up rehearsal says the worker is too slow for the film.
 	}{
-		// The film holds 2.628 cores at its start and needs 3.276 past it, beside 0.8 for the other job.
-		{"the room left is a running play's", 3.8, "running", 0},
-		{"the room left is a play's that has not asked yet", 3.8, "reserved", 0},
-		{"the restart price fits", 4.5, "running", 1},
-		{"the room left is a helper's", 3.8, "helper", 1},
+		// The film holds 2.628 cores at its start and needs 3.276 past it, beside 0.8 for the other job,
+		// or 3.276 for a helper of its own.
+		{"the room left is a running play's", 3.8, "running", 0, false},
+		{"the room left is a play's that has not asked yet", 3.8, "reserved", 0, false},
+		{"the restart price fits", 4.5, "running", 1, false},
+		{"the room left is a helper's", 3.8, "helper", 1, false},
+		{"the room left is the film's own helper's, which stays", 6.2, "own helper", 0, false},
+		{"the worker is in doubt, so no helper would be stopped", 3.8, "helper", 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t, nil)
@@ -131,10 +135,16 @@ func TestAPromotedReservationMovesOffTheFilmsStartOnlyWhereItCanStillBeClaimed(t
 			second.DeviceID = "another device"
 			first := plays(film, r.viewer(psid(0)))
 			var other int64
-			if c.other == "helper" {
+			switch c.other {
+			case "helper":
 				r.addJob(t, short, "running", "g", true, 0)
-			} else {
+			case "own helper": // Far ahead of the viewer who asks, as another viewer's helper is.
+				r.exec(t, "UPDATE transcode_jobs SET start_segment = 20, next_segment = 20 WHERE id = $1", r.addJob(t, film, "running", "g", true, 0))
+			default:
 				other = plays(short, second)
+			}
+			if c.doubted {
+				r.exec(t, `UPDATE transcode_nodes SET class_cores = '{"rehearsal": 0.5}'::jsonb WHERE id = 'g'`)
 			}
 			putSized(t, r.segments, pieceKey(film.Hash(), 0, 0), 1000)
 			if c.other == "running" {

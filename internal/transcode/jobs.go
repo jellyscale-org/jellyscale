@@ -1722,10 +1722,12 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			}
 			// Away from the film's start a job decoded on the GPU costs more than the room its reservation held, and another
 			// play may have taken the rest. It moves only where it is held at that price beside everything else, reservations
-			// included, helpers that give way to it aside; otherwise it keeps its start and remakes the stored pieces.
+			// included and the helpers preemptHelpers stops for it aside, judged as preemptHelpers judges: a worker in doubt
+			// has none stopped. Otherwise it keeps its start and remakes the stored pieces.
 			if foundStart == 0 && job.Start > 0 && slices.ContainsFunc(nodes, func(n capNode) bool { return n.canDecode(job.Decode) }) {
-				l := newLedger(nodes, jobs, func(held capJob) bool { return held.Kept || !held.Helper })
+				l := newLedger(nodes, jobs, func(held capJob) bool { return !givesWay(held, job, false) })
 				l.placeQueued(jobs, func(other capJob) bool { return !other.Helper && other.ID != id })
+				l.cautious, l.rehearseRestart = true, true
 				if len(l.placeQueuedJob(jobs, job)) == 0 {
 					job.Start = 0
 				}
