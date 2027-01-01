@@ -810,7 +810,8 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 				asked = append(asked, location)
 			}
 		}
-		// So does filling in the start times of films read before they were stored.
+		// Filling in the start times of films read before they were stored goes before
+		// backlog passes and chapter pictures.
 		filling, err := collection.StartTimesFilling(ctx, tx)
 		if err != nil {
 			return err
@@ -838,7 +839,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 						)
 						OR (j.priority > $5 AND j.location = ANY($4::text[]))
 						OR (j.location = ANY($6::text[]) AND `+collection.CopyReadSQL("j.location")+`)
-						OR ($8::boolean AND j.priority >= $9)
+						OR ($8::boolean AND (j.priority >= $9 OR j.kind = 'chapters'))
 					)
 				)
 			ORDER BY j.priority,

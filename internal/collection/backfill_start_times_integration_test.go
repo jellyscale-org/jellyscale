@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
@@ -237,6 +238,28 @@ func TestTheFillTakesTurnsWithACopy(t *testing.T) {
 	run(t, pool, `DELETE FROM transcode_jobs`)
 	if films := fillDue(t, reader, &fill); films != 1 {
 		t.Fatalf("the fill took %d films once the copy ended, want 1", films)
+	}
+}
+
+// Chapter pictures being made have the location's turn and the fill waits for them, but not for those queued,
+// which wait for the fill: neither would ever go otherwise.
+func TestTheFillTakesTurnsWithChapterPictures(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, _, _, _ := readBefore(t, pool, offsetFilm(t))
+	reader.Locations[0].ReadLimit = 100_000_000
+	run(t, pool, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location, state, worker, lease_expires_at)
+		VALUES ('chapters/x', 'chapters', 'i', 's', 0, $1, 'films', 'running', 'other', now() + interval '1 hour')`, library.ChapterPriority)
+	var fill startTimesFill
+	t.Cleanup(fill.release)
+	if films := fillDue(t, reader, &fill); films != 0 {
+		t.Fatal("the fill read beside pictures being made: together they exceed the limit")
+	}
+	if !filling(t, pool) {
+		t.Fatal("the next chapter job is not told that the fill is waiting")
+	}
+	run(t, pool, `UPDATE subtitle_jobs SET state = 'queued', worker = NULL, lease_expires_at = NULL`)
+	if films := fillDue(t, reader, &fill); films != 1 {
+		t.Fatalf("the fill took %d films beside a queued chapter job, want 1", films)
 	}
 }
 

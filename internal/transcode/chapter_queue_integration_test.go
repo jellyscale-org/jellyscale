@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"jellyscale/internal/collection"
+	"jellyscale/internal/db"
 	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
@@ -184,6 +186,33 @@ func TestChapterPicturesTakeTheirTurnAtALimitedLocation(t *testing.T) {
 	r.queueJob(t, "chapters/second", "chapters", "nas", library.ChapterPriority)
 	if _, key := claimProactive(t, w1); key != "" {
 		t.Errorf("claimed %q beside a pass over that storage", key)
+	}
+}
+
+// Pictures seek all through a film, so on limited storage they wait for start
+// times to be filled in, as the existing library's subtitle passes do.
+func TestChapterPicturesWaitForStartTimes(t *testing.T) {
+	r := newRig(t, nil)
+	w := newDirectSubtitleWorker(t, r, nil)
+	limit(w, "nas", 20_000_000)
+	// A worker still filling start times holds this.
+	fill, held, err := db.TryLock(context.Background(), r.pool, collection.StartTimesLock)
+	if err != nil || !held {
+		t.Fatalf("lock = %v, %v", held, err)
+	}
+	t.Cleanup(fill.Release)
+	r.queueJob(t, "chapters/limited", "chapters", "nas", library.ChapterPriority)
+	if _, key := claimProactive(t, w); key != "" {
+		t.Fatalf("claimed %q while films wait for start times", key)
+	}
+	r.queueJob(t, "chapters/local", "chapters", "disk", library.ChapterPriority)
+	if _, key := claimProactive(t, w); key != "chapters/local" {
+		t.Fatalf("claimed %q, want the pictures on storage where reads take no turns", key)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE key = 'chapters/local'`)
+	fill.Release()
+	if _, key := claimProactive(t, w); key != "chapters/limited" {
+		t.Errorf("claimed %q once the fill was done, want the waiting chapter job", key)
 	}
 }
 
