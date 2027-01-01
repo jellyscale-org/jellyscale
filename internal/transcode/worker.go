@@ -1547,6 +1547,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 		var cmd *exec.Cmd
 		var gather *gatherer
+		// Building the command probes the film; ffmpeg has not started.
+		probed := read.counting(ctx, w.lease())
+		defer probed()
 		if fragments {
 			next = begin
 			gather = newGatherer(dir, layout, film.Keyframes[0])
@@ -1593,6 +1596,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				confined: job.Spec.Level > 0 || job.Spec.HDRReencode(),
 			}, &source)
 		}
+		probed()
 		if err != nil {
 			return err
 		}

@@ -370,6 +370,8 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	}
 	defer closeInput()
 	confined := mediatool.Confined(input, mediatool.FilmFormats)
+	probed := read.counting(ctx, w.lease())
+	defer probed()
 	var videoStart float64
 	if job.Spec.AudioOriginTicks != nil {
 		videoStart = float64(*job.Spec.AudioOriginTicks) / ticksPerSecond
@@ -380,6 +382,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	}); err != nil {
 		return err
 	}
+	probed()
 	scratch, err := w.workFolder()
 	if err != nil {
 		return err

@@ -140,6 +140,27 @@ type readWatch struct {
 	inFlight    int
 	waitingFrom time.Time
 	slowest     time.Duration
+	// answered is called when a read is answered, while counting is on.
+	answered func()
+}
+
+// counting counts each answered read as the job's work coming round, for the probes before ffmpeg
+// starts are no turn of a loop: a store that is slow and answering is no stall, and a read that never
+// returns is. Reads count for bound, so a job that never gets going is given up a lease after that.
+// stop ends the counting, which must not outlast the probes: a loop that hangs while ffmpeg reads is stuck.
+func (s *readWatch) counting(ctx context.Context, bound time.Duration) (stop func()) {
+	until := time.Now().Add(bound)
+	set := func(answered func()) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.answered = answered
+	}
+	set(func() {
+		if time.Now().Before(until) {
+			turnFrom(ctx)
+		}
+	})
+	return func() { set(nil) }
 }
 
 func (s *readWatch) ReadStarted(at time.Time) {
@@ -155,6 +176,9 @@ func (s *readWatch) ReadFinished(at time.Time, took time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inFlight = max(s.inFlight-1, 0)
+	if s.answered != nil {
+		s.answered()
+	}
 	if took > s.slowest {
 		s.slowest = took
 	}
