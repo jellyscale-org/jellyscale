@@ -310,8 +310,8 @@ type heldWork struct {
 // heldReading replays the log to the run's end. Each job start during the
 // run must be one a stream's Play queued or joined (or a helper of one),
 // and with the jobs its worker already holds must fit that worker's own
-// memory budget, priced the way the server prices it from the film's
-// height. A worker is known by its log label, and its budget by the
+// memory budget, priced the way the server prices it from its kind and the
+// film's height. A worker is known by its log label, and its budget by the
 // transcode budgets line under that label. A stream's own job that is
 // stopped or fails, or a stream ended mid-film, during the run is an
 // interruption; a helper given up for a new viewer is not.
@@ -326,6 +326,9 @@ func heldReading(run []timedRecord, playbacks map[string]bool, heights map[strin
 		case (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && playbacks[record.Fields["playback"]]:
 			viewers[job], ours[job] = true, true
 			memory, _, err := spec.Spec{SourceHeight: heights[record.Fields["playback"]], VideoBitrate: 1}.Price()
+			if record.Fields["kind"] == "audio" {
+				memory, err = spec.LightMemory, nil // A sound job holds what the server prices a sound at.
+			}
 			if err == nil {
 				price[job] = memory
 			}

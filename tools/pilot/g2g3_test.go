@@ -1333,3 +1333,24 @@ func TestRigVerdictIsNeverAGateVerdict(t *testing.T) {
 		}
 	}
 }
+
+// A playback on separate streams has a sound job beside its picture job, logged alike but for its kind, in either
+// order. The kill and the cold re-encode check are the picture's.
+func TestTheKillAndTheColdCheckArePicturesNotSounds(t *testing.T) {
+	queued := func(job, kind string) string {
+		return `stream    | {"msg":"a conversion job was queued","job":` + job + `,"spec":"s` + job + `","playback":"pb-1","start":0,"kind":"` + kind + `"}` + "\n"
+	}
+	started := func(job, copied string) string {
+		return `worker-1  | {"msg":"transcode started","job":` + job + `,"worker":"w1","spec":"s` + job + `","helper":false,"copy":` + copied + `}` + "\n"
+	}
+	picture, sound := queued("41", "muxed")+started("41", "false"), queued("42", "audio")+started("42", "true")
+	for name, log := range map[string]string{"sound asked first": sound + picture, "sound asked last": picture + sound} {
+		records := parseLogText(log)
+		if holder := currentHolder(records, "pb-1"); holder.JobID != "41" {
+			t.Errorf("%s: the holder to kill is job %q, want the picture's 41", name, holder.JobID)
+		}
+		if why := coldReencode(records, "pb-1"); why != "" {
+			t.Errorf("%s: a cold picture re-encode reads %q", name, why)
+		}
+	}
+}

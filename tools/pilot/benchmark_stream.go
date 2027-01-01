@@ -175,9 +175,21 @@ func resolveMediaURL(base, ref string) (string, error) {
 // hlsMultivariant holds parsed entries from main.m3u8.
 type hlsMultivariant struct {
 	VideoURI       string
+	AudioGroup     string // The sound group of the stream VideoURI names, if it names one.
 	StartOffsetSec float64
 	HasStartOffset bool
 	Audio          []hlsAudioRendition
+}
+
+// chosenSound is the sound a player takes beside the picture: the default one of the picture's group. A combined
+// stream lists none.
+func (mv hlsMultivariant) chosenSound() (hlsAudioRendition, bool) {
+	for _, a := range mv.Audio {
+		if a.Default && a.URI != "" && (mv.AudioGroup == "" || a.GroupID == mv.AudioGroup) {
+			return a, true
+		}
+	}
+	return hlsAudioRendition{}, false
 }
 
 type hlsAudioRendition struct {
@@ -252,6 +264,9 @@ func parseHLSMultivariant(text string) hlsMultivariant {
 			}
 		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
 			expectStreamURI = true
+			if mv.VideoURI == "" {
+				mv.AudioGroup = parseHLSAttrs(strings.TrimPrefix(line, "#EXT-X-STREAM-INF:"))["AUDIO"]
+			}
 		case strings.HasPrefix(line, "#"):
 			continue
 		default:
@@ -926,11 +941,8 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 	}
 	res.Multivariant = &mv
 	res.StreamURL = streamURL
-	for _, a := range mv.Audio {
-		if a.Default && a.StableRenditionID != "" {
-			res.ActiveAudioID = a.StableRenditionID
-			break
-		}
+	if sound, ok := mv.chosenSound(); ok {
+		res.ActiveAudioID = sound.StableRenditionID
 	}
 	res.Startup.PlaylistMs = time.Since(playTime).Milliseconds()
 
@@ -951,6 +963,60 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 	playlistRetries := 0
 	playlistRetryDeadline := time.Now().Add(policy.Budget)
 	moveCount := 0
+
+	// The chosen sound's segments by number, read once from its playlist.
+	soundList := ""
+	soundSegments := map[int]string{}
+	// fetchSound takes the sound that goes with picture segment seq. Media is buffered only once it has both, so a
+	// late or failed sound segment stalls or ends the playback as a picture segment would.
+	// shortcut: the sound is fetched after the picture, not beside it as a player does, which overstates the stalls of
+	// a link slow enough for that to matter; fetch them together if it does.
+	fetchSound := func(seq int) (fetchResult, bool) {
+		sound, ok := mv.chosenSound()
+		if !ok {
+			return fetchResult{}, true
+		}
+		listURL, err := resolveMediaURL(mainURL, sound.URI)
+		if err != nil {
+			return fetchResult{Err: err}, false
+		}
+		fetch := func(ref string) (fetchResult, bool) {
+			target, err := resolveMediaURL(listURL, ref)
+			if err != nil {
+				return fetchResult{Err: err}, false
+			}
+			return r.fetchWithRetryBounded(ctx, target, sc, &waits, &ttfbs, &retried, &dropped, policy, noteDisruption)
+		}
+		if listURL != soundList {
+			got, ok := fetch(listURL)
+			if !ok {
+				return got, false
+			}
+			playlistFetches++
+			pl := parseHLSMediaPlaylist(string(got.Body))
+			if len(pl.Segments) == 0 {
+				return fetchResult{Err: fmt.Errorf("the sound playlist lists no segments")}, false
+			}
+			if pl.MapURI != "" {
+				init, ok := fetch(pl.MapURI)
+				if !ok {
+					return init, false
+				}
+				initBytes += int64(len(init.Body))
+				totalBytes += int64(len(init.Body))
+			}
+			clear(soundSegments)
+			for _, seg := range pl.Segments {
+				soundSegments[seg.Sequence] = seg.URI
+			}
+			soundList = listURL
+		}
+		uri, ok := soundSegments[seq]
+		if !ok {
+			return fetchResult{}, true // The sound ends before the picture.
+		}
+		return fetch(uri)
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -1142,6 +1208,15 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 				break
 			}
 			segFR, segOK := r.fetchWithRetryBounded(ctx, segURL, sc, &waits, &ttfbs, &retried, &dropped, policy, noteDisruption)
+			pictureAt := time.Now()
+			soundBytes := 0
+			if segOK {
+				if sound, ok := fetchSound(seg.Sequence); ok {
+					soundBytes = len(sound.Body)
+				} else {
+					segFR, segOK = sound, false // The checks below treat it as they do the picture's.
+				}
+			}
 			if segFR.Status == http.StatusConflict {
 				streamMoves++
 				moveCount++
@@ -1171,7 +1246,7 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 			if segCount == 0 {
 				res.FirstSeq = seg.Sequence
 				if !firstByteRecorded {
-					res.Startup.FirstByteMs = time.Since(playTime).Milliseconds() - (segFR.Latency - segFR.TTFB).Milliseconds()
+					res.Startup.FirstByteMs = pictureAt.Sub(playTime).Milliseconds() - (segFR.Latency - segFR.TTFB).Milliseconds()
 					if res.Startup.FirstByteMs < res.Startup.PlaylistMs {
 						res.Startup.FirstByteMs = res.Startup.PlaylistMs
 					}
@@ -1180,7 +1255,7 @@ func (r *benchmarkRunner) consumeHLS(ctx context.Context, api *client, token str
 				res.Startup.FirstSegmentMs = time.Since(playTime).Milliseconds()
 			}
 			res.LastSeq = seg.Sequence
-			totalBytes += int64(len(segFR.Body))
+			totalBytes += int64(len(segFR.Body) + soundBytes)
 			// Append whole fMP4 media segment only; never slice mid-box.
 			if len(res.CapturedMedia)+len(segFR.Body) <= maxCap {
 				res.CapturedMedia = append(res.CapturedMedia, segFR.Body...)

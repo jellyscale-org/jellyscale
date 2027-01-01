@@ -1015,7 +1015,6 @@ func (r *benchmarkRunner) runSeek(ctx context.Context) benchmarkScenarioResult {
 		case "prepared":
 			device = map[string]any{
 				"delivery": []string{"hls"},
-				"hls":      map[string]any{"separateAudio": true},
 				"video":    []map[string]any{h264SDRCap(1920, 1080)},
 				"audio":    []map[string]any{{"codec": "aac", "maxChannels": 2}, {"codec": "ac3", "maxChannels": 6}, {"codec": "eac3", "maxChannels": 6}},
 			}
@@ -1518,10 +1517,7 @@ func (r *benchmarkRunner) runPrepared(ctx context.Context) benchmarkScenarioResu
 	}
 	device := map[string]any{
 		"delivery": []string{"hls"},
-		"hls": map[string]any{
-			"separateAudio": true,
-		},
-		"video": []map[string]any{h264SDRCap(1920, 1080)},
+		"video":    []map[string]any{h264SDRCap(1920, 1080)},
 		"audio": []map[string]any{
 			{"codec": "aac", "maxChannels": 2},
 			{"codec": "ac3", "maxChannels": 6},

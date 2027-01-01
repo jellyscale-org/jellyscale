@@ -228,9 +228,9 @@ is within `--frontier`, which in practice is at its first frame; whether the
 player was really near what the job had made is shown afterwards, by a
 stall after the kill and the takeover in the log, never assumed. The runner
 then finds the current holder in the `--log`: the last host start (never a
-helper's) of the playback's current job — the job of the last record that
-queued it for the playback or joined the playback to it, never an earlier
-one — with no ended, interrupted or failed record after it. It must be a
+helper's) of the playback's current picture job — the job of the last record
+that queued a picture for the playback or joined the playback to one, never
+an earlier one and never its sound's job — with no ended, interrupted or failed record after it. It must be a
 re-encode. The runner kills that holder and stamps the moment the kill was
 issued.
 
@@ -403,8 +403,8 @@ each named in the summary:
   - the operator's `a Play was refused` line names no fix;
   - any job start takes its worker past the memory budget in that worker's
     own `transcode budgets` line, a lighter version's job included (each job
-    is priced as the server prices it, from the film's height in its Play
-    answer);
+    is priced as the server prices it, by its kind and from the film's height
+    in its Play answer);
   - a stream rebuffers after its first frame, is moved, has its own job
     stopped or failed (a helper given up for a new viewer is not one), or ends before
     the hold ends more than 10 s short of its film's end, as a stream the
@@ -431,14 +431,14 @@ each named in the summary:
   its own worker's budget. The probe loads the deployment, so without the
   flag it is not run.
 
-  Against a devserver, `-worker-memory 2800` gives one worker a 1900 MiB
+  Against a devserver, `-worker-memory 3100` gives one worker a 2200 MiB
   budget (900 MiB is kept for its slotted jobs). That holds two 1080p
-  re-encodes (850 MiB each) and one 480p fallback (160 MiB), so the fourth
-  Play is refused:
+  re-encodes (850 MiB each) and one 480p fallback (160 MiB), each with its
+  sound (100 MiB), so the fourth Play is refused:
 
   ```sh
   go run ./tools/pilot fixtures -out pilot-fixtures -ladder 4
-  go run ./tools/devserver -films pilot-fixtures -workers 1 -worker-memory 2800 | tee devserver.log
+  go run ./tools/devserver -films pilot-fixtures -workers 1 -worker-memory 3100 | tee devserver.log
   go run ./tools/pilot run … --gates g5 --saturation --log devserver.log
   ```
 

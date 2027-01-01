@@ -7,7 +7,7 @@
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo" || exit 1
-files=$(find cmd internal -name '*_browser_test.go' | sort)
+files=$(find cmd internal tools -name '*_browser_test.go' | sort)
 [[ -n $files ]] || { echo "the browser tier has no *_browser_test.go file" >&2; exit 1; }
 case ${1:-} in
 packages) while read -r file; do echo "./$(dirname "$file")"; done <<<"$files" | sort -u ;;
