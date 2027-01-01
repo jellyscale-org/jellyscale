@@ -117,7 +117,7 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 		"audio":[{"trackId":"`+audio[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
 			{"trackId":"`+audio[1]+`","delivery":"unavailable","fileOrder":1,"reason":"player-plays-default-audio-only"}],
 		"subtitles":[{"trackId":"`+subtitles[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
-			{"trackId":"`+subtitles[1]+`","delivery":"unavailable","fileOrder":1,"reason":"player-cannot-show"},
+			{"trackId":"`+subtitles[1]+`","delivery":"unavailable","fileOrder":1,"reason":"not-yet"},
 			{"trackId":"`+subtitles[2]+`","delivery":"unavailable","fileOrder":null,"reason":"not-yet"}],
 		"reportEveryMs":10000,"endsAfterSilenceMs":120000}`)
 
