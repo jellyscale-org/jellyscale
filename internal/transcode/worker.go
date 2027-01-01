@@ -1114,6 +1114,9 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	jobCtx, cancelJob := context.WithCancelCause(ctx)
 	defer cancelJob(nil)
 	w.setJobCancel(job.ID, cancelJob)
+	if job.Prepare {
+		go w.yieldCopy(jobCtx, cancelJob, job.Spec.Source)
+	}
 	ctx, job.lease = w.keepJobLease(jobCtx, job, preempted)
 	ctx = withTurn(ctx, job.lease)
 	defer job.lease.stop()
@@ -1169,7 +1172,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
 			result = "interrupted"
-			if job.Prepare && errors.Is(err, errDraining) {
+			if job.Prepare && (errors.Is(err, errDraining) || errors.Is(err, errViewerPlaysCopy)) {
 				preparedOutcomes.WithLabelValues("preempted").Inc()
 			}
 			log.Info("transcode interrupted", "reason", reason)

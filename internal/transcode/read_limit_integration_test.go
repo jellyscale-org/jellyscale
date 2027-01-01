@@ -373,8 +373,35 @@ func TestCopiesTakeTurnsWithLimitedPasses(t *testing.T) {
 	}
 }
 
-// A copy made ahead of time reads at the location's limit; a conversion a
-// viewer waits for does not.
+// No copy is started from shared storage while someone plays, or just after.
+// One from a local disk is.
+func TestNoCopyStartsFromSharedStorageWhilePeopleWatch(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	location := r.location(t)
+	preparer := r.preparer(location)
+	queued := func(while string, want int) {
+		t.Helper()
+		r.pass(t, preparer)
+		if jobs := r.prepareJobs(t); len(jobs) != want {
+			t.Fatalf("copies queued %s: %v, want %d", while, jobs, want)
+		}
+	}
+	r.watchPlayback(t)
+	queued("from a local disk while a viewer plays", 1)
+	r.exec(t, `DELETE FROM transcode_jobs WHERE prepare; DELETE FROM prepared_renditions`)
+
+	preparer.StorageClasses = map[string]string{location: "nas"}
+	queued("while a viewer plays", 0)
+	r.exec(t, `UPDATE playbacks SET ended_at = now()`)
+	queued("just after a playback ended", 0)
+	r.exec(t, `UPDATE playbacks SET ended_at = now() - interval '6 minutes'`)
+	queued("minutes after the last playback ended", 1)
+}
+
+// A copy made ahead of time reads at the location's limit and stops when a
+// viewer plays; a conversion a viewer waits for does neither.
 func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 	for _, kind := range []struct {
 		name    string
@@ -426,6 +453,7 @@ func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 			}
 			if !kind.prepare {
 				r.watchedBy(t, made, "tv") // Or the job ends before it reads: nobody wants it.
+				r.watchPlayback(t)
 			}
 			r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, helper, prepare, cost, kind)
 				VALUES ($1, $2, 'owner', 0, 0, $3, $4, $4, 0.05, $5)`, made.Hash(), raw, playback.OutputVersion, kind.prepare, jobKindOf(made))
@@ -440,6 +468,17 @@ func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("the job never read the film")
+			}
+			ends := "done"
+			if kind.prepare {
+				r.watchPlayback(t)
+				ends = "cancelled"
+			}
+			waitFor(t, "the job to end "+ends, 30*time.Second, func() bool {
+				return r.count(t, `SELECT count(*) FROM transcode_jobs WHERE state = $1`, ends) == 1
+			})
+			if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE attempts > 0`); n != 0 {
+				t.Fatal("a copy stopped for a viewer used up an attempt")
 			}
 		})
 	}

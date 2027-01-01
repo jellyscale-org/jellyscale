@@ -1066,6 +1066,16 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			outcome = prepareWait
 			return err
 		}
+		if _, shared := w.turnLocations(); slices.Contains(shared, location) {
+			var playing bool
+			if err := tx.QueryRow(ctx, "SELECT "+collection.PlayingSQL).Scan(&playing); err != nil {
+				return err
+			}
+			if playing {
+				outcome = prepareBusy
+				return nil
+			}
+		}
 		if w.ReadLimits[location] > 0 {
 			// The job holds the turn from here, queued, until it stops.
 			asked, err := collection.ScanAsked(ctx, tx, location)
