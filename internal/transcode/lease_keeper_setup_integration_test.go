@@ -7,8 +7,10 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +101,102 @@ func (p *pacedReader) Read(b []byte) (int, error) {
 	p.raw = p.raw[n:]
 	p.served++
 	return n, nil
+}
+
+// trickledFilm serves the film at most chunk bytes a read, holding a read back by pause while slow
+// reads are left, counted across all its opens: a slow store, as the probes before ffmpeg meet it.
+type trickledFilm struct {
+	store.Store
+	slow  *atomic.Int64
+	chunk int
+	pause time.Duration
+}
+
+func (s trickledFilm) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, offset, version)
+	if err != nil {
+		return nil, store.Object{}, err
+	}
+	return trickledBody{body, ctx, s}, object, nil
+}
+
+type trickledBody struct {
+	io.ReadCloser
+	ctx  context.Context
+	film trickledFilm
+}
+
+func (b trickledBody) Read(p []byte) (int, error) {
+	if b.film.slow.Add(-1) >= 0 {
+		select {
+		case <-time.After(b.film.pause):
+		case <-b.ctx.Done():
+			return 0, b.ctx.Err()
+		}
+		p = p[:min(len(p), b.film.chunk)]
+	}
+	return b.ReadCloser.Read(p)
+}
+
+// trickle makes the worker read its film through a trickledFilm and log where the test can look.
+func trickle(w *Worker, log *logLines, slow int64, chunk int, pause time.Duration) {
+	left := new(atomic.Int64)
+	left.Store(slow)
+	w.Log = slog.New(slog.NewTextHandler(log, nil))
+	open := w.Media
+	w.Media = func(uri string) (store.Store, error) {
+		media, err := open(uri)
+		return trickledFilm{Store: media, slow: left, chunk: chunk, pause: pause}, err
+	}
+}
+
+// A picture job that starts mid-film, and a sound job, probe the film before ffmpeg starts, and no loop
+// turns meanwhile. Here the first fifteen reads take 6 s in all, of a 4 s lease: slow, and never still for
+// a lease. It is no stall, so the job is not cut and makes the segment asked for.
+func TestProbesOfASlowFilmThatKeepsAnsweringAreNotCutAsStalled(t *testing.T) {
+	for name, sound := range map[string]bool{"picture": false, "sound": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			if sound {
+				r.spec.AudioOnly, r.spec.AudioEncode, r.spec.AudioEncodeChannels = true, "aac", 2
+				r.spec.Width, r.spec.Height, r.spec.VideoBitrate = 0, 0, 0
+				r.hash = r.spec.Hash()
+			}
+			log := &logLines{}
+			r.worker(t, func(w *Worker) {
+				w.Lease = 4 * time.Second
+				trickle(w, log, 15, 1024, 400*time.Millisecond)
+			})
+			if _, err := r.fetch(t, r.jobs(t), psid(0), 5); err != nil {
+				t.Fatalf("the segment asked for: %v", err)
+			}
+			if log.has("has not come round") {
+				t.Error("probes that kept being answered were cut as stalled")
+			}
+		})
+	}
+}
+
+// Answered reads count for so long only: a film that arrives a byte at a time never gets a job going, and
+// the job is given up with the stall's reason, as one whose read is never answered is.
+func TestAJobWhoseProbesNeverEndIsCutAsStalled(t *testing.T) {
+	for name, pause := range map[string]time.Duration{"a byte at a time": 300 * time.Millisecond, "a read never answered": keeperHang} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			log := &logLines{}
+			r.worker(t, func(w *Worker) { trickle(w, log, math.MaxInt64, 1, pause) })
+			j := r.jobs(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			watching := make(chan struct{})
+			go func() {
+				defer close(watching)
+				j.Watch(ctx, r.viewer(psid(0)), r.hash, 5)              //nolint:errcheck
+				j.Segment(ctx, r.spec, r.hash, r.viewer(psid(0)), 5, 0) //nolint:errcheck
+			}()
+			defer func() { cancel(); <-watching }()
+			waitFor(t, "the job that never got going to be cut as stalled", keeperHang, func() bool { return log.has("has not come round") })
+		})
+	}
 }
 
 // logLines is a log handler's output, safe to read while the worker writes it.
