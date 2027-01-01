@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -253,4 +254,94 @@ func TestAFileThatComesBackIsChosenAfterItIsCheckedAgain(t *testing.T) {
 	if got := deploy.playsVersion(title); got.VersionID != best {
 		t.Fatalf("after a scan and check, played %s, want %s", got.VersionID, best)
 	}
+}
+
+// film-gone says no version has a file, so a version that is there and cannot
+// play says why itself.
+func TestAPlayWithAVersionStillThereIsNotFilmGone(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		heightFile("720p"):      clip(t, ".mkv", "red", 720),
+		heightFile("480p"):      []byte("not a film"),
+		"Other Tide (2004).mkv": clip(t, ".mkv", "green", 180),
+	}, patient())
+	title := deploy.filmID("Best Tide")
+	deploy.stopWorker()
+	deploy.remove(heightFile("720p"))
+
+	wantRefused(t, "the Play", deploy.play(deploy.credential, map[string]any{"titleId": title, "device": phone()}),
+		http.StatusUnprocessableEntity, "film-unreadable", "ask-operator")
+}
+
+const (
+	frenchTide = "Twin Tide (2004)/Twin Tide (2004) - 180p.mkv"
+	bothTide   = "Twin Tide (2004)/Twin Tide (2004) - 120p.mkv"
+)
+
+// playingFrench is a converted playback of a larger version with French sound,
+// where the smaller one has English first and French second.
+func playingFrench(t *testing.T) (*rig, converted, string) {
+	t.Helper()
+	picture := func(size string, sound ...string) []byte {
+		args := []string{"-f", "lavfi", "-i", "color=c=navy:size=" + size + ":rate=24:duration=6"}
+		for range sound {
+			args = append(args, "-f", "lavfi", "-i", "sine=duration=6")
+		}
+		args = append(args, "-map", "0:v")
+		for index, language := range sound {
+			args = append(args, "-map", strconv.Itoa(index+1)+":a", "-metadata:s:a:"+strconv.Itoa(index), "language="+language)
+		}
+		return made(t, ".mkv", append(args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48",
+			"-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac")...)
+	}
+	// With no watching, no scan gets to the deleted file before the job does.
+	unwatched := func(deploy *rig) { deploy.lines = append(deploy.lines, "location.films.watch = off") }
+	deploy := started(t, map[string][]byte{frenchTide: picture("320x180", "fre"), bothTide: picture("214x120", "eng", "fre")},
+		patient(), unwatched)
+	title := deploy.filmID("Twin Tide")
+	larger, smaller := deploy.versionOfHeight(title, 180), deploy.versionOfHeight(title, 120)
+	playing := deploy.playedConverted(map[string]any{"titleId": title, "device": mp4Browser()})
+	if playing.VersionID != larger {
+		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	}
+	return deploy, playing, smaller
+}
+
+// movedInFrench is the playback's next segment asks: it is told to reload, and
+// plays the smaller version's French.
+func movedInFrench(t *testing.T, deploy *rig, playing converted, smaller string) {
+	t.Helper()
+	wantRefused(t, "the first version's segment", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
+	if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
+		t.Fatalf("a segment of the other version: %d %s", got.status, got.body)
+	}
+	if delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID); delivery.VersionID != smaller {
+		t.Fatalf("moved to version %s, want %s", delivery.VersionID, smaller)
+	}
+	// The picture is stream 0, English 1 and French 2.
+	if got := readStoredPlan(t, openRigPool(t, deploy), playing.ID).Streams["p1"].Spec.AudioIndex; got != 2 {
+		t.Errorf("the move plays sound stream %d, want the French one, 2", got)
+	}
+}
+
+// A failed conversion moves before its file is looked at, while what was playing
+// can still be read from the copy.
+func TestAMoveOffADeletedFileKeepsTheLanguagePlaying(t *testing.T) {
+	deploy, playing, smaller := playingFrench(t)
+	deploy.remove(frenchTide)
+
+	movedInFrench(t, deploy, playing, smaller)
+	if got := deploy.count(recordedGone); got != 1 {
+		t.Fatalf("%d files are recorded gone, want 1", got)
+	}
+}
+
+// Picture and sound can fail at once, and one Play can look while a playback
+// fails: a conversion that fails after the file was recorded gone still moves.
+func TestAConversionFailingAfterItsFileWasRecordedGoneStillMoves(t *testing.T) {
+	deploy, playing, _ := playingFrench(t)
+	deploy.remove(frenchTide)
+	// As a look records it, without the scan it would queue.
+	deploy.sql(`UPDATE media_sources SET checked_token = NULL, missing = true, retry_at = now() + interval '1 hour' WHERE store_key = $1`, frenchTide)
+
+	wantRefused(t, "the segment of a file recorded gone", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
 }

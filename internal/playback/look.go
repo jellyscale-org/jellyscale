@@ -68,6 +68,28 @@ func (service *Service) fileGone(ctx context.Context, request Request, copyID st
 	return gone
 }
 
+// lookAfterFailure records the file a failed conversion read, if it is gone,
+// once the playback has left the copy: it ended, or moved to another one. A move
+// reads from the copy what was playing, and a playback still on the file fails on
+// it again; recorded now, the queued scan would change what that failure is told.
+func (service *Service) lookAfterFailure(ctx context.Context, link Link) {
+	if service.Look == nil || link.Plan.CopyID == "" {
+		return
+	}
+	var stays bool
+	err := service.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM playbacks
+		WHERE id = $1::uuid AND ended_at IS NULL AND plan->>'copyId' = $2)`, link.PlaybackID, link.Plan.CopyID).Scan(&stays)
+	if err != nil {
+		slog.Warn("a failed conversion's film could not be looked at", "error", err)
+	}
+	if err != nil || stays {
+		return
+	}
+	bounded, cancel := context.WithTimeout(ctx, cmp.Or(service.LookBound, lookBound))
+	defer cancel()
+	service.Look(bounded, link.Plan.CopyID)
+}
+
 // refusedOverGoneFile looks at the rest of a refused title's files, so that one
 // with none left is answered film-gone and not what kept a version from playing.
 func (service *Service) refusedOverGoneFile(ctx context.Context, request Request, copies []collection.Copy, err error) bool {

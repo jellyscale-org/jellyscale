@@ -397,7 +397,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, PictureLimitNotMet, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, PictureLimitNotMet, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmUnreadable, TrackUnavailable, FilmGone}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind but its line in the operator's log

@@ -276,15 +276,18 @@ func DroppedKeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID str
 	return keyframes, *videoEnd, nil
 }
 
-// CopyGone and CopyChanged are what became of a copy a playback plays.
+// These are what became of a copy a playback plays. CopyMissing is recorded as
+// having no file and not yet settled by a scan: a playback that fails on it is
+// answered as on a copy that is there, so that it moves.
 const (
 	CopyHere    = "here"
 	CopyGone    = "gone"
 	CopyChanged = "changed"
+	CopyMissing = "missing"
 )
 
 // CopyState says whether the copy is still there at the version of its file
-// given: here, gone, or changed since.
+// given: here, gone, changed since, or recorded as missing.
 func CopyState(ctx context.Context, pool *pgxpool.Pool, copyID, token string) (string, error) {
 	var state, seen string
 	var checked *string
@@ -296,9 +299,13 @@ func CopyState(ctx context.Context, pool *pgxpool.Pool, copyID, token string) (s
 		return CopyGone, nil
 	case err != nil:
 		return "", err
-	case state != "present", missing && checked == nil:
+	case state != "present":
 		return CopyGone, nil
-	case seen != token || checked == nil || *checked != token:
+	case seen != token:
+		return CopyChanged, nil
+	case missing && checked == nil:
+		return CopyMissing, nil
+	case checked == nil || *checked != token:
 		return CopyChanged, nil
 	}
 	return CopyHere, nil

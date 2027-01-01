@@ -1,7 +1,6 @@
 package playback
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -584,6 +583,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		})
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
+		defer service.lookAfterFailure(ctx, link)
 		why, storeHash := service.whyFailed(ctx, link, stream)
 		if storeHash != "" {
 			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckStore, storeSlow)
@@ -671,13 +671,6 @@ func (service *Service) heldBack(ctx context.Context, err error) error {
 // not keep up, so the next Play answers cannot-convert-now.
 func (service *Service) whyFailed(ctx context.Context, link Link, stream PlanStream) (Refusal, string) {
 	state, err := collection.CopyState(ctx, service.Pool, link.Plan.CopyID, link.Plan.Token)
-	// Looked at after the state is read: the record keeps a move and the next Play
-	// off a gone file, and leaves what this playback is told as it was.
-	if service.Look != nil && state == collection.CopyHere {
-		bounded, cancel := context.WithTimeout(ctx, cmp.Or(service.LookBound, lookBound))
-		service.Look(bounded, link.Plan.CopyID)
-		cancel()
-	}
 	switch {
 	case err != nil:
 		slog.Warn("a failed conversion's film could not be looked at", "error", err)
