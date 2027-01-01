@@ -207,7 +207,7 @@ func hdrWithCompatAndDub(t *testing.T, color string, seconds int) []byte {
 		"-c:a:2", "aac", "-ac:a:2", "2", "-metadata:s:a:2", "language=fra", "-disposition:a:2", "0")
 }
 
-// Safari/iOS and Android TV devices declaring separateAudio reuse the single prepared video-only 1080p rendition
+// Safari/iOS and Android TV devices reuse the single prepared video-only 1080p rendition
 // per film across audio tracks and preserve AC-3 / E-AC-3 surround audio directly without re-encoding video.
 func TestPreparedRenditionsServeSafariAndAndroidTVWithTruthfulSound(t *testing.T) {
 	deploy := started(t, map[string][]byte{

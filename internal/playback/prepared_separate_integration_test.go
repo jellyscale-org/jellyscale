@@ -59,8 +59,7 @@ func countSQL(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
 	return n
 }
 
-// A separate-audio client reuses a single ready prepared video-only 1080p SDR
-// rendition across default stereo AAC, an alternate language pick, and surround
+// A single ready prepared video-only 1080p SDR rendition is reused across default stereo AAC, an alternate language pick, and surround
 // E-AC-3 playback without queueing any video transcode job.
 func TestPreparedSeparateVideoReusedAcrossAudioTracks(t *testing.T) {
 	pool := ownPlaybackPool(t)
@@ -455,8 +454,8 @@ func TestPreparedSeparateVideoFallBehindBothDirections(t *testing.T) {
 	}
 }
 
-// Mid-playback stream-move escalation disables separateAudio before selecting
-// candidates so a ready prepared separate video-only rendition never yields a
+// A mid-playback stream move asks for one combined stream before selecting
+// candidates, so a ready prepared separate video-only rendition never yields a
 // mismatched live combined spec marked preparedVideo=true.
 func TestEscalationWithPreparedSeparateVideoUsesCombinedCandidate(t *testing.T) {
 	pool := ownPlaybackPool(t)
@@ -587,8 +586,8 @@ func TestRefusedPlayPreservesVideoKeptAtAndLostAudioResets(t *testing.T) {
 }
 
 // A silent film (zero audio tracks) prepared as PreparedVideoSpec plays cleanly
-// with no worker on both separate-audio and combined-only clients.
-func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
+// with no worker.
+func TestSilentFilmPreparedVideoPlaysWithNoWorker(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
@@ -615,30 +614,19 @@ func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
 	service := explainService(pool)
 	service.Making = &transcode.Jobs{Pool: pool}
 	who := seedViewer(t, pool)
-	for _, tc := range []struct {
-		name string
-		dev  Device
-	}{
-		{"separate-audio", sepAACDevice()},
-		{"combined-only", sepAACDevice()},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: tc.dev})
-			if err != nil {
-				t.Fatalf("%s Play failed: %v", tc.name, err)
-			}
-			plan := readPlanFor(t, pool, started.ID)
-			if plan.SeparateAudio {
-				t.Fatalf("%s expected combined silent plan, got SeparateAudio=true", tc.name)
-			}
-			if plan.Streams["v"].Hash != videoRend.Hash() || !plan.Streams["v"].Spec.Prepared {
-				t.Fatalf("%s stream hash = %q prepared=%v, want %q prepared=true",
-					tc.name, plan.Streams["v"].Hash, plan.Streams["v"].Spec.Prepared, videoRend.Hash())
-			}
-			if started.Sound.Sent != "as-it-is" {
-				t.Fatalf("%s how.sound = %+v, want as-it-is", tc.name, started.Sound)
-			}
-		})
+	started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err != nil {
+		t.Fatalf("Play failed: %v", err)
+	}
+	plan := readPlanFor(t, pool, started.ID)
+	if plan.SeparateAudio {
+		t.Fatal("expected a combined silent plan, got SeparateAudio=true")
+	}
+	if plan.Streams["p"].Hash != videoRend.Hash() || !plan.Streams["p"].Spec.Prepared {
+		t.Fatalf("stream hash = %q prepared=%v, want %q prepared=true", plan.Streams["p"].Hash, plan.Streams["p"].Spec.Prepared, videoRend.Hash())
+	}
+	if started.Sound.Sent != "as-it-is" {
+		t.Fatalf("how.sound = %+v, want as-it-is", started.Sound)
 	}
 }
 

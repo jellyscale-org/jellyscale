@@ -753,10 +753,9 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, picks, -1)
 	silent := (spec.Source{Streams: found.Reading.Streams()}).DefaultAudio() < 0
 
-	// Prefer the shared separate video-only 1080p SDR rendition for clients
-	// that support separate audio so one video serves every audio track, and
-	// for silent films (no audio tracks) so both separate-audio and
-	// combined-only clients reuse the single prepared rendition directly.
+	// Prefer the shared separate video-only 1080p SDR rendition, so one video
+	// serves every audio track, and for silent films (no audio tracks) so the
+	// single prepared rendition is reused directly.
 	var sepVideo spec.Spec
 	sepEligible := false
 	if !isHDR && silent && !hasSelected && selectedIndex < 0 {
