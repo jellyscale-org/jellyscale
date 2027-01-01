@@ -91,8 +91,8 @@ func TestEveryLanguageOfAVobSubPairBesideAFilmIsListedAndAnswered(t *testing.T) 
 				t.Fatalf("Play lists %d subtitles, the title %d: %+v", len(got.Subtitles), len(ids), got.Subtitles)
 			}
 			for at, each := range got.Subtitles {
-				if each.TrackID != ids[at] || each.Delivery != "unavailable" || each.Link != "" || each.FileOrder != nil || each.Reason == nil || *each.Reason != "not-yet" {
-					t.Errorf("subtitle %d of Play is %+v, want %s unavailable, not-yet, with no place in the file", at, each, ids[at])
+				if each.TrackID != ids[at] || each.Delivery != "unavailable" || each.Link != "" || each.FileOrder != nil || each.Reason == nil || *each.Reason != "player-cannot-show" {
+					t.Errorf("subtitle %d of Play is %+v, want %s unavailable, player-cannot-show, with no place in the file", at, each, ids[at])
 				}
 			}
 			for at, id := range ids {

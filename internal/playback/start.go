@@ -47,8 +47,12 @@ type Request struct {
 	// PreferredAudioLanguage, PreferredSubtitleLanguage are soft hints from
 	// the app, never picks: an unmet one leaves Play exactly as it was.
 	PreferredAudioLanguage, PreferredSubtitleLanguage string
-	StartMs                                           *int64
-	Device                                            Device
+	// SubtitleMode is "when-needed", or "always" or "", for
+	// PreferredSubtitleLanguage; ShowSigns asks for signs and foreign words.
+	SubtitleMode string
+	ShowSigns    bool
+	StartMs      *int64
+	Device       Device
 	// MaxBitrate is the viewer's cap on the media delivered, in bits per
 	// second; 0 for none. A film's own picture is delivered under it only where
 	// what was measured of it holds the cap (keeps); else a capped Play is
@@ -82,6 +86,8 @@ type Started struct {
 	Audio                                         []TrackSent
 	Subtitles                                     []TrackSent
 	SelectedAudioTrackID, SelectedSubtitleTrackID string
+	// SubtitleWishes is nil when the Play sent no subtitle wish or picked a track.
+	SubtitleWishes *SubtitleWishes
 	// Rendition is the picture quality this playback actually delivers.
 	Rendition Rendition
 }
@@ -127,6 +133,9 @@ type TrackSent struct {
 	FileOrder     *int                // Its place among the file's tracks of its kind; nil for one beside the film.
 	Reason        string              // Why it is unavailable.
 	HLSRenditions []AudioHLSRendition // All playable EXT-X-MEDIA entries across codec groups, primary first.
+	// On a sound the player can switch to: the subtitle the Play's wishes give it.
+	AutomaticSubtitleTrackID      string
+	AutomaticSubtitleNeedsNewPlay bool
 }
 
 // planRevision is the shape of the plans this build writes and reads. A plan
@@ -213,6 +222,9 @@ type Plan struct {
 	// getPlaybackDelivery reports it consistently across all deliveries and
 	// after stream moves.
 	SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId,omitempty"`
+	// SubtitleWishes is what became of Play's subtitle wishes, so that
+	// getPlaybackDelivery says it again.
+	SubtitleWishes *SubtitleWishes `json:"subtitleWishes,omitempty"`
 }
 
 // EscalationContext stores the device statement and explicit viewer locks from
@@ -225,6 +237,8 @@ type EscalationContext struct {
 	SubtitleTrackID           *string `json:"subtitleTrackId,omitempty"`
 	PreferredAudioLanguage    string  `json:"preferredAudioLanguage,omitempty"`
 	PreferredSubtitleLanguage string  `json:"preferredSubtitleLanguage,omitempty"`
+	SubtitleMode              string  `json:"subtitleMode,omitempty"`
+	ShowSigns                 bool    `json:"showSigns,omitempty"`
 	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
 }
 
@@ -256,6 +270,8 @@ func escalationContextOf(request Request) *EscalationContext {
 		VersionID:                 request.VersionID,
 		PreferredAudioLanguage:    request.PreferredAudioLanguage,
 		PreferredSubtitleLanguage: request.PreferredSubtitleLanguage,
+		SubtitleMode:              request.SubtitleMode,
+		ShowSigns:                 request.ShowSigns,
 		MaxBitrate:                request.MaxBitrate,
 	}
 	if request.RenditionID != nil {
@@ -351,7 +367,9 @@ type candidate struct {
 	webVTT          *int
 	hintWebVTT      bool // the WebVTT link came from a soft hint, not an explicit pick
 	hintAudio       bool // the audio track was chosen by preferredAudioLanguage
-	hintSubtitle    bool // the subtitle track was chosen by preferredSubtitleLanguage
+	hintSubtitle    bool // preferredSubtitleLanguage is met: shown, or not needed
+	noWebVTT        bool // no worker reads a WebVTT track for a wish now
+	wishes          SubtitleWishes
 	// otherwise is the file this copy replaced for the preferred language, sent
 	// where no worker takes the copy.
 	otherwise *candidate
@@ -499,7 +517,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		if each.refusal == DeviceCannotPlay {
 			hinted := each
 			hinted.refusal = ""
-			if request.MaxBitrate == 0 && (request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "") {
+			if request.MaxBitrate == 0 && (request.hasHints()) {
 				softPicksConverted(request, &hinted)
 			}
 			picks := hinted.picks
@@ -670,7 +688,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 	each.shown, each.transform, each.webVTT = "", "", nil
 	hinted := *each
 	hinted.refusal = ""
-	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+	if request.hasHints() {
 		softPicksConverted(request, &hinted)
 	}
 	converted, fallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, hinted.picks, request.MaxBitrate)
@@ -990,7 +1008,7 @@ func fallbackToUnhintedDirectPlay(request Request, each *candidate) bool {
 		return false
 	}
 	basePicks := trackPicks{subtitle: each.picks.subtitle, subtitleStream: each.picks.subtitleStream}
-	if each.hintSubtitle {
+	if request.SubtitleTrackID == nil {
 		basePicks.subtitle, basePicks.subtitleStream = collection.Track{}, media.Track{}
 	}
 	fallback, shown, transform, ok := directPlayWithoutCopy(request, each.version, each.copy, basePicks)
@@ -1042,7 +1060,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 		return nil
 	}
 	hinted := *each
-	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+	if request.hasHints() {
 		softPicksConverted(request, &hinted)
 	}
 	converted, err := service.converts(ctx, device, each.version, each.copy, hinted.picks)
@@ -1118,7 +1136,7 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 		return nil
 	}
 	hinted := *each
-	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+	if request.hasHints() {
 		softPicksConverted(request, &hinted)
 	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, hinted.picks,
@@ -1206,7 +1224,7 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 		return nil
 	}
 	hinted := *each
-	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+	if request.hasHints() {
 		softPicksConverted(request, &hinted)
 	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, hinted.picks,
@@ -1663,15 +1681,18 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 	if err != nil {
 		return Started{}, "", false, err
 	}
-	if each.webVTT != nil {
+	// A wish may yet call for WebVTT once the sound is settled, so it asks for a
+	// worker too.
+	if each.webVTT != nil || request.SubtitleTrackID == nil && request.wishesSubtitles() && each.drawsWebVTT {
 		alive, err := service.workerAlive(ctx)
 		noDelivery := !alive || err != nil
+		each.noWebVTT = noDelivery
 		if noDelivery && each.hintWebVTT {
 			// A hint never refuses: without a worker, or with its liveness
 			// unreadable, fall back to the next deliverable non-WebVTT track
 			// (in-file or bitmap cues), leaving the hint unmet only if none exists.
 			each.fallbackHintSubtitleWithoutWebVTT(request)
-		} else if noDelivery {
+		} else if noDelivery && each.webVTT != nil {
 			if fallbackToUnhintedDirectPlay(request, each) {
 				return Started{}, "", false, nil // the file, ranked again
 			}
@@ -1746,6 +1767,8 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		chosen := *each
 		chosen.conversion = final
+		// The sound is settled now: the subtitle wishes are decided against it.
+		chosen.settleSubtitle(request, final != nil)
 		started = answer(request, chosen, asked, start)
 		if request.dry {
 			each.conversion = final
@@ -1875,11 +1898,16 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		Sound:   SoundSent{Sent: "as-it-is"}, Why: []string{},
 		SelectedAudioTrackID: selectedAudioID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
 	}
+	if chosen.wishes != (SubtitleWishes{}) {
+		started.SubtitleWishes = &chosen.wishes
+	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
 		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.copy.Container, chosen.picks, chosen.webVTT != nil)
 		markCues(started.Subtitles, chosen.bitmap)
 		started.Subtitles = markTextSubtitles(started.Subtitles, chosen.textSubtitles, chosen.version)
+		sayWhatANewPlayCouldDo(request.Device, chosen, started.Subtitles)
+		markAutomaticSubtitles(request, chosen, &started)
 		started.Rendition = renditionOfStarted(started)
 		return started
 	}
@@ -1895,8 +1923,36 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	}
 	markCues(started.Subtitles, chosen.bitmap)
 	started.Subtitles = markTextSubtitles(started.Subtitles, chosen.textSubtitles, chosen.version)
+	sayWhatANewPlayCouldDo(request.Device, chosen, started.Subtitles)
+	markAutomaticSubtitles(request, chosen, &started)
 	started.Rendition = renditionOfStarted(started)
 	return started
+}
+
+// sayWhatANewPlayCouldDo sets the reason of each subtitle the answer can't
+// send: cannot-play where the app named it, not-yet where a new Play could show
+// it, player-cannot-show where none could on this player.
+func sayWhatANewPlayCouldDo(device Device, chosen candidate, subtitles []TrackSent) {
+	for at, sent := range subtitles {
+		if sent.Delivery != "unavailable" {
+			continue
+		}
+		index := slices.IndexFunc(chosen.version.Tracks, func(track collection.Track) bool { return track.ID == sent.TrackID })
+		track := chosen.version.Tracks[index]
+		_, cues := chosen.bitmap[track.ID]
+		_, held := copyTrack(chosen.copy, track)
+		// A text file beside another copy of this version is read from that copy.
+		elsewhere := track.Beside && !held && track.Text && device.drawsWebVTT()
+		inFile := !track.Beside && slices.Contains(device.Delivery, "file") && device.showsFileSubtitle(chosen.copy.Container, track.Codec)
+		switch {
+		case device.cannot(chosen.version.ID, track.ID):
+			subtitles[at].Reason = "cannot-play"
+		case cues || inFile || elsewhere || webVTTDeliverable(device, chosen.copy, track):
+			subtitles[at].Reason = "not-yet"
+		default:
+			subtitles[at].Reason = "player-cannot-show"
+		}
+	}
 }
 
 // tracksSeparate lists every track of a separate-AV converted playback.
@@ -2004,7 +2060,7 @@ type recordedPlan struct {
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType,
-		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID}
+		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID, SubtitleWishes: started.SubtitleWishes}
 	switch {
 	case started.SelectedAudioTrackID != "":
 		plan.SelectedAudioTrackID = started.SelectedAudioTrackID

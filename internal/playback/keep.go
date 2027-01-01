@@ -164,7 +164,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	}
 	hinted := *each
 	hinted.refusal = ""
-	if request.PreferredAudioLanguage != "" || request.PreferredSubtitleLanguage != "" {
+	if request.hasHints() {
 		softPicksConverted(request, &hinted)
 	}
 	copied, err := cut.under(request.Device, each.version, each.copy, hinted.picks, capAsk{request.MaxBitrate, capWidth, peak, playsFile})

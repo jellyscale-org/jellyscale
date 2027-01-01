@@ -64,6 +64,8 @@ type PlaybackDelivery struct {
 	SelectedAudioTrackID    *string `json:"selectedAudioTrackId"`
 	SelectedSubtitleTrackID *string `json:"selectedSubtitleTrackId"`
 	How                     How     `json:"how"`
+	// SubtitleWishes is given when Play sent a subtitle wish and picked no track.
+	SubtitleWishes *SubtitleWishes `json:"subtitleWishes,omitempty"`
 }
 
 // ReportNotice carries optional additive notices returned on a live playback's
@@ -460,12 +462,17 @@ func (service *Service) Delivery(ctx context.Context, deviceID, playbackID strin
 	if trackID, ok := selectedSubtitleTrackFromPlan(planRaw); ok {
 		selectedSubtitle = &trackID
 	}
+	var plan Plan
+	if err := json.Unmarshal(planRaw, &plan); err != nil {
+		return PlaybackDelivery{}, err
+	}
 	return PlaybackDelivery{
 		Revision:                revision,
 		VersionID:               versionID,
 		SelectedAudioTrackID:    selectedAudio,
 		SelectedSubtitleTrackID: selectedSubtitle,
 		How:                     current,
+		SubtitleWishes:          plan.SubtitleWishes,
 	}, nil
 }
 

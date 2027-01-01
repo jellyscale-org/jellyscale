@@ -83,9 +83,9 @@ func TestAPickedTextTrackReadFromAPictureSubtitleIsDeliveredAsWebVTTOverHLSAndFr
 
 	want := []TrackSent{
 		{TrackID: "list.1", Delivery: "unavailable", Reason: "not-yet"},
-		{TrackID: "list.2", Delivery: "unavailable", Reason: "not-yet"},
-		{TrackID: "list.3", Delivery: "unavailable", Reason: "not-yet"},
-		{TrackID: "list.4", Delivery: "unavailable", Reason: "not-yet"},
+		{TrackID: "list.2", Delivery: "unavailable", Reason: "player-cannot-show"},
+		{TrackID: "list.3", Delivery: "unavailable", Reason: "player-cannot-show"},
+		{TrackID: "list.4", Delivery: "unavailable", Reason: "player-cannot-show"},
 		derivedEntry(pick),
 	}
 	var plans []Plan

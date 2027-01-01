@@ -46,9 +46,11 @@ type playAnswer struct {
 	Subtitles               []trackAsked `json:"subtitles"`
 	SelectedAudioTrackID    string       `json:"selectedAudioTrackId,omitempty"`
 	SelectedSubtitleTrackID string       `json:"selectedSubtitleTrackId,omitempty"`
-	RenditionID             string       `json:"renditionId"`
-	ReportEveryMs           int64        `json:"reportEveryMs"`
-	EndsAfterSilenceMs      int64        `json:"endsAfterSilenceMs"`
+	// SubtitleWishes is given when Play sent a subtitle wish and picked no track.
+	SubtitleWishes     *playback.SubtitleWishes `json:"subtitleWishes,omitempty"`
+	RenditionID        string                   `json:"renditionId"`
+	ReportEveryMs      int64                    `json:"reportEveryMs"`
+	EndsAfterSilenceMs int64                    `json:"endsAfterSilenceMs"`
 }
 
 // renditionAnswer is one delivered picture quality: an id from
@@ -107,6 +109,9 @@ type trackAsked struct {
 	Reason        *string             `json:"reason"`
 	Link          string              `json:"link,omitempty"`
 	HLSRenditions []audioHLSRendition `json:"hlsRenditions,omitempty"`
+	// The two below are given together, on a sound the player can switch to.
+	AutomaticSubtitleTrackID      string `json:"automaticSubtitleTrackId,omitempty"`
+	AutomaticSubtitleNeedsNewPlay *bool  `json:"automaticSubtitleNeedsNewPlay,omitempty"`
 }
 
 // parseDeviceStatement checks required DeviceStatement fields (delivery, video,
@@ -166,6 +171,8 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		RenditionID               *string         `json:"renditionId"`
 		PreferredAudioLanguage    *string         `json:"preferredAudioLanguage"`
 		PreferredSubtitleLanguage *string         `json:"preferredSubtitleLanguage"`
+		SubtitleMode              string          `json:"subtitleMode"`
+		ShowSigns                 bool            `json:"showSigns"`
 		StartMs                   *int64          `json:"startMs"`
 		MaxBitrate                *int64          `json:"maxBitrate"`
 		Device                    json.RawMessage `json:"device"`
@@ -199,6 +206,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
+			SubtitleMode: body.SubtitleMode, ShowSigns: body.ShowSigns,
 			Device: *device, MaxBitrate: maxBitrate})
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
@@ -233,8 +241,9 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 		How:   playback.HowOf(started),
 		Audio: tracksAsked(started.Audio, "", folder), Subtitles: tracksAsked(started.Subtitles, started.SelectedSubtitleTrackID, folder),
 		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
-		RenditionID:   started.Rendition.ID,
-		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
+		SubtitleWishes: started.SubtitleWishes,
+		RenditionID:    started.Rendition.ID,
+		ReportEveryMs:  playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
 	}
 	if started.Chosen != nil {
 		answer.Chosen = &chosenOne{Asked: started.Chosen.Asked, Because: string(started.Chosen.Because)}
@@ -274,6 +283,10 @@ func tracksAsked(tracks []playback.TrackSent, selectedSubtitleTrackID, folder st
 		}
 		if track.Reason != "" {
 			asked[index].Reason = &track.Reason
+		}
+		if track.AutomaticSubtitleTrackID != "" {
+			asked[index].AutomaticSubtitleTrackID = track.AutomaticSubtitleTrackID
+			asked[index].AutomaticSubtitleNeedsNewPlay = &track.AutomaticSubtitleNeedsNewPlay
 		}
 	}
 	return asked

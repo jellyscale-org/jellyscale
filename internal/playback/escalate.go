@@ -77,6 +77,9 @@ type streamLanguages struct {
 	audioSingleTrack bool
 	subtitleKnown    bool
 	subtitle         string
+	// subtitleFollowsSound says the wishes chose the subtitle for a sound the
+	// viewer has since switched from.
+	subtitleFollowsSound bool
 }
 
 func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStream, activeAudioTrack, activeAudioRend string) streamLanguages {
@@ -171,6 +174,9 @@ func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStre
 			}
 		}
 	}
+	if esc := plan.Escalation; esc != nil && esc.SubtitleTrackID == nil && (esc.ShowSigns || esc.SubtitleMode == subtitlesWhenNeeded) {
+		out.subtitleFollowsSound = out.audioTrackID != "" && out.audioTrackID != plan.SelectedAudioTrackID
+	}
 	return out
 }
 
@@ -189,7 +195,8 @@ func candidateAudioLanguage(cand candidate) string {
 // streamMoveCompatible enforces identical streamStartMs, duration, subtitle
 // links, and delivered audio/subtitle languages between the active stream and a
 // candidate replacement so an in-session HLS reload never shifts cues,
-// timeline bounds, or spoken/subtitle language.
+// timeline bounds, or spoken/subtitle language. The one exception: once the
+// viewer has switched sound, a subtitle the wishes chose is chosen again.
 func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationMs int64, currentLangs streamLanguages, cand candidate) bool {
 	if cand.conversion == nil {
 		return false
@@ -202,10 +209,9 @@ func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationM
 	if currentDurationMs <= 0 || candDurationMs != currentDurationMs {
 		return false
 	}
-	if (currentPlan.WebVTT == nil) != (cand.webVTT == nil) {
-		return false
-	}
-	if currentPlan.WebVTT != nil && *currentPlan.WebVTT != *cand.webVTT {
+	sameWebVTT := currentPlan.WebVTT == nil && cand.webVTT == nil ||
+		currentPlan.WebVTT != nil && cand.webVTT != nil && *currentPlan.WebVTT == *cand.webVTT
+	if !currentLangs.subtitleFollowsSound && !sameWebVTT {
 		return false
 	}
 	if currentPlan.Derived != cand.picks.subtitle.Derived {
@@ -244,7 +250,7 @@ func streamMoveCompatible(currentPlan Plan, current PlanStream, currentDurationM
 			return false
 		}
 	}
-	if currentLangs.subtitleKnown && cand.picks.subtitle.Language != currentLangs.subtitle {
+	if !currentLangs.subtitleFollowsSound && currentLangs.subtitleKnown && cand.picks.subtitle.Language != currentLangs.subtitle {
 		return false
 	}
 	return true
@@ -373,6 +379,8 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		SubtitleTrackID:           esc.SubtitleTrackID,
 		PreferredAudioLanguage:    esc.PreferredAudioLanguage,
 		PreferredSubtitleLanguage: esc.PreferredSubtitleLanguage,
+		SubtitleMode:              esc.SubtitleMode,
+		ShowSigns:                 esc.ShowSigns,
 		MaxBitrate:                esc.MaxBitrate,
 	}
 	type versionCandidate struct {
@@ -446,7 +454,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 			// A Direct Play candidate cannot replace an HLS link directly, so
 			// also consider its HLS copy when allowed.
 			hintedCopy := each
-			if candReq.PreferredAudioLanguage != "" || candReq.PreferredSubtitleLanguage != "" {
+			if candReq.hasHints() {
 				softPicksConverted(candReq, &hintedCopy)
 			}
 			copied, err := service.converts(ctx, candReq.Device, each.version, each.copy, hintedCopy.picks)
@@ -483,7 +491,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		}
 		hinted := each
 		hinted.refusal, hinted.cause, hinted.inputs, hinted.conversion, hinted.fallbacks = "", cause{}, nil, nil, nil
-		if candReq.PreferredAudioLanguage != "" || candReq.PreferredSubtitleLanguage != "" {
+		if candReq.hasHints() {
 			softPicksConverted(candReq, &hinted)
 		}
 		for _, opt := range opts {
@@ -682,6 +690,8 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 			SubtitleTrackID:           esc.SubtitleTrackID,
 			PreferredAudioLanguage:    esc.PreferredAudioLanguage,
 			PreferredSubtitleLanguage: esc.PreferredSubtitleLanguage,
+			SubtitleMode:              esc.SubtitleMode,
+			ShowSigns:                 esc.ShowSigns,
 			Device:                    esc.Device,
 			MaxBitrate:                esc.MaxBitrate,
 		}
@@ -862,6 +872,8 @@ func (service *Service) commitEscalationTx(
 	}
 
 	chosen.conversion = final
+	// As at Play: the subtitle wishes are decided against the sound the move sends.
+	chosen.settleSubtitle(req, true)
 	if !streamMoveCompatible(rec.Plan, currentStream, currentDurationMs, currentLangs, chosen) {
 		return errMoveIncompatible
 	}
@@ -908,6 +920,7 @@ func (service *Service) commitEscalationTx(
 	merged.BoundedFallback = nextPlan.BoundedFallback
 	merged.SelectedAudioTrackID = nextPlan.SelectedAudioTrackID
 	merged.SelectedSubtitleTrackID = nextPlan.SelectedSubtitleTrackID
+	merged.SubtitleWishes = nextPlan.SubtitleWishes
 	if merged.PlannedHow == nil {
 		planned := HowOf(started)
 		merged.PlannedHow = &planned

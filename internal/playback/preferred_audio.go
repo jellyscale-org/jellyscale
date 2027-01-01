@@ -43,9 +43,6 @@ func (service *Service) copyForPreferredAudio(ctx context.Context, request Reque
 	}
 	trial := *each
 	trial.hintAudio = false
-	if trial.hintSubtitle {
-		trial.clearHintSubtitle() // chosen for the file; the copy chooses its own
-	}
 	softPicksConverted(request, &trial)
 	if !trial.hintAudio || !trial.carriesSubtitle() {
 		return nil

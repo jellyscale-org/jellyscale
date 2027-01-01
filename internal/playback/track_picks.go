@@ -306,8 +306,7 @@ func selectedAudio(version collection.Version, found collection.Copy, picks trac
 // WebVTT, as an explicit pick is, but worker liveness is checked only once, on
 // the chosen version.
 func softPicks(request Request, each *candidate) {
-	if each.refusal != "" ||
-		(request.PreferredAudioLanguage == "" && request.PreferredSubtitleLanguage == "") {
+	if each.refusal != "" || !request.hasHints() {
 		return
 	}
 	if each.conversion != nil {
@@ -329,27 +328,7 @@ func softPicks(request Request, each *candidate) {
 			}
 		}
 	}
-	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
-		if track, webVTT, ok := preferredSubtitle(request.Device, trial.version, trial.copy, trial.bitmap, played.ID, request.PreferredSubtitleLanguage, true); ok {
-			picks := trial.picks
-			picks.subtitle = track
-			if hintFits(request, trial, &picks) {
-				trial.picks = picks
-				trial.hintSubtitle = true
-				if webVTT {
-					offered := trial
-					offered.refusal = ""
-					offered.offerWebVTT()
-					if offered.refusal == "" {
-						trial = offered
-						trial.hintWebVTT = true
-					} else {
-						trial.clearHintSubtitle()
-					}
-				}
-			}
-		}
-	}
+	trial.settleSubtitle(request, false)
 	*each = trial
 }
 
@@ -367,27 +346,7 @@ func softPicksConverted(request Request, each *candidate) {
 			}
 		}
 	}
-	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
-		if track, webVTT, ok := preferredConvertedSubtitle(request.Device, trial.version, trial.copy, trial.bitmap, request.PreferredSubtitleLanguage, true); ok {
-			picks := trial.picks
-			picks.subtitle = track
-			if picks.bind(trial.copy) {
-				trial.picks = picks
-				trial.hintSubtitle = true
-				if webVTT {
-					offered := trial
-					offered.refusal = ""
-					offered.offerWebVTT()
-					if offered.refusal == "" {
-						trial = offered
-						trial.hintWebVTT = true
-					} else {
-						trial.clearHintSubtitle()
-					}
-				}
-			}
-		}
-	}
+	trial.settleSubtitle(request, true)
 	*each = trial
 }
 
@@ -725,27 +684,6 @@ func (each *candidate) clearHintSubtitle() {
 // (in-file or bitmap cues), leaving the hint unmet only when none exists.
 func (each *candidate) fallbackHintSubtitleWithoutWebVTT(request Request) {
 	each.clearHintSubtitle()
-	if request.SubtitleTrackID != nil || request.PreferredSubtitleLanguage == "" {
-		return
-	}
-	if each.conversion != nil {
-		if track, _, ok := preferredConvertedSubtitle(request.Device, each.version, each.copy, each.bitmap, request.PreferredSubtitleLanguage, false); ok {
-			picks := each.picks
-			picks.subtitle = track
-			if picks.bind(each.copy) {
-				each.picks = picks
-				each.hintSubtitle = true
-			}
-		}
-		return
-	}
-	played, _ := defaultAudio(each.version)
-	if track, _, ok := preferredSubtitle(request.Device, each.version, each.copy, each.bitmap, played.ID, request.PreferredSubtitleLanguage, false); ok {
-		picks := each.picks
-		picks.subtitle = track
-		if hintFits(request, *each, &picks) {
-			each.picks = picks
-			each.hintSubtitle = true
-		}
-	}
+	each.noWebVTT = true
+	each.settleSubtitle(request, each.conversion != nil)
 }

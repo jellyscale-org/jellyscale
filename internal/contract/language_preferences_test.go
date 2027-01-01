@@ -146,7 +146,7 @@ func TestContractStatesPreferenceMappingHintRulesAndIdentityScope(t *testing.T) 
 	contract := answer.Body.String()
 	for _, phrase := range []string{
 		"original sends no preferredAudioLanguage", "plays the file's marked original audio track when known",
-		"off sends no subtitle hint or pick", "when-needed", "always sends", "unknown audio language counts as different",
+		"off sends no preferredSubtitleLanguage", "when-needed", "always sends", "unknown audio language counts as different",
 		"An exact track language wins", "commentary and audio description tracks by published flag or title",
 		"an exact-language WebVTT or bitmap-cues candidate beats a base-language in-file one",
 		"plain full dialogue before hearing-impaired (SDH), before title-word forced or signs-and-songs",
