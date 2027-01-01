@@ -656,11 +656,14 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			return nil, err
 		}
 	}
-	gone, err := collection.Gone(ctx, service.Pool, request.TitleID)
-	if err != nil {
-		return nil, err
+	// A move to another stream names no title: it weighs only copies that are there.
+	if request.TitleID != "" {
+		gone, err := collection.Gone(ctx, service.Pool, request.TitleID)
+		if err != nil {
+			return nil, err
+		}
+		all = withGone(request, all, copies, checking, gone)
 	}
-	all = withGone(request, all, copies, checking, gone)
 	if request.hasPicks() && request.VersionID == "" {
 		return all, nil
 	}

@@ -188,9 +188,9 @@ func TestAPlaybackThatFindsItsFileGoneRecordsIt(t *testing.T) {
 	}
 }
 
-// A converted playback finds out from its failed job: the report says the file
-// is gone, and it is recorded.
-func TestAConvertedPlaybackThatFindsItsFileGoneSaysSoAndRecordsIt(t *testing.T) {
+// A converted playback finds out from its failed job: it ends as a stopped
+// conversion, as before, and the file is recorded.
+func TestAConvertedPlaybackThatFindsItsFileGoneRecordsIt(t *testing.T) {
 	const key = "Loud Tide (2004).mkv"
 	// With no watching, no scan gets to the deleted file before the job does.
 	unwatched := func(deploy *rig) { deploy.lines = append(deploy.lines, "location.films.watch = off") }
@@ -202,7 +202,7 @@ func TestAConvertedPlaybackThatFindsItsFileGoneSaysSoAndRecordsIt(t *testing.T) 
 	deploy.remove(key)
 
 	wantRefused(t, "a segment of a deleted file", deploy.segment(playing, "p/init.mp4"), http.StatusGone, "playback-ended", "play-again")
-	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "film-gone", "reload")
+	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
 	if got := deploy.count(recordedGone); got != 1 {
 		t.Fatalf("%d files are recorded gone, want 1", got)
 	}
