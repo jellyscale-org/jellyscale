@@ -344,7 +344,7 @@ func TestAFailureWriterDoesNotResetRequestConnections(t *testing.T) {
 			rig.proxy.Name(), requestPID).Scan(&writerPID)
 		return err == nil
 	})
-	if _, err := rig.direct.Exec(ctx, `SELECT pg_terminate_backend($1::int)`, writerPID); err != nil {
+	if _, err := rig.direct.Exec(ctx, `SELECT pg_terminate_backend($1::int, 10000)`, writerPID); err != nil {
 		t.Fatal(err)
 	}
 

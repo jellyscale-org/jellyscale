@@ -377,11 +377,12 @@ func identities(ps []ffmpegProcess) []string {
 	return found
 }
 
-// terminate ends the backend that holds the node's liveness lock.
+// terminate ends the backend that holds the node's liveness lock, and returns once it is gone:
+// until then its locks are still held.
 func (r *rig) terminate(t *testing.T, id string) {
 	t.Helper()
 	var ended bool
-	err := r.pool.QueryRow(context.Background(), `SELECT pg_terminate_backend(pid) FROM pg_locks
+	err := r.pool.QueryRow(context.Background(), `SELECT pg_terminate_backend(pid, 10000) FROM pg_locks
 		WHERE locktype = 'advisory' AND classid = `+livenessClass+` AND objsubid = 2 AND objid::bigint = hashtext($1)::bigint & 4294967295`, id).Scan(&ended)
 	if err != nil || !ended {
 		t.Fatalf("ending the liveness backend of %s: %v (ended %v)", id, err, ended)

@@ -119,7 +119,8 @@ func TestSessionLocksExclusivityAndSessionDropRevocation(t *testing.T) {
 
 	// Kill the first worker's pinned lock session on Postgres.
 	pid := first.BackendPID()
-	if _, err := pool.Exec(ctx, "SELECT pg_terminate_backend($1)", pid); err != nil {
+	// With a timeout it returns once the backend is gone; without one the lock may still be held.
+	if _, err := pool.Exec(ctx, "SELECT pg_terminate_backend($1, 10000)", pid); err != nil {
 		t.Fatal(err)
 	}
 
