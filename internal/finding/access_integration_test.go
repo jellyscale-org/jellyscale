@@ -1099,3 +1099,73 @@ func TestAShowsFilterChoicesIncludeASinglyApprovedEpisode(t *testing.T) {
 		t.Fatalf("ListFacets(Shows) = %+v, %v; want only the approved episode's and season's choices", facets, err)
 	}
 }
+
+// Each title here has a genre and a language of its own, so the choices name
+// exactly which titles were counted.
+func TestAShowsFilterChoicesLeaveOutWhatIsBlockedOrNotApproved(t *testing.T) {
+	ctx := context.Background()
+	env := newAccessEnv(t)
+
+	accountID := env.addAccount("facet-account", true, nil)
+	parentProfile := env.addProfile(accountID, "Parent", false)
+	childProfile := env.addProfile(accountID, "Child", true)
+	_, parentMgmt := env.addDevice(accountID, parentProfile, peoplepkg.WebApp, false, nil)
+	childDev, _ := env.addDevice(accountID, childProfile, "android-mobile", false, nil)
+	childV := finding.Viewer{AccountID: accountID, ProfileID: childProfile, DeviceID: childDev}
+
+	episode := func(season string, number int, genre, lang string) string {
+		id := env.addEpisode(season, number, genre)
+		env.exec(`INSERT INTO title_enrichment (item_id, provider, facts) VALUES ($1::uuid, 'tmdb', jsonb_build_object('genres', jsonb_build_array($2::text)))`, id, genre)
+		env.addVersionSource(id, id+".mkv", lang, time.Now())
+		return id
+	}
+	decide := func(decision string, titleIDs ...string) {
+		t.Helper()
+		if _, err := finding.SetApprovals(ctx, env.pool, env.peopleSvc, parentMgmt, childProfile, titleIDs, decision); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	whole := env.addShow("Whole", 1, []string{"Whole show"})
+	wholeSeason := env.addSeason(whole, 1, "Season 1")
+	episode(wholeSeason, 1, "Whole kept", "eng")
+	blockedEpisode := episode(wholeSeason, 2, "Whole blocked episode", "deu")
+	blockedSeason := env.addSeason(whole, 2, "Season 2")
+	episode(blockedSeason, 1, "Whole blocked season", "fra")
+	decide(peoplepkg.DecisionApprove, whole)
+	decide(peoplepkg.DecisionBlock, blockedEpisode, blockedSeason)
+
+	single := env.addSeason(env.addShow("Single", 2, []string{"Single show"}), 1, "Season 1")
+	kept := episode(single, 1, "Single kept", "swe")
+	episode(single, 2, "Single not approved", "spa")
+	decide(peoplepkg.DecisionApprove, kept)
+
+	// Approved, but with nothing left to watch: the show alone is still listed.
+	emptied := env.addSeason(env.addShow("Emptied", 3, []string{"Emptied show"}), 1, "Season 1")
+	only := episode(emptied, 1, "Emptied only episode", "ita")
+	decide(peoplepkg.DecisionApprove, emptied)
+	decide(peoplepkg.DecisionBlock, only)
+
+	refusedShow := env.addShow("Refused", 4, []string{"Refused show"})
+	inRefused := episode(env.addSeason(refusedShow, 1, "Season 1"), 1, "Refused show episode", "nld")
+	decide(peoplepkg.DecisionApprove, inRefused)
+	decide(peoplepkg.DecisionBlock, refusedShow)
+
+	refusedSeason := env.addSeason(env.addShow("Refused season", 5, []string{"Refused season show"}), 1, "Season 1")
+	inRefusedSeason := episode(refusedSeason, 1, "Refused season episode", "jpn")
+	decide(peoplepkg.DecisionApprove, inRefusedSeason)
+	decide(peoplepkg.DecisionBlock, refusedSeason)
+
+	episode(env.addSeason(env.addShow("Unreviewed", 6, []string{"Unreviewed show"}), 1, "Season 1"), 1, "Unreviewed episode", "pol")
+
+	facets, err := finding.ListFacets(ctx, env.pool, childV, finding.Shows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Emptied show", "Single kept", "Single show", "Whole kept", "Whole show"}; !slices.Equal(facets.Genres, want) {
+		t.Errorf("genres = %q, want %q", facets.Genres, want)
+	}
+	if want := []string{"eng", "swe"}; !slices.Equal(facets.AudioLanguages, want) {
+		t.Errorf("audio languages = %q, want %q", facets.AudioLanguages, want)
+	}
+}
