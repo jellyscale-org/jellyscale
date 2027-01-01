@@ -330,6 +330,22 @@ func TestAViewerPlaysWhileChapterPicturesHoldTheMadeStorePastItsLimit(t *testing
 	r.playThrough(t, r.jobs(t), psid(0), 0, 3)
 }
 
+// picturedFilm gives the rig's film a chapter with a picture of 1000 bytes made of it, and returns the picture's key.
+func (r *rig) picturedFilm(t *testing.T, st store.Store) string {
+	t.Helper()
+	r.exec(t, `UPDATE readings SET chapters = '[{"name":"one","startMs":0}]'
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source)
+	var source, etag string
+	if err := r.pool.QueryRow(context.Background(), "SELECT id::text, object_etag FROM media_sources WHERE id = $1::uuid", r.spec.Source).Scan(&source, &etag); err != nil {
+		t.Fatal(err)
+	}
+	picture := library.ChapterKey(library.ChapterDir(source, etag), 0, []byte("x"))
+	putSized(t, st, picture, 1000)
+	r.exec(t, `INSERT INTO chapter_images (source_id, etag, state, attempts, keys) VALUES ($1, $2, 'done', 1, $3)`,
+		source, etag, []string{picture})
+	return picture
+}
+
 // Pictures can be made again, so with no idle piece left to remove they go to make room, before a copy that is still
 // being made and never instead of a finished one. They are not made again until there is room for what went.
 func TestTheBudgetRemovesChapterPicturesForRoomAndThenLeavesThemUnmade(t *testing.T) {
@@ -342,16 +358,7 @@ func TestTheBudgetRemovesChapterPicturesForRoomAndThenLeavesThemUnmade(t *testin
 	r.seedSpec(t, st, partial, three, -1)
 	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, permanent)
 		VALUES ($1, 's', 0, 9, 2, true)`, partial)
-	r.exec(t, `UPDATE readings SET chapters = '[{"name":"one","startMs":0}]'
-		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source)
-	var source, etag string
-	if err := r.pool.QueryRow(ctx, "SELECT id::text, object_etag FROM media_sources WHERE id = $1::uuid", r.spec.Source).Scan(&source, &etag); err != nil {
-		t.Fatal(err)
-	}
-	picture := library.ChapterKey(library.ChapterDir(source, etag), 0, []byte("x"))
-	putSized(t, st, picture, 1000)
-	r.exec(t, `INSERT INTO chapter_images (source_id, etag, state, attempts, keys) VALUES ($1, $2, 'done', 1, $3)`,
-		source, etag, []string{picture})
+	picture := r.picturedFilm(t, st)
 	// Everything but the idle spec.
 	held := int64(1000)
 	for _, hash := range append(slices.Clone(copies), partial) {
@@ -412,5 +419,33 @@ func TestTheBudgetRemovesChapterPicturesForRoomAndThenLeavesThemUnmade(t *testin
 	sweep(1)
 	if len(keysUnder(t, st, "chapters")) != 1 {
 		t.Error("the picture of a film whose chapter job waits was removed")
+	}
+}
+
+// The last sweep may have recorded far less than the store holds now. The one that removes a picture records what it
+// found first: a job queued on the old total would store the same key again for this sweep to delete.
+func TestNoChapterJobIsQueuedWhileItsPictureIsBeingRemovedForRoom(t *testing.T) {
+	ctx := context.Background()
+	st := &spyStore{Store: store.NewPosix(t.TempDir())}
+	r := newRig(t, st)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	r.picturedFilm(t, st)
+	// Over the budget with what is watched, by less than what was recorded and what goes would show.
+	r.seedSpec(t, st, hex32("v"), []int64{1000}, 0)
+	r.exec(t, "INSERT INTO sweeps (name, store_bytes) VALUES ('segments', 0)")
+	w := r.sweeper(st, 1500, slog.New(slog.DiscardHandler))
+	w.ChapterLocations = []string{r.location(t)}
+	queued := -1 // stays so when nothing is removed
+	st.beforeDelete = func(string) {
+		if err := w.queueChapterImages(ctx); err != nil {
+			t.Error(err)
+		}
+		queued = r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters'")
+	}
+	if err := w.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Errorf("%d chapter jobs queued while the picture was being removed (-1: none was removed), want 0", queued)
 	}
 }

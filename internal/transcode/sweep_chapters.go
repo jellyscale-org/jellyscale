@@ -19,6 +19,13 @@ func (w *Worker) removeChapterPictures(ctx context.Context, pictures []store.Obj
 	if *total <= w.Budget {
 		return nil
 	}
+	// Recorded before any picture goes, so the store counts as full until the
+	// sweep ends: on the last sweep's total a job could be queued that stores the
+	// same keys again, for this sweep to delete.
+	if _, err := w.Pool.Exec(ctx, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)
+		ON CONFLICT (name) DO UPDATE SET store_bytes = $1`, *total); err != nil {
+		return err
+	}
 	of := map[string][]store.Object{}
 	for _, picture := range pictures {
 		source, _, _ := strings.Cut(strings.TrimPrefix(picture.Key, "chapters/"), "/")
