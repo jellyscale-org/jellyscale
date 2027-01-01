@@ -992,7 +992,7 @@ func TestAnEvictedHDRRenditionIsMadeAgainOnlyOnDemand(t *testing.T) {
 		r.seedSpec(t, st, made.Hash(), sizes, -1)
 		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 			VALUES ($1, $2, 0, $3, $3, now() - $4::interval, now() - $4::interval)`, made.Hash(), made.Source, segments, age)
-		w = &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: 1 << 40}
+		w = &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, PrepareHDR: []string{r.location(t)}, Budget: 1 << 40}
 		return r, st, w, made.Hash()
 	}
 	tombstoned := "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL AND ready_at IS NULL AND made = 0"
