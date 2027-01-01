@@ -281,3 +281,101 @@ func TestACopyBeingMadeHoldsALimitedLocationsTurn(t *testing.T) {
 		t.Fatalf("claim once the queued copy expired = %v, %v", job, err)
 	}
 }
+
+// scanRunning is a full scan of the library, as another worker holds one.
+func scanRunning(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	run(t, pool, `INSERT INTO scans (trigger, state, worker, started_at, lease_expires_at)
+		VALUES ('request', 'running', 'another', now(), now() + interval '1 hour')`)
+}
+
+func TestNoUnaskedCountStartsWhileAScanReads(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	claim := func(while string, want bool) {
+		t.Helper()
+		run(t, pool, `UPDATE peak_scans SET worker = NULL, lease_expires_at = NULL, retry_at = NULL, attempts = 0`)
+		job, err := reader.claimScan(ctx)
+		if err != nil || (job != nil) != want {
+			t.Fatalf("claim %s = %+v, %v, want one: %v", while, job, err, want)
+		}
+	}
+	scanRunning(t, pool)
+	claim("on a local disk with no limit", true)
+	reader.Locations[0].ReadLimit = 1
+	claim("on limited storage while a scan reads", false)
+	reader.Locations[0].Class, reader.Locations[0].ReadLimit = StorageNAS, 0
+	claim("on shared storage while a scan reads", false)
+	// Its worker died.
+	run(t, pool, `UPDATE scans SET lease_expires_at = now() - interval '1 second'`)
+	claim("once the scan's lease ran out", true)
+	// It gets no answer, and its worker goes on renewing the lease.
+	run(t, pool, `UPDATE scans SET lease_expires_at = now() + interval '1 hour', started_at = now() - interval '31 minutes'`)
+	claim("beside a scan that has run for half an hour", true)
+	run(t, pool, `UPDATE scans SET started_at = now()`)
+	sharedStorage(reader)
+	scanAsked(t, pool, reading)
+	claim("of a count a Play asked for", true)
+}
+
+// heldCount starts a count nobody asked for, on storage limited so that it
+// reads for some seconds, then a scan. The count must be held for all of
+// longer. ended closes when the worker is done with the job.
+func heldCount(t *testing.T, longer time.Duration) (pool *pgxpool.Pool, reading string, ended chan struct{}) {
+	t.Helper()
+	pool = tracedPool(t, nil)
+	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	sharedStorage(reader)
+	job, err := reader.claimScan(context.Background())
+	if err != nil || job == nil || !job.eager {
+		t.Fatalf("claim of a count nobody asked for = %+v, %v", job, err)
+	}
+	films := heldRead{Files: reader.Locations[0].Files, first: make(chan int, 1), release: make(chan struct{})}
+	close(films.release) // Only the first read is waited for.
+	reader.Locations[0].Files, reader.Locations[0].ReadLimit = films, max(job.size/5, 1)
+	running, stop := context.WithCancel(context.Background())
+	ended = make(chan struct{})
+	go func() {
+		defer close(ended)
+		reader.scan(running, *job)
+	}()
+	t.Cleanup(func() { stop(); <-ended })
+	select {
+	case <-films.first:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the count never read the film")
+	}
+	scanRunning(t, pool)
+	select {
+	case <-ended:
+		t.Fatalf("the count ended beside a scan: %v", storedPeakOf(t, pool, reading))
+	case <-time.After(longer):
+	}
+	return pool, reading, ended
+}
+
+func counted(t *testing.T, pool *pgxpool.Pool, reading string, ended chan struct{}) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the count stayed held")
+	}
+	if stored := storedPeakOf(t, pool, reading); stored.Exact == nil || !*stored.Exact {
+		t.Fatalf("reading holds %+v, want the film counted by the attempt that was held", stored)
+	}
+}
+
+// The scan outlasts the time a read may make no progress.
+func TestAScanHoldsARunningCountWhichThenGoesOn(t *testing.T) {
+	pool, reading, ended := heldCount(t, 70*time.Second)
+	run(t, pool, `UPDATE scans SET state = 'finished', worker = NULL, lease_expires_at = NULL`)
+	counted(t, pool, reading, ended)
+}
+
+func TestAPlayAskingForAHeldCountLetsItRun(t *testing.T) {
+	pool, reading, ended := heldCount(t, 8*time.Second)
+	scanAsked(t, pool, reading)
+	counted(t, pool, reading, ended)
+}

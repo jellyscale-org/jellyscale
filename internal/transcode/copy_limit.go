@@ -9,23 +9,33 @@ import (
 	"jellyscale/internal/store"
 )
 
-var errViewerPlaysCopy = fmt.Errorf("%w: a viewer is playing from the server", errInterrupted)
+var (
+	errViewerPlaysCopy = fmt.Errorf("%w: a viewer is playing from the server", errInterrupted)
+	errScanReadsCopy   = fmt.Errorf("%w: a scan is reading the library", errInterrupted)
+)
 
-// yieldCopy stops a copy made ahead of time once a viewer plays and its film is
-// on shared storage, until ctx ends. What it made stays, and a later pass goes on.
+// yieldCopy stops a copy made ahead of time, until ctx ends, once a viewer plays
+// and its film is on shared storage, or a scan reads and that storage is shared
+// or limited. What it made stays, and a later pass goes on.
 func (w *Worker) yieldCopy(ctx context.Context, stop context.CancelCauseFunc, source string) {
-	_, shared := w.turnLocations()
-	if len(shared) == 0 {
+	turns, shared := w.turnLocations()
+	if len(turns) == 0 {
 		return
 	}
 	ticker := time.NewTicker(collection.YieldEvery)
 	defer ticker.Stop()
 	for {
-		var needs bool
-		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_sources
-			WHERE id = $1::uuid AND location = ANY($2::text[])) AND `+collection.PlayingSQL, source, shared).Scan(&needs)
-		if err == nil && needs {
+		var playing, scanning bool
+		err := w.Pool.QueryRow(ctx, `SELECT location = ANY($2::text[]) AND `+collection.PlayingSQL+`,
+				location = ANY($3::text[]) AND `+collection.ScanningSQL+`
+			FROM media_sources WHERE id = $1::uuid`, source, shared, turns).Scan(&playing, &scanning)
+		switch {
+		case err != nil:
+		case playing:
 			stop(errViewerPlaysCopy)
+			return
+		case scanning:
+			stop(errScanReadsCopy)
 			return
 		}
 		select {

@@ -300,7 +300,7 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 	if len(indexes) == 0 {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := mediatool.WithTimeout(ctx, timeout)
 	defer cancel()
 	watched := &watchedStore{Store: films}
 	input, closeInput, err := watched.input(ctx, src)
@@ -311,14 +311,14 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 	tracks, err := extractAll(ctx, input, indexes, stall, watched.progress, mediatool.Confined(input, mediatool.FilmFormats)...)
 	switch {
 	case err == nil:
-	case watched.failed.Load():
+	case watched.spoiled(ctx):
 		// As in extractInside.
 		return nil, watched.readError(err)
 	case errors.Is(err, mediatool.ErrStalled) && watched.stalledReading.Load() > 0:
 		return nil, fmt.Errorf("the film could not be read from the store, which stopped answering: %v", err)
 	case errors.Is(err, mediatool.ErrStalled):
 		return nil, fmt.Errorf("ffmpeg made no progress for %s: %w", stall, errLimit)
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
 		return nil, fmt.Errorf("reading the file took longer than %s: %w", timeout, errLimit)
 	}
 	return tracks, err

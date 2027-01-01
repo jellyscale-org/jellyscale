@@ -18,6 +18,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -609,5 +610,34 @@ func TestMatroskaPerSecondFromHeaderReportsMissingInfo(t *testing.T) {
 	// Truncated header without Info must report found=false.
 	if _, found := library.MatroskaPerSecondFromHeader(data[:32]); found {
 		t.Fatal("expected Info not to be found in truncated 32-byte header")
+	}
+}
+
+// A pass that its own time limit ends while the film is being read is over the limit. The store did nothing wrong, and
+// a failure recorded as the store's would have the whole film read again.
+func TestFillSharedEndedByItsLimitIsNotAStoreFailure(t *testing.T) {
+	dir, src, picIdx, _ := buildMixedSubtitleMKV(t, 0, "", "-live", "1")
+	// The limit falls while the first chunk is read, and in the reads after it.
+	for name, rate := range map[string]int64{"in the first chunk": 100, "part way": src.Size / 60} {
+		t.Run(name, func(t *testing.T) {
+			pace := store.NewPace(rate)
+			res := FillShared(mediatool.WithHold(context.Background(), pace.Held), src, store.Paced(store.NewPosix(dir), pace), store.NewPosix(t.TempDir()), SharedOptions{
+				WantText:   true,
+				WantImages: true,
+				Timeout:    3 * time.Second,
+				Peak: &PeakTarget{
+					Run: func(rctx context.Context, r io.Reader, perSecond int64, progress func() int64) (media.Peak, error) {
+						return library.ScanPeakReader(rctx, r, picIdx, src.Size, perSecond, progress)
+					},
+				},
+				Log: slog.New(slog.DiscardHandler),
+			})
+			if !errors.Is(res.TextErr, errLimit) || !errors.Is(res.ImageErr, ErrTooSlow) {
+				t.Fatalf("text: %v; images: %v; want both over the limit", res.TextErr, res.ImageErr)
+			}
+			if res.PeakRan {
+				t.Errorf("the peak count was recorded from a pass cut short: %+v, %v", res.Peak, res.PeakErr)
+			}
+		})
 	}
 }

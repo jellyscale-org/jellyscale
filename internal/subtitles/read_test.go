@@ -52,3 +52,17 @@ func TestReadTellsAnObjectThatDoesNotParseFromAStoreThatFailsWhileReadingIt(t *t
 		})
 	}
 }
+
+// A read the run's own time limit cut off is the limit's doing; one the store had failed before it is the store's.
+func TestAReadCutOffByTheTimeLimitIsNotAStoreFailure(t *testing.T) {
+	ended, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	for cause, want := range map[error]bool{context.DeadlineExceeded: false, io.ErrUnexpectedEOF: true} {
+		watched := &watchedStore{}
+		watched.cause.Store(&cause)
+		watched.failed.Store(true)
+		if got := watched.spoiled(ended); got != want {
+			t.Errorf("a read that failed with %q: store failure = %t, want %t", cause, got, want)
+		}
+	}
+}

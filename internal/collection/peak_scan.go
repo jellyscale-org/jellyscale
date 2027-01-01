@@ -14,6 +14,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 )
 
@@ -239,16 +240,27 @@ func (reader *Reader) endLapsedScans(ctx context.Context) error {
 // scan makes one attempt at a claimed scan, and records how it ended.
 func (reader *Reader) scan(ctx context.Context, job scanJob) {
 	declared, _ := reader.locationByName(job.location)
-	attempt, cancel := context.WithTimeout(ctx, scanAttempt+store.SlowReadAllowance(job.size, declared.ReadLimit))
+	// Storage with no limit has a pace too: a scan holds the read by it.
+	var pace *store.Pace
+	shared := declared.StorageClass() == StorageNAS
+	holdable := ctx
+	if shared || declared.ReadLimit > 0 {
+		pace = store.NewPace(declared.ReadLimit)
+		if job.eager {
+			holdable = mediatool.WithHold(ctx, pace.Held)
+		}
+	}
+	// Time held is none of the attempt's own.
+	attempt, cancel := mediatool.WithTimeout(holdable, scanAttempt+store.SlowReadAllowance(job.size, declared.ReadLimit))
 	defer cancel()
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
 	go reader.keep(working, lost, "peak_scans", job.readingID)
-	if job.eager && declared.StorageClass() == StorageNAS {
-		go reader.yieldToViewers(working, lost, job.readingID)
+	if pace != nil && job.eager {
+		go reader.makeWay(working, lost, job.readingID, shared, pace)
 	}
 
-	peak, err := reader.scanFilm(working, job)
+	peak, err := reader.scanFilm(working, job, pace)
 	record := context.WithoutCancel(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -258,7 +270,7 @@ func (reader *Reader) scan(ctx context.Context, job scanJob) {
 		reader.giveBackScan(record, job, 0)
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The scan may be another worker's now.
-	case errors.Is(attempt.Err(), context.DeadlineExceeded):
+	case errors.Is(context.Cause(attempt), context.DeadlineExceeded):
 		// Another attempt would take as long: our limit, not the file's.
 		reader.endScan(record, job, "over-limit")
 	case storeReason(err) != "":
@@ -279,7 +291,7 @@ func (reader *Reader) scan(ctx context.Context, job scanJob) {
 
 // scanFilm counts the claimed copy's packets. A crash in our own parsing of
 // what the tool lists fails the attempt, not the worker.
-func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Peak, err error) {
+func (reader *Reader) scanFilm(ctx context.Context, job scanJob, pace *store.Pace) (peak media.Peak, err error) {
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("scanning a film crashed", "location", job.location, "reading", job.readingID,
@@ -289,8 +301,8 @@ func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Pea
 	}()
 	object := store.Object{Key: job.key, Size: job.size, ETag: job.etag}
 	films := reader.films(job.location)
-	if declared, _ := reader.locationByName(job.location); declared.ReadLimit > 0 {
-		films = store.Paced(films, store.NewPace(declared.ReadLimit))
+	if pace != nil {
+		films = store.Paced(films, pace)
 	}
 	peak, err = library.ScanPeak(ctx, films, object, job.picture)
 	if err == nil && !peak.Measured() {

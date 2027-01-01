@@ -1214,7 +1214,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
 			result = "interrupted"
-			if job.Prepare && (errors.Is(err, errDraining) || errors.Is(err, errViewerPlaysCopy)) {
+			if job.Prepare && (errors.Is(err, errDraining) || errors.Is(err, errViewerPlaysCopy) || errors.Is(err, errScanReadsCopy)) {
 				preparedOutcomes.WithLabelValues("preempted").Inc()
 			}
 			log.Info("transcode interrupted", "reason", reason)

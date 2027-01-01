@@ -113,7 +113,7 @@ func extractImages(ctx context.Context, films store.Store, src media.Source, ind
 	if len(indexes) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := mediatool.WithTimeout(ctx, timeout)
 	defer cancel()
 	watched := &watchedStore{Store: films}
 	input, closeInput, err := watched.input(ctx, src)
@@ -127,12 +127,12 @@ func extractImages(ctx context.Context, films store.Store, src media.Source, ind
 		args = append(args, "-map", "0:"+strconv.Itoa(index), "-c:s", "copy", "-f", "matroska", filepath.Join(dir, strconv.Itoa(index)+".mkv"))
 	}
 	err = runFFmpeg(ctx, args)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%w (%s): %v", ErrTooSlow, timeout, err)
-	}
-	if err != nil && watched.failed.Load() {
+	if err != nil && watched.spoiled(ctx) {
 		// As in extractInside: only a film ffmpeg can't parse is the film's doing.
 		return watched.readError(err)
+	}
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return fmt.Errorf("%w (%s): %v", ErrTooSlow, timeout, err)
 	}
 	return err
 }

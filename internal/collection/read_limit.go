@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/store"
 )
 
 // sharedReadLimit is what background work reads shared storage at unless the
@@ -48,6 +50,13 @@ const PlayingSQL = `EXISTS (SELECT 1 FROM playbacks
 	WHERE (ended_at IS NULL AND NOT paused AND reported_at > now() - interval '5 minutes')
 		OR ended_at > now() - interval '5 minutes')`
 
+// ScanningSQL is true while a full scan reads the library, so that its listing
+// never waits behind whole films. A scan whose worker died lets go with its
+// lease, and one that gets no answer after half an hour, far longer than a scan
+// of a private collection should take.
+const ScanningSQL = `EXISTS (SELECT 1 FROM scans WHERE state = 'running' AND lease_expires_at > now()
+	AND started_at > now() - interval '30 minutes')`
+
 // viewerNeedsStorage says whether a running count of shared storage that nobody
 // asked for has to make way. A Play that asks for it meanwhile keeps it running.
 func (reader *Reader) viewerNeedsStorage(ctx context.Context, readingID string) (bool, error) {
@@ -57,8 +66,10 @@ func (reader *Reader) viewerNeedsStorage(ctx context.Context, readingID string) 
 	return needs, err
 }
 
-// yieldToViewers stops a count once viewerNeedsStorage, until ctx ends.
-func (reader *Reader) yieldToViewers(ctx context.Context, stop context.CancelCauseFunc, readingID string) {
+// makeWay keeps a running count nobody asked for out of others' way until ctx
+// ends: it stops for a viewer of shared storage, and holds its reading where it
+// is while a scan reads. A Play that asks for it meanwhile keeps it running.
+func (reader *Reader) makeWay(ctx context.Context, stop context.CancelCauseFunc, readingID string, shared bool, pace *store.Pace) {
 	ticker := time.NewTicker(YieldEvery)
 	defer ticker.Stop()
 	for {
@@ -67,9 +78,16 @@ func (reader *Reader) yieldToViewers(ctx context.Context, stop context.CancelCau
 			return
 		case <-ticker.C:
 		}
-		if needs, err := reader.viewerNeedsStorage(ctx, readingID); err == nil && needs {
-			stop(errViewerPlays)
-			return
+		if shared {
+			if needs, err := reader.viewerNeedsStorage(ctx, readingID); err == nil && needs {
+				stop(errViewerPlays)
+				return
+			}
+		}
+		var scanning bool
+		if reader.Pool.QueryRow(ctx, `SELECT `+ScanningSQL+` AND EXISTS (SELECT 1 FROM peak_scans
+			WHERE id = $1::uuid AND reason = $2)`, readingID, eagerScanMarker).Scan(&scanning) == nil {
+			pace.Hold(scanning)
 		}
 	}
 }
@@ -121,10 +139,10 @@ func ScanAsked(ctx context.Context, tx pgx.Tx, location string) (bool, error) {
 
 // scannableNow lists the locations a peak scan may read from now, and of them
 // those where a count nobody asked for may: not shared storage while a viewer
-// plays.
+// plays, nor shared or limited storage while a scan reads.
 func (reader *Reader) scannableNow(ctx context.Context, tx pgx.Tx) (names, unasked []string, err error) {
-	var playing bool
-	if err := tx.QueryRow(ctx, `SELECT `+PlayingSQL).Scan(&playing); err != nil {
+	var playing, scanning bool
+	if err := tx.QueryRow(ctx, `SELECT `+PlayingSQL+`, `+ScanningSQL).Scan(&playing, &scanning); err != nil {
 		return nil, nil, err
 	}
 	for _, loc := range reader.Locations {
@@ -143,7 +161,7 @@ func (reader *Reader) scannableNow(ctx context.Context, tx pgx.Tx) (names, unask
 			}
 		}
 		names = append(names, loc.Name)
-		if !shared || !playing {
+		if !(shared && playing) && !((shared || loc.ReadLimit > 0) && scanning) {
 			unasked = append(unasked, loc.Name)
 		}
 	}

@@ -1066,12 +1066,12 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			outcome = prepareWait
 			return err
 		}
-		if _, shared := w.turnLocations(); slices.Contains(shared, location) {
-			var playing bool
-			if err := tx.QueryRow(ctx, "SELECT "+collection.PlayingSQL).Scan(&playing); err != nil {
+		if turns, shared := w.turnLocations(); slices.Contains(turns, location) {
+			var playing, scanning bool
+			if err := tx.QueryRow(ctx, "SELECT "+collection.PlayingSQL+", "+collection.ScanningSQL).Scan(&playing, &scanning); err != nil {
 				return err
 			}
-			if playing {
+			if scanning || playing && slices.Contains(shared, location) {
 				outcome = prepareBusy
 				return nil
 			}

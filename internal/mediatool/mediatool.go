@@ -235,7 +235,8 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 		if o.Stall > 0 {
 			watched := make(chan struct{})
 			defer close(watched)
-			go watchStall(watched, cmd.Process.Pid, o, func() { cancel(ErrStalled) })
+			held, _ := ctx.Value(holdKey{}).(func() bool)
+			go watchStall(watched, cmd.Process.Pid, o, held, func() { cancel(ErrStalled) })
 		}
 		// Reap the tool, whether it was limited away or left to run.
 		if waitErr := cmd.Wait(); err == nil {
@@ -372,7 +373,7 @@ func keepTail(kept, data []byte, limit int) []byte {
 
 // watchStall calls stalled once the process has made no progress for o.Stall,
 // until done is closed.
-func watchStall(done <-chan struct{}, pid int, o Options, stalled func()) {
+func watchStall(done <-chan struct{}, pid int, o Options, held func() bool, stalled func()) {
 	tick := time.NewTicker(max(o.Stall/10, 10*time.Millisecond))
 	defer tick.Stop()
 	last, since := int64(-1), time.Now()
@@ -386,7 +387,7 @@ func watchStall(done <-chan struct{}, pid int, o Options, stalled func()) {
 		if o.Progress != nil {
 			now += o.Progress()
 		}
-		if now != last {
+		if now != last || held != nil && held() {
 			last, since = now, time.Now()
 		} else if time.Since(since) >= o.Stall {
 			stalled()
