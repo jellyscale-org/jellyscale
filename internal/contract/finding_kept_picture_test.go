@@ -37,6 +37,7 @@ func (s awayStore) List(context.Context, string) ([]store.Object, []store.Skippe
 }
 func (s awayStore) Put(context.Context, string, io.Reader) error { return s.asked("Put") }
 func (s awayStore) Delete(context.Context, string) error         { return s.asked("Delete") }
+func (s awayStore) Holds(context.Context) (bool, error)          { return false, s.asked("Holds") }
 
 // getKept asks a stream server with films and made locations for a picture.
 func getKept(t *testing.T, films, made store.Store, picture collection.PictureFile, query, accept string) *httptest.ResponseRecorder {
