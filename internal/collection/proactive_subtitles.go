@@ -47,6 +47,9 @@ const (
 // location is NAS, which is shared storage, when its folder or any mount below
 // it can't be watched: network, FUSE and unclassified filesystems.
 func (loc Location) StorageClass() string {
+	if loc.Class != "" {
+		return loc.Class
+	}
 	if loc.Kind == "s3" {
 		return StorageS3
 	}
@@ -90,7 +93,8 @@ func (loc Location) SubtitlePrepPolicy() (embedded, beside bool) {
 	case SubtitlePrepOn:
 		return true, true
 	default:
-		if loc.StorageClass() == StorageS3 {
+		// Not StorageClass, which looks at filesystems: only the kind makes it S3.
+		if loc.Kind == "s3" {
 			return false, true
 		}
 		return true, true

@@ -70,13 +70,14 @@ func runWorker(args []string) {
 			Path:             location.Path,
 			PrepareSubtitles: location.EffectivePrepareSubtitles(),
 		}
+		loc.Class = loc.StorageClass()
 		loc.ReadLimit = loc.ReadLimitFor(location.BackgroundReadLimit)
 		if loc.ReadLimit > 0 {
 			readLimits[location.Name] = loc.ReadLimit
 			slog.Info("background reads of whole films from a location are limited", "location", location.Name, "megabytesPerSecond", loc.ReadLimit/1_000_000)
 		}
 		films = append(films, loc)
-		storageClasses[location.Name] = loc.StorageClass()
+		storageClasses[location.Name] = loc.Class
 		embedded, beside := loc.SubtitlePrepPolicy()
 		if !embedded {
 			noEmbeddedPrep = append(noEmbeddedPrep, location.Name)

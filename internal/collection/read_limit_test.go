@@ -69,3 +69,40 @@ func TestReadLimit(t *testing.T) {
 		}
 	}
 }
+
+// A hung mount blocks whoever looks at it, and a claim asks while it holds a
+// transaction and the location's turn.
+func TestAClassWorkedOutAtStartIsNotWorkedOutAgain(t *testing.T) {
+	loc := Location{Path: "/films", ProbeFS: mountedProbe("/films/tv"), Mounts: mounted("/films/tv")}
+	loc.Class = loc.StorageClass()
+	loc.ProbeFS = func(path string) watch.Capability {
+		t.Errorf("probed %s again", path)
+		return watch.Capability{Watchable: true}
+	}
+	loc.Mounts = func(string) ([]string, error) {
+		t.Error("read the mount table again")
+		return nil, nil
+	}
+	if got := loc.StorageClass(); got != StorageNAS {
+		t.Errorf("class = %q, want %q", got, StorageNAS)
+	}
+}
+
+// Only object storage changes what auto prepares, so the setting is read
+// without looking at any filesystem.
+func TestSubtitlePrepPolicyLooksAtNoFilesystem(t *testing.T) {
+	loc := Location{
+		Path: "/films",
+		ProbeFS: func(path string) watch.Capability {
+			t.Errorf("probed %s", path)
+			return watch.Capability{Watchable: true}
+		},
+		Mounts: func(string) ([]string, error) {
+			t.Error("read the mount table")
+			return nil, nil
+		},
+	}
+	if embedded, beside := loc.SubtitlePrepPolicy(); !embedded || !beside {
+		t.Errorf("policy = %v, %v, want both", embedded, beside)
+	}
+}
