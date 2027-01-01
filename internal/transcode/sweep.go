@@ -41,7 +41,7 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 		if err := w.sweep(ctx, segments, assets); err != nil && ctx.Err() == nil {
 			w.Log.Error("transcode sweep failed", "error", err)
 		}
-		if (len(w.Prepare) > 0 || len(w.PrepareHDR) > 0) && w.claimSweep(ctx, "prepare", every) {
+		if w.claimSweep(ctx, "prepare", every) {
 			if err := w.prepare(ctx); err != nil && ctx.Err() == nil {
 				w.Log.Error("preparing renditions failed; the next pass tries again", "error", err)
 			}
@@ -144,6 +144,8 @@ type specUse struct {
 	// incomplete says the listing skipped some entry under the spec's folder
 	// (unreadable, link, or bad-key), so a missing object check must skip it.
 	incomplete bool
+	// permanent and whole say the rendition is a permanent copy, and finished: never removed for room.
+	permanent, whole bool
 	// prepared says the spec is a prepared rendition's, which the budget removes first.
 	prepared bool
 }
@@ -216,6 +218,9 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 	if err := w.sweepSpecs(ctx, specs, &total, incompleteRoot, listBegan); err != nil {
 		w.logSweepFailure(ctx, "segments", err)
 	}
+	if err := w.recordPermanentBytes(ctx, specs); err != nil {
+		w.logSweepFailure(ctx, "segments", err)
+	}
 	// What is held now, whatever stopped the sweep: the listing less what it removed.
 	if _, err := w.Pool.Exec(ctx, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)
 		ON CONFLICT (name) DO UPDATE SET store_bytes = $1`, total); err != nil {
@@ -277,6 +282,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 			AND NOT EXISTS (SELECT 1 FROM prepared_renditions p WHERE p.spec_hash = v.spec_hash AND p.evicted_at IS NULL)
 		UNION
 		SELECT spec_hash FROM prepared_renditions WHERE evicted_at IS NULL AND kept_at < now() - make_interval(secs => $2)
+			AND NOT (permanent AND ready_at IS NOT NULL)
 		UNION
 		SELECT h FROM unnest($3::text[]) AS stored(h)
 			WHERE NOT EXISTS (SELECT 1 FROM transcode_viewers WHERE spec_hash = h)
@@ -320,22 +326,29 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	if w.Budget <= 0 || *total <= w.Budget {
 		return nil
 	}
-	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM prepared_renditions WHERE evicted_at IS NULL`)
+	rows, err = w.Pool.Query(ctx, `SELECT spec_hash, permanent, ready_at IS NOT NULL FROM prepared_renditions WHERE evicted_at IS NULL`)
 	if err != nil {
 		return err
 	}
-	prepared, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var hash string
+	var permanent, ready bool
+	if _, err := pgx.ForEachRow(rows, []any{&hash, &permanent, &ready}, func() error {
+		if spec := specs[hash]; spec != nil {
+			spec.prepared, spec.permanent, spec.whole = true, permanent, ready
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	order := make([]*specUse, 0, len(specs))
-	for _, spec := range specs {
-		spec.prepared = slices.Contains(prepared, spec.hash)
-		order = append(order, spec)
-	}
-	// Versions made ahead go first (Making's rule 5), then the least recently asked for.
+	order := slices.Collect(maps.Values(specs))
+	// Unfinished permanent copies go last. Otherwise versions made ahead go first (Making's rule 5), then the least
+	// recently asked for.
 	slices.SortFunc(order, func(a, b *specUse) int {
 		switch {
+		case !a.permanent && b.permanent:
+			return -1
+		case a.permanent && !b.permanent:
+			return 1
 		case a.prepared && !b.prepared:
 			return -1
 		case !a.prepared && b.prepared:
@@ -351,7 +364,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		if *total <= w.Budget {
 			return nil
 		}
-		if spec.watched {
+		if spec.watched || spec.permanent && spec.whole {
 			continue
 		}
 		objects, size := len(spec.objects), spec.size
@@ -367,7 +380,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	}
 	if *total > w.Budget {
 		w.Log.Warn("the transcode store is over its budget and nothing left can be removed now: what is left is being watched or made, "+
-			"earlier generations of such a spec, removed once nobody watches it, or in a folder that could not be listed",
+			"the finished 1080p copies of 4K films, earlier generations of such a spec, removed once nobody watches it, or in a folder that could not be listed",
 			"bytes", *total, "budget", w.Budget, "earlier_generations_bytes", earlierGenerations(order))
 	}
 	return nil
@@ -398,7 +411,8 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 			err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM transcode_viewers WHERE spec_hash = $1
 					AND last_seen_at >= now() - make_interval(secs => $2) AND (NOT stopped OR $3))
 				AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running'))
-				AND NOT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND kept_at >= now() - make_interval(secs => $4))`,
+				AND NOT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL
+					AND (kept_at >= now() - make_interval(secs => $4) OR permanent AND ready_at IS NOT NULL))`,
 				spec.hash, window, ageOnly, keep).Scan(&unused)
 			if err != nil || !unused {
 				return err
@@ -463,8 +477,10 @@ func evictPrepared(ctx context.Context, tx pgx.Tx, hash string) (bool, error) {
 	if _, err := tx.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1 AND kept_at = '-infinity'`, hash); err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE prepared_renditions SET made = 0, ready_at = NULL, evicted_at = now()
-		WHERE spec_hash = $1 AND evicted_at IS NULL`, hash)
+	// An unfinished permanent copy gets no tombstone: it is still wanted.
+	tag, err := tx.Exec(ctx, `UPDATE prepared_renditions SET made = 0, ready_at = NULL,
+			evicted_at = CASE WHEN permanent THEN NULL ELSE now() END, kept_at = CASE WHEN permanent THEN now() ELSE kept_at END
+		WHERE spec_hash = $1 AND evicted_at IS NULL AND (NOT permanent OR made > 0)`, hash)
 	return tag.RowsAffected() > 0, err
 }
 

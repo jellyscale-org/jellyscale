@@ -99,7 +99,7 @@ type Worker struct {
 	Retention time.Duration
 	// PreparedKeep is how long a prepared rendition stays after it was made or last selected; zero is 30 days.
 	PreparedKeep time.Duration
-	// Prepare names the films locations whose 4K and HDR versions are prepared ahead as 1080p SDR renditions
+	// Prepare names the films locations whose 4K versions are prepared ahead as 1080p SDR renditions
 	// (prepared.go); none by default.
 	Prepare []string
 	// PrepareHDR names the films locations whose HDR versions are prepared ahead as 10-bit HDR renditions up to
@@ -112,6 +112,8 @@ type Worker struct {
 	// shortOfRoom is the rendition last said to have no room, so that is not said every pass; only the sweep's
 	// goroutine uses it.
 	shortOfRoom string
+	// copiesNeed is the made.budget that would hold every permanent copy, as the preparer's last pass found.
+	copiesNeed int64
 	// ID names this worker in transcode_nodes and on the jobs it claims. It
 	// defaults to one made from the process ID.
 	ID string

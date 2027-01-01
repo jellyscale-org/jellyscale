@@ -40,6 +40,10 @@ type DolbyVision struct {
 	EnhancementLayer string `json:"enhancementLayer,omitempty"`
 }
 
+// UltraHD reports whether the picture is 4K: the size this server does not
+// expect to convert while someone waits, so its 1080p copy is made ahead and kept.
+func (p Picture) UltraHD() bool { return p.Width > 2560 || p.Height > 1440 }
+
 // Picture is the stored description of a film's picture track.
 type Picture struct {
 	Index     int     `json:"index"`

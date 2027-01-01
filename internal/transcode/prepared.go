@@ -74,7 +74,7 @@ func PreparedSpecForAudio(versionID string, found collection.Copy, lengthTicks i
 		params.AudioCodecs, params.MaxAudioChannels = []string{track.Codec}, track.Channels
 	}
 	made, err := playback.NewSpec(compact(versionID), params, source)
-	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight {
+	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight && !picture.UltraHD() {
 		return playback.Spec{}, false
 	}
 	width, height := playback.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, 0, 0)
@@ -168,7 +168,7 @@ func PreparedVideoSpec(versionID string, found collection.Copy, lengthTicks int6
 	params := playback.Params{SourceID: source.ID, AudioIndex: -1,
 		VideoBitrate: playback.Unlimited - preparedAudioBitrate, AudioBitrate: 0}
 	made, err := playback.NewSpec(compact(versionID), params, source)
-	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight {
+	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight && !picture.UltraHD() {
 		return playback.Spec{}, false
 	}
 	width, height := playback.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, 0, 0)
@@ -232,7 +232,7 @@ func EnsurePreparedAudioForLanguage(ctx context.Context, pool *pgxpool.Pool, bud
 	if pool == nil || budget <= 0 || audioIndex < 0 {
 		return false, nil
 	}
-	if _, ok := PreparedVideoSpec(versionID, found, lengthTicks, measured); !ok {
+	if _, ok := PreparedVideoSpec(versionID, found, lengthTicks, measured); !ok || !found.Reading.Picture.UltraHD() {
 		return false, nil
 	}
 	if slices.Contains(preparedDefaultAudioIndexes(found), audioIndex) {
@@ -247,7 +247,7 @@ func EnsurePreparedAudioForLanguage(ctx context.Context, pool *pgxpool.Pool, bud
 	if segments <= 0 {
 		return false, nil
 	}
-	fits, _, err := RoomForPrepared(ctx, pool, budget, made)
+	fits, _, err := RoomForPrepared(ctx, pool, budget, made, true)
 	if err != nil || !fits {
 		return false, err
 	}
@@ -257,7 +257,7 @@ func EnsurePreparedAudioForLanguage(ctx context.Context, pool *pgxpool.Pool, bud
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
 			return err
 		}
-		fitsTx, _, err := RoomForPrepared(ctx, tx, budget, made)
+		fitsTx, _, err := RoomForPrepared(ctx, tx, budget, made, true)
 		if err != nil || !fitsTx {
 			return err
 		}
@@ -567,19 +567,26 @@ func preparedCeiling(made playback.Spec) int64 {
 // it holds now. When a partial rendition of made already has segments recorded in the current generation, its own
 // already-made fraction is subtracted from the remaining ceiling so a preempted partial rendition can resume instead of
 // stalling budget_full against bytes it already occupies in sweeps.store_bytes, while a rendition whose full ceiling
-// exceeds budget never fits. held is the bytes the last sweep listed, for the operator's log.
+// exceeds budget never fits. held is the bytes counted, for the operator's log.
+//
+// A permanent rendition counts only what the permanent ones hold, up to their share of the budget: the sweep removes
+// everything else that nobody is watching to make way for it.
 func RoomForPrepared(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, budget int64, made playback.Spec) (fits bool, held int64, err error) {
+}, budget int64, made playback.Spec, permanent bool) (fits bool, held int64, err error) {
 	if budget <= 0 {
 		return false, 0, nil
 	}
+	counted := "segments"
+	if permanent {
+		counted, budget = "permanent", permanentLimit(budget)
+	}
 	var madeSegs, totalSegs int
 	if err := q.QueryRow(ctx, `SELECT
-		COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0),
+		COALESCE((SELECT store_bytes FROM sweeps WHERE name = $2), 0),
 		COALESCE((SELECT made FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND ready_at IS NULL AND generation = `+currentGeneration("$1")+`), 0),
 		COALESCE((SELECT segments FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND ready_at IS NULL AND generation = `+currentGeneration("$1")+`), 0)`,
-		made.Hash()).Scan(&held, &madeSegs, &totalSegs); err != nil {
+		made.Hash(), counted).Scan(&held, &madeSegs, &totalSegs); err != nil {
 		return false, 0, err
 	}
 	ceiling := preparedCeiling(made)
@@ -774,6 +781,9 @@ func lowest(cmd *exec.Cmd) bool {
 // the made location's budget has room for all of it. It queues one at a time, and nothing while one waits for a
 // worker, so the queue is never the preparer's.
 func (w *Worker) prepare(ctx context.Context) error {
+	if err := w.releaseCopies(ctx); err != nil {
+		return err
+	}
 	locations := prepareLocations(w.Prepare, w.PrepareHDR)
 	if len(locations) == 0 {
 		return nil
@@ -791,6 +801,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 		audioOnly  bool
 	}
 	var candidates []candidate
+	var wanted []wantedCopy
 	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
 	// validHashes includes every current-file prepared spec kind (separate video-only, independent audio-only,
 	// on-demand combined 1080p, and on-demand 4k-hdr) so existing combined renditions keep playing and expire
@@ -810,7 +821,8 @@ func (w *Worker) prepare(ctx context.Context) error {
 	}
 	for _, found := range copies {
 		sources = append(sources, compact(found.ID))
-		wantSDR := slices.Contains(w.Prepare, found.Location)
+		// Only a 4K file has its 1080p copy made ahead; others' rows stay valid until they expire.
+		wantSDR := slices.Contains(w.Prepare, found.Location) && found.Reading.Picture != nil && found.Reading.Picture.UltraHD()
 		wantHDR := slices.Contains(w.PrepareHDR, found.Location)
 		cl := lengths[found.ID]
 		length, measured := cl.length, cl.measured
@@ -824,6 +836,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 			validHashes = append(validHashes, h)
 			if wantSDR {
 				candidates = append(candidates, candidate{found: found, hash: h, audioIndex: -1, separate: true})
+				wanted = append(wanted, wantedCopy{found.ID, h, preparedCeiling(made)})
 				dueHashes = append(dueHashes, h)
 				dueBulk = append(dueBulk, true)
 			}
@@ -839,6 +852,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 					candidates = append(candidates, candidate{found: found, hash: h, audioIndex: audioIndex, separate: true, audioOnly: true})
 					dueHashes = append(dueHashes, h)
 					dueBulk = append(dueBulk, true)
+					wanted = append(wanted, wantedCopy{found.ID, h, preparedCeiling(made)})
 				}
 			}
 		}
@@ -884,8 +898,23 @@ func (w *Worker) prepare(ctx context.Context) error {
 		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NOT NULL`, sources, validHashes); err != nil {
 		return err
 	}
-	if _, err := w.Pool.Exec(ctx, `UPDATE prepared_renditions SET kept_at = '-infinity'
+	if _, err := w.Pool.Exec(ctx, `UPDATE prepared_renditions SET kept_at = '-infinity', permanent = false
 		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NULL AND kept_at > '-infinity'`, sources, validHashes); err != nil {
+		return err
+	}
+	var copies1080, unasked []string
+	for i, each := range candidates {
+		if each.hdrCodec == "" {
+			copies1080 = append(copies1080, each.hash)
+			if dueBulk[i] {
+				unasked = append(unasked, each.hash)
+			}
+		}
+	}
+	if err := w.markPermanent(ctx, copies1080, unasked); err != nil {
+		return err
+	}
+	if err := w.reportCopies(ctx, wanted); err != nil {
 		return err
 	}
 	if len(candidates) == 0 {
@@ -944,7 +973,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		outcome, err := w.queuePrepared(ctx, made, found.Location, len(due)-i-1, short || hash == w.shortOfRoom)
+		outcome, err := w.queuePrepared(ctx, made, found.Location, cand.hdrCodec == "", len(due)-i-1, short || hash == w.shortOfRoom)
 		if err != nil {
 			return err
 		}
@@ -982,14 +1011,14 @@ const (
 // it and the made location's budget has room for the whole rendition at its bitrate ceiling (beside what it holds now),
 // so that preparing never fills the store only to have the budget remove what was prepared. A lack of room that was
 // already said is not said or counted again. A copy from a location with a read limit takes its turn at that limit.
-func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location string, behind int, said bool) (prepareOutcome, error) {
+func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location string, permanent bool, behind int, said bool) (prepareOutcome, error) {
 	if w.Budget <= 0 {
 		return prepareWait, nil
 	}
 	hash := made.Hash()
 	layout := playback.EncodedLayout(made.LengthMs * 10_000)
 	segments := layout.Count()
-	fits, held, err := RoomForPrepared(ctx, w.Pool, w.Budget, made)
+	fits, held, err := RoomForPrepared(ctx, w.Pool, w.Budget, made, permanent)
 	if err != nil {
 		return prepareWait, err
 	}
@@ -997,7 +1026,8 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 		if !said {
 			preparedOutcomes.WithLabelValues("budget_full").Inc()
 			w.Log.Warn("a rendition is not prepared: the made location's budget has no room for it; it is tried again on every pass, and smaller ones behind it are prepared meanwhile",
-				"kind", preparedKind(made), "spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_behind", behind)
+				"kind", preparedKind(made), "spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget,
+				"budget_holding_every_4k_copy", w.copiesNeed, "due_behind", behind)
 		}
 		return prepareNoRoom, nil
 	}
@@ -1093,9 +1123,11 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 				return nil
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments)
-			VALUES ($1, $2, $3, $4)
+		if _, err := tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, permanent, etag)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (spec_hash) DO UPDATE SET
+				permanent = EXCLUDED.permanent,
+				etag = EXCLUDED.etag,
 				segments = EXCLUDED.segments,
 				generation = EXCLUDED.generation,
 				made = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.made END,
@@ -1104,7 +1136,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 				evicted_at = NULL,
 				attempts = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.attempts END,
 				error = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.error END`,
-			hash, made.Source, gen, segments); err != nil {
+			hash, made.Source, gen, segments, permanent, made.ETag); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare,

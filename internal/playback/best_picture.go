@@ -36,6 +36,7 @@ type delivered struct {
 	pixels          int          // Width times height of the picture the player receives, not of the film.
 	asStored        bool         // The file is sent as it is, with no conversion.
 	upscaled        bool         // True if a re-encode exceeds its source picture's displayed area.
+	readyCopy       bool         // A rendition already made, in HDR or of a 4K film: nothing converts it while the viewer waits.
 	sourceCodec     string       // Source video codec name, lowercased when known.
 	sourceBitRate   int64        // Source video bitrate in bps when known (0 = unknown).
 	audio           audioQuality // Audio quality the viewer's device actually reproduces.
@@ -66,6 +67,7 @@ func deliveredBy(device Device, each candidate) delivered {
 		pixels:          sent.Width * sent.Height,
 		asStored:        each.conversion == nil,
 		upscaled:        upscaled,
+		readyCopy:       reencoded && each.conversion.prepared && (sent.Shown != "sdr" || film != nil && film.UltraHD()),
 		sourceCodec:     sourceCodec,
 		sourceBitRate:   sourceBitRate,
 		audio:           audioDelivered(each),
@@ -173,6 +175,7 @@ var sameKindCriteria = []struct {
 	name    string
 	compare func(left, right delivered) int
 }{
+	{"ready-copy", func(left, right delivered) int { return firstTrue(left.readyCopy, right.readyCopy) }},
 	{"hdr-before-sdr", func(left, right delivered) int { return firstTrue(left.hdr, right.hdr) }},
 	{"larger-picture", func(left, right delivered) int { return cmp.Compare(right.pixels, left.pixels) }},
 	{"file-as-it-is", func(left, right delivered) int { return firstTrue(left.asStored, right.asStored) }},

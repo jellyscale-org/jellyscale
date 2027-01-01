@@ -13,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"jellyscale/internal/spec"
 	"jellyscale/internal/testenv/servertest"
 )
 
-// preparing sets the films location to prepare its 4K and HDR versions as 1080p renditions, with made.budget wired.
+// preparing sets the films location to prepare 1080p renditions, with made.budget wired.
 func preparing(deploy *rig) {
 	deploy.lines = append(deploy.lines, "location.films.prepare = 1080p", "made.budget = 20480")
 }
@@ -40,18 +42,35 @@ const preparedStreamSQL = `COALESCE((plan->'streams'->'v'->'spec'->>'Prepared'):
 // long that takes depends on the runner's load and no total time judges it: each segment made gives the wait a new
 // hangBound, and only a hang, no segment made for that long, ends it. A wait is renewed no more often than there are
 // segments to make, so it is bounded all the same.
+//
+// A film under 4K is not made ahead any more, so one is left a copy as made before: one that Play still selects and
+// that expires. While the preparer makes it, the film's reading claims a coded width past 4K at a pixel shape that
+// shows it at its own size, so the copy made is the same.
 func (deploy *rig) waitForPrepared(want int) {
 	deploy.t.Helper()
 	conn := servertest.Connect(deploy.t, deploy.db.Name)
 	defer conn.Close(context.Background())
 	furthest, deadline := 0, time.Now().Add(hangBound)
+	var older []string // readings claiming to be 4K
 	for {
+		rows, err := conn.Query(context.Background(), `UPDATE readings SET tracks = jsonb_set(jsonb_set(tracks,
+				'{picture,width}', to_jsonb((tracks#>>'{picture,width}')::int * 8)), '{picture,sampleAspectRatio}', '0.125')
+			WHERE (tracks#>>'{picture,width}')::int <= 2560 AND (tracks#>>'{picture,height}')::int <= 1440 RETURNING id::text`)
+		if err != nil {
+			deploy.t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			deploy.t.Fatal(err)
+		}
+		older = append(older, ids...)
 		var ready, made int
 		if err := conn.QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE ready_at IS NOT NULL), COALESCE(sum(made), 0)
 			FROM prepared_renditions`).Scan(&ready, &made); err != nil {
 			deploy.t.Fatal(err)
 		}
 		if ready == want {
+			deploy.leaveAsOlderCopies(conn, older)
 			return
 		}
 		if made > furthest {
@@ -62,6 +81,26 @@ func (deploy *rig) waitForPrepared(want int) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// leaveAsOlderCopies gives the readings their own width back and their renditions the standing of ones made before only
+// 4K films were made ahead. The preparer's next pass is waited for, so that none still running marks them again.
+func (deploy *rig) leaveAsOlderCopies(conn *pgx.Conn, readings []string) {
+	deploy.t.Helper()
+	if len(readings) == 0 {
+		return
+	}
+	deploy.sql(`UPDATE readings SET tracks = jsonb_set(tracks, '{picture,width}', to_jsonb((tracks#>>'{picture,width}')::int / 8))
+		#- '{picture,sampleAspectRatio}' WHERE id = ANY($1::uuid[])`, readings)
+	var restored time.Time
+	if err := conn.QueryRow(context.Background(), "SELECT now()").Scan(&restored); err != nil {
+		deploy.t.Fatal(err)
+	}
+	servertest.WaitUntil(deploy.t, "a preparer pass after the readings were restored", func() bool {
+		return deploy.count("SELECT count(*) FROM sweeps WHERE name = 'prepare' AND at > $1", restored) == 1
+	})
+	deploy.sql(`UPDATE prepared_renditions SET permanent = false WHERE source_id IN
+		(SELECT replace(id::text, '-', '') FROM media_sources WHERE reading_id = ANY($1::uuid[]))`, readings)
 }
 
 // uhd is an HEVC film of 3840×2160, in HDR10 or standard range, with one stereo AAC track.

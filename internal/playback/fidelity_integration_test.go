@@ -562,11 +562,12 @@ func TestAutomaticPickPreservesUnsustainableReencodeOnPreparedSDRFallback(t *tes
 		t.Fatal(err)
 	}
 	stereo := media.Track{Index: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Language: "eng", Default: true}
-	hdr4k := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+	// Under 4K: a 4K film takes its ready copy without weighing a live re-encode at all.
+	hdr1440 := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 2560, Height: 1440,
 		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
 	title, _ := seedFilm(t, pool, seededPicture, stereo)
 	keptID := mustVersions(t, pool, title)[0]
-	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr4k, stereo)
+	hdrID := seedReencodeOnlyVersion(t, pool, title, hdr1440, stereo)
 	versions := versionsOf(t, pool, title, 2)
 	copies, _, err := collection.Copies(ctx, pool, title)
 	if err != nil {

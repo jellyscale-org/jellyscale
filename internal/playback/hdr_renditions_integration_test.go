@@ -1131,11 +1131,10 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	busyPrep.end(busyPrep.credential, occupying.ID)
 }
 
-// On a multi-version HDR title where both versions have 20-day-old prepared SDR
-// renditions, falling back from 4K HDR (MachinesTooSlow) to a 4K prepared SDR
-// candidate that then loses ranking to 1080p HDR must NOT refresh the unplayed
-// 4K version's prepared_renditions.kept_at.
-func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
+// A title with a 4K and a 1080p version, both with a 20-day-old prepared SDR rendition, on a device that takes
+// neither file: the 4K version's ready copy goes before converting the 1080p version live, HDR though that would be,
+// and only the rendition played starts its keep again.
+func TestAReady4KCopyGoesBeforeAnotherVersionsLiveHDR(t *testing.T) {
 	hevcDevice := hlsHDRDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
@@ -1152,7 +1151,7 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 	multi.sql("UPDATE readings SET keyframes = NULL")
 
 	titleID := multi.filmID("Kept Dual")
-	v1080 := multi.versionOfHeight(titleID, 1080)
+	v4k := multi.versionOfHeight(titleID, 2160)
 
 	var got struct {
 		converted
@@ -1164,12 +1163,13 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 	multi.decode(multi.play(multi.credential, map[string]any{
 		"titleId": titleID, "device": separate(hevcDevice),
 	}), http.StatusCreated, &got)
-	if got.VersionID != v1080 || got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
-		t.Fatalf("multi-version play = version %s picture %v, want 1080p version %s in hevc hdr10",
-			got.VersionID, got.How.Picture, v1080)
+	if got.VersionID != v4k || got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
+		t.Fatalf("multi-version play = version %s picture %v, want the 4K version %s from its ready copy",
+			got.VersionID, got.How.Picture, v4k)
 	}
-	if refreshed := multi.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '19 days'`); refreshed != 0 {
-		t.Errorf("%d prepared SDR rendition(s) had kept_at refreshed even though live 1080p HDR won", refreshed)
+	if others := multi.count(`SELECT count(*) FROM prepared_renditions r JOIN media_sources m ON replace(m.id::text, '-', '') = r.source_id
+		WHERE r.kept_at > now() - interval '19 days' AND m.reading_id <> $1::uuid`, v4k); others != 0 {
+		t.Errorf("%d rendition(s) of the version not played had their keep started again", others)
 	}
 	multi.end(multi.credential, got.ID)
 }

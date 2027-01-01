@@ -78,7 +78,7 @@ func TestEveryEnqueuePathRecordsMuxedKind(t *testing.T) {
 	spec3.Prepared = true
 	spec3.LengthMs = 60_000
 	prepWorker := &Worker{Pool: r.pool, ID: "w1", Cores: 4, Log: r.log, Budget: 20 * playback.GiB}
-	outcome, err := prepWorker.queuePrepared(ctx, spec3, "", 0, false)
+	outcome, err := prepWorker.queuePrepared(ctx, spec3, "", false, 0, false)
 	if err != nil || outcome != prepareQueued {
 		t.Fatalf("queuePrepared = (%v, %v), want prepareQueued", outcome, err)
 	}

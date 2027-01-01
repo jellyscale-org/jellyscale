@@ -48,6 +48,12 @@ func reencodedCandidate(picture *media.Picture, width, height int) candidate {
 	return each
 }
 
+// fromReadyCopy is a re-encode candidate whose picture is a rendition already made.
+func fromReadyCopy(each candidate) candidate {
+	each.conversion.prepared = true
+	return each
+}
+
 // reencodedHDRCandidate is a version whose picture is re-encoded to width and height in 10-bit HDR.
 func reencodedHDRCandidate(picture *media.Picture, codec, shown string, width, height int) candidate {
 	each := candidateOf(picture)
@@ -296,6 +302,10 @@ func TestAutomaticFidelityRanking(t *testing.T) {
 					SoundSent{}, ""),
 			},
 			[]int{1, 0}, "preserves-audio"},
+		{"a 1080p version's ready HDR copy beats a 4K version's ready SDR copy",
+			[]candidate{fromReadyCopy(reencodedCandidate(hdr4k, 1920, 1080)),
+				fromReadyCopy(reencodedHDRCandidate(hdr1080, "hevc", "hdr10", 1920, 1080))},
+			[]int{1, 0}, "hdr-before-sdr"},
 		{"marginal picture downgrade reports marginal-fidelity rather than preserves-audio",
 			[]candidate{
 				withAudio(reencodedHDRCandidate(hdr4k, "hevc", "hdr10", 1280, 720),

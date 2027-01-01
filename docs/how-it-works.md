@@ -56,7 +56,7 @@ flowchart TD
 
 - **Direct Play** sends the original file straight from `films` via `stream`. Zero CPU transcoding.
 - **HLS Stream Copy** keeps the original encoded video frames untouched while repackaging into HLS and converting only incompatible audio or subtitle tracks.
-- **Prepared Rendition** serves a pre-built rendition (`1080p` SDR proactively, or `4k-hdr` on demand) from `made` when `location.<name>.prepare` and `made.budget` are configured.
+- **Prepared Rendition** serves a pre-built rendition (a `1080p` SDR copy of a 4K film made ahead and kept while the film is, or `4k-hdr` on demand) from `made` when `location.<name>.prepare` and `made.budget` are configured. A 4K film the device cannot play as it is takes a ready rendition before any live conversion.
 - **Live Transcode** runs only when necessary, and only after admission confirms enough CPU, memory, and scratch capacity across workers. If capacity is missing, playback is refused with an explicit reason instead of stalling everyone watching.
 
 ## Distributed Admission & Worker Loop

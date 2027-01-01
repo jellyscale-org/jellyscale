@@ -1103,7 +1103,8 @@ func evaluateVersionReadiness(
 			continue
 		}
 
-		// Mirror Play's prepared-rendition check: top option first, then equal-pixel-area HDR peers.
+		// Mirror Play's prepared-rendition check: the top option first, then equal-pixel-area HDR peers, and for a 4K
+		// film every other option.
 		topMade, err := buildReadinessSpec(profile.Device, version, copy, liveOpts[0].reencode, lengthTicks, measured)
 		if err != nil {
 			summary.LiveReencode++
@@ -1111,21 +1112,17 @@ func evaluateVersionReadiness(
 			continue
 		}
 		prepReady, prepPending := readinessPreparedStatus(profile.Device, version, copy, topMade, lengthTicks, measured, preparedMap, opts)
-		if !prepReady && liveOpts[0].reencode.target.hdr() {
-			topArea := liveOpts[0].reencode.width * liveOpts[0].reencode.height
-			for _, peer := range liveOpts[1:] {
-				if !peer.reencode.target.hdr() || peer.reencode.width*peer.reencode.height != topArea {
-					break
-				}
-				peerMade, err := buildReadinessSpec(profile.Device, version, copy, peer.reencode, lengthTicks, measured)
-				if err != nil {
-					continue
-				}
-				if peerReady, _ := readinessPreparedStatus(profile.Device, version, copy, peerMade, lengthTicks, measured, preparedMap, opts); peerReady {
-					prepReady = true
-					break
-				}
+		topHDR, topArea := liveOpts[0].reencode.target.hdr(), liveOpts[0].reencode.width*liveOpts[0].reencode.height
+		for _, other := range liveOpts[1:] {
+			peer := topHDR && other.reencode.target.hdr() && other.reencode.width*other.reencode.height == topArea
+			if prepReady || !peer && !picture.UltraHD() {
+				break
 			}
+			made, err := buildReadinessSpec(profile.Device, version, copy, other.reencode, lengthTicks, measured)
+			if err != nil {
+				continue
+			}
+			prepReady, _ = readinessPreparedStatus(profile.Device, version, copy, made, lengthTicks, measured, preparedMap, opts)
 		}
 		if prepReady {
 			summary.PreparedReady++
