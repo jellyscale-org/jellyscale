@@ -54,7 +54,7 @@ func (server *Server) getUnconvertedPictures(writer http.ResponseWriter, request
 	viewer := viewerOf(request)
 	who := playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID}
 	answer := unconvertedAnswer{Titles: []unconvertedTitle{}}
-	playables, err := finding.Playables(request.Context(), server.deps.DB, findingViewer(request), body.TitleIDs)
+	playables, err := finding.Playables(request.Context(), server.deps.DB, server.findingViewer(request), body.TitleIDs)
 	if err != nil {
 		server.refuseFinding(writer, "getUnconvertedPictures", err)
 		return

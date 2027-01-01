@@ -125,7 +125,7 @@ func Search(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, query, from 
 	for _, each := range found[:min(len(found), limit)] {
 		ids = append(ids, each.entry.ID)
 	}
-	formats, err := pictureFormats(ctx, pool, access, ids)
+	formats, err := pictureFormats(ctx, pool, access, viewer.MaxPicture, ids)
 	if err != nil {
 		return FoundPage{}, err
 	}

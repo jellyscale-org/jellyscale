@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
 
@@ -36,10 +37,13 @@ const (
 	// RenditionUnavailable refuses an explicit rendition this version or device
 	// cannot deliver as asked.
 	RenditionUnavailable Refusal = "rendition-unavailable"
-	Ended                Refusal = "playback-ended"
-	FilmChanged          Refusal = "film-changed"
-	FilmGone             Refusal = "film-gone"
-	Invalid              Refusal = "invalid-request"
+	// ServerPictureLimitNotMet refuses where the operator's largest picture size
+	// is why nothing of what was asked for can be sent.
+	ServerPictureLimitNotMet Refusal = "server-picture-limit-not-met"
+	Ended                    Refusal = "playback-ended"
+	FilmChanged              Refusal = "film-changed"
+	FilmGone                 Refusal = "film-gone"
+	Invalid                  Refusal = "invalid-request"
 	// MachinesBusy, MachinesTooSlow and CannotConvertNow refuse a Play whose
 	// conversion can't start now; ConversionStopped ends a playback whose
 	// conversion stopped.
@@ -106,6 +110,9 @@ type Service struct {
 	// AccountLimit is the most live playbacks one account may hold at once, on any of its profiles and devices; a Play
 	// past it is refused. Zero sets no limit.
 	AccountLimit int
+	// MaxPicture is the largest picture any Play may deliver, whatever it asks.
+	// Zero sets no limit. A playback keeps the one in force at its Play.
+	MaxPicture spec.Box
 	// Making is asked whether a conversion can start, for its segments, and to
 	// stop a playback's work. A role that converts nothing has none.
 	Making *transcode.Jobs

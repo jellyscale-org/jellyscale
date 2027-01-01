@@ -266,6 +266,7 @@ func (deploy *rig) startAPIInProcess() string {
 		Pool:         pool,
 		Silence:      silence,
 		AccountLimit: cfg.PlaybackAccountLimit,
+		MaxPicture:   cfg.PlaybackMaxPicture,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playbacks.StoreFailing},
 		Prepare:      cfg.Prepared(),
 		PrepareHDR:   cfg.PreparedHDR(),
@@ -282,6 +283,7 @@ func (deploy *rig) startAPIInProcess() string {
 		DB:            pool,
 		People:        signIns,
 		PublicAddress: cfg.PublicAddress,
+		MaxPicture:    cfg.PlaybackMaxPicture,
 		Playback:      svc,
 		Log:           log,
 	})

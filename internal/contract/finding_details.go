@@ -136,6 +136,8 @@ type versionAnswer struct {
 	Picture  *pictureAnswer  `json:"picture"`
 	Tracks   []trackAnswer   `json:"tracks"`
 	Chapters []chapterAnswer `json:"chapters"`
+	// Play never sends a version marked so at that size.
+	OverServerLimit bool `json:"overServerLimit,omitempty"`
 }
 
 type pictureAnswer struct {
@@ -176,7 +178,7 @@ type chapterAnswer struct {
 }
 
 func (server *Server) getTitle(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), params["titleId"])
+	details, err := finding.Title(request.Context(), server.deps.DB, server.findingViewer(request), params["titleId"])
 	if err != nil {
 		server.refuseFinding(writer, "getTitle", err)
 		return
@@ -248,7 +250,7 @@ func versionsOf(titleID string, versions []collection.Version, chapterLocations 
 var failureReasons = map[string]string{"over-limit": "limit", "not-a-video": "not-a-video", "no-picture": "no-picture"}
 
 func versionOf(titleID string, version collection.Version, chapterLocations []string) versionAnswer {
-	answer := versionAnswer{ID: version.ID, State: version.State}
+	answer := versionAnswer{ID: version.ID, State: version.State, OverServerLimit: version.OverServerLimit}
 	if version.State == "failed" {
 		answer.Reason = cmp.Or(failureReasons[version.Reason], "unreadable")
 	}

@@ -22,7 +22,7 @@ func (server *Server) searchTitles(writer http.ResponseWriter, request *http.Req
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	page, err := finding.Search(request.Context(), server.deps.DB, findingViewer(request), query, from, limit)
+	page, err := finding.Search(request.Context(), server.deps.DB, server.findingViewer(request), query, from, limit)
 	if err != nil {
 		server.refuseFinding(writer, "searchTitles", err)
 		return

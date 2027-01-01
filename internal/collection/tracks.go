@@ -45,6 +45,8 @@ type Version struct {
 	// ChapterPicturesToCome says which copies may still make pictures: by films
 	// location, the first of Chapters that a copy there has not handled.
 	ChapterPicturesToCome map[string]int
+	// OverServerLimit says the picture is larger than the server's largest.
+	OverServerLimit bool
 }
 
 // Picture is a version's picture.

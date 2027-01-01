@@ -139,7 +139,7 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	if at < 0 {
 		at = slices.IndexFunc(all, func(each candidate) bool { return each.refusal == refusal })
 	}
-	if at < 0 && refusal == PictureLimitNotMet {
+	if at < 0 && (refusal == PictureLimitNotMet || refusal == ServerPictureLimitNotMet) {
 		// Said in place of another refusal, so no version carries it: name the
 		// one asked for, else the first.
 		at = slices.IndexFunc(all, func(each candidate) bool {

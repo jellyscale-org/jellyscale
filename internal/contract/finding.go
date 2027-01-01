@@ -40,6 +40,7 @@ type pictureFormat struct {
 	Size               string `json:"size"`
 	HDR                string `json:"hdr"`
 	WithoutDolbyVision string `json:"withoutDolbyVision,omitempty"`
+	OverServerLimit    bool   `json:"overServerLimit,omitempty"`
 }
 
 func pictureFormatsOf(formats []finding.PictureFormat) []pictureFormat {
@@ -100,7 +101,7 @@ func picturePath(titleID, rest string) string {
 	return "/api/stream/" + version + "/pictures/" + titleID + "/" + rest
 }
 
-func findingViewer(request *http.Request) finding.Viewer {
+func (server *Server) findingViewer(request *http.Request) finding.Viewer {
 	viewer := viewerOf(request)
 	if viewer.DeviceID == "" && viewer.ProfileID == "" {
 		return finding.Viewer{}
@@ -109,6 +110,9 @@ func findingViewer(request *http.Request) finding.Viewer {
 		AccountID: viewer.AccountID,
 		ProfileID: viewer.ProfileID,
 		DeviceID:  viewer.DeviceID,
+
+		MaxPicture: server.deps.MaxPicture,
+
 		Access: &people.AccessState{
 			AccountID:       viewer.AccountID,
 			ProfileID:       viewer.ProfileID,
@@ -125,7 +129,7 @@ func listing(operation string, kind finding.Kind, field string, shape func(findi
 			server.refuse(writer, "invalid-request", "")
 			return
 		}
-		page, err := finding.List(request.Context(), server.deps.DB, findingViewer(request), kind, query)
+		page, err := finding.List(request.Context(), server.deps.DB, server.findingViewer(request), kind, query)
 		if err != nil {
 			server.refuseFinding(writer, operation, err)
 			return
@@ -158,7 +162,7 @@ func letterIndex(operation string, kind finding.Kind) handler {
 			server.refuse(writer, "invalid-request", "")
 			return
 		}
-		letters, err := finding.Letters(request.Context(), server.deps.DB, findingViewer(request), kind, order, filters)
+		letters, err := finding.Letters(request.Context(), server.deps.DB, server.findingViewer(request), kind, order, filters)
 		if err != nil {
 			server.refuseFinding(writer, operation, err)
 			return
@@ -173,7 +177,7 @@ func letterIndex(operation string, kind finding.Kind) handler {
 
 func filterFacets(operation string, kind finding.Kind) handler {
 	return func(server *Server, writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-		facets, err := finding.ListFacets(request.Context(), server.deps.DB, findingViewer(request), kind)
+		facets, err := finding.ListFacets(request.Context(), server.deps.DB, server.findingViewer(request), kind)
 		if err != nil {
 			server.refuseFinding(writer, operation, err)
 			return

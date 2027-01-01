@@ -60,6 +60,9 @@ type Request struct {
 	MaxBitrate int64
 	// MaxPicture is the largest picture this Play may deliver, zero for none.
 	MaxPicture spec.Box
+	// ServerPicture is the operator's largest picture for every Play, zero for
+	// none; limited sets it.
+	ServerPicture spec.Box
 	// dry weighs the Play and writes nothing (Simulate).
 	dry bool
 	// looks are this Play's looks at its files; nil looks at nothing.
@@ -246,6 +249,9 @@ type EscalationContext struct {
 	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
 	// MaxPicture is kept apart because the device holds it unexported.
 	MaxPicture spec.Box `json:"maxPicture,omitzero"`
+	// ServerPicture is the server's limit at Play: a change of the setting is
+	// for new Plays, so a move never reads it again.
+	ServerPicture spec.Box `json:"serverPicture,omitzero"`
 }
 
 func (plan Plan) activeStream() string {
@@ -280,6 +286,7 @@ func escalationContextOf(request Request) *EscalationContext {
 		ShowSigns:                 request.ShowSigns,
 		MaxBitrate:                request.MaxBitrate,
 		MaxPicture:                request.MaxPicture,
+		ServerPicture:             request.ServerPicture,
 	}
 	if request.RenditionID != nil {
 		v := *request.RenditionID
@@ -397,7 +404,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, PictureLimitNotMet, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmUnreadable, TrackUnavailable, FilmGone}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, PictureLimitNotMet, ServerPictureLimitNotMet, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmUnreadable, TrackUnavailable, FilmGone}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind but its line in the operator's log
@@ -406,7 +413,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	ctx = explaining(ctx)
-	request = request.limited()
+	request = request.limited(service.MaxPicture)
 	var all []candidate
 	defer func() { service.logRefused(ctx, request, all, err) }()
 	request.looks = service.newLooks()
@@ -514,7 +521,11 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			if err := service.withRendition(ctx, who, asked, &each); err != nil {
 				return nil, err
 			}
-			if each.refusal == "" {
+			server := Device{within: request.ServerPicture}
+			if each.rendition != nil && !server.holds(each.rendition.Picture.Width, each.rendition.Picture.Height) {
+				// Nothing changes this, whatever else stands in its way now.
+				each.refusal = ServerPictureLimitNotMet
+			} else if each.refusal == "" {
 				if sent := pictureSent(request.Device, each); !request.Device.holds(sent.Width, sent.Height) {
 					each.refusal = PictureLimitNotMet
 				}
@@ -1816,6 +1827,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		if request.VersionID == "" {
 			started.Why = withPictureLimit(request.Device, chosen, *all, started.Why)
 		}
+		started.Why = namedLimits(request.MaxPicture, request.ServerPicture, started.Why)
 		if request.dry {
 			each.conversion = final
 			return nil
@@ -1884,6 +1896,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			if request.VersionID == "" {
 				started.Why = withPictureLimit(request.Device, *each, *all, started.Why)
 			}
+			started.Why = namedLimits(request.MaxPicture, request.ServerPicture, started.Why)
 			return started, "", true, nil
 		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return insertPlayback(tx, nil) })

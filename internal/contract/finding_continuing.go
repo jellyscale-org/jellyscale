@@ -28,7 +28,7 @@ func (server *Server) listContinueWatching(writer http.ResponseWriter, request *
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	page, err := finding.ContinueWatching(request.Context(), server.deps.DB, findingViewer(request), from, limit)
+	page, err := finding.ContinueWatching(request.Context(), server.deps.DB, server.findingViewer(request), from, limit)
 	if err != nil {
 		server.refuseFinding(writer, "listContinueWatching", err)
 		return
@@ -49,7 +49,7 @@ func (server *Server) removeFromContinueWatching(writer http.ResponseWriter, req
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	if err := finding.RemoveFromContinueWatching(request.Context(), server.deps.DB, findingViewer(request), params["titleId"]); err != nil {
+	if err := finding.RemoveFromContinueWatching(request.Context(), server.deps.DB, server.findingViewer(request), params["titleId"]); err != nil {
 		server.refuseFinding(writer, "removeFromContinueWatching", err)
 		return
 	}
@@ -71,7 +71,7 @@ func (server *Server) setTitleWatched(writer http.ResponseWriter, request *http.
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	if err := finding.SetTitleWatched(request.Context(), server.deps.DB, findingViewer(request), params["titleId"], *body.Watched); err != nil {
+	if err := finding.SetTitleWatched(request.Context(), server.deps.DB, server.findingViewer(request), params["titleId"], *body.Watched); err != nil {
 		server.refuseFinding(writer, "setTitleWatched", err)
 		return
 	}

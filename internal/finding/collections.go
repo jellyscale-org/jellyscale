@@ -12,6 +12,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/people"
+	"jellyscale/internal/spec"
 )
 
 const (
@@ -238,7 +239,7 @@ func GetCollection(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, colle
 	if err != nil {
 		return PersonalCollection{}, err
 	}
-	items, err := readCollectionItems(ctx, pool, result.ID, access)
+	items, err := readCollectionItems(ctx, pool, result.ID, access, viewer.MaxPicture)
 	if err != nil {
 		return PersonalCollection{}, err
 	}
@@ -418,7 +419,7 @@ func AddCollectionItem(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, c
 			}
 		}
 
-		items, err := readCollectionItems(ctx, tx, result.ID, access)
+		items, err := readCollectionItems(ctx, tx, result.ID, access, viewer.MaxPicture)
 		if err != nil {
 			return err
 		}
@@ -615,7 +616,7 @@ func ReorderCollectionItems(ctx context.Context, pool *pgxpool.Pool, viewer View
 			}
 		}
 
-		items, err := readCollectionItems(ctx, tx, result.ID, access)
+		items, err := readCollectionItems(ctx, tx, result.ID, access, viewer.MaxPicture)
 		if err != nil {
 			return err
 		}
@@ -681,7 +682,7 @@ func resolveAnyTitle(ctx context.Context, db rowQuerier, id string) (string, err
 	return resolved, nil
 }
 
-func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string, access people.AccessState) ([]Found, error) {
+func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string, access people.AccessState, largest spec.Box) ([]Found, error) {
 	if !access.AccountApproved {
 		return []Found{}, nil
 	}
@@ -744,7 +745,7 @@ func readCollectionItems(ctx context.Context, db rowQuerier, collectionID string
 	if err != nil {
 		return nil, err
 	}
-	formats, err := pictureFormats(ctx, db, access, ids)
+	formats, err := pictureFormats(ctx, db, access, largest, ids)
 	if err != nil {
 		return nil, err
 	}

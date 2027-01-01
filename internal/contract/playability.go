@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 
@@ -55,7 +56,7 @@ func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *h
 	if !ok {
 		return
 	}
-	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), params["titleId"])
+	details, err := finding.Title(request.Context(), server.deps.DB, server.findingViewer(request), params["titleId"])
 	if err != nil {
 		server.refuseFinding(writer, "getTitlePlayability", err)
 		return
@@ -94,8 +95,8 @@ func (server *Server) playabilityAnswerOf(versions []collection.Version, playabl
 			}
 			here.Renditions = &renditions
 		} else {
-			here.Reason = string(playback.DeviceCannotPlay)
-			here.Action = server.reasons[here.Reason].Action
+			here.Reason = string(cmp.Or(result.Refusal, playback.DeviceCannotPlay))
+			here.Action = cmp.Or(result.Action, server.reasons[here.Reason].Action)
 		}
 		answer.Versions = append(answer.Versions, playableVersionAnswer{ID: version.ID, PlayableHere: here})
 	}

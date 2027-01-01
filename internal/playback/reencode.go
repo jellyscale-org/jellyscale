@@ -507,7 +507,8 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	if capped {
 		converted.why = append(converted.why, "data-cap")
 	}
-	if device.shrinks(*picture, maxBitrate, target, width, height) {
+	if device.shrinks(*picture, maxBitrate, target, width, height) ||
+		device.keepsOwnOut(version, found, measured, maxBitrate) {
 		converted.why = append(converted.why, pictureLimit)
 	}
 	if chosen {

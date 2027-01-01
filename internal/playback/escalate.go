@@ -578,7 +578,7 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 		return false, false, false, nil
 	}
 	esc := *link.Plan.Escalation
-	esc.Device.within = esc.MaxPicture
+	esc.Device.within = smallerBox(esc.MaxPicture, esc.ServerPicture)
 	if link.Plan.WebVTT != nil && !esc.Device.drawsWebVTT() {
 		// Pre-upgrade playbacks could omit device.subtitles and still receive
 		// WebVTT; honor the plan's active WebVTT delivery across a stream move.
@@ -695,6 +695,8 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 			ShowSigns:                 esc.ShowSigns,
 			Device:                    esc.Device,
 			MaxBitrate:                esc.MaxBitrate,
+			MaxPicture:                esc.MaxPicture,
+			ServerPicture:             esc.ServerPicture,
 		}
 
 		var triedFailed []string
@@ -879,6 +881,7 @@ func (service *Service) commitEscalationTx(
 		return errMoveIncompatible
 	}
 	started := answer(req, chosen, nil, startMs)
+	started.Why = namedLimits(req.MaxPicture, req.ServerPicture, started.Why)
 	nextPlan := planOf(chosen, started)
 	nextName := nextStreamName(rec.Plan)
 	newStream := nextPlan.Streams[pictureStream]
