@@ -650,9 +650,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds(), knownJobKinds).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
 	}
-	if _, from := declaredCPU(w.kernel().Allotment()); from == "request" && w.kernel().Bound() == boundNone && !w.admissionGuard() {
-		return job, false, nil // A pod with only a request has no reserved CPUs: leave the queued job for a worker with room.
-	}
+	// A pod with only a request has no reserved CPUs: while they are wanted, leave each queued job for a worker with
+	// room, but for the sound of a picture this worker already makes, which Play admitted with it and is not new work.
+	_, from := declaredCPU(w.kernel().Allotment())
+	held := from == "request" && w.kernel().Bound() == boundNone && !w.admissionGuard()
 	nodes, jobs, err := readCapacity(ctx, w.Pool, capQuery{Filter: "true", Queue: queue, Reserve: reserve, Self: w.ID})
 	if err != nil {
 		return job, false, err
@@ -721,6 +722,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		return waiveOwnAudio(mine, w.ID, jobs, queued, !queued.Audio && !queued.Helper && !queued.Prepare)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
+	beside := func(queued capJob) bool {
+		return queued.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return j.Worker == w.ID && pictureOf(j, queued) })
+	}
 	selfCaps := selfNode.GPUCapabilities()
 	encModes := eligibleEncodeModes(selfCaps)
 	// Exclude queued jobs that this worker cannot claim (incompatible GPU
@@ -732,7 +736,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if q.Worker != "" {
 			continue
 		}
-		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) {
+		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) || held && !beside(q) {
 			ineligible = append(ineligible, q.ID)
 		}
 	}
@@ -766,7 +770,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 			continue
 		}
 		// The worker that runs a playback's picture takes its sound whatever cores it has free, as admission did.
-		queued.BesidePicture = queued.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return j.Worker == w.ID && pictureOf(j, queued) })
+		queued.BesidePicture = beside(queued)
+		if held && !queued.BesidePicture {
+			continue
+		}
 		take, claimedShared := w.claimDecision(mineFor(queued), nodes, jobs, queued)
 		if !take {
 			continue

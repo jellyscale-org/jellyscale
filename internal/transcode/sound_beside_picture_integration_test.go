@@ -258,3 +258,26 @@ func TestNoHelperGivesWayForASoundItsPicturesWorkerTakes(t *testing.T) {
 	}
 	claimsNext(t, w, sound)
 }
+
+func TestAPressedWorkerTakesOnlyTheSoundOfItsOwnPicture(t *testing.T) {
+	t.Setenv(cpuRequestEnv, "8000") // With no bound on the kernel: a pod with a CPU request and no limit.
+	first, second := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-second", "02", "src2")
+	r := newRig(t, nil)
+	kernel := &fakeKernel{cpus: 8, pressureOK: true}
+	w := r.claimer(t, "w1", 8)
+	w.Kernel = kernel
+	picture, sound := r.admitted(t, first)
+	r.ask(t, picture)
+	claimsNext(t, w, picture)
+
+	kernel.pressure = 50
+	// Another viewer's picture and sound wait: both are new work, and the picture, which this worker leaves, does not
+	// hold back the sound it does take.
+	otherPicture, otherSound := r.admitted(t, second)
+	r.ask(t, otherPicture)
+	r.ask(t, otherSound)
+	claimsNext(t, w, 0)
+	r.ask(t, sound)
+	claimsNext(t, w, sound)
+	claimsNext(t, w, 0)
+}

@@ -84,6 +84,8 @@ type rigOptions struct {
 	joinTicks    <-chan time.Time
 	// pictures reads the text of picture subtitles in place of Tesseract.
 	pictures subtitles.PictureReader
+	// kernel is what the worker reads of its machine, the rig's referenceCPU when nil.
+	kernel transcode.Kernel
 }
 
 func (o rigOptions) hasAPI() bool {
@@ -95,7 +97,7 @@ func (o rigOptions) hasStream() bool {
 }
 
 func (o rigOptions) hasWorker() bool {
-	return o.workerCores > 0 || o.workerMemory > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0 || o.pictures != nil
+	return o.workerCores > 0 || o.workerMemory > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0 || o.pictures != nil || o.kernel != nil
 }
 
 // withOptions configures a rig with Go-level role options instead of test
@@ -115,6 +117,7 @@ type workerOptions struct {
 	ffmpegRate string
 	sweepEvery time.Duration
 	pictures   subtitles.PictureReader
+	kernel     transcode.Kernel
 }
 
 // workerHandle abstracts both subprocess workers (*servertest.Process) and
@@ -453,7 +456,7 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		Log:         log,
 		Scratch:     scratch,
 		Cores:       opts.cores,
-		Kernel:      referenceCPU{transcode.SystemKernel()},
+		Kernel:      cmp.Or(opts.kernel, transcode.Kernel(referenceCPU{transcode.SystemKernel()})),
 		// Budgets of their own, so that what a check admits is the same on any host.
 		MemoryBudget:  memBudget,
 		ScratchBudget: 1 << 40,
