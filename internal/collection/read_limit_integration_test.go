@@ -271,8 +271,13 @@ func TestACopyBeingMadeHoldsALimitedLocationsTurn(t *testing.T) {
 	if job, err := reader.claimScan(ctx); err != nil || job != nil {
 		t.Fatalf("a scan was claimed (%+v, %v) while a copy was made from that storage: together they exceed the limit", job, err)
 	}
-	run(t, pool, `UPDATE transcode_jobs SET state = 'cancelled'`)
+	run(t, pool, `UPDATE transcode_jobs SET state = 'queued', worker = NULL, lease_expires_at = NULL`)
+	if job, err := reader.claimScan(ctx); err != nil || job != nil {
+		t.Fatalf("a scan was claimed (%+v, %v) beside a copy waiting to start, which was given the turn", job, err)
+	}
+	// Its worker stopped before claiming it, and no worker takes it this late.
+	run(t, pool, `UPDATE transcode_jobs SET created_at = now() - interval '1 minute'`)
 	if job, err := reader.claimScan(ctx); err != nil || job == nil {
-		t.Fatalf("claim once the copy stopped = %v, %v", job, err)
+		t.Fatalf("claim once the queued copy expired = %v, %v", job, err)
 	}
 }

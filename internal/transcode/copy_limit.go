@@ -46,12 +46,12 @@ func (w *Worker) filmsFor(job claimed, location string, films store.Store) store
 }
 
 // stallAfter is how long the job may make no segment. A copy held to a limit is
-// given the time to read a segment's share of the film on top, or a low limit
-// would stop it at every try.
+// given time on top to read eight times an average segment's share of the film:
+// segments vary that much, and waiting longer costs a copy nothing.
 func (w *Worker) stallAfter(job claimed, location string, size int64, segments int) time.Duration {
 	after := orDefault(w.Stall, 30*time.Second)
 	if job.Prepare {
-		after += store.SlowReadAllowance(size/int64(segments), w.ReadLimits[location])
+		after += store.SlowReadAllowance(4*size/int64(segments), w.ReadLimits[location])
 	}
 	return after
 }

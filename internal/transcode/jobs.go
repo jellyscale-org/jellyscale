@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/db"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -146,7 +147,7 @@ func jobKindOf(spec playback.Spec) string {
 // queueTimeout is the default for a job's wait in the queue, which workers
 // and replicas must agree on: older jobs are not started and do not count as
 // live.
-const queueTimeout = 6 * time.Second
+const queueTimeout = collection.QueueTimeout
 
 // queueExpiredError is written when a queued unreserved job passes queueTimeout,
 // by expireQueued (sweep, Reserve, place) or by a waiting request

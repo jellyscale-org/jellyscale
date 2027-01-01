@@ -18,6 +18,10 @@ const sharedReadLimit = 20_000_000
 // first ones after an idle time share the storage with it until it does.
 const YieldEvery = time.Second
 
+// QueueTimeout is a transcode job's default wait in the queue: no worker claims
+// an older one. It is here so a copy nobody will take gives up its turn.
+const QueueTimeout = 6 * time.Second
+
 var errViewerPlays = errors.New("a viewer is playing from the server")
 
 // ReadLimitFor is the ReadLimit the backgroundReadLimit setting gives the
@@ -71,10 +75,12 @@ func (reader *Reader) yieldToViewers(ctx context.Context, stop context.CancelCau
 }
 
 // CopyReadSQL is SQL true while a copy made ahead of time reads a film of the
-// location the expression names. A queued one counts: it was given the turn.
+// location the expression names. A queued one counts while a worker can still
+// claim it: it was given the turn.
 func CopyReadSQL(location string) string {
 	return `EXISTS (SELECT 1 FROM transcode_jobs t JOIN media_sources m ON m.id = NULLIF(t.spec->>'Source', '')::uuid
-		WHERE t.prepare AND (t.state = 'queued' OR (t.state = 'running' AND t.lease_expires_at > now()))
+		WHERE t.prepare AND ((t.state = 'queued' AND t.created_at > now() - make_interval(secs => ` + strconv.Itoa(int(QueueTimeout/time.Second)) + `))
+			OR (t.state = 'running' AND t.lease_expires_at > now()))
 			AND m.location = ` + location + `)`
 }
 
