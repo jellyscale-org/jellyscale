@@ -1329,33 +1329,39 @@ func filmStart(ctx context.Context, input string, before ...string) (first float
 // firstFrameAt returns the time of the first source video frame at or after t. A short read with little stream
 // analysis finds it in nearly every film. Its answer is taken only when the frame is close to t: the read stops at
 // the first packet at or past t+1, and an earlier frame can be decoded after that one, by as much as the codec
-// reorders (16 frames, under 0.75 s from 23 fps up). Anything else is read again as before.
+// reorders (16 frames, under 0.75 s from 23 fps up). With so little analysis it may also leave out a packet's
+// time that a longer read works out, so its answer needs a time on every packet. Anything else is read again.
 func firstFrameAt(ctx context.Context, input string, t float64, before ...string) (float64, error) {
-	frame, err := frameRead(ctx, input, t, 1, slices.Concat(before, []string{"-probesize", "32768", "-analyzeduration", "0"})...)
-	if err == nil && frame <= t+0.25 {
+	frame, timed, err := frameRead(ctx, input, t, 1, slices.Concat(before, []string{"-probesize", "32768", "-analyzeduration", "0"})...)
+	if err == nil && timed && frame <= t+0.25 {
 		return frame, nil
 	}
-	return frameRead(ctx, input, t, 2, before...)
+	frame, _, err = frameRead(ctx, input, t, 2, before...)
+	return frame, err
 }
 
 // frameRead looks for that frame in the window seconds from t. ffprobe starts reading at the keyframe before t,
-// and counts the interval's end as an absolute time.
-func frameRead(ctx context.Context, input string, t, window float64, before ...string) (float64, error) {
+// and counts the interval's end as an absolute time. timed reports that every packet read has a time.
+func frameRead(ctx context.Context, input string, t, window float64, before ...string) (frame float64, timed bool, err error) {
 	out, err := ffprobe(ctx, slices.Concat(before, []string{"-select_streams", "v:0", "-read_intervals", seconds(t) + "%" + seconds(t+window),
 		"-show_entries", "packet=pts_time", "-of", "csv=p=0", input})...)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
+	timed = true
 	first := math.Inf(1)
 	for _, line := range strings.Fields(string(out)) {
-		if pts, err := strconv.ParseFloat(strings.TrimRight(line, ","), 64); err == nil && pts >= t-1e-6 {
+		pts, err := strconv.ParseFloat(strings.TrimRight(line, ","), 64)
+		if err != nil {
+			timed = false
+		} else if pts >= t-1e-6 {
 			first = min(first, pts)
 		}
 	}
 	if math.IsInf(first, 1) {
-		return 0, fmt.Errorf("no video frame at %.3fs", t)
+		return 0, timed, fmt.Errorf("no video frame at %.3fs", t)
 	}
-	return first, nil
+	return first, timed, nil
 }
 
 // tsFrameAt is firstFrameAt for MPEG-TS, whose seek lands on the last packet decoded at or before its time, keyframe

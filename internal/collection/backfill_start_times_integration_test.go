@@ -18,9 +18,9 @@ import (
 
 // readBefore reads a listed film, then leaves its reading as one made before start times were stored.
 // scanned is what the scan stored.
-func readBefore(t *testing.T, pool *pgxpool.Pool, body []byte) (reader *Reader, copyID, reading, scanned string) {
+func readBefore(t *testing.T, pool *pgxpool.Pool, body []byte, otherCopies ...string) (reader *Reader, copyID, reading, scanned string) {
 	t.Helper()
-	reader, copies := listedFilm(t, pool, body, "film.mkv")
+	reader, copies := listedFilm(t, pool, body, append([]string{"film.mkv"}, otherCopies...)...)
 	takeEverythingDue(t, reader)
 	var raw []byte
 	if err := pool.QueryRow(context.Background(), `SELECT r.id::text, r.tracks::text, r.tracks FROM readings r
@@ -144,6 +144,31 @@ func TestAChangedFileIsLeftToBeReadAgain(t *testing.T) {
 	}
 	if !holds(t, pool, "(SELECT checked_token IS NULL FROM media_sources WHERE id = $1::uuid)", copyID) {
 		t.Fatal("the changed file was not asked to be checked again")
+	}
+}
+
+func TestAStoreThatIsAwayHoldsUpNoOtherLocation(t *testing.T) {
+	pool := tracedPool(t, nil)
+	// Two copies in the store that goes away, so that one is still to be tried when the other has failed.
+	_, _, lost, _ := readBefore(t, pool, offsetFilm(t), "again.mkv")
+	run(t, pool, `UPDATE media_sources SET location = 'away'`)
+	reader, _, reading, scanned := readBefore(t, pool, peakFilm(t, ".mkv", "-output_ts_offset", "2.5"))
+	reader.Locations = append([]Location{{Name: "away", Files: &failingStore{err: store.ErrUnreachable}}}, reader.Locations...)
+	var fill startTimesFill
+	t.Cleanup(fill.release)
+
+	if films := fillDue(t, reader, &fill); films != 1 {
+		t.Fatalf("the fill took %d films, want the one whose store answers", films)
+	}
+	if !holds(t, pool, "(SELECT tracks = $2::jsonb FROM readings WHERE id = $1::uuid)", reading, scanned) {
+		t.Fatal("the film whose store answers was not filled in")
+	}
+	if !holds(t, pool, `(SELECT count(*) = 2 FROM media_sources WHERE location = 'away' AND retry_at > now())`) ||
+		!holds(t, pool, "(SELECT NOT tracks ? 'startTicks' FROM readings WHERE id = $1::uuid)", lost) {
+		t.Fatal("the store that is away was not asked for both copies, to be tried again later")
+	}
+	if filling(t, pool) {
+		t.Fatal("speculative reads wait for a store that is away")
 	}
 }
 

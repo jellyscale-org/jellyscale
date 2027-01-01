@@ -154,17 +154,24 @@ func (reader *Reader) fillStartTimeOnce(ctx context.Context, fill *startTimesFil
 	case busy:
 		return false, nil
 	}
+	var away, inUse bool
 	for _, location := range reader.Locations {
-		job, probe, probeErr, err := reader.probeStartTimes(ctx, conn, location)
+		job, probe, probeErr, taken, err := reader.probeStartTimes(ctx, conn, location)
 		switch {
 		case err != nil || ctx.Err() != nil:
 			return false, err
 		case job == nil:
+			inUse = inUse || taken
 			continue
 		case storeReason(probeErr) != "":
 			slog.Warn("a film's start times could not be read from its store",
 				"location", job.location, "reading", job.readingID, "error", probeErr)
-			return false, reader.recordFillStoreFault(ctx, conn, job.copyJob, job.readingID, storeReason(probeErr), errors.Is(probeErr, store.ErrChanged))
+			if err := reader.recordFillStoreFault(ctx, conn, job.copyJob, job.readingID, storeReason(probeErr), errors.Is(probeErr, store.ErrChanged)); err != nil {
+				return false, err
+			}
+			// A file that changed was answered for by its store; anything else was not.
+			away = away || storeReason(probeErr) != "changed"
+			continue
 		case probeErr != nil:
 			if fill.failing != job.readingID {
 				fill.failing, fill.failures = job.readingID, 0
@@ -183,24 +190,24 @@ func (reader *Reader) fillStartTimeOnce(ctx context.Context, fill *startTimesFil
 		fill.filled++
 		return true, nil
 	}
+	// Nothing could be read and a store failed: speculative reads do not wait out its absence. A film kept from
+	// its location's turn could be read once that is free, so they wait for it.
+	if away && !inUse {
+		fill.release()
+	}
 	return false, nil
 }
 
 // probeStartTimes reads the start times of one waiting film of the location,
 // holding the location's turn while it does if it has one. The job is nil when
-// there is none to read there now.
-func (reader *Reader) probeStartTimes(ctx context.Context, conn *pgx.Conn, location Location) (job *readingJob, probe library.Probe, probeErr, err error) {
+// there is none to read there now, and inUse says that one waits for the turn.
+func (reader *Reader) probeStartTimes(ctx context.Context, conn *pgx.Conn, location Location) (job *readingJob, probe library.Probe, probeErr error, inUse bool, err error) {
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		// The transaction holds the turn and is idle while the film is read,
 		// which takes longer than a session may idle in one.
 		if _, err := tx.Exec(ctx, `SELECT set_config('idle_in_transaction_session_timeout', $1, true)`,
 			strconv.FormatInt((startTimesTimeout+time.Minute).Milliseconds(), 10)); err != nil {
 			return err
-		}
-		if location.readsInTurn() {
-			if free, err := TakeReadTurn(ctx, tx, location.Name); err != nil || !free {
-				return err
-			}
 		}
 		var next readingJob
 		err := tx.QueryRow(ctx, startTimesPickSQL, []string{location.Name}).Scan(&next.sourceID, &next.readingID,
@@ -211,11 +218,17 @@ func (reader *Reader) probeStartTimes(ctx context.Context, conn *pgx.Conn, locat
 		if err != nil {
 			return err
 		}
+		if location.readsInTurn() {
+			if free, err := TakeReadTurn(ctx, tx, location.Name); err != nil || !free {
+				inUse = err == nil
+				return err
+			}
+		}
 		job = &next
 		probe, probeErr = reader.readStartTimes(ctx, location, next)
 		return nil
 	})
-	return job, probe, probeErr, err
+	return job, probe, probeErr, inUse, err
 }
 
 func (reader *Reader) readStartTimes(ctx context.Context, location Location, job readingJob) (probe library.Probe, err error) {
