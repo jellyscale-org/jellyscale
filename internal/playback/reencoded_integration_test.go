@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -176,12 +178,25 @@ func hdr4k(t *testing.T, base string, seconds int) []byte {
 	if base == "hlg" {
 		params = "colorprim=bt2020:colormatrix=bt2020nc:transfer=arib-std-b67"
 	}
-	return made(t, ".mp4",
-		"-f", "lavfi", "-i", fmt.Sprintf("color=c=navy:size=3840x2160:rate=24:duration=%d", seconds),
-		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
-		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
-		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
-		"-x265-params", "keyint=48:log-level=error:"+params, "-c:a", "aac")
+	picture := func(seconds int) string {
+		return fmt.Sprintf("color=c=navy:size=3840x2160:rate=24:duration=%d", seconds)
+	}
+	encode := []string{"-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:" + params}
+	sound := fmt.Sprintf("sine=duration=%d", seconds)
+	if seconds <= 10 {
+		return made(t, ".mp4", slices.Concat([]string{"-f", "lavfi", "-i", picture(seconds), "-f", "lavfi", "-i", sound,
+			"-map", "0:v", "-map", "1:a"}, encode, []string{"-c:a", "aac"})...)
+	}
+	// libx265 needs minutes for a long 4K clip, near the bound on making a fixture. The picture is one flat colour
+	// with a key frame every 2 s, so 2 s of it are encoded and repeated. The repeated piece has no sound: its
+	// priming samples would put a gap in the timestamps at each repeat.
+	piece := filepath.Join(t.TempDir(), "piece.mp4")
+	if err := os.WriteFile(piece, made(t, ".mp4", slices.Concat([]string{"-f", "lavfi", "-i", picture(2)}, encode)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made(t, ".mp4", "-stream_loop", "-1", "-i", piece, "-f", "lavfi", "-i", sound, "-map", "0:v", "-map", "1:a",
+		"-c:v", "copy", "-frames:v", strconv.Itoa(24*seconds), "-tag:v", "hvc1", "-c:a", "aac")
 }
 
 // A 4K HEVC Main 10 film in HDR10 or HLG is re-encoded and tone mapped to SDR: the picture made is H.264 High at the
