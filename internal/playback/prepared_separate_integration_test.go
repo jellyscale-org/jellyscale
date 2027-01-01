@@ -928,9 +928,9 @@ func TestALegacyCombinedRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
 	zero := int64(0)
 	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
 		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
-	sound := media.Track{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+	sound := media.Track{Index: 1, Kind: "audio", Codec: "flac", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
 	dub := sound
-	dub.Index, dub.Language, dub.Default = 2, "fra", false
+	dub.Index, dub.Codec, dub.Language, dub.Default = 2, "ac3", "fra", false
 	title, versions := seedFilm(t, pool, uhd, sound, dub)
 	version := versions[0]
 	copies, _, err := collection.Copies(ctx, pool, title)
@@ -969,9 +969,9 @@ func TestALegacyCombinedRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
 		if plan := readPlanFor(t, pool, got.ID); plan.SeparateAudio || plan.Streams[pictureStream].Hash != legacy.Hash() {
 			t.Fatalf("%s: not sent the legacy combined rendition: %+v", what, plan.Streams)
 		}
-		if got.Sound.Sent != "converted" || got.Sound.Codec != "aac" || got.Sound.Channels != 2 ||
-			(def != "" && got.SelectedAudioTrackID != def) {
-			t.Fatalf("%s: sound %+v of track %q, want the default converted to stereo AAC", what, got.Sound, got.SelectedAudioTrackID)
+		carried := slices.IndexFunc(got.Audio, func(track TrackSent) bool { return track.Delivery == "in-stream" })
+		if got.Sound.Sent != "converted" || got.Sound.Codec != "aac" || got.Sound.Channels != 2 || carried != 0 {
+			t.Fatalf("%s: sound %+v of track %d, want the default converted to stereo AAC", what, got.Sound, carried)
 		}
 		return got
 	}
