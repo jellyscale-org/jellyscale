@@ -639,7 +639,8 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		judged = j.applySlow(ctx, tx, hash, judged, job.HWEncode != "")
 	}
 	verdict = judgeVerdict(job, judged, workers, versionWorkers, version, failure)
-	verdict.SlowStore = judged.Reason == playback.StoreCannotKeepUp
+	// A remembered failure answers instead of the slow records, which still forbid the same work in one stream.
+	verdict.SlowPair, verdict.SlowStore = judged.SlowPair, judged.Reason == playback.StoreCannotKeepUp
 	return verdict, nodes, usedBasis, lockless, nil
 }
 

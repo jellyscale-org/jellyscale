@@ -375,6 +375,18 @@ func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnothe
 			AND inputs->>'slowPair' = 'true' AND jsonb_array_length(inputs->'workers') = 2`, titleID) == 1
 	})
 
+	// A failed conversion of the same picture, remembered beside the slow record, still leaves nothing to try as one
+	// combined stream: that conversion has neither record and would be admitted on the same slow pair.
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, error, ended_at, output_version)
+		SELECT spec_hash, '{}', 'old-owner', 0, 0, 'failed', 'boom', now(), output_version FROM transcode_jobs
+		WHERE spec_hash = (SELECT spec_hash FROM spec_generations WHERE slow_cause = 'machine') LIMIT 1`)
+	wantRefused(t, "Play again on unchanged slow pair after a failed conversion", deploy.play(deploy.credential, uhdOnly),
+		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+	if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`); got != 0 {
+		t.Errorf("the refused Play left %d jobs queued or running, want none", got)
+	}
+	deploy.sql(`DELETE FROM transcode_jobs WHERE owner = 'old-owner'`)
+
 	// Adding a playable 480p sibling falls back to it with chosen.because = machines-too-slow.
 	deploy.put("Slow Pair (2004)/Slow Pair (2004) - 480p.mp4", sdClip)
 	deploy.rescan()
