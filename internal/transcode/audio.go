@@ -360,6 +360,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
+	films = w.filmsFor(job, source.StoreURI, films)
 	read := &readWatch{}
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
@@ -685,7 +686,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 			}
 			if next != progressed {
 				progressed, progressAt = next, time.Now()
-			} else if since := time.Since(progressAt); since > orDefault(w.Stall, 30*time.Second) {
+			} else if since := time.Since(progressAt); since > w.stallAfter(job, source.StoreURI, source.Size, layout.Count()) {
 				stop("audio ffmpeg has stalled")
 				return &stallFault{err: fmt.Errorf("audio ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String())}
 			}

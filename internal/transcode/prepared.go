@@ -918,11 +918,15 @@ func (w *Worker) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	short := false // a rendition of this pass has no room
+	short := false            // a rendition of this pass has no room
+	busy := map[string]bool{} // locations whose read turn is taken
 	for i, hash := range due {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
 		cand := candidates[at]
 		found := cand.found
+		if busy[found.Location] {
+			continue
+		}
 		cachedLen := lengths[found.ID]
 		length, measured := cachedLen.length, cachedLen.measured
 		var made playback.Spec
@@ -940,7 +944,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		outcome, err := w.queuePrepared(ctx, made, len(due)-i-1, short || hash == w.shortOfRoom)
+		outcome, err := w.queuePrepared(ctx, made, found.Location, len(due)-i-1, short || hash == w.shortOfRoom)
 		if err != nil {
 			return err
 		}
@@ -949,6 +953,9 @@ func (w *Worker) prepare(ctx context.Context) error {
 		}
 		switch outcome {
 		case prepareSkipped:
+			continue
+		case prepareBusy: // it stays due, and one elsewhere need not wait
+			busy[found.Location] = true
 			continue
 		case prepareNoRoom: // it stays due, and a smaller one behind it may fit
 			if !short {
@@ -968,13 +975,14 @@ const (
 	prepareQueued
 	prepareSkipped
 	prepareNoRoom
+	prepareBusy
 )
 
 // queuePrepared queues a prepare job of the rendition at the first segment it lacks, when an idle worker has room for
 // it and the made location's budget has room for the whole rendition at its bitrate ceiling (beside what it holds now),
 // so that preparing never fills the store only to have the budget remove what was prepared. A lack of room that was
-// already said is not said or counted again.
-func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, behind int, said bool) (prepareOutcome, error) {
+// already said is not said or counted again. A copy from a location with a read limit takes its turn at that limit.
+func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location string, behind int, said bool) (prepareOutcome, error) {
 	if w.Budget <= 0 {
 		return prepareWait, nil
 	}
@@ -1057,6 +1065,23 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, behind i
 		if fits, err := roomToPrepare(ctx, tx, queue, reserve, priced); err != nil || !fits {
 			outcome = prepareWait
 			return err
+		}
+		if w.ReadLimits[location] > 0 {
+			// The job holds the turn from here, queued, until it stops.
+			asked, err := collection.ScanAsked(ctx, tx, location)
+			if err != nil {
+				return err
+			}
+			free := false
+			if !asked {
+				if free, err = collection.TakeReadTurn(ctx, tx, location, true); err != nil {
+					return err
+				}
+			}
+			if !free {
+				outcome = prepareBusy
+				return nil
+			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments)
 			VALUES ($1, $2, $3, $4)

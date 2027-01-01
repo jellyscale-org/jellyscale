@@ -4,6 +4,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"sync"
 	"testing"
@@ -12,7 +13,10 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/db"
 	"jellyscale/internal/library/librarytest/storetest"
+	"jellyscale/internal/media"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 )
@@ -309,5 +313,134 @@ func TestAQueuedPassTheSettingNoLongerAllowsIsDropped(t *testing.T) {
 	// A row left queued would hold backfill back everywhere, so they are gone.
 	if left := r.count(t, `SELECT count(*) FROM subtitle_jobs WHERE state = 'queued' AND priority > 0`); left != 0 {
 		t.Fatalf("%d speculative passes are still queued", left)
+	}
+}
+
+// A copy made ahead of time is one of the reads that take turns on a limited
+// location, both ways, and what runs elsewhere does not wait for it.
+func TestCopiesTakeTurnsWithLimitedPasses(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	location := r.location(t)
+	preparer := r.preparer(location)
+	preparer.ReadLimits = map[string]int64{location: 20_000_000}
+	w := newDirectSubtitleWorker(t, r, nil)
+	limit(w, location, 20_000_000)
+	queue := func(key string) {
+		t.Helper()
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: key, Index: 2, Priority: SubtitlePriorityProactive, Location: location}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue("subtitles/a/e/text")
+	if job, ok, err := w.claimProactiveSubtitle(ctx, ""); err != nil || !ok {
+		t.Fatalf("claim = %+v, %v, %v", job, ok, err)
+	}
+	r.pass(t, preparer)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("a copy was queued (%v) while a pass read that storage: together they exceed the limit", jobs)
+	}
+
+	// A film elsewhere is copied meanwhile.
+	other := uuid.NewString()
+	r.addFilm(t, other, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, other, uhdHDR)
+	r.exec(t, `UPDATE media_sources SET location = 'elsewhere' WHERE id = $1::uuid`, other)
+	preparer.Prepare = []string{location, "elsewhere"}
+	r.pass(t, preparer)
+	if jobs := r.prepareJobs(t); len(jobs) != 1 || r.stringOf(t, `SELECT replace(spec->>'Source', '-', '') FROM transcode_jobs WHERE prepare`) != db.CompactID(other) {
+		t.Fatalf("with the turn of one location taken, the copy of a film elsewhere is not queued: %v", jobs)
+	}
+	r.exec(t, `DELETE FROM transcode_jobs WHERE prepare; DELETE FROM prepared_renditions`)
+	preparer.Prepare = []string{location}
+
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done'`)
+	r.pass(t, preparer)
+	if jobs := r.prepareJobs(t); len(jobs) != 1 {
+		t.Fatalf("copies queued once the pass ended: %v, want one", jobs)
+	}
+	queue("subtitles/b/e/text")
+	if job, ok, err := w.claimProactiveSubtitle(ctx, ""); err != nil || ok {
+		t.Fatalf("claimed %s (%v, %v) while a copy was being made from that storage", job.Key, ok, err)
+	}
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: "subtitles/v/e/text", Kind: "track", Item: "i", Source: "v", Index: 2, Priority: SubtitlePriorityViewer, Location: location}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	if viewer, ok, err := w.claimSubtitle(ctx, "viewer", ""); err != nil || !ok {
+		t.Fatalf("viewer's job = %+v, %v, %v, want it claimed beside the copy", viewer, ok, err)
+	}
+}
+
+// A copy made ahead of time reads at the location's limit; a conversion a
+// viewer waits for does not.
+func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
+	for _, kind := range []struct {
+		name    string
+		prepare bool
+		audio   bool
+	}{{"viewer", false, false}, {"copy of the picture", true, false}, {"copy of the sound", true, true}} {
+		t.Run(kind.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			ctx := context.Background()
+			source, found, err := r.sources.Source(ctx, r.spec.Item, "")
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			made := r.spec
+			made.Prepared = kind.prepare
+			if kind.audio {
+				r.readAs(t, r.spec.Source, uhdHDR)
+				copies, err := collection.CopiesIn(ctx, r.pool, []string{source.StoreURI})
+				if err != nil || len(copies) != 1 {
+					t.Fatal(copies, err)
+				}
+				var ok bool
+				made, ok = PreparedAudioSpecForTrack(copies[0].VersionID, copies[0].Copy, source.RunTimeTicks, true, preparedDefaultAudioIndexes(copies[0].Copy)[0])
+				if !ok {
+					t.Fatal("no audio rendition for the rig's film")
+				}
+			}
+			var cache storetest.Cache
+			disk, err := cache.Open(source.StoreURI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			films := &readSizes{Store: disk, first: make(chan int, 1)}
+			r.worker(t, func(w *Worker) {
+				limit(w, source.StoreURI, 1)
+				w.Media = func(uri string) (store.Store, error) {
+					if uri == source.StoreURI {
+						return films, nil
+					}
+					return cache.Open(uri)
+				}
+			})
+			raw, err := json.Marshal(made)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind.prepare {
+				r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ($1, $2, 1, 10)`, made.Hash(), made.Source)
+			}
+			if !kind.prepare {
+				r.watchedBy(t, made, "tv") // Or the job ends before it reads: nobody wants it.
+			}
+			r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, helper, prepare, cost, kind)
+				VALUES ($1, $2, 'owner', 0, 0, $3, $4, $4, 0.05, $5)`, made.Hash(), raw, playback.OutputVersion, kind.prepare, jobKindOf(made))
+
+			select {
+			case size := <-films.first:
+				if kind.prepare && size != 1 {
+					t.Fatalf("the copy asked the disk for %d bytes at once, so the limit of 1 a second does not hold it", size)
+				}
+				if !kind.prepare && size == 1 {
+					t.Fatal("a viewer's conversion was held to the limit")
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the job never read the film")
+			}
+		})
 	}
 }

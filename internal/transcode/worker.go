@@ -1394,6 +1394,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
+	films = w.filmsFor(job, source.StoreURI, films)
 	read := &readWatch{}
 	// However the job ends: ffmpeg may take a refused read for the film's end.
 	defer func() {
@@ -2081,13 +2082,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				if next != progressed {
 					progressed, progressAt = next, time.Now()
-				} else if since := time.Since(progressAt); since > orDefault(w.Stall, 30*time.Second) {
+				} else if since := time.Since(progressAt); since > w.stallAfter(job, source.StoreURI, source.Size, layout.Count()) {
 					// A stall is the film's only on evidence of the film; otherwise
 					// it is the machine's and counts against nothing. The film's is
 					// not retried; the machine's is once, as any fault of the
 					// worker's, and not again at the place it stood still before.
 					now := time.Now()
-					stallLimit := orDefault(w.Stall, 30*time.Second)
+					stallLimit := w.stallAfter(job, source.StoreURI, source.Size, layout.Count())
 					counted, inputWaiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
 					if job.Spec.Level > 0 && !job.Prepare {
 						// Only a re-encode made for a device is counted against a
