@@ -463,80 +463,89 @@ func episodeAllowedCopySQL(copyAlias, epExpr, seasonExpr, seasonNumExpr, showExp
 	)`
 }
 
+// allowedReadings pairs each of the films and episodes in ids with each reading
+// of it the profile may see: allowedReadingIDs for many titles at once. An
+// allowed reading is allowed on all of its copies.
+func allowedReadings(ctx context.Context, q accessQuerier, profileID string, ids []string) (titles, readings []string, err error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT c.item_id::text, c.reading_id::text
+		FROM checked_sources c
+		JOIN items t ON t.id = c.item_id
+		LEFT JOIN items p ON p.id = t.parent_id
+		WHERE c.item_id = ANY($1::uuid[]) AND c.state IN ('present', 'held')
+			AND ((t.kind = 'film' AND `+filmAllowedCopySQL("c", "t.id", "$2")+`)
+				OR (t.kind = 'episode' AND `+episodeAllowedCopySQL("c", "t.id", "p.id", "COALESCE(p.season, 0)", "p.parent_id", "$2")+`))`,
+		ids, profileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var title, reading string
+	_, err = pgx.ForEachRow(rows, []any{&title, &reading}, func() error {
+		titles, readings = append(titles, title), append(readings, reading)
+		return nil
+	})
+	return titles, readings, err
+}
+
 // allowedReadyAndLengths computes Ready and StartLength (matching
 // collection.ReadyTitles and collection.StartLengths) restricted to the
-// versions allowed for a limited profile.
+// versions allowed for a limited profile. It asks the same however many titles
+// there are.
 func allowedReadyAndLengths(ctx context.Context, q accessQuerier, access people.AccessState, ids []string) (map[string]bool, map[string]int64, error) {
 	ready := make(map[string]bool, len(ids))
 	lengths := make(map[string]int64, len(ids))
 	if len(ids) == 0 || !access.AccountApproved || !access.Limited {
 		return ready, lengths, nil
 	}
-	rows, err := q.Query(ctx, `SELECT t.id::text, t.kind,
-			COALESCE(p.id::text, ''), COALESCE(p.season, 0), COALESCE(g.id::text, '')
-		FROM items t
-		LEFT JOIN items p ON p.id = t.parent_id
-		LEFT JOIN items g ON g.id = p.parent_id
-		WHERE t.id = ANY($1::uuid[]) AND t.kind IN ('film', 'episode')`, ids)
+	titles, readings, err := allowedReadings(ctx, q, access.ProfileID, ids)
 	if err != nil {
 		return nil, nil, err
 	}
-	var titles []title
-	var next title
-	_, err = pgx.ForEachRow(rows, []any{&next.id, &next.kind, &next.parentID, &next.parentSeason, &next.grandparentID}, func() error {
-		titles = append(titles, next)
-		next = title{}
+	if len(titles) == 0 {
+		return ready, lengths, nil
+	}
+	rows, err := q.Query(ctx, `WITH copies AS (
+			SELECT item_id, reading_id, added_at, id, state, reading_state, length_ms, tracks
+			FROM checked_sources
+			WHERE item_id = ANY($1::uuid[]) AND state IN ('present', 'held')
+				AND (item_id, reading_id) IN (SELECT * FROM unnest($1::uuid[], $2::uuid[]))
+		), listed AS (
+			SELECT DISTINCT ON (item_id, reading_id) item_id, reading_id, added_at, id
+			FROM copies
+			ORDER BY item_id, reading_id, added_at, id
+		), playable AS (
+			SELECT DISTINCT ON (item_id, reading_id) item_id, reading_id, length_ms,
+				COALESCE(tracks->'picture'->>'transfer' IN ('smpte2084', 'arib-std-b67')
+					OR jsonb_typeof(tracks->'picture'->'dolbyVision') = 'object', false) AS hdr,
+				COALESCE((tracks->'picture'->>'width')::bigint * (tracks->'picture'->>'height')::bigint, 0) AS pixels
+			FROM copies
+			WHERE state = 'present' AND reading_state = 'read'
+			ORDER BY item_id, reading_id, added_at, id
+		), started AS (
+			SELECT DISTINCT ON (l.item_id) l.item_id, p.length_ms
+			FROM listed l JOIN playable p USING (item_id, reading_id)
+			WHERE p.length_ms IS NOT NULL
+			ORDER BY l.item_id, p.hdr DESC, p.pixels DESC, l.added_at, l.id
+		)
+		SELECT item_id::text, bool_or(reading_state = 'read'),
+			(SELECT s.length_ms FROM started s WHERE s.item_id = copies.item_id)
+		FROM copies GROUP BY item_id`, titles, readings)
+	if err != nil {
+		return nil, nil, err
+	}
+	var id string
+	var read bool
+	var length *int64
+	_, err = pgx.ForEachRow(rows, []any{&id, &read, &length}, func() error {
+		if read {
+			ready[id] = true
+		}
+		if length != nil {
+			lengths[id] = *length
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
-	}
-	for _, t := range titles {
-		allowed, err := allowedReadingIDs(ctx, q, access.ProfileID, t)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(allowed) == 0 {
-			continue
-		}
-		allowedList := make([]string, 0, len(allowed))
-		for id := range allowed {
-			allowedList = append(allowedList, id)
-		}
-		var vReady bool
-		var vLength *int64
-		err = q.QueryRow(ctx, `WITH listed AS (
-				SELECT DISTINCT ON (reading_id) reading_id, added_at, id
-				FROM checked_sources
-				WHERE item_id = $1::uuid AND state IN ('present', 'held') AND reading_id = ANY($2::uuid[])
-				ORDER BY reading_id, added_at, id
-			), playable AS (
-				SELECT DISTINCT ON (reading_id) reading_id, length_ms,
-					COALESCE(tracks->'picture'->>'transfer' IN ('smpte2084', 'arib-std-b67')
-						OR jsonb_typeof(tracks->'picture'->'dolbyVision') = 'object', false) AS hdr,
-					COALESCE((tracks->'picture'->>'width')::bigint * (tracks->'picture'->>'height')::bigint, 0) AS pixels
-				FROM checked_sources
-				WHERE item_id = $1::uuid AND state = 'present' AND reading_state = 'read' AND reading_id = ANY($2::uuid[])
-				ORDER BY reading_id, added_at, id
-			)
-			SELECT EXISTS (
-					SELECT 1 FROM checked_sources
-					WHERE item_id = $1::uuid AND state IN ('present', 'held') AND reading_state = 'read'
-						AND reading_id = ANY($2::uuid[])
-				),
-				(SELECT p.length_ms FROM listed l JOIN playable p USING (reading_id)
-					WHERE p.length_ms IS NOT NULL
-					ORDER BY p.hdr DESC, p.pixels DESC, l.added_at, l.id LIMIT 1)`,
-			t.id, allowedList).Scan(&vReady, &vLength)
-		if err != nil {
-			return nil, nil, err
-		}
-		if vReady {
-			ready[t.id] = true
-		}
-		if vLength != nil {
-			lengths[t.id] = *vLength
-		}
 	}
 	return ready, lengths, nil
 }
