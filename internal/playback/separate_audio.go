@@ -87,6 +87,9 @@ type separateAudioPlan struct {
 	primaryVariant  string
 	videoAdmitted   *transcode.AdmittedBasis
 	audioAdmitted   *transcode.AdmittedBasis
+	// stereo is this plan with its surround sound converted to stereo instead,
+	// or nil where nothing was made surround for sound apart.
+	stereo *separateAudioPlan
 }
 
 // planSeparateAudio decides whether a converted HLS playback should be served
@@ -94,6 +97,21 @@ type separateAudioPlan struct {
 // staying combined, it returns nil and a fixed fallback reason for explain and
 // simulate.
 func planSeparateAudio(device Device, version collection.Version, found collection.Copy, converted *conversion, maxBitrate int64) (*separateAudioPlan, string) {
+	// A re-encoded picture plans its converted sound for the combined stream, as
+	// stereo AAC; sent apart with no data cap, it is converted as this device
+	// takes it instead. Where that is surround, the stereo plan is kept too, for
+	// when the larger sound cannot be started.
+	ownSound := converted.reencoded && maxBitrate == 0 && converted.made.AudioCopy == ""
+	plan, reason := planSound(device, version, found, converted, maxBitrate, ownSound)
+	if ownSound && plan != nil && plan.streams[plan.selectedStream].Spec.AudioEncodeChannels > convertedAudioChannels {
+		plan.stereo, _ = planSound(device, version, found, converted, maxBitrate, false)
+	}
+	return plan, reason
+}
+
+// planSound plans the streams. ownSound converts the sound as the device takes
+// it rather than as the combined stream would.
+func planSound(device Device, version collection.Version, found collection.Copy, converted *conversion, maxBitrate int64, ownSound bool) (*separateAudioPlan, string) {
 	if (converted.prepared || converted.made.Prepared) && !converted.preparedVideo {
 		return nil, "prepared-rendition"
 	}
@@ -215,10 +233,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	}
 
 	// Choose compatible codec groups (each codec gets its own GROUP-ID so
-	// incompatible codecs never share a group). A re-encoded picture plans its
-	// converted sound for the combined stream, as stereo AAC; sent apart with no
-	// data cap, it is converted as this device takes it instead.
-	ownSound := converted.reencoded && maxBitrate == 0 && converted.made.AudioCopy == ""
+	// incompatible codecs never share a group).
 	primaryCodec := converted.sound.Codec
 	if ownSound {
 		primaryCodec, _, _ = device.convertedSound(selectedTrack)

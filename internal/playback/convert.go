@@ -674,6 +674,16 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			if err != nil || adm.Reason == "" || c.separate == nil {
 				return adm, err
 			}
+			// Surround sound never costs a viewer the Play stereo would have had:
+			// ask again with the sound in stereo, and let every rule below judge
+			// that. It is put back for the next wait on a joining worker.
+			if surround := c.separate; surround.stereo != nil {
+				c.separate = surround.stereo
+				defer func() { c.separate = surround }()
+				if adm, err = ask(c); err != nil || adm.Reason == "" {
+					return adm, err
+				}
+			}
 			// On an unready on-demand prepared video rendition, let a final
 			// slow-worker refusal fall back to live separate-audio first rather
 			// than downgrading immediately to combined delivery.
