@@ -1011,8 +1011,13 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 			}
 		}
 	}
+	moves := 0
+	for _, stream := range stats.Streams {
+		moves += stream.Moves
+	}
 	parts := []string{
 		fmt.Sprintf("%s: sustained %d streams for %v", capsText(set.Workers, basis), sustained, set.Duration),
+		fmt.Sprintf("stream moves %d", moves),
 		"steps " + strings.Join(steps, ", "),
 		"holds " + strings.Join(holds, ", "),
 		"media " + basis.Media, "quality " + basis.Quality, "engine " + basis.Engine,

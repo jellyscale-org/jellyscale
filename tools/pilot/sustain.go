@@ -74,8 +74,11 @@ type sustainStream struct {
 	PlaybackID string    `json:"playbackId"`
 	How        streamHow `json:"how"`
 	Rebuffers  int       `json:"rebuffers"`
-	Fatal      bool      `json:"fatal"`
-	Ended      bool      `json:"ended"`
+	// Moves counts the streams the server moved this playback to; one that
+	// moved no longer plays the picture its Play answered with.
+	Moves int  `json:"moves"`
+	Fatal bool `json:"fatal"`
+	Ended bool `json:"ended"`
 	// EndedAtMs is where on the version's clock the stream ended, if it did.
 	EndedAtMs int64 `json:"endedAtMs"`
 }
@@ -110,6 +113,7 @@ window.pilotSustain = async function pilotSustain(config) {
     for (const each of streams) {
       if (each.fatal) return "fatal";
       if (each.ended) return "film-too-short";
+      if (each.moves > 0) return "stream-moved";
       if (each.rebuffers > 0 || each.stalledErrors > 0 || each.stalled) return "rebuffer";
     }
     return "";
@@ -138,7 +142,7 @@ window.pilotSustain = async function pilotSustain(config) {
     film.style.cssText = "position:absolute;left:" + ((index % 20) * 96) + "px;top:" + (Math.floor(index / 20) * 56) + "px;";
     document.body.appendChild(film);
     const stream = {
-      film, token, hls: null, playback: null, firstFrameAt: 0, rebuffers: 0, stalledErrors: 0,
+      film, token, hls: null, playback: null, firstFrameAt: 0, rebuffers: 0, stalledErrors: 0, moves: 0,
       fatal: false, ended: false, reportTimer: null, record: null, troubles: 0, stalled: false,
     };
     streams.push(stream);
@@ -179,14 +183,10 @@ window.pilotSustain = async function pilotSustain(config) {
     if (playback.delivery !== "hls") return { ok: false, reason: "not-hls", stream };
     if (stream.record.how.pictureSent !== "re-encoded") return { ok: false, reason: "not-a-reencode", stream };
     if (!window.Hls) return { ok: false, reason: "hls-unavailable", stream };
-    stream.hls = new Hls();
-    stream.hls.on(Hls.Events.ERROR, (event, data) => {
-      if (!data) return;
+    stream.hls = playHls(film, playback.link, (data) => {
       if (data.details === "bufferStalledError" && stream.firstFrameAt) { stream.stalledErrors++; stream.troubles++; }
       if (data.fatal) stream.fatal = true;
-    });
-    stream.hls.loadSource(playback.link);
-    stream.hls.attachMedia(film);
+    }, () => { stream.moves++; });
     film.addEventListener("waiting", () => { if (stream.firstFrameAt) { stream.rebuffers++; stream.troubles++; stream.stalled = true; } });
     film.addEventListener("ended", () => {
       stream.ended = true;
@@ -241,9 +241,10 @@ window.pilotSustain = async function pilotSustain(config) {
   }
 
   // Hold the highest step that stepped clean; a hold any stream fails is
-  // not sustained, so it steps down one stream and holds again.
+  // not sustained, so it steps down one stream and holds again. A moved
+  // stream no longer plays the picture being sized, so it is not held.
   while (!refused && streams.length > 0) {
-    for (const dead of streams.filter((each) => each.fatal || each.ended)) await removeStream(dead);
+    for (const dead of streams.filter((each) => each.fatal || each.ended || each.moves > 0)) await removeStream(dead);
     if (streams.length === 0) break;
     // The step's counts are spent, but a stall it left open is not: it must
     // end, within one step's watch, before the hold starts; one still open
@@ -267,6 +268,7 @@ window.pilotSustain = async function pilotSustain(config) {
   for (const each of opened) {
     each.record.rebuffers = each.troubles;
     each.record.fatal = each.fatal;
+    each.record.moves = each.moves;
     each.record.ended = each.ended;
     each.record.endedAtMs = each.endedAtMs || 0;
   }

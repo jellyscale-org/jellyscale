@@ -138,6 +138,13 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 			run.stats.Holds[0].OK, run.stats.Holds[0].Reason = false, "rebuffer"
 		},
 		"a stream that rebuffered": func(run *saturationRun) { run.stats.Streams[0].Rebuffers = 1 },
+		"a stream that moved":      func(run *saturationRun) { run.stats.Streams[0].Moves = 1 },
+		"a move in the hold": func(run *saturationRun) {
+			run.stats.Holds[0].OK, run.stats.Holds[0].Reason = false, "stream-moved"
+		},
+		"a move while stepping": func(run *saturationRun) {
+			run.stats.Steps[1].OK, run.stats.Steps[1].Reason = false, "stream-moved"
+		},
 		"a held job stopped": func(run *saturationRun) {
 			run.records = append(run.records, rec("worker-1", "transcode interrupted", 60, "job", "1", "worker", "w1"))
 		},
@@ -162,6 +169,14 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 		if got := run.judge(); got.Status != "fail" {
 			t.Errorf("%s reads %s: %s", name, got.Status, got.Detail)
 		}
+	}
+}
+
+func TestSaturationSaysHowManyMovesItSaw(t *testing.T) {
+	run := cleanSaturationRun()
+	run.stats.Streams[0].Moves, run.stats.Streams[1].Moves = 2, 1
+	if got := run.judge(); got.Status != "fail" || !strings.Contains(got.Detail, "stream moves: 3") {
+		t.Errorf("three moves read %s: %s", got.Status, got.Detail)
 	}
 }
 

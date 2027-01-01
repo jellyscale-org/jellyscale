@@ -133,8 +133,7 @@ func planAllowsStreamMove(raw []byte) bool {
 	if json.Unmarshal(raw, &p) != nil {
 		return false
 	}
-	return p.Delivery == "hls" && p.Escalation != nil &&
-		p.Escalation.Device.supportsStreamMove() && p.Escalation.RenditionID == nil
+	return p.Delivery == "hls" && p.Escalation != nil && p.Escalation.RenditionID == nil
 }
 
 // reportOutcome is what one report found and wrote, after its transaction ends.
@@ -305,7 +304,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			fellBehind = false
 		case fellBehind && decision == joinOtherVersion && sample.version == retiredVersion:
 			if planAllowsStreamMove(plan) {
-				// Leave unlocked streamMove playbacks alive so the next segment
+				// Leave unlocked HLS playbacks alive so the next segment
 				// fetch escalates cleanly to a new rendition stream instead of
 				// ending with fell_behind_machine.
 				fellBehind = false

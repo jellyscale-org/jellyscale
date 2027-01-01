@@ -65,6 +65,14 @@ type converted struct {
 }
 
 // playedConverted asks to play and fails the check unless it plays as an HLS stream.
+// pickedCopy asks for the plain copy by name. A picked rendition is never moved to another stream, so a failed job
+// ends its playback.
+func (deploy *rig) pickedCopy(titleID string) map[string]any {
+	deploy.t.Helper()
+	return map[string]any{"titleId": titleID, "versionId": deploy.onlyVersion(titleID).ID,
+		"renditionId": "original", "device": mp4Browser()}
+}
+
 func (deploy *rig) playedConverted(request map[string]any) converted {
 	deploy.t.Helper()
 	var got converted
@@ -147,6 +155,17 @@ func (deploy *rig) segment(playing converted, name string) answer {
 		}
 		time.Sleep(time.Duration(max(1, retryAfter(got))) * time.Second)
 	}
+}
+
+// segmentAfterMoves asks for a segment as a player does: a failed job moves the playback to another stream before it
+// ends, so each stream is asked in turn.
+func (deploy *rig) segmentAfterMoves(playing converted, name string) answer {
+	deploy.t.Helper()
+	got := deploy.segment(playing, "p/"+name)
+	for move := 1; got.status == http.StatusConflict && move < 10; move++ {
+		got = deploy.segment(playing, fmt.Sprintf("p%d/%s", move, name))
+	}
+	return got
 }
 
 func retryAfter(got answer) int {

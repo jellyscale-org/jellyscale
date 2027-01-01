@@ -153,7 +153,7 @@ func TestAWorkersOwnFaultEndsThePlaybackAndNeverRefusesTheFilm(t *testing.T) {
 				t.Fatal(err)
 			}
 			playing := deploy.playedConverted(request)
-			wantRefused(t, "a segment while the worker is at fault", deploy.segment(playing, "p/init.mp4"), http.StatusGone, "playback-ended", "play-again")
+			wantRefused(t, "a segment while the worker is at fault", deploy.segmentAfterMoves(playing, "init.mp4"), http.StatusGone, "playback-ended", "play-again")
 			wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
 			if faults := deploy.workerFaults(); faults == 0 {
 				t.Errorf("no job is recorded as failed for its worker's fault")

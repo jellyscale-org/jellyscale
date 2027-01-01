@@ -56,7 +56,6 @@ func readStoredPlan(t *testing.T, pool *pgxpool.Pool, playbackID string) playbac
 
 func hlsStreamMoveDevice(codecs ...map[string]any) map[string]any {
 	d := hlsHDRDevice(codecs...)
-	d["hls"] = map[string]any{"streamMove": true}
 	d["subtitles"] = map[string]any{"externalText": []string{"webvtt"}}
 	return d
 }
@@ -108,53 +107,79 @@ func streamURL(playing converted, stream, segment string) string {
 	return strings.TrimSuffix(playing.Link, "/main.m3u8") + "/" + stream + "/" + strings.TrimPrefix(segment, "p/")
 }
 
-// A client that does NOT declare device.hls.streamMove: true never receives an
-// in-session stream move; its playback keeps today's exact ending behavior.
-func TestNonDeclaringClientNeverReceivesStreamMove(t *testing.T) {
-	deploy := started(t, map[string][]byte{
-		"Legacy Tide (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
-	}, withOptions(rigOptions{
-		workerCores:  16,
-		maxProcs:     16,
-		segmentHold:  time.Second,
-		queueTimeout: 200 * time.Millisecond,
-		recovery:     2 * time.Minute,
-	}))
-	pool := openRigPool(t, deploy)
-	deploy.sql("UPDATE readings SET keyframes = NULL")
-
-	device := hlsHDRDevice(
-		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
-		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	)
-	titleID := deploy.filmID("Legacy Tide")
-	versionID := deploy.onlyVersion(titleID).ID
-	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
-	names := deploy.segmentNames(playing)
-	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
-		t.Fatalf("first segment: %d %s", got.status, got.body)
+// An explicit audio pick is held by one version only, so a playback that picked
+// one is never moved to another version's sound of the same language: when its
+// version can't go on, it ends. Without a pick it moves.
+func TestAPickedSoundKeepsAMoveOnItsVersion(t *testing.T) {
+	english := func(size string) []byte {
+		return made(t, ".mkv", "-f", "lavfi", "-i", "color=c=navy:size="+size+":rate=24:duration=6",
+			"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48",
+			"-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac", "-metadata:s:a:0", "language=eng")
 	}
+	const played = "Twin Tide (2004)/Twin Tide (2004) - 180p.mkv"
+	for name, picked := range map[string]bool{"picked": true, "not picked": false} {
+		t.Run(name, func(t *testing.T) {
+			deploy := started(t, map[string][]byte{
+				played: english("320x180"),
+				"Twin Tide (2004)/Twin Tide (2004) - 120p.mkv": english("214x120"),
+			})
+			titleID := deploy.filmID("Twin Tide")
+			larger, smaller := deploy.versionOfHeight(titleID, 180), deploy.versionOfHeight(titleID, 120)
+			request := map[string]any{"titleId": titleID, "device": mp4Browser()}
+			if picked {
+				for _, each := range deploy.versions(titleID) {
+					for _, track := range each.Tracks {
+						if each.ID == larger && track.Kind == "audio" {
+							request["audioTrackId"] = track.ID
+						}
+					}
+				}
+				if request["audioTrackId"] == nil {
+					t.Fatal("the larger version has no audio track")
+				}
+			}
+			playing := deploy.playedConverted(request)
+			if playing.VersionID != larger {
+				t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+			}
+			if err := os.Rename(filepath.Join(deploy.films, played), filepath.Join(t.TempDir(), "away.mkv")); err != nil {
+				t.Fatal(err)
+			}
 
-	plan := readStoredPlan(t, pool, playing.ID)
-	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
-
-	deploy.worker.Terminate()
-	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
-	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
-		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
-		playing.ID, spec.OutputVersion+50)
-	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
-
-	wantRefused(t, "non-declaring client ends normally", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
-	wantRefused(t, "report says conversion-stopped", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
-	if rev := deploy.count(`SELECT delivery_revision FROM playbacks WHERE id = $1::uuid`, playing.ID); rev != 0 {
-		t.Fatalf("non-declaring client escalated (delivery_revision=%d), want 0", rev)
+			if picked {
+				// Its own version may still be tried another way before the playback ends.
+				got := deploy.segmentAfterMoves(playing, "init.mp4")
+				wantRefused(t, "the picked version's segment", got, http.StatusGone, "playback-ended", "play-again")
+				wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+				if on := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND version_id = $2::uuid`, playing.ID, larger); on != 1 {
+					t.Error("the playback left the version that holds the pick")
+				}
+				return
+			}
+			got := deploy.segment(playing, "p/init.mp4")
+			wantRefused(t, "the first version's segment", got, http.StatusConflict, "stream-moved", "reload-playlist")
+			if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
+				t.Fatalf("a segment of the other version: %d %s", got.status, got.body)
+			}
+			if delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID); delivery.VersionID != smaller {
+				t.Errorf("moved to version %s, want %s", delivery.VersionID, smaller)
+			}
+		})
 	}
 }
 
+// An app may send a device.hls field this server does not know, such as one
+// from a later release or one the server has since dropped; Play ignores it.
+func TestPlayIgnoresAnUnknownFieldInDeviceHLS(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Extra Tide (2020).mkv": surround(t, ".mkv", "navy", 4)})
+
+	device := mp4Browser()
+	device["hls"] = map[string]any{"streamMove": true, "notAKnownField": map[string]any{"any": []int{1}}}
+	deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Extra Tide"), "device": device})
+}
+
 // Second distinct starvation incident within the 40 s healthy reset window
-// escalates a streamMove-capable playback cleanly to p1 with 409 stream-moved /
+// escalates a playback cleanly to p1 with 409 stream-moved /
 // reload-playlist, returns 409 on retired stream playlist/init/segment, serves
 // segments requested before and after the last reported position on p1, resets
 // incident_count after 40 s healthy playback, and retains failed_configs.
@@ -378,7 +403,7 @@ func TestSecondStreamMoveP1ToP2Returns409OnBothRetiredStreams(t *testing.T) {
 	}
 }
 
-// A playback with device.hls.streamMove: true that loses its last compatible
+// A playback that loses its last compatible
 // worker (ErrOtherVersion) immediately escalates to an existing ready prepared
 // rendition with 409 stream-moved / reload-playlist without splicing encoders.
 func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *testing.T) {
@@ -439,7 +464,7 @@ func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *test
 }
 
 // Explicit renditionId lock never downgrades when its last compatible worker is
-// lost, even when the client declares device.hls.streamMove: true.
+// lost, though an HLS playback may otherwise be moved.
 func TestExplicitRenditionLockNeverDowngradesOnLostWorker(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Locked Tide (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -488,7 +513,7 @@ func TestExplicitRenditionLockNeverDowngradesOnLostWorker(t *testing.T) {
 }
 
 // A slow storage-bound picture copy never escalates into a live re-encode even
-// after repeated starvation incidents on an unlocked streamMove playback.
+// after repeated starvation incidents on an unlocked playback.
 func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 	var failing atomic.Bool
 	deploy := started(t, map[string][]byte{
@@ -502,7 +527,6 @@ func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 	}), withOptions(rigOptions{segmentHold: time.Second, recovery: 5 * time.Second}))
 
 	device := mp4Browser()
-	device["hls"] = map[string]any{"streamMove": true}
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Store"), "device": device})
 	names := deploy.segmentNames(playing)
 	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
@@ -525,7 +549,7 @@ func TestStorageBoundCopyNeverEscalatesIntoLiveReencode(t *testing.T) {
 }
 
 // Explicit version lock prevents crossing to another version even when another
-// version has a ready prepared rendition and the client declares streamMove.
+// version has a ready prepared rendition.
 func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Versioned Tide (2020)/Versioned Tide (2020) - 1080p.mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -571,7 +595,7 @@ func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 
 	plan := readStoredPlan(t, pool, playing.ID)
 	if plan.Escalation == nil || plan.Escalation.VersionID != lockedVersion || plan.Escalation.MaxBitrate != 5_000_000 ||
-		plan.Escalation.AudioTrackID == nil || *plan.Escalation.AudioTrackID != audioID || !plan.Escalation.Device.HLS.StreamMove {
+		plan.Escalation.AudioTrackID == nil || *plan.Escalation.AudioTrackID != audioID {
 		t.Fatalf("escalation locks not persisted on plan: %+v", plan.Escalation)
 	}
 	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, otherVersion, plan)

@@ -125,7 +125,7 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 		case step.OK:
 		case strings.HasPrefix(step.Reason, "play-refused-"):
 			refused = index
-		case step.Reason == "rebuffer" || step.Reason == "fatal":
+		case step.Reason == "rebuffer" || step.Reason == "fatal" || step.Reason == "stream-moved":
 			fails = append(fails, fmt.Sprintf("with %d streams a playing stream was interrupted (%s) before any Play was refused", step.Count, step.Reason))
 		case step.Reason == "film-too-short":
 			short = append(short, fmt.Sprintf("a film ended while step %d was watched", step.Count))
@@ -139,7 +139,7 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 		hold := stats.Holds[0]
 		switch {
 		case hold.OK && hold.EndAt-hold.StartAt >= float64(holdMs):
-		case hold.Reason == "rebuffer" || hold.Reason == "fatal":
+		case hold.Reason == "rebuffer" || hold.Reason == "fatal" || hold.Reason == "stream-moved":
 			fails = append(fails, fmt.Sprintf("a held stream was interrupted (%s) after the refusal", hold.Reason))
 		case hold.Reason == "film-too-short":
 			short = append(short, "a film ended during the hold")
@@ -152,6 +152,13 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 			fails = append(fails, "a stream rebuffered after its first frame or was ended while held")
 			break
 		}
+	}
+	moves := 0
+	for _, stream := range stats.Streams {
+		moves += stream.Moves
+	}
+	if moves > 0 {
+		fails = append(fails, fmt.Sprintf("a stream was moved off the picture it started on (stream moves: %d)", moves))
 	}
 	for _, stream := range stats.Streams {
 		switch {
@@ -220,7 +227,7 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 		return check{ID: saturationID, Status: "not-run", Detail: "inconclusive: " + strings.Join(short, "; ")}
 	}
 	return check{ID: saturationID, Status: "pass", Detail: fmt.Sprintf(
-		"%d streams were admitted (%d on a lighter version), each job within its own worker's budget at its start (most held %d of %d MiB); the next Play was refused machines-busy with retry and Retry-After, logged as a full budget with its fix; the held streams ran %ds with no rebuffer, end or stopped job; no job started that no Play asked for.",
+		"%d streams were admitted (%d on a lighter version), each job within its own worker's budget at its start (most held %d of %d MiB); the next Play was refused machines-busy with retry and Retry-After, logged as a full budget with its fix; the held streams ran %ds with no rebuffer, stream move, end or stopped job; no job started that no Play asked for.",
 		len(stats.Streams), fallbacks, held.peak/spec.MiB, held.peakBudget/spec.MiB, holdMs/1000)}
 }
 
