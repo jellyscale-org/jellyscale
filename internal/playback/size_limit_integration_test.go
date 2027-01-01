@@ -32,13 +32,13 @@ func holdCores(t *testing.T, pool *pgxpool.Pool, free float64) {
 func TestABusyWorkerConvertsAtASmallerSizeUnderASizeLimit(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	seedWorker(t, pool)
-	title, _ := seedFilm(t, pool, seededPicture, englishStereo)
-	if _, err := pool.Exec(context.Background(), `UPDATE readings SET container = 'mkv', keyframe_state = 'none', keyframes = '{}'`); err != nil {
-		t.Fatal(err)
-	}
-	versions := versionsOf(t, pool, title, 1)
-	// Room for a small picture, none for the film's own 1080p.
-	holdCores(t, pool, 0.5)
+	// A conversion is priced by its film and hardly by its output: tone mapping
+	// 4K costs less only at 720p and under.
+	picture := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160,
+		BitDepth: 10, FrameRate: 24, Transfer: "smpte2084", LengthMs: seededLengthMs}
+	title, versions := seedFilm(t, pool, picture, englishStereo)
+	// Room for 720p, none for 1080p.
+	holdCores(t, pool, 3)
 	service := explainService(pool)
 	who := seedViewer(t, pool)
 	request := Request{TitleID: title, Versions: versions, Device: mp4Browser()}
@@ -51,8 +51,8 @@ func TestABusyWorkerConvertsAtASmallerSizeUnderASizeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Play with a size limit on a busy worker: %v", err)
 	}
-	if started.Picture.Width >= 1920 || started.Picture.Width == 0 {
-		t.Fatalf("picture sent = %dx%d, want a size under the film's own", started.Picture.Width, started.Picture.Height)
+	if started.Picture.Width != 1280 || started.Picture.Height != 720 {
+		t.Fatalf("picture sent = %dx%d, want 1280x720", started.Picture.Width, started.Picture.Height)
 	}
 }
 
@@ -190,7 +190,7 @@ func TestPictureLimitIsGivenWhereTheLimitChangedWhatIsSent(t *testing.T) {
 }
 
 func TestARefusedPlayNamesTheLimitsWithoutWhichItPlays(t *testing.T) {
-	const slow, fast, capped = 20_000_000, 500_000, 1_000_000
+	const slow, fast, capped = 20_000_000, 500_000, 2_000_000
 	size, cap, both := []string{"maxPicture"}, []string{"maxBitrate"}, []string{"maxPicture", "maxBitrate"}
 	for name, each := range map[string]struct {
 		sizes   []spec.Box
@@ -249,14 +249,15 @@ func TestAChosenRenditionIsNeverShrunkToFit(t *testing.T) {
 	title, versions, _ := seedSizes(t, pool, fhd)
 	original := originalRenditionID
 	request := Request{TitleID: title, Versions: versions, Device: h2644KClient(), RenditionID: &original, MaxPicture: hd}
+	who := seedViewer(t, pool)
 
-	_, err := explainService(pool).Start(context.Background(), seedViewer(t, pool), request)
+	_, err := explainService(pool).Start(context.Background(), who, request)
 	var limit LimitRefusal
 	if !errors.Is(err, PictureLimitNotMet) || errors.As(err, &limit) {
 		t.Fatalf("Play of the film's own picture over the limit: %v, want a bare %s", err, PictureLimitNotMet)
 	}
 	request.MaxPicture = fhd
-	started, err := explainService(pool).Start(context.Background(), seedViewer(t, pool), request)
+	started, err := explainService(pool).Start(context.Background(), who, request)
 	if err != nil || started.Picture.Width != 1920 {
 		t.Fatalf("Play of the film's own picture inside the limit: %dx%d, %v", started.Picture.Width, started.Picture.Height, err)
 	}

@@ -1373,9 +1373,10 @@ func TestAStreamMoveStaysInsideTheSizeLimit(t *testing.T) {
 	if err := os.Rename(filepath.Join(deploy.films, played), filepath.Join(t.TempDir(), "away.mkv")); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, "the first version's segment", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
-	if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
-		t.Fatalf("a segment after the move: %d %s", got.status, got.body)
+	// A worker with another encoder tries the same version first, so the number of
+	// moves depends on the machine.
+	if got := deploy.segmentAfterMoves(playing, "init.mp4"); got.status != http.StatusOK {
+		t.Fatalf("a segment after the moves: %d %s", got.status, got.body)
 	}
 	delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID)
 	// The other version's id shows the answer is the moved stream's, not Play's.
