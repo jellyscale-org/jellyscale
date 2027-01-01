@@ -60,6 +60,21 @@ func TestDeviceStatementRequiresDeliveryVideoAudioAndFileFields(t *testing.T) {
 	}
 }
 
+// A size limit is a box: both sides, whole numbers of at least one.
+func TestAPlaysSizeLimitNeedsBothSides(t *testing.T) {
+	captureLog(t, io.Discard)
+	server := readyServer(t)
+
+	for _, limit := range []string{`{}`, `{"width":1280}`, `{"height":720}`, `{"width":0,"height":720}`, `{"width":1280,"height":-1}`, `{"width":1280.5,"height":720}`, `"720p"`} {
+		body := `{"titleId":"` + testTitleID + `","device":{"delivery":["hls"],"video":[],"audio":[]},"maxPicture":` + limit + `}`
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/playbacks", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		server.startPlayback(recorder, request, map[string]string{})
+		assertRefusal(t, recorder, http.StatusBadRequest, "invalid-request", "update-app")
+	}
+}
+
 func TestReportPlaybackRequiresPaused(t *testing.T) {
 	captureLog(t, io.Discard)
 	server := readyServer(t)

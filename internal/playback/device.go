@@ -7,6 +7,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
 )
 
 // Device is what a player says it plays. A value it doesn't know is ignored,
@@ -28,6 +29,9 @@ type Device struct {
 	// sound, out of step. The server sets it from what it knows of the player; no
 	// app states it.
 	MisplacesMP4EmptyEdits bool `json:"-"`
+	// within is the largest picture this Play may deliver, zero for none. The
+	// server sets it from the request (limited), never the app.
+	within spec.Box
 }
 
 // HLSCapability is what a player takes over HLS where it takes less than from a
@@ -293,6 +297,9 @@ func (video VideoCapability) supportsDVTransform(from, to, container, layer stri
 // It returns the shown range, the client transform label ("" for native), and
 // whether Direct Play is permitted.
 func (device Device) directPlayVideo(versionID, container string, picture media.Picture) (shown, transform string, ok bool) {
+	if !device.holds(picture.Width, picture.Height) {
+		return "", "", false
+	}
 	for _, video := range device.Video {
 		shown, shows := video.shows(picture)
 		// A profile 7 file carries Dolby Vision markers, and a client that

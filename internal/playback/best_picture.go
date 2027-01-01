@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/spec"
 )
 
 // materialGainPixels is the minimum pixel-area multiple (2x linear = 4x area)
@@ -40,6 +41,9 @@ type delivered struct {
 	audio           audioQuality // Audio quality the viewer's device actually reproduces.
 	audioHintMet    bool         // True when preferredAudioLanguage matched on this candidate.
 	subtitleHintMet bool         // True when preferredSubtitleLanguage matched on this candidate.
+	width, height   int          // Of the picture the player receives.
+	bounded         bool         // A size limit is set.
+	ready           bool         // A prepared copy, which needs no live work.
 }
 
 func deliveredBy(device Device, each candidate) delivered {
@@ -67,6 +71,10 @@ func deliveredBy(device Device, each candidate) delivered {
 		audio:           audioDelivered(each),
 		audioHintMet:    each.hintAudio,
 		subtitleHintMet: each.hintSubtitle,
+		width:           sent.Width,
+		height:          sent.Height,
+		bounded:         device.bounded(),
+		ready:           each.conversion != nil && each.conversion.prepared,
 	}
 }
 
@@ -182,6 +190,9 @@ var sameKindCriteria = []struct {
 // untouched picture at 4x or more pixel area. If the upgrade would materially
 // degrade audio the device actually reproduces, the untouched copy is kept.
 func reencodeBeatsKept(reenc, kept delivered) (bool, string) {
+	if kept.bounded {
+		return false, "picture-limit"
+	}
 	if reenc.upscaled {
 		return false, "marginal-fidelity"
 	}
@@ -283,6 +294,35 @@ func firstTrue(left, right bool) int {
 	return 1
 }
 
+// compareBounded orders conversions under a size limit: a ready copy before
+// live work, HDR copies first, then the larger picture, then HDR at one size.
+func (left delivered) compareBounded(right delivered) int {
+	hdr, size := firstTrue(left.hdr, right.hdr), cmp.Compare(right.pixels, left.pixels)
+	if order := firstTrue(left.ready, right.ready); order != 0 {
+		return order
+	}
+	if left.ready {
+		return cmp.Or(hdr, size)
+	}
+	return cmp.Or(size, hdr)
+}
+
+// replacesBelowHD says the conversion at index goes ahead of the kept pictures:
+// under a limit of HD or more, every one of them is below HD and this one is
+// larger, without losing the saved sound language the best of them has.
+func replacesBelowHD(within spec.Box, deliveries []delivered, kept []int, index int) bool {
+	if within.Width < 1280 || within.Height < 720 {
+		return false
+	}
+	for _, each := range kept {
+		if deliveries[each].width >= 1280 || deliveries[each].height >= 720 {
+			return false
+		}
+	}
+	best, larger := deliveries[kept[0]], deliveries[index]
+	return larger.pixels > best.pixels && (larger.audioHintMet || !best.audioHintMet)
+}
+
 // bestPictureFirst lists the candidates that can play, best delivered fidelity
 // first. Sorting untouched and re-encoded candidates separately and weighing
 // every re-encode against the best untouched copy avoids both non-transitive
@@ -306,7 +346,12 @@ func bestPictureFirst(device Device, candidates []candidate) []int {
 	}
 	bySameKind := func(left, right int) int { return deliveries[left].compare(deliveries[right]) }
 	slices.SortStableFunc(kept, bySameKind)
-	slices.SortStableFunc(reencoded, bySameKind)
+	if device.bounded() {
+		// Every kept picture goes first: reencodeBeatsKept says none is beaten.
+		slices.SortStableFunc(reencoded, func(left, right int) int { return deliveries[left].compareBounded(deliveries[right]) })
+	} else {
+		slices.SortStableFunc(reencoded, bySameKind)
+	}
 	if len(kept) == 0 {
 		return reencoded
 	}
@@ -316,7 +361,8 @@ func bestPictureFirst(device Device, candidates []candidate) []int {
 	var beating, others []int
 	bestKept := deliveries[kept[0]]
 	for _, index := range reencoded {
-		if beats, _ := reencodeBeatsKept(deliveries[index], bestKept); beats {
+		beats, _ := reencodeBeatsKept(deliveries[index], bestKept)
+		if beats || replacesBelowHD(device.within, deliveries, kept, index) {
 			beating = append(beating, index)
 		} else {
 			others = append(others, index)

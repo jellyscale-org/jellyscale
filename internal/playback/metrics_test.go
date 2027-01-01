@@ -107,7 +107,7 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 	}
 	for _, reason := range []Refusal{NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound,
 		TrackNotFound, TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain,
-		AccountStreamLimit} {
+		AccountStreamLimit, PictureLimitNotMet} {
 		if got := playRefusalReason(reason); got != string(reason) {
 			t.Errorf("play refusal reason %q labelled %q", reason, got)
 		}

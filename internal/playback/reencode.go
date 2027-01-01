@@ -199,10 +199,15 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 			if !ok {
 				continue
 			}
-			if topW > spec.MaxWidth || topH > spec.MaxHeight {
-				for _, step := range hdrStepBoxes {
-					add(tighter(capW, step.Width), tighter(capH, step.Height))
-				}
+			steps := hdrStepBoxes
+			switch {
+			case device.bounded():
+				steps = spec.BoxesFor(codec)
+			case topW <= spec.MaxWidth && topH <= spec.MaxHeight:
+				steps = nil
+			}
+			for _, step := range steps {
+				add(tighter(capW, step.Width), tighter(capH, step.Height))
 			}
 		}
 		slices.SortStableFunc(options, func(left, right reencodeOption) int {
@@ -224,24 +229,38 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 					width:     width,
 					height:    height,
 				})
-				if _, _, isHDR := hdrReencodeTarget(picture); isHDR && picture.Height > 1088 && (width > 1280 || height > 720) {
-					for _, step := range sdrStepBoxes {
-						limW, limH := tighter(capW, step.Width), tighter(capH, step.Height)
-						sw, sh, _, ok := device.reencodeFrameFor(picture, limW, limH, "h264", "sdr")
-						if ok && (sw != width || sh != height) &&
-							(maxBitrate == 0 || spec.CapHolds(maxBitrate, int64(sw)*int64(sh)*spec.BitsPerPixel("h264")+convertedAudioBitrate)) {
-							options = append(options, reencodeOption{
-								target:    sdrTarget,
-								boxWidth:  limW,
-								boxHeight: limH,
-								width:     sw,
-								height:    sh,
-							})
-						}
+				steps := sdrStepBoxes
+				_, _, isHDR := hdrReencodeTarget(picture)
+				switch {
+				case device.bounded():
+					steps = spec.BoxesFor("h264")
+				case !isHDR || picture.Height <= 1088 || width <= 1280 && height <= 720:
+					steps = nil
+				}
+				seen := map[[2]int]bool{{width, height}: true}
+				for _, step := range steps {
+					limW, limH := tighter(capW, step.Width), tighter(capH, step.Height)
+					sw, sh, _, ok := device.reencodeFrameFor(picture, limW, limH, "h264", "sdr")
+					if ok && !seen[[2]int{sw, sh}] &&
+						(maxBitrate == 0 || spec.CapHolds(maxBitrate, int64(sw)*int64(sh)*spec.BitsPerPixel("h264")+convertedAudioBitrate)) {
+						options = append(options, reencodeOption{
+							target:    sdrTarget,
+							boxWidth:  limW,
+							boxHeight: limH,
+							width:     sw,
+							height:    sh,
+						})
+						seen[[2]int{sw, sh}] = true
 					}
 				}
 			}
 		}
+	}
+	if device.bounded() {
+		// Largest first; HDR, listed before SDR, stays ahead at one size.
+		slices.SortStableFunc(options, func(left, right reencodeOption) int {
+			return cmp.Compare(right.width*right.height, left.width*left.height)
+		})
 	}
 	return options
 }
@@ -272,11 +291,14 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 	// yet, check equal-pixel-area HDR codec peers (e.g. ready 4K HEVC when AV1
 	// ties at 4K) and reuse an already-ready compatible prepared rendition
 	// rather than launching a fresh encode to duplicate the same resolution.
-	if options[0].target.hdr() && !converted.prepared {
+	// Under a size limit the top option is often smaller than a ready copy that
+	// fits too, so every option a copy is prepared at is looked for.
+	if !converted.prepared && (options[0].target.hdr() || device.bounded()) {
 		topArea := options[0].width * options[0].height
 		for i := 1; i < len(options); i++ {
-			if !options[i].target.hdr() || options[i].width*options[i].height != topArea {
-				break
+			peer := options[0].target.hdr() && options[i].target.hdr() && options[i].width*options[i].height == topArea
+			if !peer && !(device.bounded() && atPreparedSize(*found.Reading.Picture, options[i])) {
+				continue
 			}
 			alt, err := service.reencodesWithFailures(ctx, device, version, found, picks,
 				options[i].boxWidth, options[i].boxHeight, maxBitrate, false, options[i].target, failures, "")
@@ -480,6 +502,9 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	}
 	if capped {
 		converted.why = append(converted.why, "data-cap")
+	}
+	if device.shrinks(*picture, maxBitrate, target, width, height) {
+		converted.why = append(converted.why, pictureLimit)
 	}
 	if chosen {
 		converted.why = append(converted.why, "rendition-chosen")
@@ -954,8 +979,10 @@ func (device Device) reencodeFrameFor(picture media.Picture, capWidth, capHeight
 			continue
 		}
 		limW, limH := tighter(video.MaxWidth, capWidth), tighter(video.MaxHeight, capHeight)
+		limW, limH = tighter(limW, device.within.Width), tighter(limH, device.within.Height)
 		fitWidth, fitHeight, foundLevel, fits := fitReencodeLevel(picture, codec, frameRate, limW, limH, video.MaxLevel)
-		if !fits {
+		// A fit is never under 2×2, which a smaller box can't hold.
+		if !fits || !device.holds(fitWidth, fitHeight) {
 			continue
 		}
 		if !ok || fitWidth*fitHeight > width*height {

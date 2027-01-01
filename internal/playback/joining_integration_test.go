@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -65,41 +66,56 @@ func TestAPlayAnswersRetryAfterWhileCapacityIsJoining(t *testing.T) {
 
 // A Play has one bounded wait for joining capacity for the whole decision: a
 // dead worker row that makes Reserve look again, and several versions of the
-// title, never start another. The clock is injected, so the polls left prove
-// the bound without measuring the host's speed.
+// title, or the sizes a size limit tries, never start another. The clock is
+// injected, so the polls left prove the bound without measuring the host's
+// speed.
 func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.T) {
-	const polls = 8 // 2 s at 250 ms a poll
-	clock := joinClock(2 * polls)
-	deploy := started(t, map[string][]byte{
-		"Bound Tide (2004)/Bound Tide (2004) - 360p.mkv": clip(t, ".mkv", "maroon", 360),
-		"Bound Tide (2004)/Bound Tide (2004) - 180p.mkv": clip(t, ".mkv", "teal", 180),
-	}, withOptions(rigOptions{joinWait: 2 * time.Second, joinTicks: clock}))
-	request := map[string]any{"titleId": deploy.filmID("Bound Tide"), "device": mp4Browser()}
-	deploy.worker.Terminate()
-	deploy.waitForNoWorker()
+	for name, asked := range map[string]struct {
+		height int            // of the larger version
+		limit  map[string]any // maxPicture, when sent
+	}{
+		"as asked": {height: 360},
+		// A 1080p film in this box has several sizes to try.
+		"under a size limit": {height: 1080, limit: map[string]any{"width": 1280, "height": 720}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const polls = 8 // 2 s at 250 ms a poll
+			clock := joinClock(2 * polls)
+			deploy := started(t, map[string][]byte{
+				"Bound Tide (2004)/Bound Tide (2004) - " + strconv.Itoa(asked.height) + "p.mkv": clip(t, ".mkv", "maroon", asked.height),
+				"Bound Tide (2004)/Bound Tide (2004) - 180p.mkv":                                clip(t, ".mkv", "teal", 180),
+			}, withOptions(rigOptions{joinWait: 2 * time.Second, joinTicks: clock}))
+			request := map[string]any{"titleId": deploy.filmID("Bound Tide"), "device": mp4Browser()}
+			if asked.limit != nil {
+				request["maxPicture"] = asked.limit
+			}
+			deploy.worker.Terminate()
+			deploy.waitForNoWorker()
 
-	// A worker whose lock is gone makes Reserve's first look wait out its grace;
-	// no later look may start that grace again. Only the pre-publish worker below
-	// is a genuine join, so the wait answers machines-busy with Retry-After.
-	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, cores, locked, output_version)
+			// A worker whose lock is gone makes Reserve's first look wait out its grace;
+			// no later look may start that grace again. Only the pre-publish worker below
+			// is a genuine join, so the wait answers machines-busy with Retry-After.
+			deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, cores, locked, output_version)
 		VALUES (1099511627776, 1099511627776, 'dead', 'worker', '', 2, 2, true, $1)`, spec.OutputVersion)
-	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+			deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
 
-	got := deploy.play(deploy.credential, request)
-	wantRefused(t, "a dead worker row and a genuine join, two versions asked", got,
-		http.StatusServiceUnavailable, "machines-busy", "retry")
-	if got.header.Get("Retry-After") == "" {
-		t.Error("a Play refused while capacity joins has no Retry-After")
-	}
-	if playbacks := deploy.count(`SELECT count(*) FROM playbacks`); playbacks != 0 {
-		t.Errorf("%d playbacks were started by a refused Play, want none", playbacks)
-	}
-	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs`); jobs != 0 {
-		t.Errorf("%d jobs were started for a refused Play, want none", jobs)
-	}
-	if left := len(clock); left != polls {
-		t.Errorf("%d polls left of %d, want %d: one wait for the whole Play decision", left, 2*polls, polls)
+			got := deploy.play(deploy.credential, request)
+			wantRefused(t, "a dead worker row and a genuine join, two versions asked", got,
+				http.StatusServiceUnavailable, "machines-busy", "retry")
+			if got.header.Get("Retry-After") == "" {
+				t.Error("a Play refused while capacity joins has no Retry-After")
+			}
+			if playbacks := deploy.count(`SELECT count(*) FROM playbacks`); playbacks != 0 {
+				t.Errorf("%d playbacks were started by a refused Play, want none", playbacks)
+			}
+			if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs`); jobs != 0 {
+				t.Errorf("%d jobs were started for a refused Play, want none", jobs)
+			}
+			if left := len(clock); left != polls {
+				t.Errorf("%d polls left of %d, want %d: one wait for the whole Play decision", left, 2*polls, polls)
+			}
+		})
 	}
 }
 

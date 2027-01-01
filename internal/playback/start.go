@@ -58,6 +58,8 @@ type Request struct {
 	// what was measured of it holds the cap (keeps); else a capped Play is
 	// re-encoded to a rate ceiling the cap holds, or refused.
 	MaxBitrate int64
+	// MaxPicture is the largest picture this Play may deliver, zero for none.
+	MaxPicture spec.Box
 	// dry weighs the Play and writes nothing (Simulate).
 	dry bool
 }
@@ -240,6 +242,8 @@ type EscalationContext struct {
 	SubtitleMode              string  `json:"subtitleMode,omitempty"`
 	ShowSigns                 bool    `json:"showSigns,omitempty"`
 	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
+	// MaxPicture is kept apart because the device holds it unexported.
+	MaxPicture spec.Box `json:"maxPicture,omitzero"`
 }
 
 func (plan Plan) activeStream() string {
@@ -273,6 +277,7 @@ func escalationContextOf(request Request) *EscalationContext {
 		SubtitleMode:              request.SubtitleMode,
 		ShowSigns:                 request.ShowSigns,
 		MaxBitrate:                request.MaxBitrate,
+		MaxPicture:                request.MaxPicture,
 	}
 	if request.RenditionID != nil {
 		v := *request.RenditionID
@@ -390,7 +395,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, PictureLimitNotMet, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind but its line in the operator's log
@@ -399,6 +404,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	ctx = explaining(ctx)
+	request = request.limited()
 	var all []candidate
 	defer func() { service.logRefused(ctx, request, all, err) }()
 	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
@@ -413,7 +419,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	defer join.stop()
 	chosen, started, delivery, err := service.chooseAndStart(ctx, &who, request, &all, join)
 	if err != nil {
-		return Started{}, err
+		return Started{}, service.restated(ctx, who, request, copies, checking, err)
 	}
 	countCappedPlay(request, chosen)
 	service.logConversion(ctx, started.ID, request.TitleID, chosen, started.StartMs, delivery)
@@ -487,8 +493,17 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		}
 		each := assess(request, version, copies)
 		if request.RenditionID != nil {
-			if err := service.withRendition(ctx, who, request, &each); err != nil {
+			// The rendition asked for is found as if there were no size limit: it
+			// is then refused where it doesn't fit, never shrunk.
+			asked := request
+			asked.Device.within = spec.Box{}
+			if err := service.withRendition(ctx, who, asked, &each); err != nil {
 				return nil, err
+			}
+			if each.refusal == "" {
+				if sent := pictureSent(request.Device, each); !request.Device.holds(sent.Width, sent.Height) {
+					each.refusal = PictureLimitNotMet
+				}
 			}
 			all = append(all, each)
 			continue
@@ -1300,7 +1315,8 @@ func (service *Service) chooseAndStart(ctx context.Context, who *Who, request Re
 		if ctx.Err() != nil && asked.refusal == MachinesBusy {
 			return candidate{}, Started{}, "", MachinesBusy
 		}
-		if request.hasPicks() {
+		// A size limit accepts a smaller picture, never another version.
+		if request.hasPicks() || request.Device.bounded() {
 			if asked.refusal == MachinesTooSlow {
 				service.demandRefusedPrepared(ctx, request, []candidate{*asked})
 			}
@@ -1332,7 +1348,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who *Who, request Re
 		if ctx.Err() != nil && each.refusal == MachinesBusy {
 			return candidate{}, Started{}, "", MachinesBusy
 		}
-		if each.canStepDown() && len(each.fallbacks) > 0 {
+		if each.canStepDown(request.Device.bounded()) && len(each.fallbacks) > 0 {
 			if _, err := service.advanceFallback(ctx, *who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
@@ -1398,7 +1414,7 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 			return Started{}, "", false, nil
 		}
 		var advanced bool
-		if asked.canStepDown() {
+		if asked.canStepDown(request.Device.bounded()) {
 			advanced, err = service.advanceFallback(ctx, *who, request, asked)
 		} else if asked.canStepDownBusy() {
 			advanced, err = service.advanceBusySDR(ctx, *who, request, asked)
@@ -1469,11 +1485,13 @@ func (service *Service) advancePreparedReady(ctx context.Context, who Who, reque
 	return false, nil
 }
 
-// canStepDown reports whether a candidate's admission refusal means no current
-// worker (or pair) can hold this option even empty, with no capacity joining,
-// so automatic Play should step down to a smaller or lighter fallback option.
-func (each candidate) canStepDown() bool {
+// canStepDown reports whether automatic Play should step down to a smaller or
+// lighter fallback option: no current worker (or pair) can hold this one even
+// empty, with no capacity joining, or, under a size limit, machines are busy.
+func (each candidate) canStepDown(bounded bool) bool {
 	return each.refusal == MachinesTooSlow ||
+		// Under a size limit a smaller size is what the viewer asked to accept.
+		bounded && each.refusal == MachinesBusy ||
 		(each.refusal == CannotConvertNow && (each.cause.code == "no_worker_has_memory" || each.cause.code == "no_worker_has_scratch"))
 }
 
@@ -1529,16 +1547,15 @@ func (service *Service) advanceBusySDR(ctx context.Context, who Who, request Req
 	return false, nil
 }
 
-// advanceFallback builds the next automatic re-encode option for each after
-// admission refused because no current worker (or pair) can hold it even empty
-// with no capacity joining, clearing each.refusal so ranking can re-weigh it.
+// advanceFallback builds the next automatic re-encode option for each after a
+// refusal canStepDown allows, clearing each.refusal so ranking can re-weigh it.
 func (service *Service) advanceFallback(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
-	if each.refusal == MachinesTooSlow && each.conversion != nil {
-		if each.conversion.made.HDRReencode() {
-			each.hdrFallback = MachinesTooSlow
-		} else if each.conversion.demandPrepared && each.conversion.preparedHash != "" {
-			each.demandPreparedHash = each.conversion.preparedHash
+	if each.conversion != nil && each.conversion.made.HDRReencode() {
+		if each.refusal == MachinesTooSlow || each.refusal == MachinesBusy {
+			each.hdrFallback = each.refusal
 		}
+	} else if each.refusal == MachinesTooSlow && each.conversion != nil && each.conversion.demandPrepared && each.conversion.preparedHash != "" {
+		each.demandPreparedHash = each.conversion.preparedHash
 	}
 	noteRefused(ctx, *each)
 	noteCapacityRefused(ctx, request.Device, *each)
@@ -1770,6 +1787,9 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		// The sound is settled now: the subtitle wishes are decided against it.
 		chosen.settleSubtitle(request, final != nil)
 		started = answer(request, chosen, asked, start)
+		if request.VersionID == "" {
+			started.Why = withPictureLimit(request.Device, chosen, *all, started.Why)
+		}
 		if request.dry {
 			each.conversion = final
 			return nil
@@ -1834,7 +1854,11 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 	}
 	if each.conversion == nil {
 		if request.dry {
-			return answer(request, *each, asked, start), "", true, nil
+			started = answer(request, *each, asked, start)
+			if request.VersionID == "" {
+				started.Why = withPictureLimit(request.Device, *each, *all, started.Why)
+			}
+			return started, "", true, nil
 		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return insertPlayback(tx, nil) })
 		if err == nil {
@@ -2012,6 +2036,9 @@ func pictureSent(device Device, chosen candidate) PictureSent {
 
 // shownOverHLS is the range the player shows the picture in over HLS.
 func shownOverHLS(device Device, picture media.Picture) string {
+	if !device.holds(picture.Width, picture.Height) {
+		return ""
+	}
 	video := device.Video
 	if device.HLS != nil && device.HLS.Video != nil {
 		video = device.HLS.Video

@@ -12,6 +12,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
 	"jellyscale/internal/playback"
+	"jellyscale/internal/spec"
 )
 
 // playRequestLimit leaves room for a long cannotPlay list.
@@ -164,18 +165,22 @@ func isJSONBool(raw json.RawMessage) bool {
 
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		TitleID                   string          `json:"titleId"`
-		VersionID                 string          `json:"versionId"`
-		AudioTrackID              *string         `json:"audioTrackId"`
-		SubtitleTrackID           *string         `json:"subtitleTrackId"`
-		RenditionID               *string         `json:"renditionId"`
-		PreferredAudioLanguage    *string         `json:"preferredAudioLanguage"`
-		PreferredSubtitleLanguage *string         `json:"preferredSubtitleLanguage"`
-		SubtitleMode              string          `json:"subtitleMode"`
-		ShowSigns                 bool            `json:"showSigns"`
-		StartMs                   *int64          `json:"startMs"`
-		MaxBitrate                *int64          `json:"maxBitrate"`
-		Device                    json.RawMessage `json:"device"`
+		TitleID                   string  `json:"titleId"`
+		VersionID                 string  `json:"versionId"`
+		AudioTrackID              *string `json:"audioTrackId"`
+		SubtitleTrackID           *string `json:"subtitleTrackId"`
+		RenditionID               *string `json:"renditionId"`
+		PreferredAudioLanguage    *string `json:"preferredAudioLanguage"`
+		PreferredSubtitleLanguage *string `json:"preferredSubtitleLanguage"`
+		SubtitleMode              string  `json:"subtitleMode"`
+		ShowSigns                 bool    `json:"showSigns"`
+		StartMs                   *int64  `json:"startMs"`
+		MaxBitrate                *int64  `json:"maxBitrate"`
+		MaxPicture                *struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"maxPicture"`
+		Device json.RawMessage `json:"device"`
 	}
 	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
 		return
@@ -188,6 +193,14 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	var maxBitrate int64
 	if body.MaxBitrate != nil {
 		maxBitrate = *body.MaxBitrate
+	}
+	var maxPicture spec.Box
+	if size := body.MaxPicture; size != nil {
+		if size.Width < 1 || size.Height < 1 {
+			server.refuse(writer, "invalid-request", "")
+			return
+		}
+		maxPicture = spec.Box{Width: size.Width, Height: size.Height}
 	}
 	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), body.TitleID)
 	if err != nil {
@@ -207,7 +220,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
 			SubtitleMode: body.SubtitleMode, ShowSigns: body.ShowSigns,
-			Device: *device, MaxBitrate: maxBitrate})
+			Device: *device, MaxBitrate: maxBitrate, MaxPicture: maxPicture})
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
 		return
@@ -367,7 +380,9 @@ func (server *Server) refusePlayback(writer http.ResponseWriter, operation strin
 		if refused == playback.MachinesBusy {
 			writer.Header().Set("Retry-After", strconv.Itoa(int(machinesBusyRetry.Seconds())))
 		}
-		server.refuse(writer, string(refused), "")
+		var limits playback.LimitRefusal
+		errors.As(err, &limits)
+		server.writeReason(writer, string(refused), "", true, limits.PlaysWithout...)
 		return
 	}
 	server.refuseError(writer, operation, err)

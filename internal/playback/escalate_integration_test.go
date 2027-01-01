@@ -1349,3 +1349,41 @@ func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
 		}
 	})
 }
+
+// A size limit still holds when the playback moves: the other version's picture
+// would be copied as it is, and is converted into the box instead.
+func TestAStreamMoveStaysInsideTheSizeLimit(t *testing.T) {
+	english := func(size string) []byte {
+		return made(t, ".mkv", "-f", "lavfi", "-i", "color=c=navy:size="+size+":rate=24:duration=6",
+			"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48",
+			"-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac", "-metadata:s:a:0", "language=eng")
+	}
+	const played = "Boxed Tide (2004)/Boxed Tide (2004) - 180p.mkv"
+	deploy := started(t, map[string][]byte{
+		played: english("320x180"),
+		"Boxed Tide (2004)/Boxed Tide (2004) - 120p.mkv": english("214x120"),
+	})
+	titleID := deploy.filmID("Boxed Tide")
+	larger := deploy.versionOfHeight(titleID, 180)
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser(),
+		"maxPicture": map[string]any{"width": 160, "height": 90}})
+	if playing.VersionID != larger {
+		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	}
+	if err := os.Rename(filepath.Join(deploy.films, played), filepath.Join(t.TempDir(), "away.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	// A worker with another encoder tries the same version first, so the number of
+	// moves depends on the machine.
+	if got := deploy.segmentAfterMoves(playing, "init.mp4"); got.status != http.StatusOK {
+		t.Fatalf("a segment after the moves: %d %s", got.status, got.body)
+	}
+	delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+	// The other version's id shows the answer is the moved stream's, not Play's.
+	if smaller := deploy.versionOfHeight(titleID, 120); delivery.VersionID != smaller {
+		t.Fatalf("the playback names version %s after the move, want %s", delivery.VersionID, smaller)
+	}
+	if picture := delivery.How.Picture; picture.Width > 160 || picture.Height > 90 {
+		t.Errorf("moved to a %dx%d picture, want one inside 160x90", picture.Width, picture.Height)
+	}
+}
