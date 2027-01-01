@@ -36,10 +36,14 @@ const DefaultMaxConns = 16
 // startupWait bounds a connection that is accepted but never answers.
 const startupWait = 5 * time.Second
 
-// idleInTransaction has Postgres end a session left idle in a transaction, so
-// that a frozen or cut-off process can't keep its locks. It is a statement and
-// not a startup parameter, which a pooler refuses.
-const idleInTransaction = "SET idle_in_transaction_session_timeout = '5s'"
+// sessionSettings are run on each new connection, as statements and not startup
+// parameters, which a pooler refuses.
+//
+// The idle timeout has Postgres end a session left idle in a transaction, so
+// that a frozen or cut-off process can't keep its locks. JIT is off because the
+// planner prices a limited profile's access checks far above its threshold, and
+// compiling then takes longer than running them.
+const sessionSettings = "SET idle_in_transaction_session_timeout = '5s'; SET jit = off"
 
 // Option changes how Open sets up the pool.
 type Option func(*pgxpool.Config)
@@ -114,7 +118,7 @@ func configFrom(settings Settings) (*pgxpool.Config, error) {
 	connection.ConnectTimeout = startupWait
 	connection.DialFunc = (&net.Dialer{Timeout: startupWait}).DialContext
 	connection.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
-		_, err := conn.Exec(ctx, idleInTransaction).ReadAll()
+		_, err := conn.Exec(ctx, sessionSettings).ReadAll()
 		return err
 	}
 
