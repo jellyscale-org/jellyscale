@@ -25,6 +25,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
+	"jellyscale/internal/pictures"
 	"jellyscale/internal/store"
 )
 
@@ -544,7 +545,7 @@ func transformPicture(ctx context.Context, data []byte, origFormat string, width
 	out := src
 	if src.Bounds().Dx() != dstW || src.Bounds().Dy() != dstH {
 		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+		pictures.Scale(dst, src)
 		out = dst
 	}
 	if err := ctx.Err(); err != nil {

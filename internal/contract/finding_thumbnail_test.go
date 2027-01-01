@@ -366,6 +366,26 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 	})
 }
 
+// A transform holds the decoded picture, the scaled one and the encoder's
+// output, and nothing the size of the source's height times the output's width:
+// four 4K backdrops at once otherwise take the stream role's whole memory.
+func TestTransformPictureAllocationStaysBounded(t *testing.T) {
+	var backdrop bytes.Buffer
+	if err := jpeg.Encode(&backdrop, image.NewYCbCr(image.Rect(0, 0, 3840, 2160), image.YCbCrSubsampleRatio420), nil); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := transformPicture(context.Background(), backdrop.Bytes(), "jpeg", 1920, "webp"); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	// 12 MiB decoded, 8 MiB scaled, and room to spare for the encoder.
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 40 {
+		t.Errorf("one 3840x2160 transform to 1920 wide allocated %d MiB, want at most 40", got)
+	}
+}
+
 func TestThumbnailCacheLRUAndBounds(t *testing.T) {
 	cache := newThumbnailCache(10, 6)
 	cache.put("a", thumbnailEntry{data: []byte("1234"), contentType: "image/webp"})
