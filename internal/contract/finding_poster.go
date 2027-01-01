@@ -43,6 +43,8 @@ const (
 	PosterWait    = 10 * time.Second
 	// posterBuffer is what one send holds of a picture between store and client.
 	posterBuffer = 32 << 10
+	// pictureHead is as many bytes as tell a picture's format.
+	pictureHead = 16
 )
 
 var errPosterBusy = errors.New("no poster slot came free in time")
@@ -163,7 +165,14 @@ func (server *Server) sendPicture(writer http.ResponseWriter, request *http.Requ
 	defer body.Close()
 
 	header := writer.Header()
-	header.Set("Content-Type", posterTypes[strings.ToLower(path.Ext(poster.Key))])
+	// Only a picture's type is taken from the bytes: a file that is none must not
+	// be declared as the HTML or script it may hold.
+	head, _ := picture.Peek(pictureHead)
+	contentType, ok := thumbnailContentTypes[sniffedFormat(head)]
+	if !ok {
+		contentType = posterTypes[strings.ToLower(path.Ext(poster.Key))]
+	}
+	header.Set("Content-Type", contentType)
 	header.Set("Content-Length", strconv.FormatInt(object.Size, 10))
 	header.Set("Cache-Control", "public, max-age=31536000, immutable")
 	header.Set("X-Content-Type-Options", "nosniff")
@@ -187,7 +196,7 @@ func (server *Server) lookUpPicture(ctx context.Context, titleID string, lookup 
 }
 
 // open opens the poster in a read slot, and gives the slot back once the store
-// has answered with the first byte.
+// has answered with its first bytes.
 func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster collection.PictureFile) (*bufio.Reader, io.Closer, store.Object, error) {
 	release, err := limits.take(ctx, limits.reads)
 	if err != nil {
@@ -206,7 +215,7 @@ func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster 
 		return nil, nil, store.Object{}, err
 	}
 	picture := bufio.NewReaderSize(body, posterBuffer)
-	if _, err := picture.Peek(1); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := picture.Peek(pictureHead); err != nil && !errors.Is(err, io.EOF) {
 		_ = body.Close()
 		return nil, nil, store.Object{}, err
 	}

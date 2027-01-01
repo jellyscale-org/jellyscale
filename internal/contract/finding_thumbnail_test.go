@@ -557,7 +557,7 @@ func TestMakeThumbnailAcquiresTransformBeforeReading(t *testing.T) {
 	poster := collection.PictureFile{Location: "made", Key: "metadata/posters/t/a.jpg", Version: "v1", Immutable: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err := limits.makeThumbnail(ctx, counting, poster, "jpeg", 300, "webp", "k")
+	_, err := limits.makeThumbnail(ctx, counting, poster, thumbnailRequest{width: 300, format: "webp"}, "k")
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errPosterBusy) {
 		t.Errorf("got err=%v, want deadline/busy", err)
 	}
@@ -579,7 +579,8 @@ func TestMakeThumbnailMutableChecksStoreDespiteInnerCache(t *testing.T) {
 	}
 	poster := collection.PictureFile{Location: "films", Key: key, Version: obj.ETag}
 	limits := NewPosterLimits(4, 2*time.Second)
-	cacheKey := thumbnailCacheKey(poster, 300, "webp")
+	request := thumbnailRequest{width: 300, format: "webp"}
+	cacheKey := thumbnailCacheKey(poster, request)
 	limits.cache.put(cacheKey, thumbnailEntry{data: []byte("stale"), contentType: "image/webp"})
 
 	// Replace file on disk before makeThumbnail runs; it must NOT short-circuit on inner cache.
@@ -587,7 +588,7 @@ func TestMakeThumbnailMutableChecksStoreDespiteInnerCache(t *testing.T) {
 	if err := films.Put(context.Background(), key, bytes.NewReader(newer)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := limits.makeThumbnail(context.Background(), films, poster, "jpeg", 300, "webp", cacheKey); !errors.Is(err, store.ErrChanged) {
+	if _, err := limits.makeThumbnail(context.Background(), films, poster, request, cacheKey); !errors.Is(err, store.ErrChanged) {
 		t.Errorf("mutable makeThumbnail returned %v, want store.ErrChanged", err)
 	}
 }
@@ -816,3 +817,62 @@ func (s *bigStatStore) List(context.Context, string) ([]store.Object, []store.Sk
 }
 func (s *bigStatStore) Put(context.Context, string, io.Reader) error { return nil }
 func (s *bigStatStore) Delete(context.Context, string) error         { return nil }
+
+// A file's name says nothing about what is in it: pictures saved beside films
+// are sometimes PNG data in a file named .jpg.
+func TestPictureFormatFollowsTheBytesNotTheName(t *testing.T) {
+	source := makeSyntheticImage(800, 1200, false)
+	films := store.NewPosix(t.TempDir())
+	send := func(t *testing.T, raw []byte, query, accept string) *httptest.ResponseRecorder {
+		t.Helper()
+		key := "poster.jpg"
+		if err := films.Put(context.Background(), key, bytes.NewReader(raw)); err != nil {
+			t.Fatal(err)
+		}
+		object, err := films.Stat(context.Background(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		picture := collection.PictureFile{Location: "films", Key: key, Version: object.ETag}
+		server := newTestPictureServer(t, films, "films", nil)
+		lookup := func(context.Context, *pgxpool.Pool, string) (collection.PictureFile, error) { return picture, nil }
+		params := map[string]string{"titleId": "title", "kind": "poster", "pictureVersion": picture.Digest()}
+		request := httptest.NewRequest(http.MethodGet, "/"+query, nil)
+		thumb, ok := parseThumbnailQuery(request.URL.RawQuery, accept)
+		if !ok {
+			t.Fatalf("query %q refused", query)
+		}
+		recorder := httptest.NewRecorder()
+		if thumb.requested {
+			server.sendThumbnail(recorder, request, "getPicture", params, lookup, thumb)
+		} else {
+			server.sendPicture(recorder, request, "getPicture", params, lookup)
+		}
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s got %d %s", query, recorder.Code, recorder.Body.String())
+		}
+		return recorder
+	}
+
+	asPNG := encodePNG(t, source)
+	for _, test := range []struct{ query, accept, want string }{
+		{"", "", "image/png"},
+		{"?w=300", "", "image/png"},
+		{"?w=300", "image/webp", "image/webp"},
+		{"?w=300&format=jpeg", "", "image/jpeg"},
+	} {
+		got := send(t, asPNG, test.query, test.accept)
+		if contentType := got.Header().Get("Content-Type"); contentType != test.want {
+			t.Errorf("PNG in a .jpg, %q Accept %q: Content-Type = %q, want %q", test.query, test.accept, contentType, test.want)
+		}
+		if sniffed := http.DetectContentType(got.Body.Bytes()); sniffed != test.want {
+			t.Errorf("PNG in a .jpg, %q Accept %q: sent %q, want %q", test.query, test.accept, sniffed, test.want)
+		}
+	}
+
+	// A file that is no picture is never declared as what its bytes look like: this route takes no sign-in.
+	got := send(t, []byte("<html><script>alert(1)</script></html>"), "", "")
+	if contentType := got.Header().Get("Content-Type"); contentType != "image/jpeg" {
+		t.Errorf("HTML in a .jpg: Content-Type = %q, want image/jpeg", contentType)
+	}
+}

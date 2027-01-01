@@ -13,7 +13,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,12 +52,6 @@ var (
 		"webp": "image/webp",
 		"jpeg": "image/jpeg",
 		"png":  "image/png",
-	}
-	extToFormat = map[string]string{
-		".jpg":  "jpeg",
-		".jpeg": "jpeg",
-		".png":  "png",
-		".webp": "webp",
 	}
 	thumbnailJPEGMatte   = color.RGBA{R: 0, G: 0, B: 0, A: 255}
 	errThumbnailTooLarge = errors.New("picture exceeds thumbnail bounds")
@@ -267,14 +260,7 @@ func (server *Server) sendThumbnail(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "picture-not-found", "")
 		return
 	}
-	origFormat, ok := extToFormat[strings.ToLower(path.Ext(poster.Key))]
-	if !ok {
-		LogFailure(operation, "a picture has an unsupported format for thumbnails")
-		server.refuse(writer, "failed", "")
-		return
-	}
-	targetFormat := resolveThumbnailFormat(req, origFormat)
-	cacheKey := thumbnailCacheKey(poster, req.width, targetFormat)
+	cacheKey := thumbnailCacheKey(poster, req)
 
 	entry, hit := limits.cache.get(cacheKey)
 	if hit && !poster.Immutable {
@@ -298,7 +284,7 @@ func (server *Server) sendThumbnail(writer http.ResponseWriter, request *http.Re
 		}
 	}
 	if !hit {
-		entry, err = limits.makeThumbnail(ctx, files, poster, origFormat, req.width, targetFormat, cacheKey)
+		entry, err = limits.makeThumbnail(ctx, files, poster, req, cacheKey)
 		switch {
 		case errors.Is(err, errPosterBusy):
 			server.refuse(writer, "too-busy", "")
@@ -351,8 +337,21 @@ type thumbnailStoreError struct{ err error }
 func (e thumbnailStoreError) Error() string { return e.err.Error() }
 func (e thumbnailStoreError) Unwrap() error { return e.err }
 
-func thumbnailCacheKey(poster collection.PictureFile, width int, format string) string {
-	return poster.Location + "\x00" + poster.Key + "\x00" + poster.Version + "\x00" + strconv.Itoa(width) + "\x00" + format
+// A picture's own format is read from its bytes, never from its name. It is
+// empty or unknown here for bytes that are no picture.
+func sniffedFormat(data []byte) string {
+	format, _ := strings.CutPrefix(http.DetectContentType(data), "image/")
+	return format
+}
+
+// The key is needed before the bytes are read, so it names what the request
+// would be sent for each format the original may turn out to have.
+func thumbnailCacheKey(poster collection.PictureFile, req thumbnailRequest) string {
+	key := poster.Location + "\x00" + poster.Key + "\x00" + poster.Version + "\x00" + strconv.Itoa(req.width)
+	for _, original := range []string{"jpeg", "png", "webp"} {
+		key += "\x00" + resolveThumbnailFormat(req, original)
+	}
+	return key
 }
 
 func (limits *PosterLimits) statMatches(ctx context.Context, files store.Store, poster collection.PictureFile) (bool, error) {
@@ -372,7 +371,7 @@ func (limits *PosterLimits) statMatches(ctx context.Context, files store.Store, 
 }
 
 func (limits *PosterLimits) makeThumbnail(ctx context.Context, files store.Store, poster collection.PictureFile,
-	origFormat string, widthTier int, targetFormat, cacheKey string) (thumbnailEntry, error) {
+	req thumbnailRequest, cacheKey string) (thumbnailEntry, error) {
 	return limits.flights.do(ctx, cacheKey, func(flightCtx context.Context) (thumbnailEntry, error) {
 		if poster.Immutable {
 			if entry, ok := limits.cache.get(cacheKey); ok {
@@ -397,7 +396,9 @@ func (limits *PosterLimits) makeThumbnail(ctx context.Context, files store.Store
 			return thumbnailEntry{}, thumbnailStoreError{err: err}
 		}
 
-		encoded, err := transformPicture(flightCtx, raw, origFormat, widthTier, targetFormat)
+		origFormat := sniffedFormat(raw)
+		targetFormat := resolveThumbnailFormat(req, origFormat)
+		encoded, err := transformPicture(flightCtx, raw, origFormat, req.width, targetFormat)
 		if err != nil {
 			return thumbnailEntry{}, err
 		}
