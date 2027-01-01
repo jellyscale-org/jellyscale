@@ -1812,7 +1812,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 	if preempted {
 		Notify(ctx, j.Pool, preemptHint)
 	}
-	attrs := []any{"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", owner, "output_version", version}
+	attrs := []any{"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", owner, "output_version", version, "kind", jobKindOf(spec)}
 	switch {
 	case created:
 		Notify(ctx, j.Pool, jobHint)
