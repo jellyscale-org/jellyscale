@@ -39,6 +39,7 @@ var (
 	indexChanged                 = cause{"index_changed", "its film's keyframe index changed", ""}
 	fellBehindMachines           = cause{"fell_behind_machine", "the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
 	fellBehindStore              = cause{"fell_behind_store", "the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
+	fellBehindFilm               = cause{"fell_behind_film", "the conversion fell behind real time: the film could not be read fast enough", "give the film's storage more throughput, or see what else is reading it"}
 	databaseAway                 = cause{"database_away", "the database did not answer within the wait", "restore the database"}
 	capTooLow                    = cause{"cap_too_low", "the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
 	capSoundNotPlayed            = cause{"cap_sound_not_played", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}

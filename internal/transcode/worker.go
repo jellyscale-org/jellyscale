@@ -1197,6 +1197,9 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		slow = "store"
 	} else if state == "failed" {
 		slow = "machine"
+		if job.progress != nil && job.progress.waitingOnFilm() {
+			slow = "film"
+		}
 	}
 	jobsEnded.WithLabelValues(result, jobEndCause(ctx, err, result, fault, slow, starved)).Inc()
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
@@ -1395,6 +1398,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		return fromStore(source.StoreURI, err)
 	}
 	read := &readWatch{}
+	job.progress.watch(read)
 	// However the job ends: ffmpeg may take a refused read for the film's end.
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))

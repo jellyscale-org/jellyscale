@@ -55,7 +55,7 @@ var (
 		Help: "Made-store Stat checks made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
 	fallBehindEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_fall_behind_total",
-		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine or store)."}, []string{"cause"})
+		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine, store or film)."}, []string{"cause"})
 	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_prepared_outcomes_total",
 		Help: "Prepared rendition outcomes on this worker: queued, ready, failed, preempted, evicted or regenerated (once per job, completion, eviction or regeneration), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
@@ -690,6 +690,11 @@ type progress struct {
 	// process it runs now, or 0: what the worker's capacity sampler reads.
 	firstAt, lastPause time.Time
 	ffmpegPID          int
+	// reads is the watch on the film's reads, and waits how long they had been waited on at each of samples. A pause's
+	// share of that is pausedWaiting, and waitedAtPause is where the pause under way began.
+	reads                        *readWatch
+	waits                        []time.Duration
+	pausedWaiting, waitedAtPause time.Duration
 }
 
 // sample is how much film ffmpeg had written after active seconds of running.
@@ -737,10 +742,16 @@ func (p *progress) add(film float64) {
 		p.firstAt = p.now()
 	}
 	p.samples = append(p.samples, sample{film, p.activeLocked(p.now())})
+	if p.reads != nil {
+		p.waits = append(p.waits, p.readWaitedLocked(p.now()))
+	}
 	last := p.samples[len(p.samples)-1]
 	// Keep the newest sample that is at least a window old, and all after it.
 	for len(p.samples) > 1 && p.samples[1].active <= last.active-speedWindow {
 		p.samples = p.samples[1:]
+		if len(p.waits) > 0 {
+			p.waits = p.waits[1:]
+		}
 	}
 }
 
@@ -753,9 +764,15 @@ func (p *progress) pause(on bool) {
 	switch {
 	case on && p.pausedAt.IsZero():
 		p.pausedAt = now
+		if p.reads != nil {
+			p.waitedAtPause = p.reads.waitedBy(now)
+		}
 	case !on && !p.pausedAt.IsZero():
 		p.pausedFor += now.Sub(p.pausedAt)
 		p.pausedAt = time.Time{}
+		if p.reads != nil {
+			p.pausedWaiting += p.reads.waitedBy(now) - p.waitedAtPause
+		}
 	}
 }
 
@@ -825,4 +842,46 @@ func (p *progress) forLearning(now time.Time) (speed float64, age time.Duration,
 	}
 	paused = !p.pausedAt.IsZero() || now.Sub(p.lastPause) < speedWindow*time.Second
 	return speed, age, paused, p.ffmpegPID
+}
+
+// filmWaitShare is how much of its running time a job must have waited on a read of the film for the film's storage
+// to be what holds it: most of it. Anything less is judged the machine's, which is the safer answer, as a film's
+// storage wrongly blamed would let the next Play back onto a worker that is too slow.
+//
+// shortcut: one share over one window, and only the worker's own read of the film is seen; raise the share if a slow
+// machine is ever called a slow film.
+const filmWaitShare = 0.75
+
+// watch gives the job the watch on its film's reads. The reads are the worker's own, made for ffmpeg as ffmpeg takes
+// them: a slow film leaves one in flight, and a slow or paced ffmpeg leaves the worker waiting to hand it the bytes.
+func (p *progress) watch(read *readWatch) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reads = read
+}
+
+// readWaitedLocked is how long a read has been in flight while the job could run.
+func (p *progress) readWaitedLocked(now time.Time) time.Duration {
+	if !p.pausedAt.IsZero() {
+		return p.waitedAtPause - p.pausedWaiting
+	}
+	return p.reads.waitedBy(now) - p.pausedWaiting
+}
+
+// waitingOnFilm says the job was below real time over a whole window and spent most of it waiting on the film.
+func (p *progress) waitingOnFilm() bool {
+	if speed, ok := p.speedOver(speedWindow); !ok || speed >= 1 {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reads == nil || len(p.waits) != len(p.samples) {
+		return false
+	}
+	now := p.now()
+	ran := p.activeLocked(now) - p.samples[0].active
+	return (p.readWaitedLocked(now) - p.waits[0]).Seconds() >= filmWaitShare*ran
 }

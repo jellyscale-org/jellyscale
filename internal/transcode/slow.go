@@ -13,8 +13,8 @@ import (
 )
 
 // A film that fell behind is remembered on its spec's record: the workers that
-// were running it, and whether the machines or the made location looked like
-// the cause. Play reads it so an unchanged slow pair is not admitted again at
+// were running it, and whether the machines, the made location or the film's
+// own storage looked like the cause. Play reads it so an unchanged slow pair is not admitted again at
 // once, and a made location that could not keep up answers cannot-convert-now
 // until its window passes.
 
@@ -149,10 +149,14 @@ func (u *uploadWatch) isStoreSlow(p *progress) bool {
 }
 
 // slowCause is what the worker writes to transcode_jobs.slow_cause on each
-// heartbeat: "store" when the made location is slowing the job, else "".
+// heartbeat: "store" when the made location is slowing the job, "film" when the
+// film's own storage is, else "".
 func (u *uploadWatch) slowCause(p *progress) string {
 	if u.isStoreSlow(p) {
 		return "store"
+	}
+	if p != nil && p.waitingOnFilm() {
+		return "film"
 	}
 	return ""
 }
@@ -185,6 +189,9 @@ func recordSlow(ctx context.Context, q interface {
 			),
 			CASE WHEN $2 <> '' THEN $2
 				WHEN EXISTS (SELECT 1 FROM transcode_jobs, span WHERE spec_hash = $1 AND slow_cause = 'store' AND (state = 'running' OR ended_at >= span.since)) THEN 'store'
+				WHEN EXISTS (SELECT 1 FROM transcode_jobs, span WHERE spec_hash = $1 AND slow_cause = 'film' AND (state = 'running' OR ended_at >= span.since))
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs, span WHERE spec_hash = $1
+						AND ((state = 'running' AND slow_cause = '') OR (slow_cause = 'machine' AND ended_at >= span.since))) THEN 'film'
 				ELSE 'machine' END,
 			now())
 		ON CONFLICT (spec_hash) DO UPDATE SET slow_workers = EXCLUDED.slow_workers,
