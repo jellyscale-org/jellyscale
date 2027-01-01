@@ -15,6 +15,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
+	"jellyscale/internal/pictures"
 	"jellyscale/internal/store"
 )
 
@@ -60,6 +61,7 @@ type PosterLimits struct {
 	sends      chan struct{}
 	reads      chan struct{}
 	transforms chan struct{}
+	memory     *pictures.Budget
 	cache      *thumbnailCache
 	flights    *thumbnailFlights
 }
@@ -79,6 +81,7 @@ func NewPosterLimits(sends int, wait time.Duration) *PosterLimits {
 		sends:      make(chan struct{}, sends),
 		reads:      make(chan struct{}, posterReads),
 		transforms: make(chan struct{}, thumbnailWorkers),
+		memory:     pictures.NewBudget(pictures.Memory),
 		cache:      newThumbnailCache(thumbnailCacheBytes, maxThumbnailCacheEntry),
 		flights:    newThumbnailFlights(),
 	}

@@ -27,6 +27,7 @@ import (
 	"golang.org/x/image/webp"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/pictures"
 	"jellyscale/internal/store"
 )
 
@@ -215,7 +216,7 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 			{300, 300, 450},
 			{600, 600, 900},
 		} {
-			out, err := transformPicture(ctx, raw, "jpeg", tc.tier, "webp")
+			out, err := NewPosterLimits(0, 0).transformPicture(ctx, raw, "jpeg", tc.tier, "webp")
 			if err != nil {
 				t.Fatalf("tier %d: %v", tc.tier, err)
 			}
@@ -234,7 +235,7 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 
 	t.Run("downscale backdrop png to 1920 webp", func(t *testing.T) {
 		raw := encodePNG(t, makeSyntheticImage(2560, 1440, false))
-		out, err := transformPicture(ctx, raw, "png", 1920, "webp")
+		out, err := NewPosterLimits(0, 0).transformPicture(ctx, raw, "png", 1920, "webp")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,14 +250,14 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 
 	t.Run("never upscales and passes through matching original", func(t *testing.T) {
 		raw := encodeJPEG(t, makeSyntheticImage(200, 300, false))
-		same, err := transformPicture(ctx, raw, "jpeg", 600, "jpeg")
+		same, err := NewPosterLimits(0, 0).transformPicture(ctx, raw, "jpeg", 600, "jpeg")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(same, raw) {
 			t.Error("matching size/format/orientation did not pass original bytes through")
 		}
-		asWebP, err := transformPicture(ctx, raw, "jpeg", 1920, "webp")
+		asWebP, err := NewPosterLimits(0, 0).transformPicture(ctx, raw, "jpeg", 1920, "webp")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +272,7 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 
 	t.Run("preserves png alpha in webp", func(t *testing.T) {
 		raw := encodePNG(t, makeSyntheticImage(400, 200, true))
-		out, err := transformPicture(ctx, raw, "png", 300, "webp")
+		out, err := NewPosterLimits(0, 0).transformPicture(ctx, raw, "png", 300, "webp")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,7 +297,7 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 				}
 			}
 		}
-		out, err := transformPicture(ctx, encodePNG(t, img), "png", 300, "jpeg")
+		out, err := NewPosterLimits(0, 0).transformPicture(ctx, encodePNG(t, img), "png", 300, "jpeg")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +330,7 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 		if err := jpeg.Encode(&jpg, noisy, &jpeg.Options{Quality: 90}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := transformPicture(ctx, jpg.Bytes(), "jpeg", 1920, "png"); !errors.Is(err, errThumbnailTooLarge) {
+		if _, err := NewPosterLimits(0, 0).transformPicture(ctx, jpg.Bytes(), "jpeg", 1920, "png"); !errors.Is(err, errThumbnailTooLarge) {
 			t.Errorf("noisy 1920x1080 PNG got err=%v, want errThumbnailTooLarge", err)
 		}
 	})
@@ -337,7 +338,7 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 	t.Run("applies jpeg exif orientation before scaling", func(t *testing.T) {
 		base := encodeJPEG(t, makeSyntheticImage(800, 400, false))
 		rotated := injectJPEGOrientation(t, base, 6) // 90 deg CW -> display 400x800
-		out, err := transformPicture(ctx, rotated, "jpeg", 300, "jpeg")
+		out, err := NewPosterLimits(0, 0).transformPicture(ctx, rotated, "jpeg", 300, "jpeg")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -351,16 +352,16 @@ func TestTransformPictureScalingFormatsAndBounds(t *testing.T) {
 	})
 
 	t.Run("rejects dimension and pixel bombs before decode", func(t *testing.T) {
-		if _, err := transformPicture(ctx, fakePNGHeader(8193, 10), "png", 300, "webp"); !errors.Is(err, errThumbnailTooLarge) {
+		if _, err := NewPosterLimits(0, 0).transformPicture(ctx, fakePNGHeader(8193, 10), "png", 300, "webp"); !errors.Is(err, errThumbnailTooLarge) {
 			t.Errorf("wide bomb: got %v, want errThumbnailTooLarge", err)
 		}
-		if _, err := transformPicture(ctx, fakePNGHeader(6000, 5000), "png", 300, "webp"); !errors.Is(err, errThumbnailTooLarge) {
+		if _, err := NewPosterLimits(0, 0).transformPicture(ctx, fakePNGHeader(6000, 5000), "png", 300, "webp"); !errors.Is(err, errThumbnailTooLarge) {
 			t.Errorf("30MP bomb: got %v, want errThumbnailTooLarge", err)
 		}
-		if _, err := transformPicture(ctx, nil, "png", 300, "webp"); !errors.Is(err, errThumbnailInvalid) {
+		if _, err := NewPosterLimits(0, 0).transformPicture(ctx, nil, "png", 300, "webp"); !errors.Is(err, errThumbnailInvalid) {
 			t.Errorf("empty input: got %v, want errThumbnailInvalid", err)
 		}
-		if _, err := transformPicture(ctx, []byte("not an image"), "jpeg", 300, "webp"); !errors.Is(err, errThumbnailInvalid) {
+		if _, err := NewPosterLimits(0, 0).transformPicture(ctx, []byte("not an image"), "jpeg", 300, "webp"); !errors.Is(err, errThumbnailInvalid) {
 			t.Errorf("corrupt input: got %v, want errThumbnailInvalid", err)
 		}
 	})
@@ -376,13 +377,46 @@ func TestTransformPictureAllocationStaysBounded(t *testing.T) {
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	if _, err := transformPicture(context.Background(), backdrop.Bytes(), "jpeg", 1920, "webp"); err != nil {
+	if _, err := NewPosterLimits(0, 0).transformPicture(context.Background(), backdrop.Bytes(), "jpeg", 1920, "webp"); err != nil {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)
 	// 12 MiB decoded, 8 MiB scaled, and room to spare for the encoder.
 	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 40 {
 		t.Errorf("one 3840x2160 transform to 1920 wide allocated %d MiB, want at most 40", got)
+	}
+}
+
+// The PNG here is a header alone: decoding it would answer invalid, so too large
+// means it was refused before anything was decoded.
+func TestAPictureOverTheMemoryBudgetIsRefusedFromItsHeader(t *testing.T) {
+	limits := NewPosterLimits(0, 0)
+	limits.memory = pictures.NewBudget(1 << 20)
+	_, err := limits.transformPicture(context.Background(), fakePNGHeader(4000, 3000), "png", 1920, "webp")
+	if !errors.Is(err, errThumbnailTooLarge) {
+		t.Fatalf("err = %v, want too large", err)
+	}
+	for _, part := range []string{"4000x3000", "png"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("%q does not say %q", err, part)
+		}
+	}
+}
+
+func TestAPictureWaitingForMemoryIsAnsweredBusy(t *testing.T) {
+	limits := NewPosterLimits(0, time.Millisecond)
+	limits.memory = pictures.NewBudget(64 << 20)
+	release, err := limits.memory.Take(context.Background(), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := encodePNG(t, makeSyntheticImage(800, 600, false))
+	if _, err := limits.transformPicture(context.Background(), data, "png", 300, "webp"); !errors.Is(err, errPosterBusy) {
+		t.Fatalf("while the memory is held: %v, want busy", err)
+	}
+	release()
+	if _, err := limits.transformPicture(context.Background(), data, "png", 300, "webp"); err != nil {
+		t.Fatalf("once it is free: %v", err)
 	}
 }
 

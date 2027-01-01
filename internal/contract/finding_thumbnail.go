@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -55,7 +56,7 @@ var (
 		"png":  "image/png",
 	}
 	thumbnailJPEGMatte   = color.RGBA{R: 0, G: 0, B: 0, A: 255}
-	errThumbnailTooLarge = errors.New("picture exceeds thumbnail bounds")
+	errThumbnailTooLarge = pictures.ErrTooLarge
 	errThumbnailInvalid  = errors.New("picture could not be decoded for thumbnail")
 	errThumbnailPanic    = errors.New("thumbnail transform panicked")
 )
@@ -399,7 +400,7 @@ func (limits *PosterLimits) makeThumbnail(ctx context.Context, files store.Store
 
 		origFormat := sniffedFormat(raw)
 		targetFormat := resolveThumbnailFormat(req, origFormat)
-		encoded, err := transformPicture(flightCtx, raw, origFormat, req.width, targetFormat)
+		encoded, err := limits.transformPicture(flightCtx, raw, origFormat, req.width, targetFormat)
 		if err != nil {
 			return thumbnailEntry{}, err
 		}
@@ -443,6 +444,18 @@ func (limits *PosterLimits) readPictureBytes(ctx context.Context, files store.St
 	return buf.Bytes(), nil
 }
 
+// admit waits for the memory a picture needs, for as long as a request waits for
+// any other turn.
+func (limits *PosterLimits) admit(ctx context.Context, need int64) (func(), error) {
+	waiting, cancel := context.WithTimeout(ctx, limits.wait)
+	defer cancel()
+	release, err := limits.memory.Take(waiting, need)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, errPosterBusy
+	}
+	return release, err
+}
+
 // limitedBuffer caps encoded thumbnail output at maxBytes before allocating more memory.
 type limitedBuffer struct {
 	buf      bytes.Buffer
@@ -460,7 +473,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 // without upscaling, applies JPEG EXIF orientation, composites transparent
 // sources onto an opaque black matte when encoding JPEG, and caps encoded
 // output at maxThumbnailCacheEntry so every served thumbnail is cacheable.
-func transformPicture(ctx context.Context, data []byte, origFormat string, widthTier int, targetFormat string) ([]byte, error) {
+func (limits *PosterLimits) transformPicture(ctx context.Context, data []byte, origFormat string, widthTier int, targetFormat string) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, errThumbnailInvalid
 	}
@@ -516,6 +529,18 @@ func transformPicture(ctx context.Context, data []byte, origFormat string, width
 	if dstW == displayW && dstH == displayH && targetFormat == origFormat && orientation <= 1 && len(data) <= maxThumbnailCacheEntry {
 		return data, nil
 	}
+
+	// Held until the picture is encoded: by then all it needs is at its most.
+	need := pictures.Need(origFormat, data, image.Pt(cfg.Width, cfg.Height), image.Pt(dstW, dstH), orientation > 1)
+	release, err := limits.admit(ctx, need)
+	if errors.Is(err, errThumbnailTooLarge) {
+		return nil, fmt.Errorf("%w: sizing this %dx%d %s would take more memory than pictures may use",
+			err, cfg.Width, cfg.Height, origFormat)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	var src image.Image
 	switch origFormat {
