@@ -219,6 +219,12 @@ func (reader *Reader) probeStartTimes(ctx context.Context, conn *pgx.Conn, locat
 			return err
 		}
 		if location.readsInTurn() {
+			// No read starts while a scan lists the library. The film waits, as one kept from the turn does.
+			var scanning bool
+			if err := tx.QueryRow(ctx, `SELECT `+ScanningSQL).Scan(&scanning); err != nil || scanning {
+				inUse = err == nil
+				return err
+			}
 			if free, err := TakeReadTurn(ctx, tx, location.Name, location.ReadLimit > 0); err != nil || !free {
 				inUse = err == nil
 				return err

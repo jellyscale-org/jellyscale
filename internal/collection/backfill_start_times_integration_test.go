@@ -240,6 +240,27 @@ func TestTheFillTakesTurnsWithACopy(t *testing.T) {
 	}
 }
 
+// A scan's listing never waits behind whole films: as the other background reads of limited storage, the fill starts
+// none while one reads, and goes on holding back the reads that would follow it.
+func TestTheFillStartsNoReadWhileAScanReads(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, _, _, _ := readBefore(t, pool, offsetFilm(t))
+	reader.Locations[0].ReadLimit = 100_000_000
+	scanRunning(t, pool)
+	var fill startTimesFill
+	t.Cleanup(fill.release)
+	if films := fillDue(t, reader, &fill); films != 0 {
+		t.Fatal("the fill read while a scan read the library")
+	}
+	if !filling(t, pool) {
+		t.Fatal("speculative reads are not told that the fill is waiting")
+	}
+	run(t, pool, `DELETE FROM scans WHERE worker = 'another'`)
+	if films := fillDue(t, reader, &fill); films != 1 {
+		t.Fatalf("the fill took %d films once the scan ended, want 1", films)
+	}
+}
+
 func TestTheFillWaitsWhilePeopleWatch(t *testing.T) {
 	pool := tracedPool(t, nil)
 	reader, _, _, _ := readBefore(t, pool, offsetFilm(t))
