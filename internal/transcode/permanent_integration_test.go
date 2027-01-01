@@ -170,10 +170,16 @@ func TestTheBudgetNeverRemovesAFinished4KCopy(t *testing.T) {
 	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND made = 0", partial); n != 1 {
 		t.Error("the removed unfinished copy is not still wanted")
 	}
+	var finished int64
 	for _, hash := range hashes {
 		if !r.ready(t, st, hash) {
 			t.Errorf("the budget removed the finished copy %.8s", hash)
 		}
+		finished += 1000 * int64(len(keysUnder(t, st, "segments/"+hash)))
+	}
+	// The room kept for playing is measured against this, so what went is taken off it once.
+	if n := r.count(t, "SELECT store_bytes FROM sweeps WHERE name = 'permanent'"); int64(n) != finished {
+		t.Errorf("the permanent copies are recorded as holding %d bytes, and hold %d", n, finished)
 	}
 }
 

@@ -36,7 +36,7 @@ type delivered struct {
 	pixels          int          // Width times height of the picture the player receives, not of the film.
 	asStored        bool         // The file is sent as it is, with no conversion.
 	upscaled        bool         // True if a re-encode exceeds its source picture's displayed area.
-	readyCopy       bool         // A 4K film's picture from a rendition already made: nothing converts it while the viewer waits.
+	readyCopy       bool         // A rendition already made, in HDR or of a 4K film: nothing converts it while the viewer waits.
 	sourceCodec     string       // Source video codec name, lowercased when known.
 	sourceBitRate   int64        // Source video bitrate in bps when known (0 = unknown).
 	audio           audioQuality // Audio quality the viewer's device actually reproduces.
@@ -67,7 +67,7 @@ func deliveredBy(device Device, each candidate) delivered {
 		pixels:          sent.Width * sent.Height,
 		asStored:        each.conversion == nil,
 		upscaled:        upscaled,
-		readyCopy:       reencoded && each.conversion.prepared && film != nil && film.UltraHD(),
+		readyCopy:       reencoded && each.conversion.prepared && (sent.Shown != "sdr" || film != nil && film.UltraHD()),
 		sourceCodec:     sourceCodec,
 		sourceBitRate:   sourceBitRate,
 		audio:           audioDelivered(each),

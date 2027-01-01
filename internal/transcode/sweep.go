@@ -370,7 +370,6 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		objects, size := len(spec.objects), spec.size
 		freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), watchedWindow.Seconds(), false)
 		*total -= freed
-		spec.size -= freed
 		if err != nil {
 			return err
 		}
