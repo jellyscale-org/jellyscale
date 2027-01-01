@@ -336,7 +336,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		t.Fatal(err)
 	}
 	var media storetest.Cache
-	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, ChapterImages: true, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
 		Lead: time.Hour,
@@ -352,6 +352,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 			w.Slots = int(math.Ceil(cost))
 		}
 	}
+	w.ChapterLocations = []string{r.sources.Made} // The rig's films are where it makes.
 	if change != nil {
 		change(w)
 	}
@@ -372,14 +373,8 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 			w.RunSubtitles(ctx)
 			close(subtitlesDone)
 		}()
-		chaptersDone := make(chan struct{})
-		go func() {
-			w.RunChapterImages(ctx)
-			close(chaptersDone)
-		}()
 		w.Run(ctx)
 		<-subtitlesDone
-		<-chaptersDone
 		registered.Wait()
 		close(done)
 	}()

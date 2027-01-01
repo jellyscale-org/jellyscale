@@ -77,7 +77,7 @@ var (
 		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}}, []string{"kind", "outcome"})
 	proactiveSubtitleJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_proactive_subtitle_jobs_total",
-		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, or images) and result (completed, failed, or yielded). Pre-initialized to 0 for all nine combinations on worker startup."}, []string{"kind", "result"})
+		Help: "Proactive background subtitle preparation jobs ended on this worker, by kind (text, beside, images, or chapters) and result (completed, failed, or yielded). Pre-initialized to 0 for all twelve combinations on worker startup."}, []string{"kind", "result"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -149,7 +149,7 @@ func WorkerCollectors() []prometheus.Collector {
 	for _, series := range jobHardwareSeries {
 		jobsHardware.WithLabelValues(series.kind, series.decode, series.encode)
 	}
-	for _, kind := range []string{"text", "beside", "images"} {
+	for _, kind := range []string{"text", "beside", "images", "chapters"} {
 		for _, result := range []string{"completed", "failed", "yielded"} {
 			proactiveSubtitleJobs.WithLabelValues(kind, result)
 		}

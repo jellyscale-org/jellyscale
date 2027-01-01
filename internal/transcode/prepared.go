@@ -1096,6 +1096,16 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			outcome = prepareWait
 			return err
 		}
+		// A chapter picture goes first: no worker claims a copy while one waits, and a
+		// copy queued all the same would hold the read turn the picture needs.
+		var pictureWaits bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'queued')").Scan(&pictureWaits); err != nil {
+			return err
+		}
+		if pictureWaits {
+			outcome = prepareWait
+			return nil
+		}
 		if turns, shared := w.turnLocations(); slices.Contains(turns, location) {
 			var playing, scanning bool
 			if err := tx.QueryRow(ctx, "SELECT "+collection.PlayingSQL+", "+collection.ScanningSQL).Scan(&playing, &scanning); err != nil {

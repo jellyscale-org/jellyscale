@@ -37,7 +37,7 @@ func libraryRuns(dir string) []struct {
 			return err
 		}},
 		{"chapter frame", "ffmpeg", func(ctx context.Context) error {
-			_, err := chapterFrame(ctx, filepath.Join(dir, "in.mkv"), 30*ticksPerSecond, "")
+			_, err := chapterFrame(ctx, filepath.Join(dir, "in.mkv"), 30*time.Second, "", chapterFrameTimeout)
 			return err
 		}},
 	}
@@ -130,7 +130,7 @@ func TestAChapterFrameEndsWhenItsContextEndsEvenIfAnotherProcessHoldsItsOutput(t
 	})
 	defer SetChapterFrameTimeout(time.Second)()
 	began := time.Now()
-	_, err := chapterFrame(context.Background(), "in.mkv", 0, "")
+	_, err := chapterFrame(context.Background(), "in.mkv", 0, "", chapterFrameTimeout)
 	took := time.Since(began)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error %v, want the context's", err)

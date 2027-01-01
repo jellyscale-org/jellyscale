@@ -171,7 +171,7 @@ type trackAnswer struct {
 type chapterAnswer struct {
 	StartMs      int64   `json:"startMs"`
 	Name         *string `json:"name"`
-	PictureState string  `json:"pictureState"` // ready or none; Picture is set for ready.
+	PictureState string  `json:"pictureState"` // ready, waiting or none; Picture is set for ready.
 	Picture      *string `json:"picture"`
 }
 
@@ -181,10 +181,10 @@ func (server *Server) getTitle(writer http.ResponseWriter, request *http.Request
 		server.refuseFinding(writer, "getTitle", err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, detailsAnswer(details))
+	writeJSON(writer, http.StatusOK, detailsAnswer(details, server.deps.ChapterLocations))
 }
 
-func detailsAnswer(details finding.Details) any {
+func detailsAnswer(details finding.Details, chapterLocations []string) any {
 	switch {
 	case details.Show != nil:
 		found := details.Show
@@ -208,12 +208,12 @@ func detailsAnswer(details finding.Details) any {
 	case details.Episode != nil:
 		found := details.Episode
 		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
-			SeasonID: found.SeasonID, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.ID, found.Versions),
+			SeasonID: found.SeasonID, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.ID, found.Versions, chapterLocations),
 			factsAnswer: enrichmentOf(found.ID, found.Enrichment, true)}
 	}
 	found := details.Film
 	return filmDetails{Kind: "film", film: filmOf(found.Entry),
-		Ready: found.Ready, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.ID, found.Versions),
+		Ready: found.Ready, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.ID, found.Versions, chapterLocations),
 		factsAnswer: enrichmentOf(found.ID, found.Enrichment, false)}
 }
 
@@ -235,10 +235,10 @@ func episodeOf(episode finding.Episode) episodeAnswer {
 		PictureFormats: pictureFormatsOf(episode.PictureFormats)}
 }
 
-func versionsOf(titleID string, versions []collection.Version) []versionAnswer {
+func versionsOf(titleID string, versions []collection.Version, chapterLocations []string) []versionAnswer {
 	answers := make([]versionAnswer, len(versions))
 	for index, version := range versions {
-		answers[index] = versionOf(titleID, version)
+		answers[index] = versionOf(titleID, version, chapterLocations)
 	}
 	return answers
 }
@@ -247,7 +247,7 @@ func versionsOf(titleID string, versions []collection.Version) []versionAnswer {
 // other is unreadable.
 var failureReasons = map[string]string{"over-limit": "limit", "not-a-video": "not-a-video", "no-picture": "no-picture"}
 
-func versionOf(titleID string, version collection.Version) versionAnswer {
+func versionOf(titleID string, version collection.Version, chapterLocations []string) versionAnswer {
 	answer := versionAnswer{ID: version.ID, State: version.State}
 	if version.State == "failed" {
 		answer.Reason = cmp.Or(failureReasons[version.Reason], "unreadable")
@@ -266,11 +266,19 @@ func versionOf(titleID string, version collection.Version) versionAnswer {
 	for index, chapter := range version.Chapters {
 		item := chapterAnswer{StartMs: chapter.StartMs, Name: chapter.Name, PictureState: "none"}
 		// Paired here, before the sort moves the chapter from its picture.
+		digest := ""
 		if index < len(version.ChapterPictures) {
-			if digest := version.ChapterPictures[index].Digest(); digest != "" {
-				link := picturePath(titleID, chapterKind+"/"+digest)
-				item.PictureState, item.Picture = "ready", &link
-			}
+			digest = version.ChapterPictures[index].Digest()
+		}
+		switch {
+		case digest != "":
+			link := picturePath(titleID, chapterKind+"/"+digest)
+			item.PictureState, item.Picture = "ready", &link
+		case slices.ContainsFunc(chapterLocations, func(location string) bool {
+			from, found := version.ChapterPicturesToCome[location]
+			return found && index >= from
+		}):
+			item.PictureState = "waiting"
 		}
 		answer.Chapters[index] = item
 	}

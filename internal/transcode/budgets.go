@@ -7,8 +7,9 @@ import (
 )
 
 // slotReserve is the memory a worker keeps for the jobs with slots of their own, outside the ledger: four subtitle
-// extractions, two image-track extractions and two chapter-picture jobs, each at the light class.
-const slotReserve = 8 * playback.LightMemory
+// extractions, two image-track extractions and the one chapter picture, each at the light class, which for a picture
+// of a 4K film is three.
+const slotReserve = 9 * playback.LightMemory
 
 // budgets are the memory and scratch space, in bytes, the worker's transcodes may hold. They are static: read once and
 // logged. Memory is MemoryBudget, else the worker's cgroup memory limit, less slotReserve either way; with neither it is

@@ -47,7 +47,7 @@ type matchTestDevice struct {
 	web        bool
 }
 
-func newMatchTestEnv(t *testing.T, matchCfg func(*collection.MatchService)) *matchTestEnv {
+func newMatchTestEnv(t *testing.T, matchCfg func(*collection.MatchService), wire ...func(*contract.Dependencies)) *matchTestEnv {
 	t.Helper()
 	db := servertest.NewDatabase(t)
 	host, port := servertest.PostgresAddress(t)
@@ -86,12 +86,16 @@ func newMatchTestEnv(t *testing.T, matchCfg func(*collection.MatchService)) *mat
 		matchCfg(matchSvc)
 	}
 
-	handler, err := contract.New(&contract.Dependencies{
+	dependencies := &contract.Dependencies{
 		DB:            pool,
 		People:        peopleSvc,
 		PublicAddress: matchTestOrigin,
 		Match:         matchSvc,
-	})
+	}
+	for _, change := range wire {
+		change(dependencies)
+	}
+	handler, err := contract.New(dependencies)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ package transcode
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,10 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
-	"jellyscale/internal/library"
-	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -381,82 +376,6 @@ func TestAKilledWorkersJobIsClaimedBeforeItsLeaseRunsOut(t *testing.T) {
 		}
 	}
 	owned.check(t)
-}
-
-// A subtitle asked for while chapter pictures fill their slots is read at once:
-// when it is done, as many chapter jobs as there are slots are still running and
-// none has finished since it was asked for. The chapter jobs' ffmpeg waits for a
-// file the test writes, so nothing finishes by itself on a slow machine.
-func TestASubtitleIsReadWhileChapterPicturesStillFillTheirSlots(t *testing.T) {
-	testenv.FFmpeg(t)
-	r := newRig(t, nil)
-	source, assets := r.track(t)
-	const films = 5
-	made := filmVersion(t)
-	for range films {
-		id := uuid.NewString()
-		r.addFilm(t, id, made, media.Reading{Picture: &media.Picture{Index: 0}}, []byte(`[{"startMs":0,"name":"a"}]`))
-	}
-
-	real := testenv.FFmpeg(t)
-	dir := t.TempDir()
-	gate := filepath.Join(dir, "go")
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *image2pipe*) while [ ! -e %q ]; do sleep 0.1; done;; esac\nexec %q \"$@\"\n", gate, real)
-	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	open := func() {
-		if err := os.WriteFile(gate, nil, 0o644); err != nil && !errors.Is(err, os.ErrExist) {
-			t.Error(err)
-		}
-	}
-	t.Cleanup(open)
-	r.worker(t, nil)
-	j := r.jobs(t)
-
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
-		t.Fatal(err)
-	}
-	running := func() int {
-		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'running'")
-	}
-	finished := func() int {
-		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state IN ('done', 'failed', 'cancelled')")
-	}
-	waitFor(t, "chapter jobs to fill their slots", 30*time.Second, func() bool { return running() == chapterSlots })
-	finishedBefore := finished()
-
-	asked := make(chan error, 1)
-	go func() {
-		_, err := FetchSubtitle(context.Background(), r.pool, j.Hub, assets, r.spec.Item, source, 2)
-		asked <- err
-	}()
-	select {
-	case err := <-asked:
-		if err != nil {
-			t.Fatalf("the subtitle was not read while chapter pictures held the slots: %v", err)
-		}
-	case <-time.After(time.Minute):
-		open()
-		t.Fatal("the subtitle was not read while chapter pictures held the slots")
-	}
-	if n := running(); n != chapterSlots {
-		t.Errorf("%d chapter jobs running when the subtitle was read, want %d", n, chapterSlots)
-	}
-	if n := finished(); n != finishedBefore {
-		t.Errorf("%d chapter jobs finished while the subtitle was being read (%d before), so it did not go past them", n, finishedBefore)
-	}
-
-	open()
-	most := 0
-	waitFor(t, "every chapter job to end", 2*time.Minute, func() bool {
-		most = max(most, running())
-		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state IN ('queued', 'running')") == 0
-	})
-	if most > chapterSlots {
-		t.Errorf("%d chapter jobs ran at once, the slots are %d", most, chapterSlots)
-	}
 }
 
 // The speed a worker shows for a job (jellyscale_transcode_job_speed_ratio) is

@@ -41,6 +41,11 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 		if err := w.sweep(ctx, segments, assets); err != nil && ctx.Err() == nil {
 			w.Log.Error("transcode sweep failed", "error", err)
 		}
+		if w.claimSweep(ctx, "chapters", every) {
+			if err := w.queueChapterImages(ctx); err != nil && ctx.Err() == nil {
+				w.Log.Warn("queueing chapter pictures failed; the next pass tries again", "error", err)
+			}
+		}
 		if w.claimSweep(ctx, "prepare", every) {
 			if err := w.prepare(ctx); err != nil && ctx.Err() == nil {
 				w.Log.Error("preparing renditions failed; the next pass tries again", "error", err)
@@ -214,6 +219,16 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 		spec := specOf(hash)
 		spec.objects = append(spec.objects, storedPiece{Object: object, generation: generation})
 		spec.size += object.Size
+	}
+	// Chapter pictures count toward the limit too. Nothing here removes them:
+	// their own job does.
+	pictures, _, err := w.Segments.List(ctx, "chapters")
+	if err != nil {
+		w.logSweepFailure(ctx, "segments", fmt.Errorf("listing the chapter pictures: %w", err))
+		return
+	}
+	for _, picture := range pictures {
+		total += picture.Size
 	}
 	if err := w.sweepSpecs(ctx, specs, &total, incompleteRoot, listBegan); err != nil {
 		w.logSweepFailure(ctx, "segments", err)

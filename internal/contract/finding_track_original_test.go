@@ -52,7 +52,7 @@ func TestGetTitleAnswersWhichSoundIsOriginal(t *testing.T) {
 			{Kind: "audio", Codec: "aac"},
 		}}},
 	}}
-	versions, _ := JSONOf(t, detailsAnswer(details))["versions"].([]any)
+	versions, _ := JSONOf(t, detailsAnswer(details, nil))["versions"].([]any)
 	if len(versions) != 1 {
 		t.Fatalf("getTitle answered %d versions, want 1", len(versions))
 	}

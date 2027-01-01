@@ -120,7 +120,7 @@ func main() {
 	flag.StringVar(&set.web, "web", "", "the address of your web app's development server, which forwards /api to the server")
 	flag.IntVar(&set.workers, "workers", 1, "how many worker processes to run")
 	flag.StringVar(&set.workerCPU, "worker-cpu", "", "cores each worker may use, such as 0.5, 1 or 2.72; needs systemd-run --user (a systemd host), and is uncapped without it")
-	flag.IntVar(&set.workerMemory, "worker-memory", 8192, "each worker's memory in MiB (worker.memory), 800 MiB of it kept for its slotted jobs; small, it saturates the transcode budget in a few streams")
+	flag.IntVar(&set.workerMemory, "worker-memory", 8192, "each worker's memory in MiB (worker.memory), 900 MiB of it kept for its slotted jobs; small, it saturates the transcode budget in a few streams")
 	flag.StringVar(&set.storage, "storage", "disk", "where the films are kept: disk, or s3 (a disposable SeaweedFS store, as in test/s3-lib.sh)")
 	flag.BoolVar(&set.rigSlow, "rig-slow-worker", false, "test rig, never evidence: pin each worker to one CPU while telling it it has four (GOMAXPROCS=4), so the server admits a re-encode the worker then makes near real time; the pilot's recovery gate needs this to see a stall on a fast host")
 	flag.StringVar(&set.films, "films", "", "a folder of films to serve, read only, instead of the invented ones (the pilot's fixture matrix, say)")

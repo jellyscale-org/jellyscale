@@ -31,6 +31,10 @@ tool ffmpeg
 arg -nostdin
 arg -v
 arg error
+arg -threads
+arg 2
+arg -filter_threads
+arg 1
 arg -seek_timestamp
 arg 1
 arg -ss
@@ -42,7 +46,7 @@ arg 1
 arg -an
 arg -sn
 arg -vf
-arg scale='min(400,iw)':-2
+arg scale=w='trunc(min(640,iw*min(1,sar))/2+0.001)*2':h='round(ow/dar/2)*2',setsar=1
 arg -q:v
 arg 3
 arg -f

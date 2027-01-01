@@ -28,9 +28,11 @@ type chapterEnv struct {
 	viewer matchTestDevice
 }
 
-func newChapterEnv(t *testing.T, wrap func(store.Store) store.Store) chapterEnv {
+// newChapterEnv is a server whose films locations named in makes are to have
+// chapter pictures.
+func newChapterEnv(t *testing.T, wrap func(store.Store) store.Store, makes ...string) chapterEnv {
 	t.Helper()
-	env := newMatchTestEnv(t, nil)
+	env := newMatchTestEnv(t, nil, func(deps *contract.Dependencies) { deps.ChapterLocations = makes })
 	made := store.Store(store.NewPosix(t.TempDir()))
 	sent := made
 	if wrap != nil {
@@ -198,6 +200,42 @@ func TestTitleDetailsSayWhichChaptersHaveAPicture(t *testing.T) {
 	if got, want := env.says(copied), "1000 ready from the copy"; got != want {
 		t.Errorf("pictures of a copy: %q, want %q", got, want)
 	}
+}
+
+// An app is told which chapters may still get a picture, so it knows whether to
+// ask again.
+func TestTitleDetailsSayWhichChapterPicturesAreStillToCome(t *testing.T) {
+	env := newChapterEnv(t, nil, "films")
+	titleID, sourceID := env.film("Harbor", 1000, 2000, 3000)
+	want := func(when, titleID, states string) {
+		t.Helper()
+		if got := env.says(titleID); got != states {
+			t.Errorf("%s: %q, want %q", when, got, states)
+		}
+	}
+	want("before the job", titleID, "1000 waiting, 2000 waiting, 3000 waiting")
+
+	// The second chapter was handled and got none; the third is not reached yet.
+	env.pictures(sourceID, "making", "one", "")
+	want("while the job works", titleID, "1000 ready one, 2000 none, 3000 waiting")
+
+	env.exec("UPDATE chapter_images SET state = 'done' WHERE source_id = $1", sourceID)
+	want("once the job is done", titleID, "1000 ready one, 2000 none, 3000 none")
+
+	// A replaced file's record says nothing of the new one.
+	env.exec("UPDATE media_sources SET object_etag = 'etag-2', checked_token = 'etag-2', seen_token = 'etag-2' WHERE id = $1", sourceID)
+	env.exec("UPDATE readings SET token = 'etag-2' WHERE media_source_id = $1", sourceID)
+	want("a replaced file", titleID, "1000 waiting, 2000 waiting, 3000 waiting")
+
+	elsewhere, other := env.film("Lantern", 1000)
+	env.exec("UPDATE media_sources SET location = 'cloud' WHERE id = $1", other)
+	want("a location that makes none", elsewhere, "1000 none")
+
+	// Dolby Vision with no standard base picture never gets one.
+	vision, its := env.film("Prism", 1000)
+	env.exec(`UPDATE readings SET tracks = jsonb_set(tracks, '{picture}',
+		'{"codec":"hevc","width":3840,"height":2160,"dolbyVision":{"profile":5,"compatibility":0}}') WHERE media_source_id = $1`, its)
+	want("Dolby Vision with no standard base picture", vision, "1000 none")
 }
 
 func TestAChapterPictureIsRefusedOnceItIsNotTheTitles(t *testing.T) {

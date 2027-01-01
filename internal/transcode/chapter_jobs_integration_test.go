@@ -23,23 +23,21 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// Chapter pictures are background work, a seek for every chapter of every film
-// in a library, so they have slots of their own: with more jobs queued than
-// slots, no more than chapterSlots run at once, and a viewer's subtitle is
-// still extracted at once and not after them.
-func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
+// A worker queues the chapter jobs itself and makes one film's pictures at a
+// time, and a viewer's subtitle is extracted at once, not after them.
+func TestAWorkerMakesOnePictureAtATime(t *testing.T) {
 	testenv.FFmpeg(t)
 	r := newRig(t, nil)
 	source, assets := r.track(t)
-	const films = 5
+	const films = 3
 	made := filmVersion(t)
 	for range films {
 		id := uuid.NewString()
 		r.addFilm(t, id, made, media.Reading{Picture: &media.Picture{Index: 0}}, []byte(`[{"startMs":0,"name":"a"}]`))
 	}
 
-	// Every chapter job's ffmpeg waits for a file the test writes, so the jobs
-	// are still running when the subtitle is asked for, whatever the machine.
+	// Every chapter job's ffmpeg waits for a file the test writes, so a job is
+	// still running when the subtitle is asked for, whatever the machine.
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	gate := filepath.Join(dir, "go")
@@ -57,46 +55,34 @@ func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	r.worker(t, nil)
 	j := r.jobs(t)
 
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
-		t.Fatal(err)
-	}
-	// The rig's own item has no chapters.
-	if n := r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'queued'"); n != films {
-		t.Fatalf("%d chapter jobs queued, want %d", n, films)
-	}
 	running := func() int {
 		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'running'")
 	}
-	waitFor(t, "two chapter jobs running", 20*time.Second, func() bool { return running() == chapterSlots })
+	queued := func() int {
+		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'queued'")
+	}
+	// The rig's own item has no chapters.
+	waitFor(t, "one chapter job running and the rest queued", 20*time.Second, func() bool { return running() == 1 && queued() == films-1 })
 
 	// A subtitle that waited behind the chapter pictures would wait for the gate,
 	// which only this test opens: the minute only stops that hang.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	asked := time.Now()
 	if _, err := FetchSubtitle(ctx, r.pool, j.Hub, assets, r.spec.Item, source, 2); err != nil {
-		t.Fatalf("the subtitle was not read while chapter pictures held the slots: %v", err)
-	}
-	t.Logf("the subtitle was read %v after it was asked for", time.Since(asked).Round(time.Millisecond))
-	if n := running(); n != chapterSlots {
-		t.Errorf("%d chapter jobs running when the subtitle was done, want %d", n, chapterSlots)
+		t.Fatalf("the subtitle was not read while a chapter picture was being made: %v", err)
 	}
 	open()
 
-	// The rest of them, never more than the slots at once.
 	most := 0
 	waitFor(t, "every chapter job to end", 60*time.Second, func() bool {
 		most = max(most, running())
-		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state IN ('queued', 'running')") == 0
+		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'done'") == films
 	})
-	if most > chapterSlots {
-		t.Errorf("%d chapter jobs ran at once, the slots are %d", most, chapterSlots)
+	if most > 1 {
+		t.Errorf("%d chapter jobs ran at once", most)
 	}
 	if n := r.count(t, "SELECT count(*) FROM chapter_images WHERE state = 'done' AND keys[1] <> ''"); n != films {
 		t.Errorf("%d films have a picture, want %d", n, films)
-	}
-	if n := r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'failed'"); n != 0 {
-		t.Errorf("%d chapter jobs failed", n)
 	}
 }
 
@@ -125,7 +111,7 @@ func TestChapterImageFailureIsLoggedAsOne(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Remove(blocker) })
 	r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.chapterSettings(t)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the chapter job to fail", 30*time.Second, func() bool {
@@ -162,7 +148,7 @@ func TestStoppingAWorkerKeepsTheChapterAttempt(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	stop := r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.chapterSettings(t)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the job to start making", 20*time.Second, func() bool {
@@ -193,7 +179,7 @@ func TestAWorkerDeletesThePicturesOfARemovedSource(t *testing.T) {
 	t.Cleanup(func() { assets.Delete(context.Background(), key) })
 	r.exec(t, `INSERT INTO chapter_images (source_id, etag, state, attempts, keys) VALUES ($1, 'e', 'done', 1, ARRAY[$2])`, ghost, key)
 	r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.chapterSettings(t)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the job to be done", 30*time.Second, func() bool {

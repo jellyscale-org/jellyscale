@@ -42,6 +42,9 @@ type Version struct {
 	// ChapterPictures are the pictures made of Chapters, in the same order: one
 	// not made is zero. It may be shorter than Chapters.
 	ChapterPictures []PictureFile
+	// ChapterPicturesToCome says which copies may still make pictures: by films
+	// location, the first of Chapters that a copy there has not handled.
+	ChapterPicturesToCome map[string]int
 }
 
 // Picture is a version's picture.

@@ -31,7 +31,7 @@ func TestACardNamesThePictureFormatsItIsHeldIn(t *testing.T) {
 		}
 		return string(card.PictureFormats)
 	}
-	episodes := detailsAnswer(finding.Details{Season: &finding.SeasonDetails{Season: season}}).(seasonDetails).Episodes
+	episodes := detailsAnswer(finding.Details{Season: &finding.SeasonDetails{Season: season}}, nil).(seasonDetails).Episodes
 	for what, got := range map[string]string{
 		"a film":           read(filmOf(finding.Entry{ID: "film", PictureFormats: formats})),
 		"a season's entry": read(episodes[0]),

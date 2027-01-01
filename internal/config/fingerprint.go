@@ -59,6 +59,17 @@ func (cfg Config) PreparedHDR() []string {
 	return names
 }
 
+// ChapterPictured names the films locations whose films are to have chapter pictures.
+func (cfg Config) ChapterPictured() []string {
+	var names []string
+	for _, location := range cfg.Films() {
+		if location.MakesChapterPictures() {
+			names = append(names, location.Name)
+		}
+	}
+	return names
+}
+
 // target says where a location is, one fact to a line.
 func (location Location) target() string {
 	if location.Kind == "disk" {
