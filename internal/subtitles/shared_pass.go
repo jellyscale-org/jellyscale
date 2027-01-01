@@ -320,7 +320,7 @@ func readExtractedTrack(dir string, index int) (Track, error) {
 }
 
 func extractSharedLoopback(ctx context.Context, films store.Store, src media.Source, textIndexes, imageIndexes []int, dir string, timeout, stall time.Duration) (err error, timedOut bool) {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := mediatool.WithTimeout(ctx, timeout)
 	defer cancel()
 	watched := &watchedStore{Store: films}
 	input, closeInput, err := watched.input(runCtx, src)
@@ -343,7 +343,7 @@ func classifySharedErr(runCtx context.Context, err error, watched *watchedStore,
 		return fmt.Errorf("the film could not be read from the store, which stopped answering: %v", err), false
 	case errors.Is(err, mediatool.ErrStalled):
 		return fmt.Errorf("ffmpeg made no progress for %s: %w", stall, errLimit), false
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+	case errors.Is(context.Cause(runCtx), context.DeadlineExceeded):
 		return fmt.Errorf("reading the file took longer than %s: %w", timeout, errLimit), true
 	default:
 		return err, false
@@ -362,7 +362,7 @@ const (
 // async queue so a stalled peak consumer is dropped cleanly without stalling or
 // failing subtitle extraction).
 func extractSharedPipe(ctx context.Context, films store.Store, src media.Source, textIndexes, imageIndexes []int, dir string, timeout, stall time.Duration, peak *PeakTarget) (ffErr error, timedOut, peakRan bool, peakVal media.Peak, peakErr error) {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := mediatool.WithTimeout(ctx, timeout)
 	defer cancel()
 	watched := &watchedStore{Store: films}
 	body, _, err := watched.Open(runCtx, src.Key, 0, src.ETag)

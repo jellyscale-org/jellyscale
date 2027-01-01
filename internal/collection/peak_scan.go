@@ -240,19 +240,24 @@ func (reader *Reader) endLapsedScans(ctx context.Context) error {
 // scan makes one attempt at a claimed scan, and records how it ended.
 func (reader *Reader) scan(ctx context.Context, job scanJob) {
 	declared, _ := reader.locationByName(job.location)
-	attempt, cancel := context.WithTimeout(ctx, scanAttempt+store.SlowReadAllowance(job.size, declared.ReadLimit))
+	// Storage with no limit has a pace too: a scan holds the read by it.
+	var pace *store.Pace
+	shared := declared.StorageClass() == StorageNAS
+	holdable := ctx
+	if shared || declared.ReadLimit > 0 {
+		pace = store.NewPace(declared.ReadLimit)
+		if job.eager {
+			holdable = mediatool.WithHold(ctx, pace.Held)
+		}
+	}
+	// Time held is none of the attempt's own.
+	attempt, cancel := mediatool.WithTimeout(holdable, scanAttempt+store.SlowReadAllowance(job.size, declared.ReadLimit))
 	defer cancel()
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
 	go reader.keep(working, lost, "peak_scans", job.readingID)
-	// Storage with no limit has a pace too: a scan holds the read by it.
-	var pace *store.Pace
-	if shared := declared.StorageClass() == StorageNAS; shared || declared.ReadLimit > 0 {
-		pace = store.NewPace(declared.ReadLimit)
-		if job.eager {
-			working = mediatool.WithHold(working, pace.Held)
-			go reader.makeWay(working, lost, job.readingID, shared, pace)
-		}
+	if pace != nil && job.eager {
+		go reader.makeWay(working, lost, job.readingID, shared, pace)
 	}
 
 	peak, err := reader.scanFilm(working, job, pace)
@@ -265,7 +270,7 @@ func (reader *Reader) scan(ctx context.Context, job scanJob) {
 		reader.giveBackScan(record, job, 0)
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The scan may be another worker's now.
-	case errors.Is(attempt.Err(), context.DeadlineExceeded):
+	case errors.Is(context.Cause(attempt), context.DeadlineExceeded):
 		// Another attempt would take as long: our limit, not the file's.
 		reader.endScan(record, job, "over-limit")
 	case storeReason(err) != "":

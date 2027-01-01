@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -134,20 +135,20 @@ func (b sizedBody) Read(p []byte) (int, error) {
 // to a byte a second, so that only lifting the limit lets it end.
 func stalledPass(t *testing.T, r *rig) (w *Worker, key string, ended chan struct{}) {
 	t.Helper()
-	return limitedPass(t, r, func(int64) int64 { return 1 })
+	return limitedPass(t, r, 0, func(int64) int64 { return 1 })
 }
 
 // limitedPass starts a speculative pass over the rig's film on storage limited
 // to what rate gives for its size, and returns once it reads. ended closes when
 // the worker is done with the job.
-func limitedPass(t *testing.T, r *rig, rate func(size int64) int64) (w *Worker, key string, ended chan struct{}) {
+func limitedPass(t *testing.T, r *rig, timeout time.Duration, rate func(size int64) int64) (w *Worker, key string, ended chan struct{}) {
 	t.Helper()
 	ctx := context.Background()
 	source, _ := r.track(t)
 	key = subtitles.PassKey(source)
 	w = newDirectSubtitleWorker(t, r, nil)
 	w.Heartbeat, w.Lease = 100*time.Millisecond, time.Minute
-	w.SubtitleStall = 10 * time.Second
+	w.SubtitleTimeout, w.SubtitleStall = timeout, 10*time.Second
 	limit(w, source.StoreURI, rate(source.Size))
 	var cache storetest.Cache
 	disk, err := cache.Open(source.StoreURI)
@@ -286,9 +287,9 @@ func (r *rig) scanRunning(t *testing.T) {
 
 // heldPass starts a pass on storage limited so that it reads for some seconds,
 // then a scan. The pass must be held for all of longer.
-func heldPass(t *testing.T, r *rig, longer time.Duration) (key string, ended chan struct{}) {
+func heldPass(t *testing.T, r *rig, timeout, longer time.Duration) (key string, ended chan struct{}) {
 	t.Helper()
-	_, key, ended = limitedPass(t, r, func(size int64) int64 { return max(size/5, 1) })
+	_, key, ended = limitedPass(t, r, timeout, func(size int64) int64 { return max(size/5, 1) })
 	r.scanRunning(t)
 	select {
 	case <-ended:
@@ -311,17 +312,18 @@ func (r *rig) doneOnce(t *testing.T, key string, ended chan struct{}) {
 	}
 }
 
-// The scan outlasts the time a pass may make no progress.
+// The scan outlasts the time a pass may make no progress, and the pass's own
+// time limit: 5 s, and 10 s more for a read this limited.
 func TestAScanHoldsARunningPassWhichThenGoesOn(t *testing.T) {
 	r := newRig(t, nil)
-	key, ended := heldPass(t, r, 15*time.Second)
+	key, ended := heldPass(t, r, 5*time.Second, 18*time.Second)
 	r.exec(t, `UPDATE scans SET state = 'finished', worker = NULL, lease_expires_at = NULL`)
 	r.doneOnce(t, key, ended)
 }
 
 func TestAViewerWaitingForAHeldPassLetsItRun(t *testing.T) {
 	r := newRig(t, nil)
-	key, ended := heldPass(t, r, 8*time.Second)
+	key, ended := heldPass(t, r, 0, 8*time.Second)
 	source, found, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
@@ -330,6 +332,37 @@ func TestAViewerWaitingForAHeldPassLetsItRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.doneOnce(t, key, ended)
+}
+
+// Nothing holds it, so a pass that could be held still ends at its time limit.
+// Storage with its limit off has no time added for a limited read.
+func TestAPassNothingHoldsStillEndsAtItsTimeLimit(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	source, _ := r.track(t)
+	key := subtitles.PassKey(source)
+	w := newDirectSubtitleWorker(t, r, nil)
+	w.Heartbeat, w.Lease = 100*time.Millisecond, time.Minute
+	w.SubtitleTimeout = 2 * time.Second
+	limit(w, source.StoreURI, 0)
+	shimFFmpeg(t, "exec sleep 600")
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityProactive, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	bounded, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	w.runSubtitle(bounded, bounded, job)
+	var state, reason string
+	if err := r.pool.QueryRow(ctx, "SELECT state, coalesce(error, '') FROM subtitle_jobs WHERE key = $1", key).Scan(&state, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || !strings.Contains(reason, "took longer than 2s") {
+		t.Fatalf("the pass is %s (%q), want failed at its limit", state, reason)
+	}
 }
 
 func TestNoPassStartsWhileAScanReads(t *testing.T) {
