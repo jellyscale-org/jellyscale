@@ -25,6 +25,14 @@ var (
 	rangeOrder = []string{"dolby-vision", "hdr10-plus", "hdr10", "hlg", "sdr"}
 )
 
+// Compare orders formats largest first, then richest range first.
+func (f PictureFormat) Compare(other PictureFormat) int {
+	return cmp.Or(
+		cmp.Compare(slices.Index(sizeOrder, f.Size), slices.Index(sizeOrder, other.Size)),
+		cmp.Compare(slices.Index(rangeOrder, f.HDR), slices.Index(rangeOrder, other.HDR)),
+		cmp.Compare(f.WithoutDolbyVision, other.WithoutDolbyVision))
+}
+
 // pictureFormats reads, in one query for all of a list's films and episodes,
 // the formats their versions offer. Only a version whose file is there and has
 // been read says anything, and to a limited profile only one approved for it.
@@ -80,12 +88,7 @@ func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessStat
 	}
 	// Largest and richest first, each pair once however many files offer it.
 	for id, each := range formats {
-		slices.SortFunc(each, func(a, b PictureFormat) int {
-			return cmp.Or(
-				cmp.Compare(slices.Index(sizeOrder, a.Size), slices.Index(sizeOrder, b.Size)),
-				cmp.Compare(slices.Index(rangeOrder, a.HDR), slices.Index(rangeOrder, b.HDR)),
-				cmp.Compare(a.WithoutDolbyVision, b.WithoutDolbyVision))
-		})
+		slices.SortFunc(each, PictureFormat.Compare)
 		formats[id] = slices.Compact(each)
 	}
 	return formats, nil

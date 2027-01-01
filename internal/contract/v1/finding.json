@@ -492,6 +492,37 @@
         }
       }
     },
+    "/api/{version}/unconverted-pictures": {
+      "post": {
+        "operationId": "getUnconvertedPictures",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "For up to 50 films and episodes, the sizes and ranges in which this device gets each one's picture without picture conversion, so an app can mark its lists. Jellyscale decides by the rules Play uses, so an app copies none of them. Send the device statement and the language hints Play would be sent, the viewer's saved sound language among them. As with startPlayback, the server does not fill an omitted hint from the profile's preferences. Show a list without waiting for this answer and add the marks when it arrives; asking about the titles the viewer sees first, such as Continue watching, in their own request, shows those marks sooner. An answered title's pictureFormats are the size and range pairs in which its picture reaches this device unconverted: sent as the file it is, or copied unchanged into an HLS stream. The range is the one shown: Dolby Vision shown as HDR10 answers hdr10. Size and range never come from different versions. With the same device statement and language hints, no picked version, quality or tracks, and no data or size limit sent by the app, a Play that is not refused sends the best answered pair (largest size, then best range) unconverted, so a better pair that Play would not send is not answered. An empty pictureFormats means this device does not get this title's picture unconverted: Play would convert it or refuse it. A title is left out when it cannot be judged, such as one still being checked, does not exist, is not one the active profile may see, or is a show or season; leaving it out says nothing, and an app shows no mark. A limited profile's answers count only versions approved for it. The answer does not say whether the server is free to play the title now. The answers hold only when the app sends no picked version, quality or tracks and no data or size limit, and are a judgement at the time of asking: Play decides again and remains authoritative.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/UnconvertedPicturesRequest"},
+              "example": {"device": {"delivery": ["file", "hls"], "file": {"containers": ["mp4", "mkv"], "choosesAudio": true}, "video": [{"codec": "h264", "maxWidth": 1920, "maxHeight": 1080}], "audio": [{"codec": "aac", "maxChannels": 2}]}, "preferredAudioLanguage": "eng", "titleIds": ["5eb97db7-0e14-4f7e-a883-38f7173f875f", "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12"]}
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "One entry for each asked title that could be judged, in the order asked, each once.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UnconvertedPicturesAnswer"}, "example": {"titles": [{"id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "pictureFormats": [{"size": "1080p", "hdr": "sdr"}]}, {"id": "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12", "pictureFormats": []}]}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "408": {"description": "request-timed-out", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "request-timed-out", "action": "retry"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
     "/api/{version}/titles/{titleId}/playability": {
       "post": {
         "operationId": "getTitlePlayability",
@@ -781,6 +812,31 @@
         "required": ["letters"],
         "properties": {
           "letters": {"type": "array", "items": {"type": "object", "required": ["letter", "from"], "properties": {"letter": {"type": "string", "description": "#, A to Z, or other."}, "from": {"type": "string", "description": "An opaque cursor."}}}}
+        }
+      },
+      "UnconvertedPicturesRequest": {
+        "type": "object",
+        "required": ["device", "titleIds"],
+        "properties": {
+          "device": {"$ref": "#/components/schemas/DeviceStatement"},
+          "preferredAudioLanguage": {"type": "string", "description": "The hint startPlayback takes: send what Play would be sent, as it can change which version Play chooses."},
+          "preferredSubtitleLanguage": {"type": "string", "description": "The hint startPlayback takes: send what Play would be sent, as it can change which version Play chooses."},
+          "titleIds": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "string"}, "description": "Films and episodes, mixed. More than 50 is invalid-request."}
+        }
+      },
+      "UnconvertedPicturesAnswer": {
+        "type": "object",
+        "required": ["titles"],
+        "properties": {
+          "titles": {"type": "array", "items": {"$ref": "#/components/schemas/UnconvertedPictures"}}
+        }
+      },
+      "UnconvertedPictures": {
+        "type": "object",
+        "required": ["id", "pictureFormats"],
+        "properties": {
+          "id": {"type": "string", "description": "The title's id, as it was asked."},
+          "pictureFormats": {"type": "array", "items": {"$ref": "#/components/schemas/PictureFormat"}, "description": "Unconverted pairs, largest and then richest first; hdr is the range shown and withoutDolbyVision is never given here. Empty: Play would convert the picture or refuse the title."}
         }
       },
       "PlayabilityRequest": {
