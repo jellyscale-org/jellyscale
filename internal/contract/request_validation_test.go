@@ -75,6 +75,19 @@ func TestAPlaysSizeLimitNeedsBothSides(t *testing.T) {
 	}
 }
 
+// Off and a pick contradict each other, so the Play is refused before the film
+// is looked up.
+func TestAPlayCannotTurnSubtitlesOffAndPickOne(t *testing.T) {
+	captureLog(t, io.Discard)
+	server := readyServer(t)
+	body := `{"titleId":"` + testTitleID + `","device":{"delivery":["hls"],"video":[],"audio":[]},"subtitlesOff":true,"subtitleTrackId":"t"}`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/playbacks", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	server.startPlayback(recorder, request, map[string]string{})
+	assertRefusal(t, recorder, http.StatusBadRequest, "invalid-request", "update-app")
+}
+
 func TestReportPlaybackRequiresPaused(t *testing.T) {
 	captureLog(t, io.Discard)
 	server := readyServer(t)

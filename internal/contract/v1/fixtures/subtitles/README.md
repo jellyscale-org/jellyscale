@@ -29,6 +29,7 @@ Reading a manifest or a pack never holds up the start of playback or a seek: sta
 | `picture-pick-small-tv` | the same | the same, resuming at the start of the third window | the same (`bitmap/tv-small-memory`) |
 | `offers-text-pick` | both lists; picks text | WebVTT, and both picture tracks as `bitmap-cues` offers | `selected.vtt`; a picture track's manifest only when the viewer switches to it (`bitmap/sd`) |
 | `offers-no-pick` | both lists; picks nothing | both picture tracks as offers; no text track linked | nothing until the viewer picks one |
+| `subtitles-off` | both lists; `subtitlesOff` | the same answer, with no selected track and no `subtitleWishes` | nothing until the viewer turns one on |
 
 An offer is a link on a track the viewer has not picked, to switch to it without a new Play. It changes only which subtitle the app draws, over an unchanged stream; an app fetches only the links of the track it shows and of the one it switches to. Without offers only the picked track has a link (`picture-pick`), so an app handles both. Switching audio is not covered: it changes what the stream carries, and an offer never does.
 
