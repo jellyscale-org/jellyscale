@@ -1,0 +1,260 @@
+//go:build integration
+
+package transcode
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	playback "jellyscale/internal/spec"
+)
+
+// A Play of separate picture and sound is admitted, and claimed, on what the picture costs in cores: the sound beside it
+// costs next to nothing and must not lose the viewer a worker that holds the picture.
+
+// besidePlay is one viewer's picture and sound.
+type besidePlay struct {
+	id, user       string
+	picture, sound playback.Spec
+}
+
+func newBesidePlay(id, user, source string) besidePlay {
+	return besidePlay{
+		id:      id,
+		user:    "00000000-0000-0000-0000-0000000000" + user,
+		picture: playback.Spec{Item: "item1", Source: source, ETag: "etag", AudioIndex: -1, Level: 41, Width: 1280, Height: 720, VideoBitrate: 4_000_000},
+		sound:   playback.Spec{Item: "item1", Source: source, ETag: "etag", AudioIndex: 1, AudioBitrate: 128_000, AudioEncode: "aac", AudioEncodeChannels: 2, AudioOnly: true},
+	}
+}
+
+func (p besidePlay) requests(specs ...playback.Spec) (reqs []Reservation) {
+	viewer := Viewer{PlaySessionID: p.id, UserID: p.user, DeviceID: p.id, Item: "item1"}
+	for _, spec := range specs {
+		reqs = append(reqs, Reservation{Spec: spec, Segments: 4, Viewer: viewer, UserID: p.user, GraceUntil: time.Now().Add(time.Second)})
+	}
+	return reqs
+}
+
+// admit asks for specs as one Play does, first looking and then reserving, and requires both to answer alike.
+func (r *rig) admit(t *testing.T, p besidePlay, specs ...playback.Spec) []Admission {
+	t.Helper()
+	jobs := r.jobs(t)
+	looked, err := jobs.LookAtBatch(context.Background(), p.requests(specs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := jobs.ReserveBatch(context.Background(), p.requests(specs...), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range reserved {
+		if looked[i].Reason != reserved[i].Reason {
+			t.Fatalf("%s: look answers %q and reserve %q for request %d (%s)", p.id, looked[i].Reason, reserved[i].Reason, i, reserved[i].Text)
+		}
+	}
+	return reserved
+}
+
+func (r *rig) admitted(t *testing.T, p besidePlay) (picture, sound int64) {
+	t.Helper()
+	got := r.admit(t, p, p.picture, p.sound)
+	if got[0].Reason != "" || got[1].Reason != "" {
+		t.Fatalf("%s refused: picture %q %s, sound %q %s", p.id, got[0].Reason, got[0].Text, got[1].Reason, got[1].Text)
+	}
+	return got[0].JobID, got[1].JobID
+}
+
+// ask is the playback's first media request for a reserved job.
+func (r *rig) ask(t *testing.T, id int64) {
+	t.Helper()
+	r.exec(t, "UPDATE transcode_jobs SET reserved = false WHERE id = $1", id)
+}
+
+func (r *rig) claimer(t *testing.T, id string, cores float64) *Worker {
+	t.Helper()
+	r.addBudgetNode(t, id, cores, 8*playback.GiB, 8*playback.GiB)
+	r.exec(t, "UPDATE transcode_nodes SET start_cores = cores WHERE id = $1", id)
+	return &Worker{Pool: r.pool, ID: id, Cores: cores, Log: r.log}
+}
+
+// claimsNext requires w to take job next, or nothing where job is zero.
+func claimsNext(t *testing.T, w *Worker, job int64) {
+	t.Helper()
+	got, ok, err := w.claim(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job == 0 {
+		if ok {
+			t.Fatalf("%s claimed job %d, want none", w.ID, got.ID)
+		}
+		return
+	}
+	if !ok || got.ID != job {
+		t.Fatalf("%s claimed (%d, %v), want job %d", w.ID, got.ID, ok, job)
+	}
+}
+
+func TestAPicturesCoresAloneDecideAPlayOfPictureAndSound(t *testing.T) {
+	first, second := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-second", "02", "src2")
+
+	t.Run("a picture that fills the worker carries its sound, and no second Play", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.claimer(t, "w1", first.picture.Cost())
+		r.admitted(t, first)
+		if got := r.admit(t, second, second.picture, second.sound); got[0].Reason != playback.NoWorkerWithFreeCores {
+			t.Fatalf("second Play on a full worker = %+v, want %s", got[0], playback.NoWorkerWithFreeCores)
+		}
+	})
+	t.Run("a picture another viewer's Play already has carries this viewer's sound", func(t *testing.T) {
+		r := newRig(t, nil)
+		w := r.claimer(t, "w1", first.picture.Cost())
+		picture, sound := r.admitted(t, first)
+		joiner := newBesidePlay("ps-joiner", "03", "src1")
+		joiner.sound.AudioBitrate = 192_000
+		_, joinedSound := r.admitted(t, joiner)
+		r.ask(t, picture)
+		claimsNext(t, w, picture)
+		r.ask(t, joinedSound)
+		claimsNext(t, w, joinedSound)
+		r.ask(t, sound)
+		claimsNext(t, w, sound)
+	})
+	t.Run("a sound asked alone is held to the cores", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.claimer(t, "w1", first.picture.Cost())
+		r.admitted(t, first)
+		if got := r.admit(t, second, second.sound); got[0].Reason != playback.NoWorkerWithFreeCores {
+			t.Fatalf("sound alone on a full worker = %+v, want %s", got[0], playback.NoWorkerWithFreeCores)
+		}
+	})
+	t.Run("the sound still needs its memory", func(t *testing.T) {
+		r := newRig(t, nil)
+		memory, _, err := first.picture.Price()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.addBudgetNode(t, "w1", first.picture.Cost(), memory, 8*playback.GiB)
+		got := r.admit(t, first, first.picture, first.sound)
+		if got[0].Reason != "" || got[1].Reason != playback.NoWorkerWithFreeMemory {
+			t.Fatalf("with memory for the picture alone: picture %q, sound %q, want the sound refused for %s", got[0].Reason, got[1].Reason, playback.NoWorkerWithFreeMemory)
+		}
+	})
+}
+
+func TestAPicturesWorkerClaimsItsSound(t *testing.T) {
+	first := newBesidePlay("ps-first", "01", "src1")
+
+	t.Run("picture first", func(t *testing.T) {
+		r := newRig(t, nil)
+		w := r.claimer(t, "w1", first.picture.Cost())
+		picture, sound := r.admitted(t, first)
+		r.ask(t, picture)
+		claimsNext(t, w, picture)
+		r.ask(t, sound)
+		claimsNext(t, w, sound)
+	})
+	t.Run("sound first, and again after the picture restarts", func(t *testing.T) {
+		r := newRig(t, nil)
+		w := r.claimer(t, "w1", first.picture.Cost())
+		picture, sound := r.admitted(t, first)
+		r.ask(t, sound)
+		claimsNext(t, w, sound)
+		r.ask(t, picture)
+		claimsNext(t, w, picture)
+		r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", picture)
+		restarted, _, _, err := r.jobs(t).place(context.Background(), first.picture, first.picture.Hash(), 0, first.id, 1, 1, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimsNext(t, w, restarted)
+	})
+	t.Run("another viewer's older reservation does not hold it back", func(t *testing.T) {
+		r := newRig(t, nil)
+		second := newBesidePlay("ps-second", "02", "src2")
+		w := r.claimer(t, "w1", first.picture.Cost()+first.sound.Cost()+second.picture.Cost())
+		r.admitted(t, first)
+		picture, sound := r.admitted(t, second)
+		r.ask(t, picture)
+		claimsNext(t, w, picture)
+		r.ask(t, sound)
+		claimsNext(t, w, sound)
+	})
+	t.Run("a full worker without the picture leaves it, and a free one takes it", func(t *testing.T) {
+		r := newRig(t, nil)
+		w1 := r.claimer(t, "w1", first.picture.Cost())
+		picture, sound := r.admitted(t, first)
+		r.ask(t, picture)
+		claimsNext(t, w1, picture)
+		full := r.claimer(t, "w2", first.picture.Cost())
+		r.addPricedJob(t, newBesidePlay("ps-other", "09", "src9").picture, "w2", "ps-other", false, 0, 4)
+		r.ask(t, sound)
+		claimsNext(t, full, 0)
+		claimsNext(t, r.claimer(t, "w3", 1), sound)
+	})
+	t.Run("another viewer's sound still counts against a picture", func(t *testing.T) {
+		r := newRig(t, nil)
+		w := r.claimer(t, "w1", first.picture.Cost())
+		picture, _ := r.admitted(t, first)
+		r.addPricedJob(t, newBesidePlay("ps-other", "09", "src9").sound, "w1", "ps-other", false, 0, 4)
+		r.ask(t, picture)
+		claimsNext(t, w, 0)
+	})
+}
+
+func TestAPictureAndItsSoundMoveTogetherWhenTheirWorkerIsLost(t *testing.T) {
+	first := newBesidePlay("ps-first", "01", "src1")
+	for _, order := range []string{"picture asked first", "sound asked first"} {
+		t.Run(order, func(t *testing.T) {
+			r := newRig(t, nil)
+			lost := r.claimer(t, "w1", first.picture.Cost())
+			picture, sound := r.admitted(t, first)
+			r.ask(t, picture)
+			claimsNext(t, lost, picture)
+			r.ask(t, sound)
+			claimsNext(t, lost, sound)
+			r.exec(t, "UPDATE transcode_jobs SET lease_expires_at = now() - interval '1 second' WHERE worker = 'w1'")
+			r.exec(t, "DELETE FROM transcode_nodes WHERE id = 'w1'")
+			w := r.claimer(t, "w2", first.picture.Cost())
+			place := func(spec playback.Spec) int64 {
+				t.Helper()
+				id, _, _, err := r.jobs(t).place(context.Background(), spec, spec.Hash(), 0, first.id, 1, 1, false, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			if order == "sound asked first" {
+				claimsNext(t, w, place(first.sound))
+				claimsNext(t, w, place(first.picture))
+				return
+			}
+			claimsNext(t, w, place(first.picture))
+			claimsNext(t, w, place(first.sound))
+		})
+	}
+}
+
+// A helper speeds another viewer's playback up. The sound needs none stopped: its picture's worker takes it.
+func TestNoHelperGivesWayForASoundItsPicturesWorkerTakes(t *testing.T) {
+	first, other := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-other", "09", "src9")
+	r := newRig(t, nil)
+	w := r.claimer(t, "w1", first.picture.Cost())
+	picture, sound := r.admitted(t, first)
+	r.ask(t, picture)
+	claimsNext(t, w, picture)
+	r.claimer(t, "w2", other.picture.Cost())
+	helper := r.addPricedJob(t, other.picture, "w2", "helper", true, 0, 4)
+	if _, _, _, err := r.jobs(t).place(context.Background(), first.sound, first.sound.Hash(), 0, first.id, 0, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := r.pool.QueryRow(context.Background(), "SELECT state FROM transcode_jobs WHERE id = $1", helper).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "running" {
+		t.Fatalf("helper is %s after the sound %d was asked for, want running", state, sound)
+	}
+	claimsNext(t, w, sound)
+}

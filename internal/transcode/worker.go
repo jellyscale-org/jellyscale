@@ -716,8 +716,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// admission's viewerJobs filter so a quality or audio switch beside the
 	// viewer's own audio is not admitted and then stranded at claim (including
 	// when the worker is at audioBound).
+	// A viewer's picture never waits for its own playback's sound, which may be running beside it already.
 	mineFor := func(queued capJob) *ledger {
-		return waiveOwnAudio(mine, w.ID, jobs, queued, false)
+		return waiveOwnAudio(mine, w.ID, jobs, queued, !queued.Audio && !queued.Helper && !queued.Prepare)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
 	selfCaps := selfNode.GPUCapabilities()
@@ -764,6 +765,8 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if queued.Worker != "" || queued.Reserved {
 			continue
 		}
+		// The worker that runs a playback's picture takes its sound whatever cores it has free, as admission did.
+		queued.BesidePicture = queued.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return j.Worker == w.ID && pictureOf(j, queued) })
 		take, claimedShared := w.claimDecision(mineFor(queued), nodes, jobs, queued)
 		if !take {
 			continue
@@ -902,12 +905,20 @@ func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, inc
 	return &adjusted
 }
 
+// pictureOf reports whether j makes the picture for the playback that asked for sound, which hears sound beside it: a
+// viewer's job, its own or one it watches.
+func pictureOf(j, sound capJob) bool {
+	return !j.Audio && !j.Helper && sound.Owner != "" && (j.Owner == sound.Owner || slices.Contains(j.Watchers, sound.Owner))
+}
+
 // reservedProtects reports whether queued must respect the queued reservation j.
 // Helpers yield to every reservation; viewer jobs yield to earlier reservations,
 // and in the cautious pass also to newer reservations that any worker doubts so
 // an older small job cannot claim the healthy worker out from under them.
 func reservedProtects(nodes []capNode, queued, j capJob, withDoubted bool) bool {
-	return j.Worker == "" && j.Reserved && (queued.Helper || j.ID < queued.ID || (withDoubted && doubtedOnAny(nodes, j)))
+	// A playback's picture and sound were admitted together and hold no room against each other.
+	ownOtherHalf := !queued.Helper && j.Audio != queued.Audio && j.Owner == queued.Owner
+	return j.Worker == "" && j.Reserved && !ownOtherHalf && (queued.Helper || j.ID < queued.ID || (withDoubted && doubtedOnAny(nodes, j)))
 }
 
 // reservedLedger places queued reservations that take precedence over queued on

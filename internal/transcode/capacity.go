@@ -785,6 +785,9 @@ type capJob struct {
 	// Prepare: a helper that makes a prepared rendition, which no viewer waits on. It never needs more than a whole
 	// worker, so a worker too small to keep it at real time still makes it, slower, when it has nothing else to do.
 	Prepare bool
+	// BesidePicture: the sound of a playback whose picture job is what the cores are judged on. It needs no cores
+	// free, only its memory, its scratch and a place under audioBound; its cores are recorded as any job's.
+	BesidePicture bool
 	// Class is the kind of re-encode (playback.Spec.CapacityClass) whose rating
 	// the worker's capacity for it is read from.
 	Class string
@@ -1424,7 +1427,7 @@ func (l *ledger) checkRoomWith(worker string, r workerRoom, job capJob, waiver b
 		tooSlow: l.cautious && n.tooSlowAt(tooSlowJob, l.rehearseRestart),
 		gpuCaps: n.satisfiesGPU(job),
 		gpuEnc:  gpuRoomFits(n, r, job),
-		cores:   prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
+		cores:   job.BesidePicture || prepareOK && hostOK && l.limitWith(worker, job, empty, loaded, useWaiver)-r.used >= need-coresSlack,
 		copies:  !job.Copy || r.copies < copyBound,
 		audio:   !job.Audio || r.audio < audioBound,
 		memory:  r.memory >= job.Memory,
@@ -2005,6 +2008,9 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	// A job stuck in the queue was admitted already, and is not held to a doubt again (judge).
 	l.cautious = !stuck
 	l.rehearseRestart = !stuck && !job.Helper
+	// A sound beside its playback's picture is taken by that picture's worker: no helper gives way for its cores. One
+	// that has waited unclaimed (stuck) is held to them again, so that a helper can still rescue it.
+	job.BesidePicture = !stuck && job.Audio && slices.ContainsFunc(jobs, func(j capJob) bool { return pictureOf(j, job) })
 	if !stuck && l.admit(job).Reason == "" {
 		return false, nil
 	}

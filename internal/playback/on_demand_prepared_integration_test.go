@@ -4,6 +4,7 @@ package playback_test
 
 import (
 	"net/http"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,49 @@ func TestPlayMakesAndPromotesAPreparedRendition(t *testing.T) {
 	}
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '10 seconds'`); n != 1 {
 		t.Fatal("the next Play did not refresh the rendition's keep")
+	}
+}
+
+// A prepared picture with its sound as a separate stream takes a hair more cores than the picture alone. On a worker
+// the picture all but fills, Play still makes it on demand and that worker makes the sound beside it.
+func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Quiet Harbour (2004).mp4": uhd(t, "teal", 9, false),
+	}, onDemandOptions(2)...)
+	optInOnDemand(deploy)
+
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
+	if !deploy.preparedPlan(playing.ID) {
+		t.Fatal("Play did not make the prepared rendition")
+	}
+
+	// The player gets both streams: the worker claimed the sound, though the picture left it no cores for one.
+	picture := deploy.whole(playing)
+	if got := probed(t, picture, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
+		t.Errorf("the rendition's picture is %q, want h264,1920,1080", got)
+	}
+	master := fetch(t, deploy.base, playing.Link, nil)
+	_, sounds := parseMediaURIs(string(master.body))
+	if len(sounds) != 1 {
+		t.Fatalf("want the sound as a separate stream:\n%s", master.body)
+	}
+	for _, uri := range sounds {
+		listed := fetch(t, deploy.base, playing.in(uri), nil)
+		var sound []byte
+		for _, line := range strings.Split(string(listed.body), "\n") {
+			name, isInit := strings.CutPrefix(line, `#EXT-X-MAP:URI="`)
+			if !isInit && (line == "" || strings.HasPrefix(line, "#")) {
+				continue
+			}
+			got := deploy.segment(playing, path.Dir(uri)+"/"+strings.TrimSuffix(name, `"`))
+			if got.status != http.StatusOK {
+				t.Fatalf("sound %s: %d %s", name, got.status, got.body)
+			}
+			sound = append(sound, got.body...)
+		}
+		if got := probed(t, sound, "a:0", "stream=codec_name"); got != "aac" {
+			t.Errorf("the sound stream is %q, want aac", got)
+		}
 	}
 }
 

@@ -739,8 +739,10 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 		}
 		var logged []usedLog
 		retryLockless := false
+		picture := false // This Play has a picture job, which its sound goes beside.
 		for i, item := range prepared {
 			req, hash, job := item.req, item.hash, item.job
+			job.BesidePicture = job.Audio && picture
 			var adm Admission
 			liveID, liveStart, liveAdmitted, live, err := liveJobAtInfo(ctx, tx, hash, playback.OutputVersion, req.Start, queue, reserve)
 			if err != nil {
@@ -780,6 +782,7 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 					return nil, err
 				}
 				batchAdmissions[i] = adm
+				picture = picture || !job.Audio
 				continue
 			}
 			effectiveReplace := req.Replacement
@@ -875,6 +878,7 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 				}
 				judged.Delivery = DeliveryNew
 				judged.JobID = jobID
+				picture = picture || !job.Audio
 			}
 			if usedBasis && effectiveReplace != nil {
 				logged = append(logged, usedLog{hash: hash, playback: req.Viewer.PlaySessionID, replaces: replacesSession, judged: judged})
@@ -952,10 +956,13 @@ func (j *Jobs) LookAtBatch(ctx context.Context, reqs []Reservation) ([]Admission
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 	var placed []capJob
+	picture := false // As in ReserveBatch.
 	for i, req := range reqs {
+		jobs[i].BesidePicture = jobs[i].Audio && picture
 		if _, live, err := liveJobAtID(ctx, tx, hashes[i], playback.OutputVersion, req.Start, queue, reserve); err != nil {
 			return nil, err
 		} else if live {
+			picture = picture || !jobs[i].Audio
 			continue
 		}
 		verdict, _, _, _, err := j.judgeInTx(ctx, tx, hashes[i], playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, jobs[i], nil, true, placed...)
@@ -970,6 +977,7 @@ func (j *Jobs) LookAtBatch(ctx context.Context, reqs []Reservation) ([]Admission
 		if verdict.Reason != "" {
 			return admissions, nil
 		}
+		picture = picture || !jobs[i].Audio
 		placedJob := jobs[i]
 		placedJob.Reserved = true
 		if verdict.How == AdmittedShared && len(verdict.Workers) >= 2 {
@@ -1674,7 +1682,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 				return err
 			}
 		}
-		job.Admitted = carriedAdmitted
+		job.Admitted, job.Owner = carriedAdmitted, owner
 		if !found {
 			// Admit under the placement lock, instead of inserting a queued job no worker can claim, a playback whose Play
 			// reservation expired before its first media request arrived, and an early start.
