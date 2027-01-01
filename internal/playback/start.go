@@ -657,7 +657,8 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		}
 	}
 	// A move to another stream names no title: it weighs only copies that are there.
-	if request.TitleID != "" {
+	// A list's versions each have a file, so none of them is looked up as gone.
+	if request.TitleID != "" && ctx.Value(asListedKey{}) == nil {
 		gone, err := collection.Gone(ctx, service.Pool, request.TitleID)
 		if err != nil {
 			return nil, err

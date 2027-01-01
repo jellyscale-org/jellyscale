@@ -71,7 +71,23 @@ const peakSQL = `COALESCE((SELECT peak_bps FROM readings r WHERE r.id = checked_
 // versions with a copy that is being checked; "" stands for a copy that has no
 // version yet. A copy recorded as gone is neither.
 func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []Copy, checking []string, err error) {
-	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size, COALESCE(track_list_id::text, ''),
+	all, err := CopiesOf(ctx, pool, []string{titleID})
+	for _, only := range all { // Keyed as the database writes the id, not as asked.
+		return only.Copies, only.Checking, err
+	}
+	return nil, nil, err
+}
+
+// TitleCopies are what Copies answers for one title.
+type TitleCopies struct {
+	Copies   []Copy
+	Checking []string
+}
+
+// CopiesOf is Copies for many titles in the same two statements, by title id; a
+// title with nothing listed has no entry.
+func CopiesOf(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (map[string]TitleCopies, error) {
+	rows, err := pool.Query(ctx, `SELECT item_id::text, id::text, reading_id::text, location, store_key, object_etag, size, COALESCE(track_list_id::text, ''),
 			COALESCE(container, ''), COALESCE(start_ms, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id) > COALESCE(start_ms, 0) + $2,
 				keyframes[1] > (COALESCE(start_ms, 0) + $2) * 10000, false),
@@ -84,14 +100,16 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 			state = 'held',
 			`+library.BesideColumn("checked_sources")+`,
 			COALESCE((SELECT keyframe_state = 'none' AND cardinality(dropped_keyframes) > 0 FROM readings r WHERE r.id = checked_sources.reading_id), false)
-		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
-		ORDER BY state = 'held', added_at, id`, titleID, lateBy.Milliseconds())
+		FROM checked_sources WHERE `+listedInSQL+` AND reading_state = 'read'
+		ORDER BY state = 'held', added_at, id`, titleIDs, lateBy.Milliseconds())
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	all := map[string]TitleCopies{}
+	var titleID string
 	var found Copy
 	var tracks, besides []byte
-	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
+	_, err = pgx.ForEachRow(rows, []any{&titleID, &found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
 		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs,
 		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes, &found.Held, &besides, &found.IndexWithdrawn}, func() error {
 		each := found
@@ -110,21 +128,29 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 				each.Besides = files
 			}
 		}
-		copies = append(copies, each)
+		title := all[titleID]
+		title.Copies = append(title.Copies, each)
+		all[titleID] = title
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	rows, err = pool.Query(ctx, `SELECT DISTINCT COALESCE(m.reading_id::text, '') FROM media_sources m
-		WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held')
+	rows, err = pool.Query(ctx, `SELECT DISTINCT m.item_id::text, COALESCE(m.reading_id::text, '') FROM media_sources m
+		WHERE m.item_id = ANY($1::uuid[]) AND m.state IN ('present', 'held')
 			AND NOT (m.missing AND m.checked_token IS NULL)
-			AND NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id)`, titleID)
+			AND NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id)`, titleIDs)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	checking, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	return copies, checking, err
+	var versionID string
+	_, err = pgx.ForEachRow(rows, []any{&titleID, &versionID}, func() error {
+		title := all[titleID]
+		title.Checking = append(title.Checking, versionID)
+		all[titleID] = title
+		return nil
+	})
+	return all, err
 }
 
 // PresentCopies are a title's present read copies, the earliest added first,

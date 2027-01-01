@@ -13,9 +13,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/config"
@@ -29,6 +32,16 @@ import (
 )
 
 type object = map[string]any
+
+// statementCount counts the statements a pool sends.
+type statementCount struct{ atomic.Int64 }
+
+func (count *statementCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	count.Add(1)
+	return ctx
+}
+
+func (count *statementCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // shape is one version's file as it was read: its container, picture and sounds,
 // and the size Play's answers name it by.
@@ -191,6 +204,9 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 	version("unreadable", "h264-mp4", "failed")
 	title("still being checked", "film")
 	version("still being checked", "h264-mp4", "waiting")
+	film("converted only beside a new copy", "av1-4k")
+	film("file gone", "h264-mp4")
+	film("4k file gone", "hevc4k", "h264-mkv")
 
 	title("a show", "show")
 	season := one(`INSERT INTO items (id, kind, parent_id, name, season, created) VALUES (gen_random_uuid(), 'season', $1::uuid, 'Season 1', 1, 1) RETURNING id::text`, ids["a show"])
@@ -231,9 +247,14 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 		t.Fatalf("approve: %d %s", approvals.Code, approvals.Body)
 	}
 	version("partly approved", "hevc4k", "read")
+	// Recorded as having no file, as a Play or a check leaves it.
+	exec(`UPDATE media_sources SET checked_token = NULL, missing = true
+		WHERE item_id = $1::uuid OR (item_id = $2::uuid AND store_key LIKE '%.mp4')`, ids["file gone"], ids["4k file gone"])
 	// A copy that arrives after the approval and is still being read.
 	exec(`INSERT INTO media_sources (id, item_id, location, store_key, object_etag, checked_token, seen_token, state, size, content_identity)
 		VALUES (gen_random_uuid(), $1::uuid, 'films', 'new.mp4', 'new', '', 'new', 'present', 1000, '')`, ids["unreadable beside a new copy"])
+	exec(`INSERT INTO media_sources (id, item_id, location, store_key, object_etag, checked_token, seen_token, state, size, content_identity)
+		VALUES (gen_random_uuid(), $1::uuid, 'films', 'another.mp4', 'new', '', 'new', 'present', 1000, '')`, ids["converted only beside a new copy"])
 
 	video := []object{
 		{"codec": "h264", "profiles": []string{"high", "main"}, "maxLevel": 52, "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "ranges": []string{"sdr"}},
@@ -261,6 +282,11 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 		"not approved": fullHD, "unreadable": "", "still being checked": "-", "a show": "-",
 		"episode 1": fourK, "episode 2": "", "no such title": "-",
 		"a marked original the file cannot play": fourK, "unreadable beside a new copy": "-",
+		// Play would re-encode it, whatever the copy being checked turns out to be.
+		"converted only beside a new copy": "",
+		// A file recorded gone is no version: Play passes over it, and with no
+		// other there is nothing to answer about.
+		"file gone": "-", "4k file gone": fullHD,
 	}
 	with := func(base map[string]string, changes map[string]string) map[string]string {
 		changed := map[string]string{}
@@ -382,10 +408,59 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 	}
 
 	t.Run("a title gone since it was listed", func(t *testing.T) {
-		formats, judged, err := playing.Unconverted(ctx, playback.Who{ProfileID: parent},
-			playback.Request{TitleID: uuid.NewString(), Versions: []collection.Version{{ID: uuid.NewString(), State: "read"}}}, false)
-		if err != nil || judged {
-			t.Errorf("answered %v, %v, %v", formats, judged, err)
+		reaches, err := playing.Unconverted(ctx, playback.Who{ProfileID: parent},
+			[]playback.Request{{TitleID: uuid.NewString(), Versions: []collection.Version{{ID: uuid.NewString(), State: "read"}}}}, false)
+		if err != nil || len(reaches) != 1 || reaches[0].Judged {
+			t.Errorf("answered %v, %v", reaches, err)
+		}
+	})
+
+	t.Run("reads as often however many titles", func(t *testing.T) {
+		var reads statementCount
+		config := pool.Config()
+		config.ConnConfig.Tracer, config.MaxConns = &reads, 1
+		counted, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(counted.Close)
+		countedAPI, err := contract.New(&contract.Dependencies{DB: counted, People: peopleService, PublicAddress: "https://media.example.test",
+			Playback: &playback.Service{Pool: counted, Silence: playback.Silence, Making: &transcode.Jobs{Pool: counted, SegmentsURI: "made"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		countedAPI.Ready()
+		// Each title has one version, or none of them is both to be re-encoded
+		// and beside a picture sent untouched, which is judged on its own.
+		one := []string{"as it is"}
+		many := []string{"as it is", "repackaged", "sound converted", "converted only", "Dolby Vision",
+			"another sound by default", "a marked original the file cannot play", "episode 1", "episode 2", "4k file gone"}
+		for _, who := range []string{"parent", "child"} {
+			for _, device := range []string{"tv", "browser"} {
+				read := func(names []string) int64 {
+					asked := make([]string, len(names))
+					for at, name := range names {
+						asked[at] = ids[name]
+					}
+					body, err := json.Marshal(object{"device": devices[device], "titleIds": asked})
+					if err != nil {
+						t.Fatal(err)
+					}
+					request := httptest.NewRequest(http.MethodPost, "https://media.example.test/api/v1/unconverted-pictures", bytes.NewReader(body))
+					request.Header.Set("Content-Type", "application/json")
+					request.Header.Set("Authorization", "Bearer "+tokens[who])
+					recorder := httptest.NewRecorder()
+					reads.Store(0)
+					countedAPI.ServeHTTP(recorder, request)
+					if recorder.Code != http.StatusOK || strings.Count(recorder.Body.String(), `"id"`) != len(names) {
+						t.Fatalf("%d %s, want %d titles", recorder.Code, recorder.Body, len(names))
+					}
+					return reads.Load()
+				}
+				if alone, together := read(one), read(many); alone != together {
+					t.Errorf("%s on %s: %d reads for one title, %d for %d", who, device, alone, together, len(many))
+				}
+			}
 		}
 	})
 
