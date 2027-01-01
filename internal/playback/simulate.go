@@ -21,6 +21,7 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	ctx = explaining(context.WithValue(ctx, dryRunKey{}, true))
+	request = request.limited()
 	request.dry = true
 	// With no viewer there is no place to resume from.
 	if request.StartMs == nil {
@@ -37,6 +38,9 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 	// A spent budget: capacity is looked at once, never waited for.
 	who := Who{}
 	sent, started, _, err := service.chooseAndStart(ctx, &who, request, &all, &joinBudget{})
+	if err != nil {
+		err = service.restated(ctx, who, request, copies, checking, err)
+	}
 	var refused Refusal
 	switch {
 	case errors.As(err, &refused):

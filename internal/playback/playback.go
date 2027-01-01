@@ -49,6 +49,8 @@ const (
 	ConversionStopped Refusal = "conversion-stopped"
 	// DataCapNotMet refuses a capped Play that would play without its cap.
 	DataCapNotMet Refusal = "data-cap-not-met"
+	// PictureLimitNotMet refuses a Play that would play without its size limit.
+	PictureLimitNotMet Refusal = "picture-limit-not-met"
 	// AccountStreamLimit refuses a Play whose account already holds as many live playbacks as the operator allows.
 	AccountStreamLimit Refusal = "account-stream-limit"
 	// AccessChanged ends a live playback when a profile switch, shared-device

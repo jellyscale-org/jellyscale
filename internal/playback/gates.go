@@ -81,6 +81,9 @@ func (device Device) fileFactWith(version collection.Version, found collection.C
 	if shown, transform, ok := device.directPlayVideo(version.ID, found.Container, *found.Reading.Picture); ok {
 		return shown, transform, ""
 	}
+	if !device.holds(found.Reading.Picture.Width, found.Reading.Picture.Height) {
+		return "", "", pictureLimit
+	}
 	return "", "", "picture-not-played"
 }
 
@@ -98,6 +101,9 @@ func (device Device) copyGate(version collection.Version, found collection.Copy)
 		return "", "no-picture"
 	}
 	if shown = shownOverHLS(device, *picture); shown == "" {
+		if !device.holds(picture.Width, picture.Height) {
+			return "", pictureLimit
+		}
 		return "", "picture-not-played"
 	}
 	return shown, ""

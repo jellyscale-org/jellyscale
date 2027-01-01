@@ -1349,3 +1349,36 @@ func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
 		}
 	})
 }
+
+// A size limit still holds when the playback moves: the other version's picture
+// would be copied as it is, and is converted into the box instead.
+func TestAStreamMoveStaysInsideTheSizeLimit(t *testing.T) {
+	english := func(size string) []byte {
+		return made(t, ".mkv", "-f", "lavfi", "-i", "color=c=navy:size="+size+":rate=24:duration=6",
+			"-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48",
+			"-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac", "-metadata:s:a:0", "language=eng")
+	}
+	const played = "Boxed Tide (2004)/Boxed Tide (2004) - 180p.mkv"
+	deploy := started(t, map[string][]byte{
+		played: english("320x180"),
+		"Boxed Tide (2004)/Boxed Tide (2004) - 120p.mkv": english("214x120"),
+	})
+	titleID := deploy.filmID("Boxed Tide")
+	larger := deploy.versionOfHeight(titleID, 180)
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser(),
+		"maxPicture": map[string]any{"width": 160, "height": 90}})
+	if playing.VersionID != larger {
+		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	}
+	if err := os.Rename(filepath.Join(deploy.films, played), filepath.Join(t.TempDir(), "away.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "the first version's segment", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
+	if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
+		t.Fatalf("a segment after the move: %d %s", got.status, got.body)
+	}
+	delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+	if picture := delivery.How.Picture; picture.Width > 160 || picture.Height > 90 {
+		t.Errorf("moved to a %dx%d picture, want one inside 160x90", picture.Width, picture.Height)
+	}
+}

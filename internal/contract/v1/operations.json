@@ -113,7 +113,8 @@
         "properties": {
           "service": { "type": "string", "const": "jellyscale" },
           "reason": { "type": "string", "example": "version-not-served" },
-          "action": { "type": "string", "example": "ask-operator" }
+          "action": { "type": "string", "example": "ask-operator" },
+          "playsWithout": { "type": "array", "items": { "type": "string" }, "example": ["maxPicture"], "description": "startPlayback only, and only when the Play sent maxPicture. The smallest set of limits this Play sent whose removal would let the film's own picture be sent now, without conversion: [\"maxPicture\"] when removing the size limit alone does it, also when removing either limit alone would; [\"maxBitrate\"] when only removing the data cap alone does it; [\"maxPicture\",\"maxBitrate\"] only when neither alone is enough. It judges the same request: with versionId only that version counts, and it is never given for a Play with renditionId. Absent when nothing would help. Open: an app ignores names it doesn't know." }
         }
       }
     }

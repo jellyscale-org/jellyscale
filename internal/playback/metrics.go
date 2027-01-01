@@ -78,7 +78,7 @@ func countPlaybackEnded(r Refusal, why cause) {
 func playRefusalReason(r Refusal) string {
 	switch r {
 	case NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound, TrackNotFound,
-		TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, AccountStreamLimit, WaitAgain:
+		TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, PictureLimitNotMet, AccountStreamLimit, WaitAgain:
 		return string(r)
 	}
 	return "unknown"
