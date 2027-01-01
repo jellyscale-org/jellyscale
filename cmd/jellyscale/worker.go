@@ -60,6 +60,7 @@ func runWorker(args []string) {
 	opened, _ := askLocations(cfg, credentials)
 	var films []collection.Location
 	storageClasses := make(map[string]string, len(cfg.Films()))
+	readLimits := map[string]int64{}
 	for _, location := range cfg.Films() {
 		loc := collection.Location{
 			Name:             location.Name,
@@ -67,6 +68,11 @@ func runWorker(args []string) {
 			Kind:             location.Kind,
 			Path:             location.Path,
 			PrepareSubtitles: location.EffectivePrepareSubtitles(),
+		}
+		loc.ReadLimit = loc.ReadLimitFor(location.BackgroundReadLimit)
+		if loc.ReadLimit > 0 {
+			readLimits[location.Name] = loc.ReadLimit
+			slog.Info("background reads of whole films from a location are limited", "location", location.Name, "megabytesPerSecond", loc.ReadLimit/1_000_000)
 		}
 		films = append(films, loc)
 		storageClasses[location.Name] = loc.StorageClass()
@@ -132,6 +138,7 @@ func runWorker(args []string) {
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
 		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
 		StorageClasses: storageClasses,
+		ReadLimits:     readLimits,
 		InitContext:    acceptCtx,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]

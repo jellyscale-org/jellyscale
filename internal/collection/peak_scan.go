@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -149,10 +150,14 @@ func (reader *Reader) nextScan(ctx context.Context) (bool, error) {
 // worker down waits rather than being taken again at once.
 func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 	var job *scanJob
-	disk := reader.diskLocationNames()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		names, err := reader.scannableNow(ctx, tx)
+		if err != nil {
+			return err
+		}
+		disk := slices.DeleteFunc(reader.diskLocationNames(), func(name string) bool { return !slices.Contains(names, name) })
 		var next scanJob
-		err := tx.QueryRow(ctx, claimedScanSQL, reader.locationNames(), scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
+		err = tx.QueryRow(ctx, claimedScanSQL, names, scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
 			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if len(disk) == 0 {
@@ -232,7 +237,8 @@ func (reader *Reader) endLapsedScans(ctx context.Context) error {
 
 // scan makes one attempt at a claimed scan, and records how it ended.
 func (reader *Reader) scan(ctx context.Context, job scanJob) {
-	attempt, cancel := context.WithTimeout(ctx, scanAttempt)
+	declared, _ := reader.locationByName(job.location)
+	attempt, cancel := context.WithTimeout(ctx, scanAttempt+store.SlowReadAllowance(job.size, declared.ReadLimit))
 	defer cancel()
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
@@ -275,7 +281,11 @@ func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Pea
 		}
 	}()
 	object := store.Object{Key: job.key, Size: job.size, ETag: job.etag}
-	peak, err = library.ScanPeak(ctx, reader.films(job.location), object, job.picture)
+	films := reader.films(job.location)
+	if declared, _ := reader.locationByName(job.location); declared.ReadLimit > 0 {
+		films = store.Paced(films, store.NewPace(declared.ReadLimit))
+	}
+	peak, err = library.ScanPeak(ctx, films, object, job.picture)
 	if err == nil && !peak.Measured() {
 		err = library.ErrNoPeak
 	}

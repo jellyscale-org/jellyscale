@@ -43,9 +43,9 @@ const (
 	subtitleNotifyPayload     = "subtitle"
 )
 
-// StorageClass classifies a location as local disk, NAS, or S3 using
-// Location.Kind and statfs(2) via watch.ProbeFS. Unknown or non-watchable disk
-// mounts default conservatively to StorageNAS.
+// StorageClass classifies a location as local disk, NAS, or S3. A disk
+// location is NAS, which is shared storage, when its folder or any mount below
+// it can't be watched: network, FUSE and unclassified filesystems.
 func (loc Location) StorageClass() string {
 	if loc.Kind == "s3" {
 		return StorageS3
@@ -53,14 +53,27 @@ func (loc Location) StorageClass() string {
 	if loc.Path == "" {
 		return StorageLocal
 	}
-	probe := loc.ProbeFS
+	probe, mounts := loc.ProbeFS, loc.Mounts
 	if probe == nil {
 		probe = watch.ProbeFS
 	}
-	if probe(loc.Path).Watchable {
-		return StorageLocal
+	if mounts == nil {
+		mounts = watch.MountsBelow
 	}
-	return StorageNAS
+	if !probe(loc.Path).Watchable {
+		return StorageNAS
+	}
+	below, err := mounts(loc.Path)
+	if err != nil {
+		slog.Warn("reading the mounts below a location failed, so it counts as shared storage", "location", loc.Name, "error", err)
+		return StorageNAS
+	}
+	for _, mount := range below {
+		if !probe(mount).Watchable {
+			return StorageNAS
+		}
+	}
+	return StorageLocal
 }
 
 // SubtitlePrepPolicy returns whether proactive background preparation should

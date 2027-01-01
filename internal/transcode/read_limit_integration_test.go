@@ -1,0 +1,235 @@
+//go:build integration
+
+package transcode
+
+import (
+	"context"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/library/librarytest/storetest"
+	"jellyscale/internal/store"
+	"jellyscale/internal/subtitles"
+)
+
+// limit makes location shared storage that w reads at rate bytes a second.
+func limit(w *Worker, location string, rate int64) {
+	w.StorageClasses = map[string]string{location: "nas"}
+	w.ReadLimits = map[string]int64{location: rate}
+}
+
+func (r *rig) watchPlayback(t *testing.T) {
+	t.Helper()
+	r.exec(t, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, reported_at, paused)
+		VALUES ($1::uuid, decode('0123456789abcdef', 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, '{}'::jsonb, 0, now(), false)`,
+		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString())
+}
+
+func TestLimitedReadsTakeTurnsAndGoOnWhilePeopleWatch(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w1, w2 := newDirectSubtitleWorker(t, r, nil), newDirectSubtitleWorker(t, r, nil)
+	limit(w1, "nas", 20_000_000)
+	limit(w2, "nas", 20_000_000)
+	for _, key := range []string{"subtitles/a/e/text", "subtitles/b/e/text"} {
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: key, Index: 2, Priority: SubtitlePriorityProactive, Location: "nas"}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.watchPlayback(t)
+	r.addJob(t, r.spec, "running", "another-worker", false, 0)
+
+	job, ok, err := w1.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok {
+		t.Fatalf("claim during playback and a transcode = %v, %v, want a limited pass to start", ok, err)
+	}
+	if second, ok, err := w2.claimProactiveSubtitle(ctx, ""); err != nil || ok {
+		t.Fatalf("second worker claimed %s (%v, %v) while a pass read that storage: together they exceed the limit", second.Key, ok, err)
+	}
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: "subtitles/v/e/text", Kind: "track", Item: "i", Source: "v", Index: 2, Priority: SubtitlePriorityViewer, Location: "nas"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	if viewer, ok, err := w1.claimSubtitle(ctx, "viewer", ""); err != nil || !ok {
+		t.Fatalf("viewer's job = %+v, %v, %v, want it claimed beside the limited pass", viewer, ok, err)
+	}
+	if w1.shouldYieldProactiveCluster(ctx, job) {
+		t.Fatal("a limited pass made way, so it would start again from the beginning")
+	}
+}
+
+func TestSpeculativePassesLetAnAskedCountGoFirst(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+	limit(w, "films", 20_000_000)
+	src, item, reading, _, _ := insertCoalescedFixture(t, r)
+	if err := collection.QueueScan(ctx, r.pool, reading); err != nil {
+		t.Fatal(err)
+	}
+	if r.count(t, `SELECT count(*) FROM peak_scans WHERE worker IS NULL AND reason IS NULL`) != 1 {
+		t.Fatal("no count is queued for the film a Play asked about")
+	}
+	queue := func(key string, priority int16) {
+		t.Helper()
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: item, Source: src.ID, Index: 2, Priority: priority, Location: "films"}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue("subtitles/a/e/text", SubtitlePriorityProactive)
+	if job, ok, err := w.claimProactiveSubtitle(ctx, ""); err != nil || ok {
+		t.Fatalf("claimed %s (%v, %v) ahead of a count a Play asked for", job.Key, ok, err)
+	}
+	queue("subtitles/b/e/text", SubtitlePriorityNextEpisode)
+	if job, ok, err := w.claimProactiveSubtitle(ctx, ""); err != nil || !ok || job.Priority != SubtitlePriorityNextEpisode {
+		t.Fatalf("claim = %+v, %v, %v, want the next episode's pass, which a viewer is near", job, ok, err)
+	}
+}
+
+// readSizes notes how much of the film each read of the disk asked for.
+type readSizes struct {
+	store.Store
+	once  sync.Once
+	first chan int
+}
+
+func (s *readSizes) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, from, version)
+	if err != nil {
+		return nil, object, err
+	}
+	return sizedBody{ReadCloser: body, store: s}, object, nil
+}
+
+type sizedBody struct {
+	io.ReadCloser
+	store *readSizes
+}
+
+func (b sizedBody) Read(p []byte) (int, error) {
+	b.store.once.Do(func() { b.store.first <- len(p) })
+	return b.ReadCloser.Read(p)
+}
+
+// stalledPass starts a speculative pass over the rig's film on storage limited
+// to a byte a second, so that only lifting the limit lets it end, and returns
+// once it reads. ended closes when the worker is done with the job.
+func stalledPass(t *testing.T, r *rig) (w *Worker, key string, ended chan struct{}) {
+	t.Helper()
+	ctx := context.Background()
+	source, _ := r.track(t)
+	key = subtitles.PassKey(source)
+	w = newDirectSubtitleWorker(t, r, nil)
+	w.Heartbeat, w.Lease = 100*time.Millisecond, time.Minute
+	limit(w, source.StoreURI, 1)
+	var cache storetest.Cache
+	disk, err := cache.Open(source.StoreURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	films := &readSizes{Store: disk, first: make(chan int, 1)}
+	w.Media = func(string) (store.Store, error) { return films, nil }
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityProactive, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	running, stop := context.WithCancel(ctx)
+	ended = make(chan struct{})
+	go func() {
+		defer close(ended)
+		w.runSubtitle(running, running, job)
+	}()
+	t.Cleanup(func() { stop(); <-ended })
+	select {
+	case size := <-films.first:
+		if size != 1 {
+			t.Fatalf("the pass asked the disk for %d bytes at once, so the limit of 1 a second does not hold it", size)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the pass never read the film")
+	}
+	return w, key, ended
+}
+
+func (r *rig) subtitleState(t *testing.T, key string) (state string, attempts int) {
+	t.Helper()
+	if err := r.pool.QueryRow(context.Background(), `SELECT state, attempts FROM subtitle_jobs WHERE key = $1`, key).Scan(&state, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	return state, attempts
+}
+
+func TestPlaybackLeavesALimitedPassRunningAndAViewerWaitingLiftsIt(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w, key, ended := stalledPass(t, r)
+
+	r.watchPlayback(t)
+	var played time.Time
+	if err := r.pool.QueryRow(ctx, `SELECT now()`).Scan(&played); err != nil {
+		t.Fatal(err)
+	}
+	// Renewed half a second after the play, by when the pass has looked at it.
+	waitFor(t, "heartbeats after the playback", 30*time.Second, func() bool {
+		return r.count(t, `SELECT count(*) FROM subtitle_jobs WHERE state <> 'running' OR lease_expires_at > $1`,
+			played.Add(w.Lease+500*time.Millisecond)) > 0
+	})
+	if state, attempts := r.subtitleState(t, key); state != "running" || attempts != 1 {
+		t.Fatalf("after a playback began the pass is %s, attempt %d, want still running its first", state, attempts)
+	}
+
+	// Another film's work for a viewer, from the same storage: full speed.
+	source, found, err := r.sources.Source(ctx, r.spec.Item, "")
+	if err != nil || !found {
+		t.Fatalf("source: %v %v", found, err)
+	}
+	fonts := subtitles.FontsKey(source.ID, source.ETag)
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: fonts, Kind: "fonts", Item: r.spec.Item, Source: source.ID, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	viewer, ok, err := w.claimSubtitle(ctx, "viewer", "")
+	if err != nil || !ok {
+		t.Fatalf("viewer claim = %v, %v", ok, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	w.runSubtitle(bounded, bounded, viewer)
+	if state, _ := r.subtitleState(t, fonts); state != "done" {
+		t.Fatalf("the viewer's job is %s, want done while the limited pass still reads", state)
+	}
+
+	// The viewer asks for the track the pass is making: it is now theirs.
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the pass stayed limited although a viewer waits for it")
+	}
+	if state, attempts := r.subtitleState(t, key); state != "done" || attempts != 1 {
+		t.Fatalf("the pass is %s after attempt %d, want done on its first", state, attempts)
+	}
+}
+
+func TestShutdownStopsALimitedPass(t *testing.T) {
+	r := newRig(t, nil)
+	w, key, ended := stalledPass(t, r)
+	w.yieldProactive(errProactiveYield)
+	w.yieldProactive(errDraining)
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("stopping the worker waited for the limited pass")
+	}
+	if state, attempts := r.subtitleState(t, key); state != "queued" || attempts != 0 {
+		t.Fatalf("the pass is %s with %d attempts, want queued again with none counted", state, attempts)
+	}
+}

@@ -148,23 +148,36 @@ func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfil
 				return err
 			}
 		}
-		// Yield while viewer subtitle work, newly discovered proactive prep, or
-		// live transcodes are active.
-		var busy, playing bool
+		// Yield while viewer subtitle work or newly discovered proactive prep is
+		// queued or running.
+		var busy, transcoding, playing bool
 		if err := tx.QueryRow(bounded, `SELECT
 			EXISTS (SELECT 1 FROM subtitle_jobs
 				WHERE priority < $1 AND kind <> 'chapters'
-				  AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
-			OR EXISTS (SELECT 1 FROM transcode_jobs
+				  AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
+			EXISTS (SELECT 1 FROM transcode_jobs
 				WHERE NOT prepare
 				  AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
 			EXISTS (SELECT 1 FROM playbacks
 				WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')`,
-			subtitlePriorityBackfill).Scan(&busy, &playing); err != nil {
+			subtitlePriorityBackfill).Scan(&busy, &transcoding, &playing); err != nil {
 			return err
 		}
 		if busy {
 			return nil
+		}
+		// A read limit is what spares viewers, so a limited location is filled
+		// while they watch; any other waits for live transcodes to end.
+		limited := func(name string) bool {
+			declared, _ := reader.locationByName(name)
+			return declared.ReadLimit > 0
+		}
+		locs := locs
+		if transcoding {
+			unlimited := func(name string) bool { return !limited(name) }
+			locs.nonNASEmbedded = slices.DeleteFunc(slices.Clone(locs.nonNASEmbedded), unlimited)
+			locs.nasEmbedded = slices.DeleteFunc(slices.Clone(locs.nasEmbedded), unlimited)
+			locs.beside = nil
 		}
 		nonNASInFlight, nasFullInFlight, err := backfillInFlightCountsTx(bounded, tx, locs.nasEmbedded)
 		if err != nil {
@@ -181,8 +194,11 @@ func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfil
 			nonNASBudget -= n
 			batchLeft -= n
 		}
-		if !playing && batchLeft > 0 {
+		if batchLeft > 0 {
 			for _, nasLoc := range locs.nasEmbedded {
+				if playing && !limited(nasLoc) {
+					continue
+				}
 				nasBudget := min(batchLeft, max(0, backfillMaxQueuedNAS-nasFullInFlight[nasLoc]))
 				if nasBudget <= 0 {
 					continue
