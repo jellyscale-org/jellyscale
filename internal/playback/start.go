@@ -46,6 +46,8 @@ type Request struct {
 	// version and device. When set, Play delivers that rendition or refuses;
 	// it never substitutes another.
 	RenditionID *string
+	// SubtitlesOff shows no subtitle, whatever is wished or kept.
+	SubtitlesOff bool
 	// PreferredAudioLanguage, PreferredSubtitleLanguage are soft hints from
 	// the app, never picks: an unmet one leaves Play exactly as it was.
 	PreferredAudioLanguage, PreferredSubtitleLanguage string
@@ -67,6 +69,11 @@ type Request struct {
 	// ServerPicture is the operator's largest picture for every Play, zero for
 	// none; limited sets it.
 	ServerPicture spec.Box
+	// kept is the profile's kept choice, read as readAs; applied are its tracks
+	// that this request carries as picks.
+	kept    *keptChoice
+	readAs  string
+	applied keptPick
 	// dry weighs the Play and writes nothing (Simulate).
 	dry bool
 	// looks are this Play's looks at its files; nil looks at nothing.
@@ -97,6 +104,8 @@ type Started struct {
 	Audio                                         []TrackSent
 	Subtitles                                     []TrackSent
 	SelectedAudioTrackID, SelectedSubtitleTrackID string
+	// KeptChoice is absent where nothing kept was considered.
+	KeptChoice *KeptChoice
 	// SubtitleWishes is nil when the Play sent no subtitle wish or picked a track.
 	SubtitleWishes *SubtitleWishes
 	// Rendition is the picture quality this playback actually delivers.
@@ -251,6 +260,8 @@ type EscalationContext struct {
 	SubtitleMode              string  `json:"subtitleMode,omitempty"`
 	ShowSigns                 bool    `json:"showSigns,omitempty"`
 	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
+	// KeptSubtitle is the profile's kept subtitle, where Play used it.
+	KeptSubtitle *people.KeptTrack `json:"keptSubtitle,omitempty"`
 	// MaxPicture is kept apart because the device holds it unexported.
 	MaxPicture spec.Box `json:"maxPicture,omitzero"`
 	// ServerPicture is the server's limit at Play: a change of the setting is
@@ -296,11 +307,16 @@ func escalationContextOf(request Request) *EscalationContext {
 		v := *request.RenditionID
 		esc.RenditionID = &v
 	}
-	if request.AudioTrackID != nil {
+	// A kept sound is recorded as no one version's: a move holds the playing
+	// language. A kept subtitle is recorded by its description, so that a move
+	// can match it in another version.
+	if request.AudioTrackID != nil && request.applied.audio == "" {
 		v := *request.AudioTrackID
 		esc.AudioTrackID = &v
 	}
-	if request.SubtitleTrackID != nil {
+	if request.applied.subtitle != "" {
+		esc.KeptSubtitle = request.kept.subtitle
+	} else if request.SubtitleTrackID != nil {
 		v := *request.SubtitleTrackID
 		esc.SubtitleTrackID = &v
 	}
@@ -373,6 +389,11 @@ type candidate struct {
 	demandPreparedHash string
 	joining            bool // Admission reported capacity joining on the last refusal.
 	picks              trackPicks
+	// picked are the kept choice's tracks this version is weighed with, and
+	// reweigh weighs it again without them, should it not start.
+	picked         keptPick
+	reweigh        func(context.Context) (candidate, error)
+	lacksKeptSound bool
 	// unavailableAudio and unavailableSubtitle name the server-resolved picked
 	// track(s) refused with TrackUnavailable, for the operator's log and trace.
 	unavailableAudio    string
@@ -429,17 +450,31 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	var chosen candidate
 	var started Started
 	var delivery string
-	// A file found gone is recorded, and the choice is made again without it.
-	for {
+	var asking Request
+	var kept map[string]titleKept
+	// A file found gone is recorded, and the choice is made again without it;
+	// so is one a changed person's kept choice no longer belongs to.
+	for reads := 1; ; reads++ {
 		copies, checking, err = collection.Copies(ctx, service.Pool, request.TitleID)
 		if err != nil {
 			return Started{}, err
 		}
-		all, err = service.candidates(ctx, who, request, copies, checking)
+		kept, err = service.keptFor(ctx, who, request.TitleID)
 		if err != nil {
 			return Started{}, err
 		}
-		chosen, started, delivery, err = service.chooseAndStart(ctx, &who, request, &all, join)
+		asking = request.asking(who, kept[strings.ToLower(request.TitleID)])
+		all, err = service.candidates(ctx, who, asking, copies, checking)
+		if err != nil {
+			return Started{}, err
+		}
+		chosen, started, delivery, err = service.chooseAndStart(ctx, &who, asking, &all, join)
+		if errors.Is(err, errPersonChanged) {
+			if reads >= attemptsPerCandidate { // gone files count too
+				return Started{}, WaitAgain
+			}
+			continue
+		}
 		if !errors.Is(err, errFileGone) && !service.refusedOverGoneFile(ctx, request, copies, err) {
 			break
 		}
@@ -447,10 +482,11 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	if err != nil {
 		return Started{}, service.restated(ctx, who, request, copies, checking, err)
 	}
+	started.KeptChoice = asking.report(chosen)
 	countCappedPlay(request, chosen)
 	if !request.dry {
 		service.logStart(ctx, who, request.App, started.ID, request.TitleID, chosen, started.StartMs, delivery)
-		service.enqueueNextEpisode(nextEpisodeRequestOf(who, request, chosen))
+		service.enqueueNextEpisode(nextEpisodeRequestOf(who, asking.with(chosen.picked), chosen))
 	}
 	return started, nil
 }
@@ -524,161 +560,13 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		if request.VersionID != "" && request.hasPicks() && !strings.EqualFold(version.ID, request.VersionID) {
 			continue
 		}
-		each := assess(request, version, copies)
-		if request.RenditionID != nil {
-			// The rendition asked for is found as if there were no size limit: it
-			// is then refused where it doesn't fit, never shrunk.
-			asked := request
-			asked.Device.within = spec.Box{}
-			if err := service.withRendition(ctx, who, asked, &each); err != nil {
-				return nil, err
-			}
-			server := Device{within: request.ServerPicture}
-			if each.rendition != nil && !server.holds(each.rendition.Picture.Width, each.rendition.Picture.Height) {
-				// Nothing changes this, whatever else stands in its way now.
-				each.refusal = ServerPictureLimitNotMet
-			} else if each.refusal == "" {
-				if sent := pictureSent(request.Device, each); !request.Device.holds(sent.Width, sent.Height) {
-					each.refusal = PictureLimitNotMet
-				}
-			}
-			all = append(all, each)
-			continue
-		}
-		if each.refusal == "" && request.MaxBitrate == 0 {
-			originalDefault(request, &each)
-			if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
-				recordUnhintedDirectAudio(request.Device, &each)
-			}
-			softPicks(request, &each)
-		}
-		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
-			if err := service.capped(ctx, who, request, &each); err != nil {
-				return nil, err
-			}
-			if each.refusal == "" && each.conversion == nil {
-				originalDefault(request, &each)
-				if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
-					recordUnhintedDirectAudio(request.Device, &each)
-				}
-				softPicks(request, &each)
-			}
-			all = append(all, each)
-			continue
-		}
-		if each.refusal == DeviceCannotPlay {
-			hinted := each
-			hinted.refusal = ""
-			if request.MaxBitrate == 0 && (request.hasHints()) {
-				softPicksConverted(request, &hinted)
-			}
-			picks := hinted.picks
-			converted, err := service.converts(ctx, request.Device, version, each.copy, picks)
-			if err != nil {
-				return nil, err
-			}
-			var fallbacks []reencodeOption
-			if converted == nil {
-				if fallback, shown, transform, ok := directPlayWithoutCopy(request, version, each.copy, each.picks); ok {
-					each.refusal, each.cause, each.shown, each.transform, each.picks = "", cause{}, shown, transform, fallback
-					played, _ := defaultAudio(version)
-					if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
-						each.offerWebVTT()
-					}
-					if each.refusal == "" {
-						originalDefault(request, &each)
-						recordUnhintedDirectAudio(request.Device, &each)
-						softPicks(request, &each)
-					}
-					all = append(all, each)
-					continue
-				}
-				converted, fallbacks, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, picks, 0)
-				if err != nil {
-					return nil, err
-				}
-				if converted != nil && converted.reencoded && !converted.prepared {
-					fb, plain, plainFallbacks, ok, err := readyPreparedFallback(request, hinted,
-						func(p trackPicks) (*conversion, []reencodeOption, error) {
-							return service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, p, 0)
-						},
-						func(*conversion) bool { return true })
-					if err != nil {
-						return nil, err
-					}
-					if ok {
-						hinted, converted, fallbacks = fb, plain, plainFallbacks
-						picks = hinted.picks
-					}
-				}
-			}
-			if converted != nil {
-				each.refusal, each.conversion, each.fallbacks, each.picks = "", converted, fallbacks, picks
-				each.hintAudio, each.hintSubtitle = hinted.hintAudio, hinted.hintSubtitle
-				if hinted.hintWebVTT && hinted.webVTT != nil {
-					each.webVTT, each.hintWebVTT = hinted.webVTT, true
-				}
-				applyReencodeAudio(request, &each)
-				if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
-					// A soft audio hint must never refuse Play: retry with the default track.
-					each.refusal, each.cause, each.unavailableAudio = "", cause{}, ""
-					each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = collection.Track{}, 0, false, nil
-					each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
-					if request.SubtitleTrackID == nil && hinted.hintWebVTT {
-						each.clearHintSubtitle()
-					}
-					fallbackConv, err := service.converts(ctx, request.Device, version, each.copy, each.picks)
-					if err != nil {
-						return nil, err
-					}
-					var fallbackOpts []reencodeOption
-					if fallbackConv == nil {
-						fallbackConv, fallbackOpts, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, each.picks, 0)
-						if err != nil {
-							return nil, err
-						}
-					}
-					if fallbackConv != nil {
-						each.conversion, each.fallbacks = fallbackConv, fallbackOpts
-						applyReencodeAudio(request, &each)
-					} else {
-						each.refusal, each.conversion, each.fallbacks = DeviceCannotPlay, nil, nil
-					}
-				} else if each.hintAudio && request.AudioTrackID == nil && request.MaxBitrate == 0 {
-					// Record what the unhinted conversion actually delivers so
-					// degradesAudio reflects engine audio conversions (e.g. TrueHD/DTS).
-					unhintedPicks := trackPicks{subtitle: each.picks.subtitle, subtitleStream: each.picks.subtitleStream, skipOriginal: defaultSkipOriginal(request.Device, version)}
-					unhintedConv, err := service.converts(ctx, request.Device, version, each.copy, unhintedPicks)
-					if err != nil {
-						return nil, err
-					}
-					if unhintedConv == nil {
-						unhintedConv, _, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, unhintedPicks, 0)
-						if err != nil {
-							return nil, err
-						}
-					}
-					if unhintedConv != nil {
-						q := audioDelivered(candidate{version: version, copy: each.copy, conversion: unhintedConv})
-						each.unhintedAudio = &q
-					}
-				}
-				if each.webVTT == nil {
-					each.offerWebVTT()
-					if each.refusal == TrackUnavailable && hinted.hintWebVTT {
-						each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
-						each.clearHintSubtitle()
-					}
-				}
-			}
+		each, err := service.weighKept(ctx, who, request, version, copies)
+		if err != nil {
+			return nil, err
 		}
 		all = append(all, each)
 	}
-	for index := range all {
-		if err := service.copyForPreferredAudio(ctx, request, &all[index]); err != nil {
-			return nil, err
-		}
-	}
+	markKeptSound(all)
 	// A move to another stream names no title: it weighs only copies that are there.
 	// A list's versions each have a file, so none of them is looked up as gone.
 	if request.TitleID != "" && ctx.Value(asListedKey{}) == nil {
@@ -1344,16 +1232,31 @@ func matchesChosenRendition(converted *conversion, chosen Rendition) bool {
 func (service *Service) chooseAndStart(ctx context.Context, who *Who, request Request, all *[]candidate, join *joinBudget) (candidate, Started, string, error) {
 	candidates := *all
 	var asked *candidate
+	giveUp := func(each *candidate) error {
+		again, err := each.reweigh(ctx)
+		if err != nil {
+			return err
+		}
+		*each = again
+		markKeptSound(candidates)
+		return nil
+	}
 	if askedID := request.VersionID; askedID != "" {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.version.ID != "" && strings.EqualFold(each.version.ID, askedID) })
 		if at < 0 {
 			return candidate{}, Started{}, "", VersionNotFound
 		}
 		asked = &candidates[at]
-		if asked.refusal == "" {
+		for asked.refusal == "" {
 			started, delivery, ok, err := service.commitAsked(ctx, who, request, asked, all, join)
 			if err != nil || ok {
 				return *asked, started, delivery, err
+			}
+			if asked.reweigh == nil || ctx.Err() != nil {
+				break
+			}
+			if err := giveUp(asked); err != nil {
+				return candidate{}, Started{}, "", err
 			}
 		}
 		// A truthful joining refusal already spent this request's time. Running
@@ -1394,13 +1297,14 @@ func (service *Service) chooseAndStart(ctx context.Context, who *Who, request Re
 		if ctx.Err() != nil && each.refusal == MachinesBusy {
 			return candidate{}, Started{}, "", MachinesBusy
 		}
+		carrying := request.with(each.picked)
 		if each.canStepDown(request.Device.bounded()) && len(each.fallbacks) > 0 {
-			if _, err := service.advanceFallback(ctx, *who, request, each); err != nil {
+			if _, err := service.advanceFallback(ctx, *who, carrying, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
 		} else if each.canStepDownBusy() && len(each.fallbacks) > 0 {
 			prev := *each
-			if advanced, err := service.advanceBusySDR(ctx, *who, request, each); err != nil {
+			if advanced, err := service.advanceBusySDR(ctx, *who, carrying, each); err != nil {
 				return candidate{}, Started{}, "", err
 			} else if advanced && each.conversion != nil && !each.conversion.prepared {
 				// If a direct file (such as an untouched 1080p SDR copy)
@@ -1412,7 +1316,12 @@ func (service *Service) chooseAndStart(ctx context.Context, who *Who, request Re
 				}
 			}
 		} else if each.refusal != "" && len(each.fallbacks) > 0 {
-			if _, err := service.advancePreparedReady(ctx, *who, request, each); err != nil {
+			if _, err := service.advancePreparedReady(ctx, *who, carrying, each); err != nil {
+				return candidate{}, Started{}, "", err
+			}
+		}
+		if each.refusal != "" && each.reweigh != nil {
+			if err := giveUp(each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
 		}
@@ -1448,6 +1357,7 @@ func hasDirectFile(candidates []candidate, rest []int) bool {
 // to another version: a version asked for that can start plays whatever ranks
 // above it.
 func (service *Service) commitAsked(ctx context.Context, who *Who, request Request, asked *candidate, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
+	carrying := request.with(asked.picked)
 	for {
 		started, delivery, ok, err := service.commitCandidate(ctx, who, request, asked, nil, all, join)
 		if err != nil || ok {
@@ -1461,11 +1371,11 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 		}
 		var advanced bool
 		if asked.canStepDown(request.Device.bounded()) {
-			advanced, err = service.advanceFallback(ctx, *who, request, asked)
+			advanced, err = service.advanceFallback(ctx, *who, carrying, asked)
 		} else if asked.canStepDownBusy() {
-			advanced, err = service.advanceBusySDR(ctx, *who, request, asked)
+			advanced, err = service.advanceBusySDR(ctx, *who, carrying, asked)
 		} else {
-			advanced, err = service.advancePreparedReady(ctx, *who, request, asked)
+			advanced, err = service.advancePreparedReady(ctx, *who, carrying, asked)
 		}
 		if err != nil || !advanced {
 			return Started{}, "", false, err
@@ -1718,7 +1628,10 @@ func (service *Service) commitCandidate(ctx context.Context, who *Who, request R
 		return Started{}, "", false, errFileGone
 	}
 	return startOver(who, func(as Who) (Started, string, bool, error) {
-		return service.commitFor(ctx, as, request, each, asked, all, join)
+		if request.readAs != "" && request.readAs != as.ProfileID {
+			return Started{}, "", false, errPersonChanged
+		}
+		return service.commitFor(ctx, as, request.with(each.picked), each, asked, all, join)
 	})
 }
 
@@ -1759,6 +1672,10 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 			// (in-file or bitmap cues), leaving the hint unmet only if none exists.
 			each.fallbackHintSubtitleWithoutWebVTT(request)
 		} else if noDelivery && each.webVTT != nil {
+			if each.reweigh != nil {
+				each.refusal, each.cause = CannotConvertNow, noWorker
+				return Started{}, "", false, nil // weighed again without what is kept
+			}
 			if fallbackToUnhintedDirectPlay(request, each) {
 				return Started{}, "", false, nil // the file, ranked again
 			}
@@ -2322,4 +2239,154 @@ func newSecret() (string, []byte, error) {
 func hashOf(secret string) []byte {
 	sum := sha256.Sum256([]byte(secret))
 	return sum[:]
+}
+
+// weigh is whether one version plays on the request's device, and how.
+func (service *Service) weigh(ctx context.Context, who Who, request Request, version collection.Version, copies []collection.Copy) (candidate, error) {
+	each := assess(request, version, copies)
+	if request.RenditionID != nil {
+		// The rendition asked for is found as if there were no size limit: it
+		// is then refused where it doesn't fit, never shrunk.
+		asked := request
+		asked.Device.within = spec.Box{}
+		if err := service.withRendition(ctx, who, asked, &each); err != nil {
+			return candidate{}, err
+		}
+		server := Device{within: request.ServerPicture}
+		if each.rendition != nil && !server.holds(each.rendition.Picture.Width, each.rendition.Picture.Height) {
+			// Nothing changes this, whatever else stands in its way now.
+			each.refusal = ServerPictureLimitNotMet
+		} else if each.refusal == "" {
+			if sent := pictureSent(request.Device, each); !request.Device.holds(sent.Width, sent.Height) {
+				each.refusal = PictureLimitNotMet
+			}
+		}
+		return each, nil
+	}
+	if each.refusal == "" && request.MaxBitrate == 0 {
+		originalDefault(request, &each)
+		if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
+			recordUnhintedDirectAudio(request.Device, &each)
+		}
+		softPicks(request, &each)
+	}
+	if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
+		if err := service.capped(ctx, who, request, &each); err != nil {
+			return candidate{}, err
+		}
+		if each.refusal == "" && each.conversion == nil {
+			originalDefault(request, &each)
+			if request.AudioTrackID == nil && request.PreferredAudioLanguage != "" {
+				recordUnhintedDirectAudio(request.Device, &each)
+			}
+			softPicks(request, &each)
+		}
+		return each, nil
+	}
+	if each.refusal == DeviceCannotPlay {
+		hinted := each
+		hinted.refusal = ""
+		if request.MaxBitrate == 0 && (request.hasHints()) {
+			softPicksConverted(request, &hinted)
+		}
+		picks := hinted.picks
+		converted, err := service.converts(ctx, request.Device, version, each.copy, picks)
+		if err != nil {
+			return candidate{}, err
+		}
+		var fallbacks []reencodeOption
+		if converted == nil {
+			if fallback, shown, transform, ok := directPlayWithoutCopy(request, version, each.copy, each.picks); ok {
+				each.refusal, each.cause, each.shown, each.transform, each.picks = "", cause{}, shown, transform, fallback
+				played, _ := defaultAudio(version)
+				if each.picks.subtitle.ID != "" && unavailableBecause(request.Device, version.ID, each.copy.Container, each.picks.subtitle, played.ID) != "" {
+					each.offerWebVTT()
+				}
+				if each.refusal == "" {
+					originalDefault(request, &each)
+					recordUnhintedDirectAudio(request.Device, &each)
+					softPicks(request, &each)
+				}
+				return each, nil
+			}
+			converted, fallbacks, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, picks, 0)
+			if err != nil {
+				return candidate{}, err
+			}
+			if converted != nil && converted.reencoded && !converted.prepared {
+				fb, plain, plainFallbacks, ok, err := readyPreparedFallback(request, hinted,
+					func(p trackPicks) (*conversion, []reencodeOption, error) {
+						return service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, p, 0)
+					},
+					func(*conversion) bool { return true })
+				if err != nil {
+					return candidate{}, err
+				}
+				if ok {
+					hinted, converted, fallbacks = fb, plain, plainFallbacks
+					picks = hinted.picks
+				}
+			}
+		}
+		if converted != nil {
+			each.refusal, each.conversion, each.fallbacks, each.picks = "", converted, fallbacks, picks
+			each.hintAudio, each.hintSubtitle = hinted.hintAudio, hinted.hintSubtitle
+			if hinted.hintWebVTT && hinted.webVTT != nil {
+				each.webVTT, each.hintWebVTT = hinted.webVTT, true
+			}
+			applyReencodeAudio(request, &each)
+			if each.refusal == TrackUnavailable && request.AudioTrackID == nil && picks.audio.ID != "" {
+				// A soft audio hint must never refuse Play: retry with the default track.
+				each.refusal, each.cause, each.unavailableAudio = "", cause{}, ""
+				each.picks.audio, each.picks.audioIndex, each.hintAudio, each.unhintedAudio = collection.Track{}, 0, false, nil
+				each.picks.skipOriginal = defaultSkipOriginal(request.Device, version)
+				if request.SubtitleTrackID == nil && hinted.hintWebVTT {
+					each.clearHintSubtitle()
+				}
+				fallbackConv, err := service.converts(ctx, request.Device, version, each.copy, each.picks)
+				if err != nil {
+					return candidate{}, err
+				}
+				var fallbackOpts []reencodeOption
+				if fallbackConv == nil {
+					fallbackConv, fallbackOpts, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, each.picks, 0)
+					if err != nil {
+						return candidate{}, err
+					}
+				}
+				if fallbackConv != nil {
+					each.conversion, each.fallbacks = fallbackConv, fallbackOpts
+					applyReencodeAudio(request, &each)
+				} else {
+					each.refusal, each.conversion, each.fallbacks = DeviceCannotPlay, nil, nil
+				}
+			} else if each.hintAudio && request.AudioTrackID == nil && request.MaxBitrate == 0 {
+				// Record what the unhinted conversion actually delivers so
+				// degradesAudio reflects engine audio conversions (e.g. TrueHD/DTS).
+				unhintedPicks := trackPicks{subtitle: each.picks.subtitle, subtitleStream: each.picks.subtitleStream, skipOriginal: defaultSkipOriginal(request.Device, version)}
+				unhintedConv, err := service.converts(ctx, request.Device, version, each.copy, unhintedPicks)
+				if err != nil {
+					return candidate{}, err
+				}
+				if unhintedConv == nil {
+					unhintedConv, _, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, unhintedPicks, 0)
+					if err != nil {
+						return candidate{}, err
+					}
+				}
+				if unhintedConv != nil {
+					q := audioDelivered(candidate{version: version, copy: each.copy, conversion: unhintedConv})
+					each.unhintedAudio = &q
+				}
+			}
+			if each.webVTT == nil {
+				each.offerWebVTT()
+				if each.refusal == TrackUnavailable && hinted.hintWebVTT {
+					each.refusal, each.cause, each.unavailableSubtitle = "", cause{}, ""
+					each.clearHintSubtitle()
+				}
+			}
+		}
+	}
+	return each, nil
 }

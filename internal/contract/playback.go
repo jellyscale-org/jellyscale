@@ -48,10 +48,12 @@ type playAnswer struct {
 	SelectedAudioTrackID    string       `json:"selectedAudioTrackId,omitempty"`
 	SelectedSubtitleTrackID string       `json:"selectedSubtitleTrackId,omitempty"`
 	// SubtitleWishes is given when Play sent a subtitle wish and picked no track.
-	SubtitleWishes     *playback.SubtitleWishes `json:"subtitleWishes,omitempty"`
-	RenditionID        string                   `json:"renditionId"`
-	ReportEveryMs      int64                    `json:"reportEveryMs"`
-	EndsAfterSilenceMs int64                    `json:"endsAfterSilenceMs"`
+	SubtitleWishes *playback.SubtitleWishes `json:"subtitleWishes,omitempty"`
+	// KeptChoice is given where Play considered a kept choice.
+	KeptChoice         *playback.KeptChoice `json:"keptChoice,omitempty"`
+	RenditionID        string               `json:"renditionId"`
+	ReportEveryMs      int64                `json:"reportEveryMs"`
+	EndsAfterSilenceMs int64                `json:"endsAfterSilenceMs"`
 }
 
 // renditionAnswer is one delivered picture quality: an id from
@@ -191,11 +193,6 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	// Off is Play with no subtitle wished: the server picks none unasked, so the
-	// playback records no wish and a stream move has none to apply.
-	if body.SubtitlesOff {
-		body.PreferredSubtitleLanguage, body.SubtitleMode, body.ShowSigns = nil, "", false
-	}
 	var maxBitrate int64
 	if body.MaxBitrate != nil {
 		maxBitrate = *body.MaxBitrate
@@ -224,6 +221,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
 		playback.Request{App: viewer.App, TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
+			SubtitlesOff:           body.SubtitlesOff,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
 			SubtitleMode: body.SubtitleMode, ShowSigns: body.ShowSigns,
 			Device: *device, MaxBitrate: maxBitrate, MaxPicture: maxPicture})
@@ -260,9 +258,9 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 		How:   playback.HowOf(started),
 		Audio: tracksAsked(started.Audio, "", folder), Subtitles: tracksAsked(started.Subtitles, started.SelectedSubtitleTrackID, folder),
 		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
-		SubtitleWishes: started.SubtitleWishes,
-		RenditionID:    started.Rendition.ID,
-		ReportEveryMs:  playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
+		SubtitleWishes: started.SubtitleWishes, KeptChoice: started.KeptChoice,
+		RenditionID:   started.Rendition.ID,
+		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
 	}
 	if started.Chosen != nil {
 		answer.Chosen = &chosenOne{Asked: started.Chosen.Asked, Because: string(started.Chosen.Because)}

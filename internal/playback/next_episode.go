@@ -87,7 +87,7 @@ func nextEpisodeRequestFromPlan(profileID, titleID, versionID string, planRaw []
 		if p.Escalation.PreferredAudioLanguage != "" {
 			req.audioLang = p.Escalation.PreferredAudioLanguage
 		}
-		if p.Escalation.SubtitleTrackID != nil && p.SelectedSubtitleTrackID != "" {
+		if (p.Escalation.SubtitleTrackID != nil || p.Escalation.KeptSubtitle != nil) && p.SelectedSubtitleTrackID != "" {
 			req.activeSubtitleID = p.SelectedSubtitleTrackID
 			req.subtitlesDecided = true
 			req.subtitlesWanted = true

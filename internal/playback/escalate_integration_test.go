@@ -1019,7 +1019,9 @@ func fetchDeliveryJSON(t *testing.T, deploy *rig, playbackID string) (playbacks.
 }
 
 func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
-	t.Run("cross-version embedded text subtitle updates and plays on next Play", func(t *testing.T) {
+	// A kept subtitle, which no request names, is matched again in the version
+	// moved to, as a wished language is.
+	crossVersion := func(t *testing.T, kept bool) {
 		large := hdrWithEnglishSRTScaled(t, 20, 1920, 1080)
 		small := hdrWithEnglishSRTScaled(t, 20, 1280, 720)
 		deploy := started(t, map[string][]byte{
@@ -1066,16 +1068,17 @@ func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
 			capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 		)
+		play := map[string]any{"titleId": titleID, "device": device, "preferredSubtitleLanguage": "eng"}
+		if kept {
+			deploy.keeps(titleID, map[string]any{"subtitleTrackId": subA})
+			delete(play, "preferredSubtitleLanguage")
+		}
 		var startedResp struct {
 			converted
 			VersionID               string `json:"versionId"`
 			SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
 		}
-		deploy.decode(deploy.play(deploy.credential, map[string]any{
-			"titleId":                   titleID,
-			"device":                    device,
-			"preferredSubtitleLanguage": "eng",
-		}), http.StatusCreated, &startedResp)
+		deploy.decode(deploy.play(deploy.credential, play), http.StatusCreated, &startedResp)
 		if startedResp.VersionID != verA || startedResp.SelectedSubtitleTrackID != subA {
 			t.Fatalf("Play started on version=%s sub=%s, want verA=%s subA=%s",
 				startedResp.VersionID, startedResp.SelectedSubtitleTrackID, verA, subA)
@@ -1133,7 +1136,9 @@ func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
 			t.Fatalf("next Play with returned subId = {version:%s sub:%s}, want verB=%s subB=%s",
 				nextPlay.VersionID, nextPlay.SelectedSubtitleTrackID, verB, subB)
 		}
-	})
+	}
+	t.Run("cross-version embedded text subtitle updates and plays on next Play", func(t *testing.T) { crossVersion(t, false) })
+	t.Run("a kept subtitle is matched again in the version moved to", func(t *testing.T) { crossVersion(t, true) })
 
 	t.Run("no subtitle returns null before and after cross-version move", func(t *testing.T) {
 		large := hdrWithEnglishSRTScaled(t, 20, 1920, 1080)

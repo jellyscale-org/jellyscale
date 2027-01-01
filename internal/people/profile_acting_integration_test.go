@@ -169,7 +169,7 @@ func TestARequestReadAsOnePersonActsAsThePersonItsDeviceIsOnWhenItRuns(t *testin
 			t.Errorf("%s: the person the device left keeps the language %q, want %q", change.name, got, wantLeftLanguage)
 		}
 
-		if _, err := service.SetTrackPicks(ctx, viewer, freshTitle, people.TrackPicks{AudioTrackID: &audio}); err != nil {
+		if _, err := service.SetTrackPicks(ctx, viewer, freshTitle, people.TrackPicks{AudioTrackID: &audio}, false); err != nil {
 			t.Errorf("%s: keeping a pick: %v", change.name, err)
 		}
 		if got := pickKept(deploy, now, freshTitle); got != audio {
@@ -179,7 +179,7 @@ func TestARequestReadAsOnePersonActsAsThePersonItsDeviceIsOnWhenItRuns(t *testin
 			t.Errorf("%s: the person the device left keeps the pick %q, want none", change.name, got)
 		}
 
-		if _, err := service.SetTrackPicks(ctx, viewer, keptTitle, people.TrackPicks{}); err != nil {
+		if _, err := service.SetTrackPicks(ctx, viewer, keptTitle, people.TrackPicks{}, false); err != nil {
 			t.Errorf("%s: clearing a pick: %v", change.name, err)
 		}
 		if got := pickKept(deploy, now, keptTitle); got != "" {
@@ -220,10 +220,13 @@ func TestARequestOfADeviceThatSignedOutMeanwhileIsRefused(t *testing.T) {
 		},
 		"reading a pick": func() error { _, err := service.TrackPicks(ctx, viewer, keptTitle); return err },
 		"keeping a pick": func() error {
-			_, err := service.SetTrackPicks(ctx, viewer, keptTitle, people.TrackPicks{AudioTrackID: &audio})
+			_, err := service.SetTrackPicks(ctx, viewer, keptTitle, people.TrackPicks{AudioTrackID: &audio}, false)
 			return err
 		},
-		"clearing a pick": func() error { _, err := service.SetTrackPicks(ctx, viewer, keptTitle, people.TrackPicks{}); return err },
+		"clearing a pick": func() error {
+			_, err := service.SetTrackPicks(ctx, viewer, keptTitle, people.TrackPicks{}, false)
+			return err
+		},
 	}
 	for what, call := range calls {
 		if err := call(); !errors.Is(err, people.NotSignedIn) {
