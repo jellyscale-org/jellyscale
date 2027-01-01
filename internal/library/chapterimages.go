@@ -83,8 +83,10 @@ const tracksKnownSQL = `m.reading_state IN ('read', 'unsupported')`
 const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND jsonb_typeof(m.tracks->'picture') = 'object')`
 
 // madeFullSQL says that the made store holds all it may, given that many bytes
-// as the parameter it is formatted with.
-const madeFullSQL = `($%[1]d::bigint > 0 AND COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0) >= $%[1]d)`
+// as the parameter it is formatted with. Pictures the sweep removed for room
+// count as held until there is room for them again, or they would be made only
+// to be removed.
+const madeFullSQL = `($%[1]d::bigint > 0 AND (SELECT COALESCE(sum(store_bytes), 0) FROM sweeps WHERE name IN ('segments', 'removed_pictures')) >= $%[1]d)`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
 // store: the ETag is in it, so a changed file gets new pictures and the old

@@ -5,6 +5,7 @@ package transcode
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -327,4 +328,89 @@ func TestAViewerPlaysWhileChapterPicturesHoldTheMadeStorePastItsLimit(t *testing
 	}
 	r.worker(t, func(w *Worker) { w.Budget = 500 })
 	r.playThrough(t, r.jobs(t), psid(0), 0, 3)
+}
+
+// Pictures can be made again, so with no idle piece left to remove they go to make room, before a copy that is still
+// being made and never instead of a finished one. They are not made again until there is room for what went.
+func TestTheBudgetRemovesChapterPicturesForRoomAndThenLeavesThemUnmade(t *testing.T) {
+	ctx := context.Background()
+	r, st, w, copies := madeCopy(t)
+	w.ChapterLocations = []string{r.location(t)}
+	viewed, partial := hex32("v"), hex32("b")
+	three := []int64{1000, 1000, 1000}
+	r.seedSpec(t, st, viewed, three, 3*time.Hour)
+	r.seedSpec(t, st, partial, three, -1)
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, permanent)
+		VALUES ($1, 's', 0, 9, 2, true)`, partial)
+	r.exec(t, `UPDATE readings SET chapters = '[{"name":"one","startMs":0}]'
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source)
+	var source, etag string
+	if err := r.pool.QueryRow(ctx, "SELECT id::text, object_etag FROM media_sources WHERE id = $1::uuid", r.spec.Source).Scan(&source, &etag); err != nil {
+		t.Fatal(err)
+	}
+	picture := library.ChapterKey(library.ChapterDir(source, etag), 0, []byte("x"))
+	putSized(t, st, picture, 1000)
+	r.exec(t, `INSERT INTO chapter_images (source_id, etag, state, attempts, keys) VALUES ($1, $2, 'done', 1, $3)`,
+		source, etag, []string{picture})
+	// Everything but the idle spec.
+	held := int64(1000)
+	for _, hash := range append(slices.Clone(copies), partial) {
+		held += 1000 * int64(len(keysUnder(t, st, "segments/"+hash)))
+	}
+	sweep := func(budget int64) {
+		t.Helper()
+		w.Budget = budget
+		if err := w.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued := func() int {
+		t.Helper()
+		if err := w.queueChapterImages(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters'")
+	}
+
+	sweep(held)
+	if left := keysUnder(t, st, "segments/"+viewed); len(left) != 0 {
+		t.Errorf("the idle spec was to go before any picture and keeps %v", left)
+	}
+	if len(keysUnder(t, st, "chapters")) != 1 {
+		t.Fatal("the picture went while there was an idle piece to remove")
+	}
+
+	sweep(held - 1)
+	if left := keysUnder(t, st, "chapters"); len(left) != 0 {
+		t.Fatalf("over the budget the picture stays: %v", left)
+	}
+	if n := r.count(t, "SELECT count(*) FROM chapter_images WHERE state <> 'done' AND keys = '{}' AND attempts = 0"); n != 1 {
+		t.Error("the removed picture does not read as not made yet")
+	}
+	if left := keysUnder(t, st, "segments/"+partial); len(left) != 3 {
+		t.Errorf("the unfinished copy went before the picture: %v", left)
+	}
+	for _, hash := range copies {
+		if !r.ready(t, st, hash) {
+			t.Errorf("the budget removed the finished copy %.8s", hash)
+		}
+	}
+	// The store is now under the budget, but not by enough to hold the picture again.
+	for range 2 {
+		sweep(held - 1)
+		if n := queued(); n != 0 {
+			t.Fatalf("%d chapter jobs queued with no room for the removed picture, which would only be removed again", n)
+		}
+	}
+
+	sweep(held + 1)
+	if n := queued(); n != 1 {
+		t.Errorf("%d chapter jobs queued once there was room, want 1", n)
+	}
+	// A film whose chapter job waits keeps what it has, over the budget or not.
+	putSized(t, st, picture, 1000)
+	sweep(1)
+	if len(keysUnder(t, st, "chapters")) != 1 {
+		t.Error("the picture of a film whose chapter job waits was removed")
+	}
 }
