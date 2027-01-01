@@ -639,6 +639,7 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		judged = j.applySlow(ctx, tx, hash, judged, job.HWEncode != "")
 	}
 	verdict = judgeVerdict(job, judged, workers, versionWorkers, version, failure)
+	verdict.SlowStore = judged.Reason == playback.StoreCannotKeepUp
 	return verdict, nodes, usedBasis, lockless, nil
 }
 

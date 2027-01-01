@@ -305,6 +305,7 @@ func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnothe
 	uhdOnly := map[string]any{"titleId": titleID, "versionId": uhd, "device": mp4Browser()}
 
 	playing := deploy.playedConverted(uhdOnly)
+	deploy.wantSeparateStreams(playing)
 	names := deploy.segmentNames(playing)
 	// Build 24 s of contiguous made buffer (init + segments 0..5) before real-time reporting starts.
 	deploy.waitForSegments(playing, names, 6)
@@ -426,6 +427,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	request := map[string]any{"titleId": deploy.filmID("Store Tide"), "device": mp4Browser()}
 
 	playing := deploy.playedConverted(request)
+	deploy.wantSeparateStreams(playing)
 	names := deploy.segmentNames(playing)
 	// Build 24 s of contiguous buffer at fast store speed (init + segments 0..5).
 	deploy.waitForSegments(playing, names, 6)
@@ -435,7 +437,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	// report interval apart.
 	mode.Store(1)
 	servertest.WaitUntil(t, "a job to find the made location slow", func() bool {
-		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND slow_cause = 'store'`) > 0
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND slow_cause = 'store' AND kind <> 'audio'`) > 0
 	})
 	// The first report anchors the span at the frontier of the film made; the
 	// viewer then waits in the first piece the store has not taken, so a piece it
@@ -769,4 +771,13 @@ func childFFmpegPIDs(parentPID int) []int {
 		}
 	}
 	return pids
+}
+
+// wantSeparateStreams fails the test unless the playback's picture and sound are
+// separate streams, so a combined one is something a refusal could fall back to.
+func (deploy *rig) wantSeparateStreams(playing converted) {
+	deploy.t.Helper()
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'separateAudio')::boolean`, playing.ID) != 1 {
+		deploy.t.Fatal("the playback is on one combined stream")
+	}
 }

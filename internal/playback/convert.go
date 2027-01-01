@@ -691,6 +691,12 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 					(adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal)) {
 				return adm, nil
 			}
+			// A conversion already known to be too slow is refused, not made again
+			// in one stream, which makes the same picture from the same file and
+			// writes to the same made location.
+			if adm.SlowPair || adm.SlowStore {
+				return adm, nil
+			}
 			// Separate delivery is a choice, never a requirement:
 			// when only the separate batch is refused (for example at the audio bound
 			// or on a tight worker), serve combined delivery instead.
