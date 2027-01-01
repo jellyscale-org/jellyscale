@@ -203,7 +203,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		return err
 	}
 	if gaveUp {
-		_, err := pool.Exec(ctx, "UPDATE chapter_images SET state = 'done' WHERE source_id = $1 AND etag = $2", sourceID, etag)
+		_, err := pool.Exec(ctx, "UPDATE chapter_images SET state = 'done', keys = '{}' WHERE source_id = $1 AND etag = $2", sourceID, etag)
 		if err == nil {
 			log.Warn("chapter images given up: making started the most times allowed for this file version, whatever stopped it (a bad file, or a store that was down); to try again turn chapter pictures off and on across two queueings", "source", sourceID, "attempts", attempts)
 		}
@@ -285,7 +285,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		}
 	}
 
-	if _, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = $3, state = 'done' WHERE source_id = $1 AND etag = $2", sourceID, etag, keys); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = $3, state = 'done' WHERE source_id = $1 AND etag = $2 AND state = 'making'", sourceID, etag, keys); err != nil {
 		return err
 	}
 	log.Info("chapter images ended", "made", created, "duration", time.Since(began))

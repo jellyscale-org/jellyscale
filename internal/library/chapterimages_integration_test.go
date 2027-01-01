@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1158,6 +1159,85 @@ func TestPicturesAreUnnamedBeforeTheyAreDeleted(t *testing.T) {
 			mustSync(t, f, id)
 			if left := objects(t, assets, id); len(left) != 0 {
 				t.Errorf("the next job left %v", left)
+			}
+		})
+	}
+}
+
+// heldStore holds the write of the second chapter's picture until release is
+// closed: a worker that is slow in the middle of a film.
+type heldStore struct {
+	store.Store
+	held, release chan struct{}
+}
+
+func (s heldStore) Put(ctx context.Context, key string, content io.Reader) error {
+	if strings.HasPrefix(path.Base(key), "1.") {
+		close(s.held)
+		<-s.release
+	}
+	return s.Store.Put(ctx, key, content)
+}
+
+type beforeDeleteStore struct {
+	store.Store
+	before func()
+}
+
+func (s beforeDeleteStore) Delete(ctx context.Context, key string) error {
+	s.before()
+	return s.Store.Delete(ctx, key)
+}
+
+// A worker whose lease lapsed may still be making pictures when the job that
+// took over gives up. Whenever it writes, the row names none of them.
+func TestALateWriteDoesNotBringBackGivenUpPictures(t *testing.T) {
+	for _, when := range []string{"during the give-up", "after the give-up"} {
+		t.Run(when, func(t *testing.T) {
+			assetsURI := "file://" + t.TempDir()
+			f, assets := chapterFixtureAt(t, true, assetsURI)
+			steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
+			readFilms(t, f)
+			id := filmID(t, f)
+			// assetsAre opens the pictures' store as given, any other as it is.
+			assetsAre := func(given store.Store) func(string) (store.Store, error) {
+				return func(uri string) (store.Store, error) {
+					if uri == assetsURI {
+						return given, nil
+					}
+					return storetest.Open(uri)
+				}
+			}
+			slow := heldStore{assets, make(chan struct{}), make(chan struct{})}
+			ended := make(chan error, 1)
+			go func() {
+				ended <- syncImagesWith(context.Background(), f, id, assetsAre(slow))
+			}()
+			select {
+			case <-slow.held:
+			case err := <-ended:
+				t.Fatalf("the slow job ended before its second picture: %v", err)
+			}
+			finish := sync.OnceFunc(func() {
+				close(slow.release)
+				if err := <-ended; err != nil {
+					t.Error(err)
+				}
+			})
+			defer finish()
+			if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET attempts = 3"); err != nil {
+				t.Fatal(err)
+			}
+			var over store.Store = assets
+			if when == "during the give-up" {
+				over = beforeDeleteStore{assets, finish}
+			}
+			if err := syncImagesWith(context.Background(), f, id, assetsAre(over)); err != nil {
+				t.Fatal(err)
+			}
+			finish()
+			if keys := chapterKeys(t, f); len(keys) != 0 || rowState(t, f) != "done" {
+				t.Errorf("row %s naming %v, want done naming none", rowState(t, f), keys)
 			}
 		})
 	}
