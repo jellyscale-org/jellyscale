@@ -2,7 +2,7 @@
 
 ## What you provide
 
-- Postgres, with its password and, for TLS, its CA certificate.
+- Postgres, with its password and, for TLS, its CA certificate. jellyscale turns JIT off on its own connections (`SET jit = off` on each new one), so a `jit` set on the server, database or role does not apply to them; other clients of the database keep yours.
 - An identity provider: set it up first ([sign-in.md](sign-in.md)).
 - Where films are kept (a disk mount or an object store), and where made files go (`made.location`).
 - One HTTPS address.
