@@ -270,6 +270,10 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 // with MachinesTooSlow (NoWorkerHoldsIt && !Joining). A ready copy of a 4K film
 // goes before any live conversion, including one to HDR.
 func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, maxBitrate int64) (*conversion, []reencodeOption, error) {
+	// A title of a list is first judged with no re-encode weighed.
+	if _, listed := ctx.Value(asListedKey{}).(map[string]string); listed {
+		return nil, nil, nil
+	}
 	// The gate the plan lists, asked before the failures are read from the database.
 	if device.reencodeFact(version, found) != "" {
 		return nil, nil, nil

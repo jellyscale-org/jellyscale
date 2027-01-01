@@ -2,7 +2,6 @@ package contract
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -55,35 +54,34 @@ func (server *Server) getUnconvertedPictures(writer http.ResponseWriter, request
 	viewer := viewerOf(request)
 	who := playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID}
 	answer := unconvertedAnswer{Titles: []unconvertedTitle{}}
-	asked := map[string]bool{}
+	playables, err := finding.Playables(request.Context(), server.deps.DB, findingViewer(request), body.TitleIDs)
+	if err != nil {
+		server.refuseFinding(writer, "getUnconvertedPictures", err)
+		return
+	}
+	var asked []string // the ids answered about, each once and in the order asked
+	var plays []playback.Request
 	for _, id := range body.TitleIDs {
-		if asked[strings.ToLower(id)] {
+		title := playables[strings.ToLower(id)]
+		delete(playables, strings.ToLower(id))
+		if len(title.Versions) == 0 {
 			continue
 		}
-		asked[strings.ToLower(id)] = true
-		details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), id)
-		if errors.Is(err, finding.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			server.refuseFinding(writer, "getUnconvertedPictures", err)
-			return
-		}
-		titleID, versions, playable := playableTitle(details)
-		if !playable || len(versions) == 0 {
-			continue
-		}
-		formats, judged, err := server.deps.Playback.Unconverted(request.Context(), who, playback.Request{
-			TitleID: titleID, Versions: versions, Device: *device,
+		asked = append(asked, id)
+		plays = append(plays, playback.Request{
+			TitleID: title.ID, Versions: title.Versions, Device: *device,
 			PreferredAudioLanguage:    softHint(body.PreferredAudioLanguage),
 			PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
-		}, viewer.Limited)
-		if err != nil {
-			server.refusePlayback(writer, "getUnconvertedPictures", err)
-			return
-		}
-		if judged {
-			answer.Titles = append(answer.Titles, unconvertedTitle{ID: id, PictureFormats: append([]pictureFormat{}, pictureFormatsOf(formats)...)})
+		})
+	}
+	reaches, err := server.deps.Playback.Unconverted(request.Context(), who, plays, viewer.Limited)
+	if err != nil {
+		server.refusePlayback(writer, "getUnconvertedPictures", err)
+		return
+	}
+	for at, reach := range reaches {
+		if reach.Judged {
+			answer.Titles = append(answer.Titles, unconvertedTitle{ID: asked[at], PictureFormats: append([]pictureFormat{}, pictureFormatsOf(reach.Formats)...)})
 		}
 	}
 	writeJSON(writer, http.StatusOK, answer)

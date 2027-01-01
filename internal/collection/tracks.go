@@ -83,40 +83,54 @@ type Chapter = media.Chapter
 // listedSQL narrows a title's copies to those a viewer can be given.
 const listedSQL = `item_id = $1::uuid AND state IN ('present', 'held')`
 
+// listedInSQL is listedSQL for many titles.
+const listedInSQL = `item_id = ANY($1::uuid[]) AND state IN ('present', 'held')`
+
 // Versions are the versions of a title's checked copies, the earliest added
 // first.
 func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Version, error) {
-	enrichment, err := EnrichmentOf(ctx, pool, titleID)
+	all, err := VersionsOf(ctx, pool, []string{titleID})
+	for _, only := range all { // Keyed as the database writes the id, not as asked.
+		return only, err
+	}
+	return nil, err
+}
+
+// VersionsOf is Versions for many titles in the same three statements, by title
+// id; a title with none has no entry.
+func VersionsOf(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (map[string][]Version, error) {
+	enrichments, err := EnrichmentsOf(ctx, pool, titleIDs)
 	if err != nil {
 		return nil, err
 	}
-	providerLanguage := media.Val(enrichment.Facts.OriginalLanguage)
-	rows, err := pool.Query(ctx, `SELECT reading_id::text, reading_state, COALESCE(reading_reason, ''),
+	rows, err := pool.Query(ctx, `SELECT item_id::text, reading_id::text, reading_state, COALESCE(reading_reason, ''),
 			COALESCE(track_list_id::text, ''), length_ms, tracks, chapters
-		FROM (SELECT DISTINCT ON (reading_id) * FROM checked_sources WHERE `+listedSQL+`
-			ORDER BY reading_id, added_at, id) AS versions
-		ORDER BY added_at, id`, titleID)
+		FROM (SELECT DISTINCT ON (item_id, reading_id) * FROM checked_sources WHERE `+listedInSQL+`
+			ORDER BY item_id, reading_id, added_at, id) AS versions
+		ORDER BY added_at, id`, titleIDs)
 	if err != nil {
 		return nil, err
 	}
-	var versions []Version
+	versions := map[string][]Version{}
+	var titleID string
 	var found Version
 	var trackList string
 	var length *int64
 	var tracks, chapters []byte
-	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.State, &found.Reason, &trackList, &length, &tracks, &chapters}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&titleID, &found.ID, &found.State, &found.Reason, &trackList, &length, &tracks, &chapters}, func() error {
 		version := Version{ID: found.ID, State: found.State, Reason: found.Reason}
 		if version.State == "read" {
+			providerLanguage := media.Val(enrichments[titleID].Facts.OriginalLanguage)
 			version = readVersionWithOriginal(found.ID, trackList, length, tracks, chapters, providerLanguage)
 		}
-		versions = append(versions, version)
+		versions[titleID] = append(versions[titleID], version)
 		length = nil
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return versions, addBesideTracks(ctx, pool, titleID, versions)
+	return versions, addBesideTracks(ctx, pool, titleIDs, versions)
 }
 
 // readVersion is a version that was read. Each is decoded on its own, so that
@@ -185,22 +199,25 @@ func ReadyTitles(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (ma
 
 // usedBesideTracksSQL joins a title's checked copies to the files beside them
 // that may be used: those checked, and read.
-const usedBesideTracksSQL = ` FROM checked_sources c JOIN side_files s ON s.media_source_id = c.id
+const usedBesideTracksSQL = besideTracksSQL + ` AND c.item_id = $1::uuid`
+
+const besideTracksSQL = ` FROM checked_sources c JOIN side_files s ON s.media_source_id = c.id
 	JOIN readings r ON r.id = s.reading_id
-	WHERE c.item_id = $1::uuid AND c.state IN ('present', 'held') AND c.reading_state = 'read'
+	WHERE c.state IN ('present', 'held') AND c.reading_state = 'read'
 		AND s.checked_token IS NOT NULL AND r.state = 'read'`
 
 // addBesideTracks lists, after the tracks inside each read version, those
 // beside each of its copies, every one.
-func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, versions []Version) error {
-	rows, err := pool.Query(ctx, "SELECT c.reading_id::text, r.track_list_id::text, r.tracks"+usedBesideTracksSQL+
-		" ORDER BY c.added_at, c.id, lower(s.key), s.key", titleID)
+func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleIDs []string, all map[string][]Version) error {
+	rows, err := pool.Query(ctx, "SELECT c.item_id::text, c.reading_id::text, r.track_list_id::text, r.tracks"+besideTracksSQL+
+		" AND c.item_id = ANY($1::uuid[]) ORDER BY c.added_at, c.id, lower(s.key), s.key", titleIDs)
 	if err != nil {
 		return err
 	}
-	var versionID, trackList string
+	var titleID, versionID, trackList string
 	var tracks []byte
-	_, err = pgx.ForEachRow(rows, []any{&versionID, &trackList, &tracks}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&titleID, &versionID, &trackList, &tracks}, func() error {
+		versions := all[titleID]
 		at := slices.IndexFunc(versions, func(version Version) bool { return version.ID == versionID })
 		if at < 0 || versions[at].State != "read" {
 			return nil

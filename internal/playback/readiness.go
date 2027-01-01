@@ -651,8 +651,10 @@ func readReadinessSides(ctx context.Context, tx pgx.Tx, copyIDs []string) (map[s
 	return out, err
 }
 
-func readReadinessCopyFaults(ctx context.Context, tx pgx.Tx, copyIDs []string) (map[string]string, error) {
-	rows, err := tx.Query(ctx, `SELECT copy_id::text, token, failure
+func readReadinessCopyFaults(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, copyIDs []string) (map[string]string, error) {
+	rows, err := db.Query(ctx, `SELECT copy_id::text, token, failure
 		FROM copy_failures
 		WHERE copy_id = ANY($1::uuid[])
 		  AND attempts >= $2

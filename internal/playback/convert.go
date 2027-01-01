@@ -305,17 +305,23 @@ func (service *Service) copyOf(ctx context.Context, device Device, version colle
 	if why != "" {
 		return nil, nil
 	}
-	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, version.ID)
-	if err != nil {
-		return nil, err
+	failed, listed := ctx.Value(asListedKey{}).(map[string]string)
+	keyframes, end := found.Keyframes, found.VideoEndTicks
+	var err error
+	if !listed {
+		if keyframes, end, err = collection.KeyframeIndex(ctx, service.Pool, version.ID); err != nil {
+			return nil, err
+		}
 	}
 	cut, why := copySourceOf(version, found, shown, keyframes, end)
 	if why != "" {
 		return nil, nil
 	}
-	failure, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token)
-	if err != nil {
-		return nil, err
+	failure := failed[found.ID+"\x00"+found.Token]
+	if !listed {
+		if failure, err = transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token); err != nil {
+			return nil, err
+		}
 	}
 	if failure != "" {
 		slog.Warn("a film is not converted: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
