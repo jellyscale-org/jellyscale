@@ -136,6 +136,8 @@ func newIDRig(t *testing.T) *idRig {
 			io.WriteString(writer, `{"movie_results":[{"id":33}],"tv_results":[]}`)
 		case "/3/find/tt0000300":
 			io.WriteString(writer, `{"movie_results":[],"tv_results":[{"id":300}]}`)
+		case "/3/find/tt0000500":
+			http.Error(writer, "", http.StatusInternalServerError)
 		case "/3/find/tt9999999":
 			io.WriteString(writer, `{"movie_results":[],"tv_results":[]}`)
 		case "/image/p11.png":

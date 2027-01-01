@@ -116,6 +116,8 @@ type catalogue struct {
 	deferredFiles    map[*foundFile]bool
 	deferredIdentity map[string]bool
 	deferredPaths    map[place]bool
+	// nfoWrites is what finish records about NFO files.
+	nfoWrites []nfoChange
 }
 
 func newCatalogue(started time.Time) *catalogue {

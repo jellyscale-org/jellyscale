@@ -241,5 +241,10 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, trigger string, co
 	if err != nil {
 		return counts{}, nil, err
 	}
-	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, batchNotes, append(lines, wide...), unchecked || wrote || besideChanged)
+	nfos, err := known.readNFOs(ctx, scanner.Pool, scanner.Locations)
+	if err != nil {
+		return counts{}, nil, err
+	}
+	lines = append(append(lines, wide...), nfos...)
+	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, batchNotes, lines, unchecked || wrote || besideChanged)
 }

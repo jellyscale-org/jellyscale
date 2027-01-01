@@ -65,6 +65,7 @@ type listing struct {
 	unanswered []string
 	notes      []string
 	images     map[string]map[string]store.Object // By location and key.
+	nfos       map[place]store.Object             // By location and lower-case key.
 	extras     int
 	// unreadFiles are the videos that could not be read.
 	unreadFiles []*foundFile
@@ -76,7 +77,7 @@ func listLocations(ctx context.Context, locations []Location, readBefore func(lo
 		readBefore: readBefore,
 		declared:   map[string]bool{}, answered: map[string]bool{},
 		untouched: map[string][]string{}, unreadable: map[string][]string{},
-		images: map[string]map[string]store.Object{},
+		images: map[string]map[string]store.Object{}, nfos: map[place]store.Object{},
 	}
 	for _, location := range locations {
 		found.declared[location.Name] = true
@@ -159,8 +160,14 @@ func (found *listing) add(location string, objects []store.Object) {
 	found.images[location] = map[string]store.Object{}
 	videos, discs := splitDiscs(objects)
 	for _, object := range objects {
-		if isImage(object.Key) && !hasDotPart(object.Key) {
+		if hasDotPart(object.Key) {
+			continue
+		}
+		if isImage(object.Key) {
 			found.images[location][object.Key] = object
+		}
+		if lower := strings.ToLower(object.Key); strings.HasSuffix(lower, ".nfo") {
+			found.nfos[place{location, lower}] = object
 		}
 	}
 	for _, folder := range discs {

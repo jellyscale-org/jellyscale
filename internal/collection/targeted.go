@@ -538,6 +538,7 @@ func (scanner *Scanner) inspectHint(ctx context.Context, h hintRow) (progressed 
 		untouched:  map[string][]string{},
 		unreadable: map[string][]string{},
 		images:     map[string]map[string]store.Object{},
+		nfos:       map[place]store.Object{},
 	}
 	found.skip(h.location, skipped)
 	found.add(h.location, stableObjects)

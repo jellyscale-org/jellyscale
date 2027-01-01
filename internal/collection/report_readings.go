@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -14,6 +15,7 @@ func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	for _, section := range []func(context.Context, pgx.Tx, io.Writer) error{
 		printReadingTotals, printUnchecked, printReplaced, printReadingLimits, printBesideLimits, printDiscs,
 		printReadingFailures, printBesideFailures, printVersionsApart, printUnfingerprinted, printIDNotices,
+		printNFOProblems, printNFONotices,
 	} {
 		if err := section(ctx, tx, out); err != nil {
 			return err
@@ -189,6 +191,69 @@ func printIDNotices(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 			line = fmt.Sprintf("Title %s (%s): TMDB does not know %s; the title stays playable. Check or remove the identifier in its name.", id, name, ids)
 		}
 		_, err := fmt.Fprintln(out, line)
+		return err
+	})
+	return err
+}
+
+func printNFOProblems(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT n.location, n.key, n.problem,
+			n.tmdb_id <> '' OR n.imdb_id <> '' OR n.conflicting
+		FROM title_nfos n JOIN items i ON i.id = n.item_id
+		WHERE n.problem <> '' AND i.hidden_since IS NULL AND i.merged_into IS NULL
+		ORDER BY n.location, n.key`)
+	if err != nil {
+		return err
+	}
+	var location, key, problem string
+	var kept bool
+	_, err = pgx.ForEachRow(rows, []any{&location, &key, &problem, &kept}, func() error {
+		line := "NFO %s in location %s is not used: %s.\n"
+		if kept {
+			line = "NFO %s in location %s is broken: %s. The identifiers it gave before still count.\n"
+		}
+		_, err := fmt.Fprintf(out, line, key, location, problem)
+		return err
+	})
+	return err
+}
+
+// printNFONotices says why a title's NFO identifiers are not the ones used. A
+// title an administrator matched has none to say: NFOs don't count for it.
+func printNFONotices(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	rows, err := tx.Query(ctx, `SELECT i.id::text, i.name, COALESCE(i.tmdb_id, ''), COALESCE(i.imdb_id, ''),
+			n.tmdb_id, n.imdb_id, n.conflict, CASE WHEN e.nfo_state = n.state THEN e.nfo_reason ELSE '' END
+		FROM title_nfo_ids n
+		JOIN items i ON i.id = n.item_id
+		LEFT JOIN title_enrichment e ON e.item_id = i.id
+		WHERE i.hidden_since IS NULL AND i.merged_into IS NULL AND n.state <> '' AND NOT COALESCE(e.chosen_by_hand, false)
+		ORDER BY i.kind, i.name, i.id`)
+	if err != nil {
+		return err
+	}
+	var id, name, tmdbID, imdbID, nfoTMDB, nfoIMDb, reason string
+	var conflict bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &name, &tmdbID, &imdbID, &nfoTMDB, &nfoIMDb, &conflict, &reason}, func() error {
+		ids := formatIDs([]string{nfoTMDB}, []string{nfoIMDb})
+		named := tmdbID != "" || imdbID != ""
+		differs := tmdbID != "" && nfoTMDB != "" && tmdbID != nfoTMDB ||
+			imdbID != "" && nfoIMDb != "" && !strings.EqualFold(imdbID, nfoIMDb)
+		var line string
+		switch {
+		case conflict:
+			line = "its NFO files give different identifiers, so none of them is used. Make them agree."
+		case differs || reason == nfoClash:
+			line = "the identifier in its name is used, not " + ids + " from its NFO, which is another record."
+		case named:
+			return nil
+		case reason == nfoUnknown:
+			line = "TMDB does not know an identifier from its NFO (" + ids + "). Correct the NFO."
+		case reason == nfoConflicting:
+			line = "the identifiers in its NFO, " + ids + ", point to different TMDB records. Correct the NFO."
+		default:
+			return nil
+		}
+		_, err := fmt.Fprintf(out, "Title %s (%s): %s\n", id, name, line)
 		return err
 	})
 	return err
