@@ -38,10 +38,10 @@ func (loc Location) ReadLimitFor(setting string) int64 {
 }
 
 // PlayingSQL is true while a viewer plays from the server, from the moment Play
-// is answered, and for a few minutes after a playback ends: a Play that failed is
-// pressed again, and should not meet the read it just met.
+// is answered, and for a few minutes after a playback ends or goes silent: a Play
+// that failed is pressed again, and should not meet the read it just met.
 const PlayingSQL = `EXISTS (SELECT 1 FROM playbacks
-	WHERE (ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')
+	WHERE (ended_at IS NULL AND NOT paused AND reported_at > now() - interval '5 minutes')
 		OR ended_at > now() - interval '5 minutes')`
 
 // viewerNeedsStorage says whether a running count of shared storage that nobody

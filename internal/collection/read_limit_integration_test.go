@@ -184,6 +184,10 @@ func TestAnUnaskedCountHasTheOneTurnAndStopsForAPlay(t *testing.T) {
 	claim("just after a playback ended, when it may be pressed again", false)
 	run(t, pool, `UPDATE playbacks SET ended_at = now() - interval '6 minutes'`)
 	claim("minutes after the last playback ended", true)
+	// An app that gave up without a word leaves no end, only an old report.
+	run(t, pool, `UPDATE peak_scans SET worker = NULL, lease_expires_at = NULL`)
+	run(t, pool, `UPDATE playbacks SET ended_at = NULL, reported_at = now() - interval '3 minutes'`)
+	claim("just after a playback went silent", false)
 }
 
 func TestACountAPlayAskedForDoesNotStopForViewers(t *testing.T) {
