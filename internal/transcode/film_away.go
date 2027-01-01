@@ -8,6 +8,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
+	"jellyscale/internal/subtitles"
 )
 
 // A job that could not read its film counts no attempt: the file was moved, removed or changed, or storage was out of
@@ -29,8 +30,9 @@ func withRead(ended, read error) error {
 
 // filmUnread says whether a failed job could not read its film. A missing or changed file is checked again, and is
 // worked on once a check or scan has seen it. A file the store failed to give keeps what is known of it, and is left
-// alone for a while. version is the file's that the job was made for, or "" for any.
-func (w *Worker) filmUnread(ctx context.Context, item, sourceID, version string, failed error) bool {
+// alone for a while. version is the file's that the job was made for, or "" for any. No answer from the store by
+// answerBy counts as storage away.
+func (w *Worker) filmUnread(ctx context.Context, answerBy time.Time, item, sourceID, version string, failed error) bool {
 	if errors.Is(failed, library.ErrUnchecked) {
 		return true
 	}
@@ -49,7 +51,9 @@ func (w *Worker) filmUnread(ctx context.Context, item, sourceID, version string,
 	var now store.Object
 	films, err := w.Media(source.StoreURI)
 	if err == nil {
-		now, err = films.Stat(ctx, source.Key)
+		asking, answered := context.WithDeadline(ctx, answerBy)
+		defer answered()
+		now, err = films.Stat(asking, source.Key)
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound) || err == nil && now.ETag != source.ETag:
@@ -57,6 +61,9 @@ func (w *Worker) filmUnread(ctx context.Context, item, sourceID, version string,
 			w.Log.Error("having a missing file checked again failed", "source", source.ID, "error", err)
 		}
 		return true
+	case errors.Is(failed, subtitles.ErrBadFile):
+		// The film's own damage, though it may read like a fault of the store's: a track asking past the file's end.
+		return false
 	case err != nil || readFailed(failed, source.StoreURI):
 		if err := collection.HoldCopy(ctx, w.Pool, source.ID); err != nil {
 			w.Log.Error("holding jobs off a file the store did not give failed", "source", source.ID, "error", err)

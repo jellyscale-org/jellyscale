@@ -5,6 +5,7 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -388,4 +390,132 @@ func TestACopyOfAFilmThatCanBeReadStopsAfterThreeFailures(t *testing.T) {
 		r.pass(t, preparer)
 		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE attempts = $1", preparedAttempts) > 0
 	})
+}
+
+// unreadable is a films store that says its files are there and does not give their bytes. Once a read has failed,
+// stall has it not say either.
+type unreadable struct {
+	store.Store
+	t     *testing.T
+	stall bool
+	cut   *atomic.Bool
+}
+
+func (u unreadable) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	u.cut.Store(true)
+	return nil, store.Object{}, fmt.Errorf("%w: the test cuts the read", store.ErrUnreachable)
+}
+
+func (u unreadable) Stat(ctx context.Context, key string) (store.Object, error) {
+	if !u.stall || !u.cut.Load() {
+		return u.Store.Stat(ctx, key)
+	}
+	if by, bounded := ctx.Deadline(); !bounded || time.Until(by) > 3*time.Second {
+		u.t.Errorf("a viewer waiting for a subtitle may wait %v for a store that does not answer", time.Until(by).Round(time.Second))
+	}
+	<-ctx.Done()
+	return store.Object{}, ctx.Err()
+}
+
+// unreadableWorker runs a worker to which the location's files are unreadable.
+func (s *shelf) unreadableWorker(t *testing.T, stall bool) (stop func()) {
+	t.Helper()
+	cut := new(atomic.Bool)
+	return s.r.worker(t, func(w *Worker) {
+		opened := w.Media
+		w.Media = func(name string) (store.Store, error) {
+			films, err := opened(name)
+			if name == s.uri && err == nil {
+				films = unreadable{films, t, stall, cut}
+			}
+			return films, err
+		}
+		w.Slots = 8
+	})
+}
+
+// The job's read fails, and the store answers for the file by the time the job has ended.
+func TestACopyWhoseReadFailedCostsNoAttemptThoughItsStoreAnswersAfterwards(t *testing.T) {
+	r := newRig(t, nil)
+	const film = "Test Film (2001)/Test Film (2001).mkv"
+	s := newShelf(t, r, film)
+	s.claim4K(t, film)
+	stop := s.unreadableWorker(t, false)
+	r.pass(t, s.preparer())
+	waitFor(t, "the copy to fail", time.Minute, func() bool {
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1
+	})
+	stop()
+	if n := s.attempts(t); n != 0 {
+		t.Errorf("a read that failed cost the copy %d attempts", n)
+	}
+	if n := r.count(t, "SELECT count(*) FROM media_sources WHERE retry_at > clock_timestamp()"); n != 1 {
+		t.Errorf("%d files are left alone after the failed read, want 1", n)
+	}
+}
+
+func TestAViewersSubtitleDoesNotWaitLongForAStoreThatDoesNotAnswer(t *testing.T) {
+	r := newRig(t, nil)
+	const film = "Subtitled Film (2002)/Subtitled Film (2002).mkv"
+	s := newShelf(t, r, film)
+	key := s.subtitleJob(t, film)
+	s.unreadableWorker(t, true)
+	s.unread(t, key)
+}
+
+// unwritable is a made store that takes nothing.
+type unwritable struct{ store.Store }
+
+func (unwritable) Put(context.Context, string, io.Reader) error {
+	return fmt.Errorf("%w: the test takes the made store away", store.ErrUnreachable)
+}
+
+func TestNoCopyIsTriedAgainAtOnceWhenTheMadeStoreIsAway(t *testing.T) {
+	r := newRig(t, nil)
+	const first, second = "Test Film (2001)/Test Film (2001).mkv", "Waiting Film (2003)/Waiting Film (2003).mkv"
+	s := newShelf(t, r, first, second)
+	s.claim4K(t, first)
+	s.claim4K(t, second)
+	stop := r.worker(t, func(w *Worker) {
+		w.Segments, w.SegmentsURI, w.NoHelpers, w.Slots = unwritable{w.Segments}, "file://made", true, 8
+	})
+	preparer := s.preparer()
+	preparer.SegmentsURI = "file://made"
+	r.pass(t, preparer)
+	waitFor(t, "the copy to fail", time.Minute, func() bool {
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1
+	})
+	r.pass(t, preparer)
+	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare"); n != 1 {
+		t.Fatalf("%d copies were tried at once with the made store away, want 1", n)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET ended_at = now() - interval '2 minutes'")
+	waitFor(t, "a copy to be tried again a while later", time.Minute, func() bool {
+		r.pass(t, preparer)
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare") > 1
+	})
+	stop()
+	if n := s.attempts(t); n != 0 {
+		t.Errorf("a made store that is away cost the copies %d attempts", n)
+	}
+}
+
+// A film's own damage can read like a fault of its store: a track asking past the end of the file.
+func TestADamagedTrackOfAFilmThatCanBeReadIsTheFilmsFault(t *testing.T) {
+	r := newRig(t, nil)
+	const film = "Test Film (2001)/Test Film (2001).mkv"
+	s := newShelf(t, r, film)
+	source, item := s.id(t, film), r.stringOf(t, "SELECT item_id::text FROM media_sources WHERE store_key = '"+film+"'")
+	var w *Worker
+	r.worker(t, func(x *Worker) { w = x })
+	cut := fmt.Errorf("%w: short range read", store.ErrInterrupted)
+	unread := func(failed error) bool {
+		return w.filmUnread(context.Background(), time.Now().Add(time.Minute), item, source, "", failed)
+	}
+	if unread(filmsOwn(fmt.Errorf("%w: %w", library.ErrUnknownPicture, cut))) {
+		t.Error("a damaged track was taken for a film that could not be read")
+	}
+	if !unread(cut) {
+		t.Error("a cut read was not taken for a film that could not be read")
+	}
 }

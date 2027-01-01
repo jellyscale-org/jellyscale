@@ -944,6 +944,10 @@ func (w *Worker) prepare(ctx context.Context) error {
 					OR (p.ready_at IS NULL AND p.attempts < $3))))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
+			-- A copy the made store did not take counted no attempt, so this is all that keeps the next from being
+			-- made at once.
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs f WHERE f.prepare AND f.state = 'failed' AND f.slow_cause = 'store'
+				AND f.ended_at > now() - interval '1 minute')
 		ORDER BY (p.spec_hash IS NOT NULL) DESC, h.at`, dueHashes, dueBulk, preparedAttempts)
 	if err != nil {
 		return err

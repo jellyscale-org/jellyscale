@@ -41,6 +41,10 @@ func newBesideRig(t *testing.T, content string) *besideRig {
 	b.films = store.NewPosix(b.dir)
 	assetDir := t.TempDir()
 	b.assets = store.NewPosix(assetDir)
+	// The film its row names: a link keeps the version the rig recorded.
+	if err := os.Link(filepath.Join(film(t), "film.mkv"), filepath.Join(b.dir, "film.mkv")); err != nil {
+		t.Fatal(err)
+	}
 	r.exec(t, "UPDATE media_sources SET location = $1", "file://"+b.dir)
 	r.setMade(t, "file://"+assetDir)
 	b.write(t, content)

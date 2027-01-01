@@ -14,9 +14,12 @@ import (
 
 // Uncheck is what a read pinned to a version does when it fails because the
 // file changed. A read that fails after the copy was checked at another version
-// is late, and changes nothing.
+// is late, and changes nothing. A copy that was checked until now starts the
+// check's retries afresh: any wait on it was for a job's read.
 func Uncheck(ctx context.Context, pool *pgxpool.Pool, mediaSourceID, pinnedToken string) error {
-	_, err := pool.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, changes = changes + 1
+	_, err := pool.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, changes = changes + 1,
+		attempts = CASE WHEN checked_token IS NULL THEN attempts ELSE 0 END,
+		retry_at = CASE WHEN checked_token IS NULL THEN retry_at END
 		WHERE id = $1::uuid AND (checked_token IS NULL OR checked_token = $2)`, mediaSourceID, pinnedToken)
 	return err
 }

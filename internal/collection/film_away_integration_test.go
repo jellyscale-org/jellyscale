@@ -91,4 +91,20 @@ func TestNoJobIsQueuedForALocationThatIsAwayOrACopyThatIsBeingLeftAlone(t *testi
 	if attempts, minutes := hold(); attempts != 1 || minutes != 1 {
 		t.Errorf("a hold days after the last is attempt %d for %d minutes, want 1 for 1", attempts, minutes)
 	}
+
+	// A held file that then changes or goes missing is checked at once, not after the hold.
+	if err := Uncheck(ctx, pool, id, "etag"); err != nil {
+		t.Fatal(err)
+	}
+	if !holds(t, pool, "(SELECT attempts = 0 AND retry_at IS NULL FROM media_sources WHERE id = $1::uuid)", id) {
+		t.Error("a held file that was unchecked keeps the hold, so its check waits it out")
+	}
+	// What the checks of an unchecked file are waiting for stays.
+	run(t, pool, "UPDATE media_sources SET attempts = 3, retry_at = clock_timestamp() + interval '1 hour'")
+	if err := Uncheck(ctx, pool, id, "etag"); err != nil {
+		t.Fatal(err)
+	}
+	if !holds(t, pool, "(SELECT attempts = 3 AND retry_at > clock_timestamp() FROM media_sources WHERE id = $1::uuid)", id) {
+		t.Error("unchecking an unchecked file dropped the wait between its checks")
+	}
 }

@@ -1096,7 +1096,8 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 			return
 		}
 		// Before the bound on the records: asking a store that hangs takes longer.
-		unread1, unread2 := w.subtitleUnread(ctx, job, err1), w.subtitleUnread(ctx, *job.peer, err2)
+		answerBy := time.Now().Add(subtitleAnswer)
+		unread1, unread2 := w.subtitleUnread(ctx, answerBy, job, err1), w.subtitleUnread(ctx, answerBy, *job.peer, err2)
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
 		w.finishSubtitleJob(finish, job, wm1, err1, unread1, yielded, ctx.Err() != nil, log)
@@ -1114,16 +1115,19 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		}
 		return
 	}
-	unread := w.subtitleUnread(ctx, job, err)
+	unread := w.subtitleUnread(ctx, time.Now().Add(subtitleAnswer), job, err)
 	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	w.finishSubtitleJob(finish, job, watermark, err, unread, yielded, ctx.Err() != nil, log)
 	Notify(finish, w.Pool, subtitleHint)
 }
 
+// subtitleAnswer is how long the end of a subtitle job waits for the film's store: a viewer may be waiting for it.
+const subtitleAnswer = 2500 * time.Millisecond
+
 // subtitleUnread is filmUnread for a subtitle job, whose key names the version of the film it is for.
-func (w *Worker) subtitleUnread(ctx context.Context, job subtitleJob, err error) bool {
-	return err != nil && w.filmUnread(ctx, job.Item, job.Source, "", err)
+func (w *Worker) subtitleUnread(ctx context.Context, answerBy time.Time, job subtitleJob, err error) bool {
+	return err != nil && w.filmUnread(ctx, answerBy, job.Item, job.Source, "", err)
 }
 
 // finishSubtitleJob records how a job ended. A job that could not read its film (unread) counts no attempt and is
