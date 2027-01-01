@@ -63,6 +63,11 @@ func (w *Worker) recordStoredRun(ctx context.Context, job claimed, log *slog.Log
 // the viewer waits on, and only where Play would admit it, so a cluster whose workers
 // are full of other viewers' jobs is not asked for one every queue timeout.
 //
+// A sound track has no helper. Where its stored pieces end, the viewer's own job is
+// queued at once: its reservation, promoted to start there while it is held, which
+// takes no room Play did not admit, and after that a new job only where Play would
+// admit one.
+//
 // shortcut: a stored run no job stopped at is in no row, nor is one past the row of a
 // job that ended some other way, so the helper after it is queued by the ask for its
 // last piece and not a lead before; list the store here if that proves too late.
@@ -76,12 +81,27 @@ func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, g
 	}
 	// Most asks end here: queueing takes the placement locks, which an ask inside a made run has no need of.
 	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
-	if _, live, err := liveJobAtID(ctx, j.Pool, hash, version, first, queue, reserve); live || err != nil {
+	id, live, err := liveJobAtID(ctx, j.Pool, hash, version, first, queue, reserve)
+	if err != nil {
 		return err
+	}
+	if live {
+		// A reservation covers the pieces near its start and makes none of them until it is promoted, which for sound is here.
+		if !spec.AudioOnly {
+			return nil
+		}
+		var own bool
+		err := j.Pool.QueryRow(ctx, "SELECT reserved AND owner = $2 FROM transcode_jobs WHERE id = $1", id, viewer.PlaySessionID).Scan(&own)
+		if err != nil || !own {
+			return err
+		}
 	}
 	// A stored piece that no row records, whose job's rows are gone, is nothing to make.
 	if _, err := j.Segments.Stat(ctx, pieceKey(hash, generation, first)); !errors.Is(err, store.ErrNotFound) {
 		return err
+	}
+	if spec.AudioOnly {
+		return j.startAhead(ctx, spec, hash, version, viewer, first)
 	}
 	admitted, _, err := ownerReplacement(ctx, j.Pool, viewer.PlaySessionID, hash)
 	if err != nil {
@@ -117,7 +137,7 @@ func (j *Jobs) startAhead(ctx context.Context, spec playback.Spec, hash string, 
 		return err
 	case created:
 		earlyStarts.Inc()
-		j.log().Info("a viewer's conversion job was queued before its ask: no worker had room for a helper and the film made was nearly out",
+		j.log().Info("a viewer's conversion job was queued before its ask: the film made ahead of it ends soon and no helper makes what follows",
 			"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", viewer.PlaySessionID, "start", first)
 	}
 	return nil

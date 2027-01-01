@@ -1580,17 +1580,21 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
 		var foundAdmitted []byte
-		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment, generation, admitted FROM transcode_jobs WHERE spec_hash = $1
+		var foundOwn bool
+		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment, generation, admitted, owner = $3 FROM transcode_jobs WHERE spec_hash = $1
 			AND output_version = $6
 			AND NOT prepare
 			AND `+liveJobSQL("", "$4", "$5")+`
-			AND ($2 < 0 OR `+liveJobWindowSQL("", "$2")+`)
-			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds(), version).Scan(&id, &foundState, &foundReserved, &foundStart, &foundGeneration, &foundAdmitted)
+			AND ($2 < 0 OR `+liveJobWindowSQL("", "$2")+` OR ($7 AND reserved AND state = 'queued' AND owner = $3))
+			ORDER BY helper ASC, reserved ASC, owner = $3 DESC, id LIMIT 1`, hash, n, owner, queue.Seconds(), reserve.Seconds(), version, early && spec.AudioOnly).Scan(&id, &foundState, &foundReserved, &foundStart, &foundGeneration, &foundAdmitted, &foundOwn)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if early && found {
+		// Sound's early start promotes the viewer's own reservation, wherever it was made to start: its room is what Play
+		// admitted, so nothing more is taken.
+		soundReservation := early && spec.AudioOnly && found && foundState == "queued" && foundReserved && foundOwn
+		if early && found && !soundReservation {
 			// A job came to cover the piece after KeepAhead looked. The viewer's ask for the piece joins it; a start ahead that
 			// joined it would stop the viewer's own job, which makes what the viewer waits on, and promote another play's
 			// reservation.
@@ -1644,9 +1648,9 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			// The viewer's live job is making what the viewer waits on, which the cancel below would stop and the ask for it
 			// would start again, stopping this start in its turn.
 			var live bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND output_version = $5 AND owner = $2
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND output_version = $5 AND owner = $2 AND id <> $6
 				AND `+liveJobSQL("", "$3", "$4")+`)`,
-				hash, owner, queue.Seconds(), reserve.Seconds(), version).Scan(&live); err != nil {
+				hash, owner, queue.Seconds(), reserve.Seconds(), version, id).Scan(&live); err != nil {
 				return err
 			}
 			if live {
@@ -1719,6 +1723,9 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 			job.Start = foundStart
 			for job.Start < n && held[pieceKey(hash, foundGeneration, job.Start)] {
 				job.Start++
+			}
+			if early {
+				job.Start = n // The piece past the stored run, which KeepAhead found.
 			}
 			// Away from the film's start a job decoded on the GPU costs more than the room its reservation held, and another
 			// play may have taken the rest. It moves only where it is held at that price beside everything else, reservations

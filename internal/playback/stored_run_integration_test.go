@@ -165,3 +165,39 @@ func (deploy *rig) reservedSpec() string {
 	}
 	return hash
 }
+
+// Stored sound is sent without asking a job for it, so the ask for it is what starts the sound past it: here the job
+// reserved at the start is queued at the first piece not stored once the first stored piece is asked for.
+func TestAnAskForStoredSoundStartsTheSoundPastIt(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Stored Reed (2004).mkv": dualAudioMKV(t, 40, 0, "ac3", 6)})
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Stored Reed"),
+		"device": separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}})})
+	master := string(fetch(t, deploy.base, playing.Link, nil).body)
+	_, audio := parseMediaURIs(master)
+	var first string
+	for _, uri := range audio {
+		if first == "" || uri < first {
+			first = uri
+		}
+	}
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var hash string
+	if err := conn.QueryRow(context.Background(), `SELECT spec_hash FROM transcode_jobs WHERE (spec->>'AudioOnly')::boolean AND reserved ORDER BY id LIMIT 1`).Scan(&hash); err != nil {
+		t.Fatalf("no sound job is reserved: %v\n%s", err, master)
+	}
+	pieces := store.NewPosix(deploy.madePath())
+	for n := range 3 {
+		if err := pieces.Put(context.Background(), fmt.Sprintf("segments/%s/%d.mp4", hash, n), bytes.NewReader(bytes.Repeat([]byte("x"), 64))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, ended_at, output_version, generation)
+		SELECT spec_hash, spec, 'an earlier play', 0, 3, 'done', now(), output_version, generation FROM transcode_jobs WHERE spec_hash = $1`, hash)
+	if got := deploy.segment(playing, strings.Replace(first, "index.m3u8", "0.mp4", 1)); got.status != http.StatusOK {
+		t.Fatalf("the stored sound: %d %s", got.status, got.body)
+	}
+	servertest.WaitUntil(t, "the reserved sound job to be queued past the stored sound", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND NOT reserved AND start_segment = 3`, hash) == 1
+	})
+}

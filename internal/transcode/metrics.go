@@ -67,7 +67,7 @@ var (
 		Help: "Bytes of films read to derive text from a picture subtitle track, by path (ranged or fallback)."}, []string{"path"})
 	earlyStarts = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_early_starts_total",
-		Help: "Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer."})
+		Help: "Viewers' conversion jobs queued before their ask for the piece, because the film made ended soon and no helper makes what follows: a sound track's, or one no worker had room for."})
 	subtitleDelivery = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_subtitle_delivery_total",
 		Help: "Subtitle delivery lookups by kind (webvtt, derived, or bitmap) and readiness (prepared: deliverable asset served immediately without extraction wait; warming: promoted an active proactive job or began rendering a bitmap manifest from already-indexed cues or a stored image track; cold: started a fresh full-source extraction, excluding refused tracks and repeated 503 polls)."}, []string{"kind", "readiness"})
