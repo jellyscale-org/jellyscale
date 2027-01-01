@@ -20,6 +20,7 @@ func TestNoJobIsQueuedForALocationThatIsAwayOrACopyThatIsBeingLeftAlone(t *testi
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	listsSomething(t, root)
 	reader := &Reader{Pool: pool, Locations: []Location{{Name: "local", Kind: "disk", Path: "/local", Files: store.NewPosix(root),
 		ProbeFS: func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} }}}}
 	_, id, _ := seedCheckedReadingSource(t, pool, "local", "etag", "mkv", media.Reading{
@@ -56,6 +57,16 @@ func TestNoJobIsQueuedForALocationThatIsAwayOrACopyThatIsBeingLeftAlone(t *testi
 	if jobs, _ := queued(); jobs != 0 {
 		t.Fatalf("%d jobs were queued for a location that does not answer", jobs)
 	}
+	// A disk that is not mounted leaves its mount point there and empty.
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, _ := queued(); jobs != 0 {
+		t.Fatalf("%d jobs were queued for a location that lists nothing", jobs)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(root+".away", root); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +77,13 @@ func TestNoJobIsQueuedForALocationThatIsAwayOrACopyThatIsBeingLeftAlone(t *testi
 	}
 	if jobs, copies := queued(); jobs != 0 || copies != 0 {
 		t.Errorf("an unchecked file has %d jobs queued and is offered %d times to the preparer", jobs, copies)
+	}
+	// Nor is it held: a wait would only keep its check back.
+	if err := HoldCopy(ctx, pool, id); err != nil {
+		t.Fatal(err)
+	}
+	if !holds(t, pool, "(SELECT retry_at IS NULL FROM media_sources WHERE id = $1::uuid)", id) {
+		t.Error("a job's hold on an unchecked file delays its check")
 	}
 	run(t, pool, "UPDATE media_sources SET checked_token = object_etag")
 

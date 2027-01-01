@@ -319,6 +319,12 @@ func TestAFilmRemovedWhileAJobReadsItCostsNoAttemptAndIsNotQueuedAgain(t *testin
 }
 
 func TestStorageTakenAwayDuringJobsCostsNothingAndTheyResumeWhenItIsBack(t *testing.T) {
+	t.Run("its folder is gone", func(t *testing.T) { storageTakenAway(t, false) })
+	// A disk that is not mounted leaves its mount point there and empty.
+	t.Run("an empty mount point is left", func(t *testing.T) { storageTakenAway(t, true) })
+}
+
+func storageTakenAway(t *testing.T, mountPointStays bool) {
 	r := newRig(t, nil)
 	const copied, subtitled = "Test Film (2001)/Test Film (2001).mkv", "Subtitled Film (2002)/Subtitled Film (2002).mkv"
 	const waiting = "Waiting Film (2003)/Waiting Film (2003).mkv"
@@ -332,6 +338,11 @@ func TestStorageTakenAwayDuringJobsCostsNothingAndTheyResumeWhenItIsBack(t *test
 		if err := os.Rename(s.root, away); err != nil {
 			t.Error(err)
 		}
+		if mountPointStays {
+			if err := os.Mkdir(s.root, 0o755); err != nil {
+				t.Error(err)
+			}
+		}
 	})
 	stop := s.worker(t)
 	r.pass(t, preparer) // One film's copy is queued; the others wait their turn.
@@ -342,20 +353,27 @@ func TestStorageTakenAwayDuringJobsCostsNothingAndTheyResumeWhenItIsBack(t *test
 	stop()
 
 	s.longAgo(t, key)
+	idle := s.worker(t) // Nothing is queued unless a worker could take it.
 	for range 3 {
 		r.pass(t, preparer)
 	}
-	if jobs := r.prepareJobs(t); len(jobs) != 0 {
-		t.Errorf("copies were queued while the storage was away: %v", jobs)
+	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare"); n != 1 {
+		t.Errorf("%d copies were queued while the storage was away", n-1)
 	}
+	idle()
 	if n := s.attempts(t); n != 0 {
 		t.Errorf("the outage cost the copies %d attempts", n)
 	}
-	if n := r.count(t, "SELECT count(*) FROM checked_sources WHERE unchecked OR state <> 'present'"); n != 0 {
+	if n := r.count(t, "SELECT count(*) FROM media_sources WHERE unchecked OR missing OR state <> 'present'"); n != 0 {
 		t.Errorf("the outage left %d files unchecked or not present", n)
 	}
 
 	s.onOpen.Store(nil)
+	if mountPointStays {
+		if err := os.Remove(s.root); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Rename(away, s.root); err != nil {
 		t.Fatal(err)
 	}

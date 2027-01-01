@@ -133,7 +133,7 @@ func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfil
 	// Only a location with something to prepare is asked: on object storage the question is a request.
 	answering := slices.DeleteFunc(slices.Clone(reader.Locations), func(location Location) bool {
 		embedded, beside := location.SubtitlePrepPolicy()
-		return (embedded || beside) && location.Files.Check(ctx) != ""
+		return (embedded || beside) && !Answers(ctx, location.Files)
 	})
 	locs := classifyBackfillLocations(answering)
 	if !locs.anyEnabled() {

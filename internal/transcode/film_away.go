@@ -28,9 +28,9 @@ func withRead(ended, read error) error {
 	return &readError{ended, read}
 }
 
-// filmUnread says whether a failed job could not read its film. A missing or changed file is checked again, and is
-// worked on once a check or scan has seen it. A file the store failed to give keeps what is known of it, and is left
-// alone for a while. version is the file's that the job was made for, or "" for any. No answer from the store by
+// filmUnread says whether a failed job could not read its film. A missing file is recorded as gone, as Play records
+// it, and a changed one is checked again; either is worked on once a check or scan has seen it. A file the store failed
+// to give keeps what is known of it, and is left alone for a while, as is one not found where nothing is listed. version is the file's that the job was made for, or "" for any. No answer from the store by
 // answerBy counts as storage away.
 func (w *Worker) filmUnread(ctx context.Context, answerBy time.Time, item, sourceID, version string, failed error) bool {
 	if errors.Is(failed, library.ErrUnchecked) {
@@ -54,14 +54,18 @@ func (w *Worker) filmUnread(ctx context.Context, answerBy time.Time, item, sourc
 		asking, answered := context.WithDeadline(ctx, answerBy)
 		defer answered()
 		now, err = films.Stat(asking, source.Key)
+		if errors.Is(err, store.ErrNotFound) &&
+			collection.RecordIfGone(asking, w.Pool, films, source.StoreURI, source.Key, source.ETag) {
+			return true
+		}
 	}
 	switch {
-	case errors.Is(err, store.ErrNotFound) || err == nil && now.ETag != source.ETag:
+	case err == nil && now.ETag != source.ETag:
 		if err := collection.Uncheck(ctx, w.Pool, source.ID, source.ETag); err != nil {
-			w.Log.Error("having a missing file checked again failed", "source", source.ID, "error", err)
+			w.Log.Error("having a changed file checked again failed", "source", source.ID, "error", err)
 		}
 		return true
-	case errors.Is(failed, subtitles.ErrBadFile):
+	case errors.Is(failed, subtitles.ErrBadFile) && !errors.Is(err, store.ErrNotFound):
 		// The film's own damage, though it may read like a fault of the store's: a track asking past the file's end.
 		return false
 	case err != nil || readFailed(failed, source.StoreURI):

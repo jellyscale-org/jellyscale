@@ -784,11 +784,11 @@ func (w *Worker) prepare(ctx context.Context) error {
 	if err := w.releaseCopies(ctx); err != nil {
 		return err
 	}
-	// Nothing new is queued for a location that does not answer.
+	// Nothing new is queued for a location that does not answer, or lists nothing.
 	locations := slices.DeleteFunc(prepareLocations(w.Prepare, w.PrepareHDR), func(location string) bool {
 		films, err := w.Media(location)
 		checked, ok := films.(collection.Files)
-		return err != nil || ok && checked.Check(ctx) != ""
+		return err != nil || ok && !collection.Answers(ctx, checked)
 	})
 	if len(locations) == 0 {
 		return nil

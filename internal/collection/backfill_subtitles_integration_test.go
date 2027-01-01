@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,9 +30,19 @@ func testBackfillLocations(t *testing.T) []Location {
 		{Name: "off", Kind: "disk", Path: "/off", PrepareSubtitles: SubtitlePrepOff, ProbeFS: func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} }},
 	}
 	for i := range locations {
-		locations[i].Files = store.NewPosix(t.TempDir()) // Each answers.
+		root := t.TempDir()
+		listsSomething(t, root)
+		locations[i].Files = store.NewPosix(root) // Each answers.
 	}
 	return locations
+}
+
+// listsSomething puts a file in a location's folder: an empty one may be a disk that is not mounted.
+func listsSomething(t *testing.T, root string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, "kept"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestBackfillExistingLibraryBoundedBatchesAndRestartResume(t *testing.T) {

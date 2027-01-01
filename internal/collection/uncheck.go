@@ -31,7 +31,7 @@ func HoldCopy(ctx context.Context, pool *pgxpool.Pool, mediaSourceID string) err
 		retry_at = clock_timestamp() + LEAST(make_interval(mins => 1) * power(2, LEAST(next.attempts - 1, 11)), interval '1 day')
 		FROM (SELECT CASE WHEN retry_at > clock_timestamp() - interval '1 day' THEN attempts + 1 ELSE 1 END AS attempts
 			FROM media_sources WHERE id = $1::uuid) AS next
-		WHERE m.id = $1::uuid AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())`, mediaSourceID)
+		WHERE m.id = $1::uuid AND m.checked_token IS NOT NULL AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())`, mediaSourceID)
 	return err
 }
 

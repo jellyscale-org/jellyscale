@@ -20,6 +20,16 @@ type Files interface {
 	Check(ctx context.Context) string
 }
 
+// Answers says whether there is anything to queue jobs for at the location. One that lists nothing may be a disk that
+// is not mounted, which Check does not tell from an empty folder.
+func Answers(ctx context.Context, files Files) bool {
+	if files.Check(ctx) != "" {
+		return false
+	}
+	holds, err := files.Holds(ctx)
+	return err == nil && holds
+}
+
 // Location is a declared place films are kept.
 type Location struct {
 	Name  string
