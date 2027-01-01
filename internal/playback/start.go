@@ -74,7 +74,7 @@ type Request struct {
 	kept    *keptChoice
 	readAs  string
 	applied keptPick
-	// dry weighs the Play and writes nothing (Simulate).
+	// dry weighs the Play and writes nothing (Simulate, Preview).
 	dry bool
 	// looks are this Play's looks at its files; nil looks at nothing.
 	looks *playLooks
@@ -461,9 +461,17 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	request = request.limited(service.MaxPicture)
 	request.deviceID = who.DeviceID
 	var all []candidate
-	defer func() { service.logRefused(ctx, request, all, err) }()
+	defer func() {
+		if !request.dry {
+			service.logRefused(ctx, request, all, err)
+		}
+	}()
 	request.looks = service.newLooks()
-	join := service.newJoinBudget()
+	// A spent budget: a dry run looks at capacity once and never waits.
+	join := &joinBudget{}
+	if !request.dry {
+		join = service.newJoinBudget()
+	}
 	defer join.stop()
 	var copies []collection.Copy
 	var checking []string
@@ -506,11 +514,14 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 		return Started{}, service.restated(ctx, who, request, copies, checking, err)
 	}
 	started.KeptChoice = asking.report(chosen)
-	countCappedPlay(request, chosen)
-	if !request.dry {
-		service.logStart(ctx, who, request.App, started.ID, request.TitleID, chosen, started.StartMs, delivery)
-		service.enqueueNextEpisode(nextEpisodeRequestOf(who, asking.with(chosen.picked), chosen))
+	if request.dry {
+		// A preview names the sound even where Play's answer leaves it unsaid.
+		started.SelectedAudioTrackID = plannedSound(chosen, started)
+		return started, nil
 	}
+	countCappedPlay(request, chosen)
+	service.logStart(ctx, who, request.App, started.ID, request.TitleID, chosen, started.StartMs, delivery)
+	service.enqueueNextEpisode(nextEpisodeRequestOf(who, asking.with(chosen.picked), chosen))
 	return started, nil
 }
 
@@ -2070,21 +2081,25 @@ type recordedPlan struct {
 	Explain Explanation `json:"explain"`
 }
 
+// plannedSound is the sound the playback's link sends: the one the answer
+// names, else the one the conversion takes, else the version's default.
+func plannedSound(chosen candidate, started Started) string {
+	switch {
+	case started.SelectedAudioTrackID != "":
+		return started.SelectedAudioTrackID
+	case chosen.conversion != nil && chosen.conversion.soundID != "":
+		return chosen.conversion.soundID
+	}
+	def, _ := defaultAudio(chosen.version)
+	return def.ID
+}
+
 // planOf is what the playback's link may send.
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType,
 		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID, SubtitleWishes: started.SubtitleWishes}
-	switch {
-	case started.SelectedAudioTrackID != "":
-		plan.SelectedAudioTrackID = started.SelectedAudioTrackID
-	case chosen.conversion != nil && chosen.conversion.soundID != "":
-		plan.SelectedAudioTrackID = chosen.conversion.soundID
-	default:
-		if def, ok := defaultAudio(chosen.version); ok {
-			plan.SelectedAudioTrackID = def.ID
-		}
-	}
+	plan.SelectedAudioTrackID = plannedSound(chosen, started)
 	if chosen.webVTT != nil {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
 		switch {

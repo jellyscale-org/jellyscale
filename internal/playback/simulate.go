@@ -50,3 +50,10 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 	}
 	return explanationOf(ctx, request, all, &sent, started, ""), nil
 }
+
+// Preview is the choice Start would make now for the same request, with nothing
+// recorded, reserved or made.
+func (service *Service) Preview(ctx context.Context, who Who, request Request) (Started, error) {
+	request.dry = true
+	return service.Start(context.WithValue(ctx, dryRunKey{}, true), who, request)
+}
