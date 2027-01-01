@@ -187,6 +187,18 @@ func (watched *watchedStore) readError(run error) error {
 	return fmt.Errorf("the film could not be read from the store: %w: %v", cause, run)
 }
 
+// spoiled is whether a failed read of the film is why the run under ctx failed. A read that failed only because the
+// run's own time limit ended ctx is the limit's doing, not the store's; one the store had already failed stays its.
+func (watched *watchedStore) spoiled(ctx context.Context) bool {
+	if !watched.failed.Load() {
+		return false
+	}
+	first := watched.cause.Load()
+	ours := first != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) &&
+		(errors.Is(*first, ctx.Err()) || errors.Is(*first, context.DeadlineExceeded))
+	return !ours
+}
+
 func (watched *watchedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
 	body, object, err := watched.Store.Open(ctx, key, from, version)
 	if err != nil {

@@ -335,7 +335,7 @@ func extractSharedLoopback(ctx context.Context, films store.Store, src media.Sou
 
 func classifySharedErr(runCtx context.Context, err error, watched *watchedStore, timeout, stall time.Duration) (outErr error, timedOut bool) {
 	switch {
-	case watched.failed.Load():
+	case watched.spoiled(runCtx):
 		return watched.readError(err), false
 	case err == nil:
 		return nil, false
@@ -378,7 +378,8 @@ func extractSharedPipe(ctx context.Context, films store.Store, src media.Source,
 	if firstN == 0 && firstErr != nil && !errors.Is(firstErr, io.EOF) {
 		watched.cause.CompareAndSwap(nil, &firstErr)
 		watched.failed.Store(true)
-		return watched.readError(firstErr), false, false, media.Peak{}, nil
+		err, timedOut := classifySharedErr(runCtx, firstErr, watched, timeout, stall)
+		return err, timedOut, false, media.Peak{}, nil
 	}
 	perSecond, infoFound := library.MatroskaPerSecondFromHeader(first[:firstN])
 

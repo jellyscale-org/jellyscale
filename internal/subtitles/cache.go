@@ -311,7 +311,7 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 	tracks, err := extractAll(ctx, input, indexes, stall, watched.progress, mediatool.Confined(input, mediatool.FilmFormats)...)
 	switch {
 	case err == nil:
-	case watched.failed.Load():
+	case watched.spoiled(ctx):
 		// As in extractInside.
 		return nil, watched.readError(err)
 	case errors.Is(err, mediatool.ErrStalled) && watched.stalledReading.Load() > 0:
