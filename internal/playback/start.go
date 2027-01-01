@@ -62,6 +62,8 @@ type Request struct {
 	MaxPicture spec.Box
 	// dry weighs the Play and writes nothing (Simulate).
 	dry bool
+	// looks are this Play's looks at its files; nil looks at nothing.
+	looks *playLooks
 }
 
 // Started is a playback that has begun: how it plays and why.
@@ -407,17 +409,29 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	request = request.limited()
 	var all []candidate
 	defer func() { service.logRefused(ctx, request, all, err) }()
-	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
-	if err != nil {
-		return Started{}, err
-	}
-	all, err = service.candidates(ctx, who, request, copies, checking)
-	if err != nil {
-		return Started{}, err
-	}
+	request.looks = service.newLooks()
 	join := service.newJoinBudget()
 	defer join.stop()
-	chosen, started, delivery, err := service.chooseAndStart(ctx, &who, request, &all, join)
+	var copies []collection.Copy
+	var checking []string
+	var chosen candidate
+	var started Started
+	var delivery string
+	// A file found gone is recorded, and the choice is made again without it.
+	for {
+		copies, checking, err = collection.Copies(ctx, service.Pool, request.TitleID)
+		if err != nil {
+			return Started{}, err
+		}
+		all, err = service.candidates(ctx, who, request, copies, checking)
+		if err != nil {
+			return Started{}, err
+		}
+		chosen, started, delivery, err = service.chooseAndStart(ctx, &who, request, &all, join)
+		if !errors.Is(err, errFileGone) && !service.refusedOverGoneFile(ctx, request, copies, err) {
+			break
+		}
+	}
 	if err != nil {
 		return Started{}, service.restated(ctx, who, request, copies, checking, err)
 	}
@@ -642,6 +656,11 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			return nil, err
 		}
 	}
+	gone, err := collection.Gone(ctx, service.Pool, request.TitleID)
+	if err != nil {
+		return nil, err
+	}
+	all = withGone(request, all, copies, checking, gone)
 	if request.hasPicks() && request.VersionID == "" {
 		return all, nil
 	}
@@ -1668,6 +1687,9 @@ const attemptsPerCandidate = 4
 // nor set where it starts. who becomes that person, so the Play's next version
 // starts as them too.
 func (service *Service) commitCandidate(ctx context.Context, who *Who, request Request, each *candidate, asked *Chosen, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
+	if service.fileGone(ctx, request, each.copy.ID) {
+		return Started{}, "", false, errFileGone
+	}
 	return startOver(who, func(as Who) (Started, string, bool, error) {
 		return service.commitFor(ctx, as, request, each, asked, all, join)
 	})

@@ -30,6 +30,9 @@ type Store interface {
 	List(ctx context.Context, folder string) ([]Object, []Skipped, error)
 	// Stat returns a file's size and version without reading it. An empty file has size 0.
 	Stat(ctx context.Context, key string) (Object, error)
+	// Holds says whether the location lists anything. One that holds nothing may
+	// only be away: a mount point whose disk is not mounted is there and empty.
+	Holds(ctx context.Context) (bool, error)
 	// Open reads a file from an offset to its end. An empty version means any.
 	Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error)
 	// ReadRange returns exactly length bytes from from, with Open's version rule

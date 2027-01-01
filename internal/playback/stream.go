@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -669,6 +670,11 @@ func (service *Service) heldBack(ctx context.Context, err error) error {
 // when the playback's own job ended because the made location failed or could
 // not keep up, so the next Play answers cannot-convert-now.
 func (service *Service) whyFailed(ctx context.Context, link Link, stream PlanStream) (Refusal, string) {
+	if service.Look != nil && link.Plan.CopyID != "" {
+		bounded, cancel := context.WithTimeout(ctx, cmp.Or(service.LookBound, lookBound))
+		service.Look(bounded, link.Plan.CopyID)
+		cancel()
+	}
 	state, err := collection.CopyState(ctx, service.Pool, link.Plan.CopyID, link.Plan.Token)
 	switch {
 	case err != nil:

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
@@ -114,6 +115,9 @@ func runStream(args []string) {
 	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Replica: replica, Hub: hub, Log: slog.Default(), StoreFailing: playback.StoreFailing}
 	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
 		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(), Hold: playback.Hold}
+	looker := &collection.Looker{Pool: pool, Files: stores}
+	playbacks.Look = looker.Look
+	bg.Go(func() { looker.Answer(bgCtx, replica, slog.Default()) })
 	dependencies.Playback = playbacks
 	streamCollectors := append(append(store.Collectors(), transcode.Collectors()...), transcode.StreamCollectors()...)
 	stopMetrics := serveMetrics(context.Background(), cfg, pool, streamCollectors...)

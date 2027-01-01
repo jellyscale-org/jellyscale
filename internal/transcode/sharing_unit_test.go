@@ -163,6 +163,7 @@ func (f *fakeCheckStore) ReadRange(context.Context, string, int64, int64, string
 }
 func (f *fakeCheckStore) Put(context.Context, string, io.Reader) error { return nil }
 func (f *fakeCheckStore) Delete(context.Context, string) error         { return nil }
+func (f *fakeCheckStore) Holds(context.Context) (bool, error)          { return true, nil }
 func (f *fakeCheckStore) List(context.Context, string) ([]store.Object, []store.Skipped, error) {
 	return nil, nil, nil
 }

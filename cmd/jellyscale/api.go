@@ -123,6 +123,9 @@ func runAPI(args []string) {
 	}
 	dependencies.People = signIns
 	playbacks := playService(cfg, pool)
+	// This role has no films: a stream replica looks at a file Play is about to use.
+	looked := &collection.Hub{Pool: pool, Log: slog.Default()}
+	playbacks.Look = playback.LookThroughStreams(pool, looked)
 	dependencies.Playback = playbacks
 	var made store.Store
 	var madeLocation string
@@ -185,6 +188,7 @@ func runAPI(args []string) {
 	}
 	server.Ready()
 	var bg sync.WaitGroup
+	bg.Go(func() { looked.Run(bgCtx) })
 	bg.Go(func() { signIns.CheckSignIns(bgCtx) })
 	bg.Go(func() { deleteOldPlaybacks(bgCtx, playbacks, time.Hour) })
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())

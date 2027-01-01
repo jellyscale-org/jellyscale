@@ -95,6 +95,11 @@ var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 // Service starts, keeps and ends playbacks.
 type Service struct {
 	Pool *pgxpool.Pool
+	// Look looks at the file of a copy that is about to be played, and says whether
+	// it is now recorded as gone. Nil looks at nothing.
+	Look func(ctx context.Context, copyID string) bool
+	// LookBound is the most one Play waits for all its looks, a second when zero.
+	LookBound time.Duration
 	// Silence is how long a playback lasts without a report: Silence, unless a
 	// check shortens it.
 	Silence time.Duration

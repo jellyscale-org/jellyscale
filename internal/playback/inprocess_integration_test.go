@@ -86,14 +86,18 @@ type rigOptions struct {
 	pictures subtitles.PictureReader
 	// kernel is what the worker reads of its machine, the rig's referenceCPU when nil.
 	kernel transcode.Kernel
+	// lookBound is how long a request waits for its looks at files, and deaf a
+	// stream replica that answers none, as one of an older release.
+	lookBound time.Duration
+	deaf      bool
 }
 
 func (o rigOptions) hasAPI() bool {
-	return o.silence > 0 || o.deleteEvery > 0 || o.workerAlive != nil || o.joinWait > 0 || o.joinTicks != nil
+	return o.lookBound > 0 || o.silence > 0 || o.deleteEvery > 0 || o.workerAlive != nil || o.joinWait > 0 || o.joinTicks != nil
 }
 
 func (o rigOptions) hasStream() bool {
-	return o.silence > 0 || o.segmentHold > 0 || o.recovery > 0 || o.queueTimeout > 0 || o.writeTimeout > 0 || o.sendProgress > 0 || o.maxConns > 0 || o.countWindow > 0
+	return o.deaf || o.lookBound > 0 || o.silence > 0 || o.segmentHold > 0 || o.recovery > 0 || o.queueTimeout > 0 || o.writeTimeout > 0 || o.sendProgress > 0 || o.maxConns > 0 || o.countWindow > 0
 }
 
 func (o rigOptions) hasWorker() bool {
@@ -269,7 +273,10 @@ func (deploy *rig) startAPIInProcess() string {
 		JoinTicks:    deploy.opts.joinTicks,
 		Log:          log,
 		WorkerAlive:  deploy.opts.workerAlive,
+		LookBound:    deploy.opts.lookBound,
 	}
+	looked := &collection.Hub{Pool: pool, Log: log}
+	svc.Look = playbacks.LookThroughStreams(pool, looked)
 	deploy.apiService = svc
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,
@@ -285,6 +292,7 @@ func (deploy *rig) startAPIInProcess() string {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var bg sync.WaitGroup
+	bg.Go(func() { looked.Run(ctx) })
 	if deploy.opts.deleteEvery > 0 {
 		bg.Add(1)
 		go func() {
@@ -367,6 +375,11 @@ func (deploy *rig) startStreamInProcess() string {
 		Prepare:    cfg.Prepared(),
 		PrepareHDR: cfg.PreparedHDR(),
 		Log:        log,
+	}
+	looker := &collection.Looker{Pool: pool, Files: stores}
+	svc.Look, svc.LookBound = looker.Look, deploy.opts.lookBound
+	if !deploy.opts.deaf {
+		bg.Go(func() { looker.Answer(ctx, replica, log) })
 	}
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,

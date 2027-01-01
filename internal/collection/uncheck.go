@@ -50,7 +50,14 @@ func uncheckListed(ctx context.Context, tx pgx.Tx, files []*foundFile) (bool, er
 		}
 	}
 	tag, err := tx.Exec(ctx, seenSetSQL+"m.store_key = listed.match AND m.location = listed.location", keys, locations, tokens)
-	return tag.RowsAffected() > 0, err
+	if err != nil {
+		return false, err
+	}
+	// A file recorded as gone that is listed again is checked now, not after its
+	// wait; it stays gone until the check finds it.
+	back, err := tx.Exec(ctx, `UPDATE media_sources m SET retry_at = NULL FROM unnest($1::text[], $2::text[]) AS listed(match, location)
+		WHERE m.store_key = listed.match AND m.location = listed.location AND m.missing AND m.retry_at IS NOT NULL`, keys, locations)
+	return tag.RowsAffected()+back.RowsAffected() > 0, err
 }
 
 func uncheckMoved(ctx context.Context, tx pgx.Tx, mediaSourceID, token string) error {
