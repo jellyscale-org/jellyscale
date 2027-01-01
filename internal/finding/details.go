@@ -219,6 +219,9 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 	if err != nil {
 		return Details{}, err
 	}
+	if err := addChapterPictures(ctx, pool, found.id, versions); err != nil {
+		return Details{}, err
+	}
 	enrichment, err := collection.EnrichmentOf(ctx, pool, found.id)
 	if err != nil {
 		return Details{}, err
@@ -420,6 +423,9 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, access people.Acces
 	}
 	versions, err = filterVersionsForAccess(ctx, pool, access, found, versions)
 	if err != nil {
+		return Details{}, err
+	}
+	if err := addChapterPictures(ctx, pool, found.id, versions); err != nil {
 		return Details{}, err
 	}
 	enrichment, err := collection.EnrichmentOf(ctx, pool, found.id)

@@ -255,7 +255,9 @@ func TestAFilmsDetailsGiveEachVersionsChaptersInStartOrder(t *testing.T) {
 	}
 	slices.Sort(chapters)
 	want := []string{
-		`ready [{"name":"Opening","startMs":2000},{"name":null,"startMs":60000},{"name":"Closing","startMs":120000}]`,
+		`ready [{"name":"Opening","picture":null,"pictureState":"none","startMs":2000},` +
+			`{"name":null,"picture":null,"pictureState":"none","startMs":60000},` +
+			`{"name":"Closing","picture":null,"pictureState":"none","startMs":120000}]`,
 		`ready []`,
 		`unsupported null`,
 	}

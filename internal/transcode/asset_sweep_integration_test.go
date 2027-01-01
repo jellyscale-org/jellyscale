@@ -136,7 +136,7 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.Track, fonts 
 		derived:  subtitles.DerivedKey(src, 1),
 	}
 	dir := library.ChapterDir(f.id, etag)
-	v.chapters = []string{library.ChapterKey(dir, 0), library.ChapterKey(dir, 1)}
+	v.chapters = []string{library.ChapterKey(dir, 0, []byte("first")), library.ChapterKey(dir, 1, []byte("second"))}
 	named := map[int]string{}
 	for i, sum := range fonts {
 		named[3+i] = sum

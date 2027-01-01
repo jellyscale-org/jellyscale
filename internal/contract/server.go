@@ -53,6 +53,8 @@ type Dependencies struct {
 	Playback *playback.Service
 	// Stores are the locations films are kept in, by name, for stream.
 	Stores map[string]store.Store
+	// Made names the one of Stores that holds what the server makes, for stream.
+	Made string
 	// SendProgress is how long a send may go without the client taking a byte.
 	SendProgress time.Duration
 	// Posters bound the posters stream sends.

@@ -9,7 +9,7 @@ Every read of titles for a viewer: Films, Shows, details, search, filters and li
 - **Mood:** a name for a saved filter: genres, how long, how old, a time to finish by.
 - **Collection:** a set of titles of one kind: a franchise in watch order, a list someone made, a saved rule.
 - **Filter:** a fact a viewer narrows a list by, such as unwatched, language, 4K or HDR.
-- **Public artwork:** a poster, backdrop or photo of a person, kept as a picture beside the films or fetched for the operator. Never a picture taken from a film or out of its file.
+- **Public artwork:** a poster, backdrop or photo of a person, kept as a picture beside the films or fetched for the operator, or a chapter picture, which the server makes from the film. Never any other picture taken from a film or out of its file.
 
 ## Must not
 

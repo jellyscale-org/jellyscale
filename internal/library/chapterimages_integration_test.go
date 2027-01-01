@@ -195,6 +195,22 @@ func chapterKeys(t *testing.T, f fixture) []string {
 	return scalar[[]string](t, f.pool, "SELECT keys FROM chapter_images")
 }
 
+// namedKey is the key chapter n's picture in dir should have for the bytes the
+// one in keys holds: its name changes when they do.
+func namedKey(t *testing.T, assets store.Store, dir string, n int, keys []string) string {
+	t.Helper()
+	body, _, err := assets.Open(context.Background(), keys[n], 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	picture, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return library.ChapterKey(dir, n, picture)
+}
+
 // attempts and state are of the one chapter_images row.
 func attempts(t *testing.T, f fixture) int {
 	t.Helper()
@@ -277,7 +293,7 @@ func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 	etag := scalar[string](t, f.pool, "SELECT object_etag FROM media_sources WHERE id = $1", id)
 	dir := library.ChapterDir(id, etag)
 	keys := chapterKeys(t, f)
-	want := []string{library.ChapterKey(dir, 0), library.ChapterKey(dir, 1), library.ChapterKey(dir, 2), ""}
+	want := []string{namedKey(t, assets, dir, 0, keys), namedKey(t, assets, dir, 1, keys), namedKey(t, assets, dir, 2, keys), ""}
 	if fmt.Sprint(keys) != fmt.Sprint(want) {
 		t.Fatalf("keys %q, want %q (the last chapter starts at 100 s of a 62 s film)", keys, want)
 	}
@@ -313,7 +329,9 @@ func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 		t.Fatal("the file's ETag did not change")
 	}
 	newDir := library.ChapterDir(id, newEtag)
-	if found := objects(t, assets, id); fmt.Sprint(found) != fmt.Sprint([]string{library.ChapterKey(newDir, 0), library.ChapterKey(newDir, 1)}) {
+	keys = chapterKeys(t, f)
+	want = []string{namedKey(t, assets, newDir, 0, keys), namedKey(t, assets, newDir, 1, keys)}
+	if found := objects(t, assets, id); fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Errorf("objects after the change: %v, want the two of the new file only", found)
 	}
 	if got := scalar[string](t, f.pool, "SELECT etag FROM chapter_images"); got != newEtag || rowState(t, f) != "done" || attempts(t, f) != 1 {
@@ -1083,17 +1101,19 @@ func TestACutOffPictureWriteIsDeleted(t *testing.T) {
 	id := filmID(t, f)
 	mustSync(t, f, id)
 	dir := path.Dir(objects(t, assets, id)[0])
-	if err := assets.Put(context.Background(), dir+"/.put-123", strings.NewReader("half")); err != nil {
-		t.Fatal(err)
+	// A write cut off, and a picture stored by an attempt that ended before it
+	// recorded it.
+	for _, key := range []string{dir + "/.put-123", library.ChapterKey(dir, 0, []byte("unrecorded"))} {
+		if err := assets.Put(context.Background(), key, strings.NewReader("half")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET state = 'making'"); err != nil {
 		t.Fatal(err)
 	}
 	mustSync(t, f, id)
-	for _, key := range objects(t, assets, id) {
-		if strings.Contains(key, ".put-") {
-			t.Fatalf("%s kept after the next job", key)
-		}
+	if found, keys := objects(t, assets, id), chapterKeys(t, f); fmt.Sprint(found) != fmt.Sprint(keys) {
+		t.Fatalf("the store holds %v after the next job, want the recorded %v only", found, keys)
 	}
 }
 

@@ -75,7 +75,7 @@ func runStream(args []string) {
 		MaxConns: contract.DefaultMaxConns, Role: "stream"}
 
 	posters := contract.NewPosterLimits(contract.PosterSends, contract.PosterWait)
-	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
+	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores, Made: cfg.Made,
 		SendProgress: sendProgress, Posters: posters}
 	server, err := contract.New(dependencies)
 	if err != nil {
