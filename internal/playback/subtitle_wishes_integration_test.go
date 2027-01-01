@@ -8,11 +8,13 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"jellyscale/internal/spec"
+	"jellyscale/internal/testenv"
 )
 
 // signedFilm is a 4 s H.264 MKV with English (default) and Portuguese AAC sounds
@@ -183,6 +185,107 @@ func TestPlayNeverRefusesForASubtitleWish(t *testing.T) {
 	deploy.finish(got.ID)
 }
 
+// A text subtitle file beside the film is chosen for the language wished for,
+// and the film is sent as it is sent without the wish: as the file, and as an
+// HLS copy of the picture with its sound converted.
+func TestPlayShowsASubtitleFileBesideTheFilmForTheLanguageWished(t *testing.T) {
+	hdr := labelled(t, testenv.HDRFilm{Base: "pq"})
+	films := map[string][]byte{"Wide Tide (2004).mp4": hdr, "Loud Tide (2004).mkv": withAC3Sound(t, hdr)}
+	maps.Copy(films, subtitleFilesBeside("Wide Tide (2004)"))
+	maps.Copy(films, subtitleFilesBeside("Loud Tide (2004)"))
+	deploy := started(t, films)
+
+	asFile := hevcPlayer([]string{"file", "hls"}, []string{"hdr10"}, []int{})
+	for _, test := range []struct {
+		name, film, delivery, sound string
+		device                      map[string]any
+	}{
+		{"sent as it is", "Wide Tide", "file", "as-it-is", asFile},
+		{"its sound converted", "Loud Tide", "hls", "converted", with(asFile, "delivery", []string{"hls"})},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			deploy := *deploy
+			deploy.t = t
+			titleID := deploy.filmID(test.film)
+			file := deploy.subtitleFileIn(titleID, "eng")
+			type answer struct {
+				converted
+				SelectedSubtitleTrackID string
+				SubtitleWishes          map[string]string
+				Subtitles               []answeredTrack
+				How                     struct {
+					Picture map[string]any
+					Sound   map[string]any
+				}
+			}
+			play := func(request map[string]any) (got answer) {
+				deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
+				return got
+			}
+			plain := play(map[string]any{"titleId": titleID, "device": test.device})
+			deploy.finish(plain.ID)
+			got := play(map[string]any{"titleId": titleID, "device": test.device, "preferredSubtitleLanguage": "eng"})
+			defer deploy.finish(got.ID)
+
+			wantWishes(t, test.name, got.SelectedSubtitleTrackID, got.SubtitleWishes, file, map[string]string{"language": "shown"})
+			if got.Delivery != test.delivery || got.Delivery != plain.Delivery || got.How.Sound["sent"] != test.sound ||
+				got.How.Picture["sent"] != "as-it-is" || !reflect.DeepEqual(got.How, plain.How) {
+				t.Errorf("sent %s %+v, want the film as without the wish: %s %+v", got.Delivery, got.How, plain.Delivery, plain.How)
+			}
+			link := ""
+			for _, track := range got.Subtitles {
+				if track.TrackID == file && track.Delivery == "webvtt" {
+					link = track.Link
+				}
+			}
+			if link == "" {
+				t.Fatalf("the file has no WebVTT link: %+v", got.Subtitles)
+			}
+			if text := fetch(t, deploy.base, link, nil); text.status != http.StatusOK || !strings.Contains(string(text.body), "srt beside") {
+				t.Errorf("the subtitle: %d %q", text.status, text.body)
+			}
+		})
+	}
+}
+
+// A file that turns out to be no subtitle is found at its link while the film
+// plays on, and the next Play leaves the wish unmet.
+func TestPlayCarriesOnWhenTheSubtitleFileBesideTheFilmCannotBeRead(t *testing.T) {
+	films := map[string][]byte{
+		"Odd Tide (2004).mkv":    clip(t, ".mkv", "navy", 180),
+		"Odd Tide (2004).en.srt": []byte("this is not a subtitle file\x00\x01\x02"),
+	}
+	// Preparation after the scan would race the first Play to the file; without
+	// it, only the link reads the file.
+	deploy := started(t, films, func(deploy *rig) {
+		deploy.lines = append(deploy.lines, "location.films.prepareSubtitles = off")
+	})
+	titleID := deploy.filmID("Odd Tide")
+	file := deploy.subtitleFileIn(titleID, "eng")
+	wished := map[string]any{"titleId": titleID, "device": phone(), "preferredSubtitleLanguage": "eng"}
+	type answer struct {
+		converted
+		SelectedSubtitleTrackID string
+		SubtitleWishes          map[string]string
+	}
+
+	var got answer
+	deploy.decode(deploy.play(deploy.credential, wished), http.StatusCreated, &got)
+	wantWishes(t, "before the file is read", got.SelectedSubtitleTrackID, got.SubtitleWishes, file, map[string]string{"language": "shown"})
+	wantRefused(t, "the link of a file that is no subtitle", fetch(t, deploy.base, got.in("subtitles/selected.vtt"), nil),
+		http.StatusUnprocessableEntity, "track-unavailable", "choose-another")
+	if film := fetch(t, deploy.base, got.Link, nil); film.status != http.StatusOK {
+		t.Errorf("the film: %d %q", film.status, film.body)
+	}
+	deploy.finish(got.ID)
+
+	got = answer{}
+	deploy.decode(deploy.play(deploy.credential, wished), http.StatusCreated, &got)
+	wantWishes(t, "after", got.SelectedSubtitleTrackID, got.SubtitleWishes, "",
+		map[string]string{"language": "not-delivered", "languageTrackId": file})
+	deploy.finish(got.ID)
+}
+
 // A move applies the wishes to the sound that then plays: the one the viewer
 // switched to inside the stream, not the one Play started with.
 func TestAStreamMoveAppliesTheSubtitleWishesToTheSoundPlaying(t *testing.T) {
@@ -195,6 +298,8 @@ func TestAStreamMoveAppliesTheSubtitleWishesToTheSoundPlaying(t *testing.T) {
 	film := made(t, ".mkv", "-i", dual, "-i", full, "-i", forced, "-map", "0", "-map", "1", "-map", "2", "-c", "copy",
 		"-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=eng",
 		"-disposition:s:0", "0", "-disposition:s:1", "forced")
+	// Portuguese subtitles are only in a file beside the film.
+	beside := []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside words\n")
 
 	whenNeeded := map[string]any{"preferredSubtitleLanguage": "eng", "subtitleMode": "when-needed", "showSigns": true}
 	inFrench := map[string]any{"preferredSubtitleLanguage": "eng", "subtitleMode": "when-needed", "preferredAudioLanguage": "fra"}
@@ -215,9 +320,12 @@ func TestAStreamMoveAppliesTheSubtitleWishesToTheSoundPlaying(t *testing.T) {
 		{name: "a sound switched to", asked: whenNeeded, moving: 1, shows: "full words", wishes: needed},
 		{name: "every text track", asked: whenNeeded, everyText: true, moving: 1, shows: "full words", wishes: needed},
 		{name: "a sound that needs none", asked: inFrench, start: 1, wishes: map[string]string{"language": "not-needed"}},
+		{name: "a file beside the film", asked: map[string]any{"preferredSubtitleLanguage": "por"}, shows: "beside words", wishes: needed},
+		{name: "a file beside the film, live", asked: map[string]any{"preferredSubtitleLanguage": "por"}, live: true,
+			shows: "beside words", wishes: needed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			deploy := started(t, map[string][]byte{"Signed Move (2024).mkv": film}, withOptions(rigOptions{
+			deploy := started(t, map[string][]byte{"Signed Move (2024).mkv": film, "Signed Move (2024).pt.srt": beside}, withOptions(rigOptions{
 				workerCores: 16, maxProcs: 16, segmentHold: time.Second, queueTimeout: 200 * time.Millisecond, recovery: 2 * time.Minute,
 			}))
 			pool := openRigPool(t, deploy)
@@ -227,7 +335,7 @@ func TestAStreamMoveAppliesTheSubtitleWishesToTheSoundPlaying(t *testing.T) {
 			subtitles := map[string]string{}
 			for _, track := range version.Tracks {
 				if track.Kind == "subtitle" {
-					subtitles[[]string{"full words", "signs words"}[len(subtitles)]] = track.ID
+					subtitles[[]string{"full words", "signs words", "beside words"}[len(subtitles)]] = track.ID
 				}
 			}
 			asked := map[string]any{"device": with(separateStreamMoveDevice(), "subtitles",

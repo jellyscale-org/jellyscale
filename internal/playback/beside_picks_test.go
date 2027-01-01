@@ -159,15 +159,15 @@ func TestAPickOfAnyOtherTrackBesideTheFilmIsRefusedAndNothingIsPlayedInItsPlace(
 	}
 }
 
-// A hint is not a pick: it never chooses a track that is listed as unavailable,
-// as a subtitle file beside the film is until it is picked.
-func TestASubtitleHintNeverChoosesATextSubtitleFileBesideTheFilm(t *testing.T) {
+// A subtitle file beside the film is listed as unavailable until something picks
+// it, and a wish for its language picks it as an exact pick does.
+func TestASubtitleHintChoosesATextSubtitleFileBesideTheFilm(t *testing.T) {
 	request, version, copy := besideFixture()
 	request.PreferredSubtitleLanguage = "nld"
 	each := assess(request, version, []collection.Copy{copy})
 	softPicks(request, &each)
-	if each.refusal != "" || each.picks.subtitle.ID != "" || each.webVTT != nil {
-		t.Errorf("the hint chose %q with WebVTT %v (refused %q), want it unmet", each.picks.subtitle.ID, each.webVTT, each.refusal)
+	if each.refusal != "" || each.picks.subtitle.ID != "text.0" || each.webVTT == nil || *each.webVTT != 1025 {
+		t.Errorf("the hint chose %q with WebVTT %v (refused %q), want the file", each.picks.subtitle.ID, each.webVTT, each.refusal)
 	}
 }
 
