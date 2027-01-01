@@ -133,9 +133,16 @@ type Worker struct {
 	// before it is ended; zero is a minute.
 	SubtitleStall time.Duration
 	// StorageClasses maps each declared films location name to its storage class
-	// ("local", "nas", or "s3"). NAS locations enforce strictly one full-file
-	// proactive subtitle read per location cluster-wide and idle-only claiming.
+	// ("local", "nas", or "s3"). A NAS location, and one with a read limit, has
+	// one background read of a whole film at a time, cluster-wide. NAS is also
+	// left alone while viewers play from the server, limit or none.
 	StorageClasses map[string]string
+	// ReadLimits is how many bytes a second background work may read whole films
+	// from a location at; a location not in it has no limit.
+	ReadLimits map[string]int64
+	// NoEmbeddedPrep and NoBesidePrep are the locations whose prepareSubtitles
+	// setting allows no speculative pass over a film, or over the files beside it.
+	NoEmbeddedPrep, NoBesidePrep []string
 	// Pictures reads the text of a picture subtitle track's cues; nil is Tesseract, which
 	// the worker image holds.
 	Pictures subtitles.PictureReader

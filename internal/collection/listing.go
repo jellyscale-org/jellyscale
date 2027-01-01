@@ -33,8 +33,18 @@ type Location struct {
 	// PrepareSubtitles overrides the storage-aware default for proactive
 	// background subtitle preparation ("auto", "on", or "off").
 	PrepareSubtitles string
-	// ProbeFS optionally overrides watch.ProbeFS for disk classification.
+	// ReadLimit is how many bytes a second background work may read whole films
+	// from the location at, added up over all workers, and 0 for no limit.
+	// ReadLimitFor gives it from the setting.
+	ReadLimit int64
+	// Class is the StorageClass worked out when the process started. Set, no
+	// later question about the location looks at a filesystem, which a hung
+	// mount would block on with a claim's transaction and turn held.
+	Class string
+	// ProbeFS and Mounts optionally override watch.ProbeFS and watch.MountsBelow
+	// for disk classification.
 	ProbeFS func(path string) watch.Capability
+	Mounts  func(dir string) ([]string, error)
 }
 
 // foundFile is a video a scan lists: a file, or a whole disc folder.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,6 +33,9 @@ type Location struct {
 	// PrepareSubtitles controls proactive background subtitle preparation for a
 	// films location ("auto", "on", or "off"); "" defaults to "auto".
 	PrepareSubtitles string
+	// BackgroundReadLimit is how fast background work may read whole films from
+	// a films location: a number of MB/s, "off", or empty for the default.
+	BackgroundReadLimit string
 }
 
 // Credentials are the key pair of one object-storage location, which is sent
@@ -61,6 +65,7 @@ var locationAttributes = []struct {
 	{name: "prepare", optional: true, rule: "1080p, 4k-hdr, or both separated by a comma with no spaces", valid: validPrepare},
 	{name: "prepareSubtitles", optional: true, rule: "auto, on or off", valid: validWatch},
 	{name: "watch", optional: true, rule: "auto, on or off", valid: validWatch},
+	{name: "backgroundReadLimit", optional: true, rule: "off, or a whole number of MB/s from 1 to 100000", valid: validReadLimit},
 }
 
 var (
@@ -94,6 +99,11 @@ func validPrepare(value string) bool {
 
 func validWatch(value string) bool {
 	return value == "auto" || value == "on" || value == "off"
+}
+
+func validReadLimit(value string) bool {
+	megabytes, err := strconv.Atoi(value)
+	return value == "off" || err == nil && strconv.Itoa(megabytes) == value && megabytes >= 1 && megabytes <= 100_000
 }
 
 // EffectiveWatch returns the location's configured watch mode ("auto", "on", or "off").
@@ -192,6 +202,7 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 			Name: name, Kind: kind, Path: values[prefix+"path"], Endpoint: values[prefix+"endpoint"],
 			Bucket: values[prefix+"bucket"], Region: values[prefix+"region"], Prefix: values[prefix+"prefix"],
 			Prepare: values[prefix+"prepare"], Watch: values[prefix+"watch"], PrepareSubtitles: values[prefix+"prepareSubtitles"],
+			BackgroundReadLimit: values[prefix+"backgroundReadLimit"],
 		})
 		if kind == "s3" && values[prefix+"watch"] == "on" {
 			problems = append(problems, fmt.Sprintf("Not started: setting %swatch at line %d of %s cannot be on for an s3 location.", prefix, seen[prefix+"watch"], path))
@@ -219,6 +230,10 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 	if line, set := seen[locationPrefix+made+".prepareSubtitles"]; set && made != "" {
 		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s applies only to a location for films, and %s is the made location.",
 			locationPrefix+made+".prepareSubtitles", line, path, made))
+	}
+	if line, set := seen[locationPrefix+made+".backgroundReadLimit"]; set && made != "" {
+		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s applies only to a location for films, and %s is the made location.",
+			locationPrefix+made+".backgroundReadLimit", line, path, made))
 	}
 	if slices.ContainsFunc(locations, func(loc Location) bool { return loc.Name != made && loc.Prepare != "" }) {
 		if _, hasBudget := seen[madeBudgetKey]; !hasBudget {

@@ -1,0 +1,136 @@
+package collection
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// sharedReadLimit is what background work reads shared storage at unless the
+// operator says otherwise, in bytes a second: room beside it for a 4K film.
+const sharedReadLimit = 20_000_000
+
+// YieldEvery is how often a running background read looks for a viewer: the
+// first ones after an idle time share the storage with it until it does.
+const YieldEvery = time.Second
+
+var errViewerPlays = errors.New("a viewer is playing from the server")
+
+// ReadLimitFor is the ReadLimit the backgroundReadLimit setting gives the
+// location: a number of MB/s, "off", or empty for the default.
+func (loc Location) ReadLimitFor(setting string) int64 {
+	switch setting {
+	case "off":
+		return 0
+	case "":
+		if loc.StorageClass() == StorageNAS {
+			return sharedReadLimit
+		}
+		return 0
+	}
+	// The configuration is checked when it is read.
+	megabytes, _ := strconv.ParseInt(setting, 10, 64)
+	return megabytes * 1_000_000
+}
+
+// PlayingSQL is true while a viewer plays from the server, from the moment Play
+// is answered, and for a few minutes after a playback ends or goes silent: a Play
+// that failed is pressed again, and should not meet the read it just met.
+const PlayingSQL = `EXISTS (SELECT 1 FROM playbacks
+	WHERE (ended_at IS NULL AND NOT paused AND reported_at > now() - interval '5 minutes')
+		OR ended_at > now() - interval '5 minutes')`
+
+// viewerNeedsStorage says whether a running count of shared storage that nobody
+// asked for has to make way. A Play that asks for it meanwhile keeps it running.
+func (reader *Reader) viewerNeedsStorage(ctx context.Context, readingID string) (bool, error) {
+	var needs bool
+	err := reader.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM peak_scans WHERE id = $1::uuid AND reason = $2)
+		AND `+PlayingSQL, readingID, eagerScanMarker).Scan(&needs)
+	return needs, err
+}
+
+// yieldToViewers stops a count once viewerNeedsStorage, until ctx ends.
+func (reader *Reader) yieldToViewers(ctx context.Context, stop context.CancelCauseFunc, readingID string) {
+	ticker := time.NewTicker(YieldEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if needs, err := reader.viewerNeedsStorage(ctx, readingID); err == nil && needs {
+			stop(errViewerPlays)
+			return
+		}
+	}
+}
+
+// TakeReadTurn takes, until tx ends, the one turn a location on shared or
+// limited storage has for a background read of a whole film, which is what
+// keeps the reads of all workers together at its limit. It is false while such
+// a read runs there or another claim is being made.
+func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string) (bool, error) {
+	var locked bool
+	// The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
+	err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('proactive-subtitle:nas:' || $1, 0))`, location).Scan(&locked)
+	if err != nil || !locked {
+		return false, err
+	}
+	// A peak scan names its film, not the copy it reads, so it takes the turn of
+	// every location that holds one.
+	var busy bool
+	err = tx.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM subtitle_jobs
+			WHERE state = 'running' AND lease_expires_at > now() AND location = $1
+				AND (kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images'))
+		OR EXISTS (SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
+			WHERE m.location = $1 AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp())`, location).Scan(&busy)
+	return !busy, err
+}
+
+// ScanAsked says whether a count a Play asked for could be claimed on the
+// location now. Speculative work leaves it the turn: behind a library's worth
+// of passes it would wait for days.
+func ScanAsked(ctx context.Context, tx pgx.Tx, location string) (bool, error) {
+	var asked bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1`+scanFromSQL+`)`,
+		[]string{location}, scanAttempts, []string{}).Scan(&asked)
+	return asked, err
+}
+
+// scannableNow lists the locations a peak scan may read from now, and of them
+// those where a count nobody asked for may: not shared storage while a viewer
+// plays.
+func (reader *Reader) scannableNow(ctx context.Context, tx pgx.Tx) (names, unasked []string, err error) {
+	var playing bool
+	if err := tx.QueryRow(ctx, `SELECT `+PlayingSQL).Scan(&playing); err != nil {
+		return nil, nil, err
+	}
+	for _, loc := range reader.Locations {
+		shared := loc.StorageClass() == StorageNAS
+		// With no limit to spare viewers, shared storage is left to them.
+		if shared && loc.ReadLimit == 0 && playing {
+			continue
+		}
+		if shared || loc.ReadLimit > 0 {
+			free, err := TakeReadTurn(ctx, tx, loc.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !free {
+				continue
+			}
+		}
+		names = append(names, loc.Name)
+		if !shared || !playing {
+			unasked = append(unasked, loc.Name)
+		}
+	}
+	slices.Sort(names)
+	return names, unasked, nil
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -149,17 +150,22 @@ func (reader *Reader) nextScan(ctx context.Context) (bool, error) {
 // worker down waits rather than being taken again at once.
 func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 	var job *scanJob
-	disk := reader.diskLocationNames()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		names, unasked, err := reader.scannableNow(ctx, tx)
+		if err != nil {
+			return err
+		}
+		disk := slices.DeleteFunc(reader.diskLocationNames(), func(name string) bool { return !slices.Contains(names, name) })
 		var next scanJob
-		err := tx.QueryRow(ctx, claimedScanSQL, reader.locationNames(), scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
+		err = tx.QueryRow(ctx, claimedScanSQL, names, scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
 			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if len(disk) == 0 {
+			eager := slices.DeleteFunc(slices.Clone(disk), func(name string) bool { return !slices.Contains(unasked, name) })
+			if len(eager) == 0 {
 				return nil
 			}
 			next.eager = true
-			err = tx.QueryRow(ctx, claimedEagerScanSQL, disk, scanAttempts, eagerScanMarker).Scan(&next.sourceID, &next.readingID,
+			err = tx.QueryRow(ctx, claimedEagerScanSQL, eager, scanAttempts, eagerScanMarker).Scan(&next.sourceID, &next.readingID,
 				&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -232,16 +238,23 @@ func (reader *Reader) endLapsedScans(ctx context.Context) error {
 
 // scan makes one attempt at a claimed scan, and records how it ended.
 func (reader *Reader) scan(ctx context.Context, job scanJob) {
-	attempt, cancel := context.WithTimeout(ctx, scanAttempt)
+	declared, _ := reader.locationByName(job.location)
+	attempt, cancel := context.WithTimeout(ctx, scanAttempt+store.SlowReadAllowance(job.size, declared.ReadLimit))
 	defer cancel()
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
 	go reader.keep(working, lost, "peak_scans", job.readingID)
+	if job.eager && declared.StorageClass() == StorageNAS {
+		go reader.yieldToViewers(working, lost, job.readingID)
+	}
 
 	peak, err := reader.scanFilm(working, job)
 	record := context.WithoutCancel(ctx)
 	switch {
 	case ctx.Err() != nil:
+		reader.giveBackScan(record, job, 0)
+	case err != nil && errors.Is(context.Cause(working), errViewerPlays):
+		// Nobody asked for it, so giving it back leaves no attempt counted.
 		reader.giveBackScan(record, job, 0)
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The scan may be another worker's now.
@@ -275,7 +288,11 @@ func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Pea
 		}
 	}()
 	object := store.Object{Key: job.key, Size: job.size, ETag: job.etag}
-	peak, err = library.ScanPeak(ctx, reader.films(job.location), object, job.picture)
+	films := reader.films(job.location)
+	if declared, _ := reader.locationByName(job.location); declared.ReadLimit > 0 {
+		films = store.Paced(films, store.NewPace(declared.ReadLimit))
+	}
+	peak, err = library.ScanPeak(ctx, films, object, job.picture)
 	if err == nil && !peak.Measured() {
 		err = library.ErrNoPeak
 	}

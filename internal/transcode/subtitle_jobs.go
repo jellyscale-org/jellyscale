@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -512,6 +513,7 @@ type subtitleJob struct {
 	Priority                int16
 	Location                string
 	peer                    *subtitleJob
+	pace                    *store.Pace // Nil unless a read limit holds the job.
 }
 
 func (j subtitleJob) keys() []string {
@@ -700,19 +702,55 @@ func (w *Worker) isNASLocation(location string) bool {
 	return location != "" && w.StorageClasses[location] == "nas"
 }
 
-func (w *Worker) nasLocations() []string {
-	names := []string{}
+// turnLocations lists the locations where one background read of a whole film
+// runs at a time, which are shared storage and storage with a read limit, and of
+// those the shared storage, which is left to viewers while they watch.
+func (w *Worker) turnLocations() (turns, shared []string) {
+	turns, shared = []string{}, []string{}
 	for name, class := range w.StorageClasses {
 		if class == "nas" {
-			names = append(names, name)
+			turns, shared = append(turns, name), append(shared, name)
 		}
 	}
-	slices.Sort(names)
-	return names
+	for name, limit := range w.ReadLimits {
+		if limit > 0 && w.StorageClasses[name] != "nas" {
+			turns = append(turns, name)
+		}
+	}
+	slices.Sort(turns)
+	slices.Sort(shared)
+	return turns, shared
+}
+
+// readLimit is the bytes a second the job may read its film at, 0 for a job no
+// limit holds: one a viewer asked for, or one that doesn't read a whole film.
+func (w *Worker) readLimit(job subtitleJob) int64 {
+	if job.Priority == SubtitlePriorityViewer || !isFullFileSubtitleKey(job.Kind, job.Key) {
+		return 0
+	}
+	return w.ReadLimits[job.Location]
 }
 
 func isFullFileSubtitleKey(kind, key string) bool {
 	return kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
+}
+
+// dropUnwantedSubtitleJobs removes the speculative passes queued for a location
+// before its prepareSubtitles setting ruled them out. Left queued they would
+// hold backfill back everywhere; allowed again, backfill queues them again.
+func (w *Worker) dropUnwantedSubtitleJobs(ctx context.Context) error {
+	if len(w.NoEmbeddedPrep)+len(w.NoBesidePrep) == 0 {
+		return nil
+	}
+	dropped, err := w.Pool.Exec(ctx, `DELETE FROM subtitle_jobs
+		WHERE priority > 0 AND kind <> 'chapters'
+			AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+			AND location = ANY(CASE WHEN kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images'
+				THEN $1::text[] ELSE $2::text[] END)`, w.NoEmbeddedPrep, w.NoBesidePrep)
+	if err == nil && dropped.RowsAffected() > 0 {
+		w.Log.Info("dropped queued subtitle passes that prepareSubtitles no longer allows", "count", dropped.RowsAffected())
+	}
+	return err
 }
 
 // claimProactiveSubtitle claims one speculative subtitle preparation job
@@ -728,7 +766,10 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 	if err := w.failLostSubtitleJobs(ctx); err != nil {
 		return subtitleJob{}, false, err
 	}
-	nasLocs := w.nasLocations()
+	if err := w.dropUnwantedSubtitleJobs(ctx); err != nil {
+		return subtitleJob{}, false, err
+	}
+	turns, shared := w.turnLocations()
 	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
 	var viewerBusy, playing bool
 	if err := w.Pool.QueryRow(ctx, `SELECT
@@ -736,9 +777,8 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 		OR EXISTS (SELECT 1 FROM transcode_jobs
 			WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
-		$1::boolean AND EXISTS (SELECT 1 FROM playbacks
-			WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')`,
-		len(nasLocs) > 0).Scan(&viewerBusy, &playing); err != nil {
+		$1::boolean AND `+collection.PlayingSQL,
+		len(shared) > 0).Scan(&viewerBusy, &playing); err != nil {
 		return subtitleJob{}, false, err
 	}
 	if viewerBusy {
@@ -746,6 +786,17 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 	}
 	var job subtitleJob
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		// A count a Play asked for gets the turn before backlog passes do.
+		asked := []string{}
+		for _, location := range turns {
+			waits, err := collection.ScanAsked(ctx, tx, location)
+			if err != nil {
+				return err
+			}
+			if waits {
+				asked = append(asked, location)
+			}
+		}
 		rows, err := tx.Query(ctx, `SELECT j.key, j.kind, j.item_id, j.source_id, j.idx, j.priority, j.location
 			FROM subtitle_jobs j
 			WHERE (j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()))
@@ -754,17 +805,22 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 					COALESCE(j.location = ANY($1::text[]), false)
 					AND (j.kind IN ('images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
 					AND (
-						$2::boolean
+						($2::boolean AND j.location = ANY($3::text[]))
 						OR EXISTS (
 							SELECT 1 FROM subtitle_jobs other
 							WHERE other.state = 'running' AND other.lease_expires_at > now()
 								AND other.location = j.location
 								AND (other.kind IN ('images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images')
 						)
+						OR EXISTS (
+							SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
+							WHERE m.location = j.location AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp()
+						)
+						OR (j.priority > $5 AND j.location = ANY($4::text[]))
 					)
 				)
 			ORDER BY j.priority, j.created_at, j.key
-			LIMIT 32`, nasLocs, playing)
+			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode)
 		if err != nil {
 			return err
 		}
@@ -776,31 +832,18 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 		if err != nil {
 			return err
 		}
-		skipNAS := map[string]bool{}
+		taken := map[string]bool{}
 		for _, cand := range candidates {
-			nasFull := w.isNASLocation(cand.Location) && isFullFileSubtitleKey(cand.Kind, cand.Key)
-			if nasFull {
-				if skipNAS[cand.Location] {
+			if slices.Contains(turns, cand.Location) && isFullFileSubtitleKey(cand.Kind, cand.Key) {
+				if taken[cand.Location] {
 					continue
 				}
-				var locked bool
-				if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('proactive-subtitle:nas:' || $1, 0))`, cand.Location).Scan(&locked); err != nil {
+				free, err := collection.TakeReadTurn(ctx, tx, cand.Location)
+				if err != nil {
 					return err
 				}
-				if !locked {
-					skipNAS[cand.Location] = true
-					continue
-				}
-				var busy bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subtitle_jobs other
-					WHERE other.state = 'running' AND other.lease_expires_at > now()
-						AND other.location = $1
-						AND (other.kind IN ('images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images'))`,
-					cand.Location).Scan(&busy); err != nil {
-					return err
-				}
-				if busy {
-					skipNAS[cand.Location] = true
+				if !free {
+					taken[cand.Location] = true
 					continue
 				}
 			}
@@ -897,9 +940,18 @@ func (w *Worker) shouldYieldProactiveCluster(ctx context.Context, job subtitleJo
 		AND (
 			EXISTS (SELECT 1 FROM subtitle_jobs WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 			OR EXISTS (SELECT 1 FROM transcode_jobs WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
-			OR ($3::boolean AND EXISTS (SELECT 1 FROM playbacks WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes'))
+			OR ($3::boolean AND `+collection.PlayingSQL+`)
 		)`, job.keys(), w.ID, checkNASPlayback).Scan(&yield)
 	return err == nil && yield
+}
+
+// viewerWaits says whether a viewer has asked for what a running speculative
+// job is making, which raises its priority to theirs.
+func (w *Worker) viewerWaits(ctx context.Context, job subtitleJob) bool {
+	var waits bool
+	err := w.Pool.QueryRow(ctx, `SELECT COALESCE(bool_or(priority = 0), false) FROM subtitle_jobs
+		WHERE key = ANY($1::text[]) AND worker = $2 AND state = 'running'`, job.keys(), w.ID).Scan(&waits)
+	return err == nil && waits
 }
 
 func (w *Worker) unregisterProactiveCancel(key string) {
@@ -972,13 +1024,17 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	if job.Priority > 0 {
 		var cancelProactive context.CancelCauseFunc
 		runCtx, cancelProactive = context.WithCancelCause(jobCtx)
+		if limit := w.readLimit(job); limit > 0 {
+			job.pace = store.NewPace(limit)
+		}
 		w.registerProactiveCancelPeer(job.Key, peerKey, cancelProactive)
 		defer func() {
 			w.unregisterProactiveCancel(job.Key)
 			cancelProactive(nil)
 		}()
 		// Periodically check cluster-wide live playbacks (for NAS full-file reads),
-		// live transcodes on peer workers, and queued/running viewer subtitle work.
+		// live transcodes on peer workers, and queued/running viewer subtitle work,
+		// and whether a viewer has come to wait for a limited pass.
 		watchDone := make(chan struct{})
 		defer func() {
 			cancelProactive(nil)
@@ -986,7 +1042,7 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		}()
 		go func() {
 			defer close(watchDone)
-			ticker := time.NewTicker(w.heartbeat())
+			ticker := time.NewTicker(min(w.heartbeat(), collection.YieldEvery))
 			defer ticker.Stop()
 			for {
 				select {
@@ -994,6 +1050,9 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 					return
 				case <-ticker.C:
 					checkCtx, cancelCheck := context.WithTimeout(runCtx, 2*time.Second)
+					if job.pace != nil && w.viewerWaits(checkCtx, job) {
+						job.pace.Lift()
+					}
 					shouldYield := w.shouldYieldProactiveCluster(checkCtx, job)
 					cancelCheck()
 					if shouldYield {
@@ -1169,7 +1228,7 @@ func (w *Worker) extractSharedTrack(ctx context.Context, primary, peer subtitleJ
 	if err != nil {
 		return nil, err, nil, err
 	}
-	res := w.runSharedSubtitles(ctx, source, films, textAssets, imgAssets, true, true, true, log)
+	res := w.runSharedSubtitles(ctx, source, films, textAssets, imgAssets, true, true, true, primary.pace, log)
 	textWM, textErr := w.finalizeTextPass(ctx, source, textAssets, res.TextErr, log)
 	imgWM, imgErr := w.finalizeImagesPass(ctx, source, imgJob.Key, res.ImageLeft, res.ImageErr)
 	w.fileChanged(ctx, source.ID, source.ETag, errors.Join(textErr, imgErr))
@@ -1182,7 +1241,7 @@ func (w *Worker) extractSharedTrack(ctx context.Context, primary, peer subtitleJ
 // runSharedSubtitles runs FillShared with an optional piggybacked Matroska peak
 // scan when allowPeak is true. Only local disk stores (*store.Posix) allow
 // eager unasked scans; object storage is only claimed when a Play asked for it.
-func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, films, textAssets, imgAssets store.Store, wantText, wantImages, allowPeak bool, log *slog.Logger) subtitles.SharedResult {
+func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, films, textAssets, imgAssets store.Store, wantText, wantImages, allowPeak bool, pace *store.Pace, log *slog.Logger) subtitles.SharedResult {
 	opts := subtitles.SharedOptions{
 		WantText:    wantText,
 		WantImages:  wantImages,
@@ -1191,11 +1250,16 @@ func (w *Worker) runSharedSubtitles(ctx context.Context, source media.Source, fi
 		Stall:       w.SubtitleStall,
 		Log:         log,
 	}
+	_, onDisk := films.(*store.Posix)
+	if pace != nil {
+		// The limit alone can take longer than a pass's own time.
+		opts.Timeout = cmp.Or(w.SubtitleTimeout, subtitles.DefaultTimeout) + store.SlowReadAllowance(source.Size, w.ReadLimits[source.StoreURI])
+		films = store.Paced(films, pace)
+	}
 	var peakJob *collection.PeakScanJob
 	var peakLeaseCtx context.Context
 	var stopPeak context.CancelCauseFunc
 	if allowPeak && source.Container == "mkv" && w.Pool != nil {
-		_, onDisk := films.(*store.Posix)
 		claimed, err := collection.ClaimPeakScanForSource(ctx, w.Pool, w.ID, source.ID, source.StoreURI, onDisk)
 		if err != nil {
 			log.Warn("claiming peak scan for shared read failed", "source", source.ID, "error", err)
@@ -1316,7 +1380,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 			return nil, errors.New("the source file has changed or is gone")
 		}
 		if job.Priority > 0 {
-			res := w.runSharedSubtitles(ctx, source, films, assets, assets, false, true, true, log)
+			res := w.runSharedSubtitles(ctx, source, films, assets, assets, false, true, true, job.pace, log)
 			return w.finalizeImagesPass(ctx, source, job.Key, res.ImageLeft, res.ImageErr)
 		}
 		left, err := subtitles.FillImages(ctx, source, films, assets, w.SubtitleTimeout, log)
@@ -1337,7 +1401,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if job.Key == subtitles.PassKey(source) {
 		var passErr error
 		if job.Priority > 0 {
-			passErr = w.runSharedSubtitles(ctx, source, films, assets, assets, true, false, true, log).TextErr
+			passErr = w.runSharedSubtitles(ctx, source, films, assets, assets, true, false, true, job.pace, log).TextErr
 		} else {
 			passErr = subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log)
 		}
