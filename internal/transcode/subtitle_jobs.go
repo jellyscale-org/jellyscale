@@ -703,23 +703,23 @@ func (w *Worker) isNASLocation(location string) bool {
 }
 
 // turnLocations lists the locations where one background read of a whole film
-// runs at a time (turns), and of those, the shared storage with no read limit,
-// which is left to viewers while they watch (yielding), and the ones with a
-// limit, which nothing but that limit holds back (limited).
-func (w *Worker) turnLocations() (turns, yielding, limited []string) {
-	turns, yielding, limited = []string{}, []string{}, []string{}
+// runs at a time, which are shared storage and storage with a read limit, and of
+// those the shared storage, which is left to viewers while they watch.
+func (w *Worker) turnLocations() (turns, shared []string) {
+	turns, shared = []string{}, []string{}
 	for name, class := range w.StorageClasses {
-		if class == "nas" && w.ReadLimits[name] == 0 {
-			turns, yielding = append(turns, name), append(yielding, name)
+		if class == "nas" {
+			turns, shared = append(turns, name), append(shared, name)
 		}
 	}
 	for name, limit := range w.ReadLimits {
-		if limit > 0 {
-			turns, limited = append(turns, name), append(limited, name)
+		if limit > 0 && w.StorageClasses[name] != "nas" {
+			turns = append(turns, name)
 		}
 	}
 	slices.Sort(turns)
-	return turns, yielding, limited
+	slices.Sort(shared)
+	return turns, shared
 }
 
 // readLimit is the bytes a second the job may read its film at, 0 for a job no
@@ -760,7 +760,7 @@ func (w *Worker) dropUnwantedSubtitleJobs(ctx context.Context) error {
 // starved behind blocked NAS work. A non-blocking pg_try_advisory_xact_lock
 // serializes NAS full-file claims per location without risking AB-BA deadlocks.
 func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (subtitleJob, bool, error) {
-	if w.isDraining() {
+	if w.isDraining() || w.hasLiveTranscode() {
 		return subtitleJob{}, false, nil
 	}
 	if err := w.failLostSubtitleJobs(ctx); err != nil {
@@ -769,22 +769,19 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 	if err := w.dropUnwantedSubtitleJobs(ctx); err != nil {
 		return subtitleJob{}, false, err
 	}
-	turns, yielding, limited := w.turnLocations()
-	// Do not start speculative prep while live viewer subtitle or transcode work
-	// is active on the cluster, unless a read limit spares the viewers.
+	turns, shared := w.turnLocations()
+	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
 	var viewerBusy, playing bool
 	if err := w.Pool.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM subtitle_jobs
 			WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 		OR EXISTS (SELECT 1 FROM transcode_jobs
 			WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
-		$1::boolean AND EXISTS (SELECT 1 FROM playbacks
-			WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')`,
-		len(yielding) > 0).Scan(&viewerBusy, &playing); err != nil {
+		$1::boolean AND `+collection.PlayingSQL,
+		len(shared) > 0).Scan(&viewerBusy, &playing); err != nil {
 		return subtitleJob{}, false, err
 	}
-	viewerBusy = viewerBusy || w.hasLiveTranscode()
-	if viewerBusy && len(limited) == 0 {
+	if viewerBusy {
 		return subtitleJob{}, false, nil
 	}
 	var job subtitleJob
@@ -819,13 +816,11 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 							SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
 							WHERE m.location = j.location AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp()
 						)
-						OR (j.priority > $7 AND j.location = ANY($6::text[]))
+						OR (j.priority > $5 AND j.location = ANY($4::text[]))
 					)
 				)
-				AND (NOT $4::boolean OR (COALESCE(j.location = ANY($5::text[]), false)
-					AND (j.kind IN ('images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')))
 			ORDER BY j.priority, j.created_at, j.key
-			LIMIT 32`, turns, playing, yielding, viewerBusy, limited, asked, SubtitlePriorityNextEpisode)
+			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode)
 		if err != nil {
 			return err
 		}
@@ -936,7 +931,7 @@ func (w *Worker) registerProactiveCancelPeer(key, peerKey string, cancel context
 }
 
 func (w *Worker) shouldYieldProactiveCluster(ctx context.Context, job subtitleJob) bool {
-	if w.Pool == nil || w.readLimit(job) > 0 {
+	if w.Pool == nil {
 		return false
 	}
 	checkNASPlayback := w.isNASLocation(job.Location) && isFullFileSubtitleKey(job.Kind, job.Key)
@@ -945,7 +940,7 @@ func (w *Worker) shouldYieldProactiveCluster(ctx context.Context, job subtitleJo
 		AND (
 			EXISTS (SELECT 1 FROM subtitle_jobs WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 			OR EXISTS (SELECT 1 FROM transcode_jobs WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
-			OR ($3::boolean AND EXISTS (SELECT 1 FROM playbacks WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes'))
+			OR ($3::boolean AND `+collection.PlayingSQL+`)
 		)`, job.keys(), w.ID, checkNASPlayback).Scan(&yield)
 	return err == nil && yield
 }
@@ -1029,24 +1024,17 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	if job.Priority > 0 {
 		var cancelProactive context.CancelCauseFunc
 		runCtx, cancelProactive = context.WithCancelCause(jobCtx)
-		yield := cancelProactive
 		if limit := w.readLimit(job); limit > 0 {
 			job.pace = store.NewPace(limit)
-			// A limited pass makes way for a shutdown only: its limit is what
-			// spares viewers, and starting again would lose what it has read.
-			yield = func(cause error) {
-				if errors.Is(cause, errDraining) {
-					cancelProactive(cause)
-				}
-			}
 		}
-		w.registerProactiveCancelPeer(job.Key, peerKey, yield)
+		w.registerProactiveCancelPeer(job.Key, peerKey, cancelProactive)
 		defer func() {
 			w.unregisterProactiveCancel(job.Key)
 			cancelProactive(nil)
 		}()
-		// Periodically check what a pass makes way for, or for a limited pass,
-		// whether a viewer has come to wait for it.
+		// Periodically check cluster-wide live playbacks (for NAS full-file reads),
+		// live transcodes on peer workers, and queued/running viewer subtitle work,
+		// and whether a viewer has come to wait for a limited pass.
 		watchDone := make(chan struct{})
 		defer func() {
 			cancelProactive(nil)
@@ -1054,7 +1042,7 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		}()
 		go func() {
 			defer close(watchDone)
-			ticker := time.NewTicker(w.heartbeat())
+			ticker := time.NewTicker(min(w.heartbeat(), collection.YieldEvery))
 			defer ticker.Stop()
 			for {
 				select {
@@ -1062,12 +1050,8 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 					return
 				case <-ticker.C:
 					checkCtx, cancelCheck := context.WithTimeout(runCtx, 2*time.Second)
-					if job.pace != nil {
-						if w.viewerWaits(checkCtx, job) {
-							job.pace.Lift()
-						}
-						cancelCheck()
-						continue
+					if job.pace != nil && w.viewerWaits(checkCtx, job) {
+						job.pace.Lift()
 					}
 					shouldYield := w.shouldYieldProactiveCluster(checkCtx, job)
 					cancelCheck()

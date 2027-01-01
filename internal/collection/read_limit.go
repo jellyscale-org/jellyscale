@@ -2,8 +2,10 @@ package collection
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -11,6 +13,12 @@ import (
 // sharedReadLimit is what background work reads shared storage at unless the
 // operator says otherwise, in bytes a second: room beside it for a 4K film.
 const sharedReadLimit = 20_000_000
+
+// YieldEvery is how often a running background read looks for a viewer: the
+// first ones after an idle time share the storage with it until it does.
+const YieldEvery = time.Second
+
+var errViewerPlays = errors.New("a viewer is playing from the server")
 
 // ReadLimitFor is the ReadLimit the backgroundReadLimit setting gives the
 // location: a number of MB/s, "off", or empty for the default.
@@ -27,6 +35,39 @@ func (loc Location) ReadLimitFor(setting string) int64 {
 	// The configuration is checked when it is read.
 	megabytes, _ := strconv.ParseInt(setting, 10, 64)
 	return megabytes * 1_000_000
+}
+
+// PlayingSQL is true while a viewer plays from the server, from the moment Play
+// is answered, and for a few minutes after a playback ends: a Play that failed is
+// pressed again, and should not meet the read it just met.
+const PlayingSQL = `EXISTS (SELECT 1 FROM playbacks
+	WHERE (ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')
+		OR ended_at > now() - interval '5 minutes')`
+
+// viewerNeedsStorage says whether a running count of shared storage that nobody
+// asked for has to make way. A Play that asks for it meanwhile keeps it running.
+func (reader *Reader) viewerNeedsStorage(ctx context.Context, readingID string) (bool, error) {
+	var needs bool
+	err := reader.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM peak_scans WHERE id = $1::uuid AND reason = $2)
+		AND `+PlayingSQL, readingID, eagerScanMarker).Scan(&needs)
+	return needs, err
+}
+
+// yieldToViewers stops a count once viewerNeedsStorage, until ctx ends.
+func (reader *Reader) yieldToViewers(ctx context.Context, stop context.CancelCauseFunc, readingID string) {
+	ticker := time.NewTicker(YieldEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if needs, err := reader.viewerNeedsStorage(ctx, readingID); err == nil && needs {
+			stop(errViewerPlays)
+			return
+		}
+	}
 }
 
 // TakeReadTurn takes, until tx ends, the one turn a location on shared or
@@ -62,32 +103,34 @@ func ScanAsked(ctx context.Context, tx pgx.Tx, location string) (bool, error) {
 	return asked, err
 }
 
-// scannableNow lists the locations a peak scan may read from now.
-func (reader *Reader) scannableNow(ctx context.Context, tx pgx.Tx) ([]string, error) {
+// scannableNow lists the locations a peak scan may read from now, and of them
+// those where a count nobody asked for may: not shared storage while a viewer
+// plays.
+func (reader *Reader) scannableNow(ctx context.Context, tx pgx.Tx) (names, unasked []string, err error) {
 	var playing bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM playbacks
-		WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')`).Scan(&playing); err != nil {
-		return nil, err
+	if err := tx.QueryRow(ctx, `SELECT `+PlayingSQL).Scan(&playing); err != nil {
+		return nil, nil, err
 	}
-	var names []string
 	for _, loc := range reader.Locations {
 		shared := loc.StorageClass() == StorageNAS
-		if !shared && loc.ReadLimit == 0 {
-			names = append(names, loc.Name)
-			continue
-		}
 		// With no limit to spare viewers, shared storage is left to them.
-		if loc.ReadLimit == 0 && playing {
+		if shared && loc.ReadLimit == 0 && playing {
 			continue
 		}
-		free, err := TakeReadTurn(ctx, tx, loc.Name)
-		if err != nil {
-			return nil, err
+		if shared || loc.ReadLimit > 0 {
+			free, err := TakeReadTurn(ctx, tx, loc.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !free {
+				continue
+			}
 		}
-		if free {
-			names = append(names, loc.Name)
+		names = append(names, loc.Name)
+		if !shared || !playing {
+			unasked = append(unasked, loc.Name)
 		}
 	}
 	slices.Sort(names)
-	return names, nil
+	return names, unasked, nil
 }

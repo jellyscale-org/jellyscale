@@ -11,10 +11,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"jellyscale/internal/media"
 	"jellyscale/internal/store"
-	"jellyscale/internal/subtitles"
 )
 
 func TestLimitedStorageHasOneReaderAndStillListsNewFilms(t *testing.T) {
@@ -127,35 +126,98 @@ func TestALimitedScanIsPacedAndStopsWithItsWorker(t *testing.T) {
 	}
 }
 
-func TestLimitedBackfillGoesOnWhilePeopleWatch(t *testing.T) {
+// playAnswered is a playback as Play leaves it, before any progress report.
+func playAnswered(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	run(t, pool, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms)
+		VALUES ($1::uuid, decode('0123456789abcdef', 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, '{}'::jsonb, 0)`,
+		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString())
+}
+
+// sharedStorage makes the reader's location shared storage read at a byte a
+// second, so that a count there runs until something stops it.
+func sharedStorage(reader *Reader) *Reader {
+	reader.Locations[0].Class, reader.Locations[0].ReadLimit = StorageNAS, 1
+	return reader
+}
+
+func TestAnUnaskedCountHasTheOneTurnAndStopsForAPlay(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
-	reader.Locations[1].ReadLimit = sharedReadLimit // "nas"
-	textOnly := media.Reading{
-		Tracks: []media.Track{{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}},
+	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	sharedStorage(reader)
+	job, err := reader.claimScan(ctx)
+	if err != nil || job == nil || !job.eager {
+		t.Fatalf("claim of a count nobody asked for = %+v, %v", job, err)
 	}
-	_, localID, _ := seedCheckedReadingSource(t, pool, "local", "l-y", "mkv", textOnly, nil)
-	_, nasID, _ := seedCheckedReadingSource(t, pool, "nas", "n-y", "mkv", textOnly, nil)
-	run(t, pool, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, reported_at, paused)
-		VALUES ($1::uuid, decode('0123456789abcdef', 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, '{}'::jsonb, 0, now(), false)`,
-		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString())
-	run(t, pool, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state)
-		VALUES ('h', '{}', 'o', 0, 0, 1, 'queued')`)
+	other, _, _ := peakRead(t, pool, peakFilm(t, ".mkv", "-metadata", "title=other"), "other.mkv")
+	sharedStorage(other).Worker = "another"
+	if second, err := other.claimScan(ctx); err != nil || second != nil {
+		t.Fatalf("a second worker took a count (%+v, %v) while one read that storage", second, err)
+	}
 
-	var cursor backfillCursor
-	if _, err := reader.backfillSubtitlesOnce(ctx, &cursor); err != nil {
-		t.Fatal(err)
+	running, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		reader.scan(running, *job)
+	}()
+	t.Cleanup(func() { stop(); <-ended })
+	playAnswered(t, pool)
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the count went on reading beside a viewer")
 	}
-	queued := func(id, etag string) bool {
-		return holds(t, pool, "EXISTS (SELECT 1 FROM subtitle_jobs WHERE key = $1)", subtitles.PassKey(media.Source{ID: id, ETag: etag}))
+	if stored := storedPeakOf(t, pool, reading); stored.Scan || stored.Exact == nil || *stored.Exact {
+		t.Fatalf("reading holds %+v, want the count still due with no attempt counted", stored)
 	}
-	if !queued(nasID, "n-y") {
-		t.Error("nothing was prepared on limited storage while a viewer watched")
+	claim := func(while string, want bool) {
+		t.Helper()
+		next, err := reader.claimScan(ctx)
+		if err != nil || (next != nil) != want {
+			t.Fatalf("claim %s = %+v, %v, want one: %v", while, next, err, want)
+		}
 	}
-	if queued(localID, "l-y") {
-		t.Error("a pass with no limit was queued beside a live transcode")
+	claim("while a viewer plays", false)
+	run(t, pool, `UPDATE playbacks SET ended_at = now()`)
+	claim("just after a playback ended, when it may be pressed again", false)
+	run(t, pool, `UPDATE playbacks SET ended_at = now() - interval '6 minutes'`)
+	claim("minutes after the last playback ended", true)
+}
+
+func TestACountAPlayAskedForDoesNotStopForViewers(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	sharedStorage(reader)
+	job, err := reader.claimScan(ctx)
+	if err != nil || job == nil || !job.eager {
+		t.Fatalf("claim of a count nobody asked for = %+v, %v", job, err)
 	}
+	playAnswered(t, pool)
+	needs := func(want bool) {
+		t.Helper()
+		if got, err := reader.viewerNeedsStorage(ctx, reading); err != nil || got != want {
+			t.Fatalf("the running count has to make way: %v, %v, want %v", got, err, want)
+		}
+	}
+	needs(true)
+	scanAsked(t, pool, reading)
+	needs(false)
+
+	claim := func(want bool) {
+		t.Helper()
+		run(t, pool, `UPDATE peak_scans SET worker = NULL, lease_expires_at = NULL, retry_at = NULL`)
+		next, err := reader.claimScan(ctx)
+		if err != nil || (next != nil) != want {
+			t.Fatalf("claim of an asked count while a viewer plays = %+v, %v, want one: %v", next, err, want)
+		}
+	}
+	claim(true)
+	// With no limit to spare the viewer, even an asked count waits.
+	reader.Locations[0].ReadLimit = 0
+	claim(false)
 }
 
 func TestACountAPlayAskedForGoesBeforeSpeculativePasses(t *testing.T) {

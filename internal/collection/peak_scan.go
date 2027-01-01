@@ -151,7 +151,7 @@ func (reader *Reader) nextScan(ctx context.Context) (bool, error) {
 func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 	var job *scanJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
-		names, err := reader.scannableNow(ctx, tx)
+		names, unasked, err := reader.scannableNow(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -160,11 +160,12 @@ func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 		err = tx.QueryRow(ctx, claimedScanSQL, names, scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
 			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if len(disk) == 0 {
+			eager := slices.DeleteFunc(slices.Clone(disk), func(name string) bool { return !slices.Contains(unasked, name) })
+			if len(eager) == 0 {
 				return nil
 			}
 			next.eager = true
-			err = tx.QueryRow(ctx, claimedEagerScanSQL, disk, scanAttempts, eagerScanMarker).Scan(&next.sourceID, &next.readingID,
+			err = tx.QueryRow(ctx, claimedEagerScanSQL, eager, scanAttempts, eagerScanMarker).Scan(&next.sourceID, &next.readingID,
 				&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -243,11 +244,17 @@ func (reader *Reader) scan(ctx context.Context, job scanJob) {
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
 	go reader.keep(working, lost, "peak_scans", job.readingID)
+	if job.eager && declared.StorageClass() == StorageNAS {
+		go reader.yieldToViewers(working, lost, job.readingID)
+	}
 
 	peak, err := reader.scanFilm(working, job)
 	record := context.WithoutCancel(ctx)
 	switch {
 	case ctx.Err() != nil:
+		reader.giveBackScan(record, job, 0)
+	case err != nil && errors.Is(context.Cause(working), errViewerPlays):
+		// Nobody asked for it, so giving it back leaves no attempt counted.
 		reader.giveBackScan(record, job, 0)
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The scan may be another worker's now.

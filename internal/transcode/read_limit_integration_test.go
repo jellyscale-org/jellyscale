@@ -30,7 +30,7 @@ func (r *rig) watchPlayback(t *testing.T) {
 		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString())
 }
 
-func TestLimitedReadsTakeTurnsAndGoOnWhilePeopleWatch(t *testing.T) {
+func TestLimitedReadsTakeTurnsAndWaitWhilePeopleWatch(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	w1, w2 := newDirectSubtitleWorker(t, r, nil), newDirectSubtitleWorker(t, r, nil)
@@ -41,12 +41,21 @@ func TestLimitedReadsTakeTurnsAndGoOnWhilePeopleWatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	idle := func(while string) {
+		t.Helper()
+		if job, ok, err := w1.claimProactiveSubtitle(ctx, ""); err != nil || ok {
+			t.Fatalf("claimed %s (%v, %v) %s", job.Key, ok, err, while)
+		}
+	}
 	r.watchPlayback(t)
-	r.addJob(t, r.spec, "running", "another-worker", false, 0)
+	idle("while a viewer plays")
+	r.exec(t, `UPDATE playbacks SET ended_at = now()`)
+	idle("just after a playback ended, when it may be pressed again")
+	r.exec(t, `UPDATE playbacks SET ended_at = now() - interval '6 minutes'`)
 
 	job, ok, err := w1.claimProactiveSubtitle(ctx, "")
 	if err != nil || !ok {
-		t.Fatalf("claim during playback and a transcode = %v, %v, want a limited pass to start", ok, err)
+		t.Fatalf("claim on idle storage = %v, %v", ok, err)
 	}
 	if second, ok, err := w2.claimProactiveSubtitle(ctx, ""); err != nil || ok {
 		t.Fatalf("second worker claimed %s (%v, %v) while a pass read that storage: together they exceed the limit", second.Key, ok, err)
@@ -57,8 +66,10 @@ func TestLimitedReadsTakeTurnsAndGoOnWhilePeopleWatch(t *testing.T) {
 	if viewer, ok, err := w1.claimSubtitle(ctx, "viewer", ""); err != nil || !ok {
 		t.Fatalf("viewer's job = %+v, %v, %v, want it claimed beside the limited pass", viewer, ok, err)
 	}
-	if w1.shouldYieldProactiveCluster(ctx, job) {
-		t.Fatal("a limited pass made way, so it would start again from the beginning")
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE priority = 0`)
+	r.exec(t, `UPDATE playbacks SET ended_at = NULL, reported_at = now()`)
+	if !w1.shouldYieldProactiveCluster(ctx, job) {
+		t.Fatal("a limited pass went on reading beside a viewer")
 	}
 }
 
@@ -166,24 +177,24 @@ func (r *rig) subtitleState(t *testing.T, key string) (state string, attempts in
 	return state, attempts
 }
 
-func TestPlaybackLeavesALimitedPassRunningAndAViewerWaitingLiftsIt(t *testing.T) {
+func TestPlaybackStopsALimitedPass(t *testing.T) {
+	r := newRig(t, nil)
+	_, key, ended := stalledPass(t, r)
+	r.watchPlayback(t)
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the limited pass went on reading beside a viewer")
+	}
+	if state, attempts := r.subtitleState(t, key); state != "queued" || attempts != 0 {
+		t.Fatalf("the pass is %s with %d attempts, want queued again with none counted", state, attempts)
+	}
+}
+
+func TestAViewerWaitingForALimitedPassLiftsItsLimit(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	w, key, ended := stalledPass(t, r)
-
-	r.watchPlayback(t)
-	var played time.Time
-	if err := r.pool.QueryRow(ctx, `SELECT now()`).Scan(&played); err != nil {
-		t.Fatal(err)
-	}
-	// Renewed half a second after the play, by when the pass has looked at it.
-	waitFor(t, "heartbeats after the playback", 30*time.Second, func() bool {
-		return r.count(t, `SELECT count(*) FROM subtitle_jobs WHERE state <> 'running' OR lease_expires_at > $1`,
-			played.Add(w.Lease+500*time.Millisecond)) > 0
-	})
-	if state, attempts := r.subtitleState(t, key); state != "running" || attempts != 1 {
-		t.Fatalf("after a playback began the pass is %s, attempt %d, want still running its first", state, attempts)
-	}
 
 	// Another film's work for a viewer, from the same storage: full speed.
 	source, found, err := r.sources.Source(ctx, r.spec.Item, "")
@@ -209,6 +220,8 @@ func TestPlaybackLeavesALimitedPassRunningAndAViewerWaitingLiftsIt(t *testing.T)
 	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory); err != nil {
 		t.Fatal(err)
 	}
+	// Their own playback does not stop what they wait for.
+	r.watchPlayback(t)
 	select {
 	case <-ended:
 	case <-time.After(60 * time.Second):
@@ -222,7 +235,6 @@ func TestPlaybackLeavesALimitedPassRunningAndAViewerWaitingLiftsIt(t *testing.T)
 func TestShutdownStopsALimitedPass(t *testing.T) {
 	r := newRig(t, nil)
 	w, key, ended := stalledPass(t, r)
-	w.yieldProactive(errProactiveYield)
 	w.yieldProactive(errDraining)
 	select {
 	case <-ended:

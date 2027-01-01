@@ -80,3 +80,18 @@ func TestSlowReadAllowanceCoversAnEightyGigabyteFilm(t *testing.T) {
 		t.Fatalf("allowance with no limit = %s, want none", got)
 	}
 }
+
+// A disk that takes over 10 seconds for one call counts as not answering, so a
+// wait for the limit must not be part of a call, however long it is. This one is
+// 11 seconds of real time, against the disk store's own bound.
+func TestAWaitForTheLimitDoesNotCountAsTheDiskNotAnswering(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "film"), make([]byte, 1100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, err := Paced(NewPosix(dir), NewPace(100)).ReadRange(t.Context(), "film", 0, 1100, "")
+	if err != nil || len(read) != 1100 {
+		t.Fatalf("read %d bytes, %v", len(read), err)
+	}
+}

@@ -134,8 +134,8 @@ type Worker struct {
 	SubtitleStall time.Duration
 	// StorageClasses maps each declared films location name to its storage class
 	// ("local", "nas", or "s3"). A NAS location, and one with a read limit, has
-	// one background read of a whole film at a time, cluster-wide. NAS without a
-	// limit is also left alone while viewers play from the server.
+	// one background read of a whole film at a time, cluster-wide. NAS is also
+	// left alone while viewers play from the server, limit or none.
 	StorageClasses map[string]string
 	// ReadLimits is how many bytes a second background work may read whole films
 	// from a location at; a location not in it has no limit.
