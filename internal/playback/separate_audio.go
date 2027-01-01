@@ -224,11 +224,12 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 	}
 
 	// Choose compatible codec groups (each codec gets its own GROUP-ID so
-	// incompatible codecs never share a group). For a prepared separate
-	// video-only rendition without a data cap, prefer the device's best
-	// converted audio codec even though the combined fallback spec uses stereo AAC.
+	// incompatible codecs never share a group). A re-encoded picture plans its
+	// converted sound for the combined stream, as stereo AAC; sent apart with no
+	// data cap, it is converted as this device takes it instead.
+	ownSound := converted.reencoded && maxBitrate == 0 && converted.made.AudioCopy == ""
 	primaryCodec := converted.sound.Codec
-	if converted.preparedVideo && maxBitrate == 0 && converted.made.AudioCopy == "" {
+	if ownSound {
 		primaryCodec, _, _ = device.convertedSound(selectedTrack)
 	}
 	groupCodecs := chooseAudioGroupCodecs(device, members, primaryCodec, maxBitrate)
@@ -309,8 +310,7 @@ func planSeparateAudio(device Device, version collection.Version, found collecti
 				}
 			} else {
 				encChannels, encBitrate := encodeTargetForGroup(device, gCodec, m.track.Channels)
-				usePlannedTarget := !(converted.preparedVideo && maxBitrate == 0 && converted.made.AudioCopy == "")
-				matchesPlanned := usePlannedTarget && gCodec == converted.sound.Codec && (converted.made.AudioEncode == "" || converted.made.AudioEncode == gCodec)
+				matchesPlanned := !ownSound && gCodec == converted.sound.Codec && (converted.made.AudioEncode == "" || converted.made.AudioEncode == gCodec)
 				if matchesPlanned && (maxBitrate > 0 || m.isSelected) {
 					if converted.made.AudioEncodeChannels > 0 {
 						encChannels = converted.made.AudioEncodeChannels
@@ -485,13 +485,13 @@ func setFallback(ps PlanStream, fb spec.Spec, source *media.Picture) PlanStream 
 	return ps
 }
 
-// syncPreparedVideoSound keeps how.sound and how.why truthful when
-// planSeparateAudio encodes audio beside a prepared separate video-only
-// rendition (either a misaligned/unknown-start track that cannot be copied, or
-// a surround codec chosen for separate delivery instead of the combined
-// fallback's stereo AAC).
-func syncPreparedVideoSound(converted *conversion) {
-	if converted == nil || !converted.preparedVideo || converted.separate == nil {
+// syncSeparateSound keeps how.sound and how.why truthful when
+// planSeparateAudio encodes audio beside a re-encoded picture unlike the
+// combined stream would (either a misaligned/unknown-start track that cannot be
+// copied beside a prepared rendition, or a surround codec chosen instead of the
+// combined stream's stereo AAC).
+func syncSeparateSound(converted *conversion) {
+	if converted == nil || !converted.reencoded || converted.separate == nil {
 		return
 	}
 	primary, ok := converted.separate.streams[converted.separate.selectedStream]

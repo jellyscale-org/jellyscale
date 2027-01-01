@@ -406,12 +406,12 @@ func TestSeparateAudioUniqueNamesAndHLSQuoting(t *testing.T) {
 	}
 }
 
-func TestSeparateAudioUncappedReencodeMatchesPlannedStereoSound(t *testing.T) {
+func TestSeparateAudioUncappedReencodeSendsSurroundAsTheDeviceTakesIt(t *testing.T) {
 	zero := int64(0)
 	version, found := separateTestFixture(0, []*int64{&zero}, nil)
 	version.Tracks = version.Tracks[:1]
 	found.Reading.Tracks = found.Reading.Tracks[:1]
-	// Picture re-encode with AudioEncode="" and sound={aac, 2ch} on a 6-ch-capable device.
+	// Picture re-encode planned as combined stereo AAC, on a device that takes AAC 5.1.
 	reenc := testCopyConversion(version, found, 0, "aac", 2, false, 0)
 	reenc.reencoded = true
 	reenc.made.Copy = false
@@ -428,9 +428,9 @@ func TestSeparateAudioUncappedReencodeMatchesPlannedStereoSound(t *testing.T) {
 		t.Fatalf("planSeparateAudio failed: %q", reason)
 	}
 	a0 := sep.streams[sep.selectedStream].Spec
-	if a0.AudioEncode != "aac" || a0.AudioEncodeChannels != 2 || a0.AudioBitrate != convertedAudioBitrate {
-		t.Fatalf("uncapped re-encode audio = (%q, %dch, %dbps), want (aac, 2ch, %dbps)",
-			a0.AudioEncode, a0.AudioEncodeChannels, a0.AudioBitrate, convertedAudioBitrate)
+	if a0.AudioEncode != "aac" || a0.AudioEncodeChannels != 6 || a0.AudioBitrate != aacSurroundBitrate {
+		t.Fatalf("uncapped re-encode audio = (%q, %dch, %dbps), want (aac, 6ch, %dbps)",
+			a0.AudioEncode, a0.AudioEncodeChannels, a0.AudioBitrate, aacSurroundBitrate)
 	}
 }
 
@@ -562,9 +562,9 @@ func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T)
 		t.Fatal("misaligned track changed prepared video hash")
 	}
 	convLate.separate = sepLate
-	syncPreparedVideoSound(convLate)
+	syncSeparateSound(convLate)
 	if convLate.sound.Sent != "converted" || convLate.sound.Codec != "eac3" || convLate.sound.Channels != 6 {
-		t.Fatalf("syncPreparedVideoSound = %+v, want converted eac3 6ch", convLate.sound)
+		t.Fatalf("syncSeparateSound = %+v, want converted eac3 6ch", convLate.sound)
 	}
 
 	// Non-group audio copy codec (FLAC) is rejected so fidelity stays combined.
@@ -613,12 +613,12 @@ func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T)
 	syncedDTS := *dtsConv
 	syncedDTS.why = append([]string(nil), dtsConv.why...)
 	syncedDTS.separate = sepDTS
-	syncPreparedVideoSound(&syncedDTS)
+	syncSeparateSound(&syncedDTS)
 	if syncedDTS.sound.Codec != "eac3" || syncedDTS.sound.Channels != 6 || slices.Contains(syncedDTS.why, "fewer-channels") {
 		t.Fatalf("synced DTS sound/why = %+v / %v, want eac3 6ch without fewer-channels", syncedDTS.sound, syncedDTS.why)
 	}
 	if !slices.Contains(dtsConv.why, "fewer-channels") || dtsConv.sound.Codec != "aac" {
-		t.Fatalf("syncPreparedVideoSound mutated source conversion: %+v / %v", dtsConv.sound, dtsConv.why)
+		t.Fatalf("syncSeparateSound mutated source conversion: %+v / %v", dtsConv.sound, dtsConv.why)
 	}
 
 	aac6Dev := Device{
