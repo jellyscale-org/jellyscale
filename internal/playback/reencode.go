@@ -267,8 +267,8 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 
 // reencodeAutomatic picks the highest-ranked automatic re-encode for version
 // and returns the remaining fallback options to try only if admission refuses
-// with MachinesTooSlow (NoWorkerHoldsIt && !Joining). Building only the primary
-// option keeps HDR wins from touching prepared SDR state.
+// with MachinesTooSlow (NoWorkerHoldsIt && !Joining). A ready copy of a 4K film
+// goes before any live conversion, including one to HDR.
 func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, maxBitrate int64) (*conversion, []reencodeOption, error) {
 	// The gate the plan lists, asked before the failures are read from the database.
 	if device.reencodeFact(version, found) != "" {
@@ -287,33 +287,33 @@ func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device D
 	if err != nil || converted == nil {
 		return nil, nil, err
 	}
-	// When the top automatic HDR option has no ready whole prepared rendition
-	// yet, check equal-pixel-area HDR codec peers (e.g. ready 4K HEVC when AV1
-	// ties at 4K) and reuse an already-ready compatible prepared rendition
-	// rather than launching a fresh encode to duplicate the same resolution.
-	// Under a size limit the top option is often smaller than a ready copy that
-	// fits too, so every option a copy is prepared at is looked for.
-	if !converted.prepared && (options[0].target.hdr() || device.bounded()) {
-		topArea := options[0].width * options[0].height
-		for i := 1; i < len(options); i++ {
-			peer := options[0].target.hdr() && options[i].target.hdr() && options[i].width*options[i].height == topArea
-			if !peer && !(device.bounded() && atPreparedSize(*found.Reading.Picture, options[i])) {
-				continue
+	// With no ready rendition for the top option, another is reused rather than
+	// converting live: an equal-pixel-area HDR codec peer's (e.g. ready 4K HEVC
+	// when AV1 ties at 4K); under a size limit, where the top option is often
+	// smaller than a ready copy that fits too, any option a copy is prepared at;
+	// and any of a 4K film's, which the server is not expected to convert while
+	// someone waits.
+	topHDR, topArea := options[0].target.hdr(), options[0].width*options[0].height
+	uhd := found.Reading.Picture.UltraHD()
+	for i := 1; i < len(options) && !converted.prepared; i++ {
+		peer := topHDR && options[i].target.hdr() && options[i].width*options[i].height == topArea
+		if !peer && !uhd && !(device.bounded() && atPreparedSize(*found.Reading.Picture, options[i])) {
+			continue
+		}
+		alt, err := service.reencodesWithFailures(ctx, device, version, found, picks,
+			options[i].boxWidth, options[i].boxHeight, maxBitrate, false, options[i].target, failures, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		if alt != nil && alt.prepared {
+			why := "ready-copy"
+			if peer {
+				why = "prepared-peer-ready"
 			}
-			alt, err := service.reencodesWithFailures(ctx, device, version, found, picks,
-				options[i].boxWidth, options[i].boxHeight, maxBitrate, false, options[i].target, failures, "")
-			if err != nil {
-				return nil, nil, err
+			for _, ahead := range options[:i] {
+				passedOver(ctx, version.ID, liveWay(ahead.target.codec, ahead.target.shown, ahead.width, ahead.height), why)
 			}
-			if alt != nil && alt.prepared {
-				for _, ahead := range options[:i] {
-					passedOver(ctx, version.ID, liveWay(ahead.target.codec, ahead.target.shown, ahead.width, ahead.height), "prepared-peer-ready")
-				}
-				rest := make([]reencodeOption, 0, len(options)-1)
-				rest = append(rest, options[:i]...)
-				rest = append(rest, options[i+1:]...)
-				return alt, rest, nil
-			}
+			return alt, slices.Concat(options[:i], options[i+1:]), nil
 		}
 	}
 	return converted, options[1:], nil

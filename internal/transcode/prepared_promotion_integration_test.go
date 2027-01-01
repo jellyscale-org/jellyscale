@@ -154,15 +154,15 @@ func TestOnDemandPreparedRowAndBudgetRoom(t *testing.T) {
 
 	budget := 2 * ceiling
 	r.exec(t, "INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)", ceiling-1)
-	fits, held, err := RoomForPrepared(ctx, r.pool, budget, made)
+	fits, held, err := RoomForPrepared(ctx, r.pool, budget, made, false)
 	if err != nil || !fits || held != ceiling-1 {
 		t.Fatalf("a rendition that just fits was refused: fits=%v held=%d err=%v", fits, held, err)
 	}
 	r.exec(t, "UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'", ceiling+1)
-	if fits, _, err = RoomForPrepared(ctx, r.pool, budget, made); err != nil || fits {
+	if fits, _, err = RoomForPrepared(ctx, r.pool, budget, made, false); err != nil || fits {
 		t.Fatalf("a rendition over budget was admitted: fits=%v err=%v", fits, err)
 	}
-	if fits, _, err = RoomForPrepared(ctx, r.pool, 0, made); err != nil || fits {
+	if fits, _, err = RoomForPrepared(ctx, r.pool, 0, made, false); err != nil || fits {
 		t.Fatalf("no budget was treated as room: fits=%v err=%v", fits, err)
 	}
 

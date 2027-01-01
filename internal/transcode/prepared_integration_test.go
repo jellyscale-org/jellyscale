@@ -91,9 +91,9 @@ func (r *rig) location(t *testing.T) string {
 	return r.stringOf(t, "SELECT location FROM media_sources LIMIT 1")
 }
 
-// A location prepares nothing until its operator asks; one that asks has its 4K and HDR versions prepared, one at a
-// time, and never a version at 1080p in standard range, nor another location's.
-func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
+// A location prepares nothing until its operator asks; one that asks has its 4K versions prepared, HDR or not, one at
+// a time, and never a smaller version, nor another location's.
+func TestPreparingIsOffUntilALocationAsksAndTakesOnly4K(t *testing.T) {
 	r := newRig(t, nil)
 	r.preparingNode(t)
 	uhd := r.spec.Source
@@ -103,7 +103,10 @@ func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
 	r.readAs(t, hd, hdSDR)
 	second := uuid.NewString()
 	r.addFilm(t, second, filmVersion(t), media.Reading{}, nil)
-	r.readAs(t, second, hdHDR)
+	r.readAs(t, second, uhdSDR)
+	smaller := uuid.NewString()
+	r.addFilm(t, smaller, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, smaller, hdHDR)
 
 	for _, w := range []*Worker{r.preparer(), r.preparer("file:///another-location")} {
 		r.pass(t, w)
@@ -157,13 +160,13 @@ func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
 	r.pass(t, w)
 	next := r.prepareJobs(t)
 	if len(next) != 1 || next[0] == jobs[0] || next[0] == nextAudio[0] {
-		t.Fatalf("after the first film was made the next pass queued %v, want the 1080p HDR version's video", next)
+		t.Fatalf("after the first film was made the next pass queued %v, want the 4K SDR version's video", next)
 	}
 	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(raw, &made); err != nil || !made.Prepared || made.AudioIndex != -1 || made.Source != db.CompactID(second) {
-		t.Errorf("the second film's first rendition is not the 1080p HDR version's video-only rendition: %+v (%v)", made, err)
+		t.Errorf("the second film's first rendition is not the 4K SDR version's video-only rendition: %+v (%v)", made, err)
 	}
 	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
 	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
@@ -178,7 +181,7 @@ func TestPreparingIsOffUntilALocationAsksAndTakesOnly4KAndHDR(t *testing.T) {
 	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
 	r.pass(t, w)
 	if left := r.prepareJobs(t); len(left) != 0 {
-		t.Errorf("the 1080p SDR version was queued: %v", left)
+		t.Errorf("a version under 4K was queued: %v", left)
 	}
 }
 
@@ -608,7 +611,7 @@ func TestShrunkenSegmentCountBecomesReadyAndQueuesNextFilm(t *testing.T) {
 	r.readAs(t, r.spec.Source, uhdHDR)
 	second := uuid.NewString()
 	r.addFilm(t, second, filmVersion(t), media.Reading{}, nil)
-	r.readAs(t, second, hdHDR)
+	r.readAs(t, second, uhdSDR)
 
 	first := r.preparedSpecFor(t, r.spec.Source)
 	next := r.preparedSpecFor(t, second)
@@ -960,36 +963,40 @@ func TestPreparingRefusesToQueueWithoutBudget(t *testing.T) {
 	}
 }
 
-// 30-day expiry and budget eviction tombstone prepared_renditions instead of deleting it so prepare() does not
-// immediately re-encode unwatched films. Re-preparation resumes only on genuine Play demand (DemandPreparedIn) or
-// when the film file changes.
-func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChange(t *testing.T) {
-	t.Run("30-day expiry tombstones and stops churn until genuine Play demand", func(t *testing.T) {
-		st := store.NewPosix(t.TempDir())
-		r := newRig(t, st)
+// 30-day expiry and budget eviction tombstone an HDR rendition instead of deleting its row, so that prepare() does not
+// re-encode a film nobody watches. It is made again only on a Play's demand (DemandPreparedIn), and the tombstone of a
+// file's earlier version is dropped.
+func TestAnEvictedHDRRenditionIsMadeAgainOnlyOnDemand(t *testing.T) {
+	// hdrKept is a rig whose 4K film has one finished HDR rendition, kept since age ago, and the worker that prepares.
+	hdrKept := func(t *testing.T, age string) (r *rig, st store.Store, w *Worker, hash string) {
+		t.Helper()
+		st = store.NewPosix(t.TempDir())
+		r = newRig(t, st)
 		r.preparingNode(t)
 		r.readAs(t, r.spec.Source, uhdHDR)
 		copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
 		if err != nil || len(copies) != 1 {
 			t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
 		}
-		made, ok := PreparedVideoSpec(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true)
+		made, ok := PreparedHDRSpec(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true, "hevc")
 		if !ok {
-			t.Fatal("PreparedVideoSpec returned false")
+			t.Fatal("PreparedHDRSpec returned false")
 		}
-		audioSpec, ok := PreparedAudioSpecForTrack(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true, 1)
-		if !ok {
-			t.Fatal("PreparedAudioSpecForTrack returned false")
-		}
-		hash := made.Hash()
 		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
-
-		r.seedSpec(t, st, hash, []int64{1000, 1000}, -1)
+		sizes := make([]int64, segments+1)
+		for i := range sizes {
+			sizes[i] = 1000
+		}
+		r.seedSpec(t, st, made.Hash(), sizes, -1)
 		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
-			VALUES ($1, $2, 0, $3, $3, now() - interval '31 days', now() - interval '31 days')`, hash, made.Source, segments)
-		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
-			VALUES ($1, $2, 0, $3, $3, now() - interval '31 days', now() - interval '31 days')`, audioSpec.Hash(), audioSpec.Source, segments)
+			VALUES ($1, $2, 0, $3, $3, now() - $4::interval, now() - $4::interval)`, made.Hash(), made.Source, segments, age)
+		w = &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: 1 << 40}
+		return r, st, w, made.Hash()
+	}
+	tombstoned := "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL AND ready_at IS NULL AND made = 0"
 
+	t.Run("30-day expiry tombstones and stops churn until genuine Play demand", func(t *testing.T) {
+		r, st, w, hash := hdrKept(t, "31 days")
 		log, _ := newLogs()
 		if err := r.sweeper(st, 0, log).Sweep(context.Background()); err != nil {
 			t.Fatal(err)
@@ -997,12 +1004,11 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		if left := keysUnder(t, st, "segments/"+hash); len(left) != 0 {
 			t.Fatalf("expired rendition kept objects: %v", left)
 		}
-		if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL AND ready_at IS NULL AND made = 0`, hash); n != 1 {
+		if n := r.count(t, tombstoned, hash); n != 1 {
 			t.Fatalf("expired rendition was not tombstoned")
 		}
 
 		// Subsequent preparer passes must not re-encode the unwatched film.
-		w := r.preparer(r.location(t))
 		r.pass(t, w)
 		r.pass(t, w)
 		if jobs := r.prepareJobs(t); len(jobs) != 0 {
@@ -1011,7 +1017,7 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 
 		// Genuine Play demand clears the tombstone (returning false since it is not ready yet) and lets the next pass re-prepare it.
 		selected := false
-		err = pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error {
+		err := pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error {
 			var err error
 			selected, err = SelectPreparedIn(context.Background(), tx, hash)
 			if err != nil || selected {
@@ -1035,37 +1041,8 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		}
 	})
 
-	t.Run("budget eviction tombstones and stops churn; changed file cleans tombstone and prepares fresh", func(t *testing.T) {
-		st := store.NewPosix(t.TempDir())
-		r := newRig(t, st)
-		r.preparingNode(t)
-		r.readAs(t, r.spec.Source, uhdHDR)
-		copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
-		if err != nil || len(copies) != 1 {
-			t.Fatalf("CopiesIn = %d (%v), want 1", len(copies), err)
-		}
-		made, ok := PreparedVideoSpec(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true)
-		if !ok {
-			t.Fatal("PreparedVideoSpec returned false")
-		}
-		audioSpec, ok := PreparedAudioSpecForTrack(copies[0].VersionID, copies[0].Copy, 90_000*10_000, true, 1)
-		if !ok {
-			t.Fatal("PreparedAudioSpecForTrack returned false")
-		}
-		hash := made.Hash()
-		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
-
-		sizes := make([]int64, segments+1)
-		for i := range sizes {
-			sizes[i] = 1000
-		}
-		r.seedSpec(t, st, hash, sizes, time.Hour)
-		r.seedSpec(t, st, audioSpec.Hash(), sizes, time.Hour)
-		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
-			VALUES ($1, $2, 0, $3, $3, now() - interval '1 hour', now() - interval '1 hour')`, hash, made.Source, segments)
-		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
-			VALUES ($1, $2, 0, $3, $3, now() - interval '1 hour', now() - interval '1 hour')`, audioSpec.Hash(), audioSpec.Source, segments)
-
+	t.Run("budget eviction tombstones and stops churn; a changed file cleans the tombstone", func(t *testing.T) {
+		r, st, w, hash := hdrKept(t, "1 hour")
 		log, _ := newLogs()
 		if err := r.sweeper(st, 1000, log).Sweep(context.Background()); err != nil {
 			t.Fatal(err)
@@ -1073,23 +1050,18 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 		if left := keysUnder(t, st, "segments/"+hash); len(left) != 0 {
 			t.Fatalf("budget-evicted rendition kept objects: %v", left)
 		}
-		if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash); n != 1 {
+		if n := r.count(t, tombstoned, hash); n != 1 {
 			t.Fatalf("budget-evicted rendition was not tombstoned")
 		}
 
 		// Even with plenty of budget now, the evicted unwatched film is not re-prepared.
-		w := r.preparer(r.location(t))
 		r.pass(t, w)
 		if jobs := r.prepareJobs(t); len(jobs) != 0 {
 			t.Fatalf("budget-evicted rendition was re-prepared without demand: %v", jobs)
 		}
 
-		// A changed file has a new hash: the old tombstone is deleted and the new file version is prepared.
 		r.refile(t)
 		r.pass(t, w)
-		if jobs := r.prepareJobs(t); len(jobs) != 1 || jobs[0] == hash {
-			t.Fatalf("changed file was not prepared under its new hash: %v", jobs)
-		}
 		if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1`, hash); n != 0 {
 			t.Errorf("old file version's tombstone was not deleted")
 		}
@@ -1103,14 +1075,14 @@ func TestARenditionWithNoRoomIsPassedOverSaidOnceAndPreparedWhenRoomFrees(t *tes
 	r.readAs(t, r.spec.Source, uhdHDR) // 90 s (~142 MB ceiling of video)
 	shorter := uuid.NewString()
 	r.addFilm(t, shorter, filmVersion(t), media.Reading{}, nil)
-	r.readAs(t, shorter, hdHDR)
+	r.readAs(t, shorter, uhdSDR)
 	r.exec(t, `UPDATE readings SET length_ms = 20000, video_end = 200000000
 		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, shorter) // 20 s (~31 MB ceiling)
 
 	log, buf := newLogs()
 	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 1 << 30}
 	// 50 MB of room: enough for the 20 s film and either film's sound, not for the 90 s film's picture.
-	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)`, w.Budget-50_000_000)
+	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('permanent', $1)`, permanentLimit(w.Budget)-50_000_000)
 	outcomes := func(outcome string) float64 {
 		var metric dto.Metric
 		if err := preparedOutcomes.WithLabelValues(outcome).Write(&metric); err != nil {
@@ -1162,7 +1134,7 @@ func TestARenditionWithNoRoomIsPassedOverSaidOnceAndPreparedWhenRoomFrees(t *tes
 		}
 	}
 
-	r.exec(t, `UPDATE sweeps SET store_bytes = 0 WHERE name = 'segments'`)
+	r.exec(t, `UPDATE sweeps SET store_bytes = 0 WHERE name = 'permanent'`)
 	r.pass(t, w)
 	if jobs := r.prepareJobs(t); len(jobs) != 1 || seen[jobs[0]] {
 		t.Fatalf("queued %v once room freed, want the rendition that had none", jobs)
@@ -1172,12 +1144,12 @@ func TestARenditionWithNoRoomIsPassedOverSaidOnceAndPreparedWhenRoomFrees(t *tes
 
 	// Once it has had room, its being short again is said again.
 	r.exec(t, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, large)
-	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, w.Budget-50_000_000)
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'permanent'`, permanentLimit(w.Budget)-50_000_000)
 	r.pass(t, w)
 	if got := outcomes("budget_full") - full; got != 2 {
 		t.Errorf("budget_full counted %v times after the same rendition was short again, want 2", got)
 	}
-	r.exec(t, `UPDATE sweeps SET store_bytes = 0 WHERE name = 'segments'`)
+	r.exec(t, `UPDATE sweeps SET store_bytes = 0 WHERE name = 'permanent'`)
 	r.pass(t, w)
 	finish()
 
@@ -1185,7 +1157,7 @@ func TestARenditionWithNoRoomIsPassedOverSaidOnceAndPreparedWhenRoomFrees(t *tes
 	later := uuid.NewString()
 	r.addFilm(t, later, filmVersion(t), media.Reading{}, nil)
 	r.readAs(t, later, uhdHDR)
-	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, w.Budget)
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'permanent'`, permanentLimit(w.Budget))
 	r.pass(t, w)
 	r.pass(t, w)
 	if got := outcomes("budget_full") - full; got != 3 {
@@ -1639,7 +1611,7 @@ func TestRoomForPreparedResumesPartialRenditionInsteadOfStalling(t *testing.T) {
 			r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
 				VALUES ($1, $2, 0, $3, $4, now())`, made.Hash(), made.Source, totalSegs, madeSegs)
 
-			fits, held, err := RoomForPrepared(ctx, r.pool, budget, made)
+			fits, held, err := RoomForPrepared(ctx, r.pool, budget, made, false)
 			if err != nil || !fits || held != 25*playback.GiB {
 				t.Fatalf("RoomForPrepared(%s 70%% partial, 25 GiB held, 50 GiB budget) = (%v, %d, %v), want (true, %d, nil)",
 					codec, fits, held, err, 25*playback.GiB)
@@ -1647,13 +1619,13 @@ func TestRoomForPreparedResumesPartialRenditionInsteadOfStalling(t *testing.T) {
 
 			// Still refuses when held + remaining exceeds budget (46 GiB + ~9 GB > 50 GiB).
 			r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 46*playback.GiB)
-			if fits, _, err := RoomForPrepared(ctx, r.pool, budget, made); err != nil || fits {
+			if fits, _, err := RoomForPrepared(ctx, r.pool, budget, made, false); err != nil || fits {
 				t.Errorf("RoomForPrepared(%s 70%% partial, 46 GiB held, 50 GiB budget) = (%v, %v), want false", codec, fits, err)
 			}
 
 			// Still refuses when the rendition's full ceiling itself exceeds budget.
 			r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 5*playback.GiB)
-			if fits, _, err := RoomForPrepared(ctx, r.pool, ceiling-1, made); err != nil || fits {
+			if fits, _, err := RoomForPrepared(ctx, r.pool, ceiling-1, made, false); err != nil || fits {
 				t.Errorf("RoomForPrepared(%s budget < ceiling) = (%v, %v), want false", codec, fits, err)
 			}
 

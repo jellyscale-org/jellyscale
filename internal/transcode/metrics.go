@@ -541,6 +541,8 @@ var (
 	scratchBusyDesc        = prometheus.NewDesc("jellyscale_transcode_scratch_busy_bytes", "Bytes of this worker's scratch budget the jobs it runs hold. The same figure admission counts.", nil, nil)
 	storeBudgetDesc        = prometheus.NewDesc("jellyscale_transcode_store_budget_bytes", "The made location's configured storage budget, in bytes, the same on every worker: take one, not a sum; 0 when no budget is set.", nil, nil)
 	preparedRenditionsDesc = prometheus.NewDesc("jellyscale_prepared_renditions", "Prepared renditions in the cluster, by state (ready, in_progress, failed, evicted): every worker reports the same number, so take one, not a sum.", []string{"state"}, nil)
+	uhdCopiesDesc          = prometheus.NewDesc("jellyscale_prepared_4k_files", "4K films and episodes that keep a 1080p copy, by state (ready, remaining), as the preparer's last pass found: every worker reports the same number, so take one, not a sum. Absent where no location asks for 1080p copies.", []string{"state"}, nil)
+	uhdBudgetDesc          = prometheus.NewDesc("jellyscale_prepared_4k_needed_budget_bytes", "About the made.budget that would hold the 1080p copy of every 4K file, in bytes; above the configured store budget some are never made. Every worker reports the same number.", nil, nil)
 )
 
 func (w *Worker) Describe(chan<- *prometheus.Desc) {}
@@ -646,6 +648,12 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepInProgress), "in_progress")
 		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepFailed), "failed")
 		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepEvicted), "evicted")
+	}
+	var uhdReady, uhdRemaining, uhdBudget int64
+	if err := w.Pool.QueryRow(ctx, "SELECT ready, remaining, needed_bytes FROM sweeps WHERE name = 'copies'").Scan(&uhdReady, &uhdRemaining, &uhdBudget); err == nil {
+		ch <- prometheus.MustNewConstMetric(uhdCopiesDesc, prometheus.GaugeValue, float64(uhdReady), "ready")
+		ch <- prometheus.MustNewConstMetric(uhdCopiesDesc, prometheus.GaugeValue, float64(uhdRemaining), "remaining")
+		ch <- prometheus.MustNewConstMetric(uhdBudgetDesc, prometheus.GaugeValue, float64(uhdBudget))
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT cost::float8, CASE WHEN cost IS NULL THEN spec END FROM transcode_jobs WHERE state = 'queued'
 		AND NOT prepare

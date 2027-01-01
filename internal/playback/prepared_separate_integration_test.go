@@ -233,68 +233,79 @@ func TestPreparedLegacyCombinedStillServesAndCombinedClientGetsCombined(t *testi
 // A ready prepared 1080p SDR separate video-only rendition never lowers fidelity
 // when Direct Play or a live 4K HDR keep is safe for the viewer's device.
 func TestPreparedSeparateVideoRespectsHigherFidelity(t *testing.T) {
-	pool := ownPlaybackPool(t)
-	ctx := context.Background()
-	zero := int64(0)
-	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
-		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
-	eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
-	title, versions := seedFilm(t, pool, uhd, eng)
-	version := versions[0]
-	copies, _, err := collection.Copies(ctx, pool, title)
-	if err != nil || len(copies) != 1 {
-		t.Fatalf("copies = %v (%v)", copies, err)
-	}
-	_, length, measured, _, err := collection.PictureLength(ctx, pool, version.ID, copies[0].Reading.Picture, version.LengthMs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	videoRend, _ := transcode.PreparedVideoSpec(version.ID, copies[0], length, measured)
-	segs := spec.EncodedLayout(length).Count()
-	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
-		VALUES ($1, 's', 0, $2, $2, now(), now())`, videoRend.Hash(), segs); err != nil {
-		t.Fatal(err)
-	}
+	for _, c := range []struct {
+		name                string
+		width, height, sent int
+		shown               string
+	}{
+		{"4K", 3840, 2160, 1080, "sdr"},
+		{"1440p", 2560, 1440, 1440, "hdr10"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			ctx := context.Background()
+			zero := int64(0)
+			picture := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: c.width, Height: c.height, BitDepth: 10,
+				Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+			eng := media.Track{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+			title, versions := seedFilm(t, pool, picture, eng)
+			version := versions[0]
+			copies, _, err := collection.Copies(ctx, pool, title)
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("copies = %v (%v)", copies, err)
+			}
+			_, length, measured, _, err := collection.PictureLength(ctx, pool, version.ID, copies[0].Reading.Picture, version.LengthMs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			videoRend, _ := transcode.PreparedVideoSpec(version.ID, copies[0], length, measured)
+			segs := spec.EncodedLayout(length).Count()
+			if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+				VALUES ($1, 's', 0, $2, $2, now(), now())`, videoRend.Hash(), segs); err != nil {
+				t.Fatal(err)
+			}
 
-	service := explainService(pool)
-	who := seedViewer(t, pool)
-	directDev := Device{
-		Delivery: []string{"file", "hls"},
-		File:     FileCapability{Containers: []string{"mkv", "mp4"}, ChoosesAudio: true},
-		Video:    []VideoCapability{{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}}},
-		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
-	}
-	sDirect, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: directDev})
-	if err != nil {
-		t.Fatalf("Direct Play failed: %v", err)
-	}
-	if sDirect.Delivery != "file" {
-		t.Fatalf("prepared 1080p SDR pre-empted Direct Play: got %q", sDirect.Delivery)
-	}
+			service := explainService(pool)
+			who := seedViewer(t, pool)
+			directDev := Device{
+				Delivery: []string{"file", "hls"},
+				File:     FileCapability{Containers: []string{"mkv", "mp4"}, ChoosesAudio: true},
+				Video:    []VideoCapability{{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}}},
+				Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+				HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+			}
+			sDirect, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: directDev})
+			if err != nil {
+				t.Fatalf("Direct Play failed: %v", err)
+			}
+			if sDirect.Delivery != "file" {
+				t.Fatalf("prepared 1080p SDR pre-empted Direct Play: got %q", sDirect.Delivery)
+			}
 
-	// Device requiring HLS re-encode but supporting 4K HDR AV1 on a capable worker gets 4K HDR, not prepared 1080p SDR.
-	if _, err := pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
-		VALUES ('hdr-worker', 'worker', 16, now() + interval '1 hour', $1, $2, $3)`,
-		spec.OutputVersion, int64(32)<<30, int64(64)<<30); err != nil {
-		t.Fatal(err)
-	}
-	service.Making = &transcode.Jobs{Pool: pool}
-	hdrDev := Device{
-		Delivery: []string{"hls"},
-		Video: []VideoCapability{
-			{Codec: "av1", Profiles: []string{"main"}, MaxLevel: 13, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}},
-			{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
-		},
-		Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-		HLS:   &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
-	}
-	sHDR, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdrDev})
-	if err != nil {
-		t.Fatalf("4K HDR Play failed: %v", err)
-	}
-	if sHDR.Picture.Shown != "hdr10" || sHDR.Picture.Height != 2160 {
-		t.Fatalf("prepared 1080p SDR lowered achievable fidelity: got %+v", sHDR.Picture)
+			// A device that needs a re-encode and shows HDR gets the ready copy of a 4K film, and live HDR for a smaller one.
+			if _, err := pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
+				VALUES ('hdr-worker', 'worker', 16, now() + interval '1 hour', $1, $2, $3)`,
+				spec.OutputVersion, int64(32)<<30, int64(64)<<30); err != nil {
+				t.Fatal(err)
+			}
+			service.Making = &transcode.Jobs{Pool: pool}
+			hdrDev := Device{
+				Delivery: []string{"hls"},
+				Video: []VideoCapability{
+					{Codec: "av1", Profiles: []string{"main"}, MaxLevel: 13, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}},
+					{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
+				},
+				Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+				HLS:   &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+			}
+			sHDR, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdrDev})
+			if err != nil {
+				t.Fatalf("4K HDR Play failed: %v", err)
+			}
+			if sHDR.Picture.Shown != c.shown || sHDR.Picture.Height != c.sent {
+				t.Fatalf("sent %+v, want %s at %d lines", sHDR.Picture, c.shown, c.sent)
+			}
+		})
 	}
 }
 

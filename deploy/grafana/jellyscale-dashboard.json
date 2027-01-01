@@ -2225,6 +2225,15 @@
           },
           "expr": "sum(max by (namespace) (jellyscale_transcode_store_budget_bytes{namespace=~\"$namespace\"})) or vector(0)",
           "legendFormat": "store budget"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(max by (namespace) (jellyscale_prepared_4k_needed_budget_bytes{namespace=~\"$namespace\"}))",
+          "legendFormat": "budget holding every 4K film's copy"
         }
       ],
       "fieldConfig": {
@@ -2248,7 +2257,7 @@
           "sort": "desc"
         }
       },
-      "description": "Last swept transcode store size vs configured made-location budget, deduplicated per namespace with max."
+      "description": "Last swept transcode store size vs configured made-location budget, and about the budget that would hold the 1080p copy of every 4K film (above the budget, some are not made), deduplicated per namespace with max."
     },
     {
       "id": 44,
@@ -2333,6 +2342,15 @@
           },
           "expr": "sum by (state) (max by (namespace, state) (jellyscale_prepared_renditions{namespace=~\"$namespace\"}))",
           "legendFormat": "{{state}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (state) (max by (namespace, state) (jellyscale_prepared_4k_files{namespace=~\"$namespace\"}))",
+          "legendFormat": "4K films, {{state}}"
         }
       ],
       "fieldConfig": {
@@ -2355,7 +2373,7 @@
           "sort": "desc"
         }
       },
-      "description": "Cluster-wide prepared renditions (ready, in_progress, failed, evicted), deduplicated per namespace with max."
+      "description": "Cluster-wide prepared renditions (ready, in_progress, failed, evicted), and 4K films whose 1080p copy is ready or remaining, deduplicated per namespace with max."
     },
     {
       "id": 47,
