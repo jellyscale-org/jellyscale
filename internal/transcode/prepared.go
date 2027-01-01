@@ -1129,11 +1129,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			return nil
 		}
 		if turns, shared := w.turnLocations(); slices.Contains(turns, location) {
-			var playing, scanning bool
-			if err := tx.QueryRow(ctx, "SELECT "+collection.PlayingSQL+", "+collection.ScanningSQL).Scan(&playing, &scanning); err != nil {
+			var playing, scanning, waiting bool
+			// A viewer waiting for a pass would stop the copy at once.
+			query := "SELECT " + collection.PlayingSQL + ", " + collection.ScanningSQL + ", " + viewerPassSQL("$1")
+			if err := tx.QueryRow(ctx, query, location).Scan(&playing, &scanning, &waiting); err != nil {
 				return err
 			}
-			if scanning || playing && slices.Contains(shared, location) {
+			if scanning || waiting || playing && slices.Contains(shared, location) {
 				outcome = prepareBusy
 				return nil
 			}

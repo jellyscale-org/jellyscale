@@ -45,12 +45,12 @@ var copiesWentLastSQL = `COALESCE((SELECT max(t.created_at) FROM transcode_jobs 
 				AND ` + wholeFilmPassSQL + `), '-infinity'), false)`
 
 // passesGoFirst says whether a copy is to leave location's free turn to
-// subtitles: a viewer's, or a pass some worker could claim now that is sooner
-// than the backlog, or is the backlog's and a copy has had its turn. A queued
-// pass that no worker can take keeps no copy away.
+// subtitles: a pass some worker could claim now that is sooner than the backlog,
+// or is the backlog's and a copy has had its turn. A queued pass that no worker
+// can take keeps no copy away.
 func passesGoFirst(ctx context.Context, tx pgx.Tx, location string) (bool, error) {
 	var first bool
-	err := tx.QueryRow(ctx, `SELECT `+viewerPassSQL("$1")+` OR (
+	err := tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM subtitle_jobs WHERE location = $1 AND `+wholeFilmPassSQL+`
 			AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
 			AND priority > 0 AND (priority < $2 OR `+copiesWentLastSQL+`))
@@ -58,7 +58,7 @@ func passesGoFirst(ctx context.Context, tx pgx.Tx, location string) (bool, error
 		AND EXISTS (SELECT 1 FROM transcode_nodes n
 			WHERE n.roles ~ '(^|,)worker(,|$)' AND NOT n.draining AND n.seen_at > now() - make_interval(secs => $3)
 				AND NOT EXISTS (SELECT 1 FROM subtitle_jobs s
-					WHERE s.worker = n.id AND s.priority > 0 AND s.state = 'running' AND s.lease_expires_at > now())))`,
+					WHERE s.worker = n.id AND s.priority > 0 AND s.state = 'running' AND s.lease_expires_at > now()))`,
 		location, SubtitlePriorityBackfill, liveTiming("counted").Seconds()).Scan(&first)
 	return first, err
 }

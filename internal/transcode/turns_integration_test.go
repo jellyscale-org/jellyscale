@@ -318,3 +318,22 @@ func TestACopyNeverHoldsViewersUpForTheTurn(t *testing.T) {
 		t.Fatalf("queued %v with the turn held", jobs)
 	}
 }
+
+// Shared storage has turns without a read limit. A copy queued there beside a
+// viewer's pass over a whole film would be stopped at once.
+func TestNoCopyIsQueuedBesideAViewersPassOnSharedStorage(t *testing.T) {
+	r, _, location := turnRig(t)
+	w := r.preparer(location)
+	w.StorageClasses = map[string]string{location: "nas"}
+	asked := r.queuePass(t, "asked", location, 0)
+
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("queued %v beside a viewer's pass", jobs)
+	}
+	r.exec(t, "DELETE FROM subtitle_jobs WHERE key = $1", asked)
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 1 {
+		t.Fatalf("queued %v with nobody waiting, want one copy", jobs)
+	}
+}
