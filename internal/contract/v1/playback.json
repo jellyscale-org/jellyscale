@@ -48,7 +48,7 @@
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
-      "meaning": "Play asked for a largest picture size (maxPicture) and nothing within it can be sent, though a version's own picture could be sent now if that limit alone were removed. Also given for a renditionId whose picture doesn't fit the box. With versionId, only that version counts. The refusal's playsWithout names the limits. An app may offer to play without the size limit, or with a larger one.",
+      "meaning": "Play asked for a largest picture size (maxPicture) and nothing within it can be sent, though a version's own picture could be sent now if that limit alone were removed. Also given for a renditionId whose picture doesn't fit the box. With versionId, only that version counts. The refusal's playsWithout, where given, names the limits. An app may offer to play without the size limit, or with a larger one.",
       "example": {
         "service": "jellyscale",
         "reason": "picture-limit-not-met",

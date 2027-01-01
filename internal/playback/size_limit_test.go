@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -151,5 +152,28 @@ func TestBestPictureFirstUnderASizeLimit(t *testing.T) {
 				t.Errorf("order %v, want %v", got, each.want)
 			}
 		})
+	}
+}
+
+// A refusal restated for the size limit still names the version in the
+// operator's line, with what kept that version from playing.
+func TestARefusalForTheSizeLimitNamesItsVersion(t *testing.T) {
+	const title = "10000000-0000-4000-8000-000000000001"
+	const first, asked = "10000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000003"
+	all := []candidate{
+		{version: collection.Version{ID: first}, refusal: DeviceCannotPlay},
+		{version: collection.Version{ID: asked}, refusal: CannotConvertNow, cause: noWorker},
+	}
+	for name, each := range map[string]struct{ asked, version, cause string }{
+		"the version asked for": {asked, asked, noWorker.why},
+		"no version asked for":  {"", first, string(PictureLimitNotMet)},
+	} {
+		lines := logged(t, func() {
+			(&Service{}).logRefused(context.Background(), Request{TitleID: title, VersionID: each.asked}, all,
+				LimitRefusal{Refusal: PictureLimitNotMet, PlaysWithout: []string{"maxPicture"}})
+		})
+		if len(lines) != 1 || lines[0]["reason"] != "picture-limit-not-met" || lines[0]["version"] != each.version || lines[0]["cause"] != each.cause {
+			t.Errorf("%s: lines %v, want version %s, cause %q", name, lines, each.version, each.cause)
+		}
 	}
 }

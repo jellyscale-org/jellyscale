@@ -138,6 +138,13 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	if at < 0 {
 		at = slices.IndexFunc(all, func(each candidate) bool { return each.refusal == refusal })
 	}
+	if at < 0 && refusal == PictureLimitNotMet {
+		// Said in place of another refusal, so no version carries it: name the
+		// one asked for, else the first.
+		at = slices.IndexFunc(all, func(each candidate) bool {
+			return request.VersionID == "" || strings.EqualFold(each.version.ID, request.VersionID)
+		})
+	}
 	// Only a version the server resolved is ever named: the asked-for id is
 	// the device's own words, and a Play refused before any candidate was
 	// resolved names none.

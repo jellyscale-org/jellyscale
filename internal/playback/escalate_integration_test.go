@@ -1378,6 +1378,10 @@ func TestAStreamMoveStaysInsideTheSizeLimit(t *testing.T) {
 		t.Fatalf("a segment after the move: %d %s", got.status, got.body)
 	}
 	delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID)
+	// The other version's id shows the answer is the moved stream's, not Play's.
+	if smaller := deploy.versionOfHeight(titleID, 120); delivery.VersionID != smaller {
+		t.Fatalf("the playback names version %s after the move, want %s", delivery.VersionID, smaller)
+	}
 	if picture := delivery.How.Picture; picture.Width > 160 || picture.Height > 90 {
 		t.Errorf("moved to a %dx%d picture, want one inside 160x90", picture.Width, picture.Height)
 	}
