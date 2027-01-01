@@ -220,7 +220,7 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			t.Fatal("CPU 720p fallback from GPU soft-tonemap did not clear evicted 1080p tombstone")
 		}
 		if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND COALESCE(plan->'streams'->'v'->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
+			AND COALESCE(COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
 			t.Fatal("expected fallback playback to commit on CPU libx264 (empty Encoder)")
 		}
 		deploy.end(deploy.credential, fb.ID)

@@ -353,11 +353,8 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
 		)
 		plain := deploy.playedConverted(map[string]any{"titleId": titleID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": plainDevice})
-		if got := deploy.segment(plain, deploy.defaultSound(plain)[1]); got.status != http.StatusOK {
-			t.Fatalf("rendition-locked sound segment: %d %s", got.status, got.body)
-		}
 		deploy.sql(`UPDATE playbacks SET
-			plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)),
+			plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)),
 			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',
 			spent_ms = 4000, spent_at = clock_timestamp() - interval '15 seconds',
 			reported_position_ms = 3000, reported_at = clock_timestamp() - interval '10 seconds'

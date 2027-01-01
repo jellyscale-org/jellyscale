@@ -781,9 +781,9 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantCombined, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 1)
+			wantVideo, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
 			if !ok {
-				t.Fatal("PreparedSpecForAudio returned false")
+				t.Fatal("PreparedVideoSpec returned false")
 			}
 
 			// Simulate a UHD 630-class node whose CPU zscale rehearsal reads 0.59x
@@ -834,7 +834,7 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			segs := spec.EncodedLayout(length).Count()
 			if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, evicted_at, kept_at, attempts, error)
 				VALUES ($1, $2, 0, $3, 0, NULL, now(), now() - interval '31 days', 3, 'old')`,
-				wantCombined.Hash(), wantCombined.Source, segs); err != nil {
+				wantVideo.Hash(), wantVideo.Source, segs); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `DELETE FROM transcode_jobs`); err != nil {
@@ -847,13 +847,13 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			if st := activeVideoStream(readPlanFor(t, pool, redemanded.ID)); st.Spec.Prepared || st.Spec.Encoder != spec.EncoderH264VAAPI {
 				t.Fatalf("expected live GPU after tombstone demand, got %+v", st.Spec)
 			}
-			if n := countRows(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND attempts = 0`, wantCombined.Hash()); n != 1 {
+			if n := countRows(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND attempts = 0`, wantVideo.Hash()); n != 1 {
 				t.Fatalf("expected evicted tombstone to be cleared for background preparation, got %d rows", n)
 			}
 
 			// 3. When the whole prepared 1080p rendition IS ready, Play reuses it
 			//    directly with zero new video jobs and empty GPU encoder fields.
-			if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $2, ready_at = now(), evicted_at = NULL WHERE spec_hash = $1`, wantCombined.Hash(), segs); err != nil {
+			if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $2, ready_at = now(), evicted_at = NULL WHERE spec_hash = $1`, wantVideo.Hash(), segs); err != nil {
 				t.Fatal(err)
 			}
 			jobsBefore := countRows(t, pool, `SELECT count(*) FROM transcode_jobs`)
@@ -862,8 +862,8 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 				t.Fatalf("reused ready prepared Play failed: %v", err)
 			}
 			stReuse := activeVideoStream(readPlanFor(t, pool, reused.ID))
-			if stReuse.Hash != wantCombined.Hash() || !stReuse.Spec.Prepared || stReuse.Spec.Encoder != "" || stReuse.Spec.GPUToneMap {
-				t.Fatalf("expected ready prepared reuse %s, got hash=%s spec=%+v", wantCombined.Hash(), stReuse.Hash, stReuse.Spec)
+			if stReuse.Hash != wantVideo.Hash() || !stReuse.Spec.Prepared || stReuse.Spec.Encoder != "" || stReuse.Spec.GPUToneMap {
+				t.Fatalf("expected ready prepared reuse %s, got hash=%s spec=%+v", wantVideo.Hash(), stReuse.Hash, stReuse.Spec)
 			}
 			if got := countRows(t, pool, `SELECT count(*) FROM transcode_jobs`); got != jobsBefore {
 				t.Fatalf("ready prepared reuse created %d new jobs, want 0", got-jobsBefore)
@@ -872,7 +872,7 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			// 4. On GPU failure (e.g. missing mastering display metadata SEI), Play
 			//    falls back cleanly to live CPU libx264 (Prepared=false), not
 			//    on-demand CPU prepared.
-			if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, wantCombined.Hash()); err != nil {
+			if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, wantVideo.Hash()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET cores = 8, start_cores = 8, class_cores = '{"gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb WHERE id = 'gpu-node'`); err != nil {
@@ -904,8 +904,8 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CPU-only on-demand prepared Play failed: %v", err)
 			}
-			if st := activeVideoStream(readPlanFor(t, pool, cpuOnly.ID)); !st.Spec.Prepared || st.Hash != wantCombined.Hash() || st.Spec.Encoder != "" {
-				t.Fatalf("CPU-only cluster expected on-demand prepared %s, got hash=%s spec=%+v", wantCombined.Hash(), st.Hash, st.Spec)
+			if st := activeVideoStream(readPlanFor(t, pool, cpuOnly.ID)); !st.Spec.Prepared || st.Hash != wantVideo.Hash() || st.Spec.Encoder != "" {
+				t.Fatalf("CPU-only cluster expected on-demand prepared %s, got hash=%s spec=%+v", wantVideo.Hash(), st.Hash, st.Spec)
 			}
 		})
 	}

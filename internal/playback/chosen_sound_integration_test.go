@@ -49,9 +49,9 @@ type soundAnswer struct {
 }
 
 // checkCopiedSound pins what Play answers when it copies an alternate track:
-// how.sound names the track as sent as it is, only that track is in-stream,
-// and the stream itself carries its codec and channels.
-func checkCopiedSound(t *testing.T, deploy *rig, got soundAnswer, altID, picture string) {
+// how.sound names the track as sent as it is, only that track is delivered as
+// told, and the sound sent carries its codec and channels.
+func checkCopiedSound(t *testing.T, deploy *rig, got soundAnswer, altID, picture, delivery string) {
 	t.Helper()
 	sound := got.How.Sound
 	if sound.Sent != "as-it-is" || sound.Codec != "eac3" || sound.Channels != 6 ||
@@ -68,8 +68,8 @@ func checkCopiedSound(t *testing.T, deploy *rig, got soundAnswer, altID, picture
 	}
 	for _, track := range got.Audio {
 		if track.TrackID == altID {
-			if track.Delivery != "separate-stream" || track.Reason != nil {
-				t.Errorf("the chosen track is %+v, want the separate-stream entry with no reason", track)
+			if track.Delivery != delivery || track.Reason != nil {
+				t.Errorf("the chosen track is %+v, want the %s entry with no reason", track, delivery)
 			}
 			continue
 		}
@@ -84,8 +84,19 @@ func checkCopiedSound(t *testing.T, deploy *rig, got soundAnswer, altID, picture
 	if !strings.Contains(string(master.body), "ec-3") {
 		t.Errorf("the master playlist %q does not name ec-3", master.body)
 	}
-	if strings.Contains(string(master.body), "EXT-X-MEDIA") || strings.Contains(string(master.body), "LANGUAGE=") {
-		t.Errorf("the master playlist %q has an audio rendition that could describe the default", master.body)
+	// Combined, the playlist describes no sound; apart, every sound it lists is the chosen track.
+	listed := 0
+	for line := range strings.Lines(string(master.body)) {
+		if !strings.HasPrefix(line, "#EXT-X-MEDIA:") {
+			continue
+		}
+		listed++
+		if !strings.Contains(line, `STABLE-RENDITION-ID="`+altID+".") {
+			t.Errorf("the master playlist lists another track's sound: %s", line)
+		}
+	}
+	if apart := delivery == "separate-stream"; apart != (listed > 0) {
+		t.Errorf("the master playlist %q lists %d audio renditions", master.body, listed)
 	}
 	if sent := probed(t, deploy.whole(converted{Link: got.Link}), "a:0", "stream=codec_name,channels"); sent != "eac3,6" {
 		t.Errorf("the sound sent is %s, want eac3,6", sent)
@@ -94,7 +105,8 @@ func checkCopiedSound(t *testing.T, deploy *rig, got soundAnswer, altID, picture
 
 // A Play with no pick copies a playable same-language alternate instead of
 // converting the default. It does so with its own picture and with a picture
-// that must be re-encoded; both answers name the track in the stream.
+// that must be re-encoded; the first sends it inside the picture's stream and
+// the second as a stream of its own.
 func TestNoPickCopiesTheAlternateSoundOnBothPicturePaths(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Double Tide (2004).mkv": dualSound(t)})
 	titleID := deploy.filmID("Double Tide")
@@ -114,14 +126,14 @@ func TestNoPickCopiesTheAlternateSoundOnBothPicturePaths(t *testing.T) {
 	})
 	var copied soundAnswer
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": eac3Device}), http.StatusCreated, &copied)
-	checkCopiedSound(t, deploy, copied, altID, "as-it-is")
+	checkCopiedSound(t, deploy, copied, altID, "as-it-is", "in-stream")
 
 	smallPicture := with(eac3Device, "video", []map[string]any{
 		{"codec": "h264", "profiles": []string{"high"}, "maxWidth": 160, "maxHeight": 90, "ranges": []string{"sdr"}},
 	})
 	var reencoded soundAnswer
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": smallPicture}), http.StatusCreated, &reencoded)
-	checkCopiedSound(t, deploy, reencoded, altID, "re-encoded")
+	checkCopiedSound(t, deploy, reencoded, altID, "re-encoded", "separate-stream")
 
 	if copied.Link == reencoded.Link {
 		t.Error("the two playbacks should have distinct links")

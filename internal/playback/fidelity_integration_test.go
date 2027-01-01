@@ -650,8 +650,12 @@ func TestSoftAudioHintRetriesWithoutHintWhenUnplayableOverHLS(t *testing.T) {
 		if started.SelectedAudioTrackID != "" {
 			t.Errorf("unplayable jpn hint remained selected: %q", started.SelectedAudioTrackID)
 		}
-		if got := plannedSoundIndex(t, pool, started.ID, ""); got != engAudio.Index {
-			t.Errorf("AudioIndex = %d, want default eng index %d", got, engAudio.Index)
+		var audioIndex int
+		if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'p'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
+			t.Fatal(err)
+		}
+		if audioIndex != engAudio.Index {
+			t.Errorf("muxed AudioIndex = %d, want default eng index %d", audioIndex, engAudio.Index)
 		}
 	})
 
@@ -690,8 +694,12 @@ func TestSoftAudioHintRetriesWithoutHintWhenUnplayableOverHLS(t *testing.T) {
 		if started.SelectedAudioTrackID != "" {
 			t.Errorf("explicit rendition kept unplayable jpn hint selected: %q", started.SelectedAudioTrackID)
 		}
-		if got := plannedSoundIndex(t, pool, started.ID, ""); got != engAudio.Index {
-			t.Errorf("explicit rendition AudioIndex = %d, want default eng index %d", got, engAudio.Index)
+		var audioIndex int
+		if err := pool.QueryRow(ctx, `SELECT (plan->'streams'->'p'->'spec'->>'AudioIndex')::int FROM playbacks WHERE id = $1::uuid`, started.ID).Scan(&audioIndex); err != nil {
+			t.Fatal(err)
+		}
+		if audioIndex != engAudio.Index {
+			t.Errorf("explicit rendition muxed AudioIndex = %d, want default eng index %d", audioIndex, engAudio.Index)
 		}
 	})
 }

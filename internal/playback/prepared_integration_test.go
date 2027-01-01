@@ -473,9 +473,9 @@ func TestExplicitAlternateAudioPickWithoutItsRenditionFailsClosed(t *testing.T) 
 	})
 }
 
-// An explicit non-default in-file audio pick whose own prepared rendition does not exist yet offers and makes that
-// track's 1080p SDR rendition during Play, plans and promotes it with the picked track, and a later Play reuses it
-// with no new job.
+// An explicit non-default in-file audio pick before any rendition exists makes the film's picture-only 1080p SDR
+// rendition during Play, with the picked track's sound beside it, and a later Play reuses the rendition with no new
+// job.
 func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
@@ -506,7 +506,7 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 		t.Errorf("%d sound jobs for the French track beside the picture, want 1", n)
 	}
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE ready_at IS NULL AND kept_at > now() - interval '1 minute'`); n != 1 {
-		t.Fatal("Play did not start an unready prepared rendition row for the picked track")
+		t.Fatal("Play did not start an unready prepared rendition row for the picture")
 	}
 	whole := deploy.whole(first.converted)
 	if got := probed(t, whole, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
@@ -522,15 +522,15 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 	if crossings := soundCrossings(t, whole); crossings < 700 {
 		t.Errorf("the rendition played the wrong tone: %d positive crossings in one second", crossings)
 	}
-	servertest.WaitUntil(t, "the completed French rendition to be promoted", func() bool {
+	servertest.WaitUntil(t, "the completed picture rendition to be promoted", func() bool {
 		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
 	})
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions r JOIN transcode_jobs j ON j.spec_hash = r.spec_hash
 		WHERE r.made = r.segments AND r.generation = 0 AND r.evicted_at IS NULL AND r.attempts = 0
 			AND r.kept_at > now() - interval '1 minute'
 			AND NOT j.prepare AND NOT j.helper
-			AND (j.spec->>'Prepared')::boolean AND (j.spec->>'AudioIndex')::int = $1`, frenchIndex); n != 1 {
-		t.Fatal("the completed output was not promoted as the picked track's rendition")
+			AND (j.spec->>'Prepared')::boolean AND (j.spec->>'AudioIndex')::int = -1`); n != 1 {
+		t.Fatal("the completed output was not promoted as the picture-only rendition")
 	}
 
 	jobs := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare")
@@ -544,9 +544,9 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
 		WHERE p.id = $1::uuid AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean
-			AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'AudioIndex')::int = $2
+			AND EXISTS (SELECT 1 FROM jsonb_each(p.plan->'streams') s WHERE (s.value->'spec'->>'AudioIndex')::int = $2)
 			AND r.ready_at IS NOT NULL`, second.ID, frenchIndex); n != 1 {
-		t.Fatal("the next Play did not select the promoted rendition of the picked track")
+		t.Fatal("the next Play did not select the promoted rendition with the picked track beside it")
 	}
 	if got := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare"); got != jobs {
 		t.Fatalf("the next Play asked for %d jobs where the rendition was already made", got-jobs)
@@ -556,8 +556,8 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 	}
 }
 
-// On a worker too slow for the picked track's prepared spec, an explicit non-default in-file audio pick falls back to
-// the ordinary live conversion with the picked track and its sound, and writes no prepared row.
+// On a worker too slow for the prepared spec, an explicit non-default in-file audio pick falls back to the ordinary
+// live conversion with the picked track's sound beside it, and writes no prepared row.
 func TestExplicitAlternateAudioPickOnSlowWorkerStreamsLiveWithPickedTrack(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
@@ -597,17 +597,20 @@ func TestExplicitAlternateAudioPickOnSlowWorkerStreamsLiveWithPickedTrack(t *tes
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", got.SelectedAudioTrackID, frenchID)
 	}
 	if !strings.Contains(captured.String(), `"msg":"no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion"`) {
-		t.Fatalf("Play did not try the picked track's prepared spec and fall back from the slow worker:\n%s", captured.String())
+		t.Fatalf("Play did not try the prepared spec and fall back from the slow worker:\n%s", captured.String())
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
 		ON j.spec_hash = COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->>'hash'
 		WHERE p.id = $1::uuid
 			AND NOT COALESCE((COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'Prepared')::boolean, false)
-			AND (COALESCE(p.plan->'streams'->'v', p.plan->'streams'->'p')->'spec'->>'AudioIndex')::int = $2
 			AND NOT COALESCE((j.spec->>'Prepared')::boolean, false)
-			AND (j.spec->>'AudioIndex')::int = $2
-			AND NOT j.prepare AND NOT j.helper`, got.ID, frenchIndex); n != 1 {
-		t.Fatalf("Play did not fall back to one live job carrying the French track: %d", n)
+			AND NOT j.prepare AND NOT j.helper`, got.ID); n != 1 {
+		t.Fatalf("Play did not fall back to one live picture job: %d", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
+		ON j.spec_hash IN (SELECT value->>'hash' FROM jsonb_each(p.plan->'streams'))
+		WHERE p.id = $1::uuid AND j.kind = 'audio' AND (j.spec->>'AudioIndex')::int = $2`, got.ID, frenchIndex); n != 1 {
+		t.Fatalf("%d sound jobs for the French track beside the picture, want 1", n)
 	}
 	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean`); n != 0 {
 		t.Fatalf("a slow worker started %d prepared jobs", n)
@@ -622,14 +625,14 @@ func TestExplicitAlternateAudioPickOnSlowWorkerStreamsLiveWithPickedTrack(t *tes
 	if slices.Contains(got.How.Why, "fewer-channels") || slices.Contains(got.How.Why, "sound-not-played") {
 		t.Errorf("French pick why = %v, want neither fewer-channels nor sound-not-played", got.How.Why)
 	}
-	var frenchInStream bool
+	var frenchApart bool
 	for _, track := range got.Audio {
-		if track.TrackID == frenchID && track.Delivery == "in-stream" {
-			frenchInStream = true
+		if track.TrackID == frenchID && track.Delivery == "separate-stream" {
+			frenchApart = true
 		}
 	}
-	if !frenchInStream {
-		t.Errorf("French pick audio tracks = %+v, want the French track in-stream", got.Audio)
+	if !frenchApart {
+		t.Errorf("French pick audio tracks = %+v, want the French track as its own stream", got.Audio)
 	}
 	whole := deploy.whole(got.converted)
 	if codec := probed(t, whole, "a:0", "stream=codec_name,channels"); codec != "aac,2" {
