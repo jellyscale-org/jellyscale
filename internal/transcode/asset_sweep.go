@@ -194,6 +194,13 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 	for _, key := range pictures {
 		state.keep[key] = true
 	}
+	folders, err := w.pictureFolders(ctx)
+	if err != nil {
+		return state, err
+	}
+	for _, folder := range folders {
+		state.keep[folder] = true
+	}
 	return state, nil
 }
 
@@ -278,6 +285,8 @@ func assetKind(key string) string {
 		return "stills"
 	case len(parts) == 4 && parts[0] == "metadata" && (parts[1] == "posters" || parts[1] == "backdrops") && canonicalID(parts[2]) && parts[3] != "":
 		return "pictures"
+	case len(parts) == 3 && parts[0] == "artwork" && isSHA256(parts[1]) && parts[2] != "" && !strings.HasPrefix(parts[2], "."):
+		return "artwork"
 	}
 	return ""
 }
@@ -306,7 +315,7 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 		switch kind {
 		case "fonts":
 			fonts = append(fonts, object)
-		case "chapters":
+		case "chapters", "artwork": // Kept or removed by the folder.
 			if !current[path.Dir(object.Key)] {
 				remove = append(remove, object)
 			}
@@ -335,7 +344,7 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 	if w.Log != nil {
 		w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
 			"bitmap", removed["bitmap"], "fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"],
-			"stills", removed["stills"], "pictures", removed["pictures"], "unknown", unknown)
+			"stills", removed["stills"], "pictures", removed["pictures"], "artwork", removed["artwork"], "unknown", unknown)
 	}
 	return failure
 }
@@ -431,7 +440,7 @@ func assetOwner(key, kind string) string {
 		return parts[2]
 	case "fonts":
 		return "fonts"
-	case "subtitles", "sup", "tracks", "bitmap", "manifests", "chapters":
+	case "subtitles", "sup", "tracks", "bitmap", "manifests", "chapters", "artwork":
 		if len(parts) < 2 {
 			return ""
 		}
@@ -565,6 +574,11 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		var live bool
 		err := w.Pool.QueryRow(ctx, pictureWantedSQL, key, id).Scan(&live)
 		return live, err
+	}
+	if kind == "artwork" {
+		// A folder is named by one version of one picture, and a picture that
+		// came back after all is still read from where it is.
+		return false, nil
 	}
 	if kind == "fonts" {
 		var running bool
