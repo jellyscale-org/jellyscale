@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
 )
 
 // The values of Play's subtitleMode and of what subtitleWishes says of a wish.
@@ -76,7 +78,7 @@ func (each candidate) subtitleOver(request Request, sound collection.Track, conv
 			baseLanguage(sound.Language) == baseLanguage(wanted) {
 			wishes.Language = wishNotNeeded
 		} else {
-			wishes.Language, wishes.LanguageTrackID = each.showFirst(request, languageSubtitles(each.version, wanted), converted)
+			wishes.Language, wishes.LanguageTrackID = each.showFirst(request, each.languageOrder(request, wanted, converted), converted)
 		}
 	}
 	// The version ranking reads this: a wish that needs nothing shown is met.
@@ -101,9 +103,13 @@ func (each *candidate) showFirst(request Request, tracks []collection.Track, con
 		alone := each.version
 		alone.Tracks = []collection.Track{track}
 		var webVTT, ok bool
-		if converted {
+		switch {
+		case track.Beside:
+			// A file beside the film is only ever sent as WebVTT.
+			webVTT, ok = true, !each.noWebVTT && webVTTDeliverable(request.Device, each.copy, track)
+		case converted:
 			_, webVTT, ok = preferredConvertedSubtitle(request.Device, alone, each.copy, each.bitmap, track.Language, !each.noWebVTT)
-		} else {
+		default:
 			_, webVTT, ok = preferredSubtitle(request.Device, alone, each.copy, each.bitmap, played.ID, track.Language, !each.noWebVTT)
 		}
 		if !ok {
@@ -130,11 +136,41 @@ func (each *candidate) showFirst(request Request, tracks []collection.Track, con
 	return wishNotDelivered, tracks[0].ID
 }
 
-// languageSubtitles is the version's full subtitles of a language, best first.
-func languageSubtitles(version collection.Version, wanted string) []collection.Track {
-	return rankedSubtitles(version, func(track collection.Track) (int, bool) {
+// languageOrder is the order a language wish tries subtitles in: those inside
+// the film, and the text files beside it only when no full one inside can be
+// shown, then ahead of the forced ones.
+func (each candidate) languageOrder(request Request, wanted string, converted bool) []collection.Track {
+	var full, signs, files []collection.Track
+	ranked := rankedSubtitles(each.version, func(track collection.Track) (int, bool) {
 		return languagePriority(track, wanted)
 	})
+	for _, track := range ranked {
+		switch {
+		case track.Beside:
+			if track.Text && !forcedSubtitle(track) {
+				files = append(files, track)
+			}
+		case forcedSubtitle(track):
+			signs = append(signs, track)
+		default:
+			full = append(full, track)
+		}
+	}
+	inside := slices.DeleteFunc(ranked, func(track collection.Track) bool { return track.Beside })
+	if len(files) == 0 {
+		return inside
+	}
+	// each is a copy, so asking it whether a full one shows changes nothing.
+	if outcome, _ := each.showFirst(request, full, converted); outcome == wishShown {
+		return inside
+	}
+	return slices.Concat(full, files, signs)
+}
+
+// forcedSubtitle says a track holds only what is forced or signs, by the file's
+// flag or by its title: it is not full dialogue.
+func forcedSubtitle(track collection.Track) bool {
+	return track.Forced || media.IsSignsAndSongsTitle(track.Title) || media.IsForcedTitle(track.Title)
 }
 
 // signsSubtitles is the version's signs for a sound, best first: the tracks the
@@ -146,7 +182,7 @@ func signsSubtitles(version collection.Version, sound collection.Track) []collec
 		return nil
 	}
 	return rankedSubtitles(version, func(track collection.Track) (int, bool) {
-		if !track.Forced || baseLanguage(track.Language) != baseLanguage(sound.Language) {
+		if track.Beside || !track.Forced || baseLanguage(track.Language) != baseLanguage(sound.Language) {
 			return 0, false
 		}
 		rank := 0
@@ -165,11 +201,11 @@ func signsSubtitles(version collection.Version, sound collection.Track) []collec
 
 // rankedSubtitles is the version's subtitles a wish may choose that rank takes,
 // lowest first; a tie keeps the order declared. A wish never chooses a
-// commentary or a file beside the film.
+// commentary.
 func rankedSubtitles(version collection.Version, rank func(collection.Track) (int, bool)) []collection.Track {
 	var tracks []collection.Track
 	for _, track := range version.Tracks {
-		if track.Kind != "subtitle" || track.Beside || commentarySubtitle(track) {
+		if track.Kind != "subtitle" || commentarySubtitle(track) {
 			continue
 		}
 		if _, ok := rank(track); ok {
@@ -200,9 +236,28 @@ func markAutomaticSubtitles(request Request, chosen candidate, started *Started)
 		if sent.Delivery == "unavailable" || index < 0 {
 			continue
 		}
-		over := chosen.subtitleOver(request, chosen.version.Tracks[index], chosen.conversion != nil)
+		sound := chosen.version.Tracks[index]
+		over := chosen.subtitleOver(request, sound, chosen.conversion != nil)
+		// A new Play with another sound may send the film as it is, which can show a
+		// track inside it that this playback can't, or not one that it can. Where
+		// either has the file beside the film, the new Play's answer is said.
+		if chosen.conversion != nil && sound.ID != chosen.conversion.soundID && chosen.sentAsItIs(request, sound) {
+			direct := chosen
+			direct.conversion, direct.picks.audio = nil, sound
+			if again := direct.subtitleOver(request, sound, false); over.picks.subtitle.Beside || again.picks.subtitle.Beside {
+				over = again
+			}
+		}
 		if id := over.picks.subtitle.ID; id != "" {
 			started.Audio[at].AutomaticSubtitleTrackID, started.Audio[at].AutomaticSubtitleNeedsNewPlay = id, !shown[id]
 		}
 	}
+}
+
+// sentAsItIs says a Play picking this sound would send the copy as it is. A
+// picked rendition is sent over HLS whatever the sound.
+func (each candidate) sentAsItIs(request Request, sound collection.Track) bool {
+	_, why := request.Device.fileFor(each.version, each.copy, trackPicks{audio: sound})
+	return why == "" && request.RenditionID == nil && (request.MaxBitrate == 0 || each.copy.Peak.Measured() &&
+		spec.CapHolds(request.MaxBitrate, each.copy.Peak.Bps) && startsPromptly(each.copy.Peak, request.MaxBitrate))
 }
