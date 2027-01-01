@@ -71,6 +71,17 @@ const peakSQL = `COALESCE((SELECT peak_bps FROM readings r WHERE r.id = checked_
 // versions with a copy that is being checked; "" stands for a copy that has no
 // version yet.
 func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []Copy, checking []string, err error) {
+	return copiesOf(ctx, pool, titleID, true)
+}
+
+// JudgingCopies are Copies with no keyframe index, for judging many titles at
+// once: an index can be large, and a copy is judged by KeyframeIndex only where
+// the device can't play the file.
+func JudgingCopies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []Copy, checking []string, err error) {
+	return copiesOf(ctx, pool, titleID, false)
+}
+
+func copiesOf(ctx context.Context, pool *pgxpool.Pool, titleID string, indexed bool) (copies []Copy, checking []string, err error) {
 	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size, COALESCE(track_list_id::text, ''),
 			COALESCE(container, ''), COALESCE(start_ms, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id) > COALESCE(start_ms, 0) + $2,
@@ -79,13 +90,13 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
 			`+peakSQL+`,
 			tracks,
-			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read' AND video_end IS NOT NULL
+			CASE WHEN $3 AND (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read' AND video_end IS NOT NULL
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END,
 			state = 'held',
 			`+library.BesideColumn("checked_sources")+`,
 			COALESCE((SELECT keyframe_state = 'none' AND cardinality(dropped_keyframes) > 0 FROM readings r WHERE r.id = checked_sources.reading_id), false)
 		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
-		ORDER BY state = 'held', added_at, id`, titleID, lateBy.Milliseconds())
+		ORDER BY state = 'held', added_at, id`, titleID, lateBy.Milliseconds(), indexed)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -128,6 +128,7 @@ Generated documentation of the published contract: every reason, action and oper
 | getTitleMatchSuggestions | GET | /api/{version}/titles/{titleId}/match/suggestions | signed-in-operator | invalid-request, title-not-found, not-signed-in, limited-profile, pin-required, operator-required, wrong-origin, too-busy, metadata-provider-not-configured, metadata-provider-unavailable, version-not-served, unavailable, failed |
 | getTitlePlayability | POST | /api/{version}/titles/{titleId}/playability | signed-in-device | invalid-request, title-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | getTrackPicks | GET | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed |
+| getUnconvertedPictures | POST | /api/{version}/unconverted-pictures | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed |
 | headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed |
 | identity | GET | /api | anyone-with-address | unavailable, failed |
 | listCollections | GET | /api/{version}/collections | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed |
