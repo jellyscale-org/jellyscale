@@ -191,12 +191,13 @@ func TestPlaybackStopsALimitedPass(t *testing.T) {
 	}
 }
 
-func TestAViewerWaitingForALimitedPassLiftsItsLimit(t *testing.T) {
+// A viewer's own work is claimed beside a limited pass and is not paced; the
+// pass gives way to it, as to any viewer's subtitle request.
+func TestAViewersJobIsNeitherPacedNorMadeToWaitByALimitedPass(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	w, key, ended := stalledPass(t, r)
 
-	// Another film's work for a viewer, from the same storage: full speed.
 	source, found, err := r.sources.Source(ctx, r.spec.Item, "")
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
@@ -209,18 +210,36 @@ func TestAViewerWaitingForALimitedPassLiftsItsLimit(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("viewer claim = %v, %v", ok, err)
 	}
+	// Claimed and not yet run, so it is still there when the pass looks.
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the pass went on reading beside a viewer's request")
+	}
+	if state, attempts := r.subtitleState(t, key); state != "queued" || attempts != 0 {
+		t.Fatalf("the pass is %s after attempt %d, want queued with no attempt used", state, attempts)
+	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	w.runSubtitle(bounded, bounded, viewer)
 	if state, _ := r.subtitleState(t, fonts); state != "done" {
-		t.Fatalf("the viewer's job is %s, want done while the limited pass still reads", state)
+		t.Fatalf("the viewer's job is %s, want done: at 1 byte a second it would not be", state)
 	}
+}
 
-	// The viewer asks for the track the pass is making: it is now theirs.
+// A pass a viewer comes to wait for is theirs: it runs at full speed from then,
+// and their own playback does not stop it.
+func TestAViewerWaitingForALimitedPassLiftsItsLimit(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	_, key, ended := stalledPass(t, r)
+	source, found, err := r.sources.Source(ctx, r.spec.Item, "")
+	if err != nil || !found {
+		t.Fatalf("source: %v %v", found, err)
+	}
 	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory); err != nil {
 		t.Fatal(err)
 	}
-	// Their own playback does not stop what they wait for.
 	r.watchPlayback(t)
 	select {
 	case <-ended:
