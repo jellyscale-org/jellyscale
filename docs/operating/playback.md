@@ -16,7 +16,7 @@ jellyscale stream --config FILE
 ## Memory
 
 - A film's size doesn't change what `stream` needs: films are sent 32 KB at a time. More viewers cost a little each; four playbacks of a 69 GB film, with seeks and slow readers, took under 30 MiB.
-- Posters asked for at a smaller size (`w`) take the most: sizing one takes memory by its pixels and how it is coded. All that are sized at once share 200 MiB per replica. One that finds no room waits up to 10 seconds, then is refused as `too-busy`.
+- Posters asked for at a smaller size (`w`) take the most: sizing one takes memory by its pixels and how it is coded. All that are sized at once share 200 MiB per replica. One that finds no room waits up to 10 seconds, then is refused as `too-busy`. A size a worker has already kept is sent as it is and takes none of this.
 - A picture that alone needs more than that is answered `failed`, and the log names its size and format. A 3840×2160 picture of any common kind fits. Much larger progressive JPEGs and 16-bit or interlaced PNGs may not, nor a four-colour progressive JPEG of that size: save those as baseline JPEG.
 - The Kubernetes and Helm manifests give `stream` 512 MiB and set `GOMEMLIMIT=384MiB`. Where you run it under a limit of your own, set `GOMEMLIMIT` to about three quarters of that limit, and give it at least 512 MiB: without it, memory that is no longer used can build up until a burst of large pictures passes the limit.
 
