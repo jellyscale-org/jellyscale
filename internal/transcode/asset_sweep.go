@@ -71,6 +71,9 @@ func (w *Worker) sweepAssets(ctx context.Context) {
 	if err == nil {
 		err = w.sweepAssetStore(ctx, locks, made, assets, found, state)
 	}
+	if err == nil && !found.partial {
+		err = w.forgetLostPictures(ctx, objects, began)
+	}
 	if err != nil {
 		w.logSweepFailure(ctx, "asset store "+made, err)
 	}

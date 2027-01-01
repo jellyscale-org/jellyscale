@@ -12,36 +12,52 @@ import (
 
 // titlePicturesSQL is every picture of a title that is listed, or hidden too
 // lately to be removed: the ones beside the films and the provider's.
-const titlePicturesSQL = `SELECT f.location, f.key, f.version
+const titlePicturesSQL = `SELECT f.item_id::text, f.location, f.key, f.version, f.immutable
 	FROM (
-		SELECT id AS item_id, picture_location AS location, picture_key AS key, picture_version AS version FROM items
-		UNION ALL SELECT id, wide_location, wide_key, wide_version FROM items
-		UNION ALL SELECT id, next_pictures#>>'{poster,location}', next_pictures#>>'{poster,key}', next_pictures#>>'{poster,version}' FROM items
-		UNION ALL SELECT id, next_pictures#>>'{wide,location}', next_pictures#>>'{wide,key}', next_pictures#>>'{wide,version}' FROM items
-		UNION ALL SELECT item_id, location, key, sha256 FROM title_provider_pictures
+		SELECT id AS item_id, picture_location AS location, picture_key AS key, picture_version AS version, false AS immutable FROM items
+		UNION ALL SELECT id, wide_location, wide_key, wide_version, false FROM items
+		UNION ALL SELECT id, next_pictures#>>'{poster,location}', next_pictures#>>'{poster,key}', next_pictures#>>'{poster,version}', false FROM items
+		UNION ALL SELECT id, next_pictures#>>'{wide,location}', next_pictures#>>'{wide,key}', next_pictures#>>'{wide,version}', false FROM items
+		UNION ALL SELECT item_id, location, key, sha256, true FROM title_provider_pictures
 			WHERE fetched_at > now() - interval '151 days'
-		UNION ALL SELECT item_id, still_location, still_key, still_sha256 FROM title_enrichment
+		UNION ALL SELECT item_id, still_location, still_key, still_sha256, true FROM title_enrichment
 	) f
 	JOIN items i ON i.id = f.item_id
 	LEFT JOIN items p ON p.id = i.parent_id
 	LEFT JOIN items g ON g.id = p.parent_id
-	WHERE f.key IS NOT NULL
+	WHERE f.key IS NOT NULL AND ($1::uuid IS NULL OR f.item_id = $1::uuid)
 		AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
 		AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
 		AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')`
 
-// pictureFolders is where the copies of every title's pictures are kept.
-func (w *Worker) pictureFolders(ctx context.Context) ([]string, error) {
-	rows, err := w.Pool.Query(ctx, titlePicturesSQL)
+// titlePicture is a picture and a title that has it.
+type titlePicture struct {
+	collection.PictureFile
+	item string
+}
+
+// titlePictures lists the pictures of the title item, or of every title for nil.
+func (w *Worker) titlePictures(ctx context.Context, item *string) ([]titlePicture, error) {
+	rows, err := w.Pool.Query(ctx, titlePicturesSQL, item)
 	if err != nil {
 		return nil, err
 	}
-	var folders []string
-	var picture collection.PictureFile
-	_, err = pgx.ForEachRow(rows, []any{&picture.Location, &picture.Key, &picture.Version}, func() error {
-		folders = append(folders, picture.CopyFolder())
+	var all []titlePicture
+	var one titlePicture
+	_, err = pgx.ForEachRow(rows, []any{&one.item, &one.Location, &one.Key, &one.Version, &one.Immutable}, func() error {
+		all = append(all, one)
 		return nil
 	})
+	return all, err
+}
+
+// pictureFolders is where the copies of every title's pictures are kept.
+func (w *Worker) pictureFolders(ctx context.Context) ([]string, error) {
+	all, err := w.titlePictures(ctx, nil)
+	var folders []string
+	for _, picture := range all {
+		folders = append(folders, picture.CopyFolder())
+	}
 	return folders, err
 }
 

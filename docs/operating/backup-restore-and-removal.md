@@ -7,7 +7,7 @@ For the operator: how to back up the state jellyscale needs, restore it, and rem
 | State | Where it lives | Backed up by |
 |---|---|---|
 | Titles, readings, watch progress and played marks, profiles, accounts and devices, sealed provider grants, jobs and playback records | Postgres | The database dump |
-| Made films and assets: segments, extracted tracks and subtitles, fonts, chapter pictures | The made location (`made.location`) | Copying the whole made location |
+| Made films and assets: segments, extracted tracks and subtitles, fonts, chapter pictures, picture copies and sizes | The made location (`made.location`) | Copying the whole made location |
 | Addresses, the identity provider's issuer and client id, database and location settings — no secrets, by construction | The configuration file | Copying the file |
 | The seal key (`JELLYSCALE_IDENTITY_SEAL_KEY`), the provider client secret, the database password, location credentials, and the optional TMDB key (`JELLYSCALE_TMDB_API_KEY`, if used) | The environment and your secret store | **Never in a backup.** Kept separately (below) |
 | The original films, and pictures kept beside them | The films locations | Not jellyscale's backup: the server never writes there |
