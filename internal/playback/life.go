@@ -103,8 +103,13 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 		} else {
 			service.emitFallBehind(out.notice)
 			why := fellBehindMachines
-			if out.notice != nil && out.notice.cause == "store" {
-				why = fellBehindStore
+			if out.notice != nil {
+				switch out.notice.cause {
+				case "store":
+					why = fellBehindStore
+				case "film":
+					why = fellBehindFilm
+				}
 			}
 			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why)
 		}

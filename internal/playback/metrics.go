@@ -118,6 +118,7 @@ var causeCodes = map[string]struct{}{
 	"index_changed":                  {},
 	"fell_behind_machine":            {},
 	"fell_behind_store":              {},
+	"fell_behind_film":               {},
 	"database_away":                  {},
 	"cap_too_low":                    {},
 	"cap_sound_not_played":           {},

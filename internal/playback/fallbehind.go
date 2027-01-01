@@ -391,6 +391,10 @@ func (service *Service) emitFallBehind(notice *fallBehindNotice) {
 		slog.Warn("a conversion fell behind real time because the made location could not keep up and its playback ended", attrs...)
 		return
 	}
+	if notice.cause == "film" {
+		slog.Warn("a conversion fell behind real time because the film could not be read fast enough and its playback ended", attrs...)
+		return
+	}
 	slog.Warn("a conversion fell behind real time and its playback ended", attrs...)
 }
 

@@ -82,7 +82,7 @@ func TestPlaybackEventsAreCountedByPublishedReasonAndCause(t *testing.T) {
 func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 	causes := []cause{
 		noRoleConverts, workersBusy, capacityJoining, rehearsalUnconfirmed, tooSlow, storeSlow, lastFailed, noWorker,
-		noWorkerTook, jobOutputVersionMismatch, jobFailed, storeKeptFailing, indexChanged, fellBehindMachines, fellBehindStore,
+		noWorkerTook, jobOutputVersionMismatch, jobFailed, storeKeptFailing, indexChanged, fellBehindMachines, fellBehindStore, fellBehindFilm,
 		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, capRenditionNotMet, capOriginalUnmeasured, capOriginalCounting,
 		renditionUnavailable, renditionLockedUnsustainable, lockWaitExpired,
 		requestWaitRanOut, timedOutStarting,

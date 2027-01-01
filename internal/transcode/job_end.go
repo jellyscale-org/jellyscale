@@ -139,6 +139,7 @@ type readWatch struct {
 	// stands still while its input is waiting is not the film's doing.
 	inFlight    int
 	waitingFrom time.Time
+	waited      time.Duration // All the time a read has been in flight, but for the one still open.
 	slowest     time.Duration
 	// answered is called when a read is answered, while counting is on.
 	answered func()
@@ -182,9 +183,20 @@ func (s *readWatch) ReadFinished(at time.Time, took time.Duration) {
 	if took > s.slowest {
 		s.slowest = took
 	}
-	if s.inFlight == 0 {
+	if s.inFlight == 0 && !s.waitingFrom.IsZero() {
+		s.waited += at.Sub(s.waitingFrom)
 		s.waitingFrom = time.Time{}
 	}
+}
+
+// waitedBy is how long, in all, a read has been in flight by now.
+func (s *readWatch) waitedBy(now time.Time) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlight > 0 {
+		return s.waited + now.Sub(s.waitingFrom)
+	}
+	return s.waited
 }
 
 // inputWaiting says whether a read was in flight when it was asked, and for how

@@ -361,6 +361,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 		return fromStore(source.StoreURI, err)
 	}
 	read := &readWatch{}
+	job.progress.watch(read)
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
 	}()
