@@ -218,6 +218,28 @@ func TestTheFillGoesBeforeSpeculativeWholeFilmReads(t *testing.T) {
 	}
 }
 
+// A copy made ahead of time holds a limited location's turn, so the fill waits for it, and goes on holding back
+// the reads that would follow the copy.
+func TestTheFillTakesTurnsWithACopy(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, copyID, _, _ := readBefore(t, pool, offsetFilm(t))
+	reader.Locations[0].ReadLimit = 100_000_000
+	run(t, pool, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, helper, prepare, output_version)
+		VALUES ('h', jsonb_build_object('Source', replace($1::text, '-', '')), 'prepare', 0, 0, 'running', 'other', now() + interval '1 hour', true, true, 1)`, copyID)
+	var fill startTimesFill
+	t.Cleanup(fill.release)
+	if films := fillDue(t, reader, &fill); films != 0 {
+		t.Fatal("the fill read beside a copy: together they exceed the limit")
+	}
+	if !filling(t, pool) {
+		t.Fatal("the next copy is not told that the fill is waiting")
+	}
+	run(t, pool, `DELETE FROM transcode_jobs`)
+	if films := fillDue(t, reader, &fill); films != 1 {
+		t.Fatalf("the fill took %d films once the copy ended, want 1", films)
+	}
+}
+
 func TestTheFillWaitsWhilePeopleWatch(t *testing.T) {
 	pool := tracedPool(t, nil)
 	reader, _, _, _ := readBefore(t, pool, offsetFilm(t))

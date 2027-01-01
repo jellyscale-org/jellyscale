@@ -219,7 +219,7 @@ func (reader *Reader) probeStartTimes(ctx context.Context, conn *pgx.Conn, locat
 			return err
 		}
 		if location.readsInTurn() {
-			if free, err := TakeReadTurn(ctx, tx, location.Name); err != nil || !free {
+			if free, err := TakeReadTurn(ctx, tx, location.Name, location.ReadLimit > 0); err != nil || !free {
 				inUse = err == nil
 				return err
 			}

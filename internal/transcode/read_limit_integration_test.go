@@ -153,6 +153,36 @@ func TestBackfillPassesWaitForStartTimes(t *testing.T) {
 	}
 }
 
+// A copy holds a limited location's turn for hours, so films waiting for start times would wait behind a library of
+// copies. Where copies take no turn they go on.
+func TestNoCopyTakesTheTurnWhileStartTimesAreFilled(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	location := r.location(t)
+	preparer := r.preparer(location)
+	fill, held, err := db.TryLock(ctx, r.pool, collection.StartTimesLock)
+	if err != nil || !held {
+		t.Fatalf("lock = %v, %v", held, err)
+	}
+	t.Cleanup(fill.Release)
+	queued := func(while string, want int) {
+		t.Helper()
+		r.pass(t, preparer)
+		if jobs := r.prepareJobs(t); len(jobs) != want {
+			t.Fatalf("copies queued %s: %v, want %d", while, jobs, want)
+		}
+	}
+	queued("from storage where copies take no turn", 1)
+	r.exec(t, `DELETE FROM transcode_jobs WHERE prepare; DELETE FROM prepared_renditions`)
+
+	preparer.ReadLimits = map[string]int64{location: 20_000_000}
+	queued("from limited storage while films wait for start times", 0)
+	fill.Release()
+	queued("once the fill is done", 1)
+}
+
 // readSizes notes how much of the film each read of the disk asked for.
 type readSizes struct {
 	store.Store
