@@ -1095,10 +1095,12 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 			}
 			return
 		}
+		// Before the bound on the records: asking a store that hangs takes longer.
+		unread1, unread2 := w.subtitleUnread(ctx, job, err1), w.subtitleUnread(ctx, *job.peer, err2)
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		w.finishSubtitleJob(finish, job, wm1, err1, yielded, ctx.Err() != nil, log)
-		w.finishSubtitleJob(finish, *job.peer, wm2, err2, yielded, ctx.Err() != nil, w.Log.With("subtitle", job.peer.Key))
+		w.finishSubtitleJob(finish, job, wm1, err1, unread1, yielded, ctx.Err() != nil, log)
+		w.finishSubtitleJob(finish, *job.peer, wm2, err2, unread2, yielded, ctx.Err() != nil, w.Log.With("subtitle", job.peer.Key))
 		Notify(finish, w.Pool, subtitleHint)
 		return
 	}
@@ -1112,13 +1114,21 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		}
 		return
 	}
+	unread := w.subtitleUnread(ctx, job, err)
 	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	w.finishSubtitleJob(finish, job, watermark, err, yielded, ctx.Err() != nil, log)
+	w.finishSubtitleJob(finish, job, watermark, err, unread, yielded, ctx.Err() != nil, log)
 	Notify(finish, w.Pool, subtitleHint)
 }
 
-func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, watermark *subtitleWatermark, err error, yielded, shuttingDown bool, log *slog.Logger) {
+// subtitleUnread is filmUnread for a subtitle job, whose key names the version of the film it is for.
+func (w *Worker) subtitleUnread(ctx context.Context, job subtitleJob, err error) bool {
+	return err != nil && w.filmUnread(ctx, job.Item, job.Source, "", err)
+}
+
+// finishSubtitleJob records how a job ended. A job that could not read its film (unread) counts no attempt and is
+// never failed for good.
+func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, watermark *subtitleWatermark, err error, unread, yielded, shuttingDown bool, log *slog.Logger) {
 	state, reason := "done", ""
 	// Only what is the file's doing is for good; see FillFonts for the fonts,
 	// whose such failures are recorded as a result, not as a failure.
@@ -1126,7 +1136,7 @@ func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, wate
 	// again on every play, a whole-film read each time: it is left until the daily
 	// sweep of finished jobs, or the file's change, as a bad file is. The limit is
 	// not configurable, and the viewer meanwhile has the cue drawn by reading the film.
-	permanent := errors.Is(err, subtitles.ErrBadFile) || (job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow))
+	permanent := !unread && (errors.Is(err, subtitles.ErrBadFile) || (job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow)))
 	switch {
 	case err == nil:
 	case yielded || shuttingDown:
@@ -1159,8 +1169,8 @@ func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, wate
 				WHEN $6 THEN now() - make_interval(secs => $7)
 				ELSE now() END,
 			worker = CASE WHEN $2 = 'queued' THEN NULL ELSE worker END,
-			attempts = CASE WHEN $2 = 'queued' THEN GREATEST(attempts - 1, 0) ELSE attempts END
-		WHERE key = $1 AND worker = $4 AND state = 'running'`, job.Key, state, reason, w.ID, state == "failed" && permanent, imagesPending, (failureMemory + time.Second).Seconds())
+			attempts = CASE WHEN $2 = 'queued' OR $8 THEN GREATEST(attempts - 1, 0) ELSE attempts END
+		WHERE key = $1 AND worker = $4 AND state = 'running'`, job.Key, state, reason, w.ID, state == "failed" && permanent, imagesPending, (failureMemory + time.Second).Seconds(), unread)
 	if updErr != nil {
 		log.Error("recording the end of a subtitle job failed", "error", updErr)
 	} else if tag.RowsAffected() > 0 {

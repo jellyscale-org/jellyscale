@@ -365,6 +365,7 @@ func (w *Worker) encodeAudio(ctx context.Context, job claimed, log *slog.Logger)
 	job.progress.watch(read)
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
+		ended = withRead(ended, read.failure())
 	}()
 	input, closeInput, err := store.InputWatched(setupCtx, films, source.Key, source.Size, source.ETag, read.fail, read)
 	if err != nil {

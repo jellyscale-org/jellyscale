@@ -21,6 +21,17 @@ func Uncheck(ctx context.Context, pool *pgxpool.Pool, mediaSourceID, pinnedToken
 	return err
 }
 
+// HoldCopy keeps library jobs off a checked copy whose store did not give it: a minute, and longer each time it fails
+// again within a day of being tried, up to a day. What is known about the file stays.
+func HoldCopy(ctx context.Context, pool *pgxpool.Pool, mediaSourceID string) error {
+	_, err := pool.Exec(ctx, `UPDATE media_sources m SET attempts = next.attempts,
+		retry_at = clock_timestamp() + LEAST(make_interval(mins => 1) * power(2, LEAST(next.attempts - 1, 11)), interval '1 day')
+		FROM (SELECT CASE WHEN retry_at > clock_timestamp() - interval '1 day' THEN attempts + 1 ELSE 1 END AS attempts
+			FROM media_sources WHERE id = $1::uuid) AS next
+		WHERE m.id = $1::uuid AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())`, mediaSourceID)
+	return err
+}
+
 // UncheckBeside is Uncheck for a file beside a copy, named by either file of a
 // pair. A read pinned to a version the file was not checked at is late.
 func UncheckBeside(ctx context.Context, pool *pgxpool.Pool, mediaSourceID, key, pinnedToken string) error {

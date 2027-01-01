@@ -14,24 +14,29 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/watch"
 )
 
-func testBackfillLocations() []Location {
-	return []Location{
+func testBackfillLocations(t *testing.T) []Location {
+	locations := []Location{
 		{Name: "local", Kind: "disk", Path: "/local", ProbeFS: func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} }},
 		{Name: "nas", Kind: "disk", Path: "/nas", ProbeFS: func(string) watch.Capability { return watch.Capability{Watchable: false, FSType: "nfs"} }},
 		{Name: "s3auto", Kind: "s3"},
 		{Name: "s3on", Kind: "s3", PrepareSubtitles: SubtitlePrepOn},
 		{Name: "off", Kind: "disk", Path: "/off", PrepareSubtitles: SubtitlePrepOff, ProbeFS: func(string) watch.Capability { return watch.Capability{Watchable: true, FSType: "ext4"} }},
 	}
+	for i := range locations {
+		locations[i].Files = store.NewPosix(t.TempDir()) // Each answers.
+	}
+	return locations
 }
 
 func TestBackfillExistingLibraryBoundedBatchesAndRestartResume(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 
 	textAndBitmap := media.Reading{
 		Tracks: []media.Track{
@@ -123,7 +128,7 @@ func TestBackfillExistingLibraryBoundedBatchesAndRestartResume(t *testing.T) {
 
 	// Tick 3 with a brand-new Reader and fresh cursor (simulating worker restart):
 	// zero duplicates queued, and both text + images jobs exist for bothID.
-	restarted := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	restarted := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 	var freshCursor backfillCursor
 	n3, err := restarted.backfillSubtitlesOnce(ctx, &freshCursor)
 	if err != nil {
@@ -165,7 +170,7 @@ func TestBackfillExistingLibraryBoundedBatchesAndRestartResume(t *testing.T) {
 func TestBackfillRespectsMaxQueuedCap(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 	textOnly := media.Reading{
 		Tracks: []media.Track{{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}},
 	}
@@ -191,7 +196,7 @@ func TestBackfillRespectsMaxQueuedCap(t *testing.T) {
 func TestBackfillStorageDefaultsAndPreferences(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 
 	accID := uuid.NewString()
 	run(t, pool, `INSERT INTO accounts (id, issuer, subject) VALUES ($1::uuid, 'https://id.example.org', 'bf-pref')`, accID)
@@ -285,7 +290,7 @@ func TestBackfillStorageDefaultsAndPreferences(t *testing.T) {
 func TestBackfillYieldsToHigherPriorityWorkAndActivePlaybackOnNAS(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 	textOnly := media.Reading{
 		Tracks: []media.Track{{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}},
 	}
@@ -379,7 +384,7 @@ func TestBackfillYieldsToHigherPriorityWorkAndActivePlaybackOnNAS(t *testing.T) 
 func TestBackfillSkipsPermanentFailuresAndPromotesToProactive(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 	textOnly := media.Reading{
 		Tracks: []media.Track{{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}},
 	}
@@ -480,7 +485,7 @@ func TestBackfillSkipsPermanentFailuresAndPromotesToProactive(t *testing.T) {
 func TestBackfillRollbackDoesNotAdvanceCursor(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 	textOnly := media.Reading{
 		Tracks: []media.Track{{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"}},
 	}
@@ -524,7 +529,7 @@ func TestBackfillRollbackDoesNotAdvanceCursor(t *testing.T) {
 func TestBackfillSkipsBlockedAndMarksUnreadableBesideSidecars(t *testing.T) {
 	pool := tracedPool(t, nil)
 	ctx := context.Background()
-	reader := &Reader{Pool: pool, Locations: testBackfillLocations()}
+	reader := &Reader{Pool: pool, Locations: testBackfillLocations(t)}
 	noSubs := media.Reading{
 		Tracks: []media.Track{{Index: 1, Kind: "audio", Codec: "aac", Language: "eng"}},
 	}

@@ -15,6 +15,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 )
@@ -67,7 +68,7 @@ func TestPreparePrefersSeparateVideoAndKeepsLegacyCombined(t *testing.T) {
 	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, kept_at)
 		VALUES ($1, $2, 0, $3, 1, now())`, legacyPartial.Hash(), legacyPartial.Source, segs)
 
-	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, Budget: 1 << 40}
+	w := &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, Prepare: []string{location}, Budget: 1 << 40}
 	runQueue := func() []playback.Spec {
 		t.Helper()
 		var queued []playback.Spec
@@ -174,7 +175,7 @@ func TestPreparedSeparateBudgetEvictionAndRegenerationMetrics(t *testing.T) {
 	beforeRegen := counterValue("regenerated")
 
 	// Budget holds zero -> sweep evicts both prepared specs and sets store_bytes to 0.
-	w := &Worker{Pool: r.pool, Log: r.log, Segments: mem, Prepare: []string{location}, Budget: 1, PreparedKeep: preparedKeep}
+	w := &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, Segments: mem, Prepare: []string{location}, Budget: 1, PreparedKeep: preparedKeep}
 	if err := w.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +275,7 @@ func TestPrepareSucceedsWithMultipleSpecGenerationsAndCombinedRows(t *testing.T)
 	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 		VALUES ($1, $2, 0, $3, $3, now(), now() - interval '5 days')`, secondCombined.Hash(), secondCombined.Source, segs)
 
-	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, Budget: 1 << 40}
+	w := &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, Prepare: []string{location}, Budget: 1 << 40}
 	if err := w.prepare(ctx); err != nil {
 		t.Fatalf("prepare failed: %v", err)
 	}
