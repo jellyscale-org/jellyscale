@@ -162,3 +162,43 @@ func TestPlayabilityKeepsTheServersSizeLimit(t *testing.T) {
 		})
 	}
 }
+
+// A version that can't be read is no way to play the film within the limit; one
+// still to be read, or read again, may be.
+func TestOnlyAVersionThatMayBeReadCouldFit(t *testing.T) {
+	original := originalRenditionID
+	for name, each := range map[string]struct {
+		state, reason string // of the 1080p version beside a 4K one
+		again         bool   // the server reads it again on its own
+		refusal       Refusal
+		action        string // with the 4K version picked by hand
+	}{
+		"waiting to be read":     {state: "waiting", refusal: NotReady, action: "choose-another"},
+		"failed, and read again": {state: "failed", reason: "read-failed", again: true, refusal: DeviceCannotPlay, action: "choose-another"},
+		"failed for good":        {state: "failed", reason: "not-a-video", refusal: ServerPictureLimitNotMet, action: "ask-operator"},
+		"unsupported":            {state: "unsupported", refusal: ServerPictureLimitNotMet, action: "ask-operator"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool := ownPlaybackPool(t)
+			title, _, ids := seedSizes(t, pool, uhd, fhd)
+			if _, err := pool.Exec(context.Background(), `UPDATE readings SET state = $2, reason = NULLIF($3, ''),
+				retry_at = CASE WHEN $4 THEN now() + interval '1 hour' END WHERE id = $1::uuid`,
+				ids[1], each.state, each.reason, each.again); err != nil {
+				t.Fatal(err)
+			}
+			service := limitedService(t, explainService(pool), fhd)
+			viewer := seedViewer(t, pool)
+			request := Request{TitleID: title, Versions: versionsOf(t, pool, title, 2), Device: fileOnly()}
+			if _, err := service.Start(context.Background(), viewer, request); !errors.Is(err, each.refusal) {
+				t.Errorf("Play: %v, want %s", err, each.refusal)
+			}
+			request.VersionID, request.RenditionID = ids[0], &original
+			_, err := service.Start(context.Background(), viewer, request)
+			var limit LimitRefusal
+			if !errors.As(err, &limit) || limit.Refusal != ServerPictureLimitNotMet || limit.Action != each.action {
+				t.Errorf("the 4K version by hand: %v with action %q, want %s with %q",
+					err, limit.Action, ServerPictureLimitNotMet, each.action)
+			}
+		})
+	}
+}

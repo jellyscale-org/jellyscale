@@ -171,7 +171,7 @@ func (service *Service) serverRefusal(ctx context.Context, who Who, request Requ
 			continue
 		}
 		shut = shut || here[version.ID].Refusal == ServerPictureLimitNotMet
-		fits = fits || here[version.ID].Playable || version.State != "read"
+		fits = fits || mayFit(version, here)
 	}
 	if !behind && (!shut || fits) {
 		return nil
@@ -183,11 +183,17 @@ func (service *Service) serverRefusal(ctx context.Context, who Who, request Requ
 // version while one fits or may yet, else only the operator can help.
 func actionWithin(versions []collection.Version, here map[string]Playable) string {
 	for _, version := range versions {
-		if here[version.ID].Playable || version.State != "read" {
+		if mayFit(version, here) {
 			return "choose-another"
 		}
 	}
 	return "ask-operator"
+}
+
+// mayFit says the version is sent within the server's limit now, or may be once
+// it is read.
+func mayFit(version collection.Version, here map[string]Playable) bool {
+	return here[version.ID].Playable || version.State == "waiting" || version.ReadAgain
 }
 
 // restated is the error of a refused Play that a size limit stands behind: the
