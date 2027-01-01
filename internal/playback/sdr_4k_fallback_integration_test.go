@@ -84,8 +84,8 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			t.Fatalf("renditionId = %q, want re-encoded-1280x720", got.RenditionID)
 		}
 		if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND (plan->'streams'->'p'->'spec'->>'Width')::int = 1280
-			AND (plan->'streams'->'p'->'spec'->>'Height')::int = 720
+			AND (plan->'streams'->'v'->'spec'->>'Width')::int = 1280
+			AND (plan->'streams'->'v'->'spec'->>'Height')::int = 720
 			AND plan->'explain'->'versions'->0->'rejected' @> '[{"way":"live h264 sdr 1920x1080","why":"machines-too-slow"}]'::jsonb`, got.ID); n != 1 {
 			t.Fatal("expected stored plan to record 1280x720 delivery and explain 1920x1080 machines-too-slow")
 		}
@@ -219,7 +219,7 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			t.Fatal("CPU 720p fallback from GPU soft-tonemap did not clear evicted 1080p tombstone")
 		}
 		if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND COALESCE(plan->'streams'->'p'->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
+			AND COALESCE(plan->'streams'->'v'->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
 			t.Fatal("expected fallback playback to commit on CPU libx264 (empty Encoder)")
 		}
 		deploy.end(deploy.credential, fb.ID)

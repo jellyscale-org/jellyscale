@@ -156,9 +156,16 @@ func (deploy *rig) reportPaused(credential, playbackID string, positionMs int64,
 
 func (deploy *rig) waitForSegments(playing converted, names []string, upTo int) {
 	deploy.t.Helper()
-	for i := 0; i <= upTo && i < len(names); i++ {
-		if got := deploy.segment(playing, names[i]); got.status != http.StatusOK {
-			deploy.t.Fatalf("segment %s: %d %s", names[i], got.status, got.body)
+	// A player asks for the sound beside the picture, and no film is made ahead until it does.
+	sound := deploy.defaultSound(playing)
+	for i := 0; i <= upTo; i++ {
+		for _, listed := range [][]string{names, sound} {
+			if i >= len(listed) {
+				continue
+			}
+			if got := deploy.segment(playing, listed[i]); got.status != http.StatusOK {
+				deploy.t.Fatalf("segment %s: %d %s", listed[i], got.status, got.body)
+			}
 		}
 	}
 }

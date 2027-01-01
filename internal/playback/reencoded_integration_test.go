@@ -119,8 +119,8 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 	// picture needs.
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'revision')::int = 2
-		AND (plan->>'reencoded')::boolean AND plan->'streams'->'p'->>'indexDigest' IS NULL
-		AND COALESCE((plan->'streams'->'p'->>'estimated')::boolean, false) = false`, playing.ID) != 1 {
+		AND (plan->>'reencoded')::boolean AND plan->'streams'->'v'->>'indexDigest' IS NULL
+		AND COALESCE((plan->'streams'->'v'->>'estimated')::boolean, false) = false`, playing.ID) != 1 {
 		t.Error("the plan is not a re-encoded one, cut on a grid without an index digest")
 	}
 	// The picture made is H.264 at the signalled level, with square pixels.
@@ -394,12 +394,12 @@ func TestAFilmWhoseIndexIsFoundWrongKeepsItsMeasuredEnd(t *testing.T) {
 	}
 
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->>'estimated')::boolean, false)`, playing.ID) != 0 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'v'->>'estimated')::boolean, false)`, playing.ID) != 0 {
 		t.Error("the plan says the length was estimated, though the picture's end was measured")
 	}
 	// The plan is cut over the measured 4 s, not the stated 12 s.
 	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-		AND (plan->'streams'->'p'->>'lengthMs')::bigint BETWEEN 3900 AND 4100`, playing.ID) != 1 {
+		AND (plan->'streams'->'v'->>'lengthMs')::bigint BETWEEN 3900 AND 4100`, playing.ID) != 1 {
 		t.Error("the plan's length is not the picture's measured end")
 	}
 	if names := deploy.segmentNames(playing); len(names) != 2 {
@@ -424,7 +424,7 @@ func TestAnEstimatedLengthEndingEightSecondsEarlyIsANormalEnd(t *testing.T) {
 		tracks = jsonb_set(tracks, '{picture,lengthMs}', '12000') WHERE id = $1::uuid`, version)
 
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'p'->>'estimated')::boolean`, playing.ID) != 1 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'v'->>'estimated')::boolean`, playing.ID) != 1 {
 		t.Error("the plan does not say the length was estimated")
 	}
 	// The job runs from the film's start, and its input ends before the last

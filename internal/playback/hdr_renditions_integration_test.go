@@ -296,7 +296,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
 		t.Error("explicit HDR pick refreshed prepared SDR rendition kept_at")
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'v'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
 		t.Error("explicit HDR pick stored a Prepared spec")
 	}
 	deploy.end(deploy.credential, got.ID)
@@ -309,7 +309,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	if got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
 		t.Errorf("explicit HDR pick with unready prepared SDR got picture=%v", got.How.Picture)
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'v'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
 		t.Error("explicit HDR pick triggered on-demand prepared SDR spec")
 	}
 	deploy.end(deploy.credential, got.ID)
@@ -1507,7 +1507,7 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 6 {
 		t.Errorf("prepared 4K HDR plan revision = %d, want 6", rev)
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, auto.ID) != 1 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'v'->'spec'->>'Prepared')::boolean, false)`, auto.ID) != 1 {
 		t.Error("offline automatic 4K HDR Play did not use Prepared spec")
 	}
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 minute'`) != 1 {

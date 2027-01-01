@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -108,10 +109,14 @@ func (deploy *rig) mediaPlaylist(playing converted) (folder string, lines []stri
 	return path.Dir(variant), strings.Split(string(media.body), "\n")
 }
 
-// segmentNames are the names a stream's playlist lists, its init segment first.
+// segmentNames are the names the picture's playlist lists, its init segment first.
 func (deploy *rig) segmentNames(playing converted) []string {
 	deploy.t.Helper()
-	folder, lines := deploy.mediaPlaylist(playing)
+	return namesListed(deploy.mediaPlaylist(playing))
+}
+
+// namesListed are the names a media playlist in folder lists, its init segment first.
+func namesListed(folder string, lines []string) []string {
 	var names []string
 	for _, line := range lines {
 		if uri, ok := strings.CutPrefix(line, `#EXT-X-MAP:URI="`); ok {
@@ -123,6 +128,26 @@ func (deploy *rig) segmentNames(playing converted) []string {
 		}
 	}
 	return names
+}
+
+// defaultSound is the names of the sound stream a player plays beside the picture, or none where
+// the picture's stream holds the sound.
+func (deploy *rig) defaultSound(playing converted) []string {
+	deploy.t.Helper()
+	master := fetch(deploy.t, deploy.base, playing.Link, nil)
+	for _, line := range strings.Split(string(master.body), "\n") {
+		_, uri, named := strings.Cut(line, `URI="`)
+		if !named || !strings.HasPrefix(line, "#EXT-X-MEDIA:TYPE=AUDIO,") || !strings.Contains(line, ",DEFAULT=YES") {
+			continue
+		}
+		uri, _, _ = strings.Cut(uri, `"`)
+		media := fetch(deploy.t, deploy.base, playing.in(uri), nil)
+		if media.status != http.StatusOK {
+			deploy.t.Fatalf("the sound's playlist %s: %d %s", uri, media.status, media.body)
+		}
+		return namesListed(path.Dir(uri), strings.Split(string(media.body), "\n"))
+	}
+	return nil
 }
 
 // segmentSeconds are the lengths the stream's playlist gives its segments, in the order it lists them.
@@ -157,11 +182,12 @@ func (deploy *rig) segment(playing converted, name string) answer {
 	}
 }
 
-// segmentAfterMoves asks for a segment as a player does: a failed job moves the playback to another stream before it
-// ends, so each stream is asked in turn.
+// segmentAfterMoves asks for a segment of the picture as a player does: a failed job moves the playback to another
+// stream before it ends, so each stream is asked in turn.
 func (deploy *rig) segmentAfterMoves(playing converted, name string) answer {
 	deploy.t.Helper()
-	got := deploy.segment(playing, "p/"+name)
+	folder, _ := deploy.mediaPlaylist(playing)
+	got := deploy.segment(playing, folder+"/"+name)
 	for move := 1; got.status == http.StatusConflict && move < 10; move++ {
 		got = deploy.segment(playing, fmt.Sprintf("p%d/%s", move, name))
 	}
@@ -173,11 +199,36 @@ func retryAfter(got answer) int {
 	return seconds
 }
 
-// whole is the stream as a player gets it: its init segment and every segment.
+// whole is the film as a player gets it: the init segment and every segment of its stream and,
+// where the sound comes as its own stream, that one's put beside the picture.
 func (deploy *rig) whole(playing converted) []byte {
 	deploy.t.Helper()
+	picture := deploy.joined(playing, deploy.segmentNames(playing))
+	names := deploy.defaultSound(playing)
+	if names == nil {
+		return picture
+	}
+	dir := deploy.t.TempDir()
+	video, sound, both := filepath.Join(dir, "v.mp4"), filepath.Join(dir, "a.mp4"), filepath.Join(dir, "both.mp4")
+	writeText(deploy.t, video, string(picture))
+	writeText(deploy.t, sound, string(deploy.joined(playing, names)))
+	// The two streams share one clock, which is kept.
+	if out, err := testenv.Command(deploy.t, "ffmpeg", "-v", "error", "-copyts", "-i", video, "-i", sound,
+		"-map", "0:v", "-map", "1:a", "-c", "copy", "-fflags", "+bitexact", both).CombinedOutput(); err != nil {
+		deploy.t.Fatalf("putting the picture and the sound together: %v: %s", err, out)
+	}
+	content, err := os.ReadFile(both)
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	return content
+}
+
+// joined is the segments of names, asked and put one after the other.
+func (deploy *rig) joined(playing converted, names []string) []byte {
+	deploy.t.Helper()
 	var joined []byte
-	for _, name := range deploy.segmentNames(playing) {
+	for _, name := range names {
 		got := deploy.segment(playing, name)
 		if got.status != http.StatusOK || got.header.Get("Content-Type") != "video/mp4" {
 			deploy.t.Fatalf("%s: %d %s", name, got.status, got.body)

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,7 +96,7 @@ func seedReadySDRPreparedForVersion(t *testing.T, pool *pgxpool.Pool, deploy *ri
 	if found == nil {
 		t.Fatalf("no present copy found for version %s", versionID)
 	}
-	initial := plan.Streams["p"]
+	initial := plan.Streams["v"]
 	prepSpec, ok := transcode.PreparedSpec(versionID, *found, initial.LengthMs*10_000, !initial.Estimated)
 	if !ok {
 		t.Fatalf("PreparedSpec returned !ok for version %s", versionID)
@@ -105,7 +106,7 @@ func seedReadySDRPreparedForVersion(t *testing.T, pool *pgxpool.Pool, deploy *ri
 }
 
 func streamURL(playing converted, stream, segment string) string {
-	return strings.TrimSuffix(playing.Link, "/main.m3u8") + "/" + stream + "/" + strings.TrimPrefix(segment, "p/")
+	return strings.TrimSuffix(playing.Link, "/main.m3u8") + "/" + stream + "/" + path.Base(segment)
 }
 
 // An explicit audio pick is held by one version only, so a playback that picked
@@ -157,7 +158,7 @@ func TestAPickedSoundKeepsAMoveOnItsVersion(t *testing.T) {
 				}
 				return
 			}
-			got := deploy.segment(playing, "p/init.mp4")
+			got := deploy.segment(playing, "v/init.mp4")
 			wantRefused(t, "the first version's segment", got, http.StatusConflict, "stream-moved", "reload-playlist")
 			if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
 				t.Fatalf("a segment of the other version: %d %s", got.status, got.body)
@@ -216,7 +217,7 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 	}
 
 	plan := readStoredPlan(t, pool, playing.ID)
-	initialHash := plan.Streams["p"].Hash
+	initialHash := plan.Streams["v"].Hash
 	prepSpec := seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
 
 	// Saturate the worker so unmade segments hit ErrBusy (not ErrNoWorker).
@@ -267,9 +268,9 @@ func TestRepeatedStarvationEscalatesCleanlyWithoutSplicingOrOscillation(t *testi
 
 	// Retired stream p returns 409 stream-moved / reload-playlist for index.m3u8, init.mp4, and unstored segment.
 	jobsBefore := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, initialHash)
-	wantRefused(t, "retired p playlist", fetch(t, deploy.base, streamURL(playing, "p", "index.m3u8"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
-	wantRefused(t, "retired p init", fetch(t, deploy.base, streamURL(playing, "p", "init.mp4"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
-	wantRefused(t, "retired p unstored segment", fetch(t, deploy.base, streamURL(playing, "p", last), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	wantRefused(t, "retired v playlist", fetch(t, deploy.base, streamURL(playing, "v", "index.m3u8"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	wantRefused(t, "retired v init", fetch(t, deploy.base, streamURL(playing, "v", "init.mp4"), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	wantRefused(t, "retired v unstored segment", fetch(t, deploy.base, streamURL(playing, "v", last), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 	if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, initialHash); got != jobsBefore {
 		t.Fatalf("retired stream queued %d new jobs, want 0", got-jobsBefore)
 	}
@@ -376,10 +377,10 @@ func TestSecondStreamMoveP1ToP2Returns409OnBothRetiredStreams(t *testing.T) {
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
-	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
-	wantRefused(t, "move 1 p -> p1", fetch(t, deploy.base, streamURL(playing, "p", names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["v"].Hash)
+	wantRefused(t, "move 1 v -> p1", fetch(t, deploy.base, streamURL(playing, "v", names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
 	// Move 2: p1 (H.264 SDR prepared) -> p2 (H.264 SDR live) after evicting prepared and restoring a real worker.
 	deploy.sql(`DELETE FROM transcode_nodes WHERE id = 'other-ver-worker'`)
@@ -390,7 +391,7 @@ func TestSecondStreamMoveP1ToP2Returns409OnBothRetiredStreams(t *testing.T) {
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, prepSpec.Hash())
 	wantRefused(t, "move 2 p1 -> p2", fetch(t, deploy.base, streamURL(playing, "p1", names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
-	for _, retired := range []string{"p", "p1"} {
+	for _, retired := range []string{"v", "p1"} {
 		for _, target := range []string{"index.m3u8", "init.mp4", names[1]} {
 			wantRefused(t, "retired "+retired+"/"+target, fetch(t, deploy.base, streamURL(playing, retired, target), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 		}
@@ -436,14 +437,14 @@ func TestLostLastCompatibleWorkerEscalatesToReadyPreparedWithoutSplicing(t *test
 	}
 
 	plan := readStoredPlan(t, pool, playing.ID)
-	initialHash := plan.Streams["p"].Hash
+	initialHash := plan.Streams["v"].Hash
 	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
 
 	deploy.worker.Terminate()
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, initialHash)
 
@@ -502,9 +503,9 @@ func TestExplicitRenditionLockNeverDowngradesOnLostWorker(t *testing.T) {
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
-	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["v"].Hash)
 
 	wantRefused(t, "locked rendition fails cleanly", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "report says conversion-stopped", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
@@ -605,9 +606,9 @@ func TestExplicitVersionLockAndTracksPreservedThroughEscalation(t *testing.T) {
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
-	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["v"].Hash)
 
 	wantRefused(t, "version lock refuses cross-version escalation", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
 	var finalVersion string
@@ -683,14 +684,14 @@ func TestMovedPlaybackIsJudgedOnActiveStreamAndResetsFallBehindAnchors(t *testin
 		WHERE id = $1::uuid`, playing.ID)
 
 	plan := readStoredPlan(t, pool, playing.ID)
-	initialHash := plan.Streams["p"].Hash
+	initialHash := plan.Streams["v"].Hash
 	seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
 
 	deploy.worker.Terminate()
 	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 		VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, initialHash)
 
@@ -757,7 +758,7 @@ func TestInFlightSegmentRequestOnRetiredStreamReturns409(t *testing.T) {
 	}
 
 	plan := readStoredPlan(t, pool, playing.ID)
-	initialHash := plan.Streams["p"].Hash
+	initialHash := plan.Streams["v"].Hash
 	prepSpec := seedReadySDRPreparedForVersion(t, pool, deploy, titleID, versionID, plan)
 
 	// Terminate the in-process worker so nothing encodes the next segment,
@@ -796,9 +797,9 @@ func TestInFlightSegmentRequestOnRetiredStreamReturns409(t *testing.T) {
 		Hash:          prepSpec.Hash(),
 		OutputVersion: spec.OutputVersion,
 		ReadingID:     versionID,
-		LengthMs:      plan.Streams["p"].LengthMs,
+		LengthMs:      plan.Streams["v"].LengthMs,
 		Reencoded:     true,
-		StreamStartMs: plan.Streams["p"].StreamStartMs,
+		StreamStartMs: plan.Streams["v"].StreamStartMs,
 	}
 	rawMoved, err := json.Marshal(movedPlan)
 	if err != nil {
@@ -912,14 +913,14 @@ func TestCachedSubtitlesSurviveStreamMoveOnWorkerLoss(t *testing.T) {
 				// Simulate a playback started before device.subtitles became explicit.
 				deploy.sql(`UPDATE playbacks SET plan = plan #- '{escalation,device,subtitles}' WHERE id = $1::uuid`, playing.ID)
 			}
-			initialHash := plan.Streams["p"].Hash
+			initialHash := plan.Streams["v"].Hash
 			seedReadySDRPreparedForVersion(t, pool, deploy, titleID, version.ID, plan)
 
 			deploy.worker.Terminate()
 			deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 			deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 				VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 				playing.ID, spec.OutputVersion+50)
 			deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, initialHash)
 
@@ -1251,9 +1252,9 @@ func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
 		deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 		deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 			VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 			playing.ID, spec.OutputVersion+50)
-		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["v"].Hash)
 
 		wantRefused(t, "sidecar subtitle survives worker loss move", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
@@ -1327,9 +1328,9 @@ func TestPlaybackDeliverySelectedSubtitleAcrossStreamMoves(t *testing.T) {
 		deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 		deploy.sql(`INSERT INTO transcode_nodes (id, roles, store, output_version, cores, seen_at)
 			VALUES ('other-ver-worker', 'worker', (SELECT store FROM transcode_nodes LIMIT 1), $1, 8, now())`, spec.OutputVersion+99)
-		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 			playing.ID, spec.OutputVersion+50)
-		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["v"].Hash)
 
 		wantRefused(t, "picture subtitle survives worker loss move", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 

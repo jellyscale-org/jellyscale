@@ -966,8 +966,8 @@ func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing
 		capVideo("h264", []string{"high"}, 52, 512, 288, "sdr"),
 	)
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
-	pSegs := readStreamPlaylistSegments(t, deploy, playing, "p")
-	fetchSegmentUntilOK(t, deploy, playing, "p", pSegs[0])
+	pSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+	fetchSegmentUntilOK(t, deploy, playing, "v", pSegs[0])
 
 	var startVersionID string
 	if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&startVersionID); err != nil {
@@ -986,12 +986,12 @@ func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing
 	deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
 	// Force ErrOtherVersion on the playing version's stream while keeping startVersionID
 	// in media_sources so activeStreamLanguages sees its single untagged audio track.
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
-		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["p"].Hash)
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["v"].Hash)
 
-	resp := fetch(t, deploy.base, streamURL(playing, "p", pSegs[len(pSegs)-1]), nil)
+	resp := fetch(t, deploy.base, streamURL(playing, "v", pSegs[len(pSegs)-1]), nil)
 	if resp.status != http.StatusConflict {
 		t.Logf("diagnostic: incident_count=%d jobs=%s viewers=%s",
 			deploy.count(`SELECT incident_count FROM playbacks WHERE id = $1::uuid`, playing.ID),

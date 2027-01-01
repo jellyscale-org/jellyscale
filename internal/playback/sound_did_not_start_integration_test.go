@@ -416,7 +416,7 @@ func (deploy *rig) wantRenditionToldOnlyOfItsOwnTrack() {
 		}
 		got := deploy.replayed(map[string]any{"titleId": titleID, "device": with(device, "cannotPlay", cannotPlay)})
 		defer deploy.end(deploy.credential, got.ID)
-		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'p'->'spec'->>'Prepared')::boolean`, got.ID) != 1 {
+		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'v'->'spec'->>'Prepared')::boolean`, got.ID) != 1 {
 			t.Errorf("%s: the Play was not sent the prepared rendition", what)
 		}
 		if sound := got.How.Sound; got.inStream() != def || sound.Sent != "converted" || sound.Codec != "aac" || sound.Channels != 2 {

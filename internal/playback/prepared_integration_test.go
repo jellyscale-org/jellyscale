@@ -508,10 +508,10 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", first.SelectedAudioTrackID, frenchID)
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
-		ON j.spec_hash = p.plan->'streams'->'p'->>'hash'
+		ON j.spec_hash = p.plan->'streams'->'v'->>'hash'
 		WHERE p.id = $1::uuid
-			AND (p.plan->'streams'->'p'->'spec'->>'Prepared')::boolean
-			AND (p.plan->'streams'->'p'->'spec'->>'AudioIndex')::int = $2
+			AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
+			AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = $2
 			AND (j.spec->>'Prepared')::boolean
 			AND (j.spec->>'AudioIndex')::int = $2
 			AND NOT j.prepare AND NOT j.helper`, first.ID, frenchIndex); n != 1 {
@@ -554,9 +554,9 @@ func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *te
 	if second.SelectedAudioTrackID != frenchID {
 		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", second.SelectedAudioTrackID, frenchID)
 	}
-	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = p.plan->'streams'->'p'->>'hash'
-		WHERE p.id = $1::uuid AND (p.plan->'streams'->'p'->'spec'->>'Prepared')::boolean
-			AND (p.plan->'streams'->'p'->'spec'->>'AudioIndex')::int = $2
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = p.plan->'streams'->'v'->>'hash'
+		WHERE p.id = $1::uuid AND (p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean
+			AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = $2
 			AND r.ready_at IS NOT NULL`, second.ID, frenchIndex); n != 1 {
 		t.Fatal("the next Play did not select the promoted rendition of the picked track")
 	}
@@ -612,10 +612,10 @@ func TestExplicitAlternateAudioPickOnSlowWorkerStreamsLiveWithPickedTrack(t *tes
 		t.Fatalf("Play did not try the picked track's prepared spec and fall back from the slow worker:\n%s", captured.String())
 	}
 	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
-		ON j.spec_hash = p.plan->'streams'->'p'->>'hash'
+		ON j.spec_hash = p.plan->'streams'->'v'->>'hash'
 		WHERE p.id = $1::uuid
-			AND NOT COALESCE((p.plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)
-			AND (p.plan->'streams'->'p'->'spec'->>'AudioIndex')::int = $2
+			AND NOT COALESCE((p.plan->'streams'->'v'->'spec'->>'Prepared')::boolean, false)
+			AND (p.plan->'streams'->'v'->'spec'->>'AudioIndex')::int = $2
 			AND NOT COALESCE((j.spec->>'Prepared')::boolean, false)
 			AND (j.spec->>'AudioIndex')::int = $2
 			AND NOT j.prepare AND NOT j.helper`, got.ID, frenchIndex); n != 1 {

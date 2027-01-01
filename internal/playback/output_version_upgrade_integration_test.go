@@ -72,7 +72,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		}
 
 		plan := readStoredPlan(t, pool, playing.ID)
-		newHash := plan.Streams["p"].Hash
+		newHash := plan.Streams["v"].Hash
 		if newHash == "" || newHash == oldHash {
 			t.Fatalf("unexpected initial stream hash %q", newHash)
 		}
@@ -88,7 +88,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		// stream at the old output version with a stale queued job row.
 		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, newHash)
 		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
-		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
 			playing.ID, oldVersion, oldHash)
 		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, memory, scratch, generation, kind)
 			SELECT $2, spec, $3, 1, 1, 'queued', $4, cost, memory, scratch, 0, kind
@@ -123,9 +123,9 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		if updated.ActiveStream != "p1" {
 			t.Fatalf("activeStream = %q, want p1", updated.ActiveStream)
 		}
-		if updated.Streams["p"].OutputVersion != oldVersion || updated.Streams["p"].Hash != oldHash {
+		if updated.Streams["v"].OutputVersion != oldVersion || updated.Streams["v"].Hash != oldHash {
 			t.Fatalf("old stream p mutated: version=%d hash=%q, want %d %q",
-				updated.Streams["p"].OutputVersion, updated.Streams["p"].Hash, oldVersion, oldHash)
+				updated.Streams["v"].OutputVersion, updated.Streams["v"].Hash, oldVersion, oldHash)
 		}
 		if updated.Streams["p1"].OutputVersion != spec.OutputVersion || updated.Streams["p1"].Hash == oldHash {
 			t.Fatalf("new stream p1 invalid: version=%d hash=%q, want version %d and distinct hash",
@@ -182,7 +182,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		}
 
 		plan := readStoredPlan(t, pool, playing.ID)
-		newHash := plan.Streams["p"].Hash
+		newHash := plan.Streams["v"].Hash
 		srcDir := filepath.Join(deploy.madePath(), "segments", newHash)
 		dstDir := filepath.Join(deploy.madePath(), "segments", oldHash)
 		copyFileBytes(t, filepath.Join(srcDir, "init.mp4"), filepath.Join(dstDir, "init.mp4"))
@@ -190,7 +190,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 
 		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, newHash)
 		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
-		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
 			playing.ID, oldVersion, oldHash)
 		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, memory, scratch, generation, kind)
 			SELECT $2, spec, $3, 1, 1, 'queued', $4, cost, memory, scratch, 0, kind
@@ -259,7 +259,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
 		names := deploy.segmentNames(playing)
 		plan := readStoredPlan(t, pool, playing.ID)
-		newHash := plan.Streams["p"].Hash
+		newHash := plan.Streams["v"].Hash
 
 		// Mark p as an old-version prepared rendition whose segments are missing.
 		// preparedLiveFallback must leave it untouched so ErrOtherVersion escalates
@@ -268,19 +268,19 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
 		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(
 			jsonb_set(
-				jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)),
-				'{streams,p,hash}', to_jsonb($3::text)
+				jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)),
+				'{streams,v,hash}', to_jsonb($3::text)
 			),
-			'{streams,p,spec,Prepared}', 'true'::jsonb
+			'{streams,v,spec,Prepared}', 'true'::jsonb
 		) WHERE id = $1::uuid`, playing.ID, oldVersion, oldHash)
 
 		wantRefused(t, "missing old-version prepared segment escalates cleanly", fetch(t, deploy.base, playing.in(names[1]), nil),
 			http.StatusConflict, "stream-moved", "reload-playlist")
 
 		updated := readStoredPlan(t, pool, playing.ID)
-		if updated.Streams["p"].OutputVersion != oldVersion || updated.Streams["p"].Hash != oldHash || updated.Streams["p"].PreparedFallback {
+		if updated.Streams["v"].OutputVersion != oldVersion || updated.Streams["v"].Hash != oldHash || updated.Streams["v"].PreparedFallback {
 			t.Fatalf("old prepared stream p mutated: version=%d hash=%q preparedFallback=%v",
-				updated.Streams["p"].OutputVersion, updated.Streams["p"].Hash, updated.Streams["p"].PreparedFallback)
+				updated.Streams["v"].OutputVersion, updated.Streams["v"].Hash, updated.Streams["v"].PreparedFallback)
 		}
 		if mismatched := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND output_version = $2`, newHash, oldVersion); mismatched != 0 {
 			t.Fatalf("found %d mismatched (newHash, oldVersion) jobs, want 0", mismatched)
@@ -311,7 +311,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			t.Fatalf("initial segment: %d %s", got.status, got.body)
 		}
 		movePlan := readStoredPlan(t, pool, moving.ID)
-		newHash := movePlan.Streams["p"].Hash
+		newHash := movePlan.Streams["v"].Hash
 		srcDir := filepath.Join(deploy.madePath(), "segments", newHash)
 		dstDir := filepath.Join(deploy.madePath(), "segments", oldHash)
 		copyFileBytes(t, filepath.Join(srcDir, "init.mp4"), filepath.Join(dstDir, "init.mp4"))
@@ -324,7 +324,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`,
 			newHash, oldHash, moving.ID, oldVersion)
 		deploy.sql(`UPDATE playbacks SET
-			plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)),
+			plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)),
 			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',
 			spent_ms = 4000, spent_at = clock_timestamp() - interval '15 seconds',
 			reported_position_ms = 3000, reported_at = clock_timestamp() - interval '10 seconds'
@@ -350,7 +350,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		)
 		plain := deploy.playedConverted(map[string]any{"titleId": titleID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": plainDevice})
 		deploy.sql(`UPDATE playbacks SET
-			plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)),
+			plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)),
 			made_ms = 4000, made_at = clock_timestamp() - interval '40 seconds',
 			spent_ms = 4000, spent_at = clock_timestamp() - interval '15 seconds',
 			reported_position_ms = 3000, reported_at = clock_timestamp() - interval '10 seconds'
@@ -401,7 +401,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 		}
 
 		plan := readStoredPlan(t, pool, playing.ID)
-		newHash := plan.Streams["p"].Hash
+		newHash := plan.Streams["v"].Hash
 		srcDir := filepath.Join(deploy.madePath(), "segments", newHash)
 		dstDir := filepath.Join(deploy.madePath(), "segments", oldHash)
 		copyFileBytes(t, filepath.Join(srcDir, "init.mp4"), filepath.Join(dstDir, "init.mp4"))
@@ -409,7 +409,7 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 
 		deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, newHash)
 		deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 0) ON CONFLICT (spec_hash) DO NOTHING`, oldHash)
-		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)), '{streams,p,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
+		deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)), '{streams,v,hash}', to_jsonb($3::text)) WHERE id = $1::uuid`,
 			playing.ID, oldVersion, oldHash)
 		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, memory, scratch, generation, kind)
 			SELECT $2, spec, $3, 1, 1, 'queued', $4, cost, memory, scratch, 0, kind
@@ -441,15 +441,15 @@ func TestOutputVersionUpgradePreservesSegmentsAndHandlesRunningPlayback(t *testi
 			http.StatusGone, "access-changed", "play-again")
 
 		updated := readStoredPlan(t, pool, playing.ID)
-		if updated.ActiveStream != "p" && updated.ActiveStream != "" {
+		if updated.ActiveStream != "v" && updated.ActiveStream != "" {
 			t.Fatalf("activeStream mutated to %q, want p", updated.ActiveStream)
 		}
 		if _, moved := updated.Streams["p1"]; moved {
 			t.Fatalf("unexpected recovery stream p1 created after access-changed: %+v", updated.Streams)
 		}
-		if updated.Streams["p"].OutputVersion != oldVersion || updated.Streams["p"].Hash != oldHash {
+		if updated.Streams["v"].OutputVersion != oldVersion || updated.Streams["v"].Hash != oldHash {
 			t.Fatalf("old stream p mutated after access-changed: version=%d hash=%q",
-				updated.Streams["p"].OutputVersion, updated.Streams["p"].Hash)
+				updated.Streams["v"].OutputVersion, updated.Streams["v"].Hash)
 		}
 		if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND state IN ('queued', 'running') AND output_version = $2`,
 			playing.ID, spec.OutputVersion); jobs != 0 {

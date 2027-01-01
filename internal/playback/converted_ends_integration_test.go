@@ -63,7 +63,7 @@ func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 	request := deploy.pickedCopy(deploy.filmID("Loud Tide"))
 	playing := deploy.playedConverted(request)
 	names := deploy.segmentNames(playing)
-	for _, name := range []string{"q/index.m3u8", "q/0.mp4", "p/99.mp4", "p/-1.mp4", "p/one.mp4", "p/0.ts"} {
+	for _, name := range []string{"q/index.m3u8", "q/0.mp4", "v/99.mp4", "v/-1.mp4", "v/one.mp4", "v/0.ts"} {
 		wantRefused(t, name, fetch(t, deploy.base, playing.in(name), nil), http.StatusNotFound, "not-offered", "ask-operator")
 	}
 	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
@@ -75,7 +75,7 @@ func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 	wantRefused(t, "an ended playback's segment", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
 
 	older := deploy.playedConverted(request)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', '1') WHERE id = $1::uuid`, older.ID)
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', '1') WHERE id = $1::uuid`, older.ID)
 	wantRefused(t, "a segment of an output no machine makes", deploy.segment(older, names[2]), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "its report", deploy.report(deploy.credential, older.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
 	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE owner = $1 AND output_version = $2 AND state IN ('running', 'done')`, older.ID, spec.OutputVersion); jobs != 0 {

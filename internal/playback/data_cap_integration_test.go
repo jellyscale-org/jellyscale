@@ -96,8 +96,8 @@ func TestACappedPlayIsReEncodedUnderTheCap(t *testing.T) {
 			deploy.wantUnderCap(t, got.converted, c.maxBitrate)
 		})
 	}
-	if hashes := deploy.count(`SELECT count(DISTINCT plan->'streams'->'p'->>'hash') FROM playbacks
-		WHERE plan->'streams'->'p'->'spec'->>'Height' = '238'`); hashes != 1 {
+	if hashes := deploy.count(`SELECT count(DISTINCT plan->'streams'->'v'->>'hash') FROM playbacks
+		WHERE plan->'streams'->'v'->'spec'->>'Height' = '238'`); hashes != 1 {
 		t.Errorf("the two caps that snap to the 240 box made %d specs, want 1", hashes)
 	}
 }

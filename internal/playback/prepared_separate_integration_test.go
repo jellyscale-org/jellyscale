@@ -673,9 +673,9 @@ func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
 			if plan.SeparateAudio {
 				t.Fatalf("%s expected combined silent plan, got SeparateAudio=true", tc.name)
 			}
-			if plan.Streams["p"].Hash != videoRend.Hash() || !plan.Streams["p"].Spec.Prepared {
+			if plan.Streams["v"].Hash != videoRend.Hash() || !plan.Streams["v"].Spec.Prepared {
 				t.Fatalf("%s stream hash = %q prepared=%v, want %q prepared=true",
-					tc.name, plan.Streams["p"].Hash, plan.Streams["p"].Spec.Prepared, videoRend.Hash())
+					tc.name, plan.Streams["v"].Hash, plan.Streams["v"].Spec.Prepared, videoRend.Hash())
 			}
 			if started.Sound.Sent != "as-it-is" {
 				t.Fatalf("%s how.sound = %+v, want as-it-is", tc.name, started.Sound)
