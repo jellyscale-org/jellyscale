@@ -369,12 +369,14 @@ func listFacetGenres(ctx context.Context, pool *pgxpool.Pool, access people.Acce
 			showCond = ` AND ` + showVisibleSQL("s.id", "$1")
 			epCond = ` AND ` + episodeAllowedSQL("e.id", "r.id", "COALESCE(r.season, 0)", "s.id", "$1")
 		}
+		// An allowed episode already makes its show visible. Asking again on the
+		// episodes would check the whole show once for each of them.
 		targetCTE = `SELECT s.id FROM items s WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + showCond + `
 			UNION
 			SELECT e.id FROM items s
 			JOIN items r ON r.parent_id = s.id AND r.kind = 'season' AND r.season > 0 AND r.hidden_since IS NULL AND r.merged_into IS NULL
 			JOIN items e ON e.parent_id = r.id AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
-			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + showCond + epCond
+			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + epCond
 	}
 	statement := `WITH target AS (` + targetCTE + `),
 		raw_genres AS (
@@ -420,18 +422,16 @@ func listFacetLanguages(ctx context.Context, pool *pgxpool.Pool, access people.A
 			copyAccessFilter = ` AND ` + filmAllowedCopySQL("c", "t.id", "$1")
 		}
 	} else {
-		showCond := ""
 		epCond := ""
 		if access.Limited {
 			args = append(args, access.ProfileID)
-			showCond = ` AND ` + showVisibleSQL("s.id", "$1")
 			epCond = ` AND ` + episodeAllowedSQL("e.id", "r.id", "COALESCE(r.season, 0)", "s.id", "$1")
 			copyAccessFilter = ` AND ` + episodeAllowedCopySQL("c", "t.id", "t.season_id", "t.season_num", "t.show_id", "$1")
 		}
 		targetCTE = `SELECT e.id, r.id AS season_id, COALESCE(r.season, 0) AS season_num, s.id AS show_id FROM items s
 			JOIN items r ON r.parent_id = s.id AND r.kind = 'season' AND r.season > 0 AND r.hidden_since IS NULL AND r.merged_into IS NULL
 			JOIN items e ON e.parent_id = r.id AND e.kind = 'episode' AND e.hidden_since IS NULL AND e.merged_into IS NULL
-			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + showCond + epCond
+			WHERE s.kind = 'show' AND s.hidden_since IS NULL AND s.merged_into IS NULL` + epCond
 	}
 	statement := `WITH target AS (` + targetCTE + `),
 		copies AS (
