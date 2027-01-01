@@ -87,5 +87,5 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 - **A file replaced while its pictures are made fails the job** as the store's `changed`: a job reads one version. What it had made is never served, and the next scan's job makes the new version's pictures and removes the old.
 - **Failures are told apart:** a decode error skips that chapter for good; a store that can't be read, or a tool killed by a signal, fails the job without recording a skip.
 - **A frame is read at the stored chapter's `startMs` on the file's clock**, scaled to at most 400 pixels wide, and tone mapped for an HDR film with the same filters playback uses. The job reads the checked reading's chapters and real picture, not the removed source-row copies.
-- **Nothing is served while pictures are being made**, or for a revision of the file that has changed.
+- **A picture is served as soon as the row names it,** also while the others are being made, and never for a revision of the file that has changed. Its key holds a digest of its bytes, which is the version in its address.
 - **Cost per film:** one ffmpeg run per chapter (a few ranged reads and one decoded frame) and a picture of 9 to 43 kB. Measured on synthetic sources only.

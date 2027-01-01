@@ -39,6 +39,9 @@ type Version struct {
 	Tracks   []Track
 	// Chapters are nil for a version not read, and empty for one without any.
 	Chapters []Chapter
+	// ChapterPictures are the pictures made of Chapters, in the same order: one
+	// not made is zero. It may be shorter than Chapters.
+	ChapterPictures []PictureFile
 }
 
 // Picture is a version's picture.

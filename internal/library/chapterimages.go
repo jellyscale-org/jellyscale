@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,9 +67,16 @@ func ChapterDir(sourceID, etag string) string {
 	return "chapters/" + sourceID + "/" + hex.EncodeToString(sum[:])
 }
 
-// ChapterKey names the picture of chapter n (from 0) in dir.
-func ChapterKey(dir string, n int) string {
-	return fmt.Sprintf("%s/%d.jpg", dir, n)
+// ChapterKey names the picture of chapter n (from 0) in dir. The digest of its
+// bytes is in the name, so a changed picture has a changed public address.
+func ChapterKey(dir string, n int, picture []byte) string {
+	return fmt.Sprintf("%s/%d.%x.jpg", dir, n, sha256.Sum256(picture))
+}
+
+// ChapterDigest is the digest in a chapter picture's key, "" for a key without one.
+func ChapterDigest(key string) string {
+	_, digest, _ := strings.Cut(strings.TrimSuffix(path.Base(key), ".jpg"), ".")
+	return digest
 }
 
 // EnqueueChapterImages queues the job of each source that has work. It is run
@@ -105,13 +115,13 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, wanted bool) 
 // to the row as it goes, so a later attempt resumes after them and a skip is
 // final, and marks the row done at the end.
 //
-// The row says 'making' from the first statement, so nothing is served from a
-// file whose pictures are being made, and counts the start as an attempt. The
+// The row says 'making' from the first statement and counts the start as an
+// attempt. A picture in its keys is served whatever the row says. The
 // count is never given back, not for a worker that is stopping nor for a store
 // that is down: that is what keeps starts at most 3 for a file version. If a
 // replacement file moved the row on meanwhile, the final statement writes
-// nothing, and the next job's sweep deletes these pictures: what is under the
-// prefix is what is stored, the keys in the row are only for serving.
+// nothing, and the next job's sweep deletes these pictures, as it does any the
+// row does not name.
 //
 // A frame that can't be read for the file's doing is skipped for good, which
 // is a "" key. A failure of a store, a lost lease or a killed ffmpeg fails the
@@ -150,6 +160,13 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		return nil
 	}
 	gaveUp := wanted && !done && rowEtag == etag && attempts >= chapterAttempts
+	if !wanted || gaveUp {
+		// The row stops naming the pictures before they go, so none is offered
+		// that is gone.
+		if _, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = '{}' WHERE source_id = $1", sourceID); err != nil {
+			return err
+		}
+	}
 	if wanted && !done && !gaveUp {
 		// Counted at the start, so a job that is killed or hangs is counted too.
 		if _, err := pool.Exec(ctx, `INSERT INTO chapter_images (source_id, etag, state, attempts)
@@ -173,7 +190,9 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 	dir := ChapterDir(sourceID, etag)
 	made := map[string]bool{}
 	for _, object := range found {
-		if wanted && !gaveUp && strings.HasPrefix(object.Key, dir+"/") {
+		// One an attempt stored and never recorded goes too: its name is not
+		// known before its frame is read again.
+		if wanted && !gaveUp && strings.HasPrefix(object.Key, dir+"/") && slices.Contains(progress, object.Key) {
 			made[object.Key] = true
 		} else if err := assets.Delete(ctx, object.Key); err != nil {
 			return err
@@ -184,7 +203,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		return err
 	}
 	if gaveUp {
-		_, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = '{}', state = 'done' WHERE source_id = $1 AND etag = $2", sourceID, etag)
+		_, err := pool.Exec(ctx, "UPDATE chapter_images SET state = 'done', keys = '{}' WHERE source_id = $1 AND etag = $2", sourceID, etag)
 		if err == nil {
 			log.Warn("chapter images given up: making started the most times allowed for this file version, whatever stopped it (a bad file, or a store that was down); to try again turn chapter pictures off and on across two queueings", "source", sourceID, "attempts", attempts)
 		}
@@ -222,13 +241,8 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 	keys := make([]string, len(chapters))
 	var created int
 	for i, chapter := range chapters {
-		picture := ChapterKey(dir, i)
-		if i < len(progress) && (progress[i] == "" || made[picture]) {
+		if i < len(progress) && (progress[i] == "" || made[progress[i]]) {
 			keys[i] = progress[i] // Handled by an earlier attempt: a skip stays a skip.
-			continue
-		}
-		if made[picture] {
-			keys[i] = picture
 			continue
 		}
 		frame, err := chapterFrame(ctx, input, chapter.StartMs*10_000, toneMap)
@@ -251,8 +265,8 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		// A frame with no error is a picture; neither is a chapter that starts
 		// at or past the end of the picture, which gets none.
 		if skip == "" && len(frame) > 0 {
-			keys[i] = picture
-			if err := assets.Put(ctx, picture, bytes.NewReader(frame)); err != nil {
+			keys[i] = ChapterKey(dir, i, frame)
+			if err := assets.Put(ctx, keys[i], bytes.NewReader(frame)); err != nil {
 				return err
 			}
 			created++
@@ -271,7 +285,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		}
 	}
 
-	if _, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = $3, state = 'done' WHERE source_id = $1 AND etag = $2", sourceID, etag, keys); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = $3, state = 'done' WHERE source_id = $1 AND etag = $2 AND state = 'making'", sourceID, etag, keys); err != nil {
 		return err
 	}
 	log.Info("chapter images ended", "made", created, "duration", time.Since(began))

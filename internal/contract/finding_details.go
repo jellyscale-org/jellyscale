@@ -169,8 +169,10 @@ type trackAnswer struct {
 }
 
 type chapterAnswer struct {
-	StartMs int64   `json:"startMs"`
-	Name    *string `json:"name"`
+	StartMs      int64   `json:"startMs"`
+	Name         *string `json:"name"`
+	PictureState string  `json:"pictureState"` // ready or none; Picture is set for ready.
+	Picture      *string `json:"picture"`
 }
 
 func (server *Server) getTitle(writer http.ResponseWriter, request *http.Request, params map[string]string) {
@@ -206,12 +208,12 @@ func detailsAnswer(details finding.Details) any {
 	case details.Episode != nil:
 		found := details.Episode
 		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
-			SeasonID: found.SeasonID, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.Versions),
+			SeasonID: found.SeasonID, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.ID, found.Versions),
 			factsAnswer: enrichmentOf(found.ID, found.Enrichment, true)}
 	}
 	found := details.Film
 	return filmDetails{Kind: "film", film: filmOf(found.Entry),
-		Ready: found.Ready, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.Versions),
+		Ready: found.Ready, PositionMs: found.PositionMs, LengthMs: found.LengthMs, Versions: versionsOf(found.ID, found.Versions),
 		factsAnswer: enrichmentOf(found.ID, found.Enrichment, false)}
 }
 
@@ -233,10 +235,10 @@ func episodeOf(episode finding.Episode) episodeAnswer {
 		PictureFormats: pictureFormatsOf(episode.PictureFormats)}
 }
 
-func versionsOf(versions []collection.Version) []versionAnswer {
+func versionsOf(titleID string, versions []collection.Version) []versionAnswer {
 	answers := make([]versionAnswer, len(versions))
 	for index, version := range versions {
-		answers[index] = versionOf(version)
+		answers[index] = versionOf(titleID, version)
 	}
 	return answers
 }
@@ -245,7 +247,7 @@ func versionsOf(versions []collection.Version) []versionAnswer {
 // other is unreadable.
 var failureReasons = map[string]string{"over-limit": "limit", "not-a-video": "not-a-video", "no-picture": "no-picture"}
 
-func versionOf(version collection.Version) versionAnswer {
+func versionOf(titleID string, version collection.Version) versionAnswer {
 	answer := versionAnswer{ID: version.ID, State: version.State}
 	if version.State == "failed" {
 		answer.Reason = cmp.Or(failureReasons[version.Reason], "unreadable")
@@ -262,7 +264,15 @@ func versionOf(version collection.Version) versionAnswer {
 	}
 	answer.Chapters = make([]chapterAnswer, len(version.Chapters))
 	for index, chapter := range version.Chapters {
-		answer.Chapters[index] = chapterAnswer(chapter)
+		item := chapterAnswer{StartMs: chapter.StartMs, Name: chapter.Name, PictureState: "none"}
+		// Paired here, before the sort moves the chapter from its picture.
+		if index < len(version.ChapterPictures) {
+			if digest := version.ChapterPictures[index].Digest(); digest != "" {
+				link := picturePath(titleID, chapterKind+"/"+digest)
+				item.PictureState, item.Picture = "ready", &link
+			}
+		}
+		answer.Chapters[index] = item
 	}
 	// The file's list need not be in order.
 	slices.SortStableFunc(answer.Chapters, func(one, other chapterAnswer) int { return cmp.Compare(one.StartMs, other.StartMs) })

@@ -22,11 +22,13 @@ func init() {
 	registerIn("finding.json", "getPicture", (*Server).getPicture)
 }
 
-// posterKind, wideKind and stillKind are the kinds of picture getPicture sends.
+// posterKind, wideKind, stillKind and chapterKind are the kinds of picture
+// getPicture sends.
 const (
-	posterKind = "poster"
-	wideKind   = "wide"
-	stillKind  = "still"
+	posterKind  = "poster"
+	wideKind    = "wide"
+	stillKind   = "still"
+	chapterKind = "chapter"
 )
 
 // The bounds on the posters and wide pictures one stream replica sends, counted
@@ -80,7 +82,7 @@ func NewPosterLimits(sends int, wait time.Duration) *PosterLimits {
 	}
 }
 
-// getPicture sends a title's picture of the kind named (poster, wide or still).
+// getPicture sends a title's picture of the kind named.
 // It reads no sign-in.
 func (server *Server) getPicture(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var lookup pictureLookup
@@ -91,6 +93,11 @@ func (server *Server) getPicture(writer http.ResponseWriter, request *http.Reque
 		lookup = finding.Wide
 	case stillKind:
 		lookup = finding.Still
+	case chapterKind:
+		// A title has many, so the address says which.
+		lookup = func(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.PictureFile, error) {
+			return finding.ChapterPicture(ctx, pool, server.deps.Made, titleID, params["pictureVersion"])
+		}
 	default:
 		// Refused before a lookup slot is taken, so it costs the database nothing.
 		server.refuse(writer, "picture-not-found", "")

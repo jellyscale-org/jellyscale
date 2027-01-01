@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,6 +196,22 @@ func chapterKeys(t *testing.T, f fixture) []string {
 	return scalar[[]string](t, f.pool, "SELECT keys FROM chapter_images")
 }
 
+// namedKey is the key chapter n's picture in dir should have for the bytes the
+// one in keys holds: its name changes when they do.
+func namedKey(t *testing.T, assets store.Store, dir string, n int, keys []string) string {
+	t.Helper()
+	body, _, err := assets.Open(context.Background(), keys[n], 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	picture, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return library.ChapterKey(dir, n, picture)
+}
+
 // attempts and state are of the one chapter_images row.
 func attempts(t *testing.T, f fixture) int {
 	t.Helper()
@@ -277,7 +294,7 @@ func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 	etag := scalar[string](t, f.pool, "SELECT object_etag FROM media_sources WHERE id = $1", id)
 	dir := library.ChapterDir(id, etag)
 	keys := chapterKeys(t, f)
-	want := []string{library.ChapterKey(dir, 0), library.ChapterKey(dir, 1), library.ChapterKey(dir, 2), ""}
+	want := []string{namedKey(t, assets, dir, 0, keys), namedKey(t, assets, dir, 1, keys), namedKey(t, assets, dir, 2, keys), ""}
 	if fmt.Sprint(keys) != fmt.Sprint(want) {
 		t.Fatalf("keys %q, want %q (the last chapter starts at 100 s of a 62 s film)", keys, want)
 	}
@@ -313,7 +330,9 @@ func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 		t.Fatal("the file's ETag did not change")
 	}
 	newDir := library.ChapterDir(id, newEtag)
-	if found := objects(t, assets, id); fmt.Sprint(found) != fmt.Sprint([]string{library.ChapterKey(newDir, 0), library.ChapterKey(newDir, 1)}) {
+	keys = chapterKeys(t, f)
+	want = []string{namedKey(t, assets, newDir, 0, keys), namedKey(t, assets, newDir, 1, keys)}
+	if found := objects(t, assets, id); fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Errorf("objects after the change: %v, want the two of the new file only", found)
 	}
 	if got := scalar[string](t, f.pool, "SELECT etag FROM chapter_images"); got != newEtag || rowState(t, f) != "done" || attempts(t, f) != 1 {
@@ -1083,17 +1102,144 @@ func TestACutOffPictureWriteIsDeleted(t *testing.T) {
 	id := filmID(t, f)
 	mustSync(t, f, id)
 	dir := path.Dir(objects(t, assets, id)[0])
-	if err := assets.Put(context.Background(), dir+"/.put-123", strings.NewReader("half")); err != nil {
-		t.Fatal(err)
+	// A write cut off, and a picture stored by an attempt that ended before it
+	// recorded it.
+	for _, key := range []string{dir + "/.put-123", library.ChapterKey(dir, 0, []byte("unrecorded"))} {
+		if err := assets.Put(context.Background(), key, strings.NewReader("half")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET state = 'making'"); err != nil {
 		t.Fatal(err)
 	}
 	mustSync(t, f, id)
-	for _, key := range objects(t, assets, id) {
-		if strings.Contains(key, ".put-") {
-			t.Fatalf("%s kept after the next job", key)
-		}
+	if found, keys := objects(t, assets, id), chapterKeys(t, f); fmt.Sprint(found) != fmt.Sprint(keys) {
+		t.Fatalf("the store holds %v after the next job, want the recorded %v only", found, keys)
+	}
+}
+
+type undeletableStore struct{ store.Store }
+
+func (undeletableStore) Delete(context.Context, string) error {
+	return errors.New("access denied")
+}
+
+// A row stops naming its pictures before they are deleted, so none is offered
+// that is gone, however far the deleting gets.
+func TestPicturesAreUnnamedBeforeTheyAreDeleted(t *testing.T) {
+	f, assets := chapterFixture(t, true)
+	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
+	readFilms(t, f)
+	id := filmID(t, f)
+	stuck := func(string) (store.Store, error) { return undeletableStore{assets}, nil }
+	for name, doom := range map[string]func(){
+		"given up": func() {
+			if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET state = 'making', attempts = 3"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"turned off": func() { setOption(t, f, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setOption(t, f, true)
+			if _, err := f.pool.Exec(context.Background(), "DELETE FROM chapter_images"); err != nil {
+				t.Fatal(err)
+			}
+			mustSync(t, f, id)
+			if len(chapterKeys(t, f)) == 0 {
+				t.Fatal("no pictures were made")
+			}
+			doom()
+			if err := syncImagesWith(context.Background(), f, id, stuck); err == nil {
+				t.Fatal("the job succeeded with a store that deletes nothing")
+			}
+			if keys := chapterKeys(t, f); len(keys) != 0 {
+				t.Errorf("the row still names %v", keys)
+			}
+			mustSync(t, f, id)
+			if left := objects(t, assets, id); len(left) != 0 {
+				t.Errorf("the next job left %v", left)
+			}
+		})
+	}
+}
+
+// heldStore holds the write of the second chapter's picture until release is
+// closed: a worker that is slow in the middle of a film.
+type heldStore struct {
+	store.Store
+	held, release chan struct{}
+}
+
+func (s heldStore) Put(ctx context.Context, key string, content io.Reader) error {
+	if strings.HasPrefix(path.Base(key), "1.") {
+		close(s.held)
+		<-s.release
+	}
+	return s.Store.Put(ctx, key, content)
+}
+
+type beforeDeleteStore struct {
+	store.Store
+	before func()
+}
+
+func (s beforeDeleteStore) Delete(ctx context.Context, key string) error {
+	s.before()
+	return s.Store.Delete(ctx, key)
+}
+
+// A worker whose lease lapsed may still be making pictures when the job that
+// took over gives up. Whenever it writes, the row names none of them.
+func TestALateWriteDoesNotBringBackGivenUpPictures(t *testing.T) {
+	for _, when := range []string{"during the give-up", "after the give-up"} {
+		t.Run(when, func(t *testing.T) {
+			assetsURI := "file://" + t.TempDir()
+			f, assets := chapterFixtureAt(t, true, assetsURI)
+			steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
+			readFilms(t, f)
+			id := filmID(t, f)
+			// assetsAre opens the pictures' store as given, any other as it is.
+			assetsAre := func(given store.Store) func(string) (store.Store, error) {
+				return func(uri string) (store.Store, error) {
+					if uri == assetsURI {
+						return given, nil
+					}
+					return storetest.Open(uri)
+				}
+			}
+			slow := heldStore{assets, make(chan struct{}), make(chan struct{})}
+			ended := make(chan error, 1)
+			go func() {
+				ended <- syncImagesWith(context.Background(), f, id, assetsAre(slow))
+			}()
+			select {
+			case <-slow.held:
+			case err := <-ended:
+				t.Fatalf("the slow job ended before its second picture: %v", err)
+			}
+			finish := sync.OnceFunc(func() {
+				close(slow.release)
+				if err := <-ended; err != nil {
+					t.Error(err)
+				}
+			})
+			defer finish()
+			if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET attempts = 3"); err != nil {
+				t.Fatal(err)
+			}
+			var over store.Store = assets
+			if when == "during the give-up" {
+				over = beforeDeleteStore{assets, finish}
+			}
+			if err := syncImagesWith(context.Background(), f, id, assetsAre(over)); err != nil {
+				t.Fatal(err)
+			}
+			finish()
+			if keys := chapterKeys(t, f); len(keys) != 0 || rowState(t, f) != "done" {
+				t.Errorf("row %s naming %v, want done naming none", rowState(t, f), keys)
+			}
+		})
 	}
 }
 
