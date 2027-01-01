@@ -20,7 +20,7 @@ import (
 // A poster kept beside a title's files loads with no sign-in, from the stream
 // role alone, at a link that names only the title and a digest. The link changes
 // when the picture does, and every link that names no listed picture of that
-// version is refused alike.
+// version is refused alike. Its type is its bytes', whatever its file is named.
 func TestAPosterLoadsWithoutASignInAndItsLinkChangesWithThePicture(t *testing.T) {
 	deploy := started(t)
 	coast, lake, harbour, newer := picture(t, 10), picture(t, 70), picture(t, 130), picture(t, 190)
@@ -51,8 +51,8 @@ func TestAPosterLoadsWithoutASignInAndItsLinkChangesWithThePicture(t *testing.T)
 		t.Errorf("a film with no picture has the poster %v in its details, want null", got)
 	}
 
-	wantPoster(t, "a film's poster with no sign-in", getAt(t, stream, "", link), coast, "image/jpeg")
-	wantPoster(t, "a film's poster with a credential that signs nobody in", getAt(t, stream, "not-a-credential", link), coast, "image/jpeg")
+	wantPoster(t, "a film's poster with no sign-in", getAt(t, stream, "", link), coast, "image/png")
+	wantPoster(t, "a film's poster with a credential that signs nobody in", getAt(t, stream, "not-a-credential", link), coast, "image/png")
 	wantPoster(t, "a show's poster", getAt(t, stream, "", showLink), harbour, "image/png")
 	wantRefused(t, "a poster asked of the api role", getAt(t, deploy.base, "", link), http.StatusNotFound, "not-offered", "ask-operator")
 
@@ -67,7 +67,7 @@ func TestAPosterLoadsWithoutASignInAndItsLinkChangesWithThePicture(t *testing.T)
 	if newLink == "" || newLink == link {
 		t.Fatalf("after its picture changed, the film's poster link is %q; want a new one, not %q", newLink, link)
 	}
-	wantPoster(t, "the changed poster at its new link", getAt(t, stream, "", newLink), newer, "image/jpeg")
+	wantPoster(t, "the changed poster at its new link", getAt(t, stream, "", newLink), newer, "image/png")
 	pictureVersion := newLink[strings.LastIndex(newLink, "/")+1:]
 	misses := map[string]string{
 		"the changed poster's old link":  link,
@@ -105,7 +105,7 @@ func TestAPosterLinkIsAnsweredAtTheAddressTheAppReachedWhereverThePictureIsKept(
 	deploy.scan()
 	stream := deploy.startStream()
 	want := map[string][]byte{"Quiet Coast": coast, "Far Shore": shore}
-	kinds := map[string]string{"Quiet Coast": "image/jpeg", "Far Shore": "image/png"}
+	kinds := map[string]string{"Quiet Coast": "image/png", "Far Shore": "image/png"}
 
 	for name, reached := range fronts(t, deploy.base, stream) {
 		listed := getWith(t, reached.client, reached.base, deploy.credential, "/api/v1/films")
@@ -166,7 +166,7 @@ func TestAPostersLinkStaysWhenItsPictureIsRenamedUnchanged(t *testing.T) {
 		if link == "" || after != link {
 			t.Errorf("a poster renamed unchanged has the link %q, and had %q", after, link)
 		}
-		wantPoster(t, "a poster renamed unchanged", getAt(t, stream, "", after), content[id], "image/jpeg")
+		wantPoster(t, "a poster renamed unchanged", getAt(t, stream, "", after), content[id], "image/png")
 	}
 }
 
