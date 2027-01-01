@@ -1163,8 +1163,9 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 const subtitleAnswer = 2500 * time.Millisecond
 
 // subtitleUnread is filmUnread for a subtitle job, whose key names the version of the film it is for.
+// A picture's job reads no film: it names no source, which would be taken for the title's first.
 func (w *Worker) subtitleUnread(ctx context.Context, answerBy time.Time, job subtitleJob, err error) bool {
-	return err != nil && w.filmUnread(ctx, answerBy, job.Item, job.Source, "", err)
+	return err != nil && job.Kind != "pictures" && w.filmUnread(ctx, answerBy, job.Item, job.Source, "", err)
 }
 
 // finishSubtitleJob records how a job ended. A job that could not read its film (unread) counts no attempt and is

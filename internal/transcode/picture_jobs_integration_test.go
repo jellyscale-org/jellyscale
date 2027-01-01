@@ -10,12 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/db"
 	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/store"
 )
@@ -170,6 +172,67 @@ func TestAPictureKeptBeforeItWasSetWaitingTakesItsPlace(t *testing.T) {
 		return e.r.count(t, "SELECT count(*) FROM items WHERE id = $1::uuid AND picture_key = $2 AND next_pictures IS NULL",
 			old.item, shared.Key) == 1
 	})
+}
+
+// A picture that cannot be read is no news about the title's film, which keeps
+// its turn for copies and subtitles.
+func TestAPictureThatCannotBeReadHoldsNothingOffItsFilm(t *testing.T) {
+	r := newRig(t, nil)
+	const film = "Test Film (2001)/Test Film (2001).mkv"
+	s := newShelf(t, r, film)
+	s.noCopy(t, film)
+	files := store.NewPosix(s.root)
+	const poster = "Test Film (2001)/poster.jpg"
+	if err := files.Put(context.Background(), poster, bytes.NewReader(jpegOf(t, 400, 600))); err != nil {
+		t.Fatal(err)
+	}
+	found, err := files.Stat(context.Background(), poster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, "UPDATE items SET picture_location = $1, picture_key = $2, picture_version = $3 WHERE id = (SELECT item_id FROM media_sources)",
+		s.uri, poster, found.ETag)
+
+	stop := r.worker(t, func(w *Worker) {
+		opened := w.Media
+		w.Media = func(name string) (store.Store, error) {
+			films, err := opened(name)
+			if name == s.uri && err == nil {
+				films = unreadable{films, t, false, new(atomic.Bool)}
+			}
+			return films, err
+		}
+		w.SweepEvery = 100 * time.Millisecond
+	})
+	waitFor(t, "the picture's job to fail", 30*time.Second, func() bool {
+		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'pictures' AND state = 'failed'") == 1
+	})
+	stop()
+	if n := r.count(t, "SELECT count(*) FROM media_sources WHERE retry_at IS NOT NULL OR attempts > 0 OR checked_token IS NULL"); n != 0 {
+		t.Error("a picture that could not be read held jobs off the title's film, or had it checked again")
+	}
+}
+
+// A picture's job reads one small file, not a whole film: it does not wait, as
+// those reads do, while start times are filled in.
+func TestPicturesDoNotWaitForStartTimes(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+	limit(w, "films", 20_000_000)
+	// A worker still filling start times holds this.
+	fill, held, err := db.TryLock(ctx, r.pool, collection.StartTimesLock)
+	if err != nil || !held {
+		t.Fatalf("lock = %v, %v", held, err)
+	}
+	t.Cleanup(fill.Release)
+	if err := enqueueJob(ctx, r.pool, subtitleJob{Key: "pictures/a", Kind: "pictures", Item: "i", Priority: SubtitlePriorityPictures, Location: "films"}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := w.claimProactiveSubtitle(ctx, "")
+	if err != nil || !ok || job.Key != "pictures/a" {
+		t.Errorf("claimed %q (%v, %v) while start times are filled in, want the picture's job", job.Key, ok, err)
+	}
 }
 
 // pictureEnv is a rig with a films location of pictures and a made location of
