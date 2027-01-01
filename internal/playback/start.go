@@ -237,6 +237,8 @@ type EscalationContext struct {
 	SubtitleTrackID           *string `json:"subtitleTrackId,omitempty"`
 	PreferredAudioLanguage    string  `json:"preferredAudioLanguage,omitempty"`
 	PreferredSubtitleLanguage string  `json:"preferredSubtitleLanguage,omitempty"`
+	SubtitleMode              string  `json:"subtitleMode,omitempty"`
+	ShowSigns                 bool    `json:"showSigns,omitempty"`
 	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
 }
 
@@ -268,6 +270,8 @@ func escalationContextOf(request Request) *EscalationContext {
 		VersionID:                 request.VersionID,
 		PreferredAudioLanguage:    request.PreferredAudioLanguage,
 		PreferredSubtitleLanguage: request.PreferredSubtitleLanguage,
+		SubtitleMode:              request.SubtitleMode,
+		ShowSigns:                 request.ShowSigns,
 		MaxBitrate:                request.MaxBitrate,
 	}
 	if request.RenditionID != nil {
