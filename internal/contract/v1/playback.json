@@ -3878,7 +3878,7 @@
               "string",
               "null"
             ],
-            "description": "The subtitle this playback shows (Play's selectedSubtitleTrackId). When a stream move switches versions, an exact pick is replaced by the matching track id of the new version. A stream move applies subtitle wishes again to the sound that then plays. Null when Play showed none, or for a playback started or moved by an older server release that did not record it. It does not follow a subtitle the app turns on, changes or turns off itself without a new Play. The id can be passed to the next startPlayback as subtitleTrackId.",
+            "description": "The subtitle this playback shows (Play's selectedSubtitleTrackId). When a stream move switches versions, an exact pick is replaced by the matching track id of the new version. A stream move applies subtitle wishes again to the sound that then plays. When it changes, the playback's subtitles/selected.vtt link serves the new subtitle, so the app fetches it again; with null that link answers not-offered. Null when Play showed none, or for a playback started or moved by an older server release that did not record it. It does not follow a subtitle the app turns on, changes or turns off itself without a new Play. The id can be passed to the next startPlayback as subtitleTrackId.",
             "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2"
           },
           "subtitleWishes": { "$ref": "#/components/schemas/SubtitleWishes" },
