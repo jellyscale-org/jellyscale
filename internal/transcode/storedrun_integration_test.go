@@ -35,9 +35,18 @@ import (
 // storedRun puts pieces of the rig's spec in its store as an earlier play left them: first up to end, at a generation.
 func (r *rig) storedRun(t *testing.T, generation, first, end int) {
 	t.Helper()
+	r.sweptElsewhere(t)
 	for n := first; n < end; n++ {
 		putSized(t, r.segments, pieceKey(r.hash, generation, n), 1000)
 	}
+}
+
+// sweptElsewhere gives the turn to sweep the segments to another worker. Pieces a test stores itself may be named by no
+// row yet, and a worker it starts must not remove them before the test does what names them.
+func (r *rig) sweptElsewhere(t *testing.T) {
+	t.Helper()
+	r.exec(t, `INSERT INTO sweeps (name, at) VALUES ('segments', now() + interval '1 hour')
+		ON CONFLICT (name) DO UPDATE SET at = excluded.at`)
 }
 
 // queued are the spec's queued rows.

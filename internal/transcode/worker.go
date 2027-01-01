@@ -109,6 +109,9 @@ type Worker struct {
 	// (sweep.go). SweepEvery is the sweep period; zero is a minute.
 	Budget     int64
 	SweepEvery time.Duration
+	// shortOfRoom is the rendition last said to have no room, so that is not said every pass; only the sweep's
+	// goroutine uses it.
+	shortOfRoom string
 	// ID names this worker in transcode_nodes and on the jobs it claims. It
 	// defaults to one made from the process ID.
 	ID string

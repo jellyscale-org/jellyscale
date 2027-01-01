@@ -673,6 +673,7 @@ func TestAPrepareJobWritesThroughPreexistingSegmentsInOneRun(t *testing.T) {
 	r.readAs(t, r.spec.Source, uhdHDR)
 	made := r.preparedSpecFor(t, r.spec.Source)
 	// Seed pre-existing segments in generation 0 (as if a viewer played a range after eviction, or after DB restore).
+	r.sweptElsewhere(t)
 	for _, seg := range []int{2, 3, 4} {
 		if err := r.segments.Put(context.Background(), pieceKey(made.Hash(), 0, seg), bytes.NewReader([]byte("stale"))); err != nil {
 			t.Fatal(err)
@@ -1095,13 +1096,11 @@ func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChan
 	})
 }
 
-// When the first due rendition's ceiling exceeds remaining budget, shorter films behind it wait without phantom rows
-// or failed attempts, the worker logs due_waiting_behind for operator visibility, and once budget frees up every
-// film is prepared without loss.
-func TestBudgetBlockedPreparationLogsWaitingBehindWithoutLosingShorterFilms(t *testing.T) {
+// A rendition the budget has no room for beside what the store holds does not hold up the ones behind it: they are
+// prepared meanwhile, the shortage is said once, and it is prepared as soon as the store holds little enough.
+func TestARenditionWithNoRoomIsPassedOverSaidOnceAndPreparedWhenRoomFrees(t *testing.T) {
 	r := newRig(t, nil)
-	r.preparingNode(t)
-	r.readAs(t, r.spec.Source, uhdHDR) // 90 s (~142 MB ceiling)
+	r.readAs(t, r.spec.Source, uhdHDR) // 90 s (~142 MB ceiling of video)
 	shorter := uuid.NewString()
 	r.addFilm(t, shorter, filmVersion(t), media.Reading{}, nil)
 	r.readAs(t, shorter, hdHDR)
@@ -1109,40 +1108,88 @@ func TestBudgetBlockedPreparationLogsWaitingBehindWithoutLosingShorterFilms(t *t
 		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, shorter) // 20 s (~31 MB ceiling)
 
 	log, buf := newLogs()
-	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 50_000_000} // holds 20 s film, not 90 s film
-	r.pass(t, w)
-	if jobs := r.prepareJobs(t); len(jobs) != 0 {
-		t.Fatalf("queued prepare job over budget: %v", jobs)
-	}
-	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
-		t.Fatalf("%d prepared_renditions rows committed while blocked on budget", n)
-	}
-	logged := buf.String()
-	for _, want := range []string{"due_waiting_behind=3", "held_bytes=", "budget=50000000"} {
-		if !strings.Contains(logged, want) {
-			t.Errorf("budget block log missing %q:\n%s", want, logged)
+	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 1 << 30}
+	// 50 MB of room: enough for the 20 s film and either film's sound, not for the 90 s film's picture.
+	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)`, w.Budget-50_000_000)
+	outcomes := func(outcome string) float64 {
+		var metric dto.Metric
+		if err := preparedOutcomes.WithLabelValues(outcome).Write(&metric); err != nil {
+			t.Fatal(err)
 		}
+		return metric.GetCounter().GetValue()
 	}
+	full, busy := outcomes("budget_full"), outcomes("no_idle_worker")
 
-	// Raising the budget unblocks both films' separate video and audio renditions
-	// in order with none lost.
-	w.Budget = 1 << 40
-	seen := map[string]bool{}
-	for i := range 4 {
-		r.pass(t, w)
-		jobs := r.prepareJobs(t)
-		if len(jobs) != 1 {
-			t.Fatalf("pass %d: queued %v, want 1 job", i, jobs)
-		}
-		if seen[jobs[0]] {
-			t.Fatalf("pass %d: re-queued %s", i, jobs[0])
-		}
-		seen[jobs[0]] = true
+	// With no worker to take it, the pass ends at the first rendition that has room.
+	r.pass(t, w)
+	if got := outcomes("no_idle_worker") - busy; got != 1 {
+		t.Errorf("no_idle_worker counted %v times in one pass, want 1", got)
+	}
+	r.preparingNode(t)
+
+	finish := func() {
 		r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
 		r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
 	}
-	if len(seen) != 4 {
-		t.Fatalf("queued %d distinct renditions, want 4", len(seen))
+	seen := map[string]bool{}
+	for i := range 3 {
+		r.pass(t, w)
+		jobs := r.prepareJobs(t)
+		if len(jobs) != 1 || seen[jobs[0]] {
+			t.Fatalf("pass %d: queued %v, want one rendition not prepared yet", i, jobs)
+		}
+		seen[jobs[0]] = true
+		finish()
+	}
+	for range 3 {
+		r.pass(t, w)
+	}
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("queued %v with no room for what is left", jobs)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 3 {
+		t.Errorf("%d prepared_renditions rows, want 3: none for the rendition with no room", n)
+	}
+	if got := outcomes("budget_full") - full; got != 1 {
+		t.Errorf("budget_full counted %v times over the passes, want 1", got)
+	}
+	if got := strings.Count(buf.String(), "budget has no room"); got != 1 {
+		t.Errorf("the shortage of room was logged %d times, want 1:\n%s", got, buf.String())
+	}
+	for _, want := range []string{"held_bytes=", "budget=1073741824"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, buf.String())
+		}
+	}
+
+	r.exec(t, `UPDATE sweeps SET store_bytes = 0 WHERE name = 'segments'`)
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 1 || seen[jobs[0]] {
+		t.Fatalf("queued %v once room freed, want the rendition that had none", jobs)
+	}
+	large := r.prepareJobs(t)[0]
+	finish()
+
+	// Once it has had room, its being short again is said again.
+	r.exec(t, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, large)
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, w.Budget-50_000_000)
+	r.pass(t, w)
+	if got := outcomes("budget_full") - full; got != 2 {
+		t.Errorf("budget_full counted %v times after the same rendition was short again, want 2", got)
+	}
+	r.exec(t, `UPDATE sweeps SET store_bytes = 0 WHERE name = 'segments'`)
+	r.pass(t, w)
+	finish()
+
+	// A shortage that comes later, of another rendition, is said too.
+	later := uuid.NewString()
+	r.addFilm(t, later, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, later, uhdHDR)
+	r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, w.Budget)
+	r.pass(t, w)
+	r.pass(t, w)
+	if got := outcomes("budget_full") - full; got != 3 {
+		t.Errorf("budget_full counted %v times after a third shortage, want 3", got)
 	}
 }
 
