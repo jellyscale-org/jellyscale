@@ -280,7 +280,7 @@ func liveJobAt(ctx context.Context, pool interface {
 func liveJobAtID(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, hash string, version, start int, queue, reserve time.Duration) (int64, bool, error) {
-	id, _, _, live, err := liveJobAtInfo(ctx, q, hash, version, start, queue, reserve)
+	id, _, _, _, live, err := liveJobAtInfo(ctx, q, hash, version, start, queue, reserve)
 	return id, live, err
 }
 
@@ -288,24 +288,25 @@ func liveJobAtID(ctx context.Context, q interface {
 // and any carried admitted baseline for the requested output version.
 func liveJobAtInfo(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string, version, start int, queue, reserve time.Duration) (int64, int, *AdmittedBasis, bool, error) {
+}, hash string, version, start int, queue, reserve time.Duration) (int64, int, *AdmittedBasis, bool, bool, error) {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
 	var id int64
 	var jobStart int
 	var admitted []byte
-	err := q.QueryRow(ctx, `SELECT id, start_segment, admitted FROM transcode_jobs WHERE spec_hash = $1
+	var helper bool // Only a helper makes it: no viewer's job of the spec is live.
+	err := q.QueryRow(ctx, `SELECT id, start_segment, admitted, helper FROM transcode_jobs WHERE spec_hash = $1
 		AND output_version = $5
 		AND NOT prepare
 		AND `+liveJobSQL("", "$2", "$4")+`
 		AND ($3 < 0 OR `+liveJobWindowSQL("", "$3")+`)
 		ORDER BY helper ASC, id LIMIT 1`,
-		hash, queue.Seconds(), start, reserve.Seconds(), version).Scan(&id, &jobStart, &admitted)
+		hash, queue.Seconds(), start, reserve.Seconds(), version).Scan(&id, &jobStart, &admitted, &helper)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil, false, nil
+		return 0, 0, nil, false, false, nil
 	}
-	return id, jobStart, unmarshalAdmittedBasis(admitted), err == nil, err
+	return id, jobStart, unmarshalAdmittedBasis(admitted), helper, err == nil, err
 }
 
 // Register records this process in transcode_nodes until ctx ends, and then
@@ -740,10 +741,12 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 		}
 		var logged []usedLog
 		retryLockless := false
+		picture := false // This Play has a picture job, which its sound goes beside.
 		for i, item := range prepared {
 			req, hash, job := item.req, item.hash, item.job
+			job.BesidePicture = job.Audio && picture
 			var adm Admission
-			liveID, liveStart, liveAdmitted, live, err := liveJobAtInfo(ctx, tx, hash, playback.OutputVersion, req.Start, queue, reserve)
+			liveID, liveStart, liveAdmitted, liveHelper, live, err := liveJobAtInfo(ctx, tx, hash, playback.OutputVersion, req.Start, queue, reserve)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return nil, err
@@ -781,6 +784,7 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 					return nil, err
 				}
 				batchAdmissions[i] = adm
+				picture = picture || !job.Audio && !liveHelper
 				continue
 			}
 			effectiveReplace := req.Replacement
@@ -876,6 +880,7 @@ func (j *Jobs) ReserveBatch(ctx context.Context, reqs []Reservation, onAdmit fun
 				}
 				judged.Delivery = DeliveryNew
 				judged.JobID = jobID
+				picture = picture || !job.Audio
 			}
 			if usedBasis && effectiveReplace != nil {
 				logged = append(logged, usedLog{hash: hash, playback: req.Viewer.PlaySessionID, replaces: replacesSession, judged: judged})
@@ -953,10 +958,13 @@ func (j *Jobs) LookAtBatch(ctx context.Context, reqs []Reservation) ([]Admission
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 	var placed []capJob
+	picture := false // As in ReserveBatch.
 	for i, req := range reqs {
-		if _, live, err := liveJobAtID(ctx, tx, hashes[i], playback.OutputVersion, req.Start, queue, reserve); err != nil {
+		jobs[i].BesidePicture = jobs[i].Audio && picture
+		if _, _, _, liveHelper, live, err := liveJobAtInfo(ctx, tx, hashes[i], playback.OutputVersion, req.Start, queue, reserve); err != nil {
 			return nil, err
 		} else if live {
+			picture = picture || !jobs[i].Audio && !liveHelper
 			continue
 		}
 		verdict, _, _, _, err := j.judgeInTx(ctx, tx, hashes[i], playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, jobs[i], nil, true, placed...)
@@ -971,6 +979,7 @@ func (j *Jobs) LookAtBatch(ctx context.Context, reqs []Reservation) ([]Admission
 		if verdict.Reason != "" {
 			return admissions, nil
 		}
+		picture = picture || !jobs[i].Audio
 		placedJob := jobs[i]
 		placedJob.Reserved = true
 		if verdict.How == AdmittedShared && len(verdict.Workers) >= 2 {
@@ -1684,7 +1693,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 				return err
 			}
 		}
-		job.Admitted = carriedAdmitted
+		job.Admitted, job.Owner = carriedAdmitted, owner
 		if !found {
 			// Admit under the placement lock, instead of inserting a queued job no worker can claim, a playback whose Play
 			// reservation expired before its first media request arrived, and an early start.

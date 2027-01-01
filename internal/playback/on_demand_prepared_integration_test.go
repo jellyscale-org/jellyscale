@@ -4,12 +4,17 @@ package playback_test
 
 import (
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/testenv/servertest"
+	"jellyscale/internal/transcode"
 )
 
 // optInOnDemand makes only the API believe the films location prepares. The worker in these rigs declares no prepare
@@ -78,6 +83,118 @@ func TestPlayMakesAndPromotesAPreparedRendition(t *testing.T) {
 	}
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '10 seconds'`); n != 1 {
 		t.Fatal("the next Play did not refresh the rendition's keep")
+	}
+}
+
+// firstOf is a stream's init segment and its first segment, as a player that has just read its playlist gets them.
+func (deploy *rig) firstOf(playing converted, uri string) []byte {
+	deploy.t.Helper()
+	listed := fetch(deploy.t, deploy.base, playing.in(uri), nil)
+	var content []byte
+	segments := 0
+	for _, line := range strings.Split(string(listed.body), "\n") {
+		name, isInit := strings.CutPrefix(line, `#EXT-X-MAP:URI="`)
+		if !isInit && (line == "" || strings.HasPrefix(line, "#")) {
+			continue
+		}
+		got := deploy.segment(playing, path.Dir(uri)+"/"+strings.TrimSuffix(name, `"`))
+		if got.status != http.StatusOK {
+			deploy.t.Fatalf("%s %s: %d %s", uri, name, got.status, got.body)
+		}
+		content = append(content, got.body...)
+		if segments++; segments == 2 {
+			break
+		}
+	}
+	return content
+}
+
+// minuteOfUHD is a 4K film of about a minute: nine seconds encoded, then repeated by copy. Encoding the whole minute
+// outlasts the fixture's hang limit on a busy runner.
+func minuteOfUHD(t *testing.T, color string) []byte {
+	t.Helper()
+	short := filepath.Join(t.TempDir(), "short.mp4")
+	if err := os.WriteFile(short, uhd(t, color, 9, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made(t, ".mp4", "-stream_loop", "6", "-i", short, "-c", "copy", "-tag:v", "hvc1")
+}
+
+// A prepared picture with its sound as a separate stream takes a hair more cores than the picture alone. On a worker
+// the picture all but fills, Play still makes it on demand, and that worker makes the sound while the picture is still
+// being made. The encoder reads at real time, so the minute of picture is running throughout.
+func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": minuteOfUHD(t, "teal")},
+		withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "1"}))
+	optInOnDemand(deploy)
+
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
+	if !deploy.preparedPlan(playing.ID) {
+		t.Fatal("Play did not make the prepared rendition")
+	}
+
+	master := fetch(t, deploy.base, playing.Link, nil)
+	video, sounds := parseMediaURIs(string(master.body))
+	if len(sounds) != 1 {
+		t.Fatalf("want the sound as a separate stream:\n%s", master.body)
+	}
+
+	// The picture first, so that its job has already taken the cores when the sound is asked for.
+	if got := probed(t, deploy.firstOf(playing, video), "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
+		t.Errorf("the rendition's picture is %q, want h264,1920,1080", got)
+	}
+	for _, uri := range sounds {
+		if got := probed(t, deploy.firstOf(playing, uri), "a:0", "stream=codec_name"); got != "aac" {
+			t.Errorf("the sound stream is %q, want aac", got)
+		}
+	}
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running'`); n != 2 {
+		t.Fatalf("%d jobs running, want the picture and its sound side by side", n)
+	}
+}
+
+// pressedCPU is a worker with a CPU request and no limit, on a node whose CPU pressure the test sets.
+type pressedCPU struct {
+	transcode.Kernel
+	pressure *atomic.Int64
+}
+
+func (pressedCPU) Bound() string                  { return "" }
+func (k pressedCPU) CPUPressure() (float64, bool) { return float64(k.pressure.Load()), true }
+
+// A worker with only a CPU request takes no new job while its CPUs are wanted. The sound of the picture it is already
+// making is not new work, since Play admitted the two together: it is taken at once, and the viewer is not moved to a
+// combined stream for want of it.
+func TestAPressedWorkerTakesTheSoundOfThePictureItMakes(t *testing.T) {
+	t.Setenv("JELLYSCALE_CPU_REQUEST", "2000") // As the reference manifest declares a worker's request.
+	var pressure atomic.Int64
+	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": minuteOfUHD(t, "teal")},
+		withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "1",
+			kernel: pressedCPU{referenceCPU{transcode.SystemKernel()}, &pressure}}))
+	optInOnDemand(deploy)
+
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": separate(mp4Browser())})
+	master := fetch(t, deploy.base, playing.Link, nil)
+	video, sounds := parseMediaURIs(string(master.body))
+	if len(sounds) != 1 {
+		t.Fatalf("want the sound as a separate stream:\n%s", master.body)
+	}
+	deploy.firstOf(playing, video)
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'audio' AND state = 'queued' AND reserved`); n != 1 {
+		t.Fatalf("%d sound jobs still unasked for once the picture runs, want one", n)
+	}
+
+	pressure.Store(50)
+	for _, uri := range sounds {
+		asked := time.Now()
+		sound := deploy.firstOf(playing, uri)
+		t.Logf("the sound's first segment came %s after it was asked for", time.Since(asked).Round(time.Millisecond))
+		if got := probed(t, sound, "a:0", "stream=codec_name"); got != "aac" {
+			t.Errorf("the sound stream is %q, want aac", got)
+		}
+	}
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running'`); n != 2 {
+		t.Fatalf("%d jobs running, want the picture and its sound side by side", n)
 	}
 }
 

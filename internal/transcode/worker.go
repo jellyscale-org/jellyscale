@@ -657,9 +657,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds(), knownJobKinds).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
 	}
-	if _, from := declaredCPU(w.kernel().Allotment()); from == "request" && w.kernel().Bound() == boundNone && !w.admissionGuard() {
-		return job, false, nil // A pod with only a request has no reserved CPUs: leave the queued job for a worker with room.
-	}
+	// A pod with only a request has no reserved CPUs: while they are wanted, leave each queued job for a worker with
+	// room, but for the sound of a picture this worker already makes, which Play admitted with it and is not new work.
+	_, from := declaredCPU(w.kernel().Allotment())
+	held := from == "request" && w.kernel().Bound() == boundNone && !w.admissionGuard()
 	nodes, jobs, err := readCapacity(ctx, w.Pool, capQuery{Filter: "true", Queue: queue, Reserve: reserve, Self: w.ID})
 	if err != nil {
 		return job, false, err
@@ -723,10 +724,34 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// admission's viewerJobs filter so a quality or audio switch beside the
 	// viewer's own audio is not admitted and then stranded at claim (including
 	// when the worker is at audioBound).
+	// A viewer's picture never waits for a sound beside a picture, which may be running here already.
 	mineFor := func(queued capJob) *ledger {
-		return waiveOwnAudio(mine, w.ID, jobs, queued, false)
+		return waiveOwnAudio(mine, w.ID, jobs, queued, !queued.Audio && !queued.Helper && !queued.Prepare)
 	}
 	canTakeAudio := mine.audio[w.ID] < audioBound
+	ownPicture := func(queued capJob) bool {
+		return slices.ContainsFunc(jobs, func(j capJob) bool { return j.Worker == w.ID && besidePicture(j, queued) })
+	}
+	// Play let a sound in without free cores on any worker, so where its picture's worker cannot hold it (memory,
+	// scratch, an audio place), another takes it whatever cores it has free.
+	var all *ledger
+	stranded := func(queued capJob) bool {
+		queued.BesidePicture = true
+		found := false
+		for _, j := range jobs {
+			if j.Worker == "" || !besidePicture(j, queued) {
+				continue
+			}
+			if all == nil {
+				all = newLedger(nodes, jobs, func(capJob) bool { return true })
+			}
+			if all.fits(j.Worker, queued) {
+				return false // That picture's worker takes it.
+			}
+			found = true
+		}
+		return found
+	}
 	selfCaps := selfNode.GPUCapabilities()
 	encModes := eligibleEncodeModes(selfCaps)
 	// Exclude queued jobs that this worker cannot claim (incompatible GPU
@@ -738,7 +763,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if q.Worker != "" {
 			continue
 		}
-		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) {
+		if !selfNode.satisfiesGPU(q) || !mine.gpuRoomFor(w.ID, q) || q.cooledDown(w.ID) || held && !ownPicture(q) {
 			ineligible = append(ineligible, q.ID)
 		}
 	}
@@ -771,6 +796,12 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		if queued.Worker != "" || queued.Reserved {
 			continue
 		}
+		// The worker that runs a playback's picture takes its sound whatever cores it has free, as admission did.
+		own := ownPicture(queued)
+		if held && !own {
+			continue
+		}
+		queued.BesidePicture = own || stranded(queued)
 		take, claimedShared := w.claimDecision(mineFor(queued), nodes, jobs, queued)
 		if !take {
 			continue
@@ -872,15 +903,19 @@ func doubtedOnAny(nodes []capNode, job capJob) bool {
 
 // waiveOwnAudio returns l with running independent audio jobs belonging solely
 // to queued's viewer or replaced playback removed from workerID's usage and
-// audio count, matching admission's viewerJobs filter.
+// audio count, matching admission's viewerJobs filter. For a viewer's picture it
+// also removes the cores of every sound that is beside a picture, anyone's: Play
+// let that sound in without cores, so it keeps no picture from starting.
 func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, includeAll bool) *ledger {
 	if l == nil || (!includeAll && !queued.Audio && queued.Admitted == nil) {
 		return l
 	}
 	ownAudioCount := 0
 	var ownAudioCores float64
+	picture := !queued.Audio && !queued.Helper && !queued.Prepare
 	for _, j := range jobs {
-		if j.Worker == workerID && sameViewerAudio(j, queued) {
+		letIn := picture && slices.ContainsFunc(jobs, func(p capJob) bool { return besidePicture(p, j) })
+		if j.Worker == workerID && (sameViewerAudio(j, queued) || letIn) {
 			ownAudioCount++
 			ownAudioCores += l.realNeed(workerID, j)
 		}
@@ -914,7 +949,10 @@ func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, inc
 // and in the cautious pass also to newer reservations that any worker doubts so
 // an older small job cannot claim the healthy worker out from under them.
 func reservedProtects(nodes []capNode, queued, j capJob, withDoubted bool) bool {
-	return j.Worker == "" && j.Reserved && (queued.Helper || j.ID < queued.ID || (withDoubted && doubtedOnAny(nodes, j)))
+	// A picture waits for nothing reserved for its own sound. A sound waits for its picture's reservation whichever
+	// came first, though for its memory and scratch and not its cores (reservedLedger).
+	return j.Worker == "" && j.Reserved && !besidePicture(queued, j) &&
+		(queued.Helper || j.ID < queued.ID || besidePicture(j, queued) || (withDoubted && doubtedOnAny(nodes, j)))
 }
 
 // reservedLedger places queued reservations that take precedence over queued on
@@ -924,6 +962,10 @@ func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob, w
 	protects := func(j capJob) bool { return reservedProtects(nodes, queued, j, withDoubted) }
 	if !slices.ContainsFunc(jobs, protects) {
 		return nil
+	}
+	jobs = slices.Clone(jobs)
+	for i := range jobs {
+		jobs[i].noCores = jobs[i].Worker == "" && besidePicture(jobs[i], queued)
 	}
 	l := newLedger(nodes, jobs, func(j capJob) bool { return j.Kept || !j.Helper })
 	l.placeQueued(jobs, protects)
