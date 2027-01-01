@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -80,6 +81,43 @@ func TestLiftedPaceLimitsNothing(t *testing.T) {
 	readFilm(t, files)
 	if *waited != 0 {
 		t.Fatalf("a lifted pace waited %s", *waited)
+	}
+}
+
+func TestAHeldPaceStopsItsReadersWhereTheyAre(t *testing.T) {
+	for name, release := range map[string]func(*Pace, context.CancelFunc){
+		"released":              func(pace *Pace, _ context.CancelFunc) { pace.Hold(false) },
+		"lifted for a viewer":   func(pace *Pace, _ context.CancelFunc) { pace.Lift() },
+		"the reader is stopped": func(_ *Pace, stop context.CancelFunc) { stop() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				pace := NewPace(0) // A hold needs no limit.
+				pace.Hold(true)
+				went := make(chan error, 1)
+				go func() { went <- pace.wait(ctx, 1) }()
+				synctest.Wait()
+				select {
+				case err := <-went:
+					t.Fatalf("a held reader went on: %v", err)
+				default:
+				}
+				release(pace, stop)
+				<-went
+			})
+		})
+	}
+}
+
+// Once someone waits for the read, nothing holds it again.
+func TestALiftedPaceCannotBeHeld(t *testing.T) {
+	pace := NewPace(100)
+	pace.Lift()
+	pace.Hold(true)
+	if pace.Held() {
+		t.Fatal("a lifted pace was held")
 	}
 }
 

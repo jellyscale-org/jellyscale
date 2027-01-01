@@ -131,16 +131,24 @@ func (b sizedBody) Read(p []byte) (int, error) {
 }
 
 // stalledPass starts a speculative pass over the rig's film on storage limited
-// to a byte a second, so that only lifting the limit lets it end, and returns
-// once it reads. ended closes when the worker is done with the job.
+// to a byte a second, so that only lifting the limit lets it end.
 func stalledPass(t *testing.T, r *rig) (w *Worker, key string, ended chan struct{}) {
+	t.Helper()
+	return limitedPass(t, r, func(int64) int64 { return 1 })
+}
+
+// limitedPass starts a speculative pass over the rig's film on storage limited
+// to what rate gives for its size, and returns once it reads. ended closes when
+// the worker is done with the job.
+func limitedPass(t *testing.T, r *rig, rate func(size int64) int64) (w *Worker, key string, ended chan struct{}) {
 	t.Helper()
 	ctx := context.Background()
 	source, _ := r.track(t)
 	key = subtitles.PassKey(source)
 	w = newDirectSubtitleWorker(t, r, nil)
 	w.Heartbeat, w.Lease = 100*time.Millisecond, time.Minute
-	limit(w, source.StoreURI, 1)
+	w.SubtitleStall = 10 * time.Second
+	limit(w, source.StoreURI, rate(source.Size))
 	var cache storetest.Cache
 	disk, err := cache.Open(source.StoreURI)
 	if err != nil {
@@ -164,8 +172,8 @@ func stalledPass(t *testing.T, r *rig) (w *Worker, key string, ended chan struct
 	t.Cleanup(func() { stop(); <-ended })
 	select {
 	case size := <-films.first:
-		if size != 1 {
-			t.Fatalf("the pass asked the disk for %d bytes at once, so the limit of 1 a second does not hold it", size)
+		if int64(size) > max(rate(source.Size)/4, 1) {
+			t.Fatalf("the pass asked the disk for %d bytes at once, so the limit of %d a second does not hold it", size, rate(source.Size))
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the pass never read the film")
@@ -267,6 +275,94 @@ func TestShutdownStopsALimitedPass(t *testing.T) {
 	if state, attempts := r.subtitleState(t, key); state != "queued" || attempts != 0 {
 		t.Fatalf("the pass is %s with %d attempts, want queued again with none counted", state, attempts)
 	}
+}
+
+// scanRunning is a full scan of the library, as another worker holds one.
+func (r *rig) scanRunning(t *testing.T) {
+	t.Helper()
+	r.exec(t, `INSERT INTO scans (trigger, state, worker, started_at, lease_expires_at)
+		VALUES ('request', 'running', 'another', now(), now() + interval '1 hour')`)
+}
+
+// heldPass starts a pass on storage limited so that it reads for some seconds,
+// then a scan. The pass must be held for all of longer.
+func heldPass(t *testing.T, r *rig, longer time.Duration) (key string, ended chan struct{}) {
+	t.Helper()
+	_, key, ended = limitedPass(t, r, func(size int64) int64 { return max(size/5, 1) })
+	r.scanRunning(t)
+	select {
+	case <-ended:
+		state, attempts := r.subtitleState(t, key)
+		t.Fatalf("the pass ended beside a scan, %s after attempt %d", state, attempts)
+	case <-time.After(longer):
+	}
+	return key, ended
+}
+
+func (r *rig) doneOnce(t *testing.T, key string, ended chan struct{}) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the pass stayed held")
+	}
+	if state, attempts := r.subtitleState(t, key); state != "done" || attempts != 1 {
+		t.Fatalf("the pass is %s after attempt %d, want done on its first", state, attempts)
+	}
+}
+
+// The scan outlasts the time a pass may make no progress.
+func TestAScanHoldsARunningPassWhichThenGoesOn(t *testing.T) {
+	r := newRig(t, nil)
+	key, ended := heldPass(t, r, 15*time.Second)
+	r.exec(t, `UPDATE scans SET state = 'finished', worker = NULL, lease_expires_at = NULL`)
+	r.doneOnce(t, key, ended)
+}
+
+func TestAViewerWaitingForAHeldPassLetsItRun(t *testing.T) {
+	r := newRig(t, nil)
+	key, ended := heldPass(t, r, 8*time.Second)
+	source, found, err := r.sources.Source(context.Background(), r.spec.Item, "")
+	if err != nil || !found {
+		t.Fatalf("source: %v %v", found, err)
+	}
+	if err := enqueueJob(context.Background(), r.pool, subtitleJob{Key: key, Kind: "track", Item: r.spec.Item, Source: source.ID, Index: 2, Priority: SubtitlePriorityViewer, Location: source.StoreURI}, failureMemory); err != nil {
+		t.Fatal(err)
+	}
+	r.doneOnce(t, key, ended)
+}
+
+func TestNoPassStartsWhileAScanReads(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+	limit(w, "nas", 20_000_000)
+	queue := func(key, location string, priority int16) {
+		t.Helper()
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: key, Index: 2, Priority: priority, Location: location}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(while, want string) {
+		t.Helper()
+		job, _, err := w.claimProactiveSubtitle(ctx, "")
+		if err != nil || job.Key != want {
+			t.Fatalf("claim %s = %q, %v, want %q", while, job.Key, err, want)
+		}
+	}
+	r.scanRunning(t)
+	queue("subtitles/a/e/text", "nas", SubtitlePriorityProactive)
+	claim("while a scan reads", "")
+	queue("subtitles/b/e/text", "local", SubtitlePriorityProactive)
+	claim("from a local disk while a scan reads", "subtitles/b/e/text")
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE key = 'subtitles/b/e/text'`)
+	queue("subtitles/v/e/text", "nas", SubtitlePriorityViewer)
+	if viewer, ok, err := w.claimSubtitle(ctx, "viewer", ""); err != nil || !ok {
+		t.Fatalf("viewer's job = %+v, %v, %v, want it claimed while a scan reads", viewer, ok, err)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE priority = 0`)
+	r.exec(t, `UPDATE scans SET lease_expires_at = now() - interval '1 second'`)
+	claim("once the scan's lease ran out", "subtitles/a/e/text")
 }
 
 func TestAQueuedPassTheSettingNoLongerAllowsIsDropped(t *testing.T) {
@@ -398,16 +494,23 @@ func TestNoCopyStartsFromSharedStorageWhilePeopleWatch(t *testing.T) {
 	queued("just after a playback ended", 0)
 	r.exec(t, `UPDATE playbacks SET ended_at = now() - interval '6 minutes'`)
 	queued("minutes after the last playback ended", 1)
+	r.exec(t, `DELETE FROM transcode_jobs WHERE prepare; DELETE FROM prepared_renditions`)
+	r.scanRunning(t)
+	queued("while a scan reads", 0)
+	r.exec(t, `UPDATE scans SET lease_expires_at = now() - interval '1 second'`)
+	queued("once the scan's lease ran out", 1)
 }
 
 // A copy made ahead of time reads at the location's limit and stops when a
-// viewer plays; a conversion a viewer waits for does neither.
+// viewer plays or a scan reads; a conversion a viewer waits for does none of it.
 func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 	for _, kind := range []struct {
 		name    string
 		prepare bool
 		audio   bool
-	}{{"viewer", false, false}, {"copy of the picture", true, false}, {"copy of the sound", true, true}} {
+		scan    bool
+	}{{"viewer", false, false, false}, {"copy of the picture", true, false, false}, {"copy of the sound", true, true, false},
+		{"copy beside a scan", true, false, true}} {
 		t.Run(kind.name, func(t *testing.T) {
 			r := newRig(t, nil)
 			ctx := context.Background()
@@ -454,6 +557,7 @@ func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 			if !kind.prepare {
 				r.watchedBy(t, made, "tv") // Or the job ends before it reads: nobody wants it.
 				r.watchPlayback(t)
+				r.scanRunning(t)
 			}
 			r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, helper, prepare, cost, kind)
 				VALUES ($1, $2, 'owner', 0, 0, $3, $4, $4, 0.05, $5)`, made.Hash(), raw, playback.OutputVersion, kind.prepare, jobKindOf(made))
@@ -471,14 +575,18 @@ func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 			}
 			ends := "done"
 			if kind.prepare {
-				r.watchPlayback(t)
+				if kind.scan {
+					r.scanRunning(t)
+				} else {
+					r.watchPlayback(t)
+				}
 				ends = "cancelled"
 			}
 			waitFor(t, "the job to end "+ends, 30*time.Second, func() bool {
 				return r.count(t, `SELECT count(*) FROM transcode_jobs WHERE state = $1`, ends) == 1
 			})
 			if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE attempts > 0`); n != 0 {
-				t.Fatal("a copy stopped for a viewer used up an attempt")
+				t.Fatal("a copy that was stopped used up an attempt")
 			}
 		})
 	}

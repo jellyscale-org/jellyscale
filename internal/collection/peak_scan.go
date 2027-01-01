@@ -14,6 +14,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 )
 
@@ -244,11 +245,17 @@ func (reader *Reader) scan(ctx context.Context, job scanJob) {
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
 	go reader.keep(working, lost, "peak_scans", job.readingID)
-	if job.eager && declared.StorageClass() == StorageNAS {
-		go reader.yieldToViewers(working, lost, job.readingID)
+	// Storage with no limit has a pace too: a scan holds the read by it.
+	var pace *store.Pace
+	if shared := declared.StorageClass() == StorageNAS; shared || declared.ReadLimit > 0 {
+		pace = store.NewPace(declared.ReadLimit)
+		if job.eager {
+			working = mediatool.WithHold(working, pace.Held)
+			go reader.makeWay(working, lost, job.readingID, shared, pace)
+		}
 	}
 
-	peak, err := reader.scanFilm(working, job)
+	peak, err := reader.scanFilm(working, job, pace)
 	record := context.WithoutCancel(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -279,7 +286,7 @@ func (reader *Reader) scan(ctx context.Context, job scanJob) {
 
 // scanFilm counts the claimed copy's packets. A crash in our own parsing of
 // what the tool lists fails the attempt, not the worker.
-func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Peak, err error) {
+func (reader *Reader) scanFilm(ctx context.Context, job scanJob, pace *store.Pace) (peak media.Peak, err error) {
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("scanning a film crashed", "location", job.location, "reading", job.readingID,
@@ -289,8 +296,8 @@ func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Pea
 	}()
 	object := store.Object{Key: job.key, Size: job.size, ETag: job.etag}
 	films := reader.films(job.location)
-	if declared, _ := reader.locationByName(job.location); declared.ReadLimit > 0 {
-		films = store.Paced(films, store.NewPace(declared.ReadLimit))
+	if pace != nil {
+		films = store.Paced(films, pace)
 	}
 	peak, err = library.ScanPeak(ctx, films, object, job.picture)
 	if err == nil && !peak.Measured() {

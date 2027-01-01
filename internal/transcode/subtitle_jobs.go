@@ -19,6 +19,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 )
@@ -722,15 +723,6 @@ func (w *Worker) turnLocations() (turns, shared []string) {
 	return turns, shared
 }
 
-// readLimit is the bytes a second the job may read its film at, 0 for a job no
-// limit holds: one a viewer asked for, or one that doesn't read a whole film.
-func (w *Worker) readLimit(job subtitleJob) int64 {
-	if job.Priority == SubtitlePriorityViewer || !isFullFileSubtitleKey(job.Kind, job.Key) {
-		return 0
-	}
-	return w.ReadLimits[job.Location]
-}
-
 func isFullFileSubtitleKey(kind, key string) bool {
 	return kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
 }
@@ -772,14 +764,14 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 	turns, shared := w.turnLocations()
 	limited := slices.DeleteFunc(slices.Clone(turns), func(name string) bool { return w.ReadLimits[name] <= 0 })
 	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
-	var viewerBusy, playing bool
+	var viewerBusy, playing, scanning bool
 	if err := w.Pool.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM subtitle_jobs
 			WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 		OR EXISTS (SELECT 1 FROM transcode_jobs
 			WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
-		$1::boolean AND `+collection.PlayingSQL,
-		len(shared) > 0).Scan(&viewerBusy, &playing); err != nil {
+		$1::boolean AND `+collection.PlayingSQL+`, `+collection.ScanningSQL,
+		len(shared) > 0).Scan(&viewerBusy, &playing, &scanning); err != nil {
 		return subtitleJob{}, false, err
 	}
 	if viewerBusy {
@@ -807,6 +799,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 					AND (j.kind IN ('images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
 					AND (
 						($2::boolean AND j.location = ANY($3::text[]))
+						OR $7::boolean
 						OR EXISTS (
 							SELECT 1 FROM subtitle_jobs other
 							WHERE other.state = 'running' AND other.lease_expires_at > now()
@@ -822,7 +815,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 					)
 				)
 			ORDER BY j.priority, j.created_at, j.key
-			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited)
+			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited, scanning)
 		if err != nil {
 			return err
 		}
@@ -1026,8 +1019,10 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	if job.Priority > 0 {
 		var cancelProactive context.CancelCauseFunc
 		runCtx, cancelProactive = context.WithCancelCause(jobCtx)
-		if limit := w.readLimit(job); limit > 0 {
-			job.pace = store.NewPace(limit)
+		if turns, _ := w.turnLocations(); isFullFileSubtitleKey(job.Kind, job.Key) && slices.Contains(turns, job.Location) {
+			// Storage with no limit has a pace too: a scan holds the read by it.
+			job.pace = store.NewPace(w.ReadLimits[job.Location])
+			runCtx = mediatool.WithHold(runCtx, job.pace.Held)
 		}
 		w.registerProactiveCancelPeer(job.Key, peerKey, cancelProactive)
 		defer func() {
@@ -1036,7 +1031,8 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 		}()
 		// Periodically check cluster-wide live playbacks (for NAS full-file reads),
 		// live transcodes on peer workers, and queued/running viewer subtitle work,
-		// and whether a viewer has come to wait for a limited pass.
+		// and whether a viewer has come to wait for a limited pass. A scan holds
+		// the read where it is instead.
 		watchDone := make(chan struct{})
 		defer func() {
 			cancelProactive(nil)
@@ -1052,8 +1048,14 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 					return
 				case <-ticker.C:
 					checkCtx, cancelCheck := context.WithTimeout(runCtx, 2*time.Second)
-					if job.pace != nil && w.viewerWaits(checkCtx, job) {
-						job.pace.Lift()
+					if job.pace != nil {
+						if w.viewerWaits(checkCtx, job) {
+							job.pace.Lift()
+						}
+						var scanning bool
+						if w.Pool.QueryRow(checkCtx, "SELECT "+collection.ScanningSQL).Scan(&scanning) == nil {
+							job.pace.Hold(scanning)
+						}
 					}
 					shouldYield := w.shouldYieldProactiveCluster(checkCtx, job)
 					cancelCheck()
