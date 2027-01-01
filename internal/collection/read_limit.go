@@ -105,6 +105,17 @@ func CopyReadSQL(location string) string {
 			AND m.location = ` + location + `)`
 }
 
+// The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
+const turnKeySQL = `hashtextextended('proactive-subtitle:nas:' || $1, 0)`
+
+// SettleReadTurn waits out any claim of the location's turn being made now and
+// keeps others from claiming it until tx ends, so that TakeReadTurn's answer is
+// about the reads running there and not about a claim that takes none.
+func SettleReadTurn(ctx context.Context, tx pgx.Tx, location string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock("+turnKeySQL+")", location)
+	return err
+}
+
 // TakeReadTurn takes, until tx ends, the one turn a location on shared or
 // limited storage has for a background read of a whole film, which is what
 // keeps the reads of all workers together at its limit. It is false while such
@@ -112,8 +123,7 @@ func CopyReadSQL(location string) string {
 // other where a limit is set (limited), and beside the turns where none is.
 func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string, limited bool) (bool, error) {
 	var locked bool
-	// The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
-	err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('proactive-subtitle:nas:' || $1, 0))`, location).Scan(&locked)
+	err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock("+turnKeySQL+")", location).Scan(&locked)
 	if err != nil || !locked {
 		return false, err
 	}

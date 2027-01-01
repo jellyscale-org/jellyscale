@@ -780,7 +780,13 @@ func lowest(cmd *exec.Cmd) bool {
 // versions that are gone from these copies, and queues the next rendition to make, if a worker has room for it and
 // the made location's budget has room for all of it. It queues one at a time, and nothing while one waits for a
 // worker, so the queue is never the preparer's.
-func (w *Worker) prepare(ctx context.Context) error {
+func (w *Worker) prepare(ctx context.Context) error { return w.prepareAt(ctx, "") }
+
+// prepareAt is prepare, queueing only a copy of a film at the location when one
+// is named. The sweep and a subtitle claim may run it at once.
+func (w *Worker) prepareAt(ctx context.Context, only string) error {
+	w.preparing.Lock()
+	defer w.preparing.Unlock()
 	if err := w.releaseCopies(ctx); err != nil {
 		return err
 	}
@@ -956,13 +962,13 @@ func (w *Worker) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	short := false            // a rendition of this pass has no room
+	short := only != ""       // a rendition of this pass has no room; only the sweep's own pass says so
 	busy := map[string]bool{} // locations whose read turn is taken
 	for i, hash := range due {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
 		cand := candidates[at]
 		found := cand.found
-		if busy[found.Location] {
+		if busy[found.Location] || only != "" && found.Location != only {
 			continue
 		}
 		cachedLen := lengths[found.ID]
@@ -1128,6 +1134,9 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 		if w.ReadLimits[location] > 0 {
 			// The job holds the turn from here, queued, until it stops. That can be
 			// hours, so films waiting for their start times go first.
+			if err := collection.SettleReadTurn(ctx, tx, location); err != nil {
+				return err
+			}
 			filling, err := collection.StartTimesFilling(ctx, tx)
 			if err != nil {
 				return err
@@ -1141,6 +1150,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 				if free, err = collection.TakeReadTurn(ctx, tx, location, true); err != nil {
 					return err
 				}
+			}
+			if free {
+				first, err := passesGoFirst(ctx, tx, location)
+				if err != nil {
+					return err
+				}
+				free = !first
 			}
 			if !free {
 				outcome = prepareBusy
