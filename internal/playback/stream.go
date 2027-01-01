@@ -241,7 +241,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 		if stream.Spec.Prepared || stream.Spec.AudioOnly {
 			stored, sErr := service.Making.Stored(ctx, stream.Hash, generation, n)
 			if sErr == nil {
-				if stream.Reencoded && !stream.Spec.AudioOnly {
+				if stream.Reencoded || stream.Spec.AudioOnly {
 					service.keepAhead(ctx, stream, generation, viewer, n)
 				}
 				return stored, stream, nil
