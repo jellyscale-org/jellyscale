@@ -61,6 +61,7 @@ func runWorker(args []string) {
 	var films []collection.Location
 	storageClasses := make(map[string]string, len(cfg.Films()))
 	readLimits := map[string]int64{}
+	var noEmbeddedPrep, noBesidePrep []string
 	for _, location := range cfg.Films() {
 		loc := collection.Location{
 			Name:             location.Name,
@@ -76,6 +77,13 @@ func runWorker(args []string) {
 		}
 		films = append(films, loc)
 		storageClasses[location.Name] = loc.StorageClass()
+		embedded, beside := loc.SubtitlePrepPolicy()
+		if !embedded {
+			noEmbeddedPrep = append(noEmbeddedPrep, location.Name)
+		}
+		if !beside {
+			noBesidePrep = append(noBesidePrep, location.Name)
+		}
 	}
 
 	acceptCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -139,6 +147,8 @@ func runWorker(args []string) {
 		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
 		StorageClasses: storageClasses,
 		ReadLimits:     readLimits,
+		NoEmbeddedPrep: noEmbeddedPrep,
+		NoBesidePrep:   noBesidePrep,
 		InitContext:    acceptCtx,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]

@@ -735,6 +735,24 @@ func isFullFileSubtitleKey(kind, key string) bool {
 	return kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
 }
 
+// dropUnwantedSubtitleJobs removes the speculative passes queued for a location
+// before its prepareSubtitles setting ruled them out. Left queued they would
+// hold backfill back everywhere; allowed again, backfill queues them again.
+func (w *Worker) dropUnwantedSubtitleJobs(ctx context.Context) error {
+	if len(w.NoEmbeddedPrep)+len(w.NoBesidePrep) == 0 {
+		return nil
+	}
+	dropped, err := w.Pool.Exec(ctx, `DELETE FROM subtitle_jobs
+		WHERE priority > 0 AND kind <> 'chapters'
+			AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
+			AND location = ANY(CASE WHEN kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images'
+				THEN $1::text[] ELSE $2::text[] END)`, w.NoEmbeddedPrep, w.NoBesidePrep)
+	if err == nil && dropped.RowsAffected() > 0 {
+		w.Log.Info("dropped queued subtitle passes that prepareSubtitles no longer allows", "count", dropped.RowsAffected())
+	}
+	return err
+}
+
 // claimProactiveSubtitle claims one speculative subtitle preparation job
 // (priority > 0) when this worker is idle. Blocked NAS locations (active
 // unpaused playback or an already-running full-file read on that location) are
@@ -746,6 +764,9 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 		return subtitleJob{}, false, nil
 	}
 	if err := w.failLostSubtitleJobs(ctx); err != nil {
+		return subtitleJob{}, false, err
+	}
+	if err := w.dropUnwantedSubtitleJobs(ctx); err != nil {
 		return subtitleJob{}, false, err
 	}
 	turns, yielding, limited := w.turnLocations()

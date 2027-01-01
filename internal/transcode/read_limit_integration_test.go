@@ -233,3 +233,50 @@ func TestShutdownStopsALimitedPass(t *testing.T) {
 		t.Fatalf("the pass is %s with %d attempts, want queued again with none counted", state, attempts)
 	}
 }
+
+func TestAQueuedPassTheSettingNoLongerAllowsIsDropped(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	w := newDirectSubtitleWorker(t, r, nil)
+	w.NoEmbeddedPrep, w.NoBesidePrep = []string{"off", "beside-only"}, []string{"off"}
+	queue := func(key, location string, priority int16) {
+		t.Helper()
+		if err := enqueueJob(ctx, r.pool, subtitleJob{Key: key, Kind: "track", Item: "i", Source: key, Index: 2, Priority: priority, Location: location}, failureMemory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Queued before the setting changed.
+	queue("subtitles/a/e/text", "off", SubtitlePriorityProactive)
+	queue("subtitles/b/e/9", "off", SubtitlePriorityNextEpisode)
+	queue("subtitles/c/e/text", "beside-only", SubtitlePriorityProactive)
+	queue("subtitles/d/e/9", "beside-only", SubtitlePriorityProactive)
+	queue("subtitles/e/e/text", "on", SubtitlePriorityProactive)
+	queue("subtitles/v/e/text", "off", SubtitlePriorityViewer)
+	// One claim while the request waits, then the request itself: it stays.
+	if _, _, err := w.claimProactiveSubtitle(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if viewer, ok, err := w.claimSubtitle(ctx, "viewer", ""); err != nil || !ok || viewer.Key != "subtitles/v/e/text" {
+		t.Fatalf("viewer claim = %+v, %v, %v, want the request on the location that prepares nothing", viewer, ok, err)
+	}
+	r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE priority = 0`)
+
+	claimed := map[string]bool{}
+	for {
+		job, ok, err := w.claimProactiveSubtitle(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		claimed[job.Key] = true
+	}
+	if len(claimed) != 2 || !claimed["subtitles/d/e/9"] || !claimed["subtitles/e/e/text"] {
+		t.Fatalf("claimed %v, want only what the setting allows", claimed)
+	}
+	// A row left queued would hold backfill back everywhere, so they are gone.
+	if left := r.count(t, `SELECT count(*) FROM subtitle_jobs WHERE state = 'queued' AND priority > 0`); left != 0 {
+		t.Fatalf("%d speculative passes are still queued", left)
+	}
+}

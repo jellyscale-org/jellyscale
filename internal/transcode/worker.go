@@ -140,6 +140,9 @@ type Worker struct {
 	// ReadLimits is how many bytes a second background work may read whole films
 	// from a location at; a location not in it has no limit.
 	ReadLimits map[string]int64
+	// NoEmbeddedPrep and NoBesidePrep are the locations whose prepareSubtitles
+	// setting allows no speculative pass over a film, or over the files beside it.
+	NoEmbeddedPrep, NoBesidePrep []string
 	// Pictures reads the text of a picture subtitle track's cues; nil is Tesseract, which
 	// the worker image holds.
 	Pictures subtitles.PictureReader
