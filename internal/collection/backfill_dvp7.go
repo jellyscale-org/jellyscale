@@ -325,7 +325,7 @@ func (reader *Reader) handleDVP7BackfillError(ctx context.Context, conn *pgx.Con
 	switch classifyDVP7Error(probeErr, timedOut) {
 	case dvActionStoreFault:
 		reason := storeReason(probeErr)
-		if err := reader.recordDVP7StoreFault(ctx, conn, job, reason, errors.Is(probeErr, store.ErrChanged)); err != nil {
+		if err := reader.recordFillStoreFault(ctx, conn, job.copyJob, job.readingID, reason, errors.Is(probeErr, store.ErrChanged)); err != nil {
 			return false, err
 		}
 		slog.Warn("skipping Dolby Vision Profile 7 backfill: store error",
@@ -358,19 +358,19 @@ func (reader *Reader) handleDVP7BackfillError(ctx context.Context, conn *pgx.Con
 	return true, nil
 }
 
-// recordDVP7StoreFault records a per-copy store fault on media_sources using
+// recordFillStoreFault records a per-copy store fault on media_sources using
 // faultCopy (and unchecks the copy when the store reported ErrChanged) so
 // copyWantedSQL fails over to any healthy secondary copy and backoff persists
 // across replicas and restarts.
-func (reader *Reader) recordDVP7StoreFault(ctx context.Context, conn *pgx.Conn, job dvBackfillJob, reason string, changed bool) error {
+func (reader *Reader) recordFillStoreFault(ctx context.Context, conn *pgx.Conn, job copyJob, readingID, reason string, changed bool) error {
 	bounded, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
-	rjob := readingJob{copyJob: job.copyJob, readingID: job.readingID}
+	rjob := readingJob{copyJob: job, readingID: readingID}
 	return pgx.BeginFunc(bounded, conn, func(tx pgx.Tx) error {
 		var held heldReading
 		err := tx.QueryRow(bounded, `SELECT COALESCE(reason, ''), attempts FROM media_sources
 			WHERE id = $1::uuid AND reading_id = $2::uuid AND object_etag = $3 AND content_identity = $4 AND changes = $5
-			FOR UPDATE`, job.sourceID, job.readingID, job.etag, job.identity, job.changes).
+			FOR UPDATE`, job.sourceID, readingID, job.etag, job.identity, job.changes).
 			Scan(&held.copyReason, &held.copyAttempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

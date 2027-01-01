@@ -1326,11 +1326,22 @@ func filmStart(ctx context.Context, input string, before ...string) (first float
 	return 0, false, errors.New("no keyframe in the first 1024 frames of the film's picture")
 }
 
-// firstFrameAt returns the time of the first source video frame at or after t.
-// ffprobe starts reading at the keyframe before t, and counts the interval's
-// end as an absolute time, so the end is given as t plus two seconds.
+// firstFrameAt returns the time of the first source video frame at or after t. A short read with little stream
+// analysis finds it in nearly every film. Its answer is taken only when the frame is close to t: the read stops at
+// the first packet at or past t+1, and an earlier frame can be decoded after that one, by as much as the codec
+// reorders (16 frames, under 0.75 s from 23 fps up). Anything else is read again as before.
 func firstFrameAt(ctx context.Context, input string, t float64, before ...string) (float64, error) {
-	out, err := ffprobe(ctx, slices.Concat(before, []string{"-select_streams", "v:0", "-read_intervals", seconds(t) + "%" + seconds(t+2),
+	frame, err := frameRead(ctx, input, t, 1, slices.Concat(before, []string{"-probesize", "32768", "-analyzeduration", "0"})...)
+	if err == nil && frame <= t+0.25 {
+		return frame, nil
+	}
+	return frameRead(ctx, input, t, 2, before...)
+}
+
+// frameRead looks for that frame in the window seconds from t. ffprobe starts reading at the keyframe before t,
+// and counts the interval's end as an absolute time.
+func frameRead(ctx context.Context, input string, t, window float64, before ...string) (float64, error) {
+	out, err := ffprobe(ctx, slices.Concat(before, []string{"-select_streams", "v:0", "-read_intervals", seconds(t) + "%" + seconds(t+window),
 		"-show_entries", "packet=pts_time", "-of", "csv=p=0", input})...)
 	if err != nil {
 		return 0, err

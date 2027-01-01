@@ -790,6 +790,11 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 				asked = append(asked, location)
 			}
 		}
+		// So does filling in the start times of films read before they were stored.
+		filling, err := collection.StartTimesFilling(ctx, tx)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT j.key, j.kind, j.item_id, j.source_id, j.idx, j.priority, j.location
 			FROM subtitle_jobs j
 			WHERE (j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()))
@@ -812,10 +817,12 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 						)
 						OR (j.priority > $5 AND j.location = ANY($4::text[]))
 						OR (j.location = ANY($6::text[]) AND `+collection.CopyReadSQL("j.location")+`)
+						OR ($8::boolean AND j.priority >= $9)
 					)
 				)
 			ORDER BY j.priority, j.created_at, j.key
-			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited, scanning)
+			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited, scanning,
+			filling, SubtitlePriorityBackfill)
 		if err != nil {
 			return err
 		}

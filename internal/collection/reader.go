@@ -70,6 +70,7 @@ func (reader *Reader) Run(ctx context.Context) {
 	workers.Go(func() { reader.scans(ctx) })
 	workers.Go(func() { reader.backfillSubtitles(ctx) })
 	workers.Go(func() { reader.backfillDolbyVisionP7(ctx) })
+	workers.Go(func() { reader.fillStartTimes(ctx) })
 	workers.Wait()
 }
 

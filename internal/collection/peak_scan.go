@@ -161,7 +161,15 @@ func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
 		err = tx.QueryRow(ctx, claimedScanSQL, names, scanAttempts, disk).Scan(&next.sourceID, &next.readingID,
 			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
 		if errors.Is(err, pgx.ErrNoRows) {
-			eager := slices.DeleteFunc(slices.Clone(disk), func(name string) bool { return !slices.Contains(unasked, name) })
+			// A count nobody asked for leaves the turn to the start times.
+			var filling bool
+			if filling, err = StartTimesFilling(ctx, tx); err != nil {
+				return err
+			}
+			eager := slices.DeleteFunc(slices.Clone(disk), func(name string) bool {
+				declared, _ := reader.locationByName(name)
+				return !slices.Contains(unasked, name) || filling && declared.readsInTurn()
+			})
 			if len(eager) == 0 {
 				return nil
 			}
