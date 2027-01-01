@@ -4,7 +4,9 @@ package playback_test
 
 import (
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -107,11 +109,22 @@ func (deploy *rig) firstOf(playing converted, uri string) []byte {
 	return content
 }
 
+// minuteOfUHD is a 4K film of about a minute: nine seconds encoded, then repeated by copy. Encoding the whole minute
+// outlasts the fixture's hang limit on a busy runner.
+func minuteOfUHD(t *testing.T, color string) []byte {
+	t.Helper()
+	short := filepath.Join(t.TempDir(), "short.mp4")
+	if err := os.WriteFile(short, uhd(t, color, 9, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made(t, ".mp4", "-stream_loop", "6", "-i", short, "-c", "copy", "-tag:v", "hvc1")
+}
+
 // A prepared picture with its sound as a separate stream takes a hair more cores than the picture alone. On a worker
 // the picture all but fills, Play still makes it on demand, and that worker makes the sound while the picture is still
 // being made. The encoder reads at real time, so the minute of picture is running throughout.
 func TestPlayMakesAPreparedPictureAndItsSoundOnASmallWorker(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": uhd(t, "teal", 60, false)},
+	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": minuteOfUHD(t, "teal")},
 		withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "1"}))
 	optInOnDemand(deploy)
 
@@ -155,7 +168,7 @@ func (k pressedCPU) CPUPressure() (float64, bool) { return float64(k.pressure.Lo
 func TestAPressedWorkerTakesTheSoundOfThePictureItMakes(t *testing.T) {
 	t.Setenv("JELLYSCALE_CPU_REQUEST", "2000") // As the reference manifest declares a worker's request.
 	var pressure atomic.Int64
-	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": uhd(t, "teal", 60, false)},
+	deploy := started(t, map[string][]byte{"Quiet Harbour (2004).mp4": minuteOfUHD(t, "teal")},
 		withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "1",
 			kernel: pressedCPU{referenceCPU{transcode.SystemKernel()}, &pressure}}))
 	optInOnDemand(deploy)

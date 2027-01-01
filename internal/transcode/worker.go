@@ -730,15 +730,20 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	var all *ledger
 	stranded := func(queued capJob) bool {
 		queued.BesidePicture = true
-		return slices.ContainsFunc(jobs, func(j capJob) bool {
+		found := false
+		for _, j := range jobs {
 			if j.Worker == "" || !besidePicture(j, queued) {
-				return false
+				continue
 			}
 			if all == nil {
 				all = newLedger(nodes, jobs, func(capJob) bool { return true })
 			}
-			return !all.fits(j.Worker, queued)
-		})
+			if all.fits(j.Worker, queued) {
+				return false // That picture's worker takes it.
+			}
+			found = true
+		}
+		return found
 	}
 	selfCaps := selfNode.GPUCapabilities()
 	encModes := eligibleEncodeModes(selfCaps)
@@ -933,9 +938,10 @@ func waiveOwnAudio(l *ledger, workerID string, jobs []capJob, queued capJob, inc
 // and in the cautious pass also to newer reservations that any worker doubts so
 // an older small job cannot claim the healthy worker out from under them.
 func reservedProtects(nodes []capNode, queued, j capJob, withDoubted bool) bool {
-	// A playback's picture and sound were admitted together and hold no room against each other.
-	ownOtherHalf := besidePicture(queued, j) || besidePicture(j, queued)
-	return j.Worker == "" && j.Reserved && !ownOtherHalf && (queued.Helper || j.ID < queued.ID || (withDoubted && doubtedOnAny(nodes, j)))
+	// A picture waits for nothing reserved for its own sound. A sound waits for its picture's reservation whichever
+	// came first, though for its memory and scratch and not its cores (reservedLedger).
+	return j.Worker == "" && j.Reserved && !besidePicture(queued, j) &&
+		(queued.Helper || j.ID < queued.ID || besidePicture(j, queued) || (withDoubted && doubtedOnAny(nodes, j)))
 }
 
 // reservedLedger places queued reservations that take precedence over queued on
@@ -945,6 +951,10 @@ func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob, w
 	protects := func(j capJob) bool { return reservedProtects(nodes, queued, j, withDoubted) }
 	if !slices.ContainsFunc(jobs, protects) {
 		return nil
+	}
+	jobs = slices.Clone(jobs)
+	for i := range jobs {
+		jobs[i].noCores = jobs[i].Worker == "" && besidePicture(jobs[i], queued)
 	}
 	l := newLedger(nodes, jobs, func(j capJob) bool { return j.Kept || !j.Helper })
 	l.placeQueued(jobs, protects)

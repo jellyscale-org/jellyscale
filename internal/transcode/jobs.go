@@ -1481,10 +1481,6 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 			Admitted: unmarshalAdmittedBasis(admittedRaw),
 		}
 		wanted.applySpecJSON(spec)
-		// Who hears it, so that a picture's sound is not counted against it.
-		if i := slices.IndexFunc(jobs, func(o capJob) bool { return o.ID == job }); i >= 0 {
-			wanted.Owner, wanted.Watchers = jobs[i].Owner, jobs[i].Watchers
-		}
 		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, wanted, true)
 		return err
 	})

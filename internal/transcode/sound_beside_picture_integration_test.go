@@ -377,3 +377,73 @@ func TestASoundItsPicturesWorkerCannotHoldIsTakenElsewhere(t *testing.T) {
 	claimsNext(t, w1, 0)
 	claimsNext(t, w2, sound)
 }
+
+// Only one worker can hold the picture, and its sound is asked for first: what was reserved there stays the picture's.
+func TestASoundTakesNoMemoryItsPictureWasPromised(t *testing.T) {
+	first := newBesidePlay("ps-first", "01", "src1")
+	pictureMemory, _, err := first.picture.Price()
+	if err != nil {
+		t.Fatal(err)
+	}
+	soundMemory, _, err := first.sound.Price()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, nil)
+	w1 := r.claimer(t, "w1", first.picture.Cost())
+	r.exec(t, "UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w1'", pictureMemory)
+	w2 := r.claimer(t, "w2", first.picture.Cost())
+	r.exec(t, "UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w2'", soundMemory)
+	picture, sound := r.admitted(t, first)
+	r.ask(t, sound)
+	claimsNext(t, w1, 0)
+	claimsNext(t, w2, sound)
+	r.ask(t, picture)
+	claimsNext(t, w1, picture)
+}
+
+// Two pictures share a sound, and one of their workers can hold it: no full third worker takes it.
+func TestAFullWorkerLeavesASharedSoundOnePicturesWorkerCanHold(t *testing.T) {
+	first, joiner, other := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-joiner", "03", "src1"), newBesidePlay("ps-other", "09", "src9")
+	joiner.picture.VideoBitrate = 3_000_000 // A picture of its own beside the same sound.
+	memory, _, err := first.picture.Price()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, nil)
+	w1 := r.claimer(t, "w1", first.picture.Cost())
+	picture, sound := r.admitted(t, first)
+	r.ask(t, picture)
+	claimsNext(t, w1, picture)
+	r.exec(t, "UPDATE transcode_nodes SET memory_budget = $1 WHERE id = 'w1'", memory) // No room left for the sound.
+	w2 := r.claimer(t, "w2", 2*joiner.picture.Cost())
+	joined, shared := r.admitted(t, joiner)
+	if shared != sound {
+		t.Fatalf("the joiner got sound %d, want %d", shared, sound)
+	}
+	r.ask(t, joined)
+	claimsNext(t, w2, joined)
+	full := r.claimer(t, "w3", first.picture.Cost())
+	r.addPricedJob(t, other.picture, "w3", "ps-other", false, 0, 4)
+	r.ask(t, sound)
+	claimsNext(t, full, 0)
+	claimsNext(t, w2, sound)
+}
+
+// A joiner's first request promotes the picture another viewer reserved: that viewer's sound still does not count.
+func TestAJoinersPromotionCountsNoSoundAgainstThePicture(t *testing.T) {
+	first, other := newBesidePlay("ps-first", "01", "src1"), newBesidePlay("ps-other", "09", "src9")
+	r := newRig(t, nil)
+	w := r.claimer(t, "w1", 2*first.picture.Cost())
+	picture, sound := r.admitted(t, first)
+	r.ask(t, sound)
+	claimsNext(t, w, sound)
+	helper := r.addPricedJob(t, other.picture, "w1", "helper", true, 0, 4)
+	if got := r.place(t, first.picture, "ps-joiner"); got != picture {
+		t.Fatalf("the joiner got job %d, want %d", got, picture)
+	}
+	if state := r.jobState(t, helper); state != "running" {
+		t.Fatalf("helper is %s, stopped for a sound beside the picture; want running", state)
+	}
+	claimsNext(t, w, picture)
+}

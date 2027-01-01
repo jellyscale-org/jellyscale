@@ -788,6 +788,8 @@ type capJob struct {
 	// BesidePicture: the sound of a playback whose picture job is what the cores are judged on. It needs no cores
 	// free, only its memory, its scratch and a place under audioBound; its cores are recorded as any job's.
 	BesidePicture bool
+	// noCores: placed, it holds its memory and scratch and no cores, as a reserved picture does against its own sound.
+	noCores bool
 	// Class is the kind of re-encode (playback.Spec.CapacityClass) whose rating
 	// the worker's capacity for it is read from.
 	Class string
@@ -1297,6 +1299,9 @@ func (l *ledger) take(worker string, job capJob) {
 		if job.Share {
 			need *= shareFraction
 		}
+	}
+	if job.noCores {
+		need = 0
 	}
 	l.used[worker] += need
 	l.free[worker] = l.cores[worker] - l.used[worker]
@@ -2013,6 +2018,11 @@ func judgeReplacementAt(nodes []capNode, jobs []capJob, job capJob, basis *Admit
 // depends on (Kept), nor a helper of the job's own spec unless the job is stuck
 // waiting in the queue. Called under the helpers lock.
 func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJob, job capJob, stuck bool) (bool, error) {
+	// The row says who else hears a job that has one: a joiner's promotion names only the joiner.
+	if i := slices.IndexFunc(jobs, func(j capJob) bool { return j.ID == job.ID }); job.ID != 0 && i >= 0 {
+		job.Watchers = append(slices.Clone(jobs[i].Watchers), jobs[i].Owner)
+		job.Owner = cmp.Or(job.Owner, jobs[i].Owner)
+	}
 	// A picture never waits for its own sound: where job is one, its sounds keep their memory and hold no cores.
 	jobs = slices.Clone(jobs)
 	for i := range jobs {
