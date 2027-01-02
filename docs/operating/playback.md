@@ -89,7 +89,7 @@ Each playback has one line when it starts and one when it ends, apart from the c
 
 A refused Play is `a Play was refused`, with its `device`, `app` and `title` and no `playback`. A seven-day-old playback record is gone, but its lines last as long as your logs do.
 
-To follow a TV, take its `device` id and keep the lines that carry it, in time order; to follow one of its plays, keep those of one `playback`. With the replicas' logs gathered into one file and [`jq`](https://jqlang.org/):
+To follow a TV, take its `device` id and keep the lines that carry it, in time order; to follow one of its plays, keep those of one `playback`. With the replicas' logs gathered into one file, using `jq`:
 
 ```sh
 jq -cRn '[inputs | fromjson? | select(.device == "DEVICE")] | sort_by(.time)[]' jellyscale.log
