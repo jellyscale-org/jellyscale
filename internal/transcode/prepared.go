@@ -1128,7 +1128,8 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			return err
 		}
 		if pictureWaits {
-			outcome = prepareWait
+			// Not prepareWait, which tells the operator no worker is idle.
+			outcome = prepareBusy
 			return nil
 		}
 		if turns, shared := w.turnLocations(); slices.Contains(turns, location) {

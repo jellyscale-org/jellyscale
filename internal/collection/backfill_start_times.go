@@ -52,7 +52,8 @@ func (fill *startTimesFill) release() {
 }
 
 // StartTimesFilling says whether a worker still has start times to fill.
-// Speculative whole-film reads of shared or limited storage wait for it: behind
+// Speculative whole-film reads of shared or limited storage wait for it (new
+// films' passes only while it is not kept from reading, StartTimesKept): behind
 // a library's worth of them it would wait for days. It asks who holds the lock,
 // which costs next to nothing, where asking the readings reads them all.
 func StartTimesFilling(ctx context.Context, tx pgx.Tx) (held bool, err error) {
@@ -61,6 +62,20 @@ func StartTimesFilling(ctx context.Context, tx pgx.Tx) (held bool, err error) {
 			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
 			AND (classid::bigint << 32 | objid::bigint) = hashtextextended($1, 0))`, StartTimesLock).Scan(&held)
 	return held, err
+}
+
+// startTimesKeptSQL is true while a viewer, or work that goes before the fill,
+// keeps it from reading. That is the Dolby Vision fill's question, less the
+// passes for new films and the titles' pictures, which the fill goes before.
+// $1 is the location names, $2 subtitlePriorityProactive and $3 scanAttempts.
+const startTimesKeptSQL = dvBackfillBusySQL + ` OR ` + PlayingSQL
+
+// StartTimesKept says whether the fill is kept from reading now. Passes for new
+// films wait for it only while it is not: else they would wait for as long as
+// files wait to be read or checked, behind a fill that waits for those itself.
+func StartTimesKept(ctx context.Context, tx pgx.Tx, locations []string) (kept bool, err error) {
+	err = tx.QueryRow(ctx, startTimesKeptSQL, locations, subtitlePriorityProactive, scanAttempts).Scan(&kept)
+	return kept, err
 }
 
 // startTimesFromSQL is every read film that still lacks its start times and has
@@ -135,9 +150,8 @@ func (reader *Reader) fillStartTimeOnce(ctx context.Context, fill *startTimesFil
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1`+startTimesFromSQL+`)`, reader.locationNames()).Scan(&waiting); err != nil || !waiting {
 			return err
 		}
-		// It makes way for viewers as the other reads of films do, too.
-		return tx.QueryRow(ctx, dvBackfillBusySQL+` OR `+PlayingSQL,
-			reader.locationNames(), subtitlePriorityBackfill, scanAttempts).Scan(&busy)
+		busy, err = StartTimesKept(ctx, tx, reader.locationNames())
+		return err
 	})
 	fill.done = err == nil && !disagree && !waiting
 	switch {

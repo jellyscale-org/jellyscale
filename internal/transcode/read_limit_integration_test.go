@@ -108,11 +108,12 @@ func TestSpeculativePassesLetAnAskedCountGoFirst(t *testing.T) {
 	}
 }
 
-func TestBackfillPassesWaitForStartTimes(t *testing.T) {
+func TestPassesWaitForStartTimes(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	w := newDirectSubtitleWorker(t, r, nil)
-	limit(w, "films", 20_000_000)
+	location := r.location(t)
+	limit(w, location, 20_000_000)
 	// A worker still filling start times holds this.
 	fill, held, err := db.TryLock(ctx, r.pool, collection.StartTimesLock)
 	if err != nil || !held {
@@ -127,31 +128,37 @@ func TestBackfillPassesWaitForStartTimes(t *testing.T) {
 	}
 	claim := func() string {
 		t.Helper()
-		job, ok, err := w.claimProactiveSubtitle(ctx, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok {
-			return ""
-		}
+		job, key := claimProactive(t, w)
 		r.exec(t, `UPDATE subtitle_jobs SET state = 'done' WHERE key = $1`, job.Key)
-		return job.Key
+		return key
 	}
-	queue("subtitles/a/e/text", "films", SubtitlePriorityBackfill)
+	queue("subtitles/backlog/e/text", location, SubtitlePriorityBackfill)
+	queue("subtitles/new/e/text", location, SubtitlePriorityProactive)
 	if key := claim(); key != "" {
-		t.Fatalf("claimed %s, a backfill pass, while films wait for start times", key)
+		t.Fatalf("claimed %s while films wait for start times", key)
 	}
-	queue("subtitles/b/e/text", "films", SubtitlePriorityProactive)
-	if key := claim(); key != "subtitles/b/e/text" {
-		t.Fatalf("claimed %q, want the new film's pass, which the fill makes way for", key)
-	}
-	queue("subtitles/c/e/text", "unshared", SubtitlePriorityBackfill)
-	if key := claim(); key != "subtitles/c/e/text" {
+	queue("subtitles/elsewhere/e/text", "unshared", SubtitlePriorityBackfill)
+	if key := claim(); key != "subtitles/elsewhere/e/text" {
 		t.Fatalf("claimed %q, want the pass on storage where reads take no turns", key)
 	}
+	// A file waiting to be checked keeps the fill from reading, for as long as it takes.
+	r.exec(t, `UPDATE media_sources SET checked_token = NULL`)
+	if key := claim(); key != "subtitles/new/e/text" {
+		t.Fatalf("claimed %q, want the new film's pass while the fill is kept from reading", key)
+	}
+	if key := claim(); key != "" {
+		t.Fatalf("claimed %s, a backlog pass, while films wait for start times", key)
+	}
+	r.exec(t, `UPDATE media_sources SET checked_token = object_etag`)
+	queue("subtitles/newer/e/text", location, SubtitlePriorityProactive)
+	if key := claim(); key != "" {
+		t.Fatalf("claimed %s once the fill could read again", key)
+	}
 	fill.Release()
-	if key := claim(); key != "subtitles/a/e/text" {
-		t.Fatalf("claimed %q once the fill was done, want the backfill pass", key)
+	for _, want := range []string{"subtitles/newer/e/text", "subtitles/backlog/e/text"} {
+		if key := claim(); key != want {
+			t.Fatalf("claimed %q once the fill was done, want %s", key, want)
+		}
 	}
 }
 
