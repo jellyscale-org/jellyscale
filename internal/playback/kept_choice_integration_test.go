@@ -5,6 +5,7 @@ package playback_test
 import (
 	"context"
 	"net/http"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -385,12 +386,36 @@ func TestAMoveKeepsWhatTheKeptSoundIsFor(t *testing.T) {
 		}
 	}
 	deploy.keeps(title, map[string]any{"audioTrackId": told})
-	playing := deploy.playedConverted(map[string]any{"titleId": title, "device": mp4Browser()})
-	if playing.VersionID != larger {
-		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	var playing struct {
+		converted
+		KeptChoice map[string]string `json:"keptChoice"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": title, "device": mp4Browser()}), http.StatusCreated, &playing)
+	if playing.VersionID != larger || playing.KeptChoice["audio"] != "used" {
+		t.Fatalf("Play started on version %s, keptChoice %v, want %s with the sound used", playing.VersionID, playing.KeptChoice, larger)
+	}
+	// The picture is stream 0, the plain sound 1 and the described one 2. With two sounds each is a stream
+	// beside the picture's, and the player starts the kept one.
+	sound := deploy.defaultSound(playing.converted)
+	if len(sound) == 0 {
+		t.Fatal("no sound stream beside the picture")
+	}
+	stored := readStoredPlan(t, openRigPool(t, deploy), playing.ID)
+	if got := stored.Streams[path.Dir(sound[0])].Spec.AudioIndex; got != 2 {
+		t.Errorf("the player starts sound stream %d, want the described one, 2", got)
 	}
 	deploy.remove(played)
 
-	// The picture is stream 0, the plain sound 1 and the described one 2.
-	movedToSecondSound(t, deploy, playing, smaller)
+	// A player follows the move. Where the sound is a stream of its own, the first stream moved to still reads
+	// the deleted file, so it moves twice.
+	if got := deploy.segmentAfterMoves(playing.converted, "init.mp4"); got.status != http.StatusOK {
+		t.Fatalf("a segment after the file is gone: %d %s", got.status, got.body)
+	}
+	if delivery, _ := fetchDeliveryJSON(t, deploy, playing.ID); delivery.VersionID != smaller {
+		t.Fatalf("moved to version %s, want %s", delivery.VersionID, smaller)
+	}
+	moved := readStoredPlan(t, openRigPool(t, deploy), playing.ID)
+	if got := moved.Streams[moved.ActiveStream].Spec.AudioIndex; got != 2 {
+		t.Errorf("the move plays sound stream %d, want the described one, 2", got)
+	}
 }
