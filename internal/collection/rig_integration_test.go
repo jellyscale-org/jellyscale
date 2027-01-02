@@ -182,6 +182,7 @@ func (deploy *rig) migrate() {
 	deploy.t.Helper()
 	process, _ := servertest.Serve(deploy.t, deploy.env(), deploy.config())
 	process.Kill()
+	servertest.NoPictureJobs(deploy.t, deploy.db.Name)
 }
 
 // worker starts the worker role and waits until it says it is ready.

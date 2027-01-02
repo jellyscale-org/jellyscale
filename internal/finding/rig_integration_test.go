@@ -202,6 +202,7 @@ const busyReading = `SELECT (SELECT count(*) FROM media_sources WHERE state = 'p
 func (deploy *deployment) scan() {
 	deploy.t.Helper()
 	if deploy.worker == nil {
+		servertest.NoPictureJobs(deploy.t, deploy.db.Name)
 		deploy.worker = servertest.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
 		deploy.worker.Await(deploy.t, "the ready line", servertest.Text("Ready: jellyscale worker."))
 		deploy.worker.Await(deploy.t, "the first scan", servertest.Text(" finished: "))

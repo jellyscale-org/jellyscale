@@ -62,6 +62,7 @@ const (
 	SubtitlePriorityViewer      int16 = 0
 	SubtitlePriorityNextEpisode int16 = 5
 	SubtitlePriorityProactive   int16 = 10
+	SubtitlePriorityPictures    int16 = 14
 	SubtitlePriorityBackfill    int16 = 20
 )
 
@@ -716,10 +717,11 @@ func (w *Worker) turnLocations() (turns, shared []string) {
 	return turns, shared
 }
 
-// isFullFileSubtitleKey says whether the job reads over a whole film, which
-// takes a location's one background read: chapter pictures seek all through it.
+// isFullFileSubtitleKey says whether the job takes a location's one background
+// read: it reads over a whole film, as chapter pictures do seeking all through
+// it, or it reads a title's picture.
 func isFullFileSubtitleKey(kind, key string) bool {
-	return kind == "chapters" || kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
+	return kind == "chapters" || kind == "images" || kind == "sup" || kind == "pictures" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
 }
 
 func (w *Worker) chapterSettings() library.ChapterSettings {
@@ -745,7 +747,7 @@ func (w *Worker) dropUnwantedSubtitleJobs(ctx context.Context) error {
 		return nil
 	}
 	dropped, err := w.Pool.Exec(ctx, `DELETE FROM subtitle_jobs
-		WHERE priority > 0 AND kind <> 'chapters'
+		WHERE priority > 0 AND kind NOT IN ('chapters', 'pictures')
 			AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
 			AND location = ANY(CASE WHEN kind IN ('images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images'
 				THEN $1::text[] ELSE $2::text[] END)`, w.NoEmbeddedPrep, w.NoBesidePrep)
@@ -809,7 +811,8 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			}
 		}
 		// Filling in the start times of films read before they were stored goes before
-		// backlog passes and chapter pictures.
+		// backlog passes and chapter pictures. A title's picture does not wait for it:
+		// its job reads one small file, not a whole film.
 		filling, err := collection.StartTimesFilling(ctx, tx)
 		if err != nil {
 			return err
@@ -821,7 +824,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 				AND NOT (j.kind = 'chapters' AND $10::boolean)
 				AND NOT (
 					COALESCE(j.location = ANY($1::text[]), false)
-					AND (j.kind IN ('chapters', 'images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
+					AND (j.kind IN ('chapters', 'images', 'sup', 'pictures') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
 					AND (
 						($2::boolean AND j.location = ANY($3::text[]))
 						OR $7::boolean
@@ -829,7 +832,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 							SELECT 1 FROM subtitle_jobs other
 							WHERE other.state = 'running' AND other.lease_expires_at > now()
 								AND other.location = j.location
-								AND (other.kind IN ('chapters', 'images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images')
+								AND (other.kind IN ('chapters', 'images', 'sup', 'pictures') OR other.key LIKE '%/text' OR other.key LIKE '%/images')
 						)
 						OR EXISTS (
 							SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
@@ -1056,6 +1059,8 @@ func proactiveMetricKind(job subtitleJob) string {
 	switch {
 	case job.Kind == "chapters":
 		return "chapters"
+	case job.Kind == "pictures":
+		return "pictures"
 	case job.Kind == "images" || strings.HasSuffix(job.Key, "/images"):
 		return "images"
 	case strings.HasSuffix(job.Key, "/text"):
@@ -1181,13 +1186,18 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 const subtitleAnswer = 2500 * time.Millisecond
 
 // subtitleUnread is filmUnread for a subtitle job, whose key names the version of the film it is for.
+// A picture's job reads no film: it names no source, which would be taken for the title's first.
 func (w *Worker) subtitleUnread(ctx context.Context, answerBy time.Time, job subtitleJob, err error) bool {
-	return err != nil && w.filmUnread(ctx, answerBy, job.Item, job.Source, "", err)
+	return err != nil && job.Kind != "pictures" && w.filmUnread(ctx, answerBy, job.Item, job.Source, "", err)
 }
 
 // finishSubtitleJob records how a job ended. A job that could not read its film (unread) counts no attempt and is
 // never failed for good.
 func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, watermark *subtitleWatermark, err error, unread, yielded, shuttingDown bool, log *slog.Logger) {
+	if job.Kind == "pictures" {
+		w.finishPictureJob(finish, job, err, yielded || shuttingDown, log)
+		return
+	}
 	state, reason := "done", ""
 	// Only what is the file's doing is for good; see FillFonts for the fonts,
 	// whose such failures are recorded as a result, not as a failure.
@@ -1442,6 +1452,9 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 			w.fileChanged(ctx, pinned.Source, pinned.Version, pinned.Err)
 		}
 		return nil, err
+	}
+	if job.Kind == "pictures" {
+		return nil, w.keepPicture(ctx, job)
 	}
 	source, found, err := w.Sources.Source(ctx, job.Item, job.Source)
 	if err != nil {

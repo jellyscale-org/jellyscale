@@ -209,3 +209,13 @@ func FailMarkCreation(t *testing.T, database string) (remove func()) {
 	RunSQL(t, database, failMarkSQL)
 	return func() { RunSQL(t, database, dropFailMarkSQL) }
 }
+
+// NoPictureJobs keeps workers from queueing the jobs that keep pictures, for a
+// test of what a scan and a request do with a picture that has no copy yet. A
+// job would otherwise run only when the first scan beat the worker's first pass.
+func NoPictureJobs(t *testing.T, database string) {
+	t.Helper()
+	RunSQL(t, database, `CREATE OR REPLACE FUNCTION no_picture_jobs() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+		CREATE OR REPLACE TRIGGER no_picture_jobs BEFORE INSERT ON subtitle_jobs
+		FOR EACH ROW WHEN (NEW.kind = 'pictures' AND NEW.state = 'queued') EXECUTE FUNCTION no_picture_jobs()`)
+}

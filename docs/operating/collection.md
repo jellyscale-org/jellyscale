@@ -275,6 +275,10 @@ Words set apart after an episode code are the episode's title, whatever they say
 
 A film's poster is `<file name>.jpg`, `<file name>-poster.jpg`, or `poster.jpg` in a folder that holds only that film. A show's is `poster.jpg` in its folder. `jpeg`, `png` and `webp` work too. A picture over 10 MiB is not chosen, and the scan report says so (`Picture … is not used: it is larger than 10 MiB.`); the next in that order is. No picture is made from a film. A title with no poster of its own is given TMDB's when [TMDB is on](#tmdb-facts-pictures-and-episode-stills).
 
+## Kept pictures
+
+Workers keep in the made location a copy of every poster and wide picture beside the films, and every smaller size of each picture and episode still, so that apps get them at once, also while a films location is slow or away. This is background work: it waits behind viewers and new films, and reads a shared location one file at a time. A changed picture replaces the old one once the new file has been read whole and decoded. A file that cannot be decoded is tried three times and then left until it changes; one that could not be read is tried again every ten minutes.
+
 ## Wide pictures
 
 A film's wide picture (its background) is the first of these that exists, in this order: `<file name>-fanart`, `<file name>-backdrop`; `fanart`, `backdrop` in a folder that holds only that film (or inside a disc folder); then `<file name>-landscape`, `landscape`. A show's is `fanart`, `backdrop`, then `landscape` in its folder. The extensions (`jpg`, `jpeg`, `png`, `webp`) and the 10 MiB limit are the poster's. It must be wider than it is tall, and its content must match its extension.

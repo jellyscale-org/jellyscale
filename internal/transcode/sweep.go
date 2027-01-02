@@ -46,6 +46,11 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 				w.Log.Warn("queueing chapter pictures failed; the next pass tries again", "error", err)
 			}
 		}
+		if w.Media != nil && w.Sources != nil && w.Sources.Made != "" && w.claimSweep(ctx, "pictures", every) {
+			if err := w.queuePictures(ctx); err != nil && ctx.Err() == nil {
+				w.Log.Error("queueing pictures failed; the next pass tries again", "error", err)
+			}
+		}
 		if w.claimSweep(ctx, "prepare", every) {
 			if err := w.prepare(ctx); err != nil && ctx.Err() == nil {
 				w.Log.Error("preparing renditions failed; the next pass tries again", "error", err)
@@ -98,6 +103,7 @@ func (w *Worker) sweep(ctx context.Context, segments, assets bool) error {
 		// the film can't give it: the film is not read whole again for it. The row
 		// goes with the file version it is for, the key being subtitles.ImagesKey's.
 		`DELETE FROM subtitle_jobs WHERE state IN ('done', 'failed') AND ended_at < now() - interval '1 day'
+			AND kind <> 'pictures' -- Its row is the record of what is kept; queuePictures drops it.
 			AND NOT (kind = 'images' AND state = 'done' AND skipped <> '{}'
 				AND EXISTS (SELECT 1 FROM media_sources m WHERE m.id::text = source_id
 					AND key = 'subtitles/' || m.id || '/' || left(encode(sha256(convert_to(m.object_etag, 'UTF8')), 'hex'), 16) || '/images'))`,

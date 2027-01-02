@@ -15,7 +15,7 @@ const titleValues = `parent_id = NULLIF($3, '')::uuid, name = $4, year = NULLIF(
 	picture_location = NULLIF($16, ''), picture_key = NULLIF($17, ''), picture_version = NULLIF($18, ''),
 	sort_name = $19, sort_group = $20,
 	wide_location = NULLIF($21, ''), wide_key = NULLIF($22, ''), wide_version = NULLIF($23, ''),
-	wide_width = NULLIF($24, 0), wide_height = NULLIF($25, 0), wide_lettering = $26`
+	wide_width = NULLIF($24, 0), wide_height = NULLIF($25, 0), wide_lettering = $26, next_pictures = $27`
 
 func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 	if changed.stored == nil {
@@ -23,9 +23,13 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 			return err
 		}
 	}
+	poster, wide, next, err := shownPictures(ctx, tx, changed)
+	if err != nil {
+		return err
+	}
 	var lettering *bool
-	if changed.Wide.Key != "" {
-		lettering = &changed.Wide.Lettering
+	if wide.Key != "" {
+		lettering = &wide.Lettering
 	}
 	if changed.stored != nil && (changed.Kind == kindFilm || changed.Kind == kindShow) {
 		// Lock the items row first, then read chosen_by_hand in a separate
@@ -41,7 +45,7 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 		var chosenByHand bool
 		var manualName, localName, localizedTitle, searchName *string
 		var manualYear *int
-		err := tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name, facts->>'title', search_name
+		err = tx.QueryRow(ctx, `SELECT chosen_by_hand, manual_name, manual_year, local_name, facts->>'title', search_name
 			FROM title_enrichment WHERE item_id = $1::uuid`, changed.ID).Scan(&chosenByHand, &manualName, &manualYear, &localName, &localizedTitle, &searchName)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -89,12 +93,12 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 				picture_location = NULLIF($16, ''), picture_key = NULLIF($17, ''), picture_version = NULLIF($18, ''),
 				sort_name = $19, sort_group = $20,
 				wide_location = NULLIF($21, ''), wide_key = NULLIF($22, ''), wide_version = NULLIF($23, ''),
-				wide_width = NULLIF($24, 0), wide_height = NULLIF($25, 0), wide_lettering = $26
+				wide_width = NULLIF($24, 0), wide_height = NULLIF($25, 0), wide_lettering = $26, next_pictures = $27
 			WHERE id = $1`,
 			changed.ID, changed.Kind, changed.Parent, displayName, displayYear, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
 			changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
-			changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
-			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering); err != nil {
+			poster.Location, poster.Key, poster.Version, sortName, sortGroup,
+			wide.Location, wide.Key, wide.Version, wide.Width, wide.Height, lettering, next); err != nil {
 			return err
 		}
 		if chosenByHand && nameOrYearChanged {
@@ -119,8 +123,8 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 		if _, err := tx.Exec(ctx, "UPDATE items SET kind = $2, "+titleValues+" WHERE id = $1",
 			changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
 			changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
-			changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup,
-			changed.Wide.Location, changed.Wide.Key, changed.Wide.Version, changed.Wide.Width, changed.Wide.Height, lettering); err != nil {
+			poster.Location, poster.Key, poster.Version, sortName, sortGroup,
+			wide.Location, wide.Key, wide.Version, wide.Width, wide.Height, lettering, next); err != nil {
 			return err
 		}
 	}

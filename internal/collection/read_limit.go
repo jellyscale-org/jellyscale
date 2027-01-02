@@ -150,7 +150,7 @@ func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string, limited bool)
 	err = tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM subtitle_jobs
 			WHERE state = 'running' AND lease_expires_at > now() AND location = $1
-				AND (kind IN ('chapters', 'images', 'sup') OR key LIKE '%/text' OR key LIKE '%/images'))
+				AND (kind IN ('chapters', 'images', 'sup', 'pictures') OR key LIKE '%/text' OR key LIKE '%/images'))
 		OR EXISTS (SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
 			WHERE m.location = $1 AND s.worker IS NOT NULL AND s.lease_expires_at > clock_timestamp())
 		OR ($2 AND `+CopyReadSQL("$1")+`)`, location, limited).Scan(&busy)
