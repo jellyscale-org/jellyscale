@@ -785,11 +785,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 	limited := slices.DeleteFunc(slices.Clone(turns), func(name string) bool { return w.ReadLimits[name] <= 0 })
 	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
 	var viewerBusy, playing, holdChapters, scanning bool
-	if err := w.Pool.QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM subtitle_jobs
-			WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
-		OR EXISTS (SELECT 1 FROM transcode_jobs
-			WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
+	if err := w.Pool.QueryRow(ctx, `SELECT `+viewerBusySQL+`,
 		$1::boolean AND `+collection.PlayingSQL+`, `+chaptersWait+`, `+collection.ScanningSQL,
 		len(shared) > 0).Scan(&viewerBusy, &playing, &holdChapters, &scanning); err != nil {
 		return subtitleJob{}, false, err
@@ -798,7 +794,9 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 		return subtitleJob{}, false, nil
 	}
 	var job subtitleJob
-	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+	var copyFirst string         // a location to offer a copy before its backlog pass
+	offered := map[string]bool{} // locations offered one in this claim
+	claim := func(tx pgx.Tx) error {
 		// A count a Play asked for gets the turn before backlog passes do.
 		asked := []string{}
 		for _, location := range turns {
@@ -860,6 +858,18 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 		}
 		taken := map[string]bool{}
 		for _, cand := range candidates {
+			if cand.Priority == SubtitlePriorityBackfill && isFullFileSubtitleKey(cand.Kind, cand.Key) &&
+				!offered[cand.Location] && w.copiesTakeTurns(cand.Location) {
+				var last bool
+				if err := tx.QueryRow(ctx, "SELECT "+copiesWentLastSQL, cand.Location).Scan(&last); err != nil {
+					return err
+				}
+				// Decided before the turn is locked, so the preparer finds it free.
+				if !last {
+					copyFirst = cand.Location
+					return pgx.ErrNoRows
+				}
+			}
 			if slices.Contains(turns, cand.Location) && isFullFileSubtitleKey(cand.Kind, cand.Key) {
 				if taken[cand.Location] {
 					continue
@@ -923,11 +933,24 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			return nil
 		}
 		return pgx.ErrNoRows
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return subtitleJob{}, false, nil
 	}
-	return job, err == nil, err
+	for {
+		copyFirst = ""
+		err := pgx.BeginFunc(ctx, w.Pool, claim)
+		// The backlog's turn goes to a due copy if one can be queued now; with none
+		// due, no room or no idle worker, the pass is claimed at once.
+		if location := copyFirst; location != "" {
+			offered[location] = true
+			if err := w.prepareAt(ctx, location); err != nil && ctx.Err() == nil {
+				w.Log.Warn("offering a subtitle pass's turn to a copy failed; the pass takes it", "location", location, "error", err)
+			}
+			continue
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return subtitleJob{}, false, nil
+		}
+		return job, err == nil, err
+	}
 }
 
 func (w *Worker) registerProactiveCancel(key string, cancel context.CancelCauseFunc) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/store"
 )
@@ -105,6 +106,33 @@ func CopyReadSQL(location string) string {
 			AND m.location = ` + location + `)`
 }
 
+// The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
+const turnKeySQL = `hashtextextended('proactive-subtitle:nas:' || $1, 0)`
+
+// ErrReadTurnHeld is SettleReadTurn's answer when the turn stayed locked. Its
+// transaction can only be rolled back.
+var ErrReadTurnHeld = errors.New("the location's read turn stayed locked")
+
+// SettleReadTurn waits out any claim of the location's turn being made now and
+// keeps others from claiming it until tx ends, so that TakeReadTurn's answer is
+// about the reads running there and not about a claim that takes none. It waits
+// at most wait: the start-times fill keeps the turn locked while it reads a film.
+func SettleReadTurn(ctx context.Context, tx pgx.Tx, location string, wait time.Duration) error {
+	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", strconv.FormatInt(wait.Milliseconds(), 10)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock("+turnKeySQL+")", location)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
+		return ErrReadTurnHeld
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT")
+	return err
+}
+
 // TakeReadTurn takes, until tx ends, the one turn a location on shared or
 // limited storage has for a background read of a whole film, which is what
 // keeps the reads of all workers together at its limit. It is false while such
@@ -112,8 +140,7 @@ func CopyReadSQL(location string) string {
 // other where a limit is set (limited), and beside the turns where none is.
 func TakeReadTurn(ctx context.Context, tx pgx.Tx, location string, limited bool) (bool, error) {
 	var locked bool
-	// The key is the one earlier releases lock, so a rolling upgrade keeps one turn.
-	err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('proactive-subtitle:nas:' || $1, 0))`, location).Scan(&locked)
+	err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock("+turnKeySQL+")", location).Scan(&locked)
 	if err != nil || !locked {
 		return false, err
 	}

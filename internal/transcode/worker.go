@@ -110,8 +110,10 @@ type Worker struct {
 	// (sweep.go). SweepEvery is the sweep period; zero is a minute.
 	Budget     int64
 	SweepEvery time.Duration
-	// shortOfRoom is the rendition last said to have no room, so that is not said every pass; only the sweep's
-	// goroutine uses it.
+	// preparing holds the preparer's passes one at a time: the sweep and a subtitle
+	// claim both run it, and both write what it remembers between passes.
+	preparing sync.Mutex
+	// shortOfRoom is the rendition last said to have no room, so that is not said every pass.
 	shortOfRoom string
 	// copiesNeed is the made.budget that would hold every permanent copy, as the preparer's last pass found.
 	copiesNeed int64
@@ -1218,7 +1220,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
 			result = "interrupted"
-			if job.Prepare && (errors.Is(err, errDraining) || errors.Is(err, errViewerPlaysCopy) || errors.Is(err, errScanReadsCopy)) {
+			if job.Prepare && (errors.Is(err, errDraining) || errors.Is(err, errViewerPlaysCopy) || errors.Is(err, errScanReadsCopy) || errors.Is(err, errViewerReadsCopy)) {
 				preparedOutcomes.WithLabelValues("preempted").Inc()
 			}
 			log.Info("transcode interrupted", "reason", reason)

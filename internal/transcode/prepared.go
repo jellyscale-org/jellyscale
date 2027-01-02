@@ -780,7 +780,13 @@ func lowest(cmd *exec.Cmd) bool {
 // versions that are gone from these copies, and queues the next rendition to make, if a worker has room for it and
 // the made location's budget has room for all of it. It queues one at a time, and nothing while one waits for a
 // worker, so the queue is never the preparer's.
-func (w *Worker) prepare(ctx context.Context) error {
+func (w *Worker) prepare(ctx context.Context) error { return w.prepareAt(ctx, "") }
+
+// prepareAt is prepare, queueing only a copy of a film at the location when one
+// is named. The sweep and a subtitle claim may run it at once.
+func (w *Worker) prepareAt(ctx context.Context, only string) error {
+	w.preparing.Lock()
+	defer w.preparing.Unlock()
 	if err := w.releaseCopies(ctx); err != nil {
 		return err
 	}
@@ -956,13 +962,13 @@ func (w *Worker) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	short := false            // a rendition of this pass has no room
+	short := only != ""       // a rendition of this pass has no room; only the sweep's own pass says so
 	busy := map[string]bool{} // locations whose read turn is taken
 	for i, hash := range due {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
 		cand := candidates[at]
 		found := cand.found
-		if busy[found.Location] {
+		if busy[found.Location] || only != "" && found.Location != only {
 			continue
 		}
 		cachedLen := lengths[found.ID]
@@ -1055,6 +1061,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 	becameReady := false
 	outcome := prepareWait
 	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		// The turn's lock before 'helpers', which viewers' jobs wait for too: nothing
+		// that holds the turn's takes 'helpers'.
+		if w.ReadLimits[location] > 0 {
+			if err := collection.SettleReadTurn(ctx, tx, location, turnWait); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
 			return err
 		}
@@ -1116,11 +1129,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 			return nil
 		}
 		if turns, shared := w.turnLocations(); slices.Contains(turns, location) {
-			var playing, scanning bool
-			if err := tx.QueryRow(ctx, "SELECT "+collection.PlayingSQL+", "+collection.ScanningSQL).Scan(&playing, &scanning); err != nil {
+			var playing, scanning, waiting bool
+			// A viewer waiting for a pass would stop the copy at once.
+			query := "SELECT " + collection.PlayingSQL + ", " + collection.ScanningSQL + ", " + viewerPassSQL("$1")
+			if err := tx.QueryRow(ctx, query, location).Scan(&playing, &scanning, &waiting); err != nil {
 				return err
 			}
-			if scanning || playing && slices.Contains(shared, location) {
+			if scanning || waiting || playing && slices.Contains(shared, location) {
 				outcome = prepareBusy
 				return nil
 			}
@@ -1141,6 +1156,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 				if free, err = collection.TakeReadTurn(ctx, tx, location, true); err != nil {
 					return err
 				}
+			}
+			if free {
+				first, err := passesGoFirst(ctx, tx, location)
+				if err != nil {
+					return err
+				}
+				free = !first
 			}
 			if !free {
 				outcome = prepareBusy
@@ -1172,6 +1194,9 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, location
 		outcome = prepareQueued
 		return nil
 	})
+	if errors.Is(err, collection.ErrReadTurnHeld) {
+		return prepareBusy, nil
+	}
 	if err != nil {
 		return outcome, err
 	}

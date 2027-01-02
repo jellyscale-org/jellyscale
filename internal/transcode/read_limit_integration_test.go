@@ -619,15 +619,17 @@ func TestNoCopyStartsFromSharedStorageWhilePeopleWatch(t *testing.T) {
 }
 
 // A copy made ahead of time reads at the location's limit and stops when a
-// viewer plays or a scan reads; a conversion a viewer waits for does none of it.
+// viewer plays, a scan reads or a viewer waits for subtitles from there; a
+// conversion a viewer waits for does none of it.
 func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 	for _, kind := range []struct {
 		name    string
 		prepare bool
 		audio   bool
 		scan    bool
-	}{{"viewer", false, false, false}, {"copy of the picture", true, false, false}, {"copy of the sound", true, true, false},
-		{"copy beside a scan", true, false, true}} {
+		asked   bool
+	}{{"viewer", false, false, false, false}, {"copy of the picture", true, false, false, false}, {"copy of the sound", true, true, false, false},
+		{"copy beside a scan", true, false, true, false}, {"copy beside a viewer's subtitles", true, false, false, true}} {
 		t.Run(kind.name, func(t *testing.T) {
 			r := newRig(t, nil)
 			ctx := context.Background()
@@ -692,9 +694,15 @@ func TestACopyIsReadAtTheLimitAndAViewersConversionIsNot(t *testing.T) {
 			}
 			ends := "done"
 			if kind.prepare {
-				if kind.scan {
+				switch {
+				case kind.scan:
 					r.scanRunning(t)
-				} else {
+				case kind.asked:
+					// Already running elsewhere: this worker would take a queued one and end it before the copy looks.
+					r.exec(t, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location, state, worker, lease_expires_at)
+						VALUES ('subtitles/asked/e/text', 'track', 'i', 'asked', 2, $1, $2, 'running', 'another', now() + interval '1 hour')`,
+						SubtitlePriorityViewer, source.StoreURI)
+				default:
 					r.watchPlayback(t)
 				}
 				ends = "cancelled"
