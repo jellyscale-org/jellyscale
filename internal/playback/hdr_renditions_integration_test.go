@@ -1295,9 +1295,10 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	big.end(big.credential, busy4K.ID)
 	big.end(big.credential, busyFill.ID)
 
-	// 2. 8-core / 3.2 GiB-budget worker (default 4 GiB pod): 4K AV1 (3.7 GiB)
-	// steps down on memory budget to 1440p AV1 HDR (2.3 GiB),
-	// while explicit 4K pick refuses strictly cannot-convert-now.
+	// 2. 8-core worker with 3296 MiB, 2396 MiB of it budget: 4K AV1 (3.7 GiB)
+	// steps down on memory budget to 1440p AV1 HDR (2.3 GiB), while explicit 4K
+	// pick refuses strictly cannot-convert-now. The 1440p picture leaves no room
+	// for sound apart (100 MiB), so it comes as one combined stream.
 	memBound := started(t, map[string][]byte{
 		"UHD Mem (2020).mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 8, workerMemory: 3296 * spec.MiB, maxProcs: 16}))
@@ -1316,8 +1317,11 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	if !slices.Contains(step1440.How.Why, "fewer-lines") || slices.Contains(step1440.How.Why, "machines-too-slow") {
 		t.Errorf("1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", step1440.How.Why)
 	}
-	if rev := memBound.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1440.ID); rev != 11 {
-		t.Errorf("1440p HDR plan revision = %d, want 11", rev)
+	if rev := memBound.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1440.ID); rev != 5 {
+		t.Errorf("1440p HDR plan revision = %d, want 5", rev)
+	}
+	if memBound.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND plan->>'combinedReason' = 'separate-admission-refused'`, step1440.ID) != 1 {
+		t.Error("1440p HDR is not combined because its sound apart was refused")
 	}
 	memBound.end(memBound.credential, step1440.ID)
 
