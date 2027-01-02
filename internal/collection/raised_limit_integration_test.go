@@ -16,8 +16,8 @@ import (
 )
 
 // A build that raises a limit reads again what hit it, and checks again what it
-// kept from being fingerprinted. No released build has raised one, so this
-// raises one here and asks what a reader would take.
+// kept from being fingerprinted. This raises two here and asks what a reader
+// would take.
 func TestARaisedLimitHasExactlyWhatItStoppedReadAgain(t *testing.T) {
 	database := servertest.NewDatabase(t)
 	address, err := url.Parse(testenv.DatabaseURL(t))
@@ -79,16 +79,47 @@ func TestARaisedLimitHasExactlyWhatItStoppedReadAgain(t *testing.T) {
 		return reread, recheck
 	}
 
+	before := raisedLimits
+	t.Cleanup(func() { raisedLimits = before })
+	raisedLimits = map[string]int64{}
 	if reread, recheck := taken(); reread != "" || recheck != "" {
 		t.Fatalf("with no limit raised, %q is read again and %q checked again", reread, recheck)
 	}
-	before := raisedLimits
-	t.Cleanup(func() { raisedLimits = before })
 	raisedLimits = map[string]int64{"keyframes": 1, "requests": 2}
 	if reread, recheck := taken(); reread != cut || recheck != undescribed {
 		t.Errorf("after the raise, %q is read again and %q checked again; want %q and %q", reread, recheck, cut, undescribed)
 	}
 	if reread, recheck := taken(); reread != "" || recheck != "" {
 		t.Errorf("while those are being done, %q and %q are taken too", reread, recheck)
+	}
+}
+
+// An earlier build stopped healthy films with many tracks at the limit on
+// requests. Each is read again by itself, once; one that was read is left alone.
+func TestAFilmStoppedOnRequestsByAnEarlierBuildIsReadAgainOnce(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, _ := listedFilm(t, pool, shortFilm(t), "film.mkv")
+	if done := takeEverythingDue(t, reader); done != 1 {
+		t.Fatalf("the film was read %d times; want once", done)
+	}
+
+	// As the earlier build stored it, before any raise.
+	run(t, pool, "UPDATE readings SET limits_revision = 0")
+	if done := takeEverythingDue(t, reader); done != 0 {
+		t.Errorf("a film that was read is read %d more times", done)
+	}
+
+	run(t, pool, "UPDATE readings SET state = 'failed', reason = 'over-limit', failed_limit = 'requests', limits_revision = 0")
+	if done := takeEverythingDue(t, reader); done != 1 {
+		t.Errorf("the stopped film was read %d times; want once", done)
+	}
+	if !holds(t, pool, "(SELECT state = 'read' AND failed_limit IS NULL FROM readings)") {
+		t.Error("the stopped film was not read")
+	}
+
+	// One that is stopped again waits for a later build.
+	run(t, pool, "UPDATE readings SET state = 'failed', reason = 'over-limit', failed_limit = 'requests'")
+	if done := takeEverythingDue(t, reader); done != 0 {
+		t.Errorf("a film stopped by this build is read %d more times", done)
 	}
 }

@@ -449,9 +449,15 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 }
 
 // batchTimingPackets bounds the single ffprobe read used to capture the first
-// video keyframe and first audio packet timestamps together. Any stream not
-// seen within this window falls back to its targeted probe.
+// video keyframe and first audio packet timestamps together.
 const batchTimingPackets = 128
+
+// missedAudioInterval is the seconds read once, from the first sound packet, for
+// the sound tracks the batch did not reach: many tracks fill it, and a dub may
+// start later than the others. Only a track still missing gets a probe of its own.
+// shortcut: each of those costs requests, so some sixty tracks starting this much
+// after the first sound still pass the limit; widen it if a real file does.
+const missedAudioInterval = "%+5"
 
 func isFatalTimingErr(err error) bool {
 	if err == nil {
@@ -465,9 +471,9 @@ func isFatalTimingErr(err error) bool {
 }
 
 // firstStreamStartTicks probes the first video keyframe and first packet PTS
-// of every listed audio stream in a single ffprobe invocation, falling back to
-// targeted per-stream probes only for streams not settled within the initial
-// bounded packet window (or when the first video keyframe has a negative PTS).
+// of every listed audio stream in a single ffprobe invocation, then reading
+// together the audio streams it did not reach, and probing on its own only what
+// is still not settled (or a first video keyframe that has a negative PTS).
 func firstStreamStartTicks(ctx context.Context, input string, videoStreamIndex, videoNumber int, audioIndexes []int, reading *readingInput) (*int64, map[int]*int64, error) {
 	audioTicks := make(map[int]*int64, len(audioIndexes))
 	wantAudio := make(map[int]bool, len(audioIndexes))
@@ -486,6 +492,18 @@ func firstStreamStartTicks(ctx context.Context, input string, videoStreamIndex, 
 	videoSettled := videoStreamIndex < 0
 	videoNeedsZero := false
 	seenAudio := make(map[int]bool, len(audioIndexes))
+	// heard records a sound stream's first packet.
+	heard := func(idx int, ptsTime string) {
+		if !wantAudio[idx] || seenAudio[idx] {
+			return
+		}
+		seenAudio[idx] = true
+		pts, err := strconv.ParseFloat(ptsTime, 64)
+		if err == nil && !math.IsNaN(pts) && !math.IsInf(pts, 0) {
+			pts = max(min(pts, maxDuration), -maxDuration)
+			audioTicks[idx] = media.Ptr(int64(math.Round(pts * ticksPerSecond)))
+		}
+	}
 	if err == nil {
 		var parsed struct {
 			Packets []struct {
@@ -512,14 +530,7 @@ func firstStreamStartTicks(ctx context.Context, input string, videoStreamIndex, 
 						}
 					}
 				}
-				if wantAudio[idx] && !seenAudio[idx] {
-					seenAudio[idx] = true
-					pts, parseErr := strconv.ParseFloat(packet.PTS, 64)
-					if parseErr == nil && !math.IsNaN(pts) && !math.IsInf(pts, 0) {
-						pts = max(min(pts, maxDuration), -maxDuration)
-						audioTicks[idx] = media.Ptr(int64(math.Round(pts * ticksPerSecond)))
-					}
-				}
+				heard(idx, packet.PTS)
 			}
 		}
 	} else {
@@ -542,6 +553,25 @@ func firstStreamStartTicks(ctx context.Context, input string, videoStreamIndex, 
 		}
 		if err == nil {
 			videoTicks = ticks
+		}
+	}
+	// One stream left costs one run either way.
+	if len(audioIndexes)-len(seenAudio) > 1 {
+		res, err := runProbe(ctx, []string{"-v", "error", "-ignore_chapters", "1",
+			"-select_streams", "a", "-read_intervals", missedAudioInterval,
+			"-show_entries", "packet=stream_index,pts_time",
+			"-of", "csv=p=0", "--", input}, reading)
+		if isFatalTimingErr(err) {
+			return nil, nil, err
+		}
+		if err == nil {
+			// CSV, for thousands of packets to stay within the tool's output bound.
+			for _, line := range strings.Fields(string(res.Stdout)) {
+				fields := strings.Split(line, ",")
+				if idx, err := strconv.Atoi(fields[0]); err == nil && len(fields) > 1 {
+					heard(idx, fields[1])
+				}
+			}
 		}
 	}
 	for _, idx := range audioIndexes {

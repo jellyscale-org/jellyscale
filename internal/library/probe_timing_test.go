@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"jellyscale/internal/media"
@@ -278,5 +279,48 @@ esac`)
 	}
 	if !contains(got, "-select_streams 3") {
 		t.Errorf("missing stream 3 must fall back to targeted probe:\n%s", got)
+	}
+}
+
+// Each run of the tool costs requests of the film, so the tracks the first
+// packets did not hold are read together, and only one that is still missing is
+// looked for on its own.
+func TestProbeReadsTheSoundTracksTheFirstPacketsMissedTogether(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	writeFakeFFprobe(t, `echo "$*" >> "`+log+`"
+case "$*" in
+*-show_format*)
+	echo '{"format":{"format_name":"matroska,webm","duration":"20.000000","start_time":"0.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"r_frame_rate":"24/1"},{"index":1,"codec_type":"audio","codec_name":"eac3"},{"index":2,"codec_type":"audio","codec_name":"eac3"},{"index":3,"codec_type":"audio","codec_name":"eac3"},{"index":4,"codec_type":"audio","codec_name":"eac3"}]}'
+	;;
+*%+#128*)
+	echo '{"packets":[{"stream_index":0,"pts_time":"0.000000","flags":"K__"},{"stream_index":1,"pts_time":"0.000000","flags":"K__"}]}'
+	;;
+*"-select_streams a -read_intervals %+5"*)
+	printf '%s\n' '1,0.000000' '2,0.250000' '3,2.000000,' '2,0.282000'
+	;;
+*"-select_streams 4"*)
+	echo '{"packets":[{"pts_time":"9.000000"}]}'
+	;;
+*)
+	echo "unexpected ffprobe: $*" >&2; exit 2
+	;;
+esac`)
+
+	probe, err := ProbeInput(context.Background(), "/media/dubbed.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]int64{1: 0, 2: 2_500_000, 3: 20_000_000, 4: 90_000_000}
+	for _, track := range probe.Tracks {
+		if track.StartTicks == nil || *track.StartTicks != want[track.Index] {
+			t.Errorf("audio stream %d StartTicks = %v, want %d", track.Index, track.StartTicks, want[track.Index])
+		}
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Count(string(data), "\n"); calls != 4 {
+		t.Errorf("%d ffprobe calls, want 4 (the file, the first packets, the rest together, the straggler):\n%s", calls, data)
 	}
 }

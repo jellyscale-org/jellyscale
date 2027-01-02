@@ -23,12 +23,16 @@ func retryDelay(attempts int) time.Duration {
 	return delay
 }
 
-// raisedLimits names each limit a build has raised, with the number of that
-// raise, each higher than the one before. A reading that hit the limit before
-// is read again, and a copy it kept from being fingerprinted is checked again.
+// raisedLimits names each limit a build reads further within, because it raised
+// it or needs less of it, with the number of that change, each higher than the
+// one before. A reading that hit the limit before is read again, and a copy it
+// kept from being fingerprinted is checked again.
 // A build that raises what is read of a description or an index names
 // "requests" or "bytes", and "keyframes" and "image cue points" with them.
-var raisedLimits = map[string]int64{}
+var raisedLimits = map[string]int64{
+	// The sound tracks of a film with many are read together, not one by one.
+	"requests": 1,
+}
 
 // limitsRevision is what is stored with a reading concluded under these limits.
 func limitsRevision() (latest int64) {

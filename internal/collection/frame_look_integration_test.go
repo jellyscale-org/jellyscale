@@ -145,7 +145,7 @@ func TestAPQFilmWhoseFirstPictureLiesBeyondTheLookIsReportedAsOurLimitAndNotRead
 			}
 
 			// Only a raised limit has it read again, once.
-			raisedLimits = map[string]int64{limit: 1}
+			raisedLimits = map[string]int64{limit: limitsRevision() + 1}
 			if again := takeEverythingDue(t, reader); again != 1 {
 				t.Errorf("with the limit %q raised, the film was read %d times; want once", limit, again)
 			}
