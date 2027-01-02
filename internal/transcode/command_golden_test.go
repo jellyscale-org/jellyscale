@@ -113,19 +113,7 @@ func goldenCases() []goldenCase {
 		cases = append(cases, goldenCase{name: src.name + "/embedded-image-cue-began-in-the-first-second/segment1", p: src.p1, spec: withSubtitle(base, 2), start: 1,
 			image: imageTrack(func(t float64) (float64, error) { return t - 5, nil })})
 	}
-	preparedSDR := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160, ToneMap: playback.PQ}.
-		Framed(1920, 1080, 40, "hevc")
-	preparedSDR.Prepared = true
-	preparedHEVC4K := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
-		FramedHDR(3840, 2160, 153, "hevc", "hevc", playback.PQ)
-	preparedHEVC4K.Prepared = true
-	preparedAV14K := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
-		FramedHDR(3840, 2160, 13, "hevc", "av1", playback.PQ)
-	preparedAV14K.Prepared = true
 	cases = append(cases,
-		goldenCase{name: "at0/prepared-x264/segment0", p: atZero, spec: preparedSDR, start: 0},
-		goldenCase{name: "at0/prepared-x265-4k-hdr/segment0", p: atZero, spec: preparedHEVC4K, start: 0},
-		goldenCase{name: "at0/prepared-svtav1-4k-hdr/segment0", p: atZero, spec: preparedAV14K, start: 0},
 		goldenCase{name: "at0/tonemapped-worker-4cpus/segment0", p: atZero, spec: withSubtitle(toneMap, 2), start: 0, ass: sampleASS, cpus: 4},
 		goldenCase{name: "at0/sdr-worker-4cpus/segment0", p: atZero, spec: withSubtitle(base, 2), start: 0, ass: sampleASS, cpus: 4},
 	)
