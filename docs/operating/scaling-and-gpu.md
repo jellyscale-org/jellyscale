@@ -6,7 +6,7 @@ Optional configuration for the Helm chart (`deploy/helm/jellyscale/`) and Kustom
 
 The default install requests no GPU and requires no vendor CRDs or device plugins. Each worker probes `/dev/dri/renderD*` at start for decode profiles (`h264`, `hevc`, `hevc10`), verified hardware encode (`h264_vaapi` `EncSlice` vs `EncSliceLP`), rate-control modes (`vbr`, `cbr`, `cqp`), and VPP filters (`scale_vaapi`, `tonemap_vaapi`), advertising them in `transcode_nodes.class_cores` as numeric flags (backward-compatible with older replicas). On workers advertising verified encode and matching rate control, live H.264 conversion uses `h264_vaapi` (with GPU-resident VPP scaling and tone mapping when probed valid; see [gpu.md](../engine/gpu.md)). Placement never assigns a bitrate-capped hardware-encode job to a CQP-only node; a node without verified bitrate control (for example when Intel HuC firmware is absent) remains eligible for hardware decode and uncapped/CPU encode. Prepared 1080p renditions remain CPU `libx264 faster CRF 20` by default. With no usable device or matching driver, the worker logs one line and falls back to the CPU path automatically. A job decoded on the GPU is priced at the measured saving so admission counts what that worker really holds; a worker without a usable GPU keeps the CPU price.
 
-The server image includes `intel-media-va-driver-non-free` on `linux/amd64` only (AMD and NVIDIA drivers remain out of the default image). Any Linux node with a `/dev/dri/renderD*` device accessible read-write by UID `1000` (render nodes are opened `O_RDWR`, so do not mount `/dev/dri` read-only) and matching driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
+The server image includes `intel-media-va-driver-non-free` on `linux/amd64` only (the AMD driver remains out of the default image; NVIDIA GPUs are not used yet, and NVIDIA nodes convert on the processor). Any Linux node with a `/dev/dri/renderD*` device accessible read-write by UID `1000` (render nodes are opened `O_RDWR`, so do not mount `/dev/dri` read-only) and a matching VAAPI driver works — either by mounting `/dev/dri` directly (no device plugin required) or through a vendor device plugin.
 
 ### Generic Kubernetes (`hostPath` `/dev/dri`, no device plugin)
 
@@ -46,8 +46,8 @@ components:
 Use a device plugin when you want Kubernetes scheduling for GPU nodes or `restricted` Pod Security Standards (no `hostPath` volume). Jellyscale never reads the resource name; it probes `/dev/dri/renderD*` inside the container.
 
 - **Intel VAAPI:** `gpu.intel.com/i915` (`intel-media-va-driver-non-free` included in the `linux/amd64` image; Intel HuC firmware is an optional host boost discovered automatically, with no kernel changes or privileged containers required).
-- **AMD VAAPI:** `amd.com/gpu` (requires rebuilding the image with the AMD VAAPI driver).
-- **NVIDIA:** `nvidia.com/gpu` (requires rebuilding the image with the NVIDIA driver).
+- **AMD VAAPI:** `amd.com/gpu` (requires rebuilding the image with the AMD VAAPI driver; HDR films still convert on the processor where the driver has no GPU tone mapping, as Mesa 26.3.1 on a Radeon 610M does not).
+- **NVIDIA:** not used yet. Jellyscale has no NVIDIA encode or decode path, so do not request `nvidia.com/gpu`; NVIDIA nodes convert on the processor.
 
 **Helm.**
 
