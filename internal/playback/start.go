@@ -260,8 +260,12 @@ type EscalationContext struct {
 	SubtitleMode              string  `json:"subtitleMode,omitempty"`
 	ShowSigns                 bool    `json:"showSigns,omitempty"`
 	MaxBitrate                int64   `json:"maxBitrate,omitempty"`
-	// KeptSubtitle is the profile's kept subtitle, where Play used it.
+	// KeptSound and KeptSubtitle are the profile's kept tracks, where Play used
+	// them.
+	KeptSound    *people.KeptTrack `json:"keptSound,omitempty"`
 	KeptSubtitle *people.KeptTrack `json:"keptSubtitle,omitempty"`
+	// SubtitlesOff says the request or the kept choice turned subtitles off.
+	SubtitlesOff bool `json:"subtitlesOff,omitempty"`
 	// MaxPicture is kept apart because the device holds it unexported.
 	MaxPicture spec.Box `json:"maxPicture,omitzero"`
 	// ServerPicture is the server's limit at Play: a change of the setting is
@@ -299,6 +303,7 @@ func escalationContextOf(request Request) *EscalationContext {
 		PreferredSubtitleLanguage: request.PreferredSubtitleLanguage,
 		SubtitleMode:              request.SubtitleMode,
 		ShowSigns:                 request.ShowSigns,
+		SubtitlesOff:              request.SubtitlesOff,
 		MaxBitrate:                request.MaxBitrate,
 		MaxPicture:                request.MaxPicture,
 		ServerPicture:             request.ServerPicture,
@@ -307,10 +312,11 @@ func escalationContextOf(request Request) *EscalationContext {
 		v := *request.RenditionID
 		esc.RenditionID = &v
 	}
-	// A kept sound is recorded as no one version's: a move holds the playing
-	// language. A kept subtitle is recorded by its description, so that a move
-	// can match it in another version.
-	if request.AudioTrackID != nil && request.applied.audio == "" {
+	// A kept track is recorded by its description, as no one version's pick, so
+	// that a move can match it in another version.
+	if request.applied.audio != "" {
+		esc.KeptSound = request.kept.audio
+	} else if request.AudioTrackID != nil {
 		v := *request.AudioTrackID
 		esc.AudioTrackID = &v
 	}
@@ -465,6 +471,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 		}
 		asking = request.asking(who, kept[strings.ToLower(request.TitleID)])
 		all, err = service.candidates(ctx, who, asking, copies, checking)
+		if err == nil {
+			err = dropUnsentSound(ctx, asking, all)
+		}
 		if err != nil {
 			return Started{}, err
 		}

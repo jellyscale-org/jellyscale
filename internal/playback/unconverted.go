@@ -102,6 +102,9 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 			return Reach{}, err
 		}
 	}
+	if err := dropUnsentSound(ctx, request, all); err != nil {
+		return Reach{}, err
+	}
 	order := bestPictureFirst(request.Device, all)
 	if len(order) == 0 {
 		// Play refuses, though a version still being checked may yet be sent.
@@ -116,12 +119,16 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 			kept = append(kept, formatOf(request.Device, each))
 		}
 	}
-	// Only where a re-encode ranks above an untouched picture can a busy or small
-	// server change which one Play sends, so only there is capacity looked at.
-	if !deliveredBy(request.Device, sent).kept && untouched != nil {
+	// Only where a re-encode ranks above an untouched picture, or carries a kept
+	// track Play may give up, can a busy or small server change which one Play
+	// sends, so only there is capacity looked at.
+	if !deliveredBy(request.Device, sent).kept && (untouched != nil || sent.picked != (keptPick{})) {
 		sent, _, _, err = service.chooseAndStart(ctx, &who, request, &all, &joinBudget{})
 		var refused Refusal
 		if errors.As(err, &refused) {
+			if untouched == nil {
+				return Reach{Judged: true}, nil
+			}
 			// Nothing can start now. A copied picture keeps its mark while no
 			// worker is free.
 			sent, err = *untouched, nil
@@ -137,7 +144,7 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 	if best.Size == "" {
 		return Reach{}, nil
 	}
-	formats := slices.DeleteFunc(kept, func(format finding.PictureFormat) bool { return format.Size == "" || format.Compare(best) < 0 })
+	formats := slices.DeleteFunc(append(kept, best), func(format finding.PictureFormat) bool { return format.Size == "" || format.Compare(best) < 0 })
 	slices.SortFunc(formats, finding.PictureFormat.Compare)
 	return Reach{Formats: slices.Compact(formats), Judged: true}, nil
 }

@@ -35,6 +35,8 @@ type keptChoice struct {
 	film            bool
 	audio, subtitle *people.KeptTrack // nil where there is none to apply.
 	off             bool
+	// noSound says the kept sound is given up on every version yet to be weighed.
+	noSound bool
 	// failed are the picks that could not start, by version.
 	failed map[failedPick]bool
 }
@@ -96,6 +98,7 @@ func (request Request) asking(who Who, found titleKept) Request {
 		request.kept = kept
 	}
 	if request.SubtitlesOff || kept.off {
+		request.SubtitlesOff = true
 		request.PreferredSubtitleLanguage, request.SubtitleMode, request.ShowSigns = "", "", false
 	}
 	return request
@@ -128,8 +131,12 @@ func (kept *keptChoice) picks(device Device, version collection.Version) []keptP
 		// weighs no more than sixteen times; raise it if a fourth is ever the only one sent.
 		return append(found[:min(len(found), 3)], "")
 	}
+	sound := kept.audio
+	if kept.noSound {
+		sound = nil
+	}
 	var picks []keptPick
-	for _, audio := range matches("audio", kept.audio) {
+	for _, audio := range matches("audio", sound) {
 		for _, subtitle := range matches("subtitle", kept.subtitle) {
 			if pick := (keptPick{audio, subtitle}); !kept.failed[failedPick{version.ID, pick}] {
 				picks = append(picks, pick)
@@ -172,6 +179,30 @@ func markKeptSound(all []candidate) {
 	for index := range all {
 		all[index].lacksKeptSound = held && all[index].picked.audio == ""
 	}
+}
+
+// dropUnsentSound keeps a kept sound that is not sent from costing the picture:
+// where the version that would play lacks it, those carrying it are weighed again
+// without, so the choice is the one Play makes without it. A version the request
+// names keeps it, since no ranking chose that one.
+func dropUnsentSound(ctx context.Context, request Request, all []candidate) error {
+	order := bestPictureFirst(request.Device, all)
+	if len(order) == 0 || all[order[0]].picked.audio != "" {
+		return nil
+	}
+	for index, each := range all {
+		if each.refusal != "" || each.picked.audio == "" || strings.EqualFold(each.version.ID, request.VersionID) {
+			continue
+		}
+		request.kept.noSound = true
+		again, err := each.reweigh(ctx)
+		if err != nil {
+			return err
+		}
+		all[index] = again
+	}
+	markKeptSound(all)
+	return nil
 }
 
 // report says what became of the kept choice on the version that plays.
@@ -241,11 +272,11 @@ func keptTracks(device Device, version collection.Version, kind string, kept peo
 		if found.Language != kept.Language {
 			rank = 8
 		}
+		if kept.Commentary && firstLine(found.Title) != firstLine(kept.Title) {
+			rank += 4
+		}
 		switch {
 		case kind == "audio":
-			if kept.Commentary && firstLine(found.Title) != firstLine(kept.Title) {
-				rank += 4
-			}
 			if device.cannot(version.ID, track.ID) || !device.playsAudio(track) {
 				rank++
 			}

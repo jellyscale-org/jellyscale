@@ -311,4 +311,86 @@ func TestUnconvertedPicturesCountTheKeptSound(t *testing.T) {
 	if after := unconverted(); !strings.Contains(after, `"pictureFormats":[]`) {
 		t.Errorf("Play re-encodes it for the kept sound, yet: %s", after)
 	}
+
+	// With no worker for that re-encode, Play gives the kept sound up and sends
+	// the file as it is.
+	deploy.stopWorker()
+	got = deploy.playsKept(title, mp4Browser(), nil)
+	wantKept(t, "no worker", got, "", "", map[string]string{"audio": "not-delivered", "audioTrackId": sounds[1]})
+	if after := unconverted(); !strings.Contains(after, `"pictureFormats":[{`) {
+		t.Errorf("Play sends it as it is, yet: %s", after)
+	}
+}
+
+// A kept sound that only a re-encode would carry, and that re-encode losing to
+// a smaller version without it, must not cost the better picture as well.
+func TestAKeptSoundThatIsNotSentCostsNoPicture(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Twin Reef (2004)/Twin Reef (2004) - large.mp4": titledTracks(t, ".mp4", "640x360", []string{"eng", "por"}, []string{"eng"}),
+		"Twin Reef (2004)/Twin Reef (2004) - small.mp4": titledTracks(t, ".mp4", "480x270", []string{"eng"}, nil),
+	})
+	// With no keyframe index no picture is copied, so a sound the file cannot
+	// send as it is takes a re-encode.
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+	title := deploy.filmID("Twin Reef")
+	var large, por, line string
+	for _, version := range deploy.versions(title) {
+		if version.Picture.Height != 360 {
+			continue
+		}
+		large = version.ID
+		for _, track := range version.Tracks {
+			switch {
+			case track.Kind == "audio" && track.Language == "por":
+				por = track.ID
+			case track.Kind == "subtitle":
+				line = track.ID
+			}
+		}
+	}
+	device := with(phone(), "delivery", []string{"file", "hls"})
+	device["file"] = map[string]any{"containers": []string{"mp4"}, "choosesAudio": false,
+		"subtitlesByContainer": map[string][]string{}}
+	playsLarge := func(what string, choice map[string]string) {
+		t.Helper()
+		got := deploy.playsKept(title, device, nil)
+		if got.VersionID != large || got.Delivery != "file" || !reflect.DeepEqual(got.KeptChoice, choice) {
+			t.Errorf("%s: version %q delivery %q keptChoice %v, want %q as a file %v",
+				what, got.VersionID, got.Delivery, got.KeptChoice, large, choice)
+		}
+	}
+	playsLarge("nothing kept", nil)
+	deploy.keeps(title, map[string]any{"subtitleTrackId": line})
+	playsLarge("a kept subtitle", map[string]string{"subtitles": "used"})
+	deploy.keeps(title, map[string]any{"audioTrackId": por})
+	playsLarge("a kept sound", map[string]string{"audio": "not-delivered", "audioTrackId": por})
+}
+
+// A move off a version keeps what the kept sound is for, not just its language.
+func TestAMoveKeepsWhatTheKeptSoundIsFor(t *testing.T) {
+	const played = "Told Tide (2004)/Told Tide (2004) - 180p.mkv"
+	sounds := []string{"eng", "eng Audio Description"}
+	// With no watching, no scan gets to the deleted file before the job does.
+	unwatched := func(deploy *rig) { deploy.lines = append(deploy.lines, "location.films.watch = off") }
+	deploy := started(t, map[string][]byte{
+		played: titledTracks(t, ".mkv", "320x180", sounds, nil),
+		"Told Tide (2004)/Told Tide (2004) - 120p.mkv": titledTracks(t, ".mkv", "214x120", sounds, nil),
+	}, patient(), unwatched)
+	title := deploy.filmID("Told Tide")
+	larger, smaller := deploy.versionOfHeight(title, 180), deploy.versionOfHeight(title, 120)
+	var told string
+	for _, each := range deploy.versions(title) {
+		if each.ID == larger {
+			told = each.Tracks[1].ID
+		}
+	}
+	deploy.keeps(title, map[string]any{"audioTrackId": told})
+	playing := deploy.playedConverted(map[string]any{"titleId": title, "device": mp4Browser()})
+	if playing.VersionID != larger {
+		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	}
+	deploy.remove(played)
+
+	// The picture is stream 0, the plain sound 1 and the described one 2.
+	movedToSecondSound(t, deploy, playing, smaller)
 }

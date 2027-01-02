@@ -15,6 +15,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
+	"jellyscale/internal/people"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
@@ -349,6 +350,22 @@ func rankEscalationCandidates(device Device, cands []candidate) []int {
 	return order
 }
 
+// soundPlaying describes the sound the playback sends now, and is the kept one
+// where the version it plays no longer lists that track.
+func soundPlaying(versions []collection.Version, playing streamLanguages, kept people.KeptTrack) people.KeptTrack {
+	for _, version := range versions {
+		if !strings.EqualFold(version.ID, playing.audioVersionID) {
+			continue
+		}
+		for _, track := range version.Tracks {
+			if track.ID == playing.audioTrackID {
+				return Described(track)
+			}
+		}
+	}
+	return kept
+}
+
 // escalationCandidates expands every allowed version into concrete HLS
 // candidates using Play's own assessment, track-pick, cap, and re-encode gates,
 // enumerating all automatic re-encode options (not just the top one) so
@@ -417,6 +434,12 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				otherReq := req
 				otherReq.Versions = otherVersions
 				otherReq.PreferredAudioLanguage = currentLangs.audio
+				if esc.KeptSound != nil {
+					// What plays now is what counts: the viewer may have changed the
+					// sound since Play. Its purpose counts, not its language alone.
+					sound := soundPlaying(versions, currentLangs, *esc.KeptSound)
+					otherReq.kept = &keptChoice{audio: &sound, subtitle: esc.KeptSubtitle, failed: map[failedPick]bool{}}
+				}
 				otherBase, err := service.candidates(ctx, who, otherReq, copies, checking)
 				if err != nil {
 					return nil, err

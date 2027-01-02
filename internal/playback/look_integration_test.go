@@ -313,9 +313,9 @@ func twinTides(t *testing.T) (*rig, string) {
 	return deploy, deploy.filmID("Twin Tide")
 }
 
-// movedInFrench is the playback's next segment asks: it is told to reload, and
-// plays the smaller version's French.
-func movedInFrench(t *testing.T, deploy *rig, playing converted, smaller string) {
+// movedToSecondSound is the playback's next segment asks: it is told to reload, and
+// plays the smaller version's second sound.
+func movedToSecondSound(t *testing.T, deploy *rig, playing converted, smaller string) {
 	t.Helper()
 	wantRefused(t, "the first version's segment", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
 	if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
@@ -326,7 +326,7 @@ func movedInFrench(t *testing.T, deploy *rig, playing converted, smaller string)
 	}
 	// The picture is stream 0, English 1 and French 2.
 	if got := readStoredPlan(t, openRigPool(t, deploy), playing.ID).Streams["p1"].Spec.AudioIndex; got != 2 {
-		t.Errorf("the move plays sound stream %d, want the French one, 2", got)
+		t.Errorf("the move plays sound stream %d, want the second one, 2", got)
 	}
 }
 
@@ -336,7 +336,7 @@ func TestAMoveOffADeletedFileKeepsTheLanguagePlaying(t *testing.T) {
 	deploy, playing, smaller := playingFrench(t)
 	deploy.remove(frenchTide)
 
-	movedInFrench(t, deploy, playing, smaller)
+	movedToSecondSound(t, deploy, playing, smaller)
 	if got := deploy.count(recordedGone); got != 1 {
 		t.Fatalf("%d files are recorded gone, want 1", got)
 	}
@@ -371,5 +371,5 @@ func TestAMoveOffADeletedFileKeepsTheKeptSoundsLanguage(t *testing.T) {
 	}
 	deploy.remove(frenchTide)
 
-	movedInFrench(t, deploy, playing, smaller)
+	movedToSecondSound(t, deploy, playing, smaller)
 }
