@@ -4,6 +4,7 @@ package people_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -224,6 +225,11 @@ func wantPicks(t *testing.T, label string, answer reply, wanted map[string]any) 
 		t.Fatalf("%s: status %d, want 200: %s", label, answer.status, answer.body)
 	}
 	got := answer.object(t)
+	// An expected answer that says nothing of Off keeps it off.
+	if _, said := wanted["subtitlesOff"]; !said {
+		wanted = maps.Clone(wanted)
+		wanted["subtitlesOff"] = false
+	}
 	if len(got) != len(wanted) {
 		t.Fatalf("%s: the answer has %d fields, want %d: %s", label, len(got), len(wanted), answer.body)
 	}

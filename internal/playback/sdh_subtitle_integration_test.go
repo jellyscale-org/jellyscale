@@ -144,27 +144,16 @@ func TestSDHTitleIsPublishedAsHearingImpairedAndLosesToPlain(t *testing.T) {
 		t.Errorf("probe set hearingImpaired or hearingImpairedFromTitle on non-SDH/audio track: got %d, want 0", n)
 	}
 
-	// Store a kept subtitle pick on the SDH track and confirm automatic hint
-	// selection picks the plain track while keeping the saved pick intact.
-	picksPath := "/api/v1/titles/" + titleID + "/track-picks"
-	if res := deploy.send(http.MethodPut, picksPath, deploy.credential, map[string]any{
-		"subtitleTrackId": sdhTrack.ID,
-	}); res.status != http.StatusOK {
-		t.Fatalf("storing kept pick: %d %s", res.status, res.body)
+	// While nothing is kept, the language wish picks the plain track.
+	wish := map[string]any{"preferredSubtitleLanguage": "eng"}
+	wantPlain := func(what string) {
+		t.Helper()
+		if got := deploy.playsKept(titleID, phone(), wish); got.SelectedSubtitleTrackID != plainTrack.ID || got.KeptChoice != nil {
+			t.Errorf("%s: Play picked %q, keptChoice %v, want plain track %q over SDH track %q and no keptChoice",
+				what, got.SelectedSubtitleTrackID, got.KeptChoice, plainTrack.ID, sdhTrack.ID)
+		}
 	}
-
-	var played struct {
-		SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
-	}
-	deploy.decode(deploy.play(deploy.credential, map[string]any{
-		"titleId":                   titleID,
-		"device":                    phone(),
-		"preferredSubtitleLanguage": "eng",
-	}), http.StatusCreated, &played)
-	if played.SelectedSubtitleTrackID != plainTrack.ID {
-		t.Errorf("automatic subtitle hint picked %q, want plain track %q over SDH track %q",
-			played.SelectedSubtitleTrackID, plainTrack.ID, sdhTrack.ID)
-	}
+	wantPlain("a fresh reading")
 
 	// Simulate an existing-library row without hearingImpairedFromTitle. It must
 	// still publish hearingImpaired=true from Title, prefer plain, and keep its ID.
@@ -188,24 +177,21 @@ func TestSDHTitleIsPublishedAsHearingImpairedAndLosesToPlain(t *testing.T) {
 		t.Errorf("existing-library unflagged SDH track %+v was not published as hearingImpaired", reloadedSDH)
 	}
 
-	var playedLegacy struct {
-		SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
-	}
-	deploy.decode(deploy.play(deploy.credential, map[string]any{
-		"titleId":                   titleID,
-		"device":                    phone(),
-		"preferredSubtitleLanguage": "eng",
-	}), http.StatusCreated, &playedLegacy)
-	if playedLegacy.SelectedSubtitleTrackID != plainTrack.ID {
-		t.Errorf("existing-library automatic hint picked %q, want plain track %q",
-			playedLegacy.SelectedSubtitleTrackID, plainTrack.ID)
+	wantPlain("a reading without hearingImpairedFromTitle")
+
+	// A kept choice comes before the wish, SDH or not, and stays saved.
+	picksPath := "/api/v1/titles/" + titleID + "/track-picks"
+	deploy.keeps(titleID, map[string]any{"subtitleTrackId": sdhTrack.ID})
+	if got := deploy.playsKept(titleID, phone(), wish); got.SelectedSubtitleTrackID != sdhTrack.ID || got.KeptChoice["subtitles"] != "used" {
+		t.Errorf("with the SDH track kept, Play picked %q, keptChoice %v, want %q used",
+			got.SelectedSubtitleTrackID, got.KeptChoice, sdhTrack.ID)
 	}
 
 	gotPicks := deploy.send(http.MethodGet, picksPath, deploy.credential, nil)
 	if gotPicks.status != http.StatusOK {
 		t.Fatalf("reading kept pick: %d %s", gotPicks.status, gotPicks.body)
 	}
-	decodePicks(t, "kept pick after existing-row SDH derivation", gotPicks.body, nil, sdhTrack.ID)
+	decodePicks(t, "kept pick after Play used it", gotPicks.body, nil, sdhTrack.ID)
 }
 
 // A full SDH subtitle beats an earlier forced subtitle of the same language on

@@ -91,14 +91,14 @@ func TestContractPublishesTrackPicksForSignedInDevices(t *testing.T) {
 		t.Fatal("the contract publishes no TrackPicks schema")
 	}
 	required, _ := schema["required"].([]any)
-	for _, field := range []string{"audioTrackId", "subtitleTrackId"} {
+	for _, field := range []string{"audioTrackId", "subtitleTrackId", "subtitlesOff"} {
 		if !slices.Contains(required, any(field)) {
 			t.Errorf("TrackPicks response does not require %s: %v", field, required)
 		}
 	}
 	properties, _ := schema["properties"].(map[string]any)
-	if len(properties) != 2 {
-		t.Errorf("TrackPicks has properties %v, want only audioTrackId and subtitleTrackId", properties)
+	if len(properties) != 3 {
+		t.Errorf("TrackPicks has properties %v, want only audioTrackId, subtitleTrackId and subtitlesOff", properties)
 	}
 	requestSchema := document.Components.Schemas["TrackPicksRequest"]
 	if requestSchema == nil {
@@ -108,8 +108,8 @@ func TestContractPublishesTrackPicksForSignedInDevices(t *testing.T) {
 		t.Errorf("TrackPicksRequest requires %v, want both fields optional", required)
 	}
 	requestProperties, _ := requestSchema["properties"].(map[string]any)
-	if len(requestProperties) != 2 {
-		t.Errorf("TrackPicksRequest has properties %v, want only audioTrackId and subtitleTrackId", requestProperties)
+	if len(requestProperties) != 3 {
+		t.Errorf("TrackPicksRequest has properties %v, want only audioTrackId, subtitleTrackId and subtitlesOff", requestProperties)
 	}
 	put := published["put"]
 	body, _ := put["requestBody"].(map[string]any)
@@ -121,9 +121,9 @@ func TestContractPublishesTrackPicksForSignedInDevices(t *testing.T) {
 	}
 	contract := answer.Body.String()
 	for _, phrase := range []string{
-		"never applies a kept choice automatically",
+		"Play applies the kept choice itself",
 		"explicit per-Play pick still wins",
-		"or erases it for being unplayable",
+		"never erases one for being unplayable",
 		"Malformed or null JSON",
 		"whitespace, control-character",
 		"only its own profile's picks",

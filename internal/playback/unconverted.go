@@ -52,9 +52,13 @@ func (service *Service) Unconverted(ctx context.Context, who Who, requests []Req
 	if err != nil {
 		return nil, err
 	}
+	kept, err := service.keptFor(listCtx, who, titleIDs...)
+	if err != nil {
+		return nil, err
+	}
 	reaches := make([]Reach, len(requests))
 	for at, request := range requests {
-		reaches[at], err = service.unconverted(ctx, who, request, copies[request.TitleID], failed, limited)
+		reaches[at], err = service.unconverted(ctx, who, request.asking(who, kept[request.TitleID]), copies[request.TitleID], failed, limited)
 		if err != nil {
 			return nil, err
 		}
@@ -74,7 +78,15 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 		// profile is not waiting on one.
 		checking = nil
 	}
-	all, err := service.candidates(context.WithValue(ctx, asListedKey{}, failed), who, request, copies, checking)
+	// A kept track may take a re-encode of the picture, so a title with one is
+	// judged as Play judges it, at the cost of reads of its own.
+	// shortcut: such a title reads for itself; share those reads if lists of them
+	// grow slow.
+	listed := ctx
+	if kept := request.kept; kept == nil || kept.audio == nil && kept.subtitle == nil {
+		listed = context.WithValue(ctx, asListedKey{}, failed)
+	}
+	all, err := service.candidates(listed, who, request, copies, checking)
 	if err != nil {
 		return Reach{}, err
 	}
@@ -90,6 +102,9 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 			return Reach{}, err
 		}
 	}
+	if err := dropUnsentSound(ctx, request, all); err != nil {
+		return Reach{}, err
+	}
 	order := bestPictureFirst(request.Device, all)
 	if len(order) == 0 {
 		// Play refuses, though a version still being checked may yet be sent.
@@ -104,12 +119,16 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 			kept = append(kept, formatOf(request.Device, each))
 		}
 	}
-	// Only where a re-encode ranks above an untouched picture can a busy or small
-	// server change which one Play sends, so only there is capacity looked at.
-	if !deliveredBy(request.Device, sent).kept && untouched != nil {
+	// Only where a re-encode ranks above an untouched picture, or carries a kept
+	// track Play may give up, can a busy or small server change which one Play
+	// sends, so only there is capacity looked at.
+	if !deliveredBy(request.Device, sent).kept && (untouched != nil || sent.picked != (keptPick{})) {
 		sent, _, _, err = service.chooseAndStart(ctx, &who, request, &all, &joinBudget{})
 		var refused Refusal
 		if errors.As(err, &refused) {
+			if untouched == nil {
+				return Reach{Judged: true}, nil
+			}
 			// Nothing can start now. A copied picture keeps its mark while no
 			// worker is free.
 			sent, err = *untouched, nil
@@ -125,7 +144,7 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 	if best.Size == "" {
 		return Reach{}, nil
 	}
-	formats := slices.DeleteFunc(kept, func(format finding.PictureFormat) bool { return format.Size == "" || format.Compare(best) < 0 })
+	formats := slices.DeleteFunc(append(kept, best), func(format finding.PictureFormat) bool { return format.Size == "" || format.Compare(best) < 0 })
 	slices.SortFunc(formats, finding.PictureFormat.Compare)
 	return Reach{Formats: slices.Compact(formats), Judged: true}, nil
 }

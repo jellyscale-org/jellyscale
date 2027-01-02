@@ -17,9 +17,11 @@ import (
 	"time"
 	"unicode"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
 	"jellyscale/internal/people"
+	"jellyscale/internal/playback"
 )
 
 const (
@@ -563,10 +565,11 @@ func softHint(raw *string) string {
 type trackPicks struct {
 	AudioTrackID    *string `json:"audioTrackId"`
 	SubtitleTrackID *string `json:"subtitleTrackId"`
+	SubtitlesOff    bool    `json:"subtitlesOff"`
 }
 
 func trackPicksAnswer(kept people.TrackPicks) trackPicks {
-	return trackPicks{AudioTrackID: kept.AudioTrackID, SubtitleTrackID: kept.SubtitleTrackID}
+	return trackPicks{AudioTrackID: kept.AudioTrackID, SubtitleTrackID: kept.SubtitleTrackID, SubtitlesOff: kept.SubtitlesOff}
 }
 
 func (server *Server) getTrackPicks(writer http.ResponseWriter, request *http.Request, params map[string]string) {
@@ -600,7 +603,33 @@ func (server *Server) setTrackPicks(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	kept, err := server.deps.People.SetTrackPicks(request.Context(), viewerOf(request), params["titleId"], picks)
+	// Each pick is kept with what the track is, so its like is found on another
+	// device or episode; one that can't be looked up is kept by id alone.
+	var film bool
+	describe := func(id *string) (*people.KeptTrack, error) {
+		if id == nil {
+			return nil, nil
+		}
+		track, isFilm, err := collection.PickedTrack(request.Context(), server.deps.DB, params["titleId"], *id)
+		film = isFilm
+		if errors.Is(err, collection.ErrTrackGone) || errors.Is(err, collection.ErrBeingChecked) {
+			return &people.KeptTrack{ID: *id}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		described := playback.Described(track)
+		return &described, nil
+	}
+	var err error
+	if picks.Audio, err = describe(picks.AudioTrackID); err == nil {
+		picks.Subtitle, err = describe(picks.SubtitleTrackID)
+	}
+	if err != nil {
+		server.refuseError(writer, "setTrackPicks", err)
+		return
+	}
+	kept, err := server.deps.People.SetTrackPicks(request.Context(), viewerOf(request), params["titleId"], picks, film)
 	if err != nil {
 		server.refuseError(writer, "setTrackPicks", err)
 		return
@@ -616,10 +645,10 @@ func declaredTrackPicks(body trackPicks) (people.TrackPicks, bool) {
 		return people.TrackPicks{}, false
 	}
 	subtitle, ok := keptTrackID(body.SubtitleTrackID)
-	if !ok {
+	if !ok || body.SubtitlesOff && subtitle != nil {
 		return people.TrackPicks{}, false
 	}
-	return people.TrackPicks{AudioTrackID: audio, SubtitleTrackID: subtitle}, true
+	return people.TrackPicks{AudioTrackID: audio, SubtitleTrackID: subtitle, SubtitlesOff: body.SubtitlesOff}, true
 }
 
 func keptTrackID(raw *string) (*string, bool) {

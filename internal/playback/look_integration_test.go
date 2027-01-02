@@ -281,6 +281,19 @@ const (
 // where the smaller one has English first and French second.
 func playingFrench(t *testing.T) (*rig, converted, string) {
 	t.Helper()
+	deploy, title := twinTides(t)
+	larger, smaller := deploy.versionOfHeight(title, 180), deploy.versionOfHeight(title, 120)
+	playing := deploy.playedConverted(map[string]any{"titleId": title, "device": mp4Browser()})
+	if playing.VersionID != larger {
+		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	}
+	return deploy, playing, smaller
+}
+
+// twinTides is a title whose larger version speaks French alone, and whose
+// smaller one English first, then French.
+func twinTides(t *testing.T) (*rig, string) {
+	t.Helper()
 	picture := func(size string, sound ...string) []byte {
 		args := []string{"-f", "lavfi", "-i", "color=c=navy:size=" + size + ":rate=24:duration=6"}
 		for range sound {
@@ -297,18 +310,12 @@ func playingFrench(t *testing.T) (*rig, converted, string) {
 	unwatched := func(deploy *rig) { deploy.lines = append(deploy.lines, "location.films.watch = off") }
 	deploy := started(t, map[string][]byte{frenchTide: picture("320x180", "fre"), bothTide: picture("214x120", "eng", "fre")},
 		patient(), unwatched)
-	title := deploy.filmID("Twin Tide")
-	larger, smaller := deploy.versionOfHeight(title, 180), deploy.versionOfHeight(title, 120)
-	playing := deploy.playedConverted(map[string]any{"titleId": title, "device": mp4Browser()})
-	if playing.VersionID != larger {
-		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
-	}
-	return deploy, playing, smaller
+	return deploy, deploy.filmID("Twin Tide")
 }
 
-// movedInFrench is the playback's next segment asks: it is told to reload, and
-// plays the smaller version's French.
-func movedInFrench(t *testing.T, deploy *rig, playing converted, smaller string) {
+// movedToSecondSound is the playback's next segment asks: it is told to reload, and
+// plays the smaller version's second sound.
+func movedToSecondSound(t *testing.T, deploy *rig, playing converted, smaller string) {
 	t.Helper()
 	wantRefused(t, "the first version's segment", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
 	if got := deploy.segment(playing, "p1/init.mp4"); got.status != http.StatusOK {
@@ -319,7 +326,7 @@ func movedInFrench(t *testing.T, deploy *rig, playing converted, smaller string)
 	}
 	// The picture is stream 0, English 1 and French 2.
 	if got := readStoredPlan(t, openRigPool(t, deploy), playing.ID).Streams["p1"].Spec.AudioIndex; got != 2 {
-		t.Errorf("the move plays sound stream %d, want the French one, 2", got)
+		t.Errorf("the move plays sound stream %d, want the second one, 2", got)
 	}
 }
 
@@ -329,7 +336,7 @@ func TestAMoveOffADeletedFileKeepsTheLanguagePlaying(t *testing.T) {
 	deploy, playing, smaller := playingFrench(t)
 	deploy.remove(frenchTide)
 
-	movedInFrench(t, deploy, playing, smaller)
+	movedToSecondSound(t, deploy, playing, smaller)
 	if got := deploy.count(recordedGone); got != 1 {
 		t.Fatalf("%d files are recorded gone, want 1", got)
 	}
@@ -344,4 +351,25 @@ func TestAConversionFailingAfterItsFileWasRecordedGoneStillMoves(t *testing.T) {
 	deploy.sql(`UPDATE media_sources SET checked_token = NULL, missing = true, retry_at = now() + interval '1 hour' WHERE store_key = $1`, frenchTide)
 
 	wantRefused(t, "the segment of a file recorded gone", deploy.segment(playing, "p/init.mp4"), http.StatusConflict, "stream-moved", "reload-playlist")
+}
+
+// A kept sound is recorded for no one version, so a move off a deleted file
+// still leaves it.
+func TestAMoveOffADeletedFileKeepsTheKeptSoundsLanguage(t *testing.T) {
+	deploy, title := twinTides(t)
+	larger, smaller := deploy.versionOfHeight(title, 180), deploy.versionOfHeight(title, 120)
+	var french string
+	for _, each := range deploy.versions(title) {
+		if each.ID == larger {
+			french = each.Tracks[0].ID
+		}
+	}
+	deploy.keeps(title, map[string]any{"audioTrackId": french})
+	playing := deploy.playedConverted(map[string]any{"titleId": title, "device": mp4Browser()})
+	if playing.VersionID != larger {
+		t.Fatalf("Play started on version %s, want %s", playing.VersionID, larger)
+	}
+	deploy.remove(frenchTide)
+
+	movedToSecondSound(t, deploy, playing, smaller)
 }

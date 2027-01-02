@@ -15,6 +15,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
+	"jellyscale/internal/people"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
@@ -174,7 +175,7 @@ func activeStreamLanguages(copies []collection.Copy, plan Plan, current PlanStre
 			}
 		}
 	}
-	if esc := plan.Escalation; esc != nil && esc.SubtitleTrackID == nil && (esc.ShowSigns || esc.SubtitleMode == subtitlesWhenNeeded) {
+	if esc := plan.Escalation; esc != nil && esc.SubtitleTrackID == nil && esc.KeptSubtitle == nil && (esc.ShowSigns || esc.SubtitleMode == subtitlesWhenNeeded) {
 		out.subtitleFollowsSound = out.audioTrackID != "" && out.audioTrackID != plan.SelectedAudioTrackID
 	}
 	return out
@@ -349,6 +350,22 @@ func rankEscalationCandidates(device Device, cands []candidate) []int {
 	return order
 }
 
+// soundPlaying describes the sound the playback sends now, and is the kept one
+// where the version it plays no longer lists that track.
+func soundPlaying(versions []collection.Version, playing streamLanguages, kept people.KeptTrack) people.KeptTrack {
+	for _, version := range versions {
+		if !strings.EqualFold(version.ID, playing.audioVersionID) {
+			continue
+		}
+		for _, track := range version.Tracks {
+			if track.ID == playing.audioTrackID {
+				return Described(track)
+			}
+		}
+	}
+	return kept
+}
+
 // escalationCandidates expands every allowed version into concrete HLS
 // candidates using Play's own assessment, track-pick, cap, and re-encode gates,
 // enumerating all automatic re-encode options (not just the top one) so
@@ -377,6 +394,9 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 		SubtitleMode:              esc.SubtitleMode,
 		ShowSigns:                 esc.ShowSigns,
 		MaxBitrate:                esc.MaxBitrate,
+	}
+	if esc.KeptSubtitle != nil {
+		req.kept = &keptChoice{subtitle: esc.KeptSubtitle, failed: map[failedPick]bool{}}
 	}
 	type versionCandidate struct {
 		cand candidate
@@ -414,6 +434,12 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 				otherReq := req
 				otherReq.Versions = otherVersions
 				otherReq.PreferredAudioLanguage = currentLangs.audio
+				if esc.KeptSound != nil {
+					// What plays now is what counts: the viewer may have changed the
+					// sound since Play. Its purpose counts, not its language alone.
+					sound := soundPlaying(versions, currentLangs, *esc.KeptSound)
+					otherReq.kept = &keptChoice{audio: &sound, subtitle: esc.KeptSubtitle, failed: map[failedPick]bool{}}
+				}
 				otherBase, err := service.candidates(ctx, who, otherReq, copies, checking)
 				if err != nil {
 					return nil, err
@@ -434,7 +460,7 @@ func (service *Service) escalationCandidates(ctx context.Context, who Who, esc E
 	}
 	var out []candidate
 	for _, vc := range base {
-		each, candReq := vc.cand, vc.req
+		each, candReq := vc.cand, vc.req.with(vc.cand.picked)
 		if each.copy.ID == "" {
 			continue
 		}
@@ -721,6 +747,7 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 			}
 			// Never wait on joining workers during escalation: pick a ready
 			// sustainable alternative now.
+			req := req.with(chosen.picked)
 			commit := func(tx pgx.Tx, final *conversion) error {
 				return service.commitEscalationTx(ctx, tx, link, activeName, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
 			}

@@ -8,10 +8,9 @@ import (
 	"testing"
 )
 
-// A profile's kept track picks are facts for clients only: Play never applies
-// them automatically, an explicit Play pick still wins, and a choice that the
-// chosen version cannot play is neither substituted nor erased.
-func TestKeptTrackPicksAreNotAppliedAutomaticallyAndExplicitPlayPickWins(t *testing.T) {
+// An explicit Play pick wins over the kept one, and a choice the chosen version
+// has no track for neither refuses Play nor is erased.
+func TestAnExplicitPickWinsAndAKeptOneTheVersionLacksIsLeft(t *testing.T) {
 	films := map[string][]byte{
 		"Two Choices (2004)/Two Choices (2004) - 360p.mkv": languageTagged(t),
 		"Two Choices (2004)/Two Choices (2004) - 180p.mkv": clip(t, ".mkv", "blue", 180),
@@ -87,15 +86,15 @@ func TestKeptTrackPicksAreNotAppliedAutomaticallyAndExplicitPlayPickWins(t *test
 		return got
 	}
 
-	if plain := play(rich.ID, nil); plain.SelectedAudioTrackID != "" || plain.SelectedSubtitleTrackID != "" {
-		t.Fatalf("Play with no pick applied the kept pair automatically: %+v", plain)
+	if plain := play(rich.ID, nil); plain.SelectedAudioTrackID != frenchAudio || plain.SelectedSubtitleTrackID != englishSubtitle {
+		t.Fatalf("Play with no pick did not apply the kept pair: %+v", plain)
 	}
 	explicit := play(rich.ID, map[string]any{"audioTrackId": englishDefault, "subtitleTrackId": frenchSubtitle})
 	if explicit.SelectedAudioTrackID != englishDefault || explicit.SelectedSubtitleTrackID != frenchSubtitle {
 		t.Fatalf("the explicit per-Play picks did not win: %+v", explicit)
 	}
 	if unplayable := play(sparse.ID, nil); unplayable.SelectedAudioTrackID != "" || unplayable.SelectedSubtitleTrackID != "" {
-		t.Fatalf("Play on a version without the kept tracks substituted a pick: %+v", unplayable)
+		t.Fatalf("Play on a version with no track of the kept languages substituted a pick: %+v", unplayable)
 	}
 	request := map[string]any{"titleId": titleID, "versionId": sparse.ID, "device": phone(),
 		"audioTrackId": frenchAudio, "subtitleTrackId": englishSubtitle}
@@ -113,7 +112,7 @@ func decodePicks(t *testing.T, what string, body []byte, wantAudio, wantSubtitle
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("%s: malformed picks answer %s: %v", what, body, err)
 	}
-	if len(got) != 2 || got["audioTrackId"] != wantAudio || got["subtitleTrackId"] != wantSubtitle {
+	if len(got) != 3 || got["audioTrackId"] != wantAudio || got["subtitleTrackId"] != wantSubtitle || got["subtitlesOff"] != false {
 		t.Fatalf("%s: picks are %v, want audioTrackId %v and subtitleTrackId %v", what, got, wantAudio, wantSubtitle)
 	}
 }
