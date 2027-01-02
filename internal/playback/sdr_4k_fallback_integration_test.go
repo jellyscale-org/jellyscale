@@ -27,7 +27,7 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 		// Each film prepares one separate video-only 1080p SDR rendition plus its default audio-only rendition.
 		deploy.waitForPrepared(2)
 		titleID := deploy.filmID("Amber Reef")
-		sdrDevice := separate(hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr")))
+		sdrDevice := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
 
 		// Slow 0.59x CPU-only worker cannot run live 1080p or 720p, yet Play serves prepared 1080p SDR with zero jobs.
 		deploy.sql(`UPDATE transcode_nodes SET cores = 3.4, slots = 4, start_cores = 3.4,
@@ -36,7 +36,7 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 		got := deploy.playedConverted(map[string]any{"titleId": titleID, "device": sdrDevice})
 		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
 			AND `+preparedStreamSQL+`
-			AND COALESCE((plan->'streams'->'v'->'spec'->>'Height')::int, (plan->'streams'->'p'->'spec'->>'Height')::int) = 1080`, got.ID) != 1 {
+			AND COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Height')::int, (plan->'streams'->'p'->'spec'->>'Height')::int) = 1080`, got.ID) != 1 {
 			t.Fatal("expected SDR-only Play to serve ready prepared 1080p SDR ahead of slow CPU worker")
 		}
 		if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare`); n != 0 {
@@ -84,8 +84,8 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			t.Fatalf("renditionId = %q, want re-encoded-1280x720", got.RenditionID)
 		}
 		if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND (plan->'streams'->'p'->'spec'->>'Width')::int = 1280
-			AND (plan->'streams'->'p'->'spec'->>'Height')::int = 720
+			AND (COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Width')::int = 1280
+			AND (COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Height')::int = 720
 			AND plan->'explain'->'versions'->0->'rejected' @> '[{"way":"live h264 sdr 1920x1080","why":"machines-too-slow"}]'::jsonb`, got.ID); n != 1 {
 			t.Fatal("expected stored plan to record 1280x720 delivery and explain 1920x1080 machines-too-slow")
 		}
@@ -167,9 +167,10 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 		if err != nil || !measured {
 			t.Fatalf("PictureLength = %d, measured=%t, err=%v", lengthTicks, measured, err)
 		}
-		prepSpec, ok := transcode.PreparedSpec(versionID, copies[0], lengthTicks, true)
+		// The kept 1080p SDR rendition of a Play with separate sound is its picture alone.
+		prepSpec, ok := transcode.PreparedVideoSpec(versionID, copies[0], lengthTicks, true)
 		if !ok {
-			t.Fatal("PreparedSpec returned ok=false for 4K HDR film")
+			t.Fatal("PreparedVideoSpec returned ok=false for 4K HDR film")
 		}
 		prepHash := prepSpec.Hash()
 		deploy.sql(`INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, evicted_at, kept_at, attempts, error)
@@ -219,7 +220,7 @@ func TestSDR4KFallbackOnCPUOnlyAndGPUSaturatedClusters(t *testing.T) {
 			t.Fatal("CPU 720p fallback from GPU soft-tonemap did not clear evicted 1080p tombstone")
 		}
 		if n := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-			AND COALESCE(plan->'streams'->'p'->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
+			AND COALESCE(COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Encoder', '') = ''`, fb.ID); n != 1 {
 			t.Fatal("expected fallback playback to commit on CPU libx264 (empty Encoder)")
 		}
 		deploy.end(deploy.credential, fb.ID)

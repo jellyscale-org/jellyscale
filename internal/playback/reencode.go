@@ -552,7 +552,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		// Play makes the prepared spec itself while the viewer watches when no
 		// qualified GPU encoder can serve the live H.264 stream (so an active
 		// viewer is never promoted onto a slower CPU prepared encode while a
-		// GPU can run live). For a separate-audio client on 1080p SDR,
+		// GPU can run live). For separate streams on 1080p SDR,
 		// candidate.made keeps its audio fields (Prepared = false) while
 		// preparedVideo = true lets planSeparateAudio derive the Prepared
 		// video-only spec and keep combined fallback playable if separate
@@ -707,10 +707,10 @@ func (service *Service) checkPreparedWhole(ctx context.Context, hash string) (bo
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
-// subtitle match, and the data cap, if one is set, holds the rendition's rate. For separate-audio clients on 1080p SDR,
+// subtitle match, and the data cap, if one is set, holds the rendition's rate. For separate streams on 1080p SDR,
 // it prefers the shared separate video-only rendition (reusing it across audio tracks and codecs without forcing stereo
 // AAC), falling back to an existing whole combined rendition so legacy combined files keep playing and expire naturally.
-// For combined-only clients (and 4k-hdr), it checks the combined prepared rendition directly.
+// For a combined-only ask (a stream move) and for 4k-hdr, it checks the combined prepared rendition directly.
 // preparedVideoMatches reports whether made matches the CPU-encoded separate
 // video-only prepared rendition spec.
 func preparedVideoMatches(made, videoRend spec.Spec) bool {
@@ -753,10 +753,9 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	selectedTrack, selectedIndex, hasSelected := selectedAudio(version, found, picks, -1)
 	silent := (spec.Source{Streams: found.Reading.Streams()}).DefaultAudio() < 0
 
-	// Prefer the shared separate video-only 1080p SDR rendition for clients
-	// that support separate audio so one video serves every audio track, and
-	// for silent films (no audio tracks) so both separate-audio and
-	// combined-only clients reuse the single prepared rendition directly.
+	// Prefer the shared separate video-only 1080p SDR rendition, so one video
+	// serves every audio track, and for silent films (no audio tracks) so the
+	// single prepared rendition is reused directly.
 	var sepVideo spec.Spec
 	sepEligible := false
 	if !isHDR && silent && !hasSelected && selectedIndex < 0 {
@@ -778,7 +777,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 				}
 			}
 		}
-	} else if device.SeparateAudio() && !isHDR && hasSelected {
+	} else if !device.combinedOnly && !isHDR && hasSelected {
 		if videoRend, ok := transcode.PreparedVideoSpec(version.ID, found, lengthTicks, measured); ok {
 			if soundBitrate, soundOK := separatePreparedEligible(device, version, found, picks, maxBitrate); soundOK {
 				capOK := maxBitrate == 0 || spec.CapHolds(maxBitrate, videoRend.VideoBitrate+soundBitrate)
@@ -855,7 +854,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if !slices.Contains(optedIn, found.Location) {
 		return option, nil
 	}
-	// When no whole rendition exists yet, separate-audio clients on 1080p SDR
+	// When no whole rendition exists yet, separate streams on 1080p SDR
 	// create the shared separate video-only rendition on demand instead of a
 	// combined video+audio file.
 	if sepEligible && hasSelected {

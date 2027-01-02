@@ -639,6 +639,8 @@ func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version in
 		judged = j.applySlow(ctx, tx, hash, judged, job.HWEncode != "")
 	}
 	verdict = judgeVerdict(job, judged, workers, versionWorkers, version, failure)
+	// A remembered failure answers instead of the slow records, which still forbid the same work in one stream.
+	verdict.SlowPair, verdict.SlowStore = judged.SlowPair, judged.Reason == playback.StoreCannotKeepUp
 	return verdict, nodes, usedBasis, lockless, nil
 }
 
@@ -1812,7 +1814,7 @@ func (j *Jobs) place(ctx context.Context, spec playback.Spec, hash string, versi
 	if preempted {
 		Notify(ctx, j.Pool, preemptHint)
 	}
-	attrs := []any{"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", owner, "output_version", version}
+	attrs := []any{"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", owner, "output_version", version, "kind", jobKindOf(spec)}
 	switch {
 	case created:
 		Notify(ctx, j.Pool, jobHint)

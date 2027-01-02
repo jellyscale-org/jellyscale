@@ -163,7 +163,9 @@ func (u *uploadWatch) slowCause(p *progress) string {
 
 // recordSlow writes the spec's record in one statement: the workers that ran
 // the film across the falling-behind span (excluding any worker taken away by
-// another spec or whose helper was cancelled for a newcomer), and the cause.
+// another spec or whose helper was cancelled for a newcomer), and the cause. A
+// sound job takes no worker away: it is the sound beside a picture, part of the
+// load a combined stream carries too.
 // cause overrides detection when the caller already knows it (e.g. store from a
 // failing made location); "" reads transcode_jobs.slow_cause across running
 // jobs and jobs that ended during the span (since).
@@ -184,7 +186,7 @@ func recordSlow(ctx context.Context, q interface {
 				SELECT DISTINCT j.worker FROM transcode_jobs j, span
 				WHERE j.spec_hash = $1 AND j.worker IS NOT NULL
 					AND (j.state = 'running' OR (j.state = 'done' AND j.ended_at >= span.since))
-					AND NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = j.worker AND o.spec_hash <> $1 AND o.state = 'running' AND o.lease_expires_at > now())
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = j.worker AND o.spec_hash <> $1 AND o.state = 'running' AND o.kind <> 'audio' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs c WHERE c.spec_hash = $1 AND c.worker = j.worker AND c.helper AND c.state = 'cancelled' AND c.error = ANY($5) AND c.ended_at >= span.since)
 			),
 			CASE WHEN $2 <> '' THEN $2

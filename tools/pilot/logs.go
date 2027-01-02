@@ -255,13 +255,20 @@ func playbackJobs(records []logRecord, playbackID string) map[string]bool {
 	return jobs
 }
 
-// currentJob is the job playbackID asked for last: the job of the last
+// asksPicture says whether record queued a picture for playbackID or joined
+// it to one. A playback on separate streams has a sound job too, logged the
+// same way but for its kind.
+func asksPicture(record logRecord, playbackID string) bool {
+	return (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && record.Fields["playback"] == playbackID && record.Fields["kind"] != "audio"
+}
+
+// currentJob is the picture job playbackID asked for last: the job of the last
 // record that queued it for the playback or joined the playback to it.
 // Every earlier job is history: a seek or a lapse replaced it.
 func currentJob(records []logRecord, playbackID string) string {
 	job := ""
 	for _, record := range records {
-		if (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && record.Fields["playback"] == playbackID {
+		if asksPicture(record, playbackID) {
 			job = record.Fields["job"]
 		}
 	}
@@ -333,7 +340,7 @@ func filmFailed(records []logRecord, from int, playbackID string) bool {
 }
 
 // coldReencode says why playbackID's conversion is not a cold re-encode,
-// or "" when it is. The playback's first job record must queue a job (a
+// or "" when it is. The playback's first picture job record must queue a job (a
 // joined job was someone else's, warm) at segment 0, where every sustain
 // stream starts: the server asks the store before it queues, so a job
 // queued later than 0 means the store already held the start. No record of
@@ -345,7 +352,7 @@ func filmFailed(records []logRecord, from int, playbackID string) bool {
 func coldReencode(records []logRecord, playbackID string) string {
 	first := -1
 	for index, record := range records {
-		if (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && record.Fields["playback"] == playbackID {
+		if asksPicture(record, playbackID) {
 			first = index
 			break
 		}

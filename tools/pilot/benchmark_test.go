@@ -354,12 +354,6 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 		id := fmt.Sprintf("pb-%d", pbCounter.Add(1))
 		delivJSON, _ := json.Marshal(req.Device["delivery"])
 		hasFile := strings.Contains(string(delivJSON), `"file"`)
-		hasSepAudio := false
-		if hlsMap, ok := req.Device["hls"].(map[string]any); ok {
-			if sa, ok := hlsMap["separateAudio"].(bool); ok && sa {
-				hasSepAudio = true
-			}
-		}
 		audioJSON, _ := json.Marshal(req.Device["audio"])
 		videoJSON, _ := json.Marshal(req.Device["video"])
 		supportsHEVC := strings.Contains(string(videoJSON), `"hevc"`)
@@ -396,7 +390,7 @@ func TestBenchmarkAllScenariosEndToEndAgainstMockServer(t *testing.T) {
 					"why":     []string{},
 				},
 			}
-		case hasSepAudio:
+		case !supportsHEVC && supportsEAC3: // The prepared scenario's device.
 			resp = map[string]any{
 				"id": id, "titleId": req.TitleID, "versionId": req.VersionID,
 				"delivery": "hls", "link": "/api/stream/v1/playbacks/" + id + "/sep-main.m3u8",

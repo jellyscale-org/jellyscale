@@ -71,7 +71,7 @@ func TestTheOperatorStopsOneLivePlaybackAndLeavesTheDeviceAndOtherPlayback(t *te
 		t.Errorf("the stopped playback's conversion job is %q, want cancelled", state)
 	}
 	if got := deploy.count(`SELECT count(*) FROM transcode_jobs j WHERE state IN ('queued', 'running')
-		AND spec_hash = (SELECT plan->'streams'->'p'->>'hash' FROM playbacks WHERE id = $1::uuid)`, converted.ID); got != 0 {
+		AND spec_hash = (SELECT COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'hash' FROM playbacks WHERE id = $1::uuid)`, converted.ID); got != 0 {
 		t.Errorf("%d conversion jobs of the stopped playback are still queued or running", got)
 	}
 

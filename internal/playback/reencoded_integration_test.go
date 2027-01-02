@@ -118,9 +118,9 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 	// job it asks for is this release's output at the level and mapping the
 	// picture needs.
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'revision')::int = 2
-		AND (plan->>'reencoded')::boolean AND plan->'streams'->'p'->>'indexDigest' IS NULL
-		AND COALESCE((plan->'streams'->'p'->>'estimated')::boolean, false) = false`, playing.ID) != 1 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'revision')::int = 11
+		AND (plan->>'reencoded')::boolean AND plan->'streams'->'v'->>'indexDigest' IS NULL
+		AND COALESCE((plan->'streams'->'v'->>'estimated')::boolean, false) = false`, playing.ID) != 1 {
 		t.Error("the plan is not a re-encoded one, cut on a grid without an index digest")
 	}
 	// The picture made is H.264 at the signalled level, with square pixels.
@@ -275,25 +275,26 @@ func TestASeekIntoAReEncodedFilmGivesTheRightFirstFrameAndSound(t *testing.T) {
 	if len(names) != 4 {
 		t.Fatalf("the playlist lists %d names, want the init and 3 segments", len(names))
 	}
-	init := deploy.segment(playing, names[0])
-	beginning := deploy.segment(playing, names[1])
-	second := deploy.segment(playing, names[3]) // The segment from 8 s, the one holding 9 s.
-	if init.status != http.StatusOK || beginning.status != http.StatusOK || second.status != http.StatusOK {
-		t.Fatalf("the init, the first segment and the one at 8 s: %d / %d / %d %s", init.status, beginning.status, second.status, second.body)
+	sound := deploy.defaultSound(playing)
+	// The first segment and the one from 8 s, the one holding 9 s, each with its sound.
+	segment := func(number int) []byte {
+		return deploy.together(
+			deploy.joined(playing, []string{names[0], names[number]}),
+			deploy.joined(playing, []string{sound[0], sound[number]}))
 	}
-	start := sentOf(t, append(append([]byte{}, init.body...), beginning.body...))
-	sent := sentOf(t, append(append([]byte{}, init.body...), second.body...))
+	beginning, second := segment(1), segment(3)
+	start, sent := sentOf(t, beginning), sentOf(t, second)
 	if math.Abs((sent.firstFrame-start.firstFrame)-8) > 1.0/24 {
 		t.Errorf("the segment starts its picture %.3f s after the first, want 8 s", sent.firstFrame-start.firstFrame)
 	}
 	if len(sent.sound) == 0 || len(start.sound) == 0 || math.Abs((sent.sound[0]-start.sound[0])-8) > 0.1 {
 		t.Errorf("the segment's sound starts %.3f s after the first, want 8 s", sent.sound[0]-start.sound[0])
 	}
-	red, green, blue := firstFrameColour(t, append(append([]byte{}, init.body...), beginning.body...))
+	red, green, blue := firstFrameColour(t, beginning)
 	if red < 2*green || red < 2*blue {
 		t.Errorf("the first frame is rgb(%d, %d, %d), want the red block at 0 s", red, green, blue)
 	}
-	red, green, blue = firstFrameColour(t, append(append([]byte{}, init.body...), second.body...))
+	red, green, blue = firstFrameColour(t, second)
 	if blue < 2*red || blue < 2*green {
 		t.Errorf("the frame at 8 s is rgb(%d, %d, %d), want the blue block", red, green, blue)
 	}
@@ -394,12 +395,12 @@ func TestAFilmWhoseIndexIsFoundWrongKeepsItsMeasuredEnd(t *testing.T) {
 	}
 
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->>'estimated')::boolean, false)`, playing.ID) != 0 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'estimated')::boolean, false)`, playing.ID) != 0 {
 		t.Error("the plan says the length was estimated, though the picture's end was measured")
 	}
 	// The plan is cut over the measured 4 s, not the stated 12 s.
 	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
-		AND (plan->'streams'->'p'->>'lengthMs')::bigint BETWEEN 3900 AND 4100`, playing.ID) != 1 {
+		AND (COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'lengthMs')::bigint BETWEEN 3900 AND 4100`, playing.ID) != 1 {
 		t.Error("the plan's length is not the picture's measured end")
 	}
 	if names := deploy.segmentNames(playing); len(names) != 2 {
@@ -424,7 +425,7 @@ func TestAnEstimatedLengthEndingEightSecondsEarlyIsANormalEnd(t *testing.T) {
 		tracks = jsonb_set(tracks, '{picture,lengthMs}', '12000') WHERE id = $1::uuid`, version)
 
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'p'->>'estimated')::boolean`, playing.ID) != 1 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'estimated')::boolean`, playing.ID) != 1 {
 		t.Error("the plan does not say the length was estimated")
 	}
 	// The job runs from the film's start, and its input ends before the last

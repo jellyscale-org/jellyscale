@@ -120,9 +120,9 @@ func TestAudioSwitchOnPlayingTitleSurvivesLearnedCapacityFallAndRefusesRealCapac
 }
 
 // Mid-film GPU restart pricing (2.628 -> 3.276) and a disabled GPU profile do
-// not refuse an audio track switch on unchanged workers, while stopping the
-// playback first (no longer playing) or losing configured start_cores refuses
-// machines-too-slow honestly.
+// not refuse an audio track switch on unchanged workers, nor does losing
+// configured start_cores while the picture is still running. Once nothing is
+// playing, the same loss refuses machines-too-slow honestly.
 func TestAudioSwitchOnPlayingTitleSurvivesGPURestartPricingAndDisabledGPUProfile(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"GPU Tide (2004).mkv": dualAudioHDR360(t, "navy", 16),
@@ -183,19 +183,20 @@ func TestAudioSwitchOnPlayingTitleSurvivesGPURestartPricingAndDisabledGPUProfile
 		t.Fatalf("end second playback: %d %s", ended.status, ended.body)
 	}
 
-	// 4. Real capacity loss: worker's configured start_cores drops to 2.0
-	// -> audio switch is refused machines-too-slow and third stays live.
+	// 4. The worker's start_cores drops to 2.0 under the live playback: a switch
+	// shares the running picture and asks only for its sound, so it is admitted.
 	deploy.sql(`UPDATE transcode_nodes SET start_cores = 2.0, cores = 2.0, slots = 2 WHERE roles = 'worker'`)
-	wantRefused(t, "audio switch after worker start_cores dropped",
-		deploy.play(deploy.credential, map[string]any{
-			"titleId":      titleID,
-			"audioTrackId": alternate,
-			"device":       mp4Browser(),
-			"startMs":      12000,
-		}),
-		http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+	fourth := deploy.playedConverted(map[string]any{
+		"titleId":      titleID,
+		"audioTrackId": alternate,
+		"device":       mp4Browser(),
+		"startMs":      12000,
+	})
 	if report := deploy.report(deploy.credential, third.ID, 12500); report.status != http.StatusNoContent {
-		t.Fatalf("report on third playback after refused switch: %d %s, want 204", report.status, report.body)
+		t.Fatalf("report on third playback after the switch: %d %s, want 204", report.status, report.body)
+	}
+	if ended := deploy.end(deploy.credential, fourth.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end fourth playback: %d %s", ended.status, ended.body)
 	}
 
 	// 5. After ending the playback (no longer playing), a fresh Play on the

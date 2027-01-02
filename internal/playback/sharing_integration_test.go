@@ -156,9 +156,16 @@ func (deploy *rig) reportPaused(credential, playbackID string, positionMs int64,
 
 func (deploy *rig) waitForSegments(playing converted, names []string, upTo int) {
 	deploy.t.Helper()
-	for i := 0; i <= upTo && i < len(names); i++ {
-		if got := deploy.segment(playing, names[i]); got.status != http.StatusOK {
-			deploy.t.Fatalf("segment %s: %d %s", names[i], got.status, got.body)
+	// A player asks for the sound beside the picture, and no film is made ahead until it does.
+	sound := deploy.defaultSound(playing)
+	for i := 0; i <= upTo; i++ {
+		for _, listed := range [][]string{names, sound} {
+			if i >= len(listed) {
+				continue
+			}
+			if got := deploy.segment(playing, listed[i]); got.status != http.StatusOK {
+				deploy.t.Fatalf("segment %s: %d %s", listed[i], got.status, got.body)
+			}
 		}
 	}
 }
@@ -298,6 +305,7 @@ func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnothe
 	uhdOnly := map[string]any{"titleId": titleID, "versionId": uhd, "device": mp4Browser()}
 
 	playing := deploy.playedConverted(uhdOnly)
+	deploy.wantSeparateStreams(playing)
 	names := deploy.segmentNames(playing)
 	// Build 24 s of contiguous made buffer (init + segments 0..5) before real-time reporting starts.
 	deploy.waitForSegments(playing, names, 6)
@@ -367,6 +375,18 @@ func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnothe
 			AND inputs->>'slowPair' = 'true' AND jsonb_array_length(inputs->'workers') = 2`, titleID) == 1
 	})
 
+	// A failed conversion of the same picture, remembered beside the slow record, still leaves nothing to try as one
+	// combined stream: that conversion has neither record and would be admitted on the same slow pair.
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, error, ended_at, output_version)
+		SELECT spec_hash, '{}', 'old-owner', 0, 0, 'failed', 'boom', now(), output_version FROM transcode_jobs
+		WHERE spec_hash = (SELECT spec_hash FROM spec_generations WHERE slow_cause = 'machine') LIMIT 1`)
+	wantRefused(t, "Play again on unchanged slow pair after a failed conversion", deploy.play(deploy.credential, uhdOnly),
+		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+	if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`); got != 0 {
+		t.Errorf("the refused Play left %d jobs queued or running, want none", got)
+	}
+	deploy.sql(`DELETE FROM transcode_jobs WHERE owner = 'old-owner'`)
+
 	// Adding a playable 480p sibling falls back to it with chosen.because = machines-too-slow.
 	deploy.put("Slow Pair (2004)/Slow Pair (2004) - 480p.mp4", sdClip)
 	deploy.rescan()
@@ -419,6 +439,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	request := map[string]any{"titleId": deploy.filmID("Store Tide"), "device": mp4Browser()}
 
 	playing := deploy.playedConverted(request)
+	deploy.wantSeparateStreams(playing)
 	names := deploy.segmentNames(playing)
 	// Build 24 s of contiguous buffer at fast store speed (init + segments 0..5).
 	deploy.waitForSegments(playing, names, 6)
@@ -428,7 +449,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	// report interval apart.
 	mode.Store(1)
 	servertest.WaitUntil(t, "a job to find the made location slow", func() bool {
-		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND slow_cause = 'store'`) > 0
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND slow_cause = 'store' AND kind <> 'audio'`) > 0
 	})
 	// The first report anchors the span at the frontier of the film made; the
 	// viewer then waits in the first piece the store has not taken, so a piece it
@@ -763,4 +784,13 @@ func childFFmpegPIDs(parentPID int) []int {
 		}
 	}
 	return pids
+}
+
+// wantSeparateStreams fails the test unless the playback's picture and sound are
+// separate streams, so a combined one is something a refusal could fall back to.
+func (deploy *rig) wantSeparateStreams(playing converted) {
+	deploy.t.Helper()
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'separateAudio')::boolean`, playing.ID) != 1 {
+		deploy.t.Fatal("the playback is on one combined stream")
+	}
 }

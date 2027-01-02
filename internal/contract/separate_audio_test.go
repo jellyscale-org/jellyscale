@@ -16,9 +16,8 @@ import (
 	"jellyscale/internal/playback"
 )
 
-// The separate video and audio surface is additive in v1: every new request
-// and response field is optional, and TrackDelivery keeps existing entries
-// valid for apps that do not opt in.
+// The separate video and audio surface asks nothing of an app: no request field
+// opts in, and TrackDelivery keeps the entries of a combined stream valid.
 func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	server := readyServer(t)
 
@@ -63,11 +62,8 @@ func TestSeparateAudioContractIsAdditive(t *testing.T) {
 	}
 
 	hls := doc.Components.Schemas.DeviceStatement.Properties.HLS
-	if prop, ok := hls.Properties["separateAudio"]; !ok || prop.Type != "boolean" {
-		t.Errorf("DeviceStatement.hls.separateAudio = %+v (ok %v), want optional boolean", prop, ok)
-	}
-	if slices.Contains(hls.Required, "separateAudio") {
-		t.Error("DeviceStatement.hls requires separateAudio, breaking existing clients")
+	if _, ok := hls.Properties["separateAudio"]; ok {
+		t.Error("DeviceStatement.hls still publishes the removed separateAudio")
 	}
 
 	td := doc.Components.Schemas.TrackDelivery
@@ -407,8 +403,8 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 	if err := json.Unmarshal(data, &index); err != nil {
 		t.Fatal(err)
 	}
-	if len(index.Cases) != 5 {
-		t.Fatalf("cases.json has %d cases, want 5", len(index.Cases))
+	if len(index.Cases) != 4 {
+		t.Fatalf("cases.json has %d cases, want 4", len(index.Cases))
 	}
 
 	for _, tc := range index.Cases {
@@ -437,26 +433,6 @@ func TestSeparateAudioFixturesMatchContractAndHLSRules(t *testing.T) {
 			if err := json.Unmarshal(respBytes, &rawResp); err != nil {
 				t.Fatal(err)
 			}
-			if tc.Name == "undeclared" {
-				if req.Device.HLS != nil && req.Device.HLS.SeparateAudio {
-					t.Error("undeclared request unexpectedly set device.hls.separateAudio")
-				}
-				if _, hasSelected := rawResp["selectedAudioTrackId"]; hasSelected {
-					t.Error("undeclared response unexpectedly added selectedAudioTrackId")
-				}
-				for i, raw := range rawResp["audio"].([]any) {
-					entry := raw.(map[string]any)
-					if entry["delivery"] == "separate-stream" {
-						t.Errorf("undeclared audio[%d] unexpectedly uses separate-stream", i)
-					}
-					if _, present := entry["hlsRenditions"]; present {
-						t.Errorf("undeclared audio[%d] leaked hlsRenditions", i)
-					}
-				}
-			} else if req.Device.HLS == nil || !req.Device.HLS.SeparateAudio {
-				t.Errorf("%s request must set device.hls.separateAudio=true", tc.Name)
-			}
-
 			if tc.Name == "combined-fallback" {
 				for i, raw := range rawResp["audio"].([]any) {
 					entry := raw.(map[string]any)

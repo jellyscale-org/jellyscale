@@ -32,14 +32,15 @@ type Device struct {
 	// within is the largest picture this Play may deliver, zero for none. The
 	// server sets it from the request (limited), never the app.
 	within spec.Box
+	// combinedOnly asks for picture and sound in one stream, as a stream move does. The server alone sets it.
+	combinedOnly bool
 }
 
 // HLSCapability is what a player takes over HLS where it takes less than from a
-// file, plus optional opt-in for separate video and audio HLS delivery.
+// file.
 type HLSCapability struct {
-	Video         []VideoCapability `json:"video"`
-	Audio         []AudioCapability `json:"audio"`
-	SeparateAudio bool              `json:"separateAudio,omitempty"`
+	Video []VideoCapability `json:"video"`
+	Audio []AudioCapability `json:"audio"`
 }
 
 // LinkedSubtitles are the formats a player draws from links: text and picture

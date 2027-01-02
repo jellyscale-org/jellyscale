@@ -125,6 +125,16 @@ func TestAPlaybackThatJoinsAJobLogsTheJobItReuses(t *testing.T) {
 		t.Errorf("queued records %v, want one, of the first playback", queued)
 	}
 	joined := logs.with(t, "a playback joined a conversion job")
+	// The kind tells a picture's job from its sound's, which nothing else in the record does.
+	sound := r.spec
+	sound.AudioOnly, sound.AudioIndex, sound.AudioEncode = true, 1, "aac"
+	if _, _, err := j.ensure(ctx, sound, sound.Hash(), psid(2), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	queued := logs.with(t, "a conversion job was queued")
+	if len(queued) != 2 || queued[0]["kind"] != "muxed" || queued[1]["kind"] != "audio" || joined[0]["kind"] != "muxed" {
+		t.Errorf("queued records %v and joined %v, want the picture's muxed and the sound's audio", queued, joined)
+	}
 	if len(joined) != 1 || jobOf(joined[0]) != jobs[0] || joined[0]["playback"] != psid(1) || joined[0]["state"] != "queued" || joined[0]["replica"] != "stream-two" {
 		t.Errorf("joined records %v, want one naming job %d, playback %s, state queued and replica stream-two", joined, jobs[0], psid(1))
 	}

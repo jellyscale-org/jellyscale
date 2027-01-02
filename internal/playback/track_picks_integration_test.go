@@ -85,7 +85,7 @@ func TestPlayHonorsTrackPicksInFileAndConvertedPlayback(t *testing.T) {
 				wantRefused(t, "guessing a subtitle URL", fetch(t, deploy.base, got.in("subtitles/selected.vtt"), nil), 404, "not-offered", "ask-operator")
 				return
 			}
-			if got.Audio[0].Delivery != "unavailable" || audio.Delivery != "in-stream" || text.Delivery != "webvtt" || text.Link == "" || got.Subtitles[1].Link != "" {
+			if got.Audio[0].Delivery != "separate-stream" || audio.Delivery != "separate-stream" || text.Delivery != "webvtt" || text.Link == "" || got.Subtitles[1].Link != "" {
 				t.Fatalf("wrong converted instructions: audio %+v, subtitles %+v", got.Audio, got.Subtitles)
 			}
 			// The default tone has 440 cycles/s; the picked tone has 880.

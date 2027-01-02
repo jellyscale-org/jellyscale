@@ -665,12 +665,12 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		})
 		var got origPlayResp
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": markedID, "device": silentDefault}), http.StatusCreated, &got)
-		if got.Delivery != "hls" || got.SelectedAudioTrackID != "" || !slices.Contains(got.How.Why, "sound-did-not-start") {
-			t.Fatalf("silent default got delivery=%q selected=%q why=%v, want hls with empty selection (eng) and sound-did-not-start",
+		if got.Delivery != "hls" || got.SelectedAudioTrackID != engTrack || !slices.Contains(got.How.Why, "sound-did-not-start") {
+			t.Fatalf("silent default got delivery=%q selected=%q why=%v, want hls with eng selected and sound-did-not-start",
 				got.Delivery, got.SelectedAudioTrackID, got.How.Why)
 		}
-		if got.Audio[0].Delivery != "in-stream" {
-			t.Fatalf("silent default audio inventory = %+v, want eng track 0 in-stream", got.Audio)
+		if got.Audio[0].Delivery != "separate-stream" {
+			t.Fatalf("silent default audio inventory = %+v, want eng track 0 in its own stream", got.Audio)
 		}
 		if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings > 600 {
 			t.Fatalf("silent default streamed wrong tone: %d positive crossings/s (want ~440 eng)", crossings)
@@ -696,8 +696,8 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		commentID := deploy.filmID("Marked Comment")
 		var got origPlayResp
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": commentID, "device": mp4Browser()}), http.StatusCreated, &got)
-		if got.Delivery != "hls" || got.SelectedAudioTrackID != "" || got.Audio[0].Delivery != "in-stream" {
-			t.Fatalf("commentary original = %+v, want hls with default track 0 in-stream", got)
+		if got.Delivery != "hls" || got.SelectedAudioTrackID != got.Audio[0].TrackID || got.Audio[0].Delivery != "separate-stream" {
+			t.Fatalf("commentary original = %+v, want hls with default track 0 selected", got)
 		}
 		if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings > 600 {
 			t.Fatalf("commentary original streamed wrong tone: %d positive crossings/s (want ~440 eng)", crossings)
@@ -723,7 +723,7 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 	})
 
-	// Remux/copy and re-encode mux the 880 Hz Japanese original tone.
+	// Remux/copy and re-encode play the 880 Hz Japanese original tone.
 	for _, tc := range []struct {
 		name, picture string
 		device        map[string]any
@@ -740,8 +740,8 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 			if got.SelectedAudioTrackID != jpnTrack {
 				t.Fatalf("%s selected %q, want original %q", tc.name, got.SelectedAudioTrackID, jpnTrack)
 			}
-			if got.Audio[1].TrackID != jpnTrack || got.Audio[1].Delivery != "in-stream" || got.Audio[0].Delivery != "unavailable" {
-				t.Fatalf("%s audio inventory = %+v, want jpn in-stream and eng unavailable", tc.name, got.Audio)
+			if got.Audio[1].TrackID != jpnTrack || got.Audio[1].Delivery != "separate-stream" || got.Audio[0].Delivery != "separate-stream" {
+				t.Fatalf("%s audio inventory = %+v, want jpn and eng each in its own stream", tc.name, got.Audio)
 			}
 			if crossings := soundCrossings(t, deploy.whole(got.converted)); crossings < 700 {
 				t.Fatalf("%s streamed wrong tone: %d positive crossings/s (want ~880)", tc.name, crossings)
@@ -759,8 +759,8 @@ func TestPlayDefaultsToOriginalAudioTrackWhenMarked(t *testing.T) {
 		}
 		var hls origPlayResp
 		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": unmarkedID, "device": mp4Browser()}), http.StatusCreated, &hls)
-		if hls.Delivery != "hls" || hls.SelectedAudioTrackID != "" || hls.Audio[0].Delivery != "in-stream" {
-			t.Fatalf("unmarked hls = %+v, want empty selection and track 0 in-stream", hls)
+		if hls.Delivery != "hls" || hls.SelectedAudioTrackID != hls.Audio[0].TrackID || hls.Audio[0].Delivery != "separate-stream" {
+			t.Fatalf("unmarked hls = %+v, want default track 0 selected", hls)
 		}
 		if crossings := soundCrossings(t, deploy.whole(hls.converted)); crossings > 600 {
 			t.Fatalf("unmarked hls streamed wrong tone: %d positive crossings/s (want ~440)", crossings)

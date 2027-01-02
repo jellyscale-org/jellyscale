@@ -91,20 +91,10 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 	version, found := separateTestFixture(0, []*int64{&zero, &zero, &zero, &zero, &zero}, []string{"Dolby Digital Plus + Dolby Atmos"})
 	conv := testCopyConversion(version, found, 0, "eac3", 6, true, 0)
 
-	t.Run("non-declaring client", func(t *testing.T) {
-		dev := Device{
-			Delivery: []string{"hls"},
-			Audio:    []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}},
-		}
-		if sep, reason := planSeparateAudio(dev, version, found, conv, 0); sep != nil || reason != "not-declared" {
-			t.Fatalf("got sep=%v reason=%q, want nil and not-declared", sep, reason)
-		}
-	})
-
 	t.Run("prepared rendition stays combined", func(t *testing.T) {
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
 		}
 		prep := *conv
 		prep.prepared = true
@@ -118,7 +108,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		lateConv := testCopyConversion(lateV, lateF, 0, "eac3", 6, true, 0)
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
 		}
 		if sep, reason := planSeparateAudio(dev, lateV, lateF, lateConv, 0); sep != nil || reason != "audio-start-offset" {
 			t.Fatalf("got sep=%v reason=%q, want nil and audio-start-offset", sep, reason)
@@ -132,7 +122,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		singleConv := testCopyConversion(singleV, singleF, 0, "eac3", 6, true, 0)
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
 		}
 		if sep, reason := planSeparateAudio(dev, singleV, singleF, singleConv, 0); sep != nil || reason != "single-audio-copy" {
 			t.Fatalf("got sep=%v reason=%q, want nil and single-audio-copy", sep, reason)
@@ -144,7 +134,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		noStartConv := testCopyConversion(noStartV, noStartF, 0, "eac3", 6, true, 0)
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
 		}
 		if sep, reason := planSeparateAudio(dev, noStartV, noStartF, noStartConv, 0); sep != nil || reason != "audio-start-offset" {
 			t.Fatalf("got sep=%v reason=%q, want nil and audio-start-offset", sep, reason)
@@ -161,7 +151,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		aacF.Reading.Tracks[0].StartTicks = &primingTicks
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 		}
 		conv0 := testCopyConversion(aacV, aacF, 0, "aac", 2, true, 0)
 		if sep, reason := planSeparateAudio(dev, aacV, aacF, conv0, 0); sep == nil || reason != "" {
@@ -186,7 +176,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		flacConv := testCopyConversion(flacV, flacF, 0, "flac", 6, true, 0)
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
 		}
 		if sep, reason := planSeparateAudio(dev, flacV, flacF, flacConv, 0); sep != nil || reason != "audio-codec-combined" {
 			t.Fatalf("FLAC got sep=%v reason=%q, want nil and audio-codec-combined", sep, reason)
@@ -196,7 +186,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 	t.Run("on-demand prepared spec stays combined", func(t *testing.T) {
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
 		}
 		prep := *conv
 		prep.made.Prepared = true
@@ -216,7 +206,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		capConv.made.AudioBitrate = convertedAudioBitrate
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
 		}
 		sep, reason := planSeparateAudio(dev, capV, capF, capConv, 1_100_000)
 		if sep == nil || reason != "" {
@@ -231,7 +221,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 	t.Run("capped copied audio stays combined", func(t *testing.T) {
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
 		}
 		if sep, reason := planSeparateAudio(dev, version, found, conv, 5_000_000); sep != nil || reason != "capped-audio" {
 			t.Fatalf("capped copy got sep=%v reason=%q, want nil and capped-audio", sep, reason)
@@ -248,7 +238,7 @@ func TestSeparateAudioFallbackReasons(t *testing.T) {
 		reenc.made.Level = 41
 		dev := Device{
 			Delivery: []string{"hls"},
-			HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+			HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 		}
 		sep, reason := planSeparateAudio(dev, singleV, singleF, reenc, 0)
 		if sep == nil || reason != "" {
@@ -264,7 +254,6 @@ func TestSeparateAudioParallelGroupsAndMasterPlaylist(t *testing.T) {
 	dev := Device{
 		Delivery: []string{"hls"},
 		HLS: &HLSCapability{
-			SeparateAudio: true,
 			Audio: []AudioCapability{
 				{Codec: "eac3", MaxChannels: 6},
 				{Codec: "aac", MaxChannels: 2},
@@ -374,7 +363,7 @@ func TestSeparateAudioUniqueNamesAndHLSQuoting(t *testing.T) {
 	}
 	dev := Device{
 		Delivery: []string{"hls"},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}}},
 	}
 	conv := testCopyConversion(version, found, 0, "eac3", 6, true, 0)
 	sep, reason := planSeparateAudio(dev, version, found, conv, 0)
@@ -421,7 +410,7 @@ func TestSeparateAudioUncappedReencodeSendsSurroundAsTheDeviceTakesIt(t *testing
 	reenc.made.AudioBitrate = 0
 	dev := Device{
 		Delivery: []string{"hls"},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
 	}
 	sep, reason := planSeparateAudio(dev, version, found, reenc, 0)
 	if sep == nil || reason != "" {
@@ -511,7 +500,6 @@ func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T)
 	dev := Device{
 		Delivery: []string{"hls"},
 		HLS: &HLSCapability{
-			SeparateAudio: true,
 			Audio: []AudioCapability{
 				{Codec: "eac3", MaxChannels: 6},
 				{Codec: "aac", MaxChannels: 2},
@@ -573,7 +561,7 @@ func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T)
 	flacF.Reading.Tracks[0].Codec = "flac"
 	flacDev := Device{
 		Delivery: []string{"hls"},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "flac", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
 	}
 	if _, ok := separatePreparedEligible(flacDev, flacV, flacF, trackPicks{}, 0); ok {
 		t.Fatal("separatePreparedEligible accepted FLAC copy codec; expected false to keep combined")
@@ -623,7 +611,7 @@ func TestSeparateAudioPreparedVideoReusesSameVideoHashAcrossTracks(t *testing.T)
 
 	aac6Dev := Device{
 		Delivery: []string{"hls"},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 6}}},
 	}
 	sepAAC6, reasonAAC6 := planSeparateAudio(aac6Dev, dtsV, dtsF, dtsConv, 0)
 	if sepAAC6 == nil || reasonAAC6 != "" {

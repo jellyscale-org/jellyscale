@@ -80,9 +80,8 @@ func separateStreamMoveDevice() map[string]any {
 		"video":    video,
 		"audio":    audio,
 		"hls": map[string]any{
-			"video":         video,
-			"audio":         audio,
-			"separateAudio": true,
+			"video": video,
+			"audio": audio,
 		},
 	}
 }
@@ -933,9 +932,9 @@ func singleUntaggedHDRFixture(t *testing.T, seconds int, width, height int, code
 	return data
 }
 
-// A non-declaring client playing a single-audio untagged version still moves
-// across versions to another equal-length single-audio untagged version on
-// worker loss.
+// A playback of a single-audio untagged version first moves to one combined
+// stream of that version, and from there across versions to another
+// equal-length single-audio untagged version.
 func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing.T) {
 	v1Fixture := singleUntaggedHDRFixture(t, 20, 640, 360, "h264")
 	v2Fixture := singleUntaggedHDRFixture(t, 20, 640, 360, "h264")
@@ -966,8 +965,8 @@ func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing
 		capVideo("h264", []string{"high"}, 52, 512, 288, "sdr"),
 	)
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": device})
-	pSegs := readStreamPlaylistSegments(t, deploy, playing, "p")
-	fetchSegmentUntilOK(t, deploy, playing, "p", pSegs[0])
+	pSegs := readStreamPlaylistSegments(t, deploy, playing, "v")
+	fetchSegmentUntilOK(t, deploy, playing, "v", pSegs[0])
 
 	var startVersionID string
 	if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&startVersionID); err != nil {
@@ -986,20 +985,32 @@ func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing
 	deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
 	// Force ErrOtherVersion on the playing version's stream while keeping startVersionID
 	// in media_sources so activeStreamLanguages sees its single untagged audio track.
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
-		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["p"].Hash)
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, planBefore.Streams["v"].Hash)
 
-	resp := fetch(t, deploy.base, streamURL(playing, "p", pSegs[len(pSegs)-1]), nil)
+	resp := fetch(t, deploy.base, streamURL(playing, "v", pSegs[len(pSegs)-1]), nil)
 	if resp.status != http.StatusConflict {
 		t.Logf("diagnostic: incident_count=%d jobs=%s viewers=%s",
 			deploy.count(`SELECT incident_count FROM playbacks WHERE id = $1::uuid`, playing.ID),
 			deploy.text(`SELECT COALESCE(string_agg(id::text || ':' || state || ':' || output_version::text || ':' || COALESCE(error, ''), ','), '') FROM transcode_jobs`),
 			deploy.text(`SELECT COALESCE(string_agg(spec_hash || ':' || segment::text || ':' || stopped::text, ','), '') FROM transcode_viewers WHERE play_session_id = $1`, strings.ToLower(playing.ID)))
 	}
-	wantRefused(t, "worker loss moves to other single-audio untagged version",
+	wantRefused(t, "worker loss moves to one combined stream",
 		resp, http.StatusConflict, "stream-moved", "reload-playlist")
+	combinedSegs := readStreamPlaylistSegments(t, deploy, playing, "p1")
+	fetchSegmentUntilOK(t, deploy, playing, "p1", combinedSegs[0])
+
+	combined := readStoredPlan(t, pool, playing.ID).Streams["p1"]
+	deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running') AND NOT prepare`)
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+		playing.ID, combined.OutputVersion+50)
+	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, combined.Hash)
+	wantRefused(t, "a second loss moves to the other single-audio untagged version",
+		fetch(t, deploy.base, streamURL(playing, "p1", combinedSegs[len(combinedSegs)-1]), nil),
+		http.StatusConflict, "stream-moved", "reload-playlist")
 
 	var movedVersionID string
 	if err := pool.QueryRow(context.Background(), `SELECT version_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&movedVersionID); err != nil {
@@ -1008,8 +1019,8 @@ func TestStreamMoveSingleUntaggedAudioMovesAcrossVersionsOnWorkerLoss(t *testing
 	if movedVersionID != otherVersionID {
 		t.Fatalf("moved version = %s, want other version %s", movedVersionID, otherVersionID)
 	}
-	p1Segs := readStreamPlaylistSegments(t, deploy, playing, "p1")
-	fetchSegmentUntilOK(t, deploy, playing, "p1", p1Segs[0])
+	p2Segs := readStreamPlaylistSegments(t, deploy, playing, "p2")
+	fetchSegmentUntilOK(t, deploy, playing, "p2", p2Segs[0])
 }
 
 // When the playing file is removed from collection.Copies during a separate-audio

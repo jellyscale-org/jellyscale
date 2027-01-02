@@ -5,11 +5,14 @@ package playback
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
-	"jellyscale/internal/transcode"
+	"jellyscale/internal/spec"
 )
 
 // An HEVC picture, which these H.264-only devices are sent re-encoded.
@@ -23,10 +26,10 @@ func heardTrack(index int, codec string, channels int, language string) media.Tr
 }
 
 // splitDevice takes H.264 only and the given sound, over HLS as from a file.
-func splitDevice(separate bool, audio ...AudioCapability) Device {
+func splitDevice(audio ...AudioCapability) Device {
 	device := sepAACDevice()
 	device.Audio = audio
-	device.HLS = &HLSCapability{SeparateAudio: separate, Audio: audio}
+	device.HLS = &HLSCapability{Audio: audio}
 	return device
 }
 
@@ -65,7 +68,7 @@ func TestReencodedPictureSendsConvertedSurroundFirst(t *testing.T) {
 			ctx := context.Background()
 			title, versions := seedFilm(t, pool, reencodedPicture, film.tracks...)
 			service := explainService(pool)
-			request := Request{TitleID: title, Versions: versions, Device: splitDevice(true, film.audio...)}
+			request := Request{TitleID: title, Versions: versions, Device: splitDevice(film.audio...)}
 
 			simulated, err := service.Simulate(ctx, request)
 			if err != nil {
@@ -121,7 +124,7 @@ func TestReencodedPictureSendsConvertedSurroundFirst(t *testing.T) {
 
 // Nothing else gains 5.1: a compatible surround track is still copied ahead of
 // a conversion, stereo and mono stay stereo, as does a device that declares no
-// 5.1, a combined stream, and a Play under a data limit.
+// 5.1, and a Play under a data limit.
 func TestReencodedPictureKeepsOtherSound(t *testing.T) {
 	trueHD := heardTrack(1, "truehd", 6, "eng")
 	for name, play := range map[string]struct {
@@ -131,17 +134,15 @@ func TestReencodedPictureKeepsOtherSound(t *testing.T) {
 		want   SoundSent
 	}{
 		"a compatible surround track is copied": {[]media.Track{trueHD, heardTrack(2, "ac3", 6, "eng")},
-			splitDevice(true, surroundSent...), 0, SoundSent{Sent: "as-it-is", Codec: "ac3", Channels: 6}},
+			splitDevice(surroundSent...), 0, SoundSent{Sent: "as-it-is", Codec: "ac3", Channels: 6}},
 		"stereo": {[]media.Track{heardTrack(1, "truehd", 2, "eng")},
-			splitDevice(true, surroundSent...), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
+			splitDevice(surroundSent...), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
 		"mono": {[]media.Track{heardTrack(1, "truehd", 1, "eng")},
-			splitDevice(true, surroundSent...), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
+			splitDevice(surroundSent...), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
 		"no 5.1 declared": {[]media.Track{trueHD},
-			splitDevice(true, stereoEAC3, takesStereo), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
-		"a combined stream": {[]media.Track{trueHD},
-			splitDevice(false, surroundSent...), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
+			splitDevice(stereoEAC3, takesStereo), 0, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
 		"a data limit": {[]media.Track{trueHD},
-			splitDevice(true, takesEAC3, takesAAC51), 10_000_000, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
+			splitDevice(takesEAC3, takesAAC51), 10_000_000, SoundSent{Sent: "converted", Codec: "aac", Channels: 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool := ownPlaybackPool(t)
@@ -160,7 +161,8 @@ func TestReencodedPictureKeepsOtherSound(t *testing.T) {
 }
 
 // A worker with scratch room for the stereo Play and no more still plays the
-// film, in stereo: the larger 5.1 sound never costs a viewer the Play.
+// film, in stereo with its sound apart: the larger 5.1 sound never costs a
+// viewer the Play, or the choice of sound track.
 func TestConvertedSurroundNeverRefusesAPlayStereoWouldStart(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	seedWorker(t, pool)
@@ -168,29 +170,117 @@ func TestConvertedSurroundNeverRefusesAPlayStereoWouldStart(t *testing.T) {
 	title, versions := seedFilm(t, pool, reencodedPicture, heardTrack(1, "truehd", 6, "eng"))
 	service := explainService(pool)
 	who := seedViewer(t, pool)
-	if _, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: splitDevice(false, takesStereo)}); err != nil {
+	if _, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: splitDevice(takesStereo)}); err != nil {
 		t.Fatal(err)
 	}
 	var stereoScratch int64
-	if err := pool.QueryRow(ctx, `SELECT scratch FROM transcode_jobs`).Scan(&stereoScratch); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT sum(scratch)::bigint FROM transcode_jobs`).Scan(&stereoScratch); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM playbacks`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM transcode_jobs`); err != nil {
-		t.Fatal(err)
+	for _, statement := range []string{`DELETE FROM playbacks`, `DELETE FROM transcode_jobs`} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET scratch_budget = $1`, stereoScratch); err != nil {
 		t.Fatal(err)
 	}
-	service.Making = &transcode.Jobs{Pool: pool}
 
-	started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: splitDevice(true, surroundSent...)})
+	started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: splitDevice(surroundSent...)})
 	if err != nil {
 		t.Fatalf("Play was refused where stereo plays: %v", err)
 	}
+	assertSeparateStereo(t, pool, started)
+}
+
+// Where no sound can be made apart, here because the worker already holds all
+// the sound jobs it may, the film still plays as one stereo stream.
+func TestConvertedSurroundStillFallsBackToOneStereoStream(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	for i := range 8 {
+		if _, err := pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, state, worker, lease_expires_at, cost, memory, scratch, kind)
+			VALUES ($1, '{"AudioOnly":true,"AudioCopy":"aac"}', $1, 0, 0, $2, 'running', 'worker-1', now() + interval '1 hour', 0.02, 1, 1, 'audio')`,
+			"other-sound-"+strconv.Itoa(i), spec.OutputVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	title, versions := seedFilm(t, pool, reencodedPicture, heardTrack(1, "truehd", 6, "eng"))
+
+	started, err := explainService(pool).Start(ctx, seedViewer(t, pool),
+		Request{TitleID: title, Versions: versions, Device: splitDevice(surroundSent...)})
+	if err != nil {
+		t.Fatalf("Play was refused where one stream plays: %v", err)
+	}
 	if sound := started.Sound; sound.Codec != "aac" || sound.Channels != 2 {
 		t.Errorf("how.sound = %+v, want stereo aac", sound)
+	}
+	if plan := readPlanFor(t, pool, started.ID); len(plan.AudioGroups) != 0 {
+		t.Errorf("audio groups = %+v, want one combined stream", plan.AudioGroups)
+	}
+}
+
+// assertSeparateStereo checks that the Play has sound apart, says stereo AAC,
+// and reserved exactly that for its selected sound.
+func assertSeparateStereo(t *testing.T, pool *pgxpool.Pool, started Started) {
+	t.Helper()
+	if sound := started.Sound; sound.Sent != "converted" || sound.Codec != "aac" || sound.Channels != 2 {
+		t.Errorf("how.sound = %+v, want converted stereo aac", sound)
+	}
+	if !slices.Contains(started.Why, "fewer-channels") {
+		t.Errorf("how.why = %v, want fewer-channels for a 5.1 sound sent as stereo", started.Why)
+	}
+	plan := readPlanFor(t, pool, started.ID)
+	if len(plan.AudioGroups) == 0 {
+		t.Fatal("the Play is one combined stream, want sound apart")
+	}
+	// Neither film has a sound to copy, so stereo AAC is the only group.
+	if len(plan.AudioGroups) != 1 {
+		t.Fatalf("audio groups = %+v, want stereo aac alone", plan.AudioGroups)
+	}
+	for _, member := range plan.AudioGroups[0].Members {
+		if !member.Default {
+			continue
+		}
+		reserved := countSQL(t, pool, `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1`, plan.Streams[member.Stream].Hash)
+		if sent := plan.Streams[member.Stream].Spec; reserved != 1 || sent.AudioEncode != "aac" || sent.AudioEncodeChannels != 2 {
+			t.Errorf("selected sound = %s %dch with %d jobs, want one aac 2ch job", sent.AudioEncode, sent.AudioEncodeChannels, reserved)
+		}
+		return
+	}
+	t.Error("the first audio group has no default member")
+}
+
+// A viewer who joins a picture already being made, and needs a sound nobody is
+// making, gets it in stereo on a worker with room for no more than that.
+func TestConvertedSurroundJoiningAPictureTakesStereoWhereOnlyThatFits(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	seedWorker(t, pool)
+	ctx := context.Background()
+	title, versions := seedFilm(t, pool, reencodedPicture, heardTrack(1, "truehd", 6, "eng"), heardTrack(2, "truehd", 6, "fra"))
+	service := explainService(pool)
+	french := versions[0].Tracks[1].ID
+	other := seedViewer(t, pool)
+	if _, err := service.Start(ctx, other, Request{TitleID: title, Versions: versions, Device: splitDevice(takesStereo), AudioTrackID: &french}); err != nil {
+		t.Fatal(err)
+	}
+	// Every seeded viewer signs in with the same credential, which only one device may hold.
+	if _, err := pool.Exec(ctx, `UPDATE devices SET credential_hash = '\\x08' WHERE id = $1::uuid`, other.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	// Both tracks are as long as each other, so the French stereo job measures the English one.
+	if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET scratch_budget =
+		(SELECT sum(scratch) + min(scratch) FROM transcode_jobs)`); err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := service.Start(ctx, seedViewer(t, pool), Request{TitleID: title, Versions: versions, Device: splitDevice(surroundSent...)})
+	if err != nil {
+		t.Fatalf("Play was refused where stereo plays: %v", err)
+	}
+	assertSeparateStereo(t, pool, started)
+	if jobs := countSQL(t, pool, `SELECT count(*) FROM transcode_jobs`); jobs != 3 {
+		t.Errorf("jobs = %d, want one picture shared and one sound for each viewer", jobs)
 	}
 }

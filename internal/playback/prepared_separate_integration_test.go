@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func sepAACDevice() Device {
 		Delivery: []string{"hls"},
 		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 	}
 }
 
@@ -32,15 +33,7 @@ func sepSurroundDevice() Device {
 		Delivery: []string{"hls"},
 		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
 		Audio:    []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}},
-		HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
-	}
-}
-
-func combinedAACDevice() Device {
-	return Device{
-		Delivery: []string{"hls"},
-		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
-		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+		HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}},
 	}
 }
 
@@ -66,8 +59,7 @@ func countSQL(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
 	return n
 }
 
-// A separate-audio client reuses a single ready prepared video-only 1080p SDR
-// rendition across default stereo AAC, an alternate language pick, and surround
+// A single ready prepared video-only 1080p SDR rendition is reused across default stereo AAC, an alternate language pick, and surround
 // E-AC-3 playback without queueing any video transcode job.
 func TestPreparedSeparateVideoReusedAcrossAudioTracks(t *testing.T) {
 	pool := ownPlaybackPool(t)
@@ -165,10 +157,8 @@ func TestPreparedSeparateVideoReusedAcrossAudioTracks(t *testing.T) {
 	}
 }
 
-// Legacy combined prepared renditions remain playable for both separate-audio
-// and combined-only clients without invalidation, while a combined-only client
-// never receives a video-only rendition.
-func TestPreparedLegacyCombinedStillServesAndCombinedClientGetsCombined(t *testing.T) {
+// Legacy combined prepared renditions remain playable without invalidation.
+func TestPreparedLegacyCombinedStillServes(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	zero := int64(0)
@@ -199,7 +189,7 @@ func TestPreparedLegacyCombinedStillServesAndCombinedClientGetsCombined(t *testi
 	who := seedViewer(t, pool)
 	sSep, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 	if err != nil {
-		t.Fatalf("separate-audio client failed to play legacy combined prepared rendition: %v", err)
+		t.Fatalf("Play failed on a legacy combined prepared rendition: %v", err)
 	}
 	pSep := readPlanFor(t, pool, sSep.ID)
 	if pSep.SeparateAudio || pSep.Streams[pictureStream].Hash != legacy.Hash() {
@@ -207,26 +197,6 @@ func TestPreparedLegacyCombinedStillServesAndCombinedClientGetsCombined(t *testi
 	}
 	if jobs := countSQL(t, pool, `SELECT count(*) FROM transcode_jobs`); jobs != 0 {
 		t.Fatalf("legacy combined playback queued %d jobs, want 0", jobs)
-	}
-
-	// Remove legacy combined and seed only separate video: combined-only client must get combined delivery.
-	if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, legacy.Hash()); err != nil {
-		t.Fatal(err)
-	}
-	videoRend, _ := transcode.PreparedVideoSpec(version.ID, copies[0], length, measured)
-	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
-		VALUES ($1, 's', 0, $2, $2, now(), now())`, videoRend.Hash(), segs); err != nil {
-		t.Fatal(err)
-	}
-	seedWorker(t, pool)
-	service.Making = &transcode.Jobs{Pool: pool}
-	sComb, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
-	if err != nil {
-		t.Fatalf("combined-only client failed when only separate video prepared: %v", err)
-	}
-	pComb := readPlanFor(t, pool, sComb.ID)
-	if pComb.SeparateAudio || pComb.Streams[pictureStream].Spec.AudioIndex < 0 {
-		t.Fatalf("combined-only client got separate or video-only plan: %+v", pComb)
 	}
 }
 
@@ -272,7 +242,7 @@ func TestPreparedSeparateVideoRespectsHigherFidelity(t *testing.T) {
 				File:     FileCapability{Containers: []string{"mkv", "mp4"}, ChoosesAudio: true},
 				Video:    []VideoCapability{{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 3840, MaxHeight: 2160, MaxFrameRate: 60, Ranges: []string{"hdr10", "sdr"}}},
 				Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-				HLS:      &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+				HLS:      &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 			}
 			sDirect, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: directDev})
 			if err != nil {
@@ -296,7 +266,7 @@ func TestPreparedSeparateVideoRespectsHigherFidelity(t *testing.T) {
 					{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}},
 				},
 				Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}},
-				HLS:   &HLSCapability{SeparateAudio: true, Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
+				HLS:   &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}},
 			}
 			sHDR, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: hdrDev})
 			if err != nil {
@@ -353,10 +323,10 @@ func TestOnDemandPreparedSeparateVideoTracksVideoOnly(t *testing.T) {
 	}
 }
 
-// Combined-only and capped separate-audio clients report stereo AAC truthfully
-// even when they declare surround codecs, while uncapped separate-audio clients
-// on a prepared separate video-only rendition encode E-AC-3 5.1 at full bitrate.
-func TestPreparedSeparateVideoTruthfulSoundAndCombinedFallback(t *testing.T) {
+// A capped Play reports stereo AAC truthfully even when the device declares
+// surround codecs, while an uncapped one on a prepared video-only rendition
+// encodes E-AC-3 5.1 at full bitrate.
+func TestPreparedSeparateVideoTruthfulSound(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	seedWorker(t, pool)
 	ctx := context.Background()
@@ -386,19 +356,6 @@ func TestPreparedSeparateVideoTruthfulSoundAndCombinedFallback(t *testing.T) {
 	service := explainService(pool)
 	service.Making = &transcode.Jobs{Pool: pool}
 	who := seedViewer(t, pool)
-
-	combSurround := Device{
-		Delivery: []string{"hls"},
-		Video:    []VideoCapability{{Codec: "h264", Profiles: []string{"high"}, MaxLevel: 42, MaxWidth: 1920, MaxHeight: 1080, MaxFrameRate: 60, Ranges: []string{"sdr"}}},
-		Audio:    []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}},
-	}
-	sComb, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: combSurround})
-	if err != nil {
-		t.Fatalf("combined surround Play failed: %v", err)
-	}
-	if sComb.Sound.Codec != "aac" || sComb.Sound.Channels != 2 {
-		t.Fatalf("combined Play lied about sound: %+v, want aac 2ch", sComb.Sound)
-	}
 
 	sCap, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepSurroundDevice(), MaxBitrate: 10_000_000})
 	if err != nil {
@@ -497,8 +454,8 @@ func TestPreparedSeparateVideoFallBehindBothDirections(t *testing.T) {
 	}
 }
 
-// Mid-playback stream-move escalation disables separateAudio before selecting
-// candidates so a ready prepared separate video-only rendition never yields a
+// A mid-playback stream move asks for one combined stream before selecting
+// candidates, so a ready prepared separate video-only rendition never yields a
 // mismatched live combined spec marked preparedVideo=true.
 func TestEscalationWithPreparedSeparateVideoUsesCombinedCandidate(t *testing.T) {
 	pool := ownPlaybackPool(t)
@@ -629,8 +586,8 @@ func TestRefusedPlayPreservesVideoKeptAtAndLostAudioResets(t *testing.T) {
 }
 
 // A silent film (zero audio tracks) prepared as PreparedVideoSpec plays cleanly
-// with no worker on both separate-audio and combined-only clients.
-func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
+// with no worker.
+func TestSilentFilmPreparedVideoPlaysWithNoWorker(t *testing.T) {
 	pool := ownPlaybackPool(t)
 	ctx := context.Background()
 	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
@@ -657,30 +614,19 @@ func TestSilentFilmPreparedVideoServesBothClientTypes(t *testing.T) {
 	service := explainService(pool)
 	service.Making = &transcode.Jobs{Pool: pool}
 	who := seedViewer(t, pool)
-	for _, tc := range []struct {
-		name string
-		dev  Device
-	}{
-		{"separate-audio", sepAACDevice()},
-		{"combined-only", combinedAACDevice()},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: tc.dev})
-			if err != nil {
-				t.Fatalf("%s Play failed: %v", tc.name, err)
-			}
-			plan := readPlanFor(t, pool, started.ID)
-			if plan.SeparateAudio {
-				t.Fatalf("%s expected combined silent plan, got SeparateAudio=true", tc.name)
-			}
-			if plan.Streams["p"].Hash != videoRend.Hash() || !plan.Streams["p"].Spec.Prepared {
-				t.Fatalf("%s stream hash = %q prepared=%v, want %q prepared=true",
-					tc.name, plan.Streams["p"].Hash, plan.Streams["p"].Spec.Prepared, videoRend.Hash())
-			}
-			if started.Sound.Sent != "as-it-is" {
-				t.Fatalf("%s how.sound = %+v, want as-it-is", tc.name, started.Sound)
-			}
-		})
+	started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
+	if err != nil {
+		t.Fatalf("Play failed: %v", err)
+	}
+	plan := readPlanFor(t, pool, started.ID)
+	if plan.SeparateAudio {
+		t.Fatal("expected a combined silent plan, got SeparateAudio=true")
+	}
+	if plan.Streams["p"].Hash != videoRend.Hash() || !plan.Streams["p"].Spec.Prepared {
+		t.Fatalf("stream hash = %q prepared=%v, want %q prepared=true", plan.Streams["p"].Hash, plan.Streams["p"].Spec.Prepared, videoRend.Hash())
+	}
+	if started.Sound.Sent != "as-it-is" {
+		t.Fatalf("how.sound = %+v, want as-it-is", started.Sound)
 	}
 }
 
@@ -835,9 +781,9 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantCombined, ok := transcode.PreparedSpecForAudio(versions[0].ID, copies[0], length, measured, 1)
+			wantVideo, ok := transcode.PreparedVideoSpec(versions[0].ID, copies[0], length, measured)
 			if !ok {
-				t.Fatal("PreparedSpecForAudio returned false")
+				t.Fatal("PreparedVideoSpec returned false")
 			}
 
 			// Simulate a UHD 630-class node whose CPU zscale rehearsal reads 0.59x
@@ -865,12 +811,12 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			//    land on GPU h264_vaapi + tonemap_vaapi (no CPU Prepared=true job,
 			//    no prepared_renditions row, no spurious machines-busy).
 			for i, who := range []Who{viewer1, viewer2} {
-				started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+				started, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 				if err != nil {
 					t.Fatalf("viewer %d live GPU Play failed: %v", i+1, err)
 				}
 				plan := readPlanFor(t, pool, started.ID)
-				st := plan.Streams[pictureStream]
+				st := activeVideoStream(plan)
 				if st.Spec.Prepared || st.Spec.Encoder != spec.EncoderH264VAAPI || st.Spec.EncodeRC != spec.EncodeRCVBR ||
 					!st.Spec.GPUVPPScale || !st.Spec.GPUToneMap {
 					t.Fatalf("viewer %d expected live GPU h264_vaapi VBR + tonemap_vaapi, got %+v", i+1, st.Spec)
@@ -888,36 +834,36 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			segs := spec.EncodedLayout(length).Count()
 			if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, evicted_at, kept_at, attempts, error)
 				VALUES ($1, $2, 0, $3, 0, NULL, now(), now() - interval '31 days', 3, 'old')`,
-				wantCombined.Hash(), wantCombined.Source, segs); err != nil {
+				wantVideo.Hash(), wantVideo.Source, segs); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `DELETE FROM transcode_jobs`); err != nil {
 				t.Fatal(err)
 			}
-			redemanded, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+			redemanded, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 			if err != nil {
 				t.Fatalf("live GPU Play with evicted tombstone failed: %v", err)
 			}
-			if st := readPlanFor(t, pool, redemanded.ID).Streams[pictureStream]; st.Spec.Prepared || st.Spec.Encoder != spec.EncoderH264VAAPI {
+			if st := activeVideoStream(readPlanFor(t, pool, redemanded.ID)); st.Spec.Prepared || st.Spec.Encoder != spec.EncoderH264VAAPI {
 				t.Fatalf("expected live GPU after tombstone demand, got %+v", st.Spec)
 			}
-			if n := countRows(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND attempts = 0`, wantCombined.Hash()); n != 1 {
+			if n := countRows(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND attempts = 0`, wantVideo.Hash()); n != 1 {
 				t.Fatalf("expected evicted tombstone to be cleared for background preparation, got %d rows", n)
 			}
 
 			// 3. When the whole prepared 1080p rendition IS ready, Play reuses it
 			//    directly with zero new video jobs and empty GPU encoder fields.
-			if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $2, ready_at = now(), evicted_at = NULL WHERE spec_hash = $1`, wantCombined.Hash(), segs); err != nil {
+			if _, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $2, ready_at = now(), evicted_at = NULL WHERE spec_hash = $1`, wantVideo.Hash(), segs); err != nil {
 				t.Fatal(err)
 			}
 			jobsBefore := countRows(t, pool, `SELECT count(*) FROM transcode_jobs`)
-			reused, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+			reused, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 			if err != nil {
 				t.Fatalf("reused ready prepared Play failed: %v", err)
 			}
-			stReuse := readPlanFor(t, pool, reused.ID).Streams[pictureStream]
-			if stReuse.Hash != wantCombined.Hash() || !stReuse.Spec.Prepared || stReuse.Spec.Encoder != "" || stReuse.Spec.GPUToneMap {
-				t.Fatalf("expected ready prepared reuse %s, got hash=%s spec=%+v", wantCombined.Hash(), stReuse.Hash, stReuse.Spec)
+			stReuse := activeVideoStream(readPlanFor(t, pool, reused.ID))
+			if stReuse.Hash != wantVideo.Hash() || !stReuse.Spec.Prepared || stReuse.Spec.Encoder != "" || stReuse.Spec.GPUToneMap {
+				t.Fatalf("expected ready prepared reuse %s, got hash=%s spec=%+v", wantVideo.Hash(), stReuse.Hash, stReuse.Spec)
 			}
 			if got := countRows(t, pool, `SELECT count(*) FROM transcode_jobs`); got != jobsBefore {
 				t.Fatalf("ready prepared reuse created %d new jobs, want 0", got-jobsBefore)
@@ -926,7 +872,7 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			// 4. On GPU failure (e.g. missing mastering display metadata SEI), Play
 			//    falls back cleanly to live CPU libx264 (Prepared=false), not
 			//    on-demand CPU prepared.
-			if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, wantCombined.Hash()); err != nil {
+			if _, err := pool.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1`, wantVideo.Hash()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET cores = 8, start_cores = 8, class_cores = '{"gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1, "gpu_vpp_tonemap": 1}'::jsonb WHERE id = 'gpu-node'`); err != nil {
@@ -936,11 +882,11 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 				error = 'tonemap_vaapi failed on source', ended_at = now() WHERE spec->>'Encoder' = 'h264_vaapi'`); err != nil {
 				t.Fatal(err)
 			}
-			fbCPU, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+			fbCPU, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 			if err != nil {
 				t.Fatalf("CPU fallback after GPU failure failed: %v", err)
 			}
-			if st := readPlanFor(t, pool, fbCPU.ID).Streams[pictureStream]; st.Spec.Prepared || st.Spec.Encoder != "" {
+			if st := activeVideoStream(readPlanFor(t, pool, fbCPU.ID)); st.Spec.Prepared || st.Spec.Encoder != "" {
 				t.Fatalf("expected live CPU fallback (Prepared=false, empty Encoder), got %+v", st.Spec)
 			}
 
@@ -954,12 +900,12 @@ func TestPreparedCombinedAndDVWithQualifiedGPUNode(t *testing.T) {
 			if _, err := pool.Exec(ctx, `UPDATE transcode_nodes SET cores = 8, start_cores = 8, gpu_decode_profiles = '{}', class_cores = '{}'::jsonb WHERE id = 'gpu-node'`); err != nil {
 				t.Fatal(err)
 			}
-			cpuOnly, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: combinedAACDevice()})
+			cpuOnly, err := service.Start(ctx, viewer1, Request{TitleID: title, Versions: versions, Device: sepAACDevice()})
 			if err != nil {
 				t.Fatalf("CPU-only on-demand prepared Play failed: %v", err)
 			}
-			if st := readPlanFor(t, pool, cpuOnly.ID).Streams[pictureStream]; !st.Spec.Prepared || st.Hash != wantCombined.Hash() || st.Spec.Encoder != "" {
-				t.Fatalf("CPU-only cluster expected on-demand prepared %s, got hash=%s spec=%+v", wantCombined.Hash(), st.Hash, st.Spec)
+			if st := activeVideoStream(readPlanFor(t, pool, cpuOnly.ID)); !st.Spec.Prepared || st.Hash != wantVideo.Hash() || st.Spec.Encoder != "" {
+				t.Fatalf("CPU-only cluster expected on-demand prepared %s, got hash=%s spec=%+v", wantVideo.Hash(), st.Hash, st.Spec)
 			}
 		})
 	}
@@ -972,4 +918,76 @@ func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int 
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
+}
+
+// A legacy combined prepared rendition carries one track, converted to stereo AAC. Play is told of that
+// track's sound not starting, and of no other track's.
+func TestALegacyCombinedRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
+	pool := ownPlaybackPool(t)
+	ctx := context.Background()
+	zero := int64(0)
+	uhd := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 150, Width: 3840, Height: 2160, BitDepth: 10,
+		Transfer: "smpte2084", FrameRate: 24, LengthMs: seededLengthMs}
+	sound := media.Track{Index: 1, Kind: "audio", Codec: "flac", Channels: 6, SampleRate: 48000, Language: "eng", Default: true, StartTicks: &zero}
+	dub := sound
+	dub.Index, dub.Codec, dub.Language, dub.Default = 2, "ac3", "fra", false
+	title, versions := seedFilm(t, pool, uhd, sound, dub)
+	version := versions[0]
+	copies, _, err := collection.Copies(ctx, pool, title)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v (%v)", copies, err)
+	}
+	_, length, measured, _, err := collection.PictureLength(ctx, pool, version.ID, copies[0].Reading.Picture, version.LengthMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok := transcode.PreparedSpecForAudio(version.ID, copies[0], length, measured, 1)
+	if !ok {
+		t.Fatal("PreparedSpecForAudio returned false")
+	}
+	segs := spec.EncodedLayout(length).Count()
+	if _, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, 's', 0, $2, $2, now(), now())`, legacy.Hash(), segs); err != nil {
+		t.Fatal(err)
+	}
+
+	service := explainService(pool)
+	who := seedViewer(t, pool)
+	var def, alt string
+	play := func(what, reported string) Started {
+		t.Helper()
+		device := sepSurroundDevice()
+		device.Audio = append(device.Audio, AudioCapability{Codec: "ac3", MaxChannels: 6})
+		device.HLS.Audio = append(device.HLS.Audio, AudioCapability{Codec: "ac3", MaxChannels: 6})
+		if reported != "" {
+			device.CannotPlay = []CannotPlay{{VersionID: version.ID, TrackID: &reported, Reason: "sound-did-not-start"}}
+		}
+		got, err := service.Start(ctx, who, Request{TitleID: title, Versions: versions, Device: device})
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if plan := readPlanFor(t, pool, got.ID); plan.SeparateAudio || plan.Streams[pictureStream].Hash != legacy.Hash() {
+			t.Fatalf("%s: not sent the legacy combined rendition: %+v", what, plan.Streams)
+		}
+		carried := slices.IndexFunc(got.Audio, func(track TrackSent) bool { return track.Delivery == "in-stream" })
+		if got.Sound.Sent != "converted" || got.Sound.Codec != "aac" || got.Sound.Channels != 2 || carried != 0 {
+			t.Fatalf("%s: sound %+v of track %d, want the default converted to stereo AAC", what, got.Sound, carried)
+		}
+		return got
+	}
+
+	plain := play("no report", "")
+	def, alt = plain.Audio[0].TrackID, plain.Audio[1].TrackID
+	cost := []string{"sound-not-played", "fewer-channels"}
+	picture := len(plain.Why) - len(cost)
+	if picture < 0 || !slices.Equal(plain.Why[picture:], cost) {
+		t.Fatalf("with no report: because %v, want the picture's reasons then %v", plain.Why, cost)
+	}
+	if got := play("the other track was reported", alt); !slices.Equal(got.Why, plain.Why) {
+		t.Errorf("the other track was reported: because %v, want %v", got.Why, plain.Why)
+	}
+	want := slices.Concat(plain.Why[:picture], []string{"sound-did-not-start"}, cost)
+	if got := play("the default was reported", def); !slices.Equal(got.Why, want) {
+		t.Errorf("the default was reported: because %v, want %v", got.Why, want)
+	}
 }

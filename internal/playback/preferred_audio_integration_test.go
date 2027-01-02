@@ -93,15 +93,15 @@ func wantHeard(t *testing.T, what string, got heard, delivery, track string) {
 	if got.How.Picture.Sent != "as-it-is" {
 		t.Errorf("%s: picture sent %q, want as-it-is", what, got.How.Picture.Sent)
 	}
-	in := slices.IndexFunc(got.Audio, func(each struct {
+	// The chosen track is sent, in the picture's stream or in one of its own.
+	if track != "" && !slices.ContainsFunc(got.Audio, func(each struct {
 		TrackID   string `json:"trackId"`
 		Delivery  string `json:"delivery"`
 		FileOrder *int   `json:"fileOrder"`
 	}) bool {
-		return each.Delivery == "in-stream"
-	})
-	if track != "" && (in < 0 || got.Audio[in].TrackID != track) {
-		t.Errorf("%s: audio %+v, want %s in the stream", what, got.Audio, track)
+		return each.TrackID == track && (each.Delivery == "in-stream" || each.Delivery == "separate-stream")
+	}) {
+		t.Errorf("%s: audio %+v, want %s sent", what, got.Audio, track)
 	}
 }
 
@@ -247,10 +247,10 @@ func TestThePreferredSoundHoldsAfterAStreamMove(t *testing.T) {
 	})
 	names := deploy.segmentNames(playing)
 	plan := readStoredPlan(t, pool, playing.ID)
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,v,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
 		playing.ID, spec.OutputVersion+50)
 	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
-		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["p"].Hash)
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan.Streams["v"].Hash)
 
 	wantRefused(t, "the stream moves", fetch(t, deploy.base, playing.in(names[len(names)-1]), nil),
 		http.StatusConflict, "stream-moved", "reload-playlist")

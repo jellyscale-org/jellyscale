@@ -9,9 +9,6 @@
       "choosesAudio": true,
       "subtitlesByContainer": {}
     },
-    "hls": {
-      "separateAudio": true
-    },
     "video": [
       {
         "codec": "hevc",

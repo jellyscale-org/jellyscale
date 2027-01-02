@@ -62,8 +62,10 @@ func TestPreparedLocationOptOutStaysLiveWhenAnotherLocationPrepares(t *testing.T
 	_ = deploy.whole(opted)
 }
 
-// Every prepared on-demand refusal keeps the truthful published reason and operator cause; busy and joining do not
-// silently fall back to the ordinary live conversion, and none writes a playback, job, or prepared row.
+// A prepared on-demand Play that can be made neither as separate streams nor as one combined stream keeps the
+// truthful published reason and operator cause, and writes no playback, job, or prepared row. Where only the separate
+// streams are refused, as busy or after a failed conversion, the combined live stream plays and this Play does not make
+// the kept rendition.
 func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Refusal Tide (2004).mp4": uhd(t, "teal", 9, false),
@@ -78,7 +80,7 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 	deploy.playedConverted(request)
 	var hash string
 	if err := deploy.apiService.Pool.QueryRow(context.Background(),
-		"SELECT spec_hash FROM transcode_jobs WHERE NOT prepare ORDER BY id DESC LIMIT 1").Scan(&hash); err != nil {
+		"SELECT spec_hash FROM transcode_jobs WHERE NOT prepare AND kind <> 'audio' ORDER BY id DESC LIMIT 1").Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
 	deploy.worker.Terminate()
@@ -116,6 +118,59 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 
 	largeMemory := int64(64) << 30
 	largeScratch := int64(1) << 40
+	// busyBy is one 3-core worker with that many of its cores taken.
+	busyBy := func(taken float64) {
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
+			VALUES ('w', 'worker', 3, now() + interval '1 hour', $1, $2, $3)`,
+			spec.OutputVersion, largeMemory, largeScratch)
+		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost, memory, scratch)
+			VALUES ('busy-other', '{}', 'busy-owner', 0, 0, 'running', 'w', now() + interval '1 hour', $1, $2, 0, 0)`,
+			spec.OutputVersion, taken)
+	}
+	// failedFor is one worker with room, after each of those conversions failed.
+	failedFor := func(hashes ...string) {
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
+			VALUES ('w', 'worker', 4, now() + interval '1 hour', $1, $2, $3)`,
+			spec.OutputVersion, largeMemory, largeScratch)
+		for _, each := range hashes {
+			deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, error, ended_at, output_version)
+				VALUES ($1, '{}', 'old-owner', 0, 0, 'failed', 'the last attempt failed: boom', now(), $2)`,
+				each, spec.OutputVersion)
+		}
+	}
+	var combined string // the one-stream conversion's hash
+	for _, c := range []struct {
+		name  string
+		setup func()
+	}{
+		{"room for one combined stream only", func() { busyBy(1.2) }},
+		{"the kept rendition's last conversion failed", func() { failedFor(hash) }},
+	} {
+		reset()
+		c.setup()
+		var started struct {
+			ID string `json:"id"`
+		}
+		deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &started)
+		var reason string
+		if err := deploy.apiService.Pool.QueryRow(context.Background(),
+			"SELECT COALESCE(plan->'explain'->'delivery'->>'combinedReason', '') FROM playbacks WHERE id = $1::uuid", started.ID).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		if reason != "separate-admission-refused" {
+			t.Errorf("%s: combined reason %q, want separate-admission-refused", c.name, reason)
+		}
+		if deploy.preparedPlan(started.ID) {
+			t.Errorf("%s: the Play promised the kept rendition", c.name)
+		}
+		if n := deploy.count("SELECT count(*) FROM prepared_renditions"); n != 0 {
+			t.Errorf("%s: %d prepared rows written, want none", c.name, n)
+		}
+		if err := deploy.apiService.Pool.QueryRow(context.Background(),
+			"SELECT spec_hash FROM transcode_jobs WHERE owner = $1", started.ID).Scan(&combined); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cases := []struct {
 		name       string
 		setup      func()
@@ -126,15 +181,8 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 		wantRetry  bool
 	}{
 		{
-			name: "busy",
-			setup: func() {
-				deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
-					VALUES ('w', 'worker', 3, now() + interval '1 hour', $1, $2, $3)`,
-					spec.OutputVersion, largeMemory, largeScratch)
-				deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost, memory, scratch)
-					VALUES ('busy-other', '{}', 'busy-owner', 0, 0, 'running', 'w', now() + interval '1 hour', $1, 1.2, 0, 0)`,
-					spec.OutputVersion)
-			},
+			name:       "busy",
+			setup:      func() { busyBy(2.9) },
 			wantStatus: http.StatusServiceUnavailable, wantReason: "machines-busy", wantAction: "retry",
 			wantCause: "every worker is busy", wantRetry: true,
 		},
@@ -184,15 +232,8 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 			wantCause: "the made location could not keep up",
 		},
 		{
-			name: "remembered failure",
-			setup: func() {
-				deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
-					VALUES ('w', 'worker', 4, now() + interval '1 hour', $1, $2, $3)`,
-					spec.OutputVersion, largeMemory, largeScratch)
-				deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, error, ended_at, output_version)
-					VALUES ($1, '{}', 'old-owner', 0, 0, 'failed', 'the last attempt failed: boom', now(), $2)`,
-					hash, spec.OutputVersion)
-			},
+			name:       "remembered failure of both forms",
+			setup:      func() { failedFor(hash, combined) },
 			wantStatus: http.StatusServiceUnavailable, wantReason: "cannot-convert-now", wantAction: "ask-operator",
 			wantCause: "its last conversion failed, and neither the film nor a worker was found at fault",
 		},
@@ -209,7 +250,7 @@ func TestPreparedOnDemandRefusalsStayTruthfulAndWriteNothing(t *testing.T) {
 		if n := deploy.count("SELECT count(*) FROM playbacks"); n != 0 {
 			t.Fatalf("%s: %d playbacks written for a refused Play", c.name, n)
 		}
-		if n := deploy.count("SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running')", hash); n != 0 {
+		if n := deploy.count("SELECT count(*) FROM transcode_jobs WHERE owner <> 'busy-owner' AND state IN ('queued', 'running')"); n != 0 {
 			t.Fatalf("%s: %d active jobs for the refused spec", c.name, n)
 		}
 		if n := deploy.count("SELECT count(*) FROM prepared_renditions"); n != 0 {

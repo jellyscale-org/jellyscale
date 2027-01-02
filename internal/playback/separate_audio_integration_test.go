@@ -74,16 +74,15 @@ func dualAudioMKVSized(t *testing.T, width, height, seconds, audioDelayMs int, c
 	return data
 }
 
-func separateDevice(separate bool, videoCodecs []map[string]any, audio []map[string]any) map[string]any {
+func separateDevice(videoCodecs []map[string]any, audio []map[string]any) map[string]any {
 	return map[string]any{
 		"delivery": []string{"hls"},
 		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitlesByContainer": map[string][]string{}},
 		"video":    videoCodecs,
 		"audio":    audio,
 		"hls": map[string]any{
-			"video":         videoCodecs,
-			"audio":         audio,
-			"separateAudio": separate,
+			"video": videoCodecs,
+			"audio": audio,
 		},
 	}
 }
@@ -148,21 +147,6 @@ func parseMediaURIs(master string) (videoURI string, audioURIs map[string]string
 	return videoURI, audioURIs
 }
 
-func dirSizeBytes(t *testing.T, root string) int64 {
-	t.Helper()
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if info, err := d.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}
-
 func singleAudioHighMKV(t *testing.T, seconds int, codec string, channels int) []byte {
 	t.Helper()
 	dir := t.TempDir()
@@ -206,30 +190,19 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 	}
 	aacOnly := []map[string]any{{"codec": "aac", "maxChannels": 2}}
 
-	// 1. Non-declaring client sees zero change (combined p/index.m3u8, no new fields).
-	t.Run("non-declaring stays combined", func(t *testing.T) {
-		titleID := deploy.filmID("Dual Copy")
-		var got struct {
-			ID    string           `json:"id"`
-			Link  string           `json:"link"`
-			Audio []map[string]any `json:"audio"`
-		}
-		deploy.decode(deploy.play(deploy.credential, map[string]any{
-			"titleId": titleID,
-			"device":  separateDevice(false, h264TinyVideo(), eac3AAC),
-		}), http.StatusCreated, &got)
-		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
-		if len(got.Audio) == 0 || got.Audio[0]["delivery"] != "in-stream" {
-			t.Fatalf("non-declaring audio = %+v, want in-stream", got.Audio)
-		}
-		for _, field := range []string{"hlsRenditionId", "hlsRenditions", "groupId", "name", "codec", "channels", "switch"} {
-			if _, present := got.Audio[0][field]; present {
-				t.Errorf("non-declaring client received unexpected field %s", field)
+	// 1. No app declares anything: one that says nothing, and one that still sends the dropped opt-in as false, both
+	// get separate streams.
+	t.Run("no opt-in is needed", func(t *testing.T) {
+		says := separateDevice(h264TinyVideo(), eac3AAC)
+		says["hls"].(map[string]any)["separateAudio"] = false
+		silent := separateDevice(h264TinyVideo(), eac3AAC)
+		for name, device := range map[string]map[string]any{"says nothing": silent, "still sends false": says} {
+			got := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Dual Copy"), "device": device})
+			master := fetch(t, deploy.base, got.Link, nil)
+			if !strings.Contains(string(master.body), "#EXT-X-MEDIA:TYPE=AUDIO") || !strings.Contains(string(master.body), "v/index.m3u8") {
+				t.Errorf("%s: the playlist is not separate streams:\n%s", name, master.body)
 			}
-		}
-		master := fetch(t, deploy.base, got.Link, nil)
-		if strings.Contains(string(master.body), "#EXT-X-MEDIA:") || !strings.Contains(string(master.body), "p/index.m3u8") {
-			t.Fatalf("non-declaring playlist changed:\n%s", master.body)
+			deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil)
 		}
 	})
 
@@ -243,7 +216,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device":  separateDevice(true, h264TinyVideo(), eac3AAC),
+			"device":  separateDevice(h264TinyVideo(), eac3AAC),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		if got.Audio[0]["delivery"] != "in-stream" {
@@ -275,7 +248,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device":  separateDevice(true, h264TinyVideo(), eac3AAC),
+			"device":  separateDevice(h264TinyVideo(), eac3AAC),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		if got.Audio[0]["delivery"] != "in-stream" {
@@ -323,7 +296,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t0,
-			"device":       separateDevice(true, h264TinyVideo(), eac3AAC),
+			"device":       separateDevice(h264TinyVideo(), eac3AAC),
 		}), http.StatusCreated, &play0)
 
 		if play0.SelectedAudioTrackID != t0 || play0.StreamStartMs == nil {
@@ -356,8 +329,9 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 			}
 		}
 		compactItem := strings.ReplaceAll(strings.ToLower(film.ID), "-", "")
-		// Wait for video job count for this version to be recorded as 1.
-		videoJobsBefore := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'muxed' AND (spec->>'AudioIndex')::int = -1 AND spec->>'Item' = $1`, compactItem)
+		// One live video job: earlier subtests played the same picture and left cancelled ones.
+		const liveVideoJobs = `SELECT count(*) FROM transcode_jobs WHERE kind = 'muxed' AND (spec->>'AudioIndex')::int = -1 AND spec->>'Item' = $1 AND state <> 'cancelled'`
+		videoJobsBefore := deploy.count(liveVideoJobs, compactItem)
 		if videoJobsBefore != 1 {
 			t.Fatalf("expected 1 video-only job for %s, got %d", compactItem, videoJobsBefore)
 		}
@@ -389,7 +363,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t1,
-			"device":       separateDevice(true, h264TinyVideo(), eac3AAC),
+			"device":       separateDevice(h264TinyVideo(), eac3AAC),
 		}), http.StatusCreated, &play1)
 		t.Cleanup(func() {
 			deploy.send(http.MethodDelete, "/api/v1/playbacks/"+play1.ID, deploy.credential, nil)
@@ -398,7 +372,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		if play1.SelectedAudioTrackID != t1 {
 			t.Fatalf("play1 selected = %q, want %q", play1.SelectedAudioTrackID, t1)
 		}
-		videoJobsAfter := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'muxed' AND (spec->>'AudioIndex')::int = -1 AND spec->>'Item' = $1`, compactItem)
+		videoJobsAfter := deploy.count(liveVideoJobs, compactItem)
 		if videoJobsAfter != videoJobsBefore {
 			t.Fatalf("new Play audio switch created duplicate video job: before=%d after=%d", videoJobsBefore, videoJobsAfter)
 		}
@@ -420,7 +394,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device":  separateDevice(true, forceReencodeVideo(), aacOnly),
+			"device":  separateDevice(forceReencodeVideo(), aacOnly),
 		}), http.StatusCreated, &got)
 		if got.StreamStartMs == nil {
 			t.Fatal("missing streamStartMs")
@@ -480,7 +454,7 @@ func TestSeparateAudioEndToEndAndVideoReuse(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device":  separateDevice(true, h264TinyVideo(), eac3AAC),
+			"device":  separateDevice(h264TinyVideo(), eac3AAC),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		if got.Audio[0]["delivery"] != "in-stream" {
@@ -573,7 +547,7 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device":  separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+			"device":  separateDevice(h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		if got.Audio[0]["delivery"] != "in-stream" {
@@ -599,7 +573,7 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device": separateDevice(true, h264TinyVideo(), []map[string]any{
+			"device": separateDevice(h264TinyVideo(), []map[string]any{
 				{"codec": "flac", "maxChannels": 6},
 				{"codec": "aac", "maxChannels": 2},
 			}),
@@ -614,7 +588,7 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 		titleID := deploy.filmID("Mixed Codec")
 		film := deploy.onlyVersion(titleID)
 		t0, t1 := film.Tracks[0].ID, film.Tracks[1].ID
-		dev := separateDevice(true, h264TinyVideo(), []map[string]any{
+		dev := separateDevice(h264TinyVideo(), []map[string]any{
 			{"codec": "ac3", "maxChannels": 6},
 			{"codec": "aac", "maxChannels": 2},
 		})
@@ -651,7 +625,7 @@ func TestSeparateAudioEdgeSafetyAndAlternateIsolation(t *testing.T) {
 		titleID := deploy.filmID("Mixed Codec")
 		film := deploy.onlyVersion(titleID)
 		t0, t1 := film.Tracks[0].ID, film.Tracks[1].ID
-		dev := separateDevice(true, forceReencodeVideo(), []map[string]any{
+		dev := separateDevice(forceReencodeVideo(), []map[string]any{
 			{"codec": "aac", "maxChannels": 2},
 		})
 		var got struct {
@@ -728,7 +702,7 @@ func TestSeparateAudioWorkerLossIsolatesAndRecovers(t *testing.T) {
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID,
-		"device":  separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+		"device":  separateDevice(forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 	}), http.StatusCreated, &got)
 	master := string(fetch(t, deploy.base, got.Link, nil).body)
 	_, audioURIs := parseMediaURIs(master)
@@ -807,7 +781,7 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t0,
-			"device":       separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+			"device":       separateDevice(forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
@@ -867,7 +841,7 @@ func TestSeparateAudioConcurrentOverlapAndOnDemandFallback(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device": separateDevice(true, []map[string]any{{
+			"device": separateDevice([]map[string]any{{
 				"codec": "h264", "profiles": []string{"high"}, "maxLevel": 41,
 				"maxWidth": 1920, "maxHeight": 1080, "maxFrameRate": 60, "ranges": []string{"sdr"},
 			}}, []map[string]any{{"codec": "aac", "maxChannels": 2}}),
@@ -911,7 +885,7 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		}
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId": titleID,
-			"device":  separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+			"device":  separateDevice(forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
@@ -990,7 +964,7 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t0,
-			"device":       separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "eac3", "maxChannels": 6}}),
+			"device":       separateDevice(h264TinyVideo(), []map[string]any{{"codec": "eac3", "maxChannels": 6}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
@@ -1124,7 +1098,7 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t0,
-			"device":       separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "eac3", "maxChannels": 6}}),
+			"device":       separateDevice(h264TinyVideo(), []map[string]any{{"codec": "eac3", "maxChannels": 6}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
@@ -1260,7 +1234,7 @@ func TestSeparateAudioInSessionSwitchAtBoundAndNoStreamMoved(t *testing.T) {
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t0,
-			"device":       separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+			"device":       separateDevice(forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() {
 			_ = os.WriteFile(gateFile, nil, 0o644)
@@ -1449,7 +1423,7 @@ exec %q "$@"
 			}
 			deploy.decode(deploy.play(deploy.credential, map[string]any{
 				"titleId": fillTitle,
-				"device":  separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+				"device":  separateDevice(h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 			}), http.StatusCreated, &fg)
 			t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+fg.ID, deploy.credential, nil) })
 			master := string(fetch(t, deploy.base, fg.Link, nil).body)
@@ -1485,7 +1459,7 @@ exec %q "$@"
 		deploy.decode(deploy.play(deploy.credential, map[string]any{
 			"titleId":      titleID,
 			"audioTrackId": t0,
-			"device":       separateDevice(true, h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
+			"device":       separateDevice(h264TinyVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}}),
 		}), http.StatusCreated, &got)
 		t.Cleanup(func() { deploy.send(http.MethodDelete, "/api/v1/playbacks/"+got.ID, deploy.credential, nil) })
 		master := string(fetch(t, deploy.base, got.Link, nil).body)
@@ -1566,11 +1540,9 @@ exec %q "$@"
 	})
 }
 
-// Measures two-audio re-encode storage and CPU savings (separate vs muxed) on
-// the same synthetic 1080p film with two audio tracks.
-func TestSeparateAudioTwoAudioSavingsMeasurement(t *testing.T) {
-	// Light film grain keeps the 720p re-encode near realistic film bitrate so
-	// 192 kbps AAC audio is not artificially inflated by flat test bars.
+// Two Plays that pick different sound of a re-encoded film share one picture: one picture job, and one sound job
+// for each track.
+func TestSeparateAudioTwoAudioPicksShareOnePicture(t *testing.T) {
 	dir := t.TempDir()
 	filmPath := filepath.Join(dir, "measure.mkv")
 	if out, err := exec.Command("ffmpeg",
@@ -1578,7 +1550,6 @@ func TestSeparateAudioTwoAudioSavingsMeasurement(t *testing.T) {
 		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=16",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=16",
 		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=16",
-		"-vf", "noise=alls=10:allf=t",
 		"-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
 		"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
 		"-c:a:0", "ac3", "-ac:a:0", "6",
@@ -1599,95 +1570,64 @@ func TestSeparateAudioTwoAudioSavingsMeasurement(t *testing.T) {
 		"maxWidth": 1280, "maxHeight": 720, "maxFrameRate": 60, "ranges": []string{"sdr"},
 	}}
 
-	// 1 video job + 2 tiny audio jobs vs 2 full muxed video jobs guarantees >=45% savings.
-	var muxJobs, sepVideoJobs int
-	measure := func(separate bool) (bytes int64, videoJobs int, cpuCostSum float64) {
-		deploy := started(t, map[string][]byte{"Measure Film (2024).mkv": film})
-		w2 := deploy.anotherWorker()
-		defer w2.Terminate()
-		titleID := deploy.filmID("Measure Film")
-		ver := deploy.onlyVersion(titleID)
-		t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
+	deploy := started(t, map[string][]byte{"Measure Film (2024).mkv": film})
+	w2 := deploy.anotherWorker()
+	defer w2.Terminate()
+	titleID := deploy.filmID("Measure Film")
+	ver := deploy.onlyVersion(titleID)
+	t0, t1 := ver.Tracks[0].ID, ver.Tracks[1].ID
 
-		var r0, r1 struct {
-			Link  string `json:"link"`
-			Audio []struct {
-				TrackID       string `json:"trackId"`
-				HLSRenditions []struct {
-					HLSRenditionID string `json:"hlsRenditionId"`
-				} `json:"hlsRenditions"`
-			} `json:"audio"`
-		}
-		deploy.decode(deploy.play(deploy.credential, map[string]any{
-			"titleId": titleID, "audioTrackId": t0,
-			"device": separateDevice(separate, smallReenc, aacOnly),
-		}), http.StatusCreated, &r0)
-		deploy.decode(deploy.play(deploy.credential, map[string]any{
-			"titleId": titleID, "audioTrackId": t1,
-			"device": separateDevice(separate, smallReenc, aacOnly),
-		}), http.StatusCreated, &r1)
-
-		fetchAll := func(link string, targetTrack string, audioList []struct {
+	var r0, r1 struct {
+		Link  string `json:"link"`
+		Audio []struct {
 			TrackID       string `json:"trackId"`
 			HLSRenditions []struct {
 				HLSRenditionID string `json:"hlsRenditionId"`
 			} `json:"hlsRenditions"`
-		}) {
-			master := string(fetch(t, deploy.base, link, nil).body)
-			vURI, aURIs := parseMediaURIs(master)
-			if !separate {
-				vURI = "p/index.m3u8"
+		} `json:"audio"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "audioTrackId": t0,
+		"device": separateDevice(smallReenc, aacOnly),
+	}), http.StatusCreated, &r0)
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "audioTrackId": t1,
+		"device": separateDevice(smallReenc, aacOnly),
+	}), http.StatusCreated, &r1)
+
+	fetchAll := func(link string, targetTrack string, audioList []struct {
+		TrackID       string `json:"trackId"`
+		HLSRenditions []struct {
+			HLSRenditionID string `json:"hlsRenditionId"`
+		} `json:"hlsRenditions"`
+	}) {
+		master := string(fetch(t, deploy.base, link, nil).body)
+		vURI, aURIs := parseMediaURIs(master)
+		vDir := strings.TrimSuffix(vURI, "index.m3u8")
+		for _, seg := range []string{"init.mp4", "0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
+			if s := deploy.segment(converted{Link: link}, vDir+seg); s.status != http.StatusOK {
+				t.Fatalf("%s%s: %d", vDir, seg, s.status)
 			}
-			vDir := strings.TrimSuffix(vURI, "index.m3u8")
-			for _, seg := range []string{"init.mp4", "0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
-				if s := deploy.segment(converted{Link: link}, vDir+seg); s.status != http.StatusOK {
-					t.Fatalf("%s%s: %d", vDir, seg, s.status)
-				}
-			}
-			if separate {
-				for _, a := range audioList {
-					if a.TrackID == targetTrack {
-						aDir := strings.TrimSuffix(aURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
-						for _, seg := range []string{"init.mp4", "0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
-							if s := deploy.segment(converted{Link: link}, aDir+seg); s.status != http.StatusOK {
-								t.Fatalf("%s%s: %d", aDir, seg, s.status)
-							}
-						}
+		}
+		for _, a := range audioList {
+			if a.TrackID == targetTrack {
+				aDir := strings.TrimSuffix(aURIs[a.HLSRenditions[0].HLSRenditionID], "index.m3u8")
+				for _, seg := range []string{"init.mp4", "0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
+					if s := deploy.segment(converted{Link: link}, aDir+seg); s.status != http.StatusOK {
+						t.Fatalf("%s%s: %d", aDir, seg, s.status)
 					}
 				}
 			}
 		}
-		fetchAll(r0.Link, t0, r0.Audio)
-		fetchAll(r1.Link, t1, r1.Audio)
-		servertest.WaitUntil(t, "jobs done", func() bool {
-			return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
-		})
-		bytes = dirSizeBytes(t, filepath.Join(deploy.madePath(), "segments"))
-		videoJobs = deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'muxed'`)
-		conn := servertest.Connect(t, deploy.db.Name)
-		defer conn.Close(context.Background())
-		if err := conn.QueryRow(context.Background(),
-			`SELECT COALESCE(sum(cost), 0) FROM transcode_jobs`).Scan(&cpuCostSum); err != nil {
-			t.Fatal(err)
-		}
-		return bytes, videoJobs, cpuCostSum
 	}
-
-	var muxBytes, sepBytes int64
-	var muxCost, sepCost float64
-	muxBytes, muxJobs, muxCost = measure(false)
-	sepBytes, sepVideoJobs, sepCost = measure(true)
-	storageSaved := (1 - float64(sepBytes)/float64(muxBytes)) * 100
-	costSaved := (1 - sepCost/muxCost) * 100
-	t.Logf("2-audio 1080p->720p re-encode: muxed=%d bytes (%d video jobs, %.2f cost) vs separate=%d bytes (%d video jobs, %.2f cost) | storage saved=%.1f%% cost saved=%.1f%%",
-		muxBytes, muxJobs, muxCost, sepBytes, sepVideoJobs, sepCost, storageSaved, costSaved)
-	if muxJobs != 2 || sepVideoJobs != 1 {
-		t.Errorf("video jobs: muxed=%d separate=%d, want 2 and 1", muxJobs, sepVideoJobs)
-	}
-	if storageSaved < 45 {
-		t.Errorf("storage savings %.1f%% < 45%% (mux=%d sep=%d)", storageSaved, muxBytes, sepBytes)
-	}
-	if costSaved < 45 {
-		t.Errorf("re-encode cost savings %.1f%% < 45%% (mux=%.2f sep=%.2f)", costSaved, muxCost, sepCost)
+	fetchAll(r0.Link, t0, r0.Audio)
+	fetchAll(r1.Link, t1, r1.Audio)
+	servertest.WaitUntil(t, "jobs done", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
+	})
+	pictures := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'muxed'`)
+	sounds := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE kind = 'audio'`)
+	if pictures != 1 || sounds != 2 {
+		t.Errorf("%d picture and %d sound jobs for two picks of one film, want 1 and 2", pictures, sounds)
 	}
 }

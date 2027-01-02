@@ -171,7 +171,7 @@ func (deploy *rig) reservedSpec() string {
 func TestAnAskForStoredSoundStartsTheSoundPastIt(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Stored Reed (2004).mkv": dualAudioMKV(t, 40, 0, "ac3", 6)})
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Stored Reed"),
-		"device": separateDevice(true, forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}})})
+		"device": separateDevice(forceReencodeVideo(), []map[string]any{{"codec": "aac", "maxChannels": 2}})})
 	master := string(fetch(t, deploy.base, playing.Link, nil).body)
 	_, audio := parseMediaURIs(master)
 	var first string

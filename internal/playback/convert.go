@@ -277,7 +277,7 @@ type conversion struct {
 	// when this conversion was admitted.
 	admitted *transcode.AdmittedBasis
 	// separate holds the separate video and audio plan when serving separate
-	// streams to a declaring client; combinedReason explains why an HLS
+	// streams; combinedReason explains why an HLS
 	// playback stayed combined.
 	separate       *separateAudioPlan
 	combinedReason string
@@ -674,6 +674,16 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			if err != nil || adm.Reason == "" || c.separate == nil {
 				return adm, err
 			}
+			// Surround sound never costs a viewer the Play stereo would have had:
+			// ask again with the sound in stereo, and let every rule below judge
+			// that. It is put back for the next wait on a joining worker.
+			if surround := c.separate; surround.stereo != nil {
+				c.separate = surround.stereo
+				defer func() { c.separate = surround }()
+				if adm, err = ask(c); err != nil || adm.Reason == "" {
+					return adm, err
+				}
+			}
 			// On an unready on-demand prepared video rendition, let a final
 			// slow-worker refusal fall back to live separate-audio first rather
 			// than downgrading immediately to combined delivery.
@@ -684,14 +694,20 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 			}
 			// On a live GPU conversion with ranked GPU or CPU fallbacks, let a
 			// remembered failure or final slow-worker refusal try the next
-			// encoder candidate with separateAudio intact rather than retrying
+			// encoder candidate with separate streams intact rather than retrying
 			// the failing GPU encoder as a combined stream.
 			if (c.cpuFallback != nil || len(c.gpuFallbacks) > 0) &&
 				(adm.Reason == spec.RememberedFailure ||
 					(adm.Reason == spec.NoWorkerHoldsIt && !adm.Joining && !adm.UnconfirmedRehearsal)) {
 				return adm, nil
 			}
-			// Declaring separateAudio permits separate delivery without requiring it:
+			// A conversion already known to be too slow is refused, not made again
+			// in one stream, which makes the same picture from the same file and
+			// writes to the same made location.
+			if adm.SlowPair || adm.SlowStore {
+				return adm, nil
+			}
+			// Separate delivery is a choice, never a requirement:
 			// when only the separate batch is refused (for example at the audio bound
 			// or on a tight worker), serve combined delivery instead.
 			combined := *c
@@ -725,8 +741,10 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidateVideoSpec, converted.made)) {
 		// No machine or pair can hold the prepared spec even empty: the slow-worker case (or a prepared HDR
 		// encoder preset that needs more memory than the live preset). Capacity that is merely busy or joining
-		// is told truthfully instead of being silently downgraded. Stream the ordinary live conversion and leave
-		// the 30-day rendition to the background preparer; its segments are never promoted.
+		// does not come here: askWithFallback has already asked for one combined live stream where the separate
+		// streams were refused, and the Play is told it is busy only when that has no room either. Stream the
+		// ordinary live conversion and leave the 30-day rendition to the background preparer; its segments are
+		// never promoted.
 		if candidateVideoSpec.HDRReencode() {
 			slog.Info("no worker can hold a prepared HDR rendition; Play streams the ordinary live HDR conversion", "spec", candidateVideoSpec.Hash(), "cost", admission.Cost, "memory", admission.Memory)
 		} else {

@@ -67,7 +67,7 @@ func capVideo(codec string, profiles []string, maxLevel, maxW, maxH int, ranges 
 
 // Explicit 10-bit HDR rendition picks deliver real 10-bit HEVC/AV1 PQ/HLG
 // streams matching the published rendition id and rangePreservation, honour
-// the 4 bpp/s data-cap ceiling, write plan revision 4 (and reject revision 5
+// the 4 bpp/s data-cap ceiling, write plan revision 11 (and reject a later one
 // with WaitAgain), exclude 10-bit SDR and DV profile 5, and automatic Play
 // picks 10-bit HDR on capable devices while staying H.264 SDR on SDR-only
 // devices.
@@ -159,9 +159,9 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 			if !slices.Contains(got.How.Why, "rendition-chosen") {
 				t.Errorf("HDR re-encode missing rendition-chosen in why: %v", got.How.Why)
 			}
-			// HDR re-encode plans carry revision 4.
-			if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, got.ID); rev != 4 {
-				t.Errorf("HDR plan revision = %d, want 4", rev)
+			// Separate picture and sound make this a revision 11 plan.
+			if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, got.ID); rev != 11 {
+				t.Errorf("HDR plan revision = %d, want 11", rev)
 			}
 			master := fetch(t, deploy.base, got.Link, nil)
 			if master.status != http.StatusOK || !strings.Contains(string(master.body), tc.wantPlaylist) ||
@@ -181,8 +181,8 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	}
 
 	// Automatic Play (no renditionId) chooses 10-bit AV1 HDR10 on a device
-	// declaring both AV1 and HEVC HDR10 (plan revision 4), while an SDR-only
-	// device gets H.264 SDR (plan revision 2).
+	// declaring both AV1 and HEVC HDR10, while an SDR-only
+	// device gets H.264 SDR.
 	pqTitle := deploy.filmID("PQ Tide")
 	pqVersion := deploy.onlyVersion(pqTitle).ID
 	var auto struct {
@@ -203,8 +203,8 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	if slices.Contains(auto.How.Why, "standard-range") || slices.Contains(auto.How.Why, "rendition-chosen") {
 		t.Errorf("automatic HDR Play unexpected why: %v", auto.How.Why)
 	}
-	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 4 {
-		t.Errorf("automatic HDR plan revision = %d, want 4", rev)
+	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 11 {
+		t.Errorf("automatic HDR plan revision = %d, want 11", rev)
 	}
 	deploy.end(deploy.credential, auto.ID)
 
@@ -223,8 +223,8 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 		autoSDR.How.Picture["shown"] != "sdr" || autoSDR.How.Picture["rangePreservation"] != "range-conversion" {
 		t.Errorf("automatic Play on SDR-only device = rendition=%v picture=%v", autoSDR.RenditionID, autoSDR.How.Picture)
 	}
-	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, autoSDR.ID); rev != 2 {
-		t.Errorf("SDR plan revision = %d, want 2", rev)
+	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, autoSDR.ID); rev != 11 {
+		t.Errorf("SDR plan revision = %d, want 11", rev)
 	}
 	deploy.end(deploy.credential, autoSDR.ID)
 
@@ -274,10 +274,10 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	versionID := deploy.onlyVersion(titleID).ID
 	// Use HLS-only device without copying (clear keyframes after prepare finished) so 640x360 HDR is offered.
 	deploy.sql("UPDATE readings SET keyframes = NULL")
-	device := separate(hlsHDRDevice(
+	device := hlsHDRDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	))
+	)
 
 	var got struct {
 		converted
@@ -296,7 +296,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
 		t.Error("explicit HDR pick refreshed prepared SDR rendition kept_at")
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
 		t.Error("explicit HDR pick stored a Prepared spec")
 	}
 	deploy.end(deploy.credential, got.ID)
@@ -309,7 +309,7 @@ func TestExplicitHDRPickNeverSwapsToPreparedSDRRendition(t *testing.T) {
 	if got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
 		t.Errorf("explicit HDR pick with unready prepared SDR got picture=%v", got.How.Picture)
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Prepared')::boolean, false)`, got.ID) != 0 {
 		t.Error("explicit HDR pick triggered on-demand prepared SDR spec")
 	}
 	deploy.end(deploy.credential, got.ID)
@@ -777,7 +777,7 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 
 	var liveWins playAnswer
 	fastPrep.decode(fastPrep.play(fastPrep.credential, map[string]any{
-		"titleId": fastPrep.filmID("Prep Auto"), "device": separate(hevcDevice),
+		"titleId": fastPrep.filmID("Prep Auto"), "device": hevcDevice,
 	}), http.StatusCreated, &liveWins)
 	if liveWins.How.Picture["codec"] != "hevc" || liveWins.How.Picture["shown"] != "hdr10" ||
 		liveWins.RenditionID != "re-encoded-hevc-hdr10-640x360" {
@@ -801,7 +801,7 @@ func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
 
 	var prepFallback playAnswer
 	slowPrep.decode(slowPrep.play(slowPrep.credential, map[string]any{
-		"titleId": slowPrepTitle, "device": separate(hevcDevice),
+		"titleId": slowPrepTitle, "device": hevcDevice,
 	}), http.StatusCreated, &prepFallback)
 	if prepFallback.How.Picture["codec"] != "h264" || prepFallback.How.Picture["shown"] != "sdr" ||
 		prepFallback.How.Picture["rangePreservation"] != "range-conversion" ||
@@ -926,11 +926,11 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	titleID := deploy.filmID("Cap Auto")
 	versionID := deploy.onlyVersion(titleID).ID
 
-	fullDevice := separate(hlsHDRDevice(
+	fullDevice := hlsHDRDevice(
 		capVideo("av1", []string{"main"}, 13, 1920, 1080, "hdr10"),
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	))
+	)
 	type capAnswer struct {
 		converted
 		How struct {
@@ -1064,8 +1064,8 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()
 
-	assertWholePreparedSDR(t, deploy, titleID, separate(sdrDevice), "no-worker SDR device")
-	assertWholePreparedSDR(t, deploy, titleID, separate(hevcDevice), "no-worker HDR device")
+	assertWholePreparedSDR(t, deploy, titleID, sdrDevice, "no-worker SDR device")
+	assertWholePreparedSDR(t, deploy, titleID, hevcDevice, "no-worker HDR device")
 	wantRefused(t, "explicit HDR pick with no worker", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
@@ -1075,8 +1075,8 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	// explicit HDR pick stays 503 machines-busy.
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
-	assertWholePreparedSDR(t, deploy, titleID, separate(sdrDevice), "joining SDR device")
-	assertWholePreparedSDR(t, deploy, titleID, separate(hevcDevice), "joining HDR device")
+	assertWholePreparedSDR(t, deploy, titleID, sdrDevice, "joining SDR device")
+	assertWholePreparedSDR(t, deploy, titleID, hevcDevice, "joining HDR device")
 	wantRefused(t, "explicit HDR pick while joining", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "machines-busy", "retry")
@@ -1106,7 +1106,7 @@ func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T
 	}), http.StatusCreated, &occupying)
 	busyPrep.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done') AND NOT prepare`)
 
-	assertWholePreparedSDR(t, busyPrep, busyTitle, separate(hevcDevice), "busy-cluster HDR device with ready prepared SDR")
+	assertWholePreparedSDR(t, busyPrep, busyTitle, hevcDevice, "busy-cluster HDR device with ready prepared SDR")
 	wantRefused(t, "explicit HDR pick on busy cluster", busyPrep.play(busyPrep.signIn(), map[string]any{
 		"titleId": busyTitle, "versionId": busyVersion, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
 	}), http.StatusServiceUnavailable, "machines-busy", "retry")
@@ -1161,7 +1161,7 @@ func TestAReady4KCopyGoesBeforeAnotherVersionsLiveHDR(t *testing.T) {
 		} `json:"how"`
 	}
 	multi.decode(multi.play(multi.credential, map[string]any{
-		"titleId": titleID, "device": separate(hevcDevice),
+		"titleId": titleID, "device": hevcDevice,
 	}), http.StatusCreated, &got)
 	if got.VersionID != v4k || got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
 		t.Fatalf("multi-version play = version %s picture %v, want the 4K version %s from its ready copy",
@@ -1178,8 +1178,8 @@ func TestAReady4KCopyGoesBeforeAnotherVersionsLiveHDR(t *testing.T) {
 // (4K -> 1440p -> 1080p HDR -> H.264 SDR) strictly by worker cores and memory
 // budgets without hardcoded CPU cutoffs, keep explicit >1080p picks strict,
 // honour 4 bpp/s caps at 4K (41,712,000) and 1440p (18,672,000), stay truthful
-// machines-busy when a capable worker is occupied, and write plan revision 5
-// only for >1080p HDR plans (rejecting a later revision with 503 WaitAgain).
+// machines-busy when a capable worker is occupied, and write plan revision 11
+// (rejecting a later revision with 503 WaitAgain).
 func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	fourKDevice := hlsHDRDevice(
 		capVideo("av1", []string{"main"}, 13, 3840, 2160, "hdr10"),
@@ -1199,7 +1199,7 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		RenditionID string `json:"renditionId"`
 	}
 
-	// 1. 8-core / 8 GiB worker: automatic Play selects 4K AV1 HDR (revision 5),
+	// 1. 8-core / 8 GiB worker: automatic Play selects 4K AV1 HDR,
 	// strict explicit 4K HEVC pick (16.0 > 8.0) refuses machines-too-slow,
 	// capped explicit 4K/1440p picks honour 4 bpp/s thresholds, and busy worker
 	// stays truthful 503 machines-busy instead of downgrading 4K.
@@ -1223,8 +1223,8 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	if slices.Contains(auto4K.How.Why, "fewer-lines") || slices.Contains(auto4K.How.Why, "machines-too-slow") {
 		t.Errorf("4K automatic Play unexpected why: %v", auto4K.How.Why)
 	}
-	if rev := big.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto4K.ID); rev != 5 {
-		t.Errorf("4K HDR plan revision = %d, want 5", rev)
+	if rev := big.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto4K.ID); rev != 11 {
+		t.Errorf("4K HDR plan revision = %d, want 11", rev)
 	}
 	master := fetch(t, big.base, auto4K.Link, nil)
 	if master.status != http.StatusOK || !strings.Contains(string(master.body), `CODECS="av01.0.13M.10,mp4a.40.2"`) ||
@@ -1295,9 +1295,10 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	big.end(big.credential, busy4K.ID)
 	big.end(big.credential, busyFill.ID)
 
-	// 2. 8-core / 3.2 GiB-budget worker (default 4 GiB pod): 4K AV1 (3.7 GiB)
-	// steps down on memory budget to 1440p AV1 HDR (2.3 GiB, plan revision 5),
-	// while explicit 4K pick refuses strictly cannot-convert-now.
+	// 2. 8-core worker with 3296 MiB, 2396 MiB of it budget: 4K AV1 (3.7 GiB)
+	// steps down on memory budget to 1440p AV1 HDR (2.3 GiB), while explicit 4K
+	// pick refuses strictly cannot-convert-now. The 1440p picture leaves no room
+	// for sound apart (100 MiB), so it comes as one combined stream.
 	memBound := started(t, map[string][]byte{
 		"UHD Mem (2020).mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 8, workerMemory: 3296 * spec.MiB, maxProcs: 16}))
@@ -1319,13 +1320,16 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	if rev := memBound.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1440.ID); rev != 5 {
 		t.Errorf("1440p HDR plan revision = %d, want 5", rev)
 	}
+	if memBound.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND plan->>'combinedReason' = 'separate-admission-refused'`, step1440.ID) != 1 {
+		t.Error("1440p HDR is not combined because its sound apart was refused")
+	}
 	memBound.end(memBound.credential, step1440.ID)
 
 	wantRefused(t, "explicit 4K AV1 pick on 3.2 GiB worker", memBound.play(memBound.credential, map[string]any{
 		"titleId": memTitle, "versionId": memVersion, "renditionId": "re-encoded-av1-hdr10-3840x2160", "device": fourKDevice,
 	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 
-	// 3. 4-core / 3.2 GiB-budget worker (single default pod): 4K -> 1440p -> 1080p AV1 HDR (revision 4).
+	// 3. 4-core / 3.2 GiB-budget worker (single default pod): 4K -> 1440p -> 1080p AV1 HDR.
 	defaultPod := started(t, map[string][]byte{
 		"UHD Default (2020).mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 4, workerMemory: 3296 * spec.MiB, maxProcs: 8}))
@@ -1342,13 +1346,13 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	if !slices.Contains(step1080.How.Why, "fewer-lines") || slices.Contains(step1080.How.Why, "machines-too-slow") {
 		t.Errorf("1080p HDR step-down why = %v, want fewer-lines without machines-too-slow", step1080.How.Why)
 	}
-	if rev := defaultPod.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1080.ID); rev != 4 {
-		t.Errorf("1080p HDR plan revision = %d, want 4", rev)
+	if rev := defaultPod.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, step1080.ID); rev != 11 {
+		t.Errorf("1080p HDR plan revision = %d, want 11", rev)
 	}
 	defaultPod.end(defaultPod.credential, step1080.ID)
 
 	// 4. 3.6-core / 8 GiB worker on HEVC-only 4K device: 4K HEVC (16.0) -> 1440p HEVC (8.2)
-	// -> 1080p HEVC (7.2) -> H.264 SDR 1080p (3.6, revision 2) with standard-range + machines-too-slow.
+	// -> 1080p HEVC (7.2) -> H.264 SDR 1080p (3.6) with standard-range + machines-too-slow.
 	sdrFall := started(t, map[string][]byte{
 		"UHD SDRFall (2020).mp4": hdr4k(t, "pq", 2),
 	}, withOptions(rigOptions{workerCores: 3.6, workerMemory: 8 << 30, maxProcs: 8}))
@@ -1367,8 +1371,8 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 			t.Errorf("SDR fallback why = %v, missing %q", stepSDR.How.Why, wantWhy)
 		}
 	}
-	if rev := sdrFall.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, stepSDR.ID); rev != 2 {
-		t.Errorf("SDR fallback plan revision = %d, want 2", rev)
+	if rev := sdrFall.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, stepSDR.ID); rev != 11 {
+		t.Errorf("SDR fallback plan revision = %d, want 11", rev)
 	}
 	sdrFall.end(sdrFall.credential, stepSDR.ID)
 
@@ -1394,8 +1398,8 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	if !slices.Contains(mixedGot.How.Why, "fewer-lines") || slices.Contains(mixedGot.How.Why, "machines-too-slow") {
 		t.Errorf("mixed cluster 1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", mixedGot.How.Why)
 	}
-	if rev := mixed.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, mixedGot.ID); rev != 5 {
-		t.Errorf("mixed cluster 1440p HDR plan revision = %d, want 5", rev)
+	if rev := mixed.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, mixedGot.ID); rev != 11 {
+		t.Errorf("mixed cluster 1440p HDR plan revision = %d, want 11", rev)
 	}
 	mixed.end(mixed.credential, mixedGot.ID)
 }
@@ -1507,7 +1511,7 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 6 {
 		t.Errorf("prepared 4K HDR plan revision = %d, want 6", rev)
 	}
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, auto.ID) != 1 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->'spec'->>'Prepared')::boolean, false)`, auto.ID) != 1 {
 		t.Error("offline automatic 4K HDR Play did not use Prepared spec")
 	}
 	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 minute'`) != 1 {

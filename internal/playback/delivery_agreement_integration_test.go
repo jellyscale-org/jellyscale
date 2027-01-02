@@ -435,10 +435,10 @@ func TestPreviewAndPlayAgreeWhereAPreparedRenditionExpiresAfterThePreview(t *tes
 	deploy.sql("UPDATE readings SET keyframes = NULL")
 	titleID := deploy.filmID("Kept Film")
 	versionID := deploy.onlyVersion(titleID).ID
-	device := separate(hlsHDRDevice(
+	device := hlsHDRDevice(
 		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
 		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
-	))
+	)
 	prepared := func(playbackID string) bool {
 		return deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND `+preparedStreamSQL, playbackID) == 1
 	}

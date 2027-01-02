@@ -179,8 +179,8 @@ func TestCappedPlayServesReadyPreparedRenditionWhenHintedTrackNotReady(t *testin
 			if err := json.Unmarshal(rawPlan, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if !stored.Streams[pictureStream].Spec.Prepared {
-				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			if !activeVideoStream(stored).Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", activeVideoStream(stored).Spec)
 			}
 			var jobs int
 			if err := pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs`).Scan(&jobs); err != nil {
@@ -644,8 +644,8 @@ func TestUncappedPlayServesReadyPreparedRenditionWithAudioHint(t *testing.T) {
 			if err := json.Unmarshal(rawPlan, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if !stored.Streams[pictureStream].Spec.Prepared {
-				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			if !activeVideoStream(stored).Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", activeVideoStream(stored).Spec)
 			}
 			var jobs int
 			if err := pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs`).Scan(&jobs); err != nil {
@@ -959,8 +959,8 @@ func TestCappedExplicitRenditionHintNeverServesOverCapPreparedRendition(t *testi
 	if err := json.Unmarshal(rawPlan, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored.Streams[pictureStream].Spec.Prepared {
-		t.Fatalf("capped explicit rendition bypassed cap with prepared spec: %+v", stored.Streams[pictureStream].Spec)
+	if activeVideoStream(stored).Spec.Prepared {
+		t.Fatalf("capped explicit rendition bypassed cap with prepared spec: %+v", activeVideoStream(stored).Spec)
 	}
 }
 
@@ -1048,8 +1048,8 @@ func TestPreparedRenditionFallbackResetsSkipOriginal(t *testing.T) {
 			if err := json.Unmarshal(rawPlan, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if !stored.Streams[pictureStream].Spec.Prepared {
-				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			if !activeVideoStream(stored).Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", activeVideoStream(stored).Spec)
 			}
 		})
 	}
@@ -1130,8 +1130,8 @@ func TestUncappedPlayUsesReadyDefaultRenditionWhenEngOriginalNotReady(t *testing
 			if err := json.Unmarshal(rawPlan, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if !stored.Streams[pictureStream].Spec.Prepared {
-				t.Fatalf("expected ready prepared spec, got %+v", stored.Streams[pictureStream].Spec)
+			if !activeVideoStream(stored).Spec.Prepared {
+				t.Fatalf("expected ready prepared spec, got %+v", activeVideoStream(stored).Spec)
 			}
 			var jobs int
 			if err := pool.QueryRow(ctx, `SELECT count(*) FROM transcode_jobs`).Scan(&jobs); err != nil {
@@ -1249,8 +1249,8 @@ func TestHDRStepDownWithAudioHintUsesReadySDRPreparedRendition(t *testing.T) {
 	if err := json.Unmarshal(rawPlan, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if !stored.Streams[pictureStream].Spec.Prepared {
-		t.Fatalf("expected ready prepared SDR spec, got %+v", stored.Streams[pictureStream].Spec)
+	if !activeVideoStream(stored).Spec.Prepared {
+		t.Fatalf("expected ready prepared SDR spec, got %+v", activeVideoStream(stored).Spec)
 	}
 }
 

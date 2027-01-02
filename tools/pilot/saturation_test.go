@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"jellyscale/internal/spec"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -403,5 +407,24 @@ func TestSaturationFlagsNeedG5AndOneDevice(t *testing.T) {
 	good.defaults()
 	if err := good.validate(); err != nil {
 		t.Errorf("eight titles with g5 is refused: %v", err)
+	}
+}
+
+func TestSaturationPricesASoundsJobAsASound(t *testing.T) {
+	run := cleanSaturationRun()
+	budget := 1860 + 3*spec.LightMemory/spec.MiB
+	run.records[0].Fields["memory_mib"] = strconv.FormatInt(budget, 10)
+	// Each stream's sound, asked for before its picture.
+	var sounds []logRecord
+	for i, playback := range []string{"p1", "p2", "p3"} {
+		job := "sound-" + playback
+		sounds = append(sounds,
+			rec("stream", msgJobQueued, 10+10*i, "job", job, "playback", playback, "spec", job, "start", "0", "kind", "audio"),
+			rec("worker-1", msgJobStarted, 10+10*i, "job", job, "worker", "w1", "copy", "false", "helper", "false"))
+	}
+	run.records = slices.Insert(run.records, 1, sounds...)
+	want := fmt.Sprintf("%d of %d MiB", budget, budget)
+	if got := run.judge(); got.Status != "pass" || !strings.Contains(got.Detail, want) {
+		t.Fatalf("three pictures and their sounds read %s, want a pass naming %s: %s", got.Status, want, got.Detail)
 	}
 }

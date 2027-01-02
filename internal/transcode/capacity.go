@@ -1864,6 +1864,9 @@ type Admission struct {
 	// behind real time, not what the machines counted could hold: Machines may
 	// hold the job.
 	SlowPair bool
+	// SlowStore says the spec's record still gives the made location time to
+	// recover, even where another reason, as a remembered failure, is the refusal.
+	SlowStore bool
 	// Admitted is the worker and pricing snapshot under which this conversion
 	// was admitted, stored on the playback's plan for compatible replacements.
 	Admitted *AdmittedBasis

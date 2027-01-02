@@ -12,7 +12,6 @@ import (
 	"time"
 
 	playbacks "jellyscale/internal/playback"
-	"jellyscale/internal/testenv/servertest"
 )
 
 // silentSound is the reason an app gives for a track whose sound never started.
@@ -395,14 +394,16 @@ func TestReplayAfterSilentSoundUnderADataCapSaysSo(t *testing.T) {
 	}
 }
 
-// wantRenditionToldOnlyOfItsOwnTrack plays the film whose default sound is FLAC 5.1, with an AC-3 5.1 track of the same
-// language beside it, as a device that takes AC-3 over HLS and not FLAC. A live conversion would copy the AC-3 track in
-// the default's place, but the prepared rendition carries the default as stereo AAC whatever the app reports, so a
-// report of the AC-3 track changes nothing of its answer, and only a report of the default says the sound did not
-// start, after the picture's reasons and before what converting cost.
-func (deploy *rig) wantRenditionToldOnlyOfItsOwnTrack() {
-	t := deploy.t
-	t.Helper()
+// The prepared picture made on demand leaves the sound beside it to be chosen as for any conversion, so a report reaches
+// it. A device that takes AC-3 over HLS and not FLAC is sent the AC-3 track in the FLAC default's place. A report of that
+// track converts the default's sound instead. A report of the default, which was passed over, changes nothing of the
+// sound sent but is said, as for any conversion. The worker is paced so that the picture is not whole before the last Play: each is answered by the on-demand
+// rendition, never by a whole one or the live conversion.
+func TestTheSoundBesideAnOnDemandRenditionFollowsItsReports(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
+	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 3, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "0.25"}))
+	optInOnDemand(deploy)
 	titleID := deploy.filmID("Copper Ridge")
 	film := deploy.onlyVersion(titleID)
 	tracks := soundTracks(t, film)
@@ -416,58 +417,24 @@ func (deploy *rig) wantRenditionToldOnlyOfItsOwnTrack() {
 		}
 		got := deploy.replayed(map[string]any{"titleId": titleID, "device": with(device, "cannotPlay", cannotPlay)})
 		defer deploy.end(deploy.credential, got.ID)
-		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'p'->'spec'->>'Prepared')::boolean`, got.ID) != 1 {
+		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->'streams'->'v'->'spec'->>'Prepared')::boolean`, got.ID) != 1 {
 			t.Errorf("%s: the Play was not sent the prepared rendition", what)
-		}
-		if sound := got.How.Sound; got.inStream() != def || sound.Sent != "converted" || sound.Codec != "aac" || sound.Channels != 2 {
-			t.Errorf("%s: the stream carries %s as %+v, want the default %s converted to stereo AAC", what, got.inStream(), sound, def)
 		}
 		return got
 	}
 
 	plain := play("no report")
-	cost := []string{"sound-not-played", "fewer-channels"}
-	picture := len(plain.How.Why) - len(cost)
-	if picture < 0 || !slices.Equal(plain.How.Why[picture:], cost) {
-		t.Fatalf("with no report: because %v, want the picture's reasons then %v", plain.How.Why, cost)
+	if plain.SelectedAudioTrackID != alt || plain.How.Sound.Sent != "as-it-is" {
+		t.Fatalf("with no report: %s %+v, want the AC-3 track %s as it is", plain.SelectedAudioTrackID, plain.How.Sound, alt)
 	}
-	if got := play("the AC-3 track was reported", alt); !slices.Equal(got.How.Why, plain.How.Why) {
-		t.Errorf("the AC-3 track was reported: because %v, want %v, as when nothing was reported", got.How.Why, plain.How.Why)
+	silent := slices.Concat(plain.How.Why, []string{silentSound})
+	want := slices.Concat(silent, []string{"sound-not-played"})
+	if got := play("the AC-3 track was reported", alt); got.SelectedAudioTrackID != def || got.How.Sound.Sent != "converted" || !slices.Equal(got.How.Why, want) {
+		t.Errorf("the AC-3 track was reported: %s %v %+v, want the default %s converted because %v", got.SelectedAudioTrackID, got.How.Why, got.How.Sound, def, want)
 	}
-	want := slices.Concat(plain.How.Why[:picture], []string{silentSound}, cost)
-	if got := play("the default was reported", def); !slices.Equal(got.How.Why, want) {
-		t.Errorf("the default was reported: because %v, want %v", got.How.Why, want)
+	if got := play("the default was reported", def); got.SelectedAudioTrackID != alt || got.How.Sound != plain.How.Sound || !slices.Equal(got.How.Why, silent) {
+		t.Errorf("the default was reported: %s %v %+v, want %s %+v because %v", got.SelectedAudioTrackID, got.How.Why, got.How.Sound, alt, plain.How.Sound, silent)
 	}
-}
-
-// A whole legacy combined prepared rendition is told of the report of the track it carries and of no other.
-func TestAPreparedRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
-	deploy := started(t, map[string][]byte{
-		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
-	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 3, maxProcs: 4, sweepEvery: time.Hour}))
-	optInOnDemand(deploy)
-	// Build and promote the combined prepared rendition for the default track via a combined-only client.
-	titleID := deploy.filmID("Copper Ridge")
-	seed := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Sound(formats("aac:2", "ac3:6", "eac3:6"))})
-	_ = deploy.whole(seed)
-	servertest.WaitUntil(t, "the combined prepared rendition to be promoted", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
-	})
-	deploy.end(deploy.credential, seed.ID)
-	// With no worker, a Play that falls back to a live re-encode fails.
-	deploy.worker.Terminate()
-	deploy.wantRenditionToldOnlyOfItsOwnTrack()
-}
-
-// The rendition Play makes on demand while the viewer watches is told the same way. The worker is paced so that it
-// is not whole before the last Play: each is answered by the on-demand rendition, never by a whole one or the live
-// conversion.
-func TestAnOnDemandRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
-	deploy := started(t, map[string][]byte{
-		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
-	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 3, maxProcs: 4, sweepEvery: time.Hour, ffmpegRate: "0.25"}))
-	optInOnDemand(deploy)
-	deploy.wantRenditionToldOnlyOfItsOwnTrack()
 	if n := deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL"); n != 0 {
 		t.Errorf("%d renditions were whole before the last Play, so it was not told by the on-demand one", n)
 	}

@@ -94,9 +94,8 @@ func webSDRDevice() Device {
 		Video: video,
 		Audio: audio,
 		HLS: &HLSCapability{
-			Video:         slices.Clone(video),
-			Audio:         slices.Clone(audio),
-			SeparateAudio: true,
+			Video: slices.Clone(video),
+			Audio: slices.Clone(audio),
 		},
 		Subtitles: LinkedSubtitles{
 			ExternalText:   []string{"webvtt"},
@@ -175,9 +174,8 @@ func tv4KHDRDevice() Device {
 		Video:    video,
 		Audio:    audio,
 		HLS: &HLSCapability{
-			Video:         slices.Clone(video),
-			Audio:         slices.Clone(audio),
-			SeparateAudio: true,
+			Video: slices.Clone(video),
+			Audio: slices.Clone(audio),
 		},
 		Subtitles: LinkedSubtitles{
 			ExternalText:   []string{"webvtt"},
@@ -211,7 +209,6 @@ func homeTheaterEARCDevice() Device {
 				{Codec: "flac", MaxChannels: 8},
 				{Codec: "opus", MaxChannels: 8},
 			},
-			SeparateAudio: true,
 		},
 		Subtitles: LinkedSubtitles{
 			ExternalText:   []string{"webvtt"},
