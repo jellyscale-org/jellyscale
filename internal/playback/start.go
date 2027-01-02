@@ -342,6 +342,20 @@ type PlanStream struct {
 	PreparedFallback bool `json:"preparedFallback,omitempty"`
 }
 
+// UnmarshalJSON reads a stored stream. A prepared copy outlives an engine update: where this build still gives the
+// copy the name the stream was planned on, the stream takes this build's output version, so that the pieces the copy
+// lacks are asked of the workers that run now.
+func (stream *PlanStream) UnmarshalJSON(raw []byte) error {
+	type stored PlanStream
+	if err := json.Unmarshal(raw, (*stored)(stream)); err != nil {
+		return err
+	}
+	if stream.Spec.Prepared && stream.Spec.Hash() == stream.Hash {
+		stream.OutputVersion = spec.OutputVersion
+	}
+	return nil
+}
+
 // PlanFallback is a stream's fallback encode, under its own name.
 type PlanFallback struct {
 	Spec spec.Spec `json:"spec"`

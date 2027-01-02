@@ -14,10 +14,16 @@ import (
 
 // Output settings. Changing any of these changes the segments, so the spec
 // hash includes them: bump OutputVersion with any change to the ffmpeg
-// settings, and old segments simply stop being found.
+// settings, and old segments simply stop being found. Prepared picture copies
+// have their own number below.
 const (
-	OutputVersion  = 20
-	SegmentSeconds = 4
+	OutputVersion = 20
+	// PreparedOutputVersion numbers the prepared picture copies, which outlive the
+	// release that made them: raise it only when a finished copy would be wrong or
+	// new pieces could not join a partly made one. A change to the FFmpeg they are
+	// made with needs that checked by hand.
+	PreparedOutputVersion = 20
+	SegmentSeconds        = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
 
@@ -368,8 +374,12 @@ func (s Spec) Hash() string {
 	if s.AudioOnly {
 		return s.audioHash()
 	}
+	version := OutputVersion
+	if s.Prepared {
+		version = PreparedOutputVersion
+	}
 	text := fmt.Sprintf("v%d|%s|%s|%s|a%d|vb%d|ab%d|%dx%d|seg%d|%s",
-		OutputVersion, s.Item, s.Source, s.ETag, s.AudioIndex, s.VideoBitrate, s.AudioBitrate, s.Width, s.Height, SegmentSeconds, s.encoderFamily())
+		version, s.Item, s.Source, s.ETag, s.AudioIndex, s.VideoBitrate, s.AudioBitrate, s.Width, s.Height, SegmentSeconds, s.encoderFamily())
 	if s.Subtitle != nil {
 		text += fmt.Sprintf("|sub%d", *s.Subtitle)
 		// Only a track beside the film has one, so the hash of a track inside

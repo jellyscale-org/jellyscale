@@ -33,7 +33,7 @@ const probeShim = `case "$0" in
 		echo "ffprobe timing" >> "$SHIM_LOG"
 		[ -n "$SHIM_TIMING_FAILS" ] && { echo "boom" >&2; exit 1; }
 		[ -n "$SHIM_NO_STREAM" ] && { echo '{"format":{"start_time":"'"$SHIM_START"'"},"streams":[]}'; exit 0; }
-		echo '{"format":{"start_time":"'"$SHIM_START"'"},"streams":[{"r_frame_rate":"'"$SHIM_FPS"'"}]}'
+		echo '{"format":{"start_time":"'"$SHIM_START"'"},"streams":[{"r_frame_rate":"'"$SHIM_FPS"'","avg_frame_rate":"'"$SHIM_AVG"'"}]}'
 		;;
 	*-read_intervals*)
 		for a in "$@"; do case "$a" in *%*) echo "ffprobe frame $a" >> "$SHIM_LOG" ;; esac; done
@@ -51,6 +51,10 @@ const probeShim = `case "$0" in
 	;;
 *ffmpeg)
 	case " $* " in
+	*rawvideo*)
+		echo "ffmpeg output rate" >> "$SHIM_LOG"
+		echo "#tb 0: $SHIM_OUTPUT_TB"
+		;;
 	*framecrc*)
 		echo "ffmpeg grid" >> "$SHIM_LOG"
 		[ -n "$SHIM_GRID_FAILS" ] && { echo "boom" >&2; exit 1; }
@@ -70,6 +74,9 @@ type probes struct {
 	first, later string // The first frame at or after the cut, and the next
 	grid         string // The first AAC packet's time in samples
 	fail         string // timing, frame, grid, nostream, noframe or nopacket
+	// A variable frame rate: the average the container declares beside fps, and
+	// the timebase ffmpeg picks for a run from the start.
+	avg, outputTB string
 }
 
 // shim puts the stand-ins first on PATH and returns the log path.
@@ -79,6 +86,7 @@ func (p probes) shim(t *testing.T) string {
 	log := filepath.Join(t.TempDir(), "log")
 	values := map[string]string{
 		"SHIM_LOG": log, "SHIM_START": p.start, "SHIM_FPS": p.fps, "SHIM_FIRST": p.first, "SHIM_FIRST_LATER": p.later, "SHIM_GRID": p.grid,
+		"SHIM_AVG": p.avg, "SHIM_OUTPUT_TB": p.outputTB,
 	}
 	for name, set := range map[string]string{
 		"SHIM_TIMING_FAILS": "timing", "SHIM_FRAME_FAILS": "frame", "SHIM_GRID_FAILS": "grid",
