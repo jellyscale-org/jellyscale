@@ -21,6 +21,9 @@ func TestAFilmReplacedOrRemovedWhilePlayingEndsItsPlaybackAndTheReportSaysWhy(t 
 	swapped := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Swap Tide"), "device": phone()})
 	removed := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Gone Tide"), "device": phone()})
 
+	// A look that finds a film changed or gone queues a scan, and only a worker runs it. A scan that got in before
+	// the second Play would hide the removed film: not found, and so no refusal to count.
+	deploy.worker.Terminate()
 	deploy.put("Swap Tide (2004).mkv", clip(t, ".mkv", "blue", 360))
 	if err := os.Remove(filepath.Join(deploy.films, "Gone Tide (2004).mkv")); err != nil {
 		t.Fatal(err)
