@@ -271,6 +271,8 @@ type GPUEncodeRequest struct {
 	SourceCodec string
 	Height      int
 	FrameRate   float64
+	// Idle ranks as if no worker ran anything, reading no jobs.
+	Idle bool
 }
 
 // GPUEncodeChoice describes a verified live H.264 hardware encode pipeline
@@ -463,6 +465,25 @@ func selectGPUEncodeCandidatesFromState(nodes []capNode, jobs []capJob, req GPUE
 	return out
 }
 
+// qualified selects the workers a choice made without locking counts.
+func qualified(version int) capQuery {
+	return capQuery{Filter: "NOT locked OR " + lockHeld("id"), OutputVersion: version}
+}
+
+// LookIdle judges a new job of spec as if no worker ran anything: what the
+// server can do, never how busy it is.
+func (j *Jobs) LookIdle(ctx context.Context, spec playback.Spec) (Admission, error) {
+	job, admission := priceCapJob(spec, 0)
+	if admission.Reason != "" {
+		return admission, nil
+	}
+	nodes, err := readNodes(ctx, j.Pool, qualified(playback.OutputVersion))
+	if err != nil {
+		return Admission{}, err
+	}
+	return judge(nodes, nil, job), nil
+}
+
 // SelectGPUEncodeCandidates inspects live workers and load for req.Version and
 // returns ranked distinct verified live H.264 GPU encode pipelines so reserve
 // can try a less-busy or LP GPU worker before falling back to CPU libx264.
@@ -470,13 +491,16 @@ func (j *Jobs) SelectGPUEncodeCandidates(ctx context.Context, req GPUEncodeReque
 	if j == nil || j.Pool == nil {
 		return nil, nil
 	}
-	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
-	nodes, jobs, err := readCapacity(ctx, j.Pool, capQuery{
-		Filter:        "NOT locked OR " + lockHeld("id"),
-		Queue:         queue,
-		Reserve:       reserve,
-		OutputVersion: req.Version,
-	})
+	query := qualified(req.Version)
+	if req.Idle {
+		nodes, err := readNodes(ctx, j.Pool, query)
+		if err != nil {
+			return nil, err
+		}
+		return selectGPUEncodeCandidatesFromState(nodes, nil, req), nil
+	}
+	query.Queue, query.Reserve = orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
+	nodes, jobs, err := readCapacity(ctx, j.Pool, query)
 	if err != nil {
 		return nil, err
 	}

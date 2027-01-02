@@ -324,7 +324,7 @@ func (service *Service) copyOf(ctx context.Context, device Device, version colle
 		}
 	}
 	if failure != "" {
-		slog.Warn("a film is not converted: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
+		operatorLog(ctx).Warn("a film is not converted: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
 			"version", version.ID, "why", failure)
 		passedOver(ctx, version.ID, "copy", "failed-before")
 		return nil, nil
@@ -737,8 +737,7 @@ func (service *Service) reserve(ctx context.Context, who Who, titleID string, co
 	if candidate.preparedVideo && candidate.separate != nil {
 		candidateVideoSpec = candidate.separate.videoSpec
 	}
-	if fallsBackToLive(admission, candidate != converted) ||
-		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidateVideoSpec, converted.made)) {
+	if candidate != converted && leavesPrepared(admission, candidateVideoSpec, converted.made) {
 		// No machine or pair can hold the prepared spec even empty: the slow-worker case (or a prepared HDR
 		// encoder preset that needs more memory than the live preset). Capacity that is merely busy or joining
 		// does not come here: askWithFallback has already asked for one combined live stream where the separate
@@ -840,6 +839,26 @@ func canStepDownAdmission(admission transcode.Admission) bool {
 // start-up rehearsal and spec-local refusals stay truthful, and the published reason always comes from the attempt that wins.
 func fallsBackToLive(admission transcode.Admission, hasOnDemand bool) bool {
 	return hasOnDemand && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && !admission.UnconfirmedRehearsal
+}
+
+// leavesPrepared says a refused prepared on-demand job gives way to the live
+// conversion.
+func leavesPrepared(admission transcode.Admission, prepared, live spec.Spec) bool {
+	return fallsBackToLive(admission, true) ||
+		(!admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(prepared, live))
+}
+
+// idleChoice is the conversion reserve would take on an idle server of this
+// kind: the prepared rendition Play makes itself, unless no machine holds it.
+func (service *Service) idleChoice(ctx context.Context, live *conversion) (*conversion, error) {
+	if live == nil || live.onDemand == nil || service.Making == nil {
+		return live, nil
+	}
+	admission, err := service.Making.LookIdle(ctx, live.onDemand.made)
+	if err != nil || leavesPrepared(admission, live.onDemand.made, live.made) {
+		return live, err
+	}
+	return live.onDemand, nil
 }
 
 // preparedNeedsMoreMemory reports whether the prepared spec requires a higher

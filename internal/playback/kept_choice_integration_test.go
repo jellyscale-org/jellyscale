@@ -18,7 +18,7 @@ import (
 // them inside, a text subtitle for each of lines. Each is "language" or
 // "language title"; the first sound is the default, and a subtitle titled Forced
 // is marked forced.
-func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte {
+func titledTracks(t *testing.T, ext, size string, sounds, lines []string, encoding ...string) []byte {
 	t.Helper()
 	srt := filepath.Join(t.TempDir(), "lines.srt")
 	writeText(t, srt, "1\n00:00:00,100 --> 00:00:01,500\nwords\n")
@@ -53,8 +53,9 @@ func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte
 	if ext == ".mp4" {
 		text = "mov_text"
 	}
-	return made(t, ext, append(args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
-		"-sc_threshold", "0", "-c:a", "aac", "-c:s", text)...)
+	args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+		"-sc_threshold", "0", "-c:a", "aac", "-c:s", text)
+	return made(t, ext, append(args, encoding...)...) // A later option wins.
 }
 
 type keptPlay struct {

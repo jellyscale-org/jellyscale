@@ -3,9 +3,15 @@
 package playback_test
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/spec"
+	"jellyscale/internal/testenv/servertest"
 )
 
 func (deploy *rig) asksPlayability(title string, body map[string]any) answer {
@@ -41,11 +47,21 @@ func (deploy *rig) wantPreviewed(what, title string, device, wishes map[string]a
 	if played.VersionID != previewed.VersionID {
 		deploy.t.Errorf("%s: previews version %s, plays %s", what, previewed.VersionID, played.VersionID)
 	}
-	// Play's answer leaves the file's default sound unnamed.
-	if played.SelectedAudioTrackID == "" {
-		played.SelectedAudioTrackID = deploy.firstSound(title, played.VersionID)
-	}
+	// Play's answer leaves some sounds unnamed; its plan names what the link sends.
+	played.SelectedAudioTrackID = deploy.soundSent(played.ID)
 	wantKept(deploy.t, what+", played", played, sound, subtitle, choice)
+}
+
+// soundSent is the sound the playback's link sends.
+func (deploy *rig) soundSent(playbackID string) (sound string) {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	if err := conn.QueryRow(context.Background(),
+		`SELECT plan->>'selectedAudioTrackId' FROM playbacks WHERE id = $1::uuid`, playbackID).Scan(&sound); err != nil {
+		deploy.t.Fatal(err)
+	}
+	return sound
 }
 
 func (deploy *rig) firstSound(title, versionID string) string {
@@ -231,5 +247,63 @@ func TestPlayabilityWithNothingToPreview(t *testing.T) {
 	} {
 		wantRefused(t, what, deploy.asksPlayability(title, map[string]any{"device": mp4Browser(), "wouldPlay": wishes}),
 			http.StatusBadRequest, "invalid-request", "update-app")
+	}
+}
+
+// Play makes the prepared rendition itself only where no qualified GPU can run
+// live and a machine holds it, and that sends the default sound converted, not
+// the one the live conversion copies. The preview names what an idle server of
+// each kind would play.
+func TestPlayabilityPreviewsTheSoundAnIdleServerOfItsKindSends(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Quiet Harbour (2004).mp4": titledTracks(t, ".mp4", "3840x2160", []string{"eng Surround", "eng Stereo"}, nil,
+			"-ac", "2", "-c:a:0", "ac3", "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "keyint=48:log-level=error"),
+	}, onDemandOptions(2)...)
+	optInOnDemand(deploy)
+	title := deploy.filmID("Quiet Harbour")
+	sounds, _ := deploy.trackIDs(title)
+	surround, stereo := sounds[0], sounds[1]
+	deploy.worker.Terminate()
+	for _, server := range []struct {
+		kind    string
+		cores   float64
+		classes string
+		sound   string
+	}{
+		{"a machine that holds the prepared rendition", 64, `{}`, surround},
+		{"a machine too slow for it", 1.8, `{}`, stereo},
+		{"a qualified GPU", 64, `{"gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1}`, stereo},
+	} {
+		deploy.sql(`DELETE FROM transcode_jobs`)
+		deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget, class_cores)
+			VALUES ('fake-worker', 'worker', $1, 4, $1, now(), $2, 8589934592, 8589934592, $3::jsonb)`, server.cores, spec.OutputVersion, server.classes)
+		deploy.wantPreviewed(server.kind, title, mp4Browser(), nil, server.sound, "", nil)
+	}
+}
+
+// A preview is no play, so it tells the operator of none.
+func TestPlayabilityPreviewTellsTheOperatorOfNoPlay(t *testing.T) {
+	// In process, so that what it logs is read without waiting on a pipe.
+	deploy := started(t, map[string][]byte{"Static Sea (2004).mp4": detailed(t)}, onDemandOptions(2)...)
+	title := deploy.filmID("Static Sea")
+	capped := map[string]any{"maxBitrate": 1_968_000}
+	logged := func(run func()) string {
+		previous := slog.Default()
+		var out bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+		defer slog.SetDefault(previous)
+		run()
+		return out.String()
+	}
+	previewed := logged(func() { deploy.wouldPlay(title, mp4Browser(), capped) })
+	played := logged(func() { deploy.playsKept(title, mp4Browser(), capped) })
+	for _, line := range []string{"a film plays re-encoded", "a capped film's own picture is not sent"} {
+		if strings.Contains(previewed, line) {
+			t.Errorf("a preview logged %q", line)
+		}
+		if !strings.Contains(played, line) {
+			t.Errorf("Play did not log %q:\n%s", line, played)
+		}
 	}
 }

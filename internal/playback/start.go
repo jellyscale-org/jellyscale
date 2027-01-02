@@ -1869,7 +1869,11 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		return started, "", err == nil, err
 	}
 	if isPreview(ctx) {
-		err = insertPlayback(nil, each.conversion) // dry: answers and writes nothing
+		final, err := service.idleChoice(ctx, each.conversion)
+		if err != nil {
+			return Started{}, "", false, err
+		}
+		err = insertPlayback(nil, final) // dry: answers and writes nothing
 		return started, "", err == nil, err
 	}
 	delivery, refusal, why, inputs, joining, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
