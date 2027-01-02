@@ -104,6 +104,10 @@ func TestPlayablesAnswerAsTitleDoes(t *testing.T) {
 			case details.Episode != nil:
 				want = finding.Playable{ID: details.Episode.ID, Versions: details.Episode.Versions}
 			}
+			// Playables leaves chapter pictures out, made or still to come.
+			for index := range want.Versions {
+				want.Versions[index].ChapterPictures, want.Versions[index].ChapterPicturesToCome = nil, nil
+			}
 			got, there := together[id]
 			if there != (want.ID != "") || got.ID != want.ID || !slices.EqualFunc(got.Versions, want.Versions, func(a, b collection.Version) bool { return reflect.DeepEqual(a, b) }) {
 				t.Errorf("%s, %s: %v %+v, want %+v", who, named[id], there, got, want)
