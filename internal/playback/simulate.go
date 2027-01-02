@@ -51,9 +51,18 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 	return explanationOf(ctx, request, all, &sent, started, ""), nil
 }
 
-// Preview is the choice Start would make now for the same request, with nothing
-// recorded, reserved or made.
+type previewKey struct{}
+
+func isPreview(ctx context.Context) bool {
+	preview, _ := ctx.Value(previewKey{}).(bool)
+	return preview
+}
+
+// Preview is the choice Start would make for the same request with room to spare:
+// nothing is recorded, reserved or made, and neither live capacity nor the
+// account's running playbacks are looked at.
 func (service *Service) Preview(ctx context.Context, who Who, request Request) (Started, error) {
 	request.dry = true
-	return service.Start(context.WithValue(ctx, dryRunKey{}, true), who, request)
+	ctx = context.WithValue(context.WithValue(ctx, dryRunKey{}, true), previewKey{}, true)
+	return service.Start(ctx, who, request)
 }

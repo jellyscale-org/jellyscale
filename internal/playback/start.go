@@ -1695,8 +1695,8 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		return Started{}, "", false, err
 	}
 	// A wish may yet call for WebVTT once the sound is settled, so it asks for a
-	// worker too.
-	if each.webVTT != nil || request.SubtitleTrackID == nil && request.wishesSubtitles() && each.drawsWebVTT {
+	// worker too. A preview takes one to be there.
+	if !isPreview(ctx) && (each.webVTT != nil || request.SubtitleTrackID == nil && request.wishesSubtitles() && each.drawsWebVTT) {
 		alive, err := service.workerAlive(ctx)
 		noDelivery := !alive || err != nil
 		each.noWebVTT = noDelivery
@@ -1866,6 +1866,10 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		if err == nil {
 			service.stopReplaced(ctx, evicted, request.App)
 		}
+		return started, "", err == nil, err
+	}
+	if isPreview(ctx) {
+		err = insertPlayback(nil, each.conversion) // dry: answers and writes nothing
 		return started, "", err == nil, err
 	}
 	delivery, refusal, why, inputs, joining, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)

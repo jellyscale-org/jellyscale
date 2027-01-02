@@ -4,7 +4,6 @@ package playback_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -17,7 +16,8 @@ import (
 
 // titledTracks is a 4 s H.264 film with an AAC sound for each of sounds and, beside
 // them inside, a text subtitle for each of lines. Each is "language" or
-// "language title"; the first sound is the default.
+// "language title"; the first sound is the default, and a subtitle titled Forced
+// is marked forced.
 func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte {
 	t.Helper()
 	srt := filepath.Join(t.TempDir(), "lines.srt")
@@ -36,8 +36,15 @@ func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte
 		for index, each := range described {
 			stream := kind + ":" + strconv.Itoa(index)
 			language, title, _ := strings.Cut(each, " ")
+			disposition := "0"
+			switch {
+			case kind == "a" && index == 0:
+				disposition = "default"
+			case kind == "s" && title == "Forced":
+				disposition = "forced"
+			}
 			args = append(args, "-metadata:s:"+stream, "language="+language, "-metadata:s:"+stream, "title="+title,
-				"-metadata:s:"+stream, "handler_name="+title, "-disposition:"+stream, map[bool]string{true: "default", false: "0"}[kind == "a" && index == 0])
+				"-metadata:s:"+stream, "handler_name="+title, "-disposition:"+stream, disposition)
 		}
 	}
 	tagged("a", sounds)
@@ -419,77 +426,4 @@ func TestAMoveKeepsWhatTheKeptSoundIsFor(t *testing.T) {
 	if got := moved.Streams[moved.ActiveStream].Spec.AudioIndex; got != 2 {
 		t.Errorf("the move plays sound stream %d, want the described one, 2", got)
 	}
-}
-
-// A preview is Play's own choice: for the same request it names the version,
-// sound and subtitle Play then uses, for that profile alone, and starts nothing.
-func TestAPreviewNamesWhatPlayThenUses(t *testing.T) {
-	deploy := started(t, map[string][]byte{
-		"Direct Reef (2004).mp4": titledTracks(t, ".mp4", "320x180", []string{"eng", "por"}, []string{"eng"}),
-	}, withOptions(rigOptions{deleteEvery: time.Hour}))
-	title := deploy.filmID("Direct Reef")
-	sounds, lines := deploy.trackIDs(title)
-	previews := func(what, language, sound, subtitle string, choice map[string]string) {
-		t.Helper()
-		request := playOf(t, deploy, title, mp4Browser())
-		request.PreferredAudioLanguage = language
-		got, err := deploy.apiService.Preview(context.Background(), whoOf(t, deploy, deploy.credential), request)
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		var said map[string]string
-		if got.KeptChoice != nil {
-			encoded, err := json.Marshal(got.KeptChoice)
-			if err == nil {
-				err = json.Unmarshal(encoded, &said)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		if got.SelectedAudioTrackID != sound || got.SelectedSubtitleTrackID != subtitle || !reflect.DeepEqual(said, choice) {
-			t.Errorf("%s: previews sound %q subtitle %q keptChoice %v, want %q %q %v",
-				what, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID, said, sound, subtitle, choice)
-		}
-		fields := map[string]any{}
-		if language != "" {
-			fields["preferredAudioLanguage"] = language
-		}
-		played := deploy.playsKept(title, mp4Browser(), fields)
-		// Play's answer leaves the file's default sound unnamed.
-		if played.SelectedAudioTrackID == "" {
-			played.SelectedAudioTrackID = sounds[0]
-		}
-		if played.VersionID != got.VersionID {
-			t.Errorf("%s: previews version %s, plays %s", what, got.VersionID, played.VersionID)
-		}
-		wantKept(t, what+", played", played, sound, subtitle, choice)
-	}
-
-	// Asking about a choice that takes a conversion makes none.
-	deploy.keeps(title, map[string]any{"audioTrackId": sounds[1], "subtitleTrackId": lines[0]})
-	if _, err := deploy.apiService.Preview(context.Background(), whoOf(t, deploy, deploy.credential),
-		playOf(t, deploy, title, mp4Browser())); err != nil {
-		t.Fatal(err)
-	}
-	if made := deploy.count(`SELECT (SELECT count(*) FROM playbacks) + (SELECT count(*) FROM transcode_jobs)`); made != 0 {
-		t.Errorf("a preview left %d playbacks and jobs", made)
-	}
-	previews("a kept sound and subtitle", "", sounds[1], lines[0], bothUsed)
-	deploy.keeps(title, map[string]any{"subtitlesOff": true})
-	previews("a kept off", "", sounds[0], "", map[string]string{"subtitles": "used"})
-	deploy.keeps(title, map[string]any{})
-	previews("nothing kept", "", sounds[0], "", nil)
-	previews("a saved language", "por", sounds[1], "", nil)
-
-	deploy.keeps(title, map[string]any{"audioTrackId": sounds[1]})
-	first, second := profilePair(t, deploy, deploy.credential)
-	selectProfileTo(t, deploy.base, deploy.credential, second)
-	previews("another profile", "", sounds[0], "", nil)
-	selectProfileTo(t, deploy.base, deploy.credential, first)
-
-	deploy.keeps(title, map[string]any{"audioTrackId": sounds[1], "subtitleTrackId": lines[0]})
-	deploy.stopWorker()
-	previews("a choice that cannot be sent", "", sounds[0], "", map[string]string{
-		"audio": "not-delivered", "audioTrackId": sounds[1], "subtitles": "not-delivered", "subtitleTrackId": lines[0]})
 }

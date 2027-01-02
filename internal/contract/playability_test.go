@@ -239,7 +239,7 @@ func TestPlayabilityBodyAcceptsRealisticStatementsAndRefusesTheRest(t *testing.T
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0")
 	recorder := httptest.NewRecorder()
-	device, ok := server.playabilityDevice(recorder, request)
+	device, _, ok := server.playabilityAsked(recorder, request)
 	if !ok || len(device.CannotPlay) != 80 || len(device.File.Containers) != 3 || !device.MisplacesMP4EmptyEdits {
 		t.Fatalf("realistic body = %+v, %v (status %d, body %s); want 80 cannotPlay entries and Firefox flag", device, ok, recorder.Code, recorder.Body)
 	}
@@ -262,7 +262,7 @@ func TestPlayabilityBodyAcceptsRealisticStatementsAndRefusesTheRest(t *testing.T
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/titles/"+testTitleID+"/playability", strings.NewReader(tc.body))
 			request.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
-			if _, ok := server.playabilityDevice(recorder, request); ok {
+			if _, _, ok := server.playabilityAsked(recorder, request); ok {
 				t.Fatalf("body %q was accepted; want 400 invalid-request", tc.body)
 			}
 			assertRefusal(t, recorder, http.StatusBadRequest, "invalid-request", "update-app")

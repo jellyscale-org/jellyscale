@@ -49,7 +49,7 @@ func TestTheReasonOfAReportIsAStringOrNothing(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/titles/"+testTitleID+"/playability", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()
-		device, ok := server.playabilityDevice(recorder, request)
+		device, _, ok := server.playabilityAsked(recorder, request)
 		var reasons []string
 		for _, entry := range device.CannotPlay {
 			reasons = append(reasons, entry.Reason)

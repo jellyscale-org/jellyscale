@@ -454,7 +454,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	cpuMade := made
 	var gpuChoices []transcode.GPUEncodeChoice
 	var gpuChoice transcode.GPUEncodeChoice
-	if !prepared && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG && service.Making != nil {
+	if !prepared && !target.hdr() && made.Subtitle == nil && !picture.Interlaced && made.ToneMap != spec.HLG && service.Making != nil && !isPreview(ctx) {
 		gpuChoices, err = service.Making.SelectGPUEncodeCandidates(ctx, transcode.GPUEncodeRequest{
 			Version:     spec.OutputVersion,
 			ToneMap:     made.ToneMap != "",

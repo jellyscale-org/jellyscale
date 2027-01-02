@@ -40,9 +40,9 @@ func TestDeviceStatementRequiresDeliveryVideoAudioAndFileFields(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/titles/"+testTitleID+"/playability", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
-			_, ok := server.playabilityDevice(rec, req)
+			_, _, ok := server.playabilityAsked(rec, req)
 			if ok != tc.ok {
-				t.Fatalf("playabilityDevice accepted=%v (status %d, body %s), want %v", ok, rec.Code, rec.Body, tc.ok)
+				t.Fatalf("playabilityAsked accepted=%v (status %d, body %s), want %v", ok, rec.Code, rec.Body, tc.ok)
 			}
 			if !tc.ok {
 				assertRefusal(t, rec, http.StatusBadRequest, "invalid-request", "update-app")

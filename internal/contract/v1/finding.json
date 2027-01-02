@@ -528,7 +528,7 @@
         "operationId": "getTitlePlayability",
         "x-who-may-call": "signed-in-device",
         "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
-        "description": "Which of this title's versions can play on the declared device here, before Play. The request body is a JSON object whose required device is the same DeviceStatement startPlayback takes, in a body of at most 65,536 bytes; an empty, malformed, oversized body or one without device is invalid-request. A film or episode answers one entry for each ready version with a present copy, in getTitle's version order; a version that is not ready or has no present copy is omitted, and a show or season answers an empty versions list. Omission is unknown, never playable or cannot-play. Each entry's playableHere uses the same device and static picture-copyability rules as Play and, when playable, lists its actionable renditions best first with each delivered picture's exact quality, evaluated from the declared device statement and the version's own facts, plus the device's seven-day re-encode playbacks when device.cannotPlay names a version-level failure for that version, and a Firefox User-Agent is read as Play reads it; a cannot-play answer uses device-cannot-play and its action, or server-picture-limit-not-met where the version could only be sent over the server's largest picture (identity's maximums), and a playable answer is not a promise: Play decides again and remains authoritative. The request takes only device and never maxBitrate, so the renditions it lists are the uncapped choices for that device. With an active data cap, an app may show those choices as guidance, but Play under the cap delivers the film's own picture where what was measured of it holds the cap, and otherwise the re-encoded picture the cap holds; an explicit renditionId is accepted under the cap only when the cap holds that rendition's delivered picture ceiling, original only where the film's own picture holds the cap (else data-cap-not-met), and Playback.renditionId may name an original delivered differently from this uncapped list, or a re-encoded picture outside it. It creates no playback, reservation, job, store read or provider request. getTitle does not take a device query. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key. Call this only when identity lists getTitlePlayability; an old server answers 404 not-offered and the app treats the answer as unknown.",
+        "description": "Which of this title's versions can play on the declared device here, before Play. The request body is a JSON object whose required device is the same DeviceStatement startPlayback takes, in a body of at most 65,536 bytes; an empty, malformed, oversized body or one without device is invalid-request. A film or episode answers one entry for each ready version with a present copy, in getTitle's version order; a version that is not ready or has no present copy is omitted, and a show or season answers an empty versions list. Omission is unknown, never playable or cannot-play. Each entry's playableHere uses the same device and static picture-copyability rules as Play and, when playable, lists its actionable renditions best first with each delivered picture's exact quality, evaluated from the declared device statement and the version's own facts, plus the device's seven-day re-encode playbacks when device.cannotPlay names a version-level failure for that version, and a Firefox User-Agent is read as Play reads it; a cannot-play answer uses device-cannot-play and its action, or server-picture-limit-not-met where the version could only be sent over the server's largest picture (identity's maximums), and a playable answer is not a promise: Play decides again and remains authoritative. The versions list is answered from device alone, so its renditions are the uncapped choices for that device; nothing inside wouldPlay changes it. A request that carries wouldPlay, which may be an empty object, also asks which version, sound and subtitle Play would use. With an active data cap, an app may show those choices as guidance, but Play under the cap delivers the film's own picture where what was measured of it holds the cap, and otherwise the re-encoded picture the cap holds; an explicit renditionId is accepted under the cap only when the cap holds that rendition's delivered picture ceiling, original only where the film's own picture holds the cap (else data-cap-not-met), and Playback.renditionId may name an original delivered differently from this uncapped list, or a re-encoded picture outside it. It creates no playback, reservation, job, store read or provider request. getTitle does not take a device query. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key. Call this only when identity lists getTitlePlayability; an old server answers 404 not-offered and the app treats the answer as unknown.",
         "parameters": [
           {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
           {"name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
@@ -843,14 +843,43 @@
         "type": "object",
         "required": ["device"],
         "properties": {
-          "device": {"$ref": "#/components/schemas/DeviceStatement"}
+          "device": {"$ref": "#/components/schemas/DeviceStatement"},
+          "wouldPlay": {"$ref": "#/components/schemas/WouldPlayRequest"}
+        }
+      },
+      "WouldPlayRequest": {
+        "type": "object",
+        "description": "Asks what startPlayback would use if pressed now. Give the versionId, audioTrackId, subtitleTrackId, subtitlesOff, preferredAudioLanguage, preferredSubtitleLanguage, subtitleMode, showSigns, maxBitrate and maxPicture the app would give startPlayback with this device, all optional; each means what it means there. It takes no renditionId.",
+        "properties": {
+          "versionId": {"type": "string"},
+          "audioTrackId": {"type": "string"},
+          "subtitleTrackId": {"type": "string"},
+          "subtitlesOff": {"type": "boolean"},
+          "preferredAudioLanguage": {"type": "string", "example": "eng"},
+          "preferredSubtitleLanguage": {"type": "string", "example": "eng"},
+          "subtitleMode": {"type": "string", "enum": ["always", "when-needed"]},
+          "showSigns": {"type": "boolean"},
+          "maxBitrate": {"type": "integer", "format": "int64", "minimum": 1},
+          "maxPicture": {"type": "object", "required": ["width", "height"], "properties": {"width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
+        }
+      },
+      "WouldPlayAnswer": {
+        "type": "object",
+        "required": ["versionId"],
+        "description": "A preview of startPlayback for this profile, device and these wishes, made by the same choice. It starts, reserves, converts and prepares nothing. It is not a promise: Play decides again and is what counts, and a changed choice, approval or file, or a busy server, can change the result. How many playbacks the account has running and how busy the server is are not looked at. Absent when not asked, for a show or a season, and when Play would refuse for a reason that does not depend on either.",
+        "properties": {
+          "versionId": {"type": "string", "description": "The version Play would take."},
+          "selectedAudioTrackId": {"type": "string", "description": "The sound that would play. Given whenever that version has sound, the file's default included."},
+          "selectedSubtitleTrackId": {"type": "string", "description": "The subtitle that would show, signs included, however it would be delivered. Absent means none."},
+          "keptChoice": {"$ref": "#/components/schemas/KeptChoice", "description": "The same object as in startPlayback's answer. used: the selected track is the kept one or its match, and a kept Off reads as used with no subtitle. no-match or not-delivered: the selected fields name what would play instead."}
         }
       },
       "PlayabilityAnswer": {
         "type": "object",
         "required": ["versions"],
         "properties": {
-          "versions": {"type": "array", "items": {"$ref": "#/components/schemas/PlayableVersion"}, "description": "One entry for each ready version with a present copy, in getTitle's version order; versions without a known answer are omitted."}
+          "versions": {"type": "array", "items": {"$ref": "#/components/schemas/PlayableVersion"}, "description": "One entry for each ready version with a present copy, in getTitle's version order; versions without a known answer are omitted."},
+          "wouldPlay": {"$ref": "#/components/schemas/WouldPlayAnswer"}
         }
       },
       "PlayableVersion": {
