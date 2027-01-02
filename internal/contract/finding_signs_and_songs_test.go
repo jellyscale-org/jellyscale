@@ -37,7 +37,7 @@ func TestSignsAndSongsOnGetTitleTracks(t *testing.T) {
 		Ready:    true,
 		Versions: []collection.Version{{ID: "version", State: "read", Tracks: tracks}},
 	}}
-	answer := JSONOf(t, detailsAnswer(details))
+	answer := JSONOf(t, detailsAnswer(details, nil))
 	versions, _ := answer["versions"].([]any)
 	version, _ := versions[0].(map[string]any)
 	gotTracks, _ := version["tracks"].([]any)

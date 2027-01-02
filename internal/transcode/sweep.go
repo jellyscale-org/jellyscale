@@ -41,6 +41,11 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 		if err := w.sweep(ctx, segments, assets); err != nil && ctx.Err() == nil {
 			w.Log.Error("transcode sweep failed", "error", err)
 		}
+		if w.claimSweep(ctx, "chapters", every) {
+			if err := w.queueChapterImages(ctx); err != nil && ctx.Err() == nil {
+				w.Log.Warn("queueing chapter pictures failed; the next pass tries again", "error", err)
+			}
+		}
 		if w.claimSweep(ctx, "prepare", every) {
 			if err := w.prepare(ctx); err != nil && ctx.Err() == nil {
 				w.Log.Error("preparing renditions failed; the next pass tries again", "error", err)
@@ -215,7 +220,16 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 		spec.objects = append(spec.objects, storedPiece{Object: object, generation: generation})
 		spec.size += object.Size
 	}
-	if err := w.sweepSpecs(ctx, specs, &total, incompleteRoot, listBegan); err != nil {
+	// Chapter pictures count toward the limit too.
+	pictures, _, err := w.Segments.List(ctx, "chapters")
+	if err != nil {
+		w.logSweepFailure(ctx, "segments", fmt.Errorf("listing the chapter pictures: %w", err))
+		return
+	}
+	for _, picture := range pictures {
+		total += picture.Size
+	}
+	if err := w.sweepSpecs(ctx, specs, pictures, &total, incompleteRoot, listBegan); err != nil {
 		w.logSweepFailure(ctx, "segments", err)
 	}
 	if err := w.recordPermanentBytes(ctx, specs); err != nil {
@@ -224,6 +238,10 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 	// What is held now, whatever stopped the sweep: the listing less what it removed.
 	if _, err := w.Pool.Exec(ctx, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', $1)
 		ON CONFLICT (name) DO UPDATE SET store_bytes = $1`, total); err != nil {
+		w.logSweepFailure(ctx, "segments", err)
+	}
+	// Room for every picture removed for room: they are made again.
+	if _, err := w.Pool.Exec(ctx, "DELETE FROM sweeps WHERE name = 'removed_pictures' AND store_bytes + $1 < $2", total, w.Budget); err != nil {
 		w.logSweepFailure(ctx, "segments", err)
 	}
 }
@@ -237,7 +255,7 @@ func (w *Worker) logSweepFailure(ctx context.Context, what string, err error) {
 // sweepSpecs removes the specs unused for Retention, then enough of the least
 // recently used ones to bring total to Budget, and takes what it removed off
 // total.
-func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, total *int64, incompleteRoot bool, listBegan time.Time) error {
+func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, pictures []store.Object, total *int64, incompleteRoot bool, listBegan time.Time) error {
 	rows, err := w.Pool.Query(ctx, `SELECT spec_hash, bool_or(watched), min(idle) FROM (
 			SELECT spec_hash, NOT stopped AND last_seen_at >= now() - make_interval(secs => $1) AS watched,
 				extract(epoch FROM now() - last_seen_at)::float8 AS idle FROM transcode_viewers
@@ -360,6 +378,31 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		}
 		return strings.Compare(a.hash, b.hash)
 	})
+	// Chapter pictures go after every spec but the unfinished permanent ones.
+	copies := slices.IndexFunc(order, func(spec *specUse) bool { return spec.permanent })
+	if copies < 0 {
+		copies = len(order)
+	}
+	if err := w.removeIdle(ctx, order[:copies], total); err != nil {
+		return err
+	}
+	if err := w.removeChapterPictures(ctx, pictures, total); err != nil {
+		return err
+	}
+	if err := w.removeIdle(ctx, order[copies:], total); err != nil {
+		return err
+	}
+	if *total > w.Budget {
+		w.Log.Warn("the transcode store is over its budget and nothing left can be removed now: what is left is being watched or made, "+
+			"the finished 1080p copies of 4K films, earlier generations of such a spec, removed once nobody watches it, or in a folder that could not be listed",
+			"bytes", *total, "budget", w.Budget, "earlier_generations_bytes", earlierGenerations(order))
+	}
+	return nil
+}
+
+// removeIdle removes those of order that nobody watches, in turn, until total
+// is within Budget. A finished permanent copy stays.
+func (w *Worker) removeIdle(ctx context.Context, order []*specUse, total *int64) error {
 	for _, spec := range order {
 		if *total <= w.Budget {
 			return nil
@@ -377,11 +420,6 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 			w.Log.Info("deleted the segments of the least recently used spec, the transcode store being over its budget",
 				"spec", spec.hash, "objects", objects, "bytes", size, "budget", w.Budget)
 		}
-	}
-	if *total > w.Budget {
-		w.Log.Warn("the transcode store is over its budget and nothing left can be removed now: what is left is being watched or made, "+
-			"the finished 1080p copies of 4K films, earlier generations of such a spec, removed once nobody watches it, or in a folder that could not be listed",
-			"bytes", *total, "budget", w.Budget, "earlier_generations_bytes", earlierGenerations(order))
 	}
 	return nil
 }

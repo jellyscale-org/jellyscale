@@ -380,7 +380,7 @@ func TestARunningChapterJobIsCounted(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	stop := r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.chapterSettings(t)); err != nil {
 		t.Fatal(err)
 	}
 	subtitles, chapters := extractions.WithLabelValues("subtitles"), extractions.WithLabelValues("chapter_images")

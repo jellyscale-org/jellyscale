@@ -45,7 +45,8 @@ func TestChapterPicturesUseTheCheckedReadingsChaptersAndPicture(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := library.EnqueueChapterImages(ctx, pool, true); err != nil {
+	settings := library.ChapterSettings{Locations: []string{"films"}}
+	if err := library.EnqueueChapterImages(ctx, pool, settings); err != nil {
 		t.Fatal(err)
 	}
 	if queued := deploy.number("SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'queued'"); queued != 1 {
@@ -59,7 +60,7 @@ func TestChapterPicturesUseTheCheckedReadingsChaptersAndPicture(t *testing.T) {
 		return placed.remote, nil
 	}
 	sources := &library.Sources{Pool: pool, Made: "made"}
-	if err := library.SyncChapterImages(ctx, sources, sourceID, true, open, slog.New(slog.DiscardHandler)); err != nil {
+	if err := library.SyncChapterImages(ctx, sources, sourceID, settings, open, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	var keys []string

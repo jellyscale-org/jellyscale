@@ -227,7 +227,11 @@ type nero struct {
 // with the file's names; a chapter without one has none. A version without
 // chapters says so, and one that was not read says nothing of them.
 func TestAFilmsDetailsGiveEachVersionsChaptersInStartOrder(t *testing.T) {
-	deploy := started(t)
+	deploy := newDeployment(t)
+	// Off, so that the worker cannot make a picture while the chapters are read.
+	deploy.lines = append(deploy.lines, "location.films.chapterPictures = off")
+	deploy.serve()
+	deploy.signIn()
 	// The file's clock starts at 2 s, and its list is out of order.
 	late := made(t, ".mp4", "-f", "lavfi", "-i", "color=c=gray:size=64x36:rate=1:duration=125",
 		"-c:v", "libx264", "-preset", "ultrafast", "-map_chapters", "-1", "-output_ts_offset", "2")

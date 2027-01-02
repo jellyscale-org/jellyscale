@@ -81,7 +81,7 @@ func TestGetTitleAnswersTrackProfileAndAtmos(t *testing.T) {
 			{Kind: "audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos"},
 		}}},
 	}}
-	answer := JSONOf(t, detailsAnswer(details))
+	answer := JSONOf(t, detailsAnswer(details, nil))
 	versions, _ := answer["versions"].([]any)
 	if len(versions) != 1 {
 		t.Fatalf("getTitle answered %d versions, want 1", len(versions))

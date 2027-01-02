@@ -67,7 +67,7 @@ func workerProcess(id string) {
 	if path := os.Getenv("JELLYSCALE_TEST_PUTLOG"); path != "" {
 		segments = &putLog{Store: segments, worker: id, path: path} // outage_integration_test.go
 	}
-	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}, ChapterImages: true, Log: log, Media: media.Open,
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}, Log: log, Media: media.Open,
 		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"), Kernel: referenceProbe{systemKernel},
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
 		// Budgets of their own, so that what a check admits is the same on any host.
@@ -89,11 +89,11 @@ func workerProcess(id string) {
 	w.Hub = &Hub{Pool: pool, Log: log}
 	go w.Hub.Run(ctx)
 	go w.Present(ctx, "worker", "", 200*time.Millisecond)
-	if os.Getenv("JELLYSCALE_TEST_SUBTITLES") != "" {
-		go w.RunSubtitles(ctx) // As main does; a test of subtitle jobs asks for it.
-	}
 	if os.Getenv("JELLYSCALE_TEST_CHAPTERS") != "" {
-		go w.RunChapterImages(ctx) // And the chapter pictures, on slots of their own.
+		w.ChapterLocations = []string{os.Getenv("JELLYSCALE_TEST_MADE")} // The rig's films are where it makes.
+	}
+	if os.Getenv("JELLYSCALE_TEST_SUBTITLES")+os.Getenv("JELLYSCALE_TEST_CHAPTERS") != "" {
+		go w.RunSubtitles(ctx) // As main does; a test of background jobs asks for it.
 	}
 	w.Run(ctx)
 }

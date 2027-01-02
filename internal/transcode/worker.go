@@ -45,8 +45,9 @@ type Worker struct {
 	Hub         *Hub
 	Log         *slog.Logger
 	Media       func(uri string) (store.Store, error)
-	// ChapterImages says whether films are to have a picture of each chapter.
-	ChapterImages bool
+	// ChapterLocations names the films locations whose films are to have a picture
+	// of each chapter.
+	ChapterLocations []string
 
 	// Scratch holds ffmpeg's output until it is uploaded.
 	Scratch string
@@ -841,8 +842,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 					AND (q.cost IS NULL OR q.cost <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)
 						OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= COALESCE(($6::jsonb ->> q.id::text)::float8, $10)))
 					AND q.memory <= $8 AND q.scratch <= $9))
-				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
-				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
+				-- A prepare job runs only on an idle worker and waits behind queued helpers and chapter pictures too.
+				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM subtitle_jobs c WHERE c.kind = 'chapters' AND c.state = 'queued')
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 						AND q.kind = ANY($11) AND NOT q.id = ANY($12)
 						AND (COALESCE(q.spec->>'Encoder', '') = ''

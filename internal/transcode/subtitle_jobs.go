@@ -43,11 +43,6 @@ const (
 	// subtitleSlots is how many extractions a worker runs at once, so a burst
 	// of tracks can't use up CPU, connections or the object store.
 	subtitleSlots = 4
-	// chapterSlots is how many films' chapter pictures a worker makes at once.
-	// They are background work, a seek into the file for every chapter, so they
-	// take no subtitle slot: a library full of them must not hold up a viewer's
-	// track.
-	chapterSlots = 2
 	// failedJobMemory is how long the daily sweep keeps a failed job's row, which is how long a
 	// failure for good is remembered (the sweep's "1 day").
 	failedJobMemory = 24 * time.Hour
@@ -56,8 +51,8 @@ const (
 	// takes no subtitle slot either: a few burnt films must not hold up a viewer's
 	// text track.
 	imageSlots = 2
-	// proactiveSlots is how many speculative subtitle prep jobs a worker runs
-	// at once when idle.
+	// proactiveSlots is how many speculative jobs, subtitle passes and one film's
+	// chapter pictures, a worker runs at once when idle.
 	proactiveSlots = 1
 )
 
@@ -73,7 +68,7 @@ const (
 // errProactiveYield cancels a running speculative subtitle preparation job
 // when a live viewer playback, transcode, or viewer subtitle extraction needs
 // resources or I/O. The job is requeued with its priority intact.
-var errProactiveYield = errors.New("proactive subtitle preparation yielded to live work")
+var errProactiveYield = fmt.Errorf("background preparation yielded to live work: %w", library.ErrMadeWay)
 
 var (
 	// ErrNoSubtitleWorker means no worker is running to extract the track.
@@ -566,20 +561,14 @@ func (w *Worker) RunSubtitles(ctx context.Context) {
 	running.Wait()
 }
 
-// RunChapterImages claims chapter-image jobs until ctx ends, two at a time, on
-// slots of their own, and waits for them to end.
-func (w *Worker) RunChapterImages(ctx context.Context) {
-	w.runJobs(ctx, "chapters", chapterSlots)
-}
-
-// runJobs claims the jobs of one queue: "chapters", "images", "proactive", or
+// runJobs claims the jobs of one queue: "images", "proactive", or
 // "viewer" (the viewer-requested kinds a request waits on).
 func (w *Worker) runJobs(ctx context.Context, queue string, n int) {
 	w.setID()
 	slots := make(chan struct{}, n)
 	var running sync.WaitGroup
 	defer running.Wait()
-	kind := map[string]string{"viewer": "subtitles", "chapters": "chapter_images", "images": "image_tracks", "proactive": "proactive_subtitles"}[queue]
+	kind := map[string]string{"viewer": "subtitles", "images": "image_tracks", "proactive": "proactive_subtitles"}[queue]
 	wake, unsubscribe := w.Hub.Subscribe(subtitleHint)
 	defer unsubscribe()
 	ticker := time.NewTicker(time.Second)
@@ -606,11 +595,15 @@ func (w *Worker) runJobs(ctx context.Context, queue string, n int) {
 					w.yieldProactive(errProactiveYield)
 				}
 				running.Add(1)
+				label := kind
+				if job.Kind == "chapters" {
+					label = "chapter_images"
+				}
 				go func() {
 					defer running.Done()
 					defer func() { <-slots }()
-					extractions.WithLabelValues(kind).Inc()
-					defer extractions.WithLabelValues(kind).Dec()
+					extractions.WithLabelValues(label).Inc()
+					defer extractions.WithLabelValues(label).Dec()
 					w.runSubtitle(ctx, jobCtx, job)
 				}()
 				continue
@@ -660,9 +653,9 @@ func (w *Worker) subtitleContext(ctx context.Context) (jobCtx context.Context, s
 // claimSubtitle takes a queued job, or one whose worker stopped renewing its
 // lease, ordered by priority then FIFO. A job whose lease has been lost
 // subtitleAttempts times is failed instead, since whatever it does is killing
-// its workers. Chapter-image jobs, image-track jobs and viewer jobs are
-// claimed apart and exclude speculative proactive work (priority > 0), so
-// live viewer requests always preempt speculative work.
+// its workers. Image-track jobs and viewer jobs are claimed apart and exclude
+// speculative proactive work (priority > 0), so live viewer requests always
+// preempt speculative work.
 func (w *Worker) claimSubtitle(ctx context.Context, queue string, session string) (subtitleJob, bool, error) {
 	if err := w.failLostSubtitleJobs(ctx); err != nil {
 		return subtitleJob{}, false, err
@@ -672,7 +665,7 @@ func (w *Worker) claimSubtitle(ctx context.Context, queue string, session string
 			lease_expires_at = now() + make_interval(secs => $2)
 		WHERE `+registeredIn("$1", "$4::text")+` AND key = (SELECT key FROM subtitle_jobs WHERE (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
 				AND priority = 0
-				AND (CASE WHEN kind IN ('chapters', 'images') THEN kind ELSE 'viewer' END) = $3
+				AND (CASE WHEN kind = 'images' THEN kind ELSE 'viewer' END) = $3
 			ORDER BY priority, created_at FOR UPDATE SKIP LOCKED LIMIT 1)
 		RETURNING key, kind, item_id, source_id, idx, priority, location`, w.ID, w.lease().Seconds(), queue, session).
 		Scan(&job.Key, &job.Kind, &job.Item, &job.Source, &job.Index, &job.Priority, &job.Location)
@@ -723,8 +716,25 @@ func (w *Worker) turnLocations() (turns, shared []string) {
 	return turns, shared
 }
 
+// isFullFileSubtitleKey says whether the job reads over a whole film, which
+// takes a location's one background read: chapter pictures seek all through it.
 func isFullFileSubtitleKey(kind, key string) bool {
-	return kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
+	return kind == "chapters" || kind == "images" || kind == "sup" || strings.HasSuffix(key, "/text") || strings.HasSuffix(key, "/images")
+}
+
+func (w *Worker) chapterSettings() library.ChapterSettings {
+	return library.ChapterSettings{Locations: w.ChapterLocations, MadeBudget: w.Budget}
+}
+
+// queueChapterImages queues the chapter pictures that are to be made or removed.
+// Workers that declare different films locations would queue and remove each
+// other's, so none is queued while they disagree.
+func (w *Worker) queueChapterImages(ctx context.Context) error {
+	disagree, err := FilmsDisagree(ctx, w.Pool, w.Locations)
+	if err != nil || disagree {
+		return err
+	}
+	return library.EnqueueChapterImages(ctx, w.Pool, w.chapterSettings())
 }
 
 // dropUnwantedSubtitleJobs removes the speculative passes queued for a location
@@ -745,6 +755,16 @@ func (w *Worker) dropUnwantedSubtitleJobs(ctx context.Context) error {
 	return err
 }
 
+// chaptersWait is when no chapter picture is started, and the one being made is
+// stopped: while anyone watches, and while there are subtitles a viewer waits
+// for, or will want next, to be made. At shared or limited storage a running
+// scan does the same: a picture stopped there costs the one frame in hand, where
+// holding its read would run into the frame's own time limit.
+var chaptersWait = fmt.Sprintf(`(%s OR EXISTS (SELECT 1 FROM subtitle_jobs sooner
+	WHERE sooner.kind <> 'chapters' AND sooner.priority < %d
+		AND (sooner.state = 'queued' OR (sooner.state = 'running' AND sooner.lease_expires_at > now()))))`,
+	collection.PlayingSQL, library.ChapterPriority)
+
 // claimProactiveSubtitle claims one speculative subtitle preparation job
 // (priority > 0) when this worker is idle. Blocked NAS locations (active
 // unpaused playback or an already-running full-file read on that location) are
@@ -764,14 +784,14 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 	turns, shared := w.turnLocations()
 	limited := slices.DeleteFunc(slices.Clone(turns), func(name string) bool { return w.ReadLimits[name] <= 0 })
 	// Do not start speculative prep while live viewer subtitle or transcode work is active on the cluster.
-	var viewerBusy, playing, scanning bool
+	var viewerBusy, playing, holdChapters, scanning bool
 	if err := w.Pool.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM subtitle_jobs
 			WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 		OR EXISTS (SELECT 1 FROM transcode_jobs
 			WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))),
-		$1::boolean AND `+collection.PlayingSQL+`, `+collection.ScanningSQL,
-		len(shared) > 0).Scan(&viewerBusy, &playing, &scanning); err != nil {
+		$1::boolean AND `+collection.PlayingSQL+`, `+chaptersWait+`, `+collection.ScanningSQL,
+		len(shared) > 0).Scan(&viewerBusy, &playing, &holdChapters, &scanning); err != nil {
 		return subtitleJob{}, false, err
 	}
 	if viewerBusy {
@@ -790,7 +810,8 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 				asked = append(asked, location)
 			}
 		}
-		// So does filling in the start times of films read before they were stored.
+		// Filling in the start times of films read before they were stored goes before
+		// backlog passes and chapter pictures.
 		filling, err := collection.StartTimesFilling(ctx, tx)
 		if err != nil {
 			return err
@@ -798,10 +819,11 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 		rows, err := tx.Query(ctx, `SELECT j.key, j.kind, j.item_id, j.source_id, j.idx, j.priority, j.location
 			FROM subtitle_jobs j
 			WHERE (j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()))
-				AND j.priority > 0 AND j.kind <> 'chapters'
+				AND j.priority > 0
+				AND NOT (j.kind = 'chapters' AND $10::boolean)
 				AND NOT (
 					COALESCE(j.location = ANY($1::text[]), false)
-					AND (j.kind IN ('images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
+					AND (j.kind IN ('chapters', 'images', 'sup') OR j.key LIKE '%/text' OR j.key LIKE '%/images')
 					AND (
 						($2::boolean AND j.location = ANY($3::text[]))
 						OR $7::boolean
@@ -809,7 +831,7 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 							SELECT 1 FROM subtitle_jobs other
 							WHERE other.state = 'running' AND other.lease_expires_at > now()
 								AND other.location = j.location
-								AND (other.kind IN ('images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images')
+								AND (other.kind IN ('chapters', 'images', 'sup') OR other.key LIKE '%/text' OR other.key LIKE '%/images')
 						)
 						OR EXISTS (
 							SELECT 1 FROM peak_scans s JOIN media_sources m ON m.reading_id = s.id
@@ -817,12 +839,14 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 						)
 						OR (j.priority > $5 AND j.location = ANY($4::text[]))
 						OR (j.location = ANY($6::text[]) AND `+collection.CopyReadSQL("j.location")+`)
-						OR ($8::boolean AND j.priority >= $9)
+						OR ($8::boolean AND (j.priority >= $9 OR j.kind = 'chapters'))
 					)
 				)
-			ORDER BY j.priority, j.created_at, j.key
+			ORDER BY j.priority,
+				(SELECT m.added_at FROM media_sources m WHERE j.kind = 'chapters' AND m.id::text = j.source_id) DESC,
+				j.created_at, j.key
 			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited, scanning,
-			filling, SubtitlePriorityBackfill)
+			filling, SubtitlePriorityBackfill, holdChapters)
 		if err != nil {
 			return err
 		}
@@ -937,13 +961,18 @@ func (w *Worker) shouldYieldProactiveCluster(ctx context.Context, job subtitleJo
 		return false
 	}
 	checkNASPlayback := w.isNASLocation(job.Location) && isFullFileSubtitleKey(job.Kind, job.Key)
+	chapters := job.Kind == "chapters"
+	turns, _ := w.turnLocations()
+	checkScan := chapters && slices.Contains(turns, job.Location)
 	var yield bool
 	err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT bool_and(priority > 0) FROM subtitle_jobs WHERE key = ANY($1::text[]) AND worker = $2 AND state = 'running'), false)
 		AND (
 			EXISTS (SELECT 1 FROM subtitle_jobs WHERE priority = 0 AND kind <> 'chapters' AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 			OR EXISTS (SELECT 1 FROM transcode_jobs WHERE NOT prepare AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now())))
 			OR ($3::boolean AND `+collection.PlayingSQL+`)
-		)`, job.keys(), w.ID, checkNASPlayback).Scan(&yield)
+			OR ($4::boolean AND `+chaptersWait+`)
+			OR ($5::boolean AND `+collection.ScanningSQL+`)
+		)`, job.keys(), w.ID, checkNASPlayback, chapters, checkScan).Scan(&yield)
 	return err == nil && yield
 }
 
@@ -1002,6 +1031,8 @@ func (w *Worker) yieldProactive(reason error) {
 
 func proactiveMetricKind(job subtitleJob) string {
 	switch {
+	case job.Kind == "chapters":
+		return "chapters"
 	case job.Kind == "images" || strings.HasSuffix(job.Key, "/images"):
 		return "images"
 	case strings.HasSuffix(job.Key, "/text"):
@@ -1060,7 +1091,8 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 							job.pace.Lift()
 						}
 						var scanning bool
-						if w.Pool.QueryRow(checkCtx, "SELECT "+collection.ScanningSQL).Scan(&scanning) == nil {
+						// A picture is never held: it stops, below.
+						if job.Kind != "chapters" && w.Pool.QueryRow(checkCtx, "SELECT "+collection.ScanningSQL).Scan(&scanning) == nil {
 							job.pace.Hold(scanning)
 						}
 					}
@@ -1371,7 +1403,17 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if job.Kind == "chapters" {
 		// Before the source is looked up: a removed source has no row, and its
 		// pictures are still to be deleted.
-		err := library.SyncChapterImages(ctx, w.Sources, job.Source, w.ChapterImages, w.jobAssets, log)
+		open := w.jobAssets
+		if job.pace != nil {
+			open = func(uri string) (store.Store, error) {
+				files, err := w.jobAssets(uri)
+				if err != nil {
+					return nil, err
+				}
+				return store.Paced(files, job.pace), nil // Only what is read is paced.
+			}
+		}
+		err := library.SyncChapterImages(ctx, w.Sources, job.Source, w.chapterSettings(), open, log)
 		var pinned *library.PinnedReadError
 		if errors.As(err, &pinned) {
 			w.fileChanged(ctx, pinned.Source, pinned.Version, pinned.Err)

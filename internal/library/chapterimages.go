@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"os/exec"
@@ -26,25 +27,47 @@ import (
 	"jellyscale/internal/store"
 )
 
-// A chapter picture is one frame at the chapter's start, kept in the made
+// A chapter picture is one frame from early in a chapter, kept in the made
 // location under chapters/{source}/. One job per source (a subtitle_jobs row
-// of kind chapters, claimed by workers on slots of their own) both makes the
+// of kind chapters, claimed by workers as background work) both makes the
 // pictures and deletes the ones that are not wanted; reading a collection only
 // queues it.
 
 const (
-	// chapterWidth is the widest picture kept. jellyfin-web asks for 400 and
-	// the stream role does not resize, so a picture is made once at that size.
-	chapterWidth = 400
+	// chapterWidth is the widest picture kept. Nothing resizes a picture as it
+	// is served, so it is made once, wide enough for a TV's chapter row.
+	chapterWidth = 640
 	// chapterAttempts is how many times making may start for one file version.
 	// The count is in chapter_images, not on the job row, which the daily sweep
 	// of subtitle_jobs deletes.
 	chapterAttempts = 3
 )
 
+// ChapterPriority is a chapter job's place in the background queue: after the
+// subtitles of the next episode and of new files, before those of the existing
+// library.
+const ChapterPriority int16 = 15
+
+// ErrMadeWay is the cause a chapter job's context is cancelled with when it is
+// stopped for work that goes first; it is queued again.
+var ErrMadeWay = errors.New("stopped to make way")
+
+// ChapterSettings says which films are to have chapter pictures.
+type ChapterSettings struct {
+	// Locations are the film locations whose films are to have them.
+	Locations []string
+	// MadeBudget is how many bytes the made store may hold and still take more of them; 0 is no limit.
+	MadeBudget int64
+}
+
 // chapterFrameTimeout bounds the read of one frame, which seeks into the file
 // (a few requests to the store when it is on S3). A var for the tests.
 var chapterFrameTimeout = 2 * time.Minute
+
+// chapterFrameBytes is about what a frame of a 4K film reads at the 95th
+// percentile, as measured. Reads held to a limit are allowed the time for it on
+// top, twice over, or a low limit would write off chapters as too slow.
+const chapterFrameBytes = 128 << 20
 
 // readableTimeout bounds the check that the file can still be read, made after
 // a frame fails. A var for the tests.
@@ -58,6 +81,12 @@ const tracksKnownSQL = `m.reading_state IN ('read', 'unsupported')`
 // frames from. With pictures wanted, such a source is to have them. Both the
 // queueing and the job read it, so they agree.
 const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND jsonb_typeof(m.tracks->'picture') = 'object')`
+
+// madeFullSQL says that the made store holds all it may, given that many bytes
+// as the parameter it is formatted with. Pictures the sweep removed for room
+// count as held until there is room for them again, or they would be made only
+// to be removed.
+const madeFullSQL = `($%[1]d::bigint > 0 AND (SELECT COALESCE(sum(store_bytes), 0) FROM sweeps WHERE name IN ('segments', 'removed_pictures')) >= $%[1]d)`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
 // store: the ETag is in it, so a changed file gets new pictures and the old
@@ -79,46 +108,55 @@ func ChapterDigest(key string) string {
 	return digest
 }
 
-// EnqueueChapterImages queues the job of each source that has work. It is run
-// after films have been read, pictures wanted or not. A source has work when its
-// pictures are wanted and it has no row, a row of another file version, or a row
-// that is not done (the job itself gives up once the attempts are used); when
-// they are not wanted but it has a row; or when its row has no source any more
-// (it was removed). A source whose row is done for its file costs nothing, and
-// one that waits to be checked or read keeps what it has while pictures are
-// wanted. A job
-// that is queued or running is left alone.
-func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, wanted bool) error {
-	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx)
-		SELECT 'chapters/' || id, 'chapters', id, id, 0 FROM (
-			SELECT m.id::text AS id
+// EnqueueChapterImages queues the job of each source that has work. A source has
+// work when its pictures are wanted and it has no row, a row of another file
+// version, or a row that is not done (the job itself gives up once the attempts
+// are used); when they are not wanted but it has a row; or when its row has no
+// source any more (it was removed). A source whose row is done for its file
+// costs nothing, and one that waits to be checked or read keeps what it has
+// while pictures are wanted. While the made store is full, a source is queued
+// only to remove what it has of another file version. A job that is queued or
+// running is left alone, and one that failed waits an hour: what failed it, such
+// as a store that is down, would otherwise use up the file's attempts at once.
+func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, settings ChapterSettings) error {
+	const wanted = `COALESCE(m.location = ANY($1::text[]), false)`
+	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
+		SELECT 'chapters/' || id, 'chapters', id, id, 0, $2, location FROM (
+			SELECT m.id::text AS id, COALESCE(m.location, '') AS location
 			FROM checked_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
-			WHERE (NOT $1 OR `+tracksKnownSQL+`) AND CASE WHEN $1 AND `+picturableSQL+`
-				THEN c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done'
+			WHERE (NOT `+wanted+` OR `+tracksKnownSQL+`) AND CASE WHEN `+wanted+` AND `+picturableSQL+`
+				THEN CASE WHEN `+fmt.Sprintf(madeFullSQL, 3)+` THEN c.etag <> m.object_etag
+					ELSE c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done' END
 				ELSE c.source_id IS NOT NULL END
 			UNION ALL
-			SELECT c.source_id::text FROM chapter_images c LEFT JOIN media_sources m ON m.id = c.source_id
+			SELECT c.source_id::text, '' FROM chapter_images c LEFT JOIN media_sources m ON m.id = c.source_id
 			WHERE m.id IS NULL
 		) due
 		ON CONFLICT (key) DO UPDATE SET state = 'queued', worker = NULL, error = NULL, permanent = false,
-			ended_at = NULL, lease_expires_at = NULL, created_at = now(), attempts = 0
-		WHERE subtitle_jobs.state IN ('done', 'failed')`, wanted)
+			ended_at = NULL, lease_expires_at = NULL, created_at = now(), attempts = 0,
+			priority = excluded.priority, location = excluded.location
+		WHERE subtitle_jobs.state = 'done'
+			OR (subtitle_jobs.state = 'failed' AND subtitle_jobs.ended_at < now() - interval '1 hour')`,
+		settings.Locations, ChapterPriority, settings.MadeBudget)
 	return err
 }
 
 // SyncChapterImages is the job of one source, the only thing that makes or
-// deletes chapter pictures. wanted says whether sources are to have them. A
-// removed source has only its row. It lists chapters/{source}/ once and deletes everything
-// outside the directory of the file's current version (everything when the
-// pictures are not wanted, and then the row). When they are wanted it makes
-// the chapters in order, writing each one's outcome (its key, or "" for a skip)
+// deletes chapter pictures. A removed source has only its row. It lists
+// chapters/{source}/ once and deletes everything outside the directory of the
+// file's current version (everything when the pictures are not wanted, and then
+// the row). A Dolby Vision picture with no standard base picture is done with no
+// pictures and no attempt. While the made store is full nothing is made: what
+// there is of this file version stays, and the rest waits for room. Otherwise it
+// makes the chapters one at a time, writing each one's outcome (its key, or "" for a skip)
 // to the row as it goes, so a later attempt resumes after them and a skip is
 // final, and marks the row done at the end.
 //
 // The row says 'making' from the first statement and counts the start as an
-// attempt. A picture in its keys is served whatever the row says. The
-// count is never given back, not for a worker that is stopping nor for a store
-// that is down: that is what keeps starts at most 3 for a file version. If a
+// attempt. A picture in its keys is served whatever the row says. The count is
+// given back only when the job is cancelled with ErrMadeWay, which says nothing
+// about the file, and not for a worker that is stopping nor for a store that is
+// down: that is what keeps starts at most 3 for a file version. If a
 // replacement file moved the row on meanwhile, the final statement writes
 // nothing, and the next job's sweep deletes these pictures, as it does any the
 // row does not name.
@@ -130,24 +168,27 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, wanted bool) 
 // records the version as done with none, so nothing is left behind and nothing
 // more is read until the file changes. The cap is checked here, not in the
 // queue, so a job a worker takes over after a lapsed lease is held to it too.
-func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, wanted bool, openStore func(uri string) (store.Store, error), log *slog.Logger) error {
+func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, settings ChapterSettings, openStore func(uri string) (store.Store, error), log *slog.Logger) error {
 	pool := sources.Pool
 	var mediaURI, etag, key, rowEtag string
 	var size int64
 	var attempts int
 	var progress []string // Chapters handled so far for this file version, in order: a key, or "" for a skip.
-	var done, waits bool
+	var wanted, done, waits, full bool
 	var tracksJSON, chaptersJSON []byte
-	err := pool.QueryRow(ctx, `SELECT COALESCE(m.location, ''), $2 AND COALESCE(`+picturableSQL+`, false),
+	// From media_sources: a copy waiting to be checked is not in checked_sources, and still has its location.
+	const listed = `COALESCE((SELECT location FROM media_sources WHERE id = s.id) = ANY($2::text[]), false)`
+	err := pool.QueryRow(ctx, `SELECT COALESCE(m.location, ''), `+listed+` AND COALESCE(`+picturableSQL+`, false),
 			COALESCE(m.object_etag, ''), COALESCE(m.store_key, ''), COALESCE(m.size, 0), COALESCE(m.tracks, '{}'), COALESCE(m.chapters, '[]'),
 			COALESCE(c.state = 'done' AND c.etag = m.object_etag, false), COALESCE(c.etag, ''), COALESCE(c.attempts, 0),
 			CASE WHEN c.etag = m.object_etag THEN c.keys ELSE '{}' END,
-			$2 AND (`+tracksKnownSQL+`) IS NOT TRUE AND EXISTS (SELECT 1 FROM media_sources WHERE id = s.id)
+			`+listed+` AND (`+tracksKnownSQL+`) IS NOT TRUE AND EXISTS (SELECT 1 FROM media_sources WHERE id = s.id),
+			`+fmt.Sprintf(madeFullSQL, 3)+`
 		FROM (SELECT $1::uuid AS id) s
 		LEFT JOIN chapter_images c ON c.source_id = s.id
 		LEFT JOIN checked_sources m ON m.id = s.id
-		WHERE c.source_id IS NOT NULL OR m.id IS NOT NULL`, sourceID, wanted).Scan(
-		&mediaURI, &wanted, &etag, &key, &size, &tracksJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress, &waits)
+		WHERE c.source_id IS NOT NULL OR m.id IS NOT NULL`, sourceID, settings.Locations, settings.MadeBudget).Scan(
+		&mediaURI, &wanted, &etag, &key, &size, &tracksJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress, &waits, &full)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // No row and no source: nothing was made and nothing is wanted.
 	}
@@ -158,6 +199,24 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		// Nothing says yet what the file holds, so its pictures are neither
 		// made nor removed. The job is queued again once it is read.
 		return nil
+	}
+	var reading media.Reading
+	if err := json.Unmarshal(tracksJSON, &reading); err != nil {
+		return err
+	}
+	if wanted && !done && reading.Picture != nil && reading.Picture.HasNoBaseLayerDolbyVision() {
+		// Its frames have no true colours to take.
+		if _, err := pool.Exec(ctx, `INSERT INTO chapter_images (source_id, etag, state, attempts) VALUES ($1, $2, 'done', 0)
+			ON CONFLICT (source_id) DO UPDATE SET etag = excluded.etag, state = 'done', keys = '{}', attempts = 0`, sourceID, etag); err != nil {
+			return err
+		}
+		done, progress = true, nil
+	}
+	if wanted && !done && full {
+		if rowEtag == etag {
+			return nil
+		}
+		wanted = false // A replaced file's old pictures go all the same.
 	}
 	gaveUp := wanted && !done && rowEtag == etag && attempts >= chapterAttempts
 	if !wanted || gaveUp {
@@ -177,6 +236,17 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 			sourceID, etag); err != nil {
 			return err
 		}
+		defer func() {
+			if !errors.Is(context.Cause(ctx), ErrMadeWay) {
+				return
+			}
+			back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, err := pool.Exec(back, `UPDATE chapter_images SET attempts = attempts - 1
+				WHERE source_id = $1 AND etag = $2 AND state = 'making' AND attempts > 0`, sourceID, etag); err != nil {
+				log.Warn("chapter images: giving back the attempt of a job that made way failed", "source", sourceID, "error", err)
+			}
+		}()
 	}
 	assets, err := openStore(sources.Made)
 	if err != nil {
@@ -217,14 +287,28 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 	if err := json.Unmarshal(chaptersJSON, &chapters); err != nil {
 		return err
 	}
-	var reading media.Reading
-	if err := json.Unmarshal(tracksJSON, &reading); err != nil {
-		return err
-	}
 	toneMap := playback.Source{Streams: reading.Streams()}.ToneMap()
+	starts := make([]time.Duration, len(chapters))
+	for i, chapter := range chapters {
+		starts[i] = time.Duration(chapter.StartMs) * time.Millisecond
+	}
+	// Where the film ends on its own clock, 0 when the reading doesn't say.
+	var length time.Duration
+	if reading.Picture != nil && reading.Picture.LengthMs > 0 {
+		length = time.Duration(reading.Picture.LengthMs) * time.Millisecond
+		if reading.StartTicks != nil {
+			length += time.Duration(*reading.StartTicks) * 100
+		}
+	}
+	ends := chapterEnds(starts, length)
 	media, err := openStore(mediaURI)
 	if err != nil {
 		return err
+	}
+
+	frameTime := chapterFrameTimeout
+	if limited, ok := media.(interface{ SlowReadAllowance(int64) time.Duration }); ok {
+		frameTime += limited.SlowReadAllowance(chapterFrameBytes)
 	}
 
 	log = log.With("source", sourceID, "chapters", len(chapters))
@@ -240,31 +324,24 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 	defer closeInput()
 	keys := make([]string, len(chapters))
 	var created int
-	for i, chapter := range chapters {
+	for i := range chapters {
 		if i < len(progress) && (progress[i] == "" || made[progress[i]]) {
 			keys[i] = progress[i] // Handled by an earlier attempt: a skip stays a skip.
 			continue
 		}
-		frame, err := chapterFrame(ctx, input, chapter.StartMs*10_000, toneMap)
+		frame, skip, err := chapterPicture(ctx, input, chapterSpots(starts[i], ends[i]), toneMap, frameTime)
 		if ctx.Err() != nil {
 			return ctx.Err() // The job was cut off, or its lease lost.
 		}
 		if storeErr := read.first(); storeErr != nil {
 			return &PinnedReadError{Source: sourceID, Version: etag, Err: storeErr}
 		}
-		var exited *exec.ExitError
-		var skip string
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			skip = "its frame took too long"
-		case errors.As(err, &exited) && exited.Exited():
-			skip = "its frame can't be read: " + err.Error()
-		case err != nil:
-			return err // ffmpeg did not run, or was killed: not the file's doing.
+		if err != nil {
+			return err
 		}
-		// A frame with no error is a picture; neither is a chapter that starts
-		// at or past the end of the picture, which gets none.
-		if skip == "" && len(frame) > 0 {
+		// Neither a picture nor a reason: the chapter starts at or past the end
+		// of the picture, and gets none.
+		if len(frame) > 0 {
 			keys[i] = ChapterKey(dir, i, frame)
 			if err := assets.Put(ctx, keys[i], bytes.NewReader(frame)); err != nil {
 				return err
@@ -320,23 +397,63 @@ func readable(ctx context.Context, media store.Store, key string) error {
 	}
 }
 
-// chapterFrame reads one JPEG at start ticks of the file's own clock, the one
+// chapterPicture reads the frame at each spot until one shows something, and
+// keeps the one that varies most of those that don't. With no picture it gives
+// the reason when the file is at fault; an error is anything else.
+func chapterPicture(ctx context.Context, input string, spots []time.Duration, toneMap string, within time.Duration) (best []byte, skip string, err error) {
+	var most float64
+	for _, at := range spots {
+		frame, err := chapterFrame(ctx, input, at, toneMap, within)
+		var spread float64
+		var poor bool
+		if err == nil && len(frame) > 0 {
+			spread, poor, err = judgeFrame(frame)
+			var broken jpeg.FormatError
+			if errors.As(err, &broken) {
+				skip = "its frame can't be read: " + err.Error()
+				continue
+			}
+		}
+		var exited *exec.ExitError
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			// What was slow here would be slow at the next spot too.
+			return best, "its frame took too long", nil
+		case errors.As(err, &exited) && exited.Exited():
+			skip = "its frame can't be read: " + err.Error()
+		case err != nil:
+			return nil, "", err // ffmpeg did not run, or was killed: not the file's doing.
+		case len(frame) == 0:
+		case !poor:
+			return frame, "", nil
+		case best == nil || spread > most:
+			best, most = frame, spread
+		}
+	}
+	return best, skip, nil
+}
+
+// chapterFrame reads one JPEG at that time of the file's own clock, the one
 // chapters are on. -seek_timestamp makes -ss that clock: by default ffmpeg adds
 // the file's start time, which a file whose streams start late would put
-// seconds too far in. A start at or past the end gives no picture and no error.
-func chapterFrame(ctx context.Context, input string, start int64, toneMap string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, chapterFrameTimeout)
+// seconds too far in. A time at or past the end gives no picture and no error.
+func chapterFrame(ctx context.Context, input string, at time.Duration, toneMap string, within time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
+	// No film is enlarged, and the picture has square pixels: wide ones make it
+	// less tall, narrow ones less wide.
+	filter := fmt.Sprintf("scale=w='trunc(min(%d,iw*min(1,sar))/2+0.001)*2':h='round(ow/dar/2)*2',setsar=1", chapterWidth)
 	// An HDR picture is mapped to SDR as playback maps it, or its code values
 	// would be shown as they are.
-	filter := fmt.Sprintf("scale='min(%d,iw)':-2", chapterWidth)
 	if toneMap != "" {
 		filter += "," + playback.ToneMapFilter(toneMap)
 	}
+	// Threads are capped: on a 4K film each holds frames of its own, and with one
+	// for every CPU a picture takes several times the memory.
 	// WaitDelay: Run returns soon after the kill even if something still holds
 	// ffmpeg's output open.
-	res, err := mediatool.Run(ctx, "ffmpeg", []string{"-nostdin", "-v", "error", "-seek_timestamp", "1",
-		"-ss", fmt.Sprintf("%.3f", float64(start)/ticksPerSecond), "-i", input,
+	res, err := mediatool.Run(ctx, "ffmpeg", []string{"-nostdin", "-v", "error", "-threads", "2", "-filter_threads", "1",
+		"-seek_timestamp", "1", "-ss", fmt.Sprintf("%.3f", at.Seconds()), "-i", input,
 		"-frames:v", "1", "-an", "-sn", "-vf", filter,
 		"-q:v", "3", "-f", "image2pipe", "-c:v", "mjpeg", "-"}, mediatool.Options{WaitDelay: 5 * time.Second})
 	out, stderr := res.Stdout, string(res.Stderr)

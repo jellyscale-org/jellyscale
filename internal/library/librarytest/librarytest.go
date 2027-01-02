@@ -53,6 +53,14 @@ func New(t testing.TB, pool *pgxpool.Pool, mediaURI, assetsURI string, chapterIm
 		ChapterImages: chapterImages, pool: pool, folders: map[string]string{}}
 }
 
+// Chapters is which of the library's films are to have chapter pictures.
+func (l *Library) Chapters() library.ChapterSettings {
+	if !l.ChapterImages {
+		return library.ChapterSettings{}
+	}
+	return library.ChapterSettings{Locations: []string{l.MediaURI}}
+}
+
 // Read brings the rows up to date with the media store and queues the chapter
 // image jobs. A film is read when its row is gone or its folder or version has
 // changed. A film keeps its id, which is its item's and its source's, while its
@@ -99,7 +107,7 @@ func (l *Library) read(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return library.EnqueueChapterImages(ctx, l.pool, l.ChapterImages)
+	return library.EnqueueChapterImages(ctx, l.pool, l.Chapters())
 }
 
 func (l *Library) readFilm(ctx context.Context, id string, film store.Object, folder []store.Object) error {

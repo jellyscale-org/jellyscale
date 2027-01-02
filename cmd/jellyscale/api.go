@@ -100,6 +100,7 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.DB = pool
+	dependencies.ChapterLocations = cfg.ChapterPictured()
 	signIns, err := people.New(pool, people.Settings{
 		Identity:              cfg.Identity,
 		PublicAddress:         cfg.PublicAddress,

@@ -128,6 +128,12 @@ type paced struct {
 	pace *Pace
 }
 
+// SlowReadAllowance is the time reading size bytes through these files may take
+// for the limit alone.
+func (p paced) SlowReadAllowance(size int64) time.Duration {
+	return SlowReadAllowance(size, p.pace.rate.Load())
+}
+
 func (p paced) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
 	body, object, err := p.Store.Open(ctx, key, from, version)
 	if err != nil {

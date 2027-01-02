@@ -21,7 +21,7 @@ func TestASeasonEntryGivesWhatTheEpisodesDetailsGive(t *testing.T) {
 
 	encoded := func(details finding.Details) map[string]any {
 		t.Helper()
-		body, err := json.Marshal(detailsAnswer(details))
+		body, err := json.Marshal(detailsAnswer(details, nil))
 		if err != nil {
 			t.Fatal(err)
 		}

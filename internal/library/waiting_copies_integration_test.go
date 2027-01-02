@@ -35,7 +35,7 @@ func TestChapterPicturesStayWhileTheirCopyWaitsToBeCheckedOrRead(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := library.EnqueueChapterImages(context.Background(), f.pool, true); err != nil {
+			if err := library.EnqueueChapterImages(context.Background(), f.pool, f.lib.Chapters()); err != nil {
 				t.Fatal(err)
 			}
 			if jobs := queued(t, f); jobs != 0 {

@@ -146,11 +146,12 @@ func runWorker(args []string) {
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
 		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
-		StorageClasses: storageClasses,
-		ReadLimits:     readLimits,
-		NoEmbeddedPrep: noEmbeddedPrep,
-		NoBesidePrep:   noBesidePrep,
-		InitContext:    acceptCtx,
+		StorageClasses:   storageClasses,
+		ReadLimits:       readLimits,
+		ChapterLocations: cfg.ChapterPictured(),
+		NoEmbeddedPrep:   noEmbeddedPrep,
+		NoBesidePrep:     noBesidePrep,
+		InitContext:      acceptCtx,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -163,6 +164,9 @@ func runWorker(args []string) {
 	}
 	if worker.PrepareHDR = cfg.PreparedHDR(); len(worker.PrepareHDR) > 0 {
 		slog.Info("HDR films are prepared ahead as 4K 10-bit HDR renditions", "locations", worker.PrepareHDR, "budget_mib", cfg.MadeBudget>>20)
+	}
+	if len(worker.ChapterLocations) > 0 {
+		slog.Info("chapter pictures are made ahead", "locations", worker.ChapterLocations, "budget_mib", cfg.MadeBudget>>20)
 	}
 	enricher := &collection.Enricher{
 		Pool: pool, Made: opened[cfg.Made], MadeLocation: cfg.Made,

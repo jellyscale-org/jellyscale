@@ -431,14 +431,14 @@ each named in the summary:
   its own worker's budget. The probe loads the deployment, so without the
   flag it is not run.
 
-  Against a devserver, `-worker-memory 2700` gives one worker a 1900 MiB
-  budget (800 MiB is kept for its slotted jobs). That holds two 1080p
+  Against a devserver, `-worker-memory 2800` gives one worker a 1900 MiB
+  budget (900 MiB is kept for its slotted jobs). That holds two 1080p
   re-encodes (850 MiB each) and one 480p fallback (160 MiB), so the fourth
   Play is refused:
 
   ```sh
   go run ./tools/pilot fixtures -out pilot-fixtures -ladder 4
-  go run ./tools/devserver -films pilot-fixtures -workers 1 -worker-memory 2700 | tee devserver.log
+  go run ./tools/devserver -films pilot-fixtures -workers 1 -worker-memory 2800 | tee devserver.log
   go run ./tools/pilot run … --gates g5 --saturation --log devserver.log
   ```
 

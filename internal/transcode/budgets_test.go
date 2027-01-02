@@ -187,11 +187,11 @@ func TestAWorkersBudgetsComeFromItsSettingOrLimitLessTheSlotReserve(t *testing.T
 		wantError               bool
 	}{
 		{"its cgroup limit and free space", &Worker{Kernel: &fakeKernel{memory: 4 * playback.GiB, free: 3 * playback.GiB}},
-			4*playback.GiB - 800*playback.MiB, 3 * playback.GiB, false},
+			4*playback.GiB - 900*playback.MiB, 3 * playback.GiB, false},
 		{"configured, over a larger limit", &Worker{MemoryBudget: 2 * playback.GiB, ScratchBudget: 2 * playback.GiB, Kernel: &fakeKernel{memory: 64 * playback.GiB}},
-			2*playback.GiB - 800*playback.MiB, 2 * playback.GiB, false},
+			2*playback.GiB - 900*playback.MiB, 2 * playback.GiB, false},
 		{"configured, with no limit", &Worker{MemoryBudget: 2 * playback.GiB, Kernel: &fakeKernel{memory: -1}},
-			2*playback.GiB - 800*playback.MiB, 1 << 40, false},
+			2*playback.GiB - 900*playback.MiB, 1 << 40, false},
 		{"neither configured nor limited", &Worker{Kernel: &fakeKernel{memory: -1}}, 0, 1 << 40, true},
 		{"a limit under the reserve", &Worker{Kernel: &fakeKernel{memory: 512 * playback.MiB}}, 0, 1 << 40, true},
 	} {
