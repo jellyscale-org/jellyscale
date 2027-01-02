@@ -1032,9 +1032,9 @@ func (c cancelOnList) List(ctx context.Context, prefix string) ([]store.Object, 
 	return nil, nil, ctx.Err()
 }
 
-// A job's attempt is counted before it touches the asset store and is never
-// given back, so jobs cut off while listing (a stopping worker, a store that
-// is down) use up the 3 starts of a file version and the next job gives up.
+// A job's attempt is counted before it touches the asset store and is given
+// back here only for one that made way, so jobs cut off while listing, as by a
+// stopping worker, use up the 3 starts of a file version and the next gives up.
 func TestJobsCutOffAfterTakingAnAttemptUseUpTheCap(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
@@ -1088,7 +1088,8 @@ func (unlistableStore) List(context.Context, string) ([]store.Object, []store.Sk
 }
 
 // A job that fails before it reads anything, here on listing the asset store,
-// has still taken its attempt, so a store that keeps failing reaches the cap.
+// has still taken its attempt: its caller alone can tell that a store was at
+// fault, and give it back.
 func TestAFailureBeforeAnyPictureCountsAnAttempt(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)

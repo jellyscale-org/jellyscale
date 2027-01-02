@@ -4,8 +4,11 @@ package transcode
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,7 +181,47 @@ func TestAMissingFilmCostsChapterPicturesNoStart(t *testing.T) {
 	s.run(t, w, s.chapterJob(t, w), picturesMade)
 }
 
+// awayFor fails one kind of call, as a made store that is out of reach does.
+type awayFor struct {
+	store.Store
+	call string
+}
+
+func (a awayFor) fail(call string) error {
+	if a.call != call {
+		return nil
+	}
+	return fmt.Errorf("%w: the test takes the made store away", store.ErrUnreachable)
+}
+
+func (a awayFor) List(ctx context.Context, prefix string) ([]store.Object, []store.Skipped, error) {
+	if err := a.fail("list"); err != nil {
+		return nil, nil, err
+	}
+	return a.Store.List(ctx, prefix)
+}
+
+func (a awayFor) Delete(ctx context.Context, key string) error {
+	if err := a.fail("delete"); err != nil {
+		return err
+	}
+	return a.Store.Delete(ctx, key)
+}
+
+func (a awayFor) Put(ctx context.Context, key string, body io.Reader) error {
+	if err := a.fail("put"); err != nil {
+		return err
+	}
+	return a.Store.Put(ctx, key, body)
+}
+
 func TestAMadeStoreThatIsAwayCostsChapterPicturesNoStart(t *testing.T) {
+	for _, call := range []string{"list", "delete", "put"} {
+		t.Run(call, func(t *testing.T) { madeStoreAwayDuringChapterJobs(t, call) })
+	}
+}
+
+func madeStoreAwayDuringChapterJobs(t *testing.T, call string) {
 	r := newRig(t, nil)
 	s, w := newChapterShelf(t, r)
 	var away atomic.Bool
@@ -186,9 +229,17 @@ func TestAMadeStoreThatIsAwayCostsChapterPicturesNoStart(t *testing.T) {
 	w.Media = func(name string) (store.Store, error) {
 		assets, err := opened(name)
 		if name == r.sources.Made && err == nil && away.Load() {
-			return unwritable{assets}, nil
+			return awayFor{assets, call}, nil
 		}
 		return assets, err
+	}
+	// A picture nothing names, which a job removes before it makes any.
+	made, err := opened(r.sources.Made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := made.Put(context.Background(), "chapters/"+s.id(t, chaptersFilm)+"/stale", strings.NewReader("old")); err != nil {
+		t.Fatal(err)
 	}
 	away.Store(true)
 	for range moreOutagesThanStarts {
