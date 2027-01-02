@@ -118,9 +118,9 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 	// job it asks for is this release's output at the level and mapping the
 	// picture needs.
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
-	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'revision')::int = 2
-		AND (plan->>'reencoded')::boolean AND COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'indexDigest' IS NULL
-		AND COALESCE((COALESCE(plan->'streams'->'v', plan->'streams'->'p')->>'estimated')::boolean, false) = false`, playing.ID) != 1 {
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND (plan->>'revision')::int = 11
+		AND (plan->>'reencoded')::boolean AND plan->'streams'->'v'->>'indexDigest' IS NULL
+		AND COALESCE((plan->'streams'->'v'->>'estimated')::boolean, false) = false`, playing.ID) != 1 {
 		t.Error("the plan is not a re-encoded one, cut on a grid without an index digest")
 	}
 	// The picture made is H.264 at the signalled level, with square pixels.
