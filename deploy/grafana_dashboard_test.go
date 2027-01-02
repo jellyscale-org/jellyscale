@@ -677,3 +677,73 @@ func TestGrafanaDashboard(t *testing.T) {
 		}
 	}
 }
+
+// notEventCounts are the counters a panel may read as Prometheus gives them, each
+// because what the panel shows is not a number of events.
+var notEventCounts = map[string]string{
+	"jellyscale_segment_wait_seconds_bucket":               "quantiles of a wait; the requests are counted in their own panel",
+	"jellyscale_playback_report_film_ahead_seconds_bucket": "quantiles of how far ahead the film is",
+	"jellyscale_playback_recovery_spent_seconds_bucket":    "quantiles of a budget; the incidents are counted in their own panel",
+	"jellyscale_store_bytes_total":                         "throughput in bytes a second",
+	"jellyscale_db_pool_acquire_wait_seconds_total":        "the average wait of an acquire, a ratio",
+	"jellyscale_db_pool_acquires_total":                    "the divisor of that average",
+}
+
+// eventsCounted is the one way a panel counts a counter's events over window: the
+// differences between one step and the next, added up. increase() and rate() leave
+// out the first event of a series, which on a small server is most failures. What a
+// step's value is compared with, in order:
+//   - 0, where the target was just read without the series;
+//   - the value last collected, unless a young process has not been read before;
+//   - 0, for a young process, or a target read in the last five minutes;
+//   - itself, which counts nothing: Prometheus does not know when it happened.
+//
+// A value below what it is compared with is a restarted count, all of it new.
+func eventsCounted(counter, window string) string {
+	return strings.NewReplacer(
+		"C", counter,
+		"W", window,
+		"P", `jellyscale_db_pool_max_connections{namespace=~"$namespace"}`,
+		"S", `process_start_time_seconds{namespace=~"$namespace"}`,
+	).Replace("sum_over_time(((C - (" +
+		"(0 * C unless C offset 15s) and on (instance, job) P offset 15s" +
+		" or last_over_time(C[1d] offset 15s) unless on (instance, job) (S > time() - 300 unless abs(S - last_over_time(S[5m] offset 15s)) < 5)" +
+		" or 0 * C and on (instance, job) (S > time() - 300 or last_over_time(P[5m] offset 15s))" +
+		" or C) >= 0) or C * 1)[W:15s])")
+}
+
+// A panel that reads a counter any other way leaves out its first event.
+func TestGrafanaDashboardCountsFirstEvents(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("grafana", "jellyscale-dashboard.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dash dashboardJSON
+	if err := json.Unmarshal(raw, &dash); err != nil {
+		t.Fatal(err)
+	}
+	counterRe := regexp.MustCompile(`\bjellyscale_[a-z0-9_]+_(?:total|count|sum|bucket)\b(?:\{[^}]*\})?`)
+	counted := 0
+	for _, p := range collectAllPanels(dash.Panels) {
+		for _, target := range p.Targets {
+			rest := target.Expr
+			for _, counter := range counterRe.FindAllString(target.Expr, -1) {
+				for _, window := range []string{"24h", "$__rate_interval"} {
+					want := eventsCounted(counter, window)
+					counted += strings.Count(rest, want)
+					rest = strings.ReplaceAll(rest, want, "")
+				}
+			}
+			for _, left := range counterRe.FindAllString(rest, -1) {
+				name, _, _ := strings.Cut(left, "{")
+				if notEventCounts[name] == "" {
+					t.Errorf("panel %q target %s leaves out the first event of %s: count it as eventsCounted does", p.Title, target.RefID, name)
+					break
+				}
+			}
+		}
+	}
+	if counted == 0 {
+		t.Error("no panel counts events")
+	}
+}
