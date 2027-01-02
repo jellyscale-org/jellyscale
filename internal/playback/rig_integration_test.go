@@ -71,6 +71,7 @@ type rig struct {
 	apiService    *playbacks.Service   // The in-process api's Playback service, for tests that need its own context.
 	opts          rigOptions
 	pacedRate     string
+	build         servertest.Build // What the subprocess roles run; empty, the sources as they are.
 	// credential is the first phone's, signed in when the rig starts.
 	credential string
 }
@@ -200,7 +201,7 @@ func (deploy *rig) start() *rig {
 		apiAddress = deploy.startAPIInProcess()
 	} else {
 		var api *servertest.Process
-		api, apiAddress = servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, deploy.lines))
+		api, apiAddress = deploy.build.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, deploy.lines))
 		deploy.outputs = append(deploy.outputs, api.Out())
 	}
 	deploy.front.route(deploy.t, apiAddress, deploy.stream(deploy.lines))
@@ -227,7 +228,7 @@ func (deploy *rig) stream(lines []string) string {
 	if deploy.opts.hasStream() {
 		return deploy.startStreamInProcess()
 	}
-	process := servertest.Start(deploy.t, deploy.env, "stream", "--config", servertest.ConfigFile(deploy.t, lines))
+	process := deploy.build.Start(deploy.t, deploy.env, "stream", "--config", servertest.ConfigFile(deploy.t, lines))
 	address := "http://" + process.Await(deploy.t, "the stream listening line", servertest.ListenedLine)[1]
 	process.Await(deploy.t, "the stream ready line", servertest.Text("Ready: jellyscale stream"))
 	deploy.outputs = append(deploy.outputs, process.Out())
@@ -285,7 +286,7 @@ func (deploy *rig) scan() {
 				kernel:     deploy.opts.kernel,
 			}, true)
 		} else {
-			proc := servertest.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
+			proc := deploy.build.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
 			deploy.worker = proc
 			deploy.outputs = append(deploy.outputs, proc.Out())
 			proc.Await(deploy.t, "the worker's ready line", servertest.Text("Ready: jellyscale worker."))

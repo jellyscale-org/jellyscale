@@ -95,9 +95,69 @@ func Start(t *testing.T, env []string, args ...string) *Process {
 // prlimit with its options, which ends with the server's own arguments.
 func StartUnder(t *testing.T, env []string, wrapper []string, args ...string) *Process {
 	t.Helper()
-	bin, err := serverBinary()
+	return Build("").start(t, env, wrapper, args...)
+}
+
+// Build is one build of the server: the binary Rebuilt made, or, empty, the one of the sources as they are.
+type Build string
+
+// Rebuilt builds the server with one line of one source file changed, as the release that changed it would be built.
+// The test ends unless the file holds that line exactly once, so that it never builds the same server twice unnoticed.
+func Rebuilt(t *testing.T, pkg, file, line, changed string) Build {
+	t.Helper()
+	found, err := exec.Command("go", "list", "-f", "{{.Dir}}", pkg).Output()
 	if err != nil {
-		t.Fatalf("the server does not build (cmd/jellyscale): %v", err)
+		t.Fatalf("find the package %s: %v", pkg, err)
+	}
+	source := filepath.Join(strings.TrimSpace(string(found)), file)
+	content, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(content, []byte("\n"+line+"\n")); n != 1 {
+		t.Fatalf("%s holds the line %q %d times, want once", source, line, n)
+	}
+	dir := t.TempDir()
+	replaced, overlay, bin := filepath.Join(dir, file), filepath.Join(dir, "overlay.json"), filepath.Join(dir, "jellyscale")
+	written, err := json.Marshal(map[string]any{"Replace": map[string]string{source: replaced}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replaced, bytes.Replace(content, []byte("\n"+line+"\n"), []byte("\n"+changed+"\n"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, written, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-overlay", overlay, "-o", bin, "jellyscale/cmd/jellyscale").CombinedOutput(); err != nil {
+		t.Fatalf("go build jellyscale/cmd/jellyscale with %s changed: %v\n%s", file, err, out)
+	}
+	return Build(bin)
+}
+
+// Start runs this build with args and env, and ends it when the check does.
+func (b Build) Start(t *testing.T, env []string, args ...string) *Process {
+	t.Helper()
+	return b.start(t, env, nil, args...)
+}
+
+// Serve is Serve for this build.
+func (b Build) Serve(t *testing.T, env []string, cfg string) (*Process, string) {
+	t.Helper()
+	process := b.Start(t, env, "api", "--config", cfg)
+	base := "http://" + process.Await(t, "the listening line", ListenedLine)[1]
+	process.Await(t, "the ready line", Text(ReadyLine))
+	return process, base
+}
+
+func (b Build) start(t *testing.T, env []string, wrapper []string, args ...string) *Process {
+	t.Helper()
+	bin := string(b)
+	if bin == "" {
+		var err error
+		if bin, err = serverBinary(); err != nil {
+			t.Fatalf("the server does not build (cmd/jellyscale): %v", err)
+		}
 	}
 	command := append(append(slices.Clone(wrapper), bin), args...)
 	cmd := exec.Command(command[0], command[1:]...)
@@ -204,10 +264,7 @@ func Env(password string, extra ...string) []string {
 // its address once it is ready to answer.
 func Serve(t *testing.T, env []string, cfg string) (*Process, string) {
 	t.Helper()
-	process := Start(t, env, "api", "--config", cfg)
-	base := "http://" + process.Await(t, "the listening line", ListenedLine)[1]
-	process.Await(t, "the ready line", Text(ReadyLine))
-	return process, base
+	return Build("").Serve(t, env, cfg)
 }
 
 // StartServing starts a server on db, configured the way an operator would, and
