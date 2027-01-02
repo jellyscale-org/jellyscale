@@ -304,6 +304,7 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 	english := with(onTV, map[string]string{"the better one lacks the language": fullHD})
 	// A server too small to re-encode the AV1 film sends its 1080p instead.
 	small := with(onTV, map[string]string{"4k the screen cannot decode": fullHD})
+	limits := map[string]spec.Box{"a server limited to 1080p": {Width: 1920, Height: 1080}}
 	for _, scene := range []struct {
 		name, device, profile, language string
 		cores                           int // the one worker's; none runs where 0
@@ -325,8 +326,15 @@ func TestUnconvertedPicturesAnswerAsPlayDoes(t *testing.T) {
 		{"no worker", "tv", "parent", "", 0, small},
 		// Play refuses what it would have to copy, and the mark stands.
 		{"a browser with no worker", "browser", "parent", "", 0, small},
+		// No mark may promise a picture the server's limit keeps Play from sending.
+		{"a server limited to 1080p", "tv", "parent", "", 64, with(onTV, map[string]string{
+			"Dolby Vision": "", "episode 1": "", "a marked original the file cannot play": "",
+			"4k the screen cannot decode": fullHD, "several versions": fullHD,
+			"the better one lacks the language": fullHD, "partly approved": fullHD,
+		})},
 	} {
 		t.Run(scene.name, func(t *testing.T) {
+			playing.MaxPicture = limits[scene.name]
 			reset := func() {
 				exec(`DELETE FROM playbacks`)
 				exec(`DELETE FROM transcode_jobs`)
