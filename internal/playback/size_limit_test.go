@@ -177,3 +177,86 @@ func TestARefusalForTheSizeLimitNamesItsVersion(t *testing.T) {
 		}
 	}
 }
+
+// The server's limit and the viewer's make one box, the smaller side by side.
+func TestTheSmallerSideOfEachSizeLimitBinds(t *testing.T) {
+	none := spec.Box{}
+	for name, each := range map[string]struct {
+		viewer, server, within spec.Box
+		names                  []string
+	}{
+		"only the viewer's":      {viewer: spec.Box{Width: 1280, Height: 720}, within: spec.Box{Width: 1280, Height: 720}, names: []string{"picture-limit"}},
+		"only the server's":      {server: spec.Box{Width: 1920, Height: 1080}, within: spec.Box{Width: 1920, Height: 1080}, names: []string{"server-picture-limit"}},
+		"a smaller viewer limit": {viewer: spec.Box{Width: 1280, Height: 720}, server: spec.Box{Width: 1920, Height: 1080}, within: spec.Box{Width: 1280, Height: 720}, names: []string{"picture-limit"}},
+		"a larger viewer limit":  {viewer: spec.Box{Width: 3840, Height: 2160}, server: spec.Box{Width: 1920, Height: 1080}, within: spec.Box{Width: 1920, Height: 1080}, names: []string{"server-picture-limit"}},
+		"the same limit":         {viewer: spec.Box{Width: 1920, Height: 1080}, server: spec.Box{Width: 1920, Height: 1080}, within: spec.Box{Width: 1920, Height: 1080}, names: []string{"server-picture-limit"}},
+		"each sets one side":     {viewer: spec.Box{Width: 1920, Height: 720}, server: spec.Box{Width: 1280, Height: 1080}, within: spec.Box{Width: 1280, Height: 720}, names: []string{"picture-limit", "server-picture-limit"}},
+		"neither":                {viewer: none, server: none, within: none},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := Request{MaxPicture: each.viewer}.limited(each.server)
+			if request.Device.within != each.within {
+				t.Errorf("within %v, want %v", request.Device.within, each.within)
+			}
+			if each.names == nil {
+				return
+			}
+			got := namedLimits(each.viewer, each.server, []string{"data-cap", "picture-limit", "standard-range"})
+			want := append(append([]string{"data-cap"}, each.names...), "standard-range")
+			if !slices.Equal(got, want) {
+				t.Errorf("why %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A listed way to play is one Play can send, so none is over the limit; a box
+// between two engine sizes still lists the size Play fits into it.
+func TestNoRenditionIsListedOverTheSizeLimit(t *testing.T) {
+	for _, box := range []spec.Box{{Width: 1920, Height: 1080}, {Width: 100, Height: 100}} {
+		device := hdrBoxDevice(box.Width, box.Height)
+		device.Delivery, device.File.Containers = []string{"file", "hls"}, []string{"mkv"}
+		version := collection.Version{ID: "v"}
+		found := collection.Copy{Container: "mkv", VideoEndTicks: 60 * 1000 * ticksPerMs,
+			Reading: media.Reading{Picture: hevcPicture(3840, 2160, "")}}
+		listed := renditionsForWithFailures(device, version, found, reencodeFailures{})
+		if len(listed) == 0 {
+			t.Errorf("within %v nothing is listed", box)
+		}
+		for _, each := range listed {
+			if each.Picture.Width > box.Width || each.Picture.Height > box.Height {
+				t.Errorf("within %v lists %dx%d", box, each.Picture.Width, each.Picture.Height)
+			}
+		}
+	}
+}
+
+// A conversion is the limit's doing only where the film's own picture would
+// otherwise have been sent.
+func TestTheLimitAloneKeepsAPictureOut(t *testing.T) {
+	over := spec.Box{Width: 1920, Height: 1080}
+	for name, each := range map[string]struct {
+		codec      string
+		box        spec.Box
+		maxBitrate int64
+		want       bool
+	}{
+		"only the limit stands in its way": {codec: "h264", box: over, want: true},
+		"under a data cap it holds":        {codec: "h264", box: over, maxBitrate: 60_000_000, want: true},
+		"over the data cap too":            {codec: "h264", box: over, maxBitrate: 8_000_000},
+		"a codec the device can't play":    {codec: "hevc", box: over},
+		"inside the limit":                 {codec: "h264", box: spec.Box{Width: 3840, Height: 2160}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := renditionDevice(renditionVideo("h264", []string{"high"}, 52, 3840, 3840, "sdr"))
+			device.File.Containers = []string{"mp4"}
+			device.within = each.box
+			found := collection.Copy{Container: "mp4", Peak: media.Peak{Bps: 40_000_000, VideoBps: 39_000_000},
+				Reading: media.Reading{Picture: &media.Picture{Codec: each.codec, Profile: "High", Level: 51,
+					Width: 3840, Height: 2160, FrameRate: 24}}}
+			if got := device.keepsOwnOut(collection.Version{ID: "one"}, found, true, each.maxBitrate); got != each.want {
+				t.Errorf("keepsOwnOut = %v, want %v", got, each.want)
+			}
+		})
+	}
+}

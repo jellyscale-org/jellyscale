@@ -64,7 +64,7 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 				Properties map[string]struct {
 					Description string `json:"description"`
 					Ref         string `json:"$ref"`
-					Const       any    `json:"const"`
+					Enum        []any  `json:"enum"`
 					Items       struct {
 						Ref string `json:"$ref"`
 					} `json:"items"`
@@ -144,8 +144,9 @@ func TestPlayabilityIsAdditiveInTheContract(t *testing.T) {
 	}
 	reason := playableHere.Properties["reason"]
 	action := playableHere.Properties["action"]
-	if reason.Const != "device-cannot-play" || action.Const != "choose-another" {
-		t.Errorf("PlayableHere reason/action = %v/%v, want existing device-cannot-play/choose-another", reason.Const, action.Const)
+	if !slices.Equal(reason.Enum, []any{"device-cannot-play", "server-picture-limit-not-met"}) ||
+		!slices.Equal(action.Enum, []any{"choose-another", "ask-operator"}) {
+		t.Errorf("PlayableHere reason/action = %v/%v, want the two causes and their actions", reason.Enum, action.Enum)
 	}
 	if !strings.Contains(reason.Description, "when playable is false") ||
 		!strings.Contains(action.Description, "when playable is false") {

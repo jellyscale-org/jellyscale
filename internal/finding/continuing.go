@@ -84,7 +84,7 @@ func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, fr
 	if err != nil {
 		return ContinuingPage{}, err
 	}
-	formats, err := pictureFormats(ctx, pool, access, ids)
+	formats, err := pictureFormats(ctx, pool, access, viewer.MaxPicture, ids)
 	if err != nil {
 		return ContinuingPage{}, err
 	}

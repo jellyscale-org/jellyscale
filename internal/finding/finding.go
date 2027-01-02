@@ -15,6 +15,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
+	"jellyscale/internal/spec"
 )
 
 // MaxLimit is the largest page of a list.
@@ -33,6 +34,7 @@ var ErrListChanged = errors.New("the list's order changed")
 type Viewer struct {
 	AccountID, ProfileID, DeviceID string
 	Access                         *people.AccessState
+	MaxPicture                     spec.Box // The server's largest picture, zero for none.
 }
 
 // Kind is what a list holds.
@@ -274,7 +276,7 @@ func List(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, kind Kind, que
 		for _, each := range found[:min(len(found), query.Limit)] {
 			ids = append(ids, each.entry.ID)
 		}
-		if formats, err = pictureFormats(ctx, pool, access, ids); err != nil {
+		if formats, err = pictureFormats(ctx, pool, access, viewer.MaxPicture, ids); err != nil {
 			return Page{}, err
 		}
 		if access.ProfileID != "" {

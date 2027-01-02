@@ -63,6 +63,7 @@ func (deploy *rig) apiReplica(proxy *testenv.DBProxy) string {
 		Pool:         pool,
 		Silence:      playbacks.Silence,
 		AccountLimit: cfg.PlaybackAccountLimit,
+		MaxPicture:   cfg.PlaybackMaxPicture,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playbacks.StoreFailing},
 		JoinWait:     deploy.opts.joinWait,
 		JoinTicks:    deploy.opts.joinTicks,

@@ -208,9 +208,10 @@ func (device Device) reencodeFrameInBoxFor(picture media.Picture, box spec.Box, 
 		if video.MaxWidth > 0 && box.Width > video.MaxWidth || video.MaxHeight > 0 && box.Height > video.MaxHeight {
 			continue
 		}
+		limW, limH := tighter(video.MaxWidth, box.Width), tighter(video.MaxHeight, box.Height)
 		fitWidth, fitHeight := spec.FittedFor(codec, picture.Width, picture.Height, picture.SampleAspectRatio,
-			tighter(video.MaxWidth, box.Width), tighter(video.MaxHeight, box.Height))
-		if fitWidth < 2 || fitHeight < 2 {
+			tighter(limW, device.within.Width), tighter(limH, device.within.Height))
+		if fitWidth < 2 || fitHeight < 2 || !device.holds(fitWidth, fitHeight) {
 			continue
 		}
 		foundLevel, fits := reencodeLevelFor(codec, fitWidth, fitHeight, frameRate)

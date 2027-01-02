@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jellyscale/internal/spec"
 )
 
 // DefaultScanInterval is how often scheduled scans run across the cluster when
@@ -47,6 +49,9 @@ type Config struct {
 	// once, from playback.accountLimit; 0 where not set, and then there is no
 	// account limit.
 	PlaybackAccountLimit int
+	// PlaybackMaxPicture is the largest picture any Play may deliver, from
+	// playback.maxPicture; zero where not set, and then there is no limit.
+	PlaybackMaxPicture spec.Box
 	// PeopleProfileLimit is the most people (profiles) one account may hold, from
 	// people.profileLimit; 0 where not set, and then the people domain's default
 	// applies.
@@ -95,7 +100,7 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey, newAccountsSeeNothingKey, scanIntervalKey, metadataLanguageKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, maxPictureKey, profileLimitKey, newAccountsSeeNothingKey, scanIntervalKey, metadataLanguageKey})
 }
 
 var metadataLanguageKey = key{name: "metadata.language", rule: "an ISO 639-1 language tag such as en-US or pt-BR", valid: validMetadataLanguage}
@@ -166,6 +171,23 @@ var accountLimitKey = key{name: "playback.accountLimit", rule: "a whole number o
 	n, err := strconv.ParseInt(v, 10, 32)
 	return err == nil && n > 0
 }}
+
+// maxPictureKey is playback.maxPicture, the largest picture as WIDTHxHEIGHT.
+var maxPictureKey = key{name: "playback.maxPicture", rule: "a width and a height above 0 as WIDTHxHEIGHT, for example 1920x1080", valid: func(v string) bool {
+	box := boxOf(v)
+	return box.Width > 0 && box.Height > 0
+}}
+
+// boxOf is a WIDTHxHEIGHT value, zero where it is none.
+func boxOf(value string) spec.Box {
+	width, height, _ := strings.Cut(value, "x")
+	w, widthErr := strconv.ParseInt(width, 10, 32)
+	h, heightErr := strconv.ParseInt(height, 10, 32)
+	if widthErr != nil || heightErr != nil {
+		return spec.Box{}
+	}
+	return spec.Box{Width: int(w), Height: int(h)}
+}
 
 // mebibytes is a key set as a whole number of MiB above 0.
 func mebibytes(name string) key {
@@ -337,6 +359,7 @@ func Read(path string) (Config, error) {
 			CAFile: values["database.caFile"],
 		},
 		PlaybackAccountLimit:        int(accountLimit),
+		PlaybackMaxPicture:          boxOf(values[maxPictureKey.name]),
 		PeopleProfileLimit:          int(profileLimit),
 		PeopleNewAccountsSeeNothing: values[newAccountsSeeNothingKey.name] == "true",
 		ScanInterval:                scanInterval,

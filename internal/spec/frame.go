@@ -25,6 +25,12 @@ func BitsPerPixel(codec string) int64 {
 // Box is one of the sizes a re-encode snaps to.
 type Box struct{ Width, Height int }
 
+// Holds says a picture of width×height is inside the box. The zero box is no
+// limit and holds every picture.
+func (box Box) Holds(width, height int) bool {
+	return box == Box{} || width <= box.Width && height <= box.Height
+}
+
 // The sizes an H.264 SDR re-encode picks from. Snapping to them keeps the
 // number of specs, and so of stored copies, small across devices: a phone and
 // a television ask for the same few sizes.

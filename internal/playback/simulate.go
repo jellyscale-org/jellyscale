@@ -21,7 +21,7 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	ctx = explaining(context.WithValue(ctx, dryRunKey{}, true))
-	request = request.limited()
+	request = request.limited(service.MaxPicture)
 	request.dry = true
 	// With no viewer there is no place to resume from.
 	if request.StartMs == nil {

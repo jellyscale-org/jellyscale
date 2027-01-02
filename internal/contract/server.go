@@ -18,6 +18,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
+	"jellyscale/internal/spec"
 	"jellyscale/internal/store"
 )
 
@@ -60,6 +61,9 @@ type Dependencies struct {
 	ChapterLocations []string
 	// SendProgress is how long a send may go without the client taking a byte.
 	SendProgress time.Duration
+	// MaxPicture is the server's largest picture, which identity names; zero
+	// for none.
+	MaxPicture spec.Box
 	// Posters bound the posters stream sends.
 	Posters *PosterLimits
 	// Match reads a title's stored match state, fetches ordered provider
@@ -110,14 +114,19 @@ func New(deps *Dependencies) (*Server, error) {
 			return nil, fmt.Errorf("handler %s has no operation", name)
 		}
 	}
+	served := map[string]any{
+		"version":    version,
+		"operations": joined.operations,
+		"minimums":   map[string]map[string]int64{"startPlayback": {"maxBitrate": playback.MaxBitrateFloor}},
+	}
+	if box := deps.MaxPicture; box != (spec.Box{}) {
+		served["maximums"] = map[string]any{"startPlayback": map[string]any{
+			"maxPicture": map[string]int{"width": box.Width, "height": box.Height}}}
+	}
 	identity, err := json.Marshal(map[string]any{
-		"service": "jellyscale",
-		"release": release,
-		"versions": []map[string]any{{
-			"version":    version,
-			"operations": joined.operations,
-			"minimums":   map[string]map[string]int64{"startPlayback": {"maxBitrate": playback.MaxBitrateFloor}},
-		}},
+		"service":  "jellyscale",
+		"release":  release,
+		"versions": []map[string]any{served},
 	})
 	if err != nil {
 		return nil, err

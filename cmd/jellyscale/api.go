@@ -69,7 +69,7 @@ func runAPI(args []string) {
 	reqCtx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
 
-	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress}
+	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, MaxPicture: cfg.PlaybackMaxPicture}
 	server, err := contract.New(dependencies)
 	if err != nil {
 		fmt.Printf("Not started: %s.\n", err)
@@ -362,7 +362,8 @@ func playService(cfg config.Config, pool *pgxpool.Pool) *playback.Service {
 		})
 	}
 	return &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(), AccountLimit: cfg.PlaybackAccountLimit,
-		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(),
+		MaxPicture: cfg.PlaybackMaxPicture,
+		Prepare:    cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(),
 		SubtitlePrepLocations: prepLocs, MadeBudget: cfg.MadeBudget,
 		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}}
 }

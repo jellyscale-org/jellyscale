@@ -12,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	library "jellyscale/internal/collection"
 	"jellyscale/internal/finding"
 	"jellyscale/internal/media"
 	peoplepkg "jellyscale/internal/people"
+	"jellyscale/internal/spec"
 )
 
 // addPicture gives a title one more read version with the picture.
@@ -52,6 +54,9 @@ func said(formats []finding.PictureFormat) string {
 		if format.WithoutDolbyVision != "" {
 			line += "/" + format.WithoutDolbyVision
 		}
+		if format.OverServerLimit {
+			line += " over"
+		}
 		each = append(each, line)
 	}
 	return strings.Join(each, ", ")
@@ -65,7 +70,9 @@ func TestEveryListNamesThePictureFormatsATitleOffers(t *testing.T) {
 	accountID := env.addAccount("viewer", true, nil)
 	profile := env.addProfile(accountID, "Parent", false)
 	device, _ := env.addDevice(accountID, profile, "android-mobile", false, nil)
-	viewer := finding.Viewer{AccountID: accountID, ProfileID: profile, DeviceID: device}
+	// The server's largest picture marks each pair every version behind it is over.
+	viewer := finding.Viewer{AccountID: accountID, ProfileID: profile, DeviceID: device,
+		MaxPicture: spec.Box{Width: 1920, Height: 1080}}
 
 	// A film's versions, and what a list says of it.
 	films := []struct {
@@ -74,10 +81,12 @@ func TestEveryListNamesThePictureFormatsATitleOffers(t *testing.T) {
 		want     string
 	}{
 		{"Tide Cropped", []media.Picture{sdr(1920, 800)}, "1080p sdr"},
-		{"Tide Wide", []media.Picture{hdr10(3840, 1600)}, "4k hdr10"},
-		{"Tide Mixed", []media.Picture{dolbyVision(1920, 1080, 8, 1), hdr10(3840, 2160)}, "4k hdr10, 1080p dolby-vision/hdr10"},
+		{"Tide Wide", []media.Picture{hdr10(3840, 1600)}, "4k hdr10 over"},
+		{"Tide Mixed", []media.Picture{dolbyVision(1920, 1080, 8, 1), hdr10(3840, 2160)}, "4k hdr10 over, 1080p dolby-vision/hdr10"},
+		{"Tide Scope", []media.Picture{sdr(2048, 858)}, "1080p sdr over"},
+		{"Tide Either", []media.Picture{sdr(2048, 858), sdr(1920, 800)}, "1080p sdr"},
 		{"Tide Both", []media.Picture{dolbyVision(3840, 2160, 5, 0), dolbyVision(3840, 2160, 8, 1), dolbyVision(3840, 2076, 8, 1)},
-			"4k dolby-vision/hdr10, 4k dolby-vision/none"},
+			"4k dolby-vision/hdr10 over, 4k dolby-vision/none over"},
 		{"Tide Unread", nil, ""},
 	}
 	want := map[string]string{}
@@ -96,7 +105,7 @@ func TestEveryListNamesThePictureFormatsATitleOffers(t *testing.T) {
 	third := env.addEpisode(season, 3, "Third")
 	env.addPicture(first, dolbyVision(3840, 2160, 5, 0))
 	env.addPicture(second, sdr(1920, 1080))
-	want[first], want[second], want[third], want[show] = "4k dolby-vision/none", "1080p sdr", "", ""
+	want[first], want[second], want[third], want[show] = "4k dolby-vision/none over", "1080p sdr", "", ""
 
 	check := func(list, titleID string, got []finding.PictureFormat) {
 		t.Helper()
@@ -200,6 +209,32 @@ func TestEveryListNamesThePictureFormatsATitleOffers(t *testing.T) {
 		t.Fatal("the show has no continue episode")
 	}
 	check("the continue episode", ofShow.Show.ContinueEpisode.Episode.ID, ofShow.Show.ContinueEpisode.Episode.PictureFormats)
+
+	// A title's own versions say which of them are over it.
+	for id, want := range map[string]int{ids["Tide Mixed"]: 1, ids["Tide Either"]: 1, first: 1, second: 0} {
+		details, err := finding.Title(ctx, env.pool, viewer, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var versions []library.Version
+		if details.Film != nil {
+			versions = details.Film.Versions
+		} else {
+			versions = details.Episode.Versions
+		}
+		over := 0
+		for _, version := range versions {
+			if version.OverServerLimit != (version.Picture.Width > 1920 || version.Picture.Height > 1080) {
+				t.Errorf("%s: a version of %dx%d says overServerLimit %v", id, version.Picture.Width, version.Picture.Height, version.OverServerLimit)
+			}
+			if version.OverServerLimit {
+				over++
+			}
+		}
+		if over != want {
+			t.Errorf("%s has %d versions over the limit, want %d", id, over, want)
+		}
+	}
 }
 
 // Only a version the server has read and still has a file of adds a format.

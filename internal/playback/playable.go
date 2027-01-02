@@ -6,6 +6,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
 )
 
 // Playable is one version's answer before Play: whether it can play, and the
@@ -13,6 +14,10 @@ import (
 type Playable struct {
 	Playable   bool
 	Renditions []Rendition
+	// Refusal and Action say why it can't play where the server's limit is why,
+	// else they are empty.
+	Refusal Refusal
+	Action  string
 }
 
 // reencodeLengthKnown mirrors collection.PictureLength: a measured picture end
@@ -38,6 +43,8 @@ func (service *Service) PlayableHere(ctx context.Context, deviceID, titleID stri
 	if !slices.ContainsFunc(versions, func(version collection.Version) bool { return version.State == "read" }) {
 		return answers, nil
 	}
+	// The server's limit alone: an app's own is sent with its Play only.
+	device.within = service.MaxPicture
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	copies, err := collection.PresentCopies(ctx, service.Pool, titleID)
@@ -57,7 +64,22 @@ func (service *Service) PlayableHere(ctx context.Context, deviceID, titleID stri
 			return nil, err
 		}
 		renditions := renditionsForWithFailures(device, version, copies[at], failures)
-		answers[version.ID] = Playable{Playable: len(renditions) > 0, Renditions: renditions}
+		here := Playable{Playable: len(renditions) > 0, Renditions: renditions}
+		if !here.Playable && device.bounded() {
+			unbounded := device
+			unbounded.within = spec.Box{}
+			if len(renditionsForWithFailures(unbounded, version, copies[at], failures)) > 0 {
+				here.Refusal = ServerPictureLimitNotMet
+			}
+		}
+		answers[version.ID] = here
+	}
+	action := actionWithin(versions, answers)
+	for id, here := range answers {
+		if here.Refusal != "" {
+			here.Action = action
+			answers[id] = here
+		}
 	}
 	return answers, nil
 }

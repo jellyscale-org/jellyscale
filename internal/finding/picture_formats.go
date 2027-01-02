@@ -11,6 +11,7 @@ import (
 
 	"jellyscale/internal/media"
 	"jellyscale/internal/people"
+	"jellyscale/internal/spec"
 )
 
 // PictureFormat is one size and range that a title's versions offer.
@@ -18,6 +19,9 @@ type PictureFormat struct {
 	Size               string // 4k, 1080p, 720p or sd.
 	HDR                string // As a version's picture names it.
 	WithoutDolbyVision string // Set for Dolby Vision alone.
+	// OverServerLimit says every version behind the pair is larger than the
+	// server's largest picture.
+	OverServerLimit bool
 }
 
 var (
@@ -41,7 +45,7 @@ func (f PictureFormat) Compare(other PictureFormat) int {
 // A read version whose picture is not known (no size, no picture, stored facts
 // that do not decode) adds no pair and may be of any range. So where every other
 // pair is sdr the title says nothing, rather than read as standard range.
-func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessState, ids []string) (map[string][]PictureFormat, error) {
+func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessState, largest spec.Box, ids []string) (map[string][]PictureFormat, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -75,7 +79,8 @@ func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessStat
 			return nil
 		}
 		formats[id] = append(formats[id], PictureFormat{Size: reading.Picture.SizeClass(),
-			HDR: reading.Picture.HDR(), WithoutDolbyVision: reading.Picture.WithoutDolbyVision()})
+			HDR: reading.Picture.HDR(), WithoutDolbyVision: reading.Picture.WithoutDolbyVision(),
+			OverServerLimit: !largest.Holds(reading.Picture.Width, reading.Picture.Height)})
 		return nil
 	})
 	if err != nil {
@@ -89,6 +94,12 @@ func pictureFormats(ctx context.Context, db rowQuerier, access people.AccessStat
 	// Largest and richest first, each pair once however many files offer it.
 	for id, each := range formats {
 		slices.SortFunc(each, PictureFormat.Compare)
+		// One version that fits is enough for its pair.
+		for at := range each {
+			each[at].OverServerLimit = !slices.ContainsFunc(each, func(other PictureFormat) bool {
+				return !other.OverServerLimit && other.Compare(each[at]) == 0
+			})
+		}
 		formats[id] = slices.Compact(each)
 	}
 	return formats, nil

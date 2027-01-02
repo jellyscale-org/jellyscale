@@ -67,6 +67,7 @@ func (service *Service) unconverted(ctx context.Context, who Who, request Reques
 	defer cancel()
 	ctx = context.WithValue(ctx, dryRunKey{}, true)
 	request.dry, request.StartMs = true, new(int64)
+	request = request.limited(service.MaxPicture)
 	copies, checking := title.Copies, title.Checking
 	if limited {
 		// A copy still being checked is in no approval's reach, so this

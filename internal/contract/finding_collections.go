@@ -75,7 +75,7 @@ func (server *Server) declaredCollectionName(writer http.ResponseWriter, request
 }
 
 func (server *Server) listCollections(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-	collections, err := finding.ListCollections(request.Context(), server.deps.DB, findingViewer(request))
+	collections, err := finding.ListCollections(request.Context(), server.deps.DB, server.findingViewer(request))
 	if err != nil {
 		server.refuseFinding(writer, "listCollections", err)
 		return
@@ -92,7 +92,7 @@ func (server *Server) createCollection(writer http.ResponseWriter, request *http
 	if !ok {
 		return
 	}
-	created, err := finding.CreateCollection(request.Context(), server.deps.DB, findingViewer(request), name)
+	created, err := finding.CreateCollection(request.Context(), server.deps.DB, server.findingViewer(request), name)
 	if err != nil {
 		server.refuseFinding(writer, "createCollection", err)
 		return
@@ -101,7 +101,7 @@ func (server *Server) createCollection(writer http.ResponseWriter, request *http
 }
 
 func (server *Server) getCollection(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	col, err := finding.GetCollection(request.Context(), server.deps.DB, findingViewer(request), params["collectionId"])
+	col, err := finding.GetCollection(request.Context(), server.deps.DB, server.findingViewer(request), params["collectionId"])
 	if err != nil {
 		server.refuseFinding(writer, "getCollection", err)
 		return
@@ -114,7 +114,7 @@ func (server *Server) renameCollection(writer http.ResponseWriter, request *http
 	if !ok {
 		return
 	}
-	updated, err := finding.RenameCollection(request.Context(), server.deps.DB, findingViewer(request), params["collectionId"], name)
+	updated, err := finding.RenameCollection(request.Context(), server.deps.DB, server.findingViewer(request), params["collectionId"], name)
 	if err != nil {
 		server.refuseFinding(writer, "renameCollection", err)
 		return
@@ -123,7 +123,7 @@ func (server *Server) renameCollection(writer http.ResponseWriter, request *http
 }
 
 func (server *Server) deleteCollection(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	if err := finding.DeleteCollection(request.Context(), server.deps.DB, findingViewer(request), params["collectionId"]); err != nil {
+	if err := finding.DeleteCollection(request.Context(), server.deps.DB, server.findingViewer(request), params["collectionId"]); err != nil {
 		server.refuseFinding(writer, "deleteCollection", err)
 		return
 	}
@@ -141,7 +141,7 @@ func (server *Server) addCollectionItem(writer http.ResponseWriter, request *htt
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	col, err := finding.AddCollectionItem(request.Context(), server.deps.DB, findingViewer(request), params["collectionId"], *body.TitleID)
+	col, err := finding.AddCollectionItem(request.Context(), server.deps.DB, server.findingViewer(request), params["collectionId"], *body.TitleID)
 	if err != nil {
 		server.refuseFinding(writer, "addCollectionItem", err)
 		return
@@ -154,7 +154,7 @@ func (server *Server) removeCollectionItem(writer http.ResponseWriter, request *
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	if err := finding.RemoveCollectionItem(request.Context(), server.deps.DB, findingViewer(request), params["collectionId"], params["titleId"]); err != nil {
+	if err := finding.RemoveCollectionItem(request.Context(), server.deps.DB, server.findingViewer(request), params["collectionId"], params["titleId"]); err != nil {
 		server.refuseFinding(writer, "removeCollectionItem", err)
 		return
 	}
@@ -172,7 +172,7 @@ func (server *Server) reorderCollectionItems(writer http.ResponseWriter, request
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	col, err := finding.ReorderCollectionItems(request.Context(), server.deps.DB, findingViewer(request), params["collectionId"], body.TitleIDs)
+	col, err := finding.ReorderCollectionItems(request.Context(), server.deps.DB, server.findingViewer(request), params["collectionId"], body.TitleIDs)
 	if err != nil {
 		server.refuseFinding(writer, "reorderCollectionItems", err)
 		return

@@ -13,6 +13,7 @@ import (
 	"jellyscale/internal/collection"
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
+	"jellyscale/internal/spec"
 )
 
 // ErrNotFound is an id that names no listed title.
@@ -169,13 +170,13 @@ func Title(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, id string) (D
 	}
 	switch found.kind {
 	case "show":
-		return showDetails(ctx, pool, access, found)
+		return showDetails(ctx, pool, access, viewer.MaxPicture, found)
 	case "season":
-		return seasonDetails(ctx, pool, access, found)
+		return seasonDetails(ctx, pool, access, viewer.MaxPicture, found)
 	case "episode":
-		return episodeDetails(ctx, pool, access, found)
+		return episodeDetails(ctx, pool, access, viewer.MaxPicture, found)
 	}
-	return filmDetails(ctx, pool, access, found)
+	return filmDetails(ctx, pool, access, viewer.MaxPicture, found)
 }
 
 func (found title) entry() Entry {
@@ -210,7 +211,7 @@ func clampedPosition(ctx context.Context, pool *pgxpool.Pool, access people.Acce
 	return pos, nil, nil
 }
 
-func filmDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, found title) (Details, error) {
+func filmDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, largest spec.Box, found title) (Details, error) {
 	versions, err := collection.Versions(ctx, pool, found.id)
 	if err != nil {
 		return Details{}, err
@@ -219,6 +220,7 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 	if err != nil {
 		return Details{}, err
 	}
+	markOverServerLimit(versions, largest)
 	if err := addChapterPictures(ctx, pool, found.id, versions); err != nil {
 		return Details{}, err
 	}
@@ -245,11 +247,17 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 		Enrichment: enrichment}}, nil
 }
 
+func markOverServerLimit(versions []collection.Version, largest spec.Box) {
+	for at, version := range versions {
+		versions[at].OverServerLimit = !largest.Holds(version.Picture.Width, version.Picture.Height)
+	}
+}
+
 func anyRead(versions []collection.Version) bool {
 	return slices.ContainsFunc(versions, func(version collection.Version) bool { return version.State == "read" })
 }
 
-func showDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, found title) (Details, error) {
+func showDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, largest spec.Box, found title) (Details, error) {
 	seasonQuery := `SELECT id::text, season, NULLIF(name, '') FROM items
 		WHERE parent_id = $1::uuid AND kind = 'season' AND hidden_since IS NULL AND merged_into IS NULL`
 	args := []any{found.id}
@@ -270,7 +278,7 @@ func showDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 	if err != nil {
 		return Details{}, err
 	}
-	if err := addEpisodes(ctx, pool, access, found.id, found.name, seasons); err != nil {
+	if err := addEpisodes(ctx, pool, access, largest, found.id, found.name, seasons); err != nil {
 		return Details{}, err
 	}
 	var continueEpisode *ShowContinueEpisode
@@ -309,7 +317,7 @@ func findEpisode(seasons []Season, id string) (Episode, bool) {
 
 // addEpisodes gives each season its listed episodes. All seasons are read at
 // once, and then what is known of their episodes.
-func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, showID, showName string, seasons []Season) error {
+func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, largest spec.Box, showID, showName string, seasons []Season) error {
 	if len(seasons) == 0 {
 		return nil
 	}
@@ -371,7 +379,7 @@ func addEpisodes(ctx context.Context, pool *pgxpool.Pool, access people.AccessSt
 			return err
 		}
 	}
-	formats, err := pictureFormats(ctx, pool, access, episodeIDs)
+	formats, err := pictureFormats(ctx, pool, access, largest, episodeIDs)
 	if err != nil {
 		return err
 	}
@@ -408,15 +416,15 @@ func nameOf(name string) *string {
 	return &name
 }
 
-func seasonDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, found title) (Details, error) {
+func seasonDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, largest spec.Box, found title) (Details, error) {
 	seasons := []Season{{ID: found.id, Number: found.season, Name: nameOf(found.name)}}
-	if err := addEpisodes(ctx, pool, access, found.parentID, found.parentName, seasons); err != nil {
+	if err := addEpisodes(ctx, pool, access, largest, found.parentID, found.parentName, seasons); err != nil {
 		return Details{}, err
 	}
 	return Details{Season: &SeasonDetails{Season: seasons[0], ShowID: found.parentID, ShowName: found.parentName}}, nil
 }
 
-func episodeDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, found title) (Details, error) {
+func episodeDetails(ctx context.Context, pool *pgxpool.Pool, access people.AccessState, largest spec.Box, found title) (Details, error) {
 	versions, err := collection.Versions(ctx, pool, found.id)
 	if err != nil {
 		return Details{}, err
@@ -425,6 +433,7 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, access people.Acces
 	if err != nil {
 		return Details{}, err
 	}
+	markOverServerLimit(versions, largest)
 	if err := addChapterPictures(ctx, pool, found.id, versions); err != nil {
 		return Details{}, err
 	}

@@ -208,7 +208,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		}
 		maxPicture = spec.Box{Width: size.Width, Height: size.Height}
 	}
-	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), body.TitleID)
+	details, err := finding.Title(request.Context(), server.deps.DB, server.findingViewer(request), body.TitleID)
 	if err != nil {
 		server.refuseFinding(writer, "startPlayback", err)
 		return
@@ -388,7 +388,7 @@ func (server *Server) refusePlayback(writer http.ResponseWriter, operation strin
 		}
 		var limits playback.LimitRefusal
 		errors.As(err, &limits)
-		server.writeReason(writer, string(refused), "", true, limits.PlaysWithout...)
+		server.writeReason(writer, string(refused), limits.Action, true, limits.PlaysWithout...)
 		return
 	}
 	server.refuseError(writer, operation, err)

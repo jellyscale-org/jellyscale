@@ -33,10 +33,12 @@ type Version struct {
 	State string // waiting, read, failed or unsupported.
 	// Reason is why a failed one could not be read. What follows is set for a
 	// version that was read.
-	Reason   string
-	LengthMs *int64
-	Picture  Picture
-	Tracks   []Track
+	Reason string
+	// ReadAgain says a failed one is read again without its file changing.
+	ReadAgain bool
+	LengthMs  *int64
+	Picture   Picture
+	Tracks    []Track
 	// Chapters are nil for a version not read, and empty for one without any.
 	Chapters []Chapter
 	// ChapterPictures are the pictures made of Chapters, in the same order: one
@@ -45,6 +47,8 @@ type Version struct {
 	// ChapterPicturesToCome says which copies may still make pictures: by films
 	// location, the first of Chapters that a copy there has not handled.
 	ChapterPicturesToCome map[string]int
+	// OverServerLimit says the picture is larger than the server's largest.
+	OverServerLimit bool
 }
 
 // Picture is a version's picture.
@@ -107,7 +111,8 @@ func VersionsOf(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (map
 		return nil, err
 	}
 	rows, err := pool.Query(ctx, `SELECT item_id::text, reading_id::text, reading_state, COALESCE(reading_reason, ''),
-			COALESCE(track_list_id::text, ''), length_ms, tracks, chapters
+			COALESCE(track_list_id::text, ''), length_ms, tracks, chapters,
+			reading_state = 'failed' AND EXISTS (SELECT 1 FROM readings WHERE id = versions.reading_id AND retry_at IS NOT NULL)
 		FROM (SELECT DISTINCT ON (item_id, reading_id) * FROM checked_sources WHERE `+listedInSQL+`
 			ORDER BY item_id, reading_id, added_at, id) AS versions
 		ORDER BY added_at, id`, titleIDs)
@@ -120,8 +125,8 @@ func VersionsOf(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (map
 	var trackList string
 	var length *int64
 	var tracks, chapters []byte
-	_, err = pgx.ForEachRow(rows, []any{&titleID, &found.ID, &found.State, &found.Reason, &trackList, &length, &tracks, &chapters}, func() error {
-		version := Version{ID: found.ID, State: found.State, Reason: found.Reason}
+	_, err = pgx.ForEachRow(rows, []any{&titleID, &found.ID, &found.State, &found.Reason, &trackList, &length, &tracks, &chapters, &found.ReadAgain}, func() error {
+		version := Version{ID: found.ID, State: found.State, Reason: found.Reason, ReadAgain: found.ReadAgain}
 		if version.State == "read" {
 			providerLanguage := media.Val(enrichments[titleID].Facts.OriginalLanguage)
 			version = readVersionWithOriginal(found.ID, trackList, length, tracks, chapters, providerLanguage)
