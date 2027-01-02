@@ -112,7 +112,7 @@ func TestPreparedCopiesOutliveAnEngineUpdate(t *testing.T) {
 			deploy.waitForPrepared(2)
 			finished := deploy.texts(`SELECT spec_hash FROM prepared_renditions`)
 			picture := deploy.texts(pictureCopies)[0]
-			earlier := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Far Meadow"), "device": separate(mp4Browser())})
+			earlier := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Far Meadow"), "device": mp4Browser()})
 			if deploy.playedHash(earlier.ID) != picture {
 				t.Fatal("the Play before the release did not select the prepared copy")
 			}
@@ -188,10 +188,10 @@ func TestARaisedCopiesNumberRemakesThePreparedCopies(t *testing.T) {
 	deploy.waitForPrepared(2)
 	// With no keyframes the file's own HEVC picture can't be copied, so a Play at 4K re-encodes it.
 	deploy.sql("UPDATE readings SET keyframes = NULL")
+	// This player takes no H.264, or the finished 1080p copy would do and no 4K HDR one would be asked for.
 	at4K := map[string]any{"titleId": deploy.filmID("Far Meadow"), "device": hlsHDRDevice(
-		capVideo("hevc", []string{"main-10"}, 156, 3840, 2160, "hdr10", "hlg"),
-		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))}
-	at1080p := map[string]any{"titleId": at4K["titleId"], "device": separate(cappedAt(1920, 1080, 40))}
+		capVideo("hevc", []string{"main-10"}, 156, 3840, 2160, "hdr10", "hlg"))}
+	at1080p := map[string]any{"titleId": at4K["titleId"], "device": cappedAt(1920, 1080, 40)}
 	first := deploy.playedConverted(at4K)
 	deploy.whole(first)
 	deploy.end(deploy.credential, first.ID)
