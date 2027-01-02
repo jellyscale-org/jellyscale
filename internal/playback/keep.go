@@ -150,7 +150,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	peak := each.copy.Peak
 	if !peak.Measured() {
 		each.capReason = capUnmeasured
-		notSent(request, each)
+		notSent(ctx, request, each)
 		return false, nil
 	}
 	// A file sends every track as it is, so its whole peak is what holds the cap.
@@ -253,7 +253,7 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 			slog.Warn("a film's packets were not queued to be counted for its peak", "version", each.version.ID, "error", err)
 		}
 	}
-	notSent(request, each)
+	notSent(ctx, request, each)
 	return false, nil
 }
 
@@ -274,9 +274,9 @@ func (each *candidate) copyCarries(device Device, copied *conversion) bool {
 
 // notSent tells the operator why a capped film's own picture was not sent, which
 // the viewer sees only as a re-encode or a refusal.
-func notSent(request Request, each *candidate) {
+func notSent(ctx context.Context, request Request, each *candidate) {
 	peak := each.copy.Peak
-	slog.Info("a capped film's own picture is not sent", "version", each.version.ID, "why", each.capReason,
+	operatorLog(ctx).Info("a capped film's own picture is not sent", "version", each.version.ID, "why", each.capReason,
 		"peak_bps", peak.Bps, "exact", peak.Exact, "init_bytes", peak.InitBytes, "max_bitrate", request.MaxBitrate)
 }
 

@@ -74,7 +74,7 @@ type Request struct {
 	kept    *keptChoice
 	readAs  string
 	applied keptPick
-	// dry weighs the Play and writes nothing (Simulate).
+	// dry weighs the Play and writes nothing (Simulate, Preview).
 	dry bool
 	// looks are this Play's looks at its files; nil looks at nothing.
 	looks *playLooks
@@ -461,9 +461,17 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	request = request.limited(service.MaxPicture)
 	request.deviceID = who.DeviceID
 	var all []candidate
-	defer func() { service.logRefused(ctx, request, all, err) }()
+	defer func() {
+		if !request.dry {
+			service.logRefused(ctx, request, all, err)
+		}
+	}()
 	request.looks = service.newLooks()
-	join := service.newJoinBudget()
+	// A spent budget: a dry run looks at capacity once and never waits.
+	join := &joinBudget{}
+	if !request.dry {
+		join = service.newJoinBudget()
+	}
 	defer join.stop()
 	var copies []collection.Copy
 	var checking []string
@@ -506,11 +514,14 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 		return Started{}, service.restated(ctx, who, request, copies, checking, err)
 	}
 	started.KeptChoice = asking.report(chosen)
-	countCappedPlay(request, chosen)
-	if !request.dry {
-		service.logStart(ctx, who, request.App, started.ID, request.TitleID, chosen, started.StartMs, delivery)
-		service.enqueueNextEpisode(nextEpisodeRequestOf(who, asking.with(chosen.picked), chosen))
+	if request.dry {
+		// A preview names the file's default too, which Play's answer leaves unsaid.
+		started.SelectedAudioTrackID = plannedSound(chosen, started)
+		return started, nil
 	}
+	countCappedPlay(request, chosen)
+	service.logStart(ctx, who, request.App, started.ID, request.TitleID, chosen, started.StartMs, delivery)
+	service.enqueueNextEpisode(nextEpisodeRequestOf(who, asking.with(chosen.picked), chosen))
 	return started, nil
 }
 
@@ -1684,8 +1695,8 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		return Started{}, "", false, err
 	}
 	// A wish may yet call for WebVTT once the sound is settled, so it asks for a
-	// worker too.
-	if each.webVTT != nil || request.SubtitleTrackID == nil && request.wishesSubtitles() && each.drawsWebVTT {
+	// worker too. A preview takes one to be there.
+	if !isPreview(ctx) && (each.webVTT != nil || request.SubtitleTrackID == nil && request.wishesSubtitles() && each.drawsWebVTT) {
 		alive, err := service.workerAlive(ctx)
 		noDelivery := !alive || err != nil
 		each.noWebVTT = noDelivery
@@ -1857,6 +1868,14 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
+	if isPreview(ctx) {
+		final, err := service.idleChoice(ctx, each.conversion)
+		if err != nil {
+			return Started{}, "", false, err
+		}
+		err = insertPlayback(nil, final) // dry: answers and writes nothing
+		return started, "", err == nil, err
+	}
 	delivery, refusal, why, inputs, joining, err := service.reserve(ctx, who, request.TitleID, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join, request.dry)
 	if err != nil {
 		return Started{}, "", false, err
@@ -1894,12 +1913,13 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 			selectedAudioID = played.ID
 		}
 	}
-	if selectedAudioID == "" && !chosen.picks.skipOriginal && chosen.conversion != nil && chosen.conversion.soundID != "" {
-		if orig, ok := originalAudio(chosen.version); ok {
-			played, _ := defaultAudio(chosen.version)
-			if orig.ID != played.ID {
-				selectedAudioID = chosen.conversion.soundID
-			}
+	// Unasked, a conversion's sound is named unless the app would assume it: the
+	// file's default, where the file marks no other track as original.
+	if selectedAudioID == "" && chosen.conversion != nil && chosen.conversion.soundID != "" {
+		def, _ := defaultAudio(chosen.version)
+		orig, marked := originalAudio(chosen.version)
+		if chosen.conversion.soundID != def.ID || !chosen.picks.skipOriginal && marked && orig.ID != def.ID {
+			selectedAudioID = chosen.conversion.soundID
 		}
 	}
 	started := Started{
@@ -2070,21 +2090,25 @@ type recordedPlan struct {
 	Explain Explanation `json:"explain"`
 }
 
+// plannedSound is the sound the playback's link sends: the one the answer
+// names, else the one the conversion takes, else the version's default.
+func plannedSound(chosen candidate, started Started) string {
+	switch {
+	case started.SelectedAudioTrackID != "":
+		return started.SelectedAudioTrackID
+	case chosen.conversion != nil && chosen.conversion.soundID != "":
+		return chosen.conversion.soundID
+	}
+	def, _ := defaultAudio(chosen.version)
+	return def.ID
+}
+
 // planOf is what the playback's link may send.
 func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType,
 		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID, SubtitleWishes: started.SubtitleWishes}
-	switch {
-	case started.SelectedAudioTrackID != "":
-		plan.SelectedAudioTrackID = started.SelectedAudioTrackID
-	case chosen.conversion != nil && chosen.conversion.soundID != "":
-		plan.SelectedAudioTrackID = chosen.conversion.soundID
-	default:
-		if def, ok := defaultAudio(chosen.version); ok {
-			plan.SelectedAudioTrackID = def.ID
-		}
-	}
+	plan.SelectedAudioTrackID = plannedSound(chosen, started)
 	if chosen.webVTT != nil {
 		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
 		switch {

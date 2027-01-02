@@ -165,45 +165,62 @@ func isJSONBool(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &b) == nil && b != nil
 }
 
+// playWishes are what a Play asks for that a preview of it takes too, meaning
+// the same in both.
+type playWishes struct {
+	VersionID                 string  `json:"versionId"`
+	AudioTrackID              *string `json:"audioTrackId"`
+	SubtitleTrackID           *string `json:"subtitleTrackId"`
+	SubtitlesOff              bool    `json:"subtitlesOff"`
+	PreferredAudioLanguage    *string `json:"preferredAudioLanguage"`
+	PreferredSubtitleLanguage *string `json:"preferredSubtitleLanguage"`
+	SubtitleMode              string  `json:"subtitleMode"`
+	ShowSigns                 bool    `json:"showSigns"`
+	MaxBitrate                *int64  `json:"maxBitrate"`
+	MaxPicture                *struct {
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	} `json:"maxPicture"`
+}
+
+// asked is the request the wishes make, false where they contradict themselves
+// or name a limit of nothing.
+func (wishes playWishes) asked() (playback.Request, bool) {
+	if (wishes.MaxBitrate != nil && *wishes.MaxBitrate <= 0) || (wishes.SubtitlesOff && wishes.SubtitleTrackID != nil) {
+		return playback.Request{}, false
+	}
+	asked := playback.Request{VersionID: wishes.VersionID,
+		AudioTrackID: wishes.AudioTrackID, SubtitleTrackID: wishes.SubtitleTrackID, SubtitlesOff: wishes.SubtitlesOff,
+		PreferredAudioLanguage: softHint(wishes.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(wishes.PreferredSubtitleLanguage),
+		SubtitleMode: wishes.SubtitleMode, ShowSigns: wishes.ShowSigns}
+	if wishes.MaxBitrate != nil {
+		asked.MaxBitrate = *wishes.MaxBitrate
+	}
+	if size := wishes.MaxPicture; size != nil {
+		if size.Width < 1 || size.Height < 1 {
+			return playback.Request{}, false
+		}
+		asked.MaxPicture = spec.Box{Width: size.Width, Height: size.Height}
+	}
+	return asked, true
+}
+
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		TitleID                   string  `json:"titleId"`
-		VersionID                 string  `json:"versionId"`
-		AudioTrackID              *string `json:"audioTrackId"`
-		SubtitleTrackID           *string `json:"subtitleTrackId"`
-		SubtitlesOff              bool    `json:"subtitlesOff"`
-		RenditionID               *string `json:"renditionId"`
-		PreferredAudioLanguage    *string `json:"preferredAudioLanguage"`
-		PreferredSubtitleLanguage *string `json:"preferredSubtitleLanguage"`
-		SubtitleMode              string  `json:"subtitleMode"`
-		ShowSigns                 bool    `json:"showSigns"`
-		StartMs                   *int64  `json:"startMs"`
-		MaxBitrate                *int64  `json:"maxBitrate"`
-		MaxPicture                *struct {
-			Width  int `json:"width"`
-			Height int `json:"height"`
-		} `json:"maxPicture"`
-		Device json.RawMessage `json:"device"`
+		playWishes
+		TitleID     string          `json:"titleId"`
+		RenditionID *string         `json:"renditionId"`
+		StartMs     *int64          `json:"startMs"`
+		Device      json.RawMessage `json:"device"`
 	}
 	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
 		return
 	}
 	device, ok := parseDeviceStatement(body.Device)
-	if !ok || (body.MaxBitrate != nil && *body.MaxBitrate <= 0) || (body.SubtitlesOff && body.SubtitleTrackID != nil) {
+	asked, sound := body.asked()
+	if !ok || !sound {
 		server.refuse(writer, "invalid-request", "")
 		return
-	}
-	var maxBitrate int64
-	if body.MaxBitrate != nil {
-		maxBitrate = *body.MaxBitrate
-	}
-	var maxPicture spec.Box
-	if size := body.MaxPicture; size != nil {
-		if size.Width < 1 || size.Height < 1 {
-			server.refuse(writer, "invalid-request", "")
-			return
-		}
-		maxPicture = spec.Box{Width: size.Width, Height: size.Height}
 	}
 	details, err := finding.Title(request.Context(), server.deps.DB, server.findingViewer(request), body.TitleID)
 	if err != nil {
@@ -216,20 +233,19 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	device.LearnFromUserAgent(request.UserAgent())
-	viewer := viewerOf(request)
-	started, err := server.deps.Playback.Start(request.Context(),
-		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
-		playback.Request{App: viewer.App, TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
-			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
-			SubtitlesOff:           body.SubtitlesOff,
-			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
-			SubtitleMode: body.SubtitleMode, ShowSigns: body.ShowSigns,
-			Device: *device, MaxBitrate: maxBitrate, MaxPicture: maxPicture})
+	asked.TitleID, asked.Versions, asked.Device = titleID, versions, *device
+	asked.StartMs, asked.RenditionID, asked.App = body.StartMs, body.RenditionID, viewerOf(request).App
+	started, err := server.deps.Playback.Start(request.Context(), whoIs(request), asked)
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
 		return
 	}
 	writeJSON(writer, http.StatusCreated, playAnswerOf(started, strings.ToLower(params["version"]), server.deps.Playback))
+}
+
+func whoIs(request *http.Request) playback.Who {
+	viewer := viewerOf(request)
+	return playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID}
 }
 
 // playableTitle is a film's or an episode's id and versions. A show or a season

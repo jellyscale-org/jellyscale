@@ -3,7 +3,6 @@ package playback
 import (
 	"cmp"
 	"context"
-	"log/slog"
 	"slices"
 
 	"jellyscale/internal/collection"
@@ -363,7 +362,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	}
 	if why, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token); err != nil || why != "" {
 		if why != "" {
-			slog.Warn("a film is not re-encoded: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
+			operatorLog(ctx).Warn("a film is not re-encoded: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
 				"version", version.ID, "why", why)
 			passedOver(ctx, version.ID, "live", "failed-before")
 		}
@@ -371,7 +370,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	}
 	if why, err := transcode.ConversionFailed(ctx, service.Pool, found.ID, found.Token); err != nil || why != "" {
 		if why != "" {
-			slog.Warn("a film is not re-encoded: it kept stalling at one place; it is tried again when its file changes",
+			operatorLog(ctx).Warn("a film is not re-encoded: it kept stalling at one place; it is tried again when its file changes",
 				"version", version.ID, "why", why)
 			passedOver(ctx, version.ID, "live", "stalled-before")
 		}
@@ -463,6 +462,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 			SourceCodec: made.SourceCodec,
 			Height:      max(made.SourceHeight, made.Height),
 			FrameRate:   spec.FrameRateOf(picture.Stream()),
+			Idle:        isPreview(ctx),
 		})
 		if err != nil {
 			return nil, err
@@ -536,7 +536,7 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 	if capped {
 		capBoxHeight = boxHeight
 	}
-	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
+	operatorLog(ctx).Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
 		"level", level, "box_height", boxHeight, "cap_box_height", capBoxHeight,
 		"estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
 		"prepared", prepared, "on_demand", onDemand)

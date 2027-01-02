@@ -16,8 +16,9 @@ import (
 
 // titledTracks is a 4 s H.264 film with an AAC sound for each of sounds and, beside
 // them inside, a text subtitle for each of lines. Each is "language" or
-// "language title"; the first sound is the default.
-func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte {
+// "language title"; the first sound is the default, and a subtitle titled Forced
+// is marked forced.
+func titledTracks(t *testing.T, ext, size string, sounds, lines []string, encoding ...string) []byte {
 	t.Helper()
 	srt := filepath.Join(t.TempDir(), "lines.srt")
 	writeText(t, srt, "1\n00:00:00,100 --> 00:00:01,500\nwords\n")
@@ -35,8 +36,15 @@ func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte
 		for index, each := range described {
 			stream := kind + ":" + strconv.Itoa(index)
 			language, title, _ := strings.Cut(each, " ")
+			disposition := "0"
+			switch {
+			case kind == "a" && index == 0:
+				disposition = "default"
+			case kind == "s" && title == "Forced":
+				disposition = "forced"
+			}
 			args = append(args, "-metadata:s:"+stream, "language="+language, "-metadata:s:"+stream, "title="+title,
-				"-metadata:s:"+stream, "handler_name="+title, "-disposition:"+stream, map[bool]string{true: "default", false: "0"}[kind == "a" && index == 0])
+				"-metadata:s:"+stream, "handler_name="+title, "-disposition:"+stream, disposition)
 		}
 	}
 	tagged("a", sounds)
@@ -45,8 +53,9 @@ func titledTracks(t *testing.T, ext, size string, sounds, lines []string) []byte
 	if ext == ".mp4" {
 		text = "mov_text"
 	}
-	return made(t, ext, append(args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
-		"-sc_threshold", "0", "-c:a", "aac", "-c:s", text)...)
+	args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+		"-sc_threshold", "0", "-c:a", "aac", "-c:s", text)
+	return made(t, ext, append(args, encoding...)...) // A later option wins.
 }
 
 type keptPlay struct {

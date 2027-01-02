@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"jellyscale/internal/collection"
 )
@@ -49,4 +50,29 @@ func (service *Service) Simulate(ctx context.Context, request Request) (Explanat
 		return Explanation{}, err
 	}
 	return explanationOf(ctx, request, all, &sent, started, ""), nil
+}
+
+type previewKey struct{}
+
+func isPreview(ctx context.Context) bool {
+	preview, _ := ctx.Value(previewKey{}).(bool)
+	return preview
+}
+
+// Preview is the choice Start would make for the same request on an idle server:
+// nothing is recorded, reserved or made, and no load is looked at, neither what
+// the workers run nor the account's running playbacks.
+func (service *Service) Preview(ctx context.Context, who Who, request Request) (Started, error) {
+	request.dry = true
+	ctx = context.WithValue(context.WithValue(ctx, dryRunKey{}, true), previewKey{}, true)
+	return service.Start(ctx, who, request)
+}
+
+// operatorLog is where a choice tells the operator of a play: a preview is none,
+// so it tells nowhere.
+func operatorLog(ctx context.Context) *slog.Logger {
+	if isPreview(ctx) {
+		return slog.New(slog.DiscardHandler)
+	}
+	return slog.Default()
 }

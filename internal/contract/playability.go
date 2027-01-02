@@ -3,6 +3,7 @@ package contract
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"jellyscale/internal/collection"
@@ -30,29 +31,47 @@ type playableVersionAnswer struct {
 }
 
 // playabilityAnswer is the playability operation's answer: only versions with
-// a known answer, in getTitle's version order.
+// a known answer, in getTitle's version order, and what Play would use where
+// that was asked.
 type playabilityAnswer struct {
-	Versions []playableVersionAnswer `json:"versions"`
+	Versions  []playableVersionAnswer `json:"versions"`
+	WouldPlay *wouldPlayAnswer        `json:"wouldPlay,omitempty"`
 }
 
-func (server *Server) playabilityDevice(writer http.ResponseWriter, request *http.Request) (playback.Device, bool) {
+// wouldPlayAnswer previews a Play's choice.
+type wouldPlayAnswer struct {
+	VersionID               string               `json:"versionId"`
+	SelectedAudioTrackID    string               `json:"selectedAudioTrackId,omitempty"`
+	SelectedSubtitleTrackID string               `json:"selectedSubtitleTrackId,omitempty"`
+	KeptChoice              *playback.KeptChoice `json:"keptChoice,omitempty"`
+}
+
+// playabilityAsked reads the request: the device, and the Play to preview, or
+// nil where none was asked for.
+func (server *Server) playabilityAsked(writer http.ResponseWriter, request *http.Request) (playback.Device, *playback.Request, bool) {
 	var body struct {
-		Device json.RawMessage `json:"device"`
+		Device    json.RawMessage `json:"device"`
+		WouldPlay *playWishes     `json:"wouldPlay"`
 	}
 	if !server.readBody(writer, request, "getTitlePlayability", playRequestLimit, &body) {
-		return playback.Device{}, false
+		return playback.Device{}, nil, false
 	}
 	device, ok := parseDeviceStatement(body.Device)
+	var preview *playback.Request
+	if body.WouldPlay != nil {
+		asked, sound := body.WouldPlay.asked()
+		preview, ok = &asked, ok && sound
+	}
 	if !ok {
 		server.refuse(writer, "invalid-request", "")
-		return playback.Device{}, false
+		return playback.Device{}, nil, false
 	}
 	device.LearnFromUserAgent(request.UserAgent())
-	return *device, true
+	return *device, preview, true
 }
 
 func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	device, ok := server.playabilityDevice(writer, request)
+	device, preview, ok := server.playabilityAsked(writer, request)
 	if !ok {
 		return
 	}
@@ -75,7 +94,30 @@ func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *h
 		server.refusePlayback(writer, "getTitlePlayability", err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, server.playabilityAnswerOf(versions, results))
+	answer := server.playabilityAnswerOf(versions, results)
+	if preview != nil {
+		preview.TitleID, preview.Versions, preview.Device = titleID, versions, device
+		answer.WouldPlay, err = server.wouldPlay(request, *preview)
+		if err != nil {
+			server.refusePlayback(writer, "getTitlePlayability", err)
+			return
+		}
+	}
+	writeJSON(writer, http.StatusOK, answer)
+}
+
+// wouldPlay is nil where Play would refuse these wishes whatever the load.
+func (server *Server) wouldPlay(request *http.Request, asked playback.Request) (*wouldPlayAnswer, error) {
+	started, err := server.deps.Playback.Preview(request.Context(), whoIs(request), asked)
+	var refused playback.Refusal
+	if errors.As(err, &refused) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &wouldPlayAnswer{VersionID: started.VersionID, SelectedAudioTrackID: started.SelectedAudioTrackID,
+		SelectedSubtitleTrackID: started.SelectedSubtitleTrackID, KeptChoice: started.KeptChoice}, nil
 }
 
 // playabilityAnswerOf builds the published answer from Playback's per-version
